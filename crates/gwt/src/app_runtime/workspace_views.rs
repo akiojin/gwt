@@ -273,6 +273,10 @@ fn observe_local_agent_activity(
             user_action: status.and_then(|status| status.user_action.clone()),
             review_dispatch: session.review_dispatch,
             agent_name: session.agent_name.clone(),
+            verification: gwt::cli::verification_record::session_verification_view(
+                &session.worktree_path,
+                &session.id,
+            ),
         });
     }
     agents.sort_by(|left, right| {
@@ -2878,6 +2882,21 @@ fn active_work_agent_priority_rank(agent: &gwt::ActiveWorkAgentView) -> u8 {
     }
 }
 
+/// What a blocked agent said it waits for. Its focus is the body of its last
+/// post, so any later kind of post no longer tells.
+fn blocked_agent_stuck_reason(
+    agent: &gwt_core::workspace_projection::WorkspaceAgentSummary,
+) -> Option<gwt_core::stuck_reason::StuckReason> {
+    use gwt_core::{coordination::BoardEntryKind, workspace_projection::WorkspaceStatusCategory};
+    (agent.status_category == WorkspaceStatusCategory::Blocked
+        && agent.last_board_entry_kind == Some(BoardEntryKind::Blocked))
+    .then(|| {
+        gwt_core::stuck_reason::StuckReason::from_blocked_body(
+            agent.current_focus.as_deref().unwrap_or_default(),
+        )
+    })
+}
+
 fn active_work_agent_view_from_summary(
     agent: &gwt_core::workspace_projection::WorkspaceAgentSummary,
 ) -> gwt::ActiveWorkAgentView {
@@ -2886,6 +2905,7 @@ fn active_work_agent_view_from_summary(
         gwt_core::workspace_projection::WorkspaceAgentAffiliationStatus::Assigned => "assigned",
     };
     gwt::ActiveWorkAgentView {
+        stuck: blocked_agent_stuck_reason(agent),
         session_id: agent.session_id.clone(),
         window_id: agent.window_id.clone(),
         agent_id: agent.agent_id.clone(),
@@ -3688,6 +3708,7 @@ fn paused_work_agent_view_from_history(
     agent: &gwt::WorkspaceHistoryAgentView,
 ) -> gwt::ActiveWorkAgentView {
     gwt::ActiveWorkAgentView {
+        stuck: None,
         session_id: agent.session_id.clone(),
         window_id: None,
         agent_id: agent.agent_id.clone().unwrap_or_default(),
@@ -4094,6 +4115,7 @@ fn bounded_active_work_agent_snapshot(
     cached: &gwt::ActiveWorkAgentView,
 ) -> gwt::ActiveWorkAgentView {
     gwt::ActiveWorkAgentView {
+        stuck: cached.stuck.clone(),
         session_id: cached.session_id.clone(),
         window_id: cached.window_id.clone(),
         agent_id: cached.agent_id.clone(),
@@ -8661,6 +8683,7 @@ mod bounded_cache_merge_tests {
                 user_action: None,
                 review_dispatch: false,
                 agent_name: None,
+                verification: None,
             }]),
         });
         let payload: Arc<str> = Arc::from(
@@ -9249,6 +9272,10 @@ mod bounded_cache_merge_tests {
         assert_eq!(fresh["current_task"], "Inspect the queue");
         assert_eq!(fresh["next_trigger"], "Next scan");
         assert_eq!(fresh["user_action"], "Confirm scope");
+        assert!(
+            fresh.get("verification").is_none(),
+            "it never ran a check, so none is claimed"
+        );
         status.updated_at = now - time::Duration::minutes(16);
         std::fs::write(
             status_path,

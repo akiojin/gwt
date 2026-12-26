@@ -174,11 +174,23 @@ pub fn handle_with_input(input: &str) -> Result<HookOutput, HookError> {
         return Ok(HookOutput::Silent);
     };
     let root = crate::cli::hook::worktree::detect_worktree_root();
-    let output = evaluate(&event, &root)?;
+    evaluate_input(&event, input, &root)
+}
+
+pub(super) fn evaluate_input(
+    event: &HookEvent,
+    input: &str,
+    root: &Path,
+) -> Result<HookOutput, HookError> {
+    let output = evaluate(event, root)?;
     if output != HookOutput::Silent {
         return Ok(output);
     }
-    Ok(super::direct_bans::evaluate(input, &root).unwrap_or(HookOutput::Silent))
+    if let Some(banned) = super::direct_bans::evaluate(input, root) {
+        return Ok(banned);
+    }
+    // Last, because it is the only policy that may ask git what a commit holds.
+    Ok(super::commit_area_guard::handle(event, root))
 }
 
 fn load_session_from_env() -> Option<Session> {
@@ -494,6 +506,7 @@ const TRUSTED_STATE_FILE_NAMES: &[&str] = &[
     "intake-outcome.json",
     "action-obligations.json",
     "action-obligation-revival.json",
+    "obligation-suspension.json",
 ];
 
 fn evaluate_trusted_state_write_guard(event: &HookEvent) -> Result<HookOutput, HookError> {
@@ -1811,6 +1824,7 @@ mod tests {
             ".gwt/skill-state/intake-outcome.json",
             ".gwt/skill-state/action-obligations.json",
             ".gwt/skill-state/action-obligation-revival.json",
+            ".gwt/skill-state/obligation-suspension.json",
         ] {
             let event = HookEvent {
                 tool_name: Some("Edit".to_string()),

@@ -33,6 +33,24 @@ pub enum InventoryError {
     Hash { path: PathBuf, message: String },
 }
 
+/// Every folder of the project where work can run. The bare repository is none.
+pub fn work_folders(
+    repo_root: &Path,
+) -> Result<Vec<crate::containers::WorkFolder>, InventoryError> {
+    let main_root = main_worktree_root(repo_root).ok();
+    let infos = WorktreeManager::new(main_root.as_deref().unwrap_or(repo_root))
+        .list()
+        .map_err(|error| InventoryError::List(error.to_string()))?;
+    Ok(infos
+        .into_iter()
+        .filter(|info| !info.prunable && info.path.join(".git").exists())
+        .map(|info| crate::containers::WorkFolder {
+            path: info.path,
+            branch: info.branch,
+        })
+        .collect())
+}
+
 /// Enumerate worktrees visible to a gwt-managed repository, sorted with the
 /// bare/main entry first and workspaces after by their label. `active_root`
 /// (when provided) marks the entry the current tab points to so the GUI can

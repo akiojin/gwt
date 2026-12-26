@@ -134,7 +134,11 @@ impl SchedulerState {
         now: &str,
     ) -> SchedulerStopOutcome {
         if stop.next == TaskStopNext::QueueFront {
-            return self.stop_to_queue_front(target, now);
+            let outcome = self.stop_to_queue_front(target, now);
+            if stop.renews && matches!(outcome, SchedulerStopOutcome::Stopped { .. }) {
+                self.require_fresh_launch_session(target.issue_number);
+            }
+            return outcome;
         }
         let outcome = self.stop_only_with_settlement(
             target,
@@ -208,7 +212,7 @@ impl SchedulerState {
                 let stop = intent
                     .stop
                     .as_ref()
-                    .filter(|stop| stop.project_deadline_ms.is_none())?;
+                    .filter(|stop| stop.project_deadline_ms.is_none() && !stop.renews)?;
                 let number = intent.source.assignment.issue_number?;
                 (self.launched_windows.get(&number) == Some(&intent.source.window_id))
                     .then_some((intent, stop, number))

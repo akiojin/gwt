@@ -7,7 +7,8 @@
 //! `stop_hook_active: true` to cap forced continuation at one per cycle
 //! (FR-014o); warn and fail open on any I/O or JSON error (FR-014u); and stay silent
 //! when the recorded `session_id` differs from the current session (FR-014t),
-//! unless both belong to the same CLI conversation.
+//! unless both belong to the same CLI conversation. A record that names no
+//! caller holds nobody.
 //!
 //! Before P2 this body lived inside `skill_plan_spec_stop_check` and the other
 //! two handlers reached into it, so they stayed in lock-step by accident rather
@@ -45,11 +46,10 @@ pub(crate) fn decide(
     if !state.active {
         return HookOutput::Silent;
     }
-    if current_session_id != Some(state.session_id.as_str()) {
-        let same = same_conversation(input, &state.session_id);
-        if same == Some(false) || (same.is_none() && current_session_id.is_some()) {
-            return HookOutput::Silent;
-        }
+    if !StopCaller::new(input, current_session_id)
+        .started(Some(&state.session_id), state.conversation_id.as_deref())
+    {
+        return HookOutput::Silent;
     }
 
     let phase_clause = state
@@ -70,20 +70,54 @@ pub(crate) fn decide(
     ))
 }
 
-/// Whether the CLI conversation that stops is the one that started the skill.
-/// The conversation ID alone decides, also where no process proof exists.
-/// `None` when either side doesn't name its conversation.
-fn same_conversation(input: &str, skill_session_id: &str) -> Option<bool> {
-    let sent = super::identity::RawHookEvent::read_from_str(input)
-        .ok()??
-        .session_id()
-        .filter(|id| !id.is_codex_placeholder())?;
-    gwt_agent::validate_session_id_path_component(skill_session_id).ok()?;
-    let session = gwt_agent::Session::load(
-        &gwt_core::paths::gwt_sessions_dir().join(format!("{skill_session_id}.toml")),
+/// Who stops: the gwt session around the CLI, and the CLI's own conversation.
+pub(crate) struct StopCaller<'a> {
+    session: Option<&'a str>,
+    conversation: Option<String>,
+}
+
+impl<'a> StopCaller<'a> {
+    pub(crate) fn new(input: &str, session: Option<&'a str>) -> Self {
+        Self {
+            session: session.map(str::trim).filter(|id| !id.is_empty()),
+            conversation: super::identity::RawHookEvent::read_from_str(input)
+                .ok()
+                .flatten()
+                .and_then(|event| {
+                    event
+                        .session_id()
+                        .filter(|id| !id.is_codex_placeholder())
+                        .map(|id| id.as_str().to_owned())
+                }),
+        }
+    }
+
+    /// Whether what was recorded under these IDs was started by the caller
+    /// (hook-registration-ownership FR-052). The conversation ID alone decides,
+    /// also where no gwt session or process proof exists; a record that names
+    /// neither belongs to nobody and holds nobody.
+    pub(crate) fn started(&self, session: Option<&str>, conversation: Option<&str>) -> bool {
+        let session = session.map(str::trim).filter(|id| !id.is_empty());
+        if session.is_some() && session == self.session {
+            return true;
+        }
+        let Some(mine) = self.conversation.as_deref() else {
+            return false;
+        };
+        conversation.is_some_and(|id| id.trim() == mine)
+            || session.is_some_and(|id| conversation_of(id).as_deref() == Some(mine))
+    }
+}
+
+/// The CLI conversation gwt recorded for one of its sessions.
+fn conversation_of(session_id: &str) -> Option<String> {
+    gwt_agent::validate_session_id_path_component(session_id).ok()?;
+    gwt_agent::Session::load(
+        &gwt_core::paths::gwt_sessions_dir().join(format!("{session_id}.toml")),
     )
-    .ok()?;
-    Some(session.exact_resume_session_id()? == sent.as_str())
+    .ok()?
+    .exact_resume_session_id()
+    .map(str::to_owned)
 }
 
 /// Map a skill name to its `gwtd` JSON operation prefix (`<prefix>.complete` /
@@ -104,6 +138,7 @@ mod tests {
 
     fn active_state(session: &str, phase: &str) -> SkillState {
         SkillState {
+            conversation_id: None,
             start_evidence: None,
             active: true,
             owner_spec: Some(3248),
@@ -209,5 +244,30 @@ mod tests {
             stop("talk-2", Some(session.id.as_str())),
             HookOutput::StopBlock { .. }
         ));
+    }
+
+    // hook-registration-ownership AC-034/AC-035: a conversation started by hand
+    // has no gwt session, and its own ID is all there is.
+    #[test]
+    fn a_conversation_started_by_hand_is_held_by_what_it_started_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let stop = |input: &str| decide(dir.path(), input, None, "plan-spec", "gwt-plan-spec");
+        let mut state = active_state("", "p");
+        state.conversation_id = Some("talk-1".to_string());
+        save(dir.path(), "plan-spec", &state).unwrap();
+        assert!(matches!(
+            stop(r#"{"session_id":"talk-1"}"#),
+            HookOutput::StopBlock { .. }
+        ));
+        assert_eq!(stop(r#"{"session_id":"talk-2"}"#), HookOutput::Silent);
+        assert_eq!(stop("{}"), HookOutput::Silent);
+
+        state.conversation_id = None;
+        save(dir.path(), "plan-spec", &state).unwrap();
+        assert_eq!(
+            stop(r#"{"session_id":"talk-1"}"#),
+            HookOutput::Silent,
+            "a record without an ID is nobody's"
+        );
     }
 }

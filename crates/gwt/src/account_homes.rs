@@ -856,12 +856,30 @@ pub fn claude_session_home(session: &gwt_agent::Session) -> Option<PathBuf> {
         // On Windows the OS profile can differ from the launch environment.
         return user_home().ok().map(|home| home.join(".claude"));
     };
-    let home = Path::new(path);
-    if !is_managed_home("claude", &account.account_id, home) {
-        return None;
-    }
-    let projects = home.join("projects").symlink_metadata().ok()?;
-    (projects.is_dir() && !is_link(&projects)).then(|| home.to_owned())
+    has_own_claude_history(&account.account_id, Path::new(path)).then(|| path.into())
+}
+
+/// Every place where Claude accounts keep conversations: the default home and
+/// the home of each added account.
+pub(crate) fn claude_history_homes(store: &crate::execution_environments::Store) -> Vec<PathBuf> {
+    let added = store.accounts.iter().filter_map(|account| {
+        let home = Path::new(account.credential_home.as_deref()?);
+        let own = account.tool == "claude" && has_own_claude_history(&account.id, home);
+        own.then(|| home.to_owned())
+    });
+    gwt_core::usage::claude::claude_home()
+        .into_iter()
+        .chain(added)
+        .collect()
+}
+
+/// An older account's home links to the history of the default one.
+fn has_own_claude_history(account_id: &str, home: &Path) -> bool {
+    is_managed_home("claude", account_id, home)
+        && home
+            .join("projects")
+            .symlink_metadata()
+            .is_ok_and(|projects| projects.is_dir() && !is_link(&projects))
 }
 
 /// The opaque fingerprint of the Claude account signed in to the given

@@ -64,7 +64,7 @@ pub fn handle_with_input(
     if record.status != ExecutionControlStatus::Active {
         return HookOutput::Silent;
     }
-    if active_monitor_wait(&resolved, Some(current), Some(record.owner_number)) {
+    if may_pause(&resolved, Some(current), Some(record.owner_number)) {
         return HookOutput::Silent;
     }
     // SPEC #3248 FR-243: a trusted No Action is a successful non-delivery
@@ -108,6 +108,18 @@ pub fn handle_with_input(
          Do not settle as complete without the verification evidence the owner requires.",
         entrypoint = record.entrypoint,
     ))
+}
+
+/// Whether the producing Stop gates let this Session end its turn with its work
+/// open: it declared a wait, or it was asked to save and end, which gwt can
+/// only tell an agent whose turn has ended.
+pub(super) fn may_pause(
+    worktree: &Path,
+    current_session: Option<&str>,
+    expected_owner: Option<u64>,
+) -> bool {
+    active_monitor_wait(worktree, current_session, expected_owner)
+        || current_session.is_some_and(crate::conversation_renewal::save_request_waits)
 }
 
 /// Temporarily release producing Stop gates for the owning Session's declared
@@ -434,6 +446,7 @@ mod tests {
             worktree,
             "build-spec",
             &SkillState {
+                conversation_id: None,
                 start_evidence: None,
                 active: true,
                 owner_spec: Some(3590),

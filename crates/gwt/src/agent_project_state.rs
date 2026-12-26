@@ -8262,6 +8262,7 @@ mod tests {
                 repo,
                 "build-spec",
                 &gwt_core::skill_state::SkillState {
+                    conversation_id: None,
                     start_evidence: None,
                     active: true,
                     owner_spec: Some(binding.owner_number),
@@ -11769,6 +11770,7 @@ mod tests {
                         repo,
                         "build-spec",
                         &gwt_core::skill_state::SkillState {
+                            conversation_id: None,
                             start_evidence: None,
                             active: true,
                             owner_spec: Some(terminal_binding.owner_number),
@@ -11848,6 +11850,7 @@ mod tests {
                 repo,
                 "build-spec",
                 &gwt_core::skill_state::SkillState {
+                    conversation_id: None,
                     start_evidence: None,
                     active: true,
                     owner_spec: Some(binding.owner_number),
@@ -11928,6 +11931,7 @@ mod tests {
                         repo,
                         "build-spec",
                         &gwt_core::skill_state::SkillState {
+                            conversation_id: None,
                             start_evidence: None,
                             active: true,
                             owner_spec: Some(if case == "owner-mismatch" {

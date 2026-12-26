@@ -22,6 +22,14 @@ gwt-discussion → gwt-plan-spec → gwt-execute → gwt-arch-review
      └────────────────────────────────────┘
 ```
 
+## The project's own rules
+
+Run `design.catalog.read` first. When the project has a design catalog, it is
+the standard of this review: name the item id in each finding it covers, and
+report an item that the code no longer follows anywhere as a finding about the
+catalog. With `--scope changed`, also compare the change with the `Design
+decisions` of its Issue.
+
 ## Scope control
 
 Before starting, determine the review scope with the caller:

@@ -171,6 +171,16 @@ fn frontend_scheduler_events_use_snake_case_wire_shape() {
     ));
 
     let event: FrontendEvent = serde_json::from_str(
+        r#"{"kind":"set_issue_monitor_delivery_limits","merge_wait_minutes":180}"#,
+    )
+    .expect("delivery limits event");
+    assert!(matches!(
+        event,
+        FrontendEvent::SetSchedulerDeliveryLimits { change }
+            if change.merge_wait_minutes == Some(180) && change.fix_rounds.is_none()
+    ));
+
+    let event: FrontendEvent = serde_json::from_str(
         r#"{"kind":"agent_issue_monitor_scan_now","expected_project_scope":"scope-123"}"#,
     )
     .expect("authenticated agent scan-now event");
@@ -246,6 +256,8 @@ fn backend_scheduler_status_serializes_for_monitor_card() {
             terminal_queue: Vec::new(),
             unqueued_open_count: 0,
             other_terminal_queue_count: 0,
+            delivery_limits: None,
+            queued_elsewhere: Vec::new(),
             active_count: 1,
             drain: None,
             needs_human_count: Some(0),
@@ -301,6 +313,7 @@ fn backend_scheduler_status_serializes_for_monitor_card() {
 #[test]
 fn backend_scheduler_inbox_and_toast_are_serializable() {
     let item = SchedulerInboxItem {
+        stuck: None,
         start_waits: Vec::new(),
         dependency: None,
         issue: SchedulerIssue {
@@ -407,6 +420,7 @@ fn backend_exclusion_states_and_reason_use_stable_wire_names() {
         ),
     ] {
         let item = SchedulerInboxItem {
+            stuck: None,
             start_waits: Vec::new(),
             dependency: None,
             issue: SchedulerIssue {

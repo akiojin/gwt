@@ -2123,6 +2123,7 @@ fn sample_runtime_with_events(
         pending_workspace_resume_contexts: HashMap::new(),
         inflight_launches: HashMap::new(),
         window_launches: HashMap::new(),
+        not_resumed: HashMap::new(),
         initial_launch_workers: HashMap::new(),
         project_open_started: None,
         pending_startup_pm_tabs: Vec::new(),
@@ -2179,6 +2180,7 @@ fn sample_runtime_with_events(
         overall_pm: Default::default(),
         known_themes: Default::default(),
         decision_answer_sequence: 0,
+        waiting_decisions: Default::default(),
         scheduler_review_dispatch_windows: HashSet::new(),
         terminal_close_candidates: HashMap::new(),
         terminal_convergence_scan_in_flight: false,
@@ -3848,6 +3850,7 @@ fn scheduler_final_spawn_preserves_live_wait_and_exempts_review() {
                 merged_evidence: None,
                 linked_issue_kind: gwt::LinkedIssueKind::Issue,
                 slice: None,
+                design: None,
             }));
         }
         if case == "review" || case == "restored_review" {
@@ -10852,6 +10855,7 @@ fn workspace_test_agent_with_conversation(
     conversation: &str,
 ) -> gwt::ActiveWorkAgentView {
     gwt::ActiveWorkAgentView {
+        stuck: None,
         session_id: session_id.to_string(),
         window_id: None,
         agent_id: "codex".to_string(),
@@ -12091,6 +12095,7 @@ fn commit_pm_worktree_change(worktree: &Path, file: &str, contents: &str, messag
 
 fn pm_wake_inbox_item(number: u64, state: gwt::MonitorInboxState) -> gwt::SchedulerInboxItem {
     gwt::SchedulerInboxItem {
+        stuck: None,
         start_waits: Vec::new(),
         dependency: None,
         issue: gwt::SchedulerIssue {
@@ -13279,6 +13284,8 @@ mod pm_registration_work_tests;
 mod pm_wake_tests;
 #[cfg(test)]
 mod profiling_tests;
+#[cfg(test)]
+mod project_containers_tests;
 #[cfg(test)]
 mod project_memory_tests;
 #[cfg(test)]

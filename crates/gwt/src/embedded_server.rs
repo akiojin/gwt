@@ -1337,7 +1337,8 @@ async fn send_host_operation_event(
             if fenced {
                 return Ok(HostReply::Accepted);
             }
-            let failed = replies.is_empty() && kind == "update_apply_error";
+            let failed =
+                replies.is_empty() && matches!(kind, "update_apply_error" | "window_command_error");
             if failed || replies.contains(&kind) {
                 return serde_json::from_str(&payload)
                     .map(HostReply::Event)
@@ -4552,6 +4553,7 @@ mod tests {
             &repo,
             "build-spec",
             &gwt_core::skill_state::SkillState {
+                conversation_id: None,
                 start_evidence: None,
                 active: true,
                 owner_spec: Some(owner.number),
@@ -6584,6 +6586,48 @@ mod tests {
         }
         assert_eq!(clients.health_stats().client_count, 0);
         server.shutdown();
+    }
+
+    /// gui-gwtd-operation-parity AC-011: an event without an answer of its own
+    /// still reports the refusal the screen gets for it.
+    #[tokio::test]
+    async fn a_refused_window_command_is_the_answer_of_its_operation() {
+        use gwt::host_operations::HostReply;
+        let (state, events) = sample_server_state();
+        let answer = tokio::spawn({
+            let state = state.clone();
+            async move {
+                super::send_host_operation_event(
+                    &state,
+                    ClientScope::Project(project_a()),
+                    FrontendEvent::RestartWindow {
+                        id: "tab-1::agent-1".into(),
+                    },
+                    &[],
+                    Duration::from_secs(5),
+                )
+                .await
+            }
+        });
+        let client_id = loop {
+            let taken = std::mem::take(&mut *events.lock().unwrap());
+            if let Some(UserEvent::Frontend { client_id, .. }) = taken.into_iter().next() {
+                break client_id;
+            }
+            tokio::task::yield_now().await;
+        };
+        state.clients.dispatch(vec![OutboundEvent::reply(
+            client_id,
+            BackendEvent::WindowCommandError {
+                id: "tab-1::agent-1".into(),
+                operation: "restart".into(),
+                message: "The agent worktree no longer exists.".into(),
+            },
+        )]);
+        let Ok(HostReply::Event(reply)) = answer.await.unwrap() else {
+            panic!("the refusal is the answer");
+        };
+        assert_eq!(reply["message"], "The agent worktree no longer exists.");
     }
 
     // Issue #4538 AC-4 / AC-5: the control request is authorized and fully

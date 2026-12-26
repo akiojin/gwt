@@ -3,7 +3,8 @@
 //! The same-worktree-cohabitation specification, FR-013 / FR-014: the PM's
 //! assignment itself permits cohabitation, so an area lives in that record and
 //! nowhere else. Launch, stop and release never read it: a missing or refused
-//! area holds nobody back.
+//! area holds nobody back. The one reader that stops something is the check
+//! before a commit ([`WorktreeLeads`]; agent-seat-and-conversation FR-020).
 
 use crate::agent_names::{AgentAssignmentRole, AgentMemberAssignment, AgentRoster};
 use serde::{Deserialize, Serialize};
@@ -19,6 +20,9 @@ pub struct AssignmentScope {
     /// Areas whose primary member is the assignee.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub areas: Vec<String>,
+    /// Where those areas are: folders and files relative to the worktree root.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
     /// Items several areas touch, kept by the assignee alone.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shared: Vec<SharedItem>,
@@ -47,6 +51,8 @@ pub enum AssignmentScopeAction {
     Set {
         reservation_id: String,
         scope: AssignmentScope,
+        /// The caller named no paths, so the saved ones stay.
+        keep_paths: bool,
     },
     /// Give up an assignment that waits for its restore (Issue #8949).
     Release {
@@ -68,6 +74,7 @@ pub struct AssignmentScopeView {
     pub session_id: Option<String>,
     pub reservation_id: String,
     pub areas: Vec<String>,
+    pub paths: Vec<String>,
     pub shared: Vec<SharedItem>,
     /// Nothing runs: the member is kept until its conversation is restored or
     /// the PM releases it.
@@ -88,6 +95,7 @@ pub fn mutate_assignment_scope(
     let AssignmentScopeAction::Set {
         reservation_id,
         scope,
+        keep_paths,
     } = action
     else {
         return Ok(snapshot(root, &roster));
@@ -100,7 +108,8 @@ pub fn mutate_assignment_scope(
             .agent_roster
             .as_mut()
             .ok_or_else(|| io::Error::other("Agent roster is missing"))?;
-        write_scope(root, roster, &reservation_id, scope, &worktrees).map_err(io::Error::other)
+        write_scope(root, roster, &reservation_id, scope, keep_paths, &worktrees)
+            .map_err(io::Error::other)
     })
     .map_err(|error| error.to_string())?;
     Ok(snapshot(
@@ -114,7 +123,8 @@ fn write_scope(
     root: &Path,
     roster: &mut AgentRoster,
     reservation_id: &str,
-    scope: AssignmentScope,
+    mut scope: AssignmentScope,
+    keep_paths: bool,
     worktrees: &BTreeMap<String, PathBuf>,
 ) -> Result<(), String> {
     let implements = |assignment: &AgentMemberAssignment| {
@@ -132,9 +142,16 @@ fn write_scope(
         })
         .ok_or_else(|| {
             format!(
-                "No implementation assignment holds reservation {reservation_id} now; read issue.monitor.assignment.read and retry with the current reservation_id"
+                "No implementation assignment holds reservation {reservation_id} now; read scheduler.assignment.read and retry with the current reservation_id"
             )
         })?;
+    if keep_paths {
+        scope.paths = target
+            .scope
+            .as_ref()
+            .map(|saved| saved.paths.clone())
+            .unwrap_or_default();
+    }
     for (other, member) in roster.members.iter().enumerate() {
         let Some(held) = member
             .assignment
@@ -215,6 +232,22 @@ impl AssignmentScope {
             areas.push(area);
         }
         seen.clear();
+        let mut paths = Vec::new();
+        for path in self.paths {
+            if path.contains(['*', '?', '[']) {
+                return Err(format!(
+                    "Area path {path:?} is a pattern; name the folder or the file"
+                ));
+            }
+            let normalized = relative_path(&path).ok_or_else(|| {
+                format!("Area path {path:?} must be inside the worktree and relative to its root")
+            })?;
+            if !seen.insert(normalized.clone()) {
+                return Err(format!("Area path {normalized} is listed twice"));
+            }
+            paths.push(normalized);
+        }
+        seen.clear();
         let mut shared = Vec::new();
         for SharedItem { kind, path } in self.shared {
             let normalized = relative_path(&path).ok_or_else(|| {
@@ -228,7 +261,18 @@ impl AssignmentScope {
                 path: normalized,
             });
         }
-        Ok(Self { areas, shared })
+        Ok(Self {
+            areas,
+            paths,
+            shared,
+        })
+    }
+
+    /// Every path this scope leads, as an area or as a shared item.
+    fn led_paths(&self) -> impl Iterator<Item = &String> {
+        self.paths
+            .iter()
+            .chain(self.shared.iter().map(|item| &item.path))
     }
 
     fn first_owned_by(&self, held: &Self) -> Option<String> {
@@ -237,15 +281,123 @@ impl AssignmentScope {
             .find(|area| held.areas.contains(area))
             .map(|area| format!("Area {area}"))
             .or_else(|| {
-                self.shared
-                    .iter()
-                    .find(|item| held.shared.iter().any(|other| other.path == item.path))
-                    .map(|item| format!("Shared item {}", item.path))
+                self.led_paths()
+                    .find(|path| held.led_paths().any(|other| other == *path))
+                    .map(|path| format!("Path {path}"))
             })
     }
 }
 
-fn relative_path(path: &str) -> Option<String> {
+/// Who leads which path among the members implementing in one worktree.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct WorktreeLeads(Vec<PathLead>);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PathLead {
+    pub(crate) path: String,
+    pub(crate) member: String,
+    mine: bool,
+}
+
+impl WorktreeLeads {
+    /// What the record says now, seen from `session_id` in `worktree`. Nothing
+    /// is written, and without a record of paths nothing more is read.
+    pub(crate) fn saved(worktree: &Path, sessions_dir: &Path, session_id: &str) -> Self {
+        let path = crate::scheduler_prefs_path_for_repo_path(worktree);
+        crate::load_scheduler_prefs(&path)
+            .ok()
+            .and_then(|prefs| prefs.agent_roster)
+            .map(|roster| Self::of(&roster, worktree, sessions_dir, session_id))
+            .unwrap_or_default()
+    }
+
+    /// The same after members whose Session ended gave up their assignment.
+    pub(crate) fn settled(
+        worktree: &Path,
+        sessions_dir: &Path,
+        session_id: &str,
+    ) -> Result<Self, String> {
+        crate::agent_names::read_project_roster(worktree, sessions_dir)
+            .map(|roster| Self::of(&roster, worktree, sessions_dir, session_id))
+    }
+
+    fn of(roster: &AgentRoster, worktree: &Path, sessions_dir: &Path, session_id: &str) -> Self {
+        let implementing = || {
+            roster.members.iter().filter_map(|member| {
+                let assignment = member.assignment.as_ref().filter(|assignment| {
+                    assignment.role == AgentAssignmentRole::Implementation
+                        && crate::agent_names::assignment_belongs_to(worktree, assignment)
+                })?;
+                Some((member, assignment))
+            })
+        };
+        let is_mine = |assignment: &AgentMemberAssignment| {
+            assignment.session_id.as_deref() == Some(session_id)
+        };
+        if !implementing().any(|(_, held)| !is_mine(held) && leads_paths(held)) {
+            return Self::default();
+        }
+        let here = real_path(worktree);
+        let mine = implementing().find(|(_, held)| is_mine(held));
+        let worktrees = session_worktrees(roster, sessions_dir);
+        let is_here = |held: &AgentMemberAssignment| {
+            match held.session_id.as_ref().and_then(|id| worktrees.get(id)) {
+                Some(path) => real_path(path) == here,
+                // Not started yet: it will open its Issue's worktree.
+                None => mine.is_some_and(|(_, mine)| share_worktree(mine, held, &worktrees)),
+            }
+        };
+        Self(
+            implementing()
+                .filter(|(_, held)| is_mine(held) || is_here(held))
+                .flat_map(|(member, held)| {
+                    let mine = is_mine(held);
+                    held.scope
+                        .iter()
+                        .flat_map(AssignmentScope::led_paths)
+                        .map(move |path| PathLead {
+                            path: path.clone(),
+                            member: member.name.clone(),
+                            mine,
+                        })
+                })
+                .collect(),
+        )
+    }
+
+    pub(crate) fn any_other(&self) -> bool {
+        self.0.iter().any(|lead| !lead.mine)
+    }
+
+    /// The other member leading `file`. The closest recorded path decides, so
+    /// one file inside another member's folder can still be the caller's own.
+    pub(crate) fn other_leader(&self, file: &str) -> Option<&PathLead> {
+        self.0
+            .iter()
+            .filter(|lead| path_covers(&lead.path, file))
+            .max_by_key(|lead| lead.path.len())
+            .filter(|lead| !lead.mine)
+    }
+}
+
+fn leads_paths(assignment: &AgentMemberAssignment) -> bool {
+    assignment
+        .scope
+        .as_ref()
+        .is_some_and(|scope| scope.led_paths().next().is_some())
+}
+
+fn real_path(path: &Path) -> PathBuf {
+    dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// Whether `path`, a folder or a file, holds `file`.
+pub(crate) fn path_covers(path: &str, file: &str) -> bool {
+    file.strip_prefix(path)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+pub(crate) fn relative_path(path: &str) -> Option<String> {
     let path = path.trim().replace('\\', "/");
     if path.starts_with('/') || path.as_bytes().get(1) == Some(&b':') {
         return None;
@@ -274,6 +426,7 @@ fn snapshot(root: &Path, roster: &AgentRoster) -> AssignmentScopeSnapshot {
                 session_id: assignment.session_id.clone(),
                 reservation_id: assignment.reservation_id.clone(),
                 areas: scope.areas,
+                paths: scope.paths,
                 shared: scope.shared,
                 waiting_for_restore: assignment.is_waiting_seat(),
             })

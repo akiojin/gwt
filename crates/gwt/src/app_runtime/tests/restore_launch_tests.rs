@@ -908,9 +908,18 @@ fn open_project_restore_reports_a_missing_worktree_in_its_summary() {
         None,
     );
     fs::remove_dir(&worktree).expect("remove worktree");
+    let mut events = Vec::new();
     let logs = capture_tracing_events(|| {
-        runtime.restore_open_project_windows("tab-1");
+        events = runtime.restore_open_project_windows("tab-1");
     });
+    assert_eq!(
+        events
+            .iter()
+            .filter_map(|event| not_resumed_reasons(&event.event))
+            .collect::<Vec<_>>(),
+        [[("session-missing".to_string(), "place_missing".to_string())]],
+        "the open page is told once"
+    );
     assert!(runtime.pending_auto_resume_sources.is_empty());
     let summary = restore_admission_summary(&logs);
     assert_eq!(
@@ -2159,6 +2168,106 @@ fn startup_restore_leaves_a_repeatedly_interrupted_agent_to_a_person() {
     let (restored, detail) = interrupt();
     assert_eq!(restored, 0);
     assert!(detail.is_some_and(|detail| detail.contains("interrupted again")));
+}
+
+/// What the page of `tab-1` is told about agents that did not come back.
+fn not_resumed_reasons(event: &gwt::BackendEvent) -> Option<Vec<(String, String)>> {
+    let gwt::BackendEvent::WorkspaceState { .. } = event else {
+        return None;
+    };
+    let wire = serde_json::to_value(event).unwrap();
+    Some(
+        wire.pointer("/workspace/tabs/0/workspace/not_resumed")
+            .and_then(|list| list.as_array())
+            .into_iter()
+            .flatten()
+            .map(|view| {
+                assert!(view["at"].is_string());
+                assert!(view["message"].as_str().unwrap().ends_with('.'));
+                (
+                    view["session_id"].as_str().unwrap().to_owned(),
+                    view["reason"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect(),
+    )
+}
+
+/// The reason an agent did not go on reaches the page, not only the log, and
+/// leaves it once that agent is started again.
+#[test]
+fn a_page_is_told_why_an_agent_did_not_come_back() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).expect("create repo");
+    let placeholders = ["missing", "interrupted", "fine", "closed"]
+        .map(|id| (format!("agent-{id}"), id.to_string()))
+        .to_vec();
+    let tab = restore_fixture_tab("tab-1", &repo, &placeholders);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    for (id, _) in placeholders
+        .iter()
+        .map(|(_, id)| (id.as_str(), ()))
+        .chain([("nobodys", ())])
+    {
+        save_restore_fixture_session(
+            &runtime.sessions_dir,
+            id,
+            &temp.path().join(id),
+            Some(&format!("native-{id}")),
+            None,
+        );
+    }
+    gwt_agent::update_session(&runtime.sessions_dir, "interrupted", |session| {
+        session.record_interruption();
+        session.record_interruption();
+        Ok(())
+    })
+    .unwrap();
+    for id in ["closed", "nobodys"] {
+        gwt_agent::update_session(&runtime.sessions_dir, id, |session| {
+            session.restore_window_on_startup = false;
+            session.update_status(gwt_agent::AgentStatus::Stopped);
+            Ok(())
+        })
+        .unwrap();
+    }
+    for id in ["missing", "nobodys"] {
+        fs::remove_dir(temp.path().join(id)).unwrap();
+    }
+
+    runtime.queue_startup_auto_resume_sessions(&HashSet::new());
+    let state = |runtime: &AppRuntime| {
+        let context = runtime.project_context("tab-1").unwrap();
+        not_resumed_reasons(&runtime.workspace_state_broadcast(&context).event).unwrap()
+    };
+    assert_eq!(
+        state(&runtime),
+        [
+            ("missing".to_string(), "place_missing".to_string()),
+            (
+                "interrupted".to_string(),
+                "interrupted_repeatedly".to_string()
+            ),
+        ],
+        "one that comes back and one that was closed have no reason"
+    );
+    assert!(
+        !runtime.not_resumed.contains_key("nobodys"),
+        "a Session nobody had open is not missed"
+    );
+
+    // Starting it again makes the last answer moot.
+    fs::create_dir_all(temp.path().join("missing")).unwrap();
+    let session = gwt_agent::Session::load(&runtime.sessions_dir.join("missing.toml")).unwrap();
+    runtime.spawn_restored_agent_session(
+        "tab-1",
+        session,
+        None,
+        super::super::startup::RestoreOrigin::UserRequested,
+    );
+    assert!(!state(&runtime).iter().any(|(id, _)| id == "missing"));
 }
 
 /// Issue #4143 AC-3: a restore nobody asked for that dies before PTY start

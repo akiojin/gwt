@@ -1,0 +1,9 @@
+# Production reads of the process env in the domain crates
+# (docs/design-catalog.md DC-2). `<file>|<number of reads>`.
+# This list only shrinks: read `gwt_core::env`, or take the value as an argument,
+# then lower the number or remove the line.
+crates/gwt-core/src/daemon.rs|1
+crates/gwt-core/src/paths.rs|1
+crates/gwt-core/src/runtime.rs|1
+crates/gwt-core/src/update.rs|1
+crates/gwt-core/src/update/windows_msi.rs|1
