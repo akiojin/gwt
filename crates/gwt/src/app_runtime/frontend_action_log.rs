@@ -471,6 +471,12 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
             FrontendUserActionLog::new("reply_to_task_note", "workspace")
                 .target(issue_number.to_string())
         }
+        FrontendEvent::StartByHand { ask } => FrontendUserActionLog::new("start_by_hand", "launch")
+            .target(
+                ask.issue_number
+                    .map(|number| number.to_string())
+                    .unwrap_or_default(),
+            ),
         FrontendEvent::SaveStartNote { issue_number, .. } => {
             FrontendUserActionLog::new("save_start_note", "workspace")
                 .target(issue_number.to_string())
@@ -1067,6 +1073,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         | FrontendEvent::LoadSessionHistory { .. }
         | FrontendEvent::LoadSessionWork { .. }
         | FrontendEvent::LoadTaskNotes { .. }
+        | FrontendEvent::LoadStartByHand { .. }
         | FrontendEvent::LoadStartNote { .. }
         | FrontendEvent::LoadMergedChecks { .. }
         | FrontendEvent::LoadDecisionCounts { .. }

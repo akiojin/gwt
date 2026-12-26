@@ -1268,6 +1268,7 @@ pub(crate) mod pm;
 mod pm_chat;
 mod profile;
 pub(crate) mod project_execution_policy;
+mod start_by_hand;
 mod start_note;
 
 /// Work can start only with a launch list. A project that never saved one gets
@@ -12285,6 +12286,8 @@ impl AppRuntime {
             | FrontendEvent::LoadSessionWork { .. }
             | FrontendEvent::LoadTaskNotes { .. }
             | FrontendEvent::ReplyToTaskNote { .. }
+            | FrontendEvent::LoadStartByHand { .. }
+            | FrontendEvent::StartByHand { .. }
             | FrontendEvent::LoadStartNote { .. }
             | FrontendEvent::SaveStartNote { .. }
             | FrontendEvent::LoadMergedChecks { .. }
@@ -13852,6 +13855,13 @@ impl AppRuntime {
                 note_id,
                 text,
             ),
+            FrontendEvent::LoadStartByHand {
+                request_id,
+                issue_number,
+            } => self.start_by_hand_choices_events(context, client_id, request_id, issue_number),
+            FrontendEvent::StartByHand { ask } => {
+                self.start_by_hand_events(context, &client_id, ask)
+            }
             FrontendEvent::LoadStartNote {
                 request_id,
                 issue_number,

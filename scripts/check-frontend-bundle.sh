@@ -79,6 +79,7 @@ node_check crates/gwt/web/terminal-attachments.js
 node_check crates/gwt/web/project-index-search-surface.js
 node_check crates/gwt/web/settings-surface.js
 node_check crates/gwt/web/launch-wizard-surface.js
+node_check crates/gwt/web/start-by-hand.js
 node_check crates/gwt/web/branches-cleanup-surface.js
 node_check crates/gwt/web/logs-surface.js
 node_check crates/gwt/web/message-storage.js

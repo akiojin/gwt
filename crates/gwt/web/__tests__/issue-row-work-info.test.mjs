@@ -102,7 +102,7 @@ async function makeFixture({ projection = null, renderOtherWork } = {}) {
     focusWindowLocally() {},
     sendWindowFocus() {},
     focusOrSpawnPreset() {},
-    openIssueLaunchWizard() {},
+    startByHand() {},
     launchPending: {},
     createTerminalRuntime() {},
     windowDisplayTitle: (windowData) => windowData?.title || windowData?.id,

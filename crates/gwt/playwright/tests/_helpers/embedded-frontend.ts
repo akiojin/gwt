@@ -127,6 +127,7 @@ const ROOT_MODULES = new Set([
   // SPEC-3064 Phase 3 (E5) — Launch Wizard surface.
   "launch-wizard-surface.js",
   "confirm-sheet.js",
+  "start-by-hand.js",
   "connection-overlay.js",
   // Issue #2698 PR 1 (B7) — defer destructive wizard re-renders.
   // SPEC-3064 Phase 3 (E6d) — Knowledge Bridge (Kanban) window surface.

@@ -341,7 +341,7 @@ async function makeFixture({ workspaceWindows = [], otherProjectWindows = [], pr
     focusWindowLocally: (id) => calls.focusedLocally.push(id),
     sendWindowFocus: (id) => calls.focusedRemotely.push(id),
     focusOrSpawnPreset() {},
-    openIssueLaunchWizard: (windowId, number) => calls.launchWizard.push({ windowId, number }),
+    startByHand: options => calls.launchWizard.push(options),
     launchPending: {},
     createTerminalRuntime: (id, root) => {
       calls.terminalMounts.push({ id, root });
@@ -886,7 +886,7 @@ test("a task's own page dispatches every operation on it", async (t) => {
   press(49, "queue-push");
   assert.deepEqual(messages("issue_monitor_queue_push"), [{ kind: "issue_monitor_queue_push", issue_numbers: [49] }]);
   press(49, "launch-agent");
-  assert.deepEqual(fixture.calls.launchWizard, [{ windowId: "win-1", number: 49 }]);
+  assert.deepEqual(fixture.calls.launchWizard, [{ issue: 49 }]);
 });
 
 // AC-10 / T-006: the new row and terminal CSS is Operator tokens only.

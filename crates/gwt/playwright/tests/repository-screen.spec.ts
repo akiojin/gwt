@@ -72,7 +72,12 @@ test.describe("Branches", () => {
     await github.getByRole("button", { name: "Check GitHub" }).click();
     await expect(github.locator("[data-repo-github]")).toHaveCount(4);
     await github.locator('[data-repo-github="feature/dark-theme"]').getByRole("button", { name: "Start here" }).click();
-    await expect.poll(async () => (await sentOf(page, "open_launch_wizard")).map(({ branch_name }) => branch_name)).toEqual(["feature/dark-theme"]);
+    const sheet = page.getByRole("dialog", { name: "Start by hand" });
+    await expect(sheet.getByLabel("Branch")).toHaveValue("feature/dark-theme");
+    await sheet.getByLabel("What to do").fill("Finish the dark theme");
+    await sheet.getByRole("button", { name: "Start", exact: true }).click();
+    await expect.poll(async () => (await sentOf(page, "start_by_hand")).map(({ target, branch, request }) => ({ target, branch, request })))
+      .toEqual([{ target: "one_off", branch: "feature/dark-theme", request: "Finish the dark theme" }]);
     expect(errors, "zero console/page errors").toEqual([]);
   });
 

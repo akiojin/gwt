@@ -144,6 +144,18 @@ fn launch_agent_open_error(client_id: &str, message: impl Into<String>) -> Vec<O
     vec![launch_wizard_open_error(client_id, "Launch Agent", message)]
 }
 
+/// Why a start from the one sheet did not open.
+pub(super) fn start_by_hand_error(
+    client_id: &str,
+    message: impl Into<String>,
+) -> Vec<OutboundEvent> {
+    vec![launch_wizard_open_error(
+        client_id,
+        "Start by hand",
+        message,
+    )]
+}
+
 fn start_work_open_error(client_id: &str, message: impl Into<String>) -> Vec<OutboundEvent> {
     vec![launch_wizard_open_error(client_id, "Start Work", message)]
 }
@@ -8352,7 +8364,8 @@ impl AppRuntime {
                         .map(|profiles| profiles.with_repo_local(Some(open_set.clone().into())));
                 }
                 session.wizard.apply_runtime_context(hydration);
-                let auto_submit = std::mem::take(&mut session.auto_submit_after_runtime_resolution);
+                let auto_submit = std::mem::take(&mut session.auto_submit_after_runtime_resolution)
+                    && session.wizard.error.is_none();
                 self.store_launch_wizard(session);
                 if auto_submit {
                     return self.handle_launch_wizard_action_for_client(
@@ -8384,7 +8397,7 @@ impl AppRuntime {
 /// tried. One that cannot start stays on the list with the reason. Settings
 /// that cannot be read offer nothing, which leaves the launch on the settings
 /// form.
-fn issue_plan_tools(
+pub(super) fn issue_plan_tools(
     project_root: &Path,
     issue_number: u64,
     installed: &[String],

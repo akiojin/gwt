@@ -45,6 +45,9 @@ function taskRow(task, { theme = "", selectable = false, checked = false }) {
   };
 }
 
+// The tasks a person can start by hand, in the order they would start.
+export const startableTasks = tasks => tasks.filter(isWaiting).sort(byRank).slice(0, 60).map(({ number, title }) => ({ number, title }));
+
 // The same words where a task is shown outside the list.
 export function taskState(task) {
   const { mark, help, state, reason, failed } = taskRow(task, {});

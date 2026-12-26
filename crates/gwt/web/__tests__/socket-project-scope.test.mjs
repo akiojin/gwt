@@ -477,7 +477,7 @@ test("ordinary socket reconnect recovers only Knowledge reads sent before discon
     resyncKnowledge: knowledge.resyncKnowledge,
     landedMetric: { clear() {}, request() {} }, worksHost: null,
     clearAgentActivity() {}, clearAgentSchedule() {}, clearAgentSwitch() {},
-    handleLaunchWizardTransportChange() {}, markRunningBranchCleanupsInterrupted() {},
+    handleLaunchWizardTransportChange() {}, startByHand: { connected() {} }, markRunningBranchCleanupsInterrupted() {},
     executionEnvironments: { connectionLost() {}, refreshVisibleAccounts() {} },
     finishedWork: { disconnected() {} },
     requestDecisionCounts() {}, taskScreen: { connected() {} },

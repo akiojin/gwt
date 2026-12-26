@@ -1374,6 +1374,19 @@ pub enum FrontendEvent {
         note_id: String,
         text: String,
     },
+    /// What "Start by hand" can offer now; the reply is
+    /// [`BackendEvent::StartByHandChoices`].
+    LoadStartByHand {
+        request_id: u64,
+        /// The task the tools are read for.
+        #[serde(default)]
+        issue_number: Option<u64>,
+    },
+    /// Start what the sheet says, in one go. It reports as a launch does.
+    StartByHand {
+        #[serde(flatten)]
+        ask: crate::start_by_hand::StartByHandAsk,
+    },
     /// The note the user left for the agent that starts on this task; the
     /// reply is [`BackendEvent::StartNote`].
     LoadStartNote {
@@ -4923,6 +4936,14 @@ pub enum BackendEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    /// Client-scoped reply to [`FrontendEvent::LoadStartByHand`].
+    StartByHandChoices {
+        request_id: u64,
+        #[serde(flatten)]
+        choices: crate::start_by_hand::StartByHandChoices,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// Client-scoped reply to [`FrontendEvent::LoadStartNote`] and
     /// [`FrontendEvent::SaveStartNote`]: the note as it is kept now.
     StartNote {
@@ -6072,6 +6093,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
     BackendEventPolicy::new(
+        "start_by_hand_choices",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
         "start_note",
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
@@ -6469,6 +6495,7 @@ impl BackendEvent {
             BackendEvent::TaskNotes { .. } => "task_notes",
             BackendEvent::TaskNotesChanged {} => "task_notes_changed",
             BackendEvent::TaskNoteReply { .. } => "task_note_reply",
+            BackendEvent::StartByHandChoices { .. } => "start_by_hand_choices",
             BackendEvent::StartNote { .. } => "start_note",
             BackendEvent::MergedChecks { .. } => "merged_checks",
             BackendEvent::SessionFiles { .. } => "session_files",
