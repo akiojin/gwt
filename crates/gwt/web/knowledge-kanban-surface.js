@@ -3,6 +3,7 @@ import { AUTOMATIC_REPORTS_NOTE } from "./control-explanations.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, createIslandContainer, focusElement, mountIsland, placeIslandContainer, projectAutonomyState } from "./react/islands.js";
 import { createFinishedWork, finishedView, resultsView } from "./finished-work.js";
+import { givenUp, startWaitLabel, startWaitsOf, waitsForAnswer } from "./monitor-issues.js";
 import { TASK_GROUPS, looseWork, runNote, selectionView, tasksView } from "./tasks-view.js";
 import { monitorDiagnostic } from "./agent-completion-notifications.js";
 // The Issues window: its cached entries, search and detail requests, the
@@ -158,7 +159,7 @@ const ISSUE_ROW_LAUNCH_NOW_STATES = new Set(["queued", "launch_failed", "agent_f
 // queue *without* starting an agent had no control at all and meant hand-editing
 // issue-monitor.json. Offered only where such a hold exists, so the button never
 // promises a change that cannot happen.
-const ISSUE_ROW_REQUEUE_STATES = new Set(["launch_failed", "agent_failed", "awaiting_measurement", "awaiting_verification"]);
+const ISSUE_ROW_REQUEUE_STATES = new Set(["launch_failed", "agent_failed", "needs_human", "awaiting_measurement", "awaiting_verification"]);
 const ISSUE_ROW_WORK_LANE_VIEWS = Object.freeze({
   closed: Object.freeze({ label: "Done", tone: "done" }),
   remote: Object.freeze({ label: "Remote", tone: "remote" }),
@@ -184,7 +185,7 @@ function issueStopReason(entry) {
 
 function issueLaunchAttemptsExhausted(entry) {
   return entry?.monitor_state === "needs_human" &&
-    /^autonomous launch attempts exhausted \(\d+\/\d+\) with an unchanging failure:/.test(String(entry?.error_message || ""));
+    givenUp(entry.error_message).tries > 0;
 }
 
 function issueLaunchRecovery(entry) {
@@ -311,22 +312,14 @@ function legacyMonitorExclusionReason(entry) {
     ? "This exclusion was reported by an older monitor. Refresh to confirm queue membership." : "";
 }
 
-function issueStartWaitLabel(wait) {
-  if (!wait?.message) return "";
-  const until = new Date(wait.until || "");
-  if (Number.isNaN(until.getTime())) return wait.message;
-  const time = until.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
-  return `${wait.message} Next try: ${time}.`;
-}
-
 function issueRowFacts({ entry, work, attention, primary, localLive = null }) {
   const items = [];
   if (issueEntryStateKey(entry) === "closed" && primary.key !== "issue:closed") {
     items.push({ kind: "chip", key: "closed", label: "Closed" });
   }
   // Every gate holding a queued Issue, the ones about the Issue itself first.
-  const startWaits = Array.isArray(entry?.start_waits) ? entry.start_waits.filter((wait) => wait?.message) : [];
-  const exclusion = legacyMonitorExclusionReason(entry) || issueStartWaitLabel(startWaits[0]) ||
+  const startWaits = startWaitsOf(entry);
+  const exclusion = legacyMonitorExclusionReason(entry) || startWaitLabel(startWaits[0]) ||
     String(entry?.exclusion_reason || "").trim() ||
     (primary.key === "monitor:source_excluded" ? "Source trust review is required before automatic launches." : "");
   const stopReason = issueStopReason(entry);
@@ -345,7 +338,7 @@ function issueRowFacts({ entry, work, attention, primary, localLive = null }) {
       : steeringReason || entry?.review_attention?.reason || entry?.readiness_diagnosis || failureReason || exclusion || attentionReason);
   if (reason) {
     const title = reason === exclusion && startWaits.length > 1
-      ? startWaits.map(issueStartWaitLabel).join("\n") : "";
+      ? startWaits.map(startWaitLabel).join("\n") : "";
     items.push({ kind: "reason", key: "reason", label: reason, ...(title ? { title } : {}) });
   }
   // The Issues the agent of this one works on too.
@@ -429,6 +422,7 @@ function issueRowActionOrder({ entry, work, attention, inlineWindow, surfaceWind
     case "released":
       return { order: ["cleanup-work", "resume-work", "continue-work", "configure-issue"] };
     case "needs_human":
+      return { order: ["requeue-issue", "continue-work", "resume-work", "configure-issue", "cleanup-work"] };
     case "launching":
     case "launched":
       return { order: ["continue-work", "resume-work", "configure-issue", "cleanup-work"] };
@@ -471,7 +465,7 @@ function issueRowActionAvailable(action, { entry, work, queue, inlineWindow, sur
     case "queue-remove":
       return Boolean(Number.isFinite(entry?.queue_position));
     case "requeue-issue":
-      return ISSUE_ROW_REQUEUE_STATES.has(monitor?.state);
+      return ISSUE_ROW_REQUEUE_STATES.has(monitor?.state) && entry?.waits_for_answer !== true;
     case "configure-issue":
       return Boolean(monitor);
     case "move-up":
@@ -824,6 +818,13 @@ export function createKnowledgeKanbanSurface({
   openDecisions = () => {},
   askProjectManager = () => {},
   openTheme = () => {},
+  // Opens the task of an issue; false when nobody worked on it yet, which is
+  // all that `probe` asks.
+  openTask = () => false,
+  // The conversation of an agent that works on no issue.
+  openLoneAgent = () => {},
+  // The model that an agent's window was measured to run on.
+  agentModel = () => null,
   openSpec = () => {},
   // (iso) => { text, title }: a time as the other screens write it.
   formatTime = value => ({ text: value, title: value }),
@@ -1419,6 +1420,17 @@ export function createKnowledgeKanbanSurface({
 
 
 
+      // A shortcut chooses the view of the Tasks screen, open or about to open.
+      let openingViewMode = "list";
+      function showTasksView(viewMode) {
+        openingViewMode = viewMode;
+        for (const [windowId, state] of knowledgeBridgeStateMap) {
+          if (state.kind !== "issue" || state.viewMode === viewMode) continue;
+          state.viewMode = viewMode;
+          issueWindowViewModel.update(() => ({ windowId }));
+        }
+      }
+
       function ensureKnowledgeBridgeState(windowId, knowledgeKind) {
         if (!knowledgeBridgeStateMap.has(windowId)) {
           knowledgeBridgeStateMap.set(windowId, {
@@ -1431,7 +1443,7 @@ export function createKnowledgeKanbanSurface({
             // the default; split lays the running Issues out as detail +
             // terminal pairs. `expandedPairs` remembers which pairs the user
             // grew (T-005) so a data refresh does not shrink them back.
-            viewMode: "list",
+            viewMode: openingViewMode,
             issueDetailView: "issue",
             previewHidden: true,
             expandedPairs: new Set(),
@@ -2536,6 +2548,7 @@ export function createKnowledgeKanbanSurface({
           schedulerModel.read().reviewAttention.byIssue[entry.number] ?? null, human_attention:
           schedulerModel.read().humanAttention.byIssue[entry.number] ?? null,
           steering_attention: schedulerModel.read().steeringAttention.byIssue[entry.number] ?? null,
+          waits_for_answer: waitsForAnswer(schedulerModel.read().status, entry.number),
           state: live.issue.state ?? entry.state, monitor_state: live.state,
           exclusion_reason: live.exclusion_reason ?? null, start_waits: live.start_waits ?? [], dependency: live.dependency ?? null, blocked_by_owner: live.blocked_by_owner ?? null };
         const diagnosis = live?.error_message;
@@ -2735,6 +2748,11 @@ export function createKnowledgeKanbanSurface({
         const element = windowMap.get(windowId);
         focusElement(element?.querySelector(`.knowledge-row[data-issue-number="${state.selectedNumber}"] .knowledge-row-select`)
           || element?.querySelector(".knowledge-search"));
+      }
+
+      // The list again, as the person left it.
+      function showTaskList() {
+        for (const [windowId, state] of knowledgeBridgeStateMap) if (state.drawing && !state.previewHidden && state.viewMode !== "split") closeIssuePreview(windowId, state);
       }
 
       function issueDetailAgent(target) {
@@ -2955,10 +2973,38 @@ export function createKnowledgeKanbanSurface({
           : "No agent is running for this issue." };
       }
 
+      // Everything that holds a queued task, or what comes next when nothing
+      // does (scheduler FR-072). Gates the row has no code for come first.
+      function issuePlaceWaits(entry, next) {
+        const waits = startWaitsOf(entry), held = queuedIssueWaitReason(entry)?.text;
+        if (!waits.length) return [held || next];
+        const drain = schedulerModel.read().status?.drain ? held : "";
+        return [...new Set([drain, ...waits.map(wait => wait.code === "not_ready" && wait.detail
+          ? `${startWaitLabel(wait)} ${wait.detail}` : startWaitLabel(wait))])].filter(Boolean);
+      }
+
+      // Where a task that did not begin stands: its turn, why it waits, and the
+      // tasks next to it in the queue.
+      function issuePlaceView(windowId, { entry, queue, state }) {
+        if (!queue) {
+          return issueListGroupForEntry(entry, windowId) === "backlog"
+            ? { title: "Not in the queue yet", waits: ["The PM decides when it joins the queue. If it is urgent, add it here."], near: [] } : null;
+        }
+        const queued = canonicalQueuedKnowledgeEntries(state), first = queue.index === 0;
+        const from = Math.max(0, Math.min(queue.index - 1, queued.length - 3));
+        return {
+          title: first ? "Next to start" : `${queue.index + 1} in line to start`,
+          waits: issuePlaceWaits(entry, first ? "It starts as soon as a place is free."
+            : "It starts once the tasks before it have started and a place is free."),
+          near: queued.length < 2 ? [] : queued.slice(from, from + 3).map((item, index) =>
+            ({ number: item.number, title: issueDetailEntry(state, item.number)?.title || "", position: from + index + 1, current: item.number === entry.number })),
+        };
+      }
+
       function issueDetailView(windowId, state, { agentPreview, notice }) {
         if (agentPreview && state.previewHidden === true) return { view: { hidden: true } };
         const { detail } = state;
-        const shell = { tab: agentPreview ? state.issueDetailView : null, notice };
+        const shell = { tab: agentPreview ? state.issueDetailView : null, notice, begun: agentPreview && openTask(state.selectedNumber, { probe: true }) };
         const output = agentPreview && state.issueDetailView === "output";
         if (!output && !detail) return { view: { ...shell, waiting: state.detailLoading ? "Loading detail" : "Select an Issue" } };
         // The output follows the selection, which is ahead of a detail on its way.
@@ -2974,7 +3020,7 @@ export function createKnowledgeKanbanSurface({
         return { context, view: { ...shell, issue: {
           number,
           ...issueDetailHeaderView(context, detail, at),
-          wait: context.queue ? queuedIssueWaitReason(entry)?.text : "",
+          place: open ? issuePlaceView(windowId, context) : null,
           failure: issueDetailFailure(entry, context.work, context.localLive),
           acceptance: { items: criteria, done: criteria.filter(item => item.done).length, total: criteria.length },
           ...issueDetailBodyView(context, detail, at),
@@ -3014,6 +3060,8 @@ export function createKnowledgeKanbanSurface({
           answerOnHome: () => openDecisions(),
           askPm: () => askProjectManager({ number: number(), title: drawing.context.entry.title }),
           openTheme: theme => openTheme(theme),
+          openIssue: issue => openTask(issue) || requestKnowledgeDetail(windowId, "issue", issue),
+          openTask: tab => openTask(number(), { terminal: tab === "terminal" }),
           openSpec: id => openSpec(id, number()),
           draft: (field, value) => setIssueDraft(state(), field, number(), value),
           // Focus goes to the field, or to the answer that changes nothing.
@@ -3098,8 +3146,9 @@ export function createKnowledgeKanbanSurface({
       }
 
       // The open Issue, and its mark in the list. The list itself is not worked
-      // out again.
-      function issueWindowDetail(windowId, state, notice = null) {
+      // out again. It hides the list, so a failed read is told here as well.
+      function issueWindowDetail(windowId, state) {
+        const notice = state.error ? { label: "Issue load failed", key: issueWindowErrorKey(windowId), message: state.error } : null;
         const agentPreview = state.viewMode !== "split";
         const { view, context } = issueDetailView(windowId, state, { agentPreview, notice });
         state.drawing.context = context;
@@ -3377,6 +3426,8 @@ export function createKnowledgeKanbanSurface({
 
 
 
+      const onReview = (entry, target) => Boolean((agentActivityModel?.read().byIssue[entry.number] || []).find(agent => agent.window_id === target.id)?.review_dispatch);
+
       // One task of the list, from its Issue, its Work and the agents on it.
       function issueTask(entry, windows) {
         const local = issueHasLocalAgent(entry);
@@ -3396,7 +3447,8 @@ export function createKnowledgeKanbanSurface({
           number: entry.number, title: entry.title || `Issue #${entry.number}`, group, position: entry.queue_position ?? null,
           idle: group === "active" && statuses.length > 0 && !statuses.some(status => ["running", "starting"].includes(status)),
           movable: issueQueueMovable(issueQueueColumn(entry, work, local)),
-          who: [...new Set(agents.map(target => windowRoleBadgeLabel?.(target) || target.agent_id || "Agent"))],
+          who: [...new Set(agents.map(target => [windowRoleBadgeLabel?.(target) || target.agent_id || "Agent",
+            onReview(entry, target) && "Review", agentModel(target.id)].filter(Boolean).join(" · ")))],
           reason: fact("reason") || (wait?.scope === "issue" ? wait.text : "") || cause,
           notes: ["queue-priority", "bundle", "recovery", "elsewhere", "recorded", "closed"]
             .map(key => ({ key, text: fact(key) || (key === "recorded" && primary.key === "work:recorded" ? primary.label : "") }))
@@ -3463,8 +3515,8 @@ export function createKnowledgeKanbanSurface({
         const change = apply => (...values) => { apply(...values); issueWindowViewModel.update(() => ({ windowId })); };
         const openNotice = (key, report) => { if (key && !openSurfaceNotice(key)) { report(); openSurfaceNotice(key); } };
         return {
-          open: number => requestKnowledgeDetail(windowId, state.kind, number),
-          openTheme, openShell, openReports, openWindow,
+          open: number => openTask(number) || requestKnowledgeDetail(windowId, state.kind, number),
+          openTheme, openShell, openReports, openWindow, openLoneAgent,
           closeWindow: id => send({ kind: "close_window", id }),
           create: () => openNewIssue(),
           openSettings: () => document.dispatchEvent(new document.defaultView.CustomEvent("settings:open", { detail: { section: "issues" } })),
@@ -3849,7 +3901,7 @@ export function createKnowledgeKanbanSurface({
           if (matchesLoadRequest) {
             state.error = startedQueuedRefresh ? "" : event.message;
           } else {
-            state.error = event.message;
+            state.error = state.detailError = event.message;
           }
           state.searching = false;
           state.detailLoading = false;
@@ -3873,6 +3925,9 @@ export function createKnowledgeKanbanSurface({
               return;
             }
           }
+          // The issue that could not be read has been read now.
+          if (state.detailError && state.error === state.detailError) state.error = "";
+          state.detailError = "";
           previousNumber = state.selectedNumber;
           const matchesLoadRequest =
             !event.request_id || event.request_id === state.loadRequestId;
@@ -3960,8 +4015,7 @@ export function createKnowledgeKanbanSurface({
         }
         try {
           if (detailOnly) {
-            drawIssueWindow(state, { ...issueWindowDetail(windowId, state, state.error
-              ? { label: "Issue load failed", key: issueWindowErrorKey(windowId), message: state.error } : null),
+            drawIssueWindow(state, { ...issueWindowDetail(windowId, state),
               focusDetail: (state.drawing.view.focusDetail || 0) + (focusPreview ? 1 : 0) });
           } else renderIssueKnowledgeBridge(windowId, state);
           if (state.renderError) {
@@ -3976,7 +4030,12 @@ export function createKnowledgeKanbanSurface({
         }
       });
 
+      // Whether the issue is closed or its change is in, as far as the lists know.
+      const isFinished = number => [...knowledgeBridgeStateMap.values()].some(state => state.kind === "issue"
+        && (state.baseEntries || state.entries || []).some(entry => entry.number === number && issueQueueColumn(entry) === "done"));
+
       return {
+        isFinished,
         schedulerModel,
         knowledgeBridgeStateMap,
         issueContextForNumber,
@@ -3988,6 +4047,7 @@ export function createKnowledgeKanbanSurface({
         resumeKnowledgeEventRefresh,
         scheduleKnowledgeSearch,
         requestKnowledgeDetail,
+        showTaskList,
         knowledgeDetailRequestMatches,
         renderKnowledgeBridge,
         renderAllKnowledgeBridgeWindows,
@@ -4004,5 +4064,6 @@ export function createKnowledgeKanbanSurface({
         scheduleSchedulerProjectionRefresh,
         handleKnowledgeTransportChange,
         refreshVisibleKnowledgeWindows,
+        showTasksView,
       };
 }

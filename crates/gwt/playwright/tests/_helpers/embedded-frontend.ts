@@ -40,6 +40,8 @@ const ROOT_MODULES = new Set([
   "task-screen.js",
   "task-conversation.js",
   "task-sessions.js",
+  "task-answers.js",
+  "composer-files.js",
   "side-list.js",
   "all-notices.js",
   "notice-list.js",
@@ -47,6 +49,7 @@ const ROOT_MODULES = new Set([
   "finished-work.js",
   "needs-you.js",
   "chat-notices.js",
+  "pm-notices.js",
   "home-tasks.js",
   "home-tasks-model.js",
   "attachment-upload.js",
@@ -107,6 +110,7 @@ const ROOT_MODULES = new Set([
   "focus-trap.js",
   "startup-metrics.js",
   "hotkey.js",
+  "shortcuts.js",
   "index-settings-panel.js",
   // SPEC-3431 FR-026 — PM settings panel.
   "pm-settings-panel.js",
@@ -144,12 +148,15 @@ const ROOT_MODULES = new Set([
   // SPEC #2780 — Release Notes window opened from #app-version label.
   "release-notes-window.js",
   "bug-report.js",
+  "guide.js",
   "developer-mode.js",
   "team-settings.js",
+  "pm-overview.js",
   // SPEC-2809 — Console window per-kind tab live tail.
   // SPEC-3064 Phase 3 (E4) — Settings windows surface.
   "settings-surface.js",
   "project-hooks.js",
+  "project-memory.js",
   "socket-receive-dispatcher.js",
   "ui-state-store.js",
   // Issue #3365 — render-key exception safety + degradation banner.

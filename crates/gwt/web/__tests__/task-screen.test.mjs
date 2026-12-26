@@ -19,11 +19,11 @@ function page({ windows = [agentWindow("w1")], inbox = {}, answer = "sent" } = {
   const screen = createTaskScreen({
     document, project: "p",
     read: () => ({ projectKey: "p", catalog: { appState: { tabs: [{ project_key: "p", workspace: { windows: model.read().windows } }] } },
-      activity: { agents: [] }, roster: { members: [] }, telemetry: {}, inbox: model.read().inbox }),
+      activity: { agents: [] }, roster: { members: [] }, telemetry: {}, inbox: model.read().inbox, status: model.read().status }),
     sources: [model],
     send: message => { sent.push(message); return answer; },
     openTerminal: request => { terminals.push(request); return () => calls.push(`back ${request.id}`); },
-    onStop: (...args) => calls.push(["stop", ...args]), onOpen: () => calls.push("open"), onOpenIssue: number => calls.push(`issue ${number}`), onOpenDecisions: () => calls.push("decisions"), onBack: () => calls.push("list"),
+    onStop: (...args) => calls.push(["stop", ...args]), onOpen: () => calls.push("open"), onOpenIssue: number => calls.push(`issue ${number}`), onOpenTheme: number => calls.push(`theme ${number}`), onBack: () => calls.push("list"),
   });
   const host = document.createElement("section");
   document.body.appendChild(host);
@@ -118,27 +118,41 @@ test("the question a task waits with is answered under its conversation", () => 
   assert.equal(box(), null);
   notes({ question, error: "The messages could not be read." });
   assert.match(box().textContent, /Which tab comes first\?/);
-  assert.ok(box().querySelector('[data-option="1"]').classList.contains("primary"), "the recommended one leads");
-  at.click('[data-action="open-decisions"]');
-  assert.equal(at.calls.at(-1), "decisions");
-  at.click('[data-option="1"]');
+  assert.match(box().querySelector('[data-home-option="1"]').textContent, /Recommended/);
+  at.click('[data-home-option="1"]');
   const { request_id, ...sent } = asked()[0];
   assert.deepEqual(sent, { kind: "answer_decision", id: "p", decision_id: "d1", answer: "2. Logs" });
-  assert.equal(box().querySelector('[data-option="0"]').disabled, true);
+  assert.equal(box().querySelector('[data-home-option="0"]').disabled, true);
   at.screen.receive({ kind: "task_notes_changed" });
   notes({ question });
-  assert.equal(box().querySelector('[data-option="0"]').disabled, true, "a read meanwhile lets nothing be answered twice");
+  assert.equal(box().querySelector('[data-home-option="0"]').disabled, true, "a read meanwhile lets nothing be answered twice");
   assert.equal(at.screen.receive({ kind: "decision_result", id: "elsewhere", request_id, decision_id: "d1", ok: true }), false);
   assert.ok(box());
   assert.equal(result({ ok: false, error: "Answered already." }), true);
   assert.match(box().querySelector('[role="alert"]').textContent, /Answered already\./);
   notes({ error: "gwt is busy." });
   assert.match(box().querySelector('[role="alert"]').textContent, /Answered already\./, "a read that failed does not take the question away");
-  at.click('[data-option="0"]');
+  at.click("[data-home-defer]");
+  const later = at.asked("defer_decision")[0];
+  assert.deepEqual(later, { kind: "defer_decision", id: "p", request_id: later.request_id, decision_id: "d1" });
+  at.screen.receive({ kind: "decision_result", id: "p", request_id: later.request_id, decision_id: "d1", action: "defer", ok: true });
+  assert.match(box().querySelector(".need-pill").textContent, /Decide later/, "a question for later stays with its task");
+  at.click('[data-home-option="0"]');
   assert.equal(result({ ok: true }), true);
   assert.equal(box(), null);
   notes({ question });
   assert.equal(box(), null, "a reply from before the answer does not ask again");
+  assert.match(at.host.querySelector("[data-answered]").textContent, /Which tab comes first\?Your answer: Issue/);
+  at.click('[data-action="take-back"]');
+  const undo = at.asked("reopen_decision")[0];
+  assert.deepEqual(undo, { kind: "reopen_decision", id: "p", request_id: undo.request_id, decision_id: "d1" });
+  const undone = extra => at.screen.receive({ kind: "decision_result", id: "p", request_id: at.asked("reopen_decision").at(-1).request_id, decision_id: "d1", action: "reopen", ...extra });
+  assert.equal(undone({ ok: false, error: "A newer question asks this now." }), true);
+  assert.match(at.host.querySelector("[data-answered]").textContent, /A newer question asks this now\./);
+  at.click('[data-action="take-back"]');
+  undone({ ok: true });
+  notes({ question });
+  assert.ok(box(), "the question waits again");
   at.close();
 });
 
@@ -182,6 +196,18 @@ test("a task that could not start goes back into the queue from here", () => {
   at.close();
 });
 
+test("a task gwt gave up is put back from here, and one that only waits says for what", () => {
+  const at = page({ windows: [], inbox: { 8: { state: "needs_human", error_message: "autonomous attempts exhausted (3/3): The disk is full.", issue: { state: "open" } } } });
+  at.screen.open(8);
+  at.screen.setHost(at.host);
+  const said = at.host.querySelector("[data-task-failure]");
+  assert.match(said.textContent, /^Waiting for youThe disk is full\.gwt tried it 3 times/);
+  assert.equal(said.querySelector('[data-action="retry"]').textContent, "Put it back in the queue");
+  at.click('[data-action="retry"]');
+  assert.deepEqual(at.asked("issue_monitor_requeue"), [{ kind: "issue_monitor_requeue", issue_number: 8 }]);
+  at.close();
+});
+
 test("the agent shortcut begins with that agent's terminal, once", () => {
   const at = page({ windows: [agentWindow("w1"), agentWindow("w2", { agent_id: "codex" })] });
   at.screen.open(7, { windowId: "w2", terminal: true });
@@ -206,5 +232,156 @@ test("a link to one of a task's agents begins with that agent", () => {
   at.screen.open(7, { windowId: "w2" });
   assert.equal(at.host.querySelector("textarea").getAttribute("aria-label"), "Message to Codex");
   assert.equal(at.host.querySelector("h1").textContent, "#7Output tabs");
+  at.close();
+});
+
+const settle = () => new Promise(resolve => setTimeout(resolve));
+function type(at, selector, value) {
+  const node = at.host.querySelector(selector);
+  assert.ok(node, selector);
+  const props = node[Object.keys(node).find(key => key.startsWith("__reactProps$"))];
+  props.onChange({ target: { value } });
+}
+const press = (at, selector) => { const node = at.host.querySelector(selector); node[Object.keys(node).find(key => key.startsWith("__reactProps$"))].onSubmit({ preventDefault() {} }); };
+
+test("a person answers what agents wrote to each other, and keeps the words that did not arrive", async () => {
+  const at = page();
+  at.screen.open(7);
+  at.screen.setHost(at.host);
+  at.screen.receive(reply(at.asked("load_session_history")[0]));
+  at.screen.receive({ kind: "task_notes", request_id: at.asked("load_task_notes")[0].request_id, issue_number: 7, entries: [
+    { id: "n1", kind: "question", origin_agent_name: "Codex", title: "Which color?", body: "Blue?", related_owners: ["#7"], created_at: "2026-12-25T01:01:00Z" }] });
+  at.click("[data-note] > button");
+  await settle();
+  type(at, "[data-note] textarea", "Green");
+  await settle();
+  press(at, "[data-note] form");
+  const asked = () => at.asked("reply_to_task_note");
+  assert.deepEqual([asked()[0].issue_number, asked()[0].note_id, asked()[0].text], [7, "n1", "Green"]);
+  at.screen.connected();
+  await settle();
+  assert.match(at.host.querySelector("[data-note] [role=alert]").textContent, /connection was lost/);
+  assert.equal(at.host.querySelector("[data-note] textarea").value ?? "Green", "Green");
+  press(at, "[data-note] form");
+  assert.equal(at.screen.receive({ kind: "task_note_reply", request_id: asked()[1].request_id, issue_number: 7 }), true);
+  await settle();
+  assert.equal(at.host.querySelector("[data-note] [role=alert]"), null);
+  assert.equal(at.host.querySelector("[data-action=reply]").disabled, true, "the field is empty again");
+  at.close();
+});
+
+test("a merged task lists what is left to check, and takes the person's own answer", async () => {
+  const waits = { state: "awaiting_verification", issue: { state: "open", title: "List" } };
+  const at = page({ windows: [], inbox: { 7: waits } });
+  assert.equal(at.screen.has(7), true, "a task that only waits has a screen too");
+  at.screen.open(7);
+  assert.equal(at.asked("load_merged_checks").length, 0);
+  at.screen.setHost(at.host);
+  const asked = () => at.asked("load_merged_checks");
+  assert.deepEqual(asked().map(message => message.issue_number), [7]);
+  const checks = extra => [{ id: "AC-2", text: "Reads well", by: "user", done: false, ...extra }, { id: "AC-3", text: "Opens on Windows", by: "other_computer", verifier: "the office PC", done: false }];
+  const answer = (index, list, extra = {}) => at.screen.receive({ kind: "merged_checks", request_id: asked()[index].request_id, issue_number: 7, tasks: list ? [{ issue_number: 7, title: "List", checks: list }] : [], ...extra });
+  answer(0, checks());
+  const rows = () => [...at.host.querySelectorAll("[data-check] small:first-of-type")].map(node => node.textContent);
+  assert.equal(at.host.querySelector("[data-merged-checks]").dataset.mergedChecks, "2");
+  assert.deepEqual(rows(), ["You check this", "Checked on another computer · the office PC"]);
+  assert.equal(at.host.querySelectorAll("[data-action=check-works]").length, 1, "only the person's own check is answered here");
+
+  at.click("[data-action=check-fails]");
+  await settle();
+  type(at, "[data-check] textarea", "The text is cut off.");
+  await settle();
+  press(at, "[data-check] form");
+  const { request_id, ...report } = at.asked("report_merged_check")[0];
+  assert.deepEqual(report, { kind: "report_merged_check", issue_number: 7, criterion_id: "AC-2", text: "Reads well", works: false, note: "The text is cut off." });
+  at.screen.receive({ kind: "pane_send_result", request_id, ok: false, error: "No Project Manager is running." });
+  await settle();
+  assert.match(at.host.querySelector("[data-check] [role=alert]").textContent, /No Project Manager/);
+  press(at, "[data-check] form");
+  at.screen.receive({ kind: "pane_send_result", request_id: at.asked("report_merged_check")[1].request_id, ok: true });
+  await settle();
+  assert.match(rows()[0], /does not work/);
+  assert.equal(at.host.querySelector("[data-action=check-works]"), null);
+
+  at.screen.receive({ kind: "task_notes_changed" });
+  answer(1, null, { error: "The checks could not be read." });
+  assert.equal(rows().length, 2, "a read that failed takes nothing away");
+  at.screen.receive({ kind: "task_notes_changed" });
+  answer(2, checks({ evidence: "Fixed in PR 12." }));
+  await settle();
+  assert.ok(at.host.querySelector("[data-action=check-works]"), "after a new result the person looks again");
+  at.screen.receive({ kind: "task_notes_changed" });
+  answer(3, checks({ done: true }));
+  assert.equal(at.host.querySelector("[data-merged-checks]").dataset.mergedChecks, "1");
+  at.model.update(state => ({ ...state, inbox: { 7: { ...waits, state: "merged" } } }));
+  at.flush();
+  assert.equal(at.host.querySelector("[data-merged-checks]"), null);
+  at.close();
+});
+
+test("an agent that was started by hand has the same screen without an issue", () => {
+  const at = page({ windows: [agentWindow("w1", { linked_issue_number: null }), agentWindow("w2")] });
+  assert.deepEqual([at.screen.has(null, "w1"), at.screen.has(null, "gone")], [true, false]);
+  at.screen.open(null, { title: "Try the new parser", windowId: "w1" });
+  at.screen.setHost(at.host);
+  assert.equal(at.host.querySelector("h1").textContent, "Try the new parser");
+  assert.equal(at.host.querySelectorAll('[data-action="open-issue"]').length, 0);
+  assert.deepEqual([at.asked("load_session_history").length, at.asked("load_task_notes").length], [1, 0]);
+  at.screen.receive(reply(at.asked("load_session_history")[0]));
+  at.model.update(state => ({ ...state, windows: [agentWindow("w2")] }));
+  at.flush();
+  assert.match(at.host.querySelector("[data-message]").textContent, /Done\./, "what was said stays when the window is closed");
+  at.screen.open(7);
+  assert.equal(at.host.querySelector("h1").textContent, "Issue #7");
+  at.close();
+});
+
+test("a task is stopped as a whole and follows what the scheduler says about it", () => {
+  const at = page(), asked = () => at.asked("stop_task"), stops = task_stops => { at.model.update(state => ({ ...state, status: { task_stops } })); at.flush(); };
+  at.screen.open(7);
+  at.screen.setHost(at.host);
+  stops([{ issue_number: 7, state: "not_saved", detail: "The turn ended without a commit." }]);
+  assert.match(at.host.querySelector("[data-stop=not_saved]").textContent, /did not save its work.*without a commit/);
+  at.click("[data-action=stop-now]");
+  assert.deepEqual(asked()[0], { kind: "stop_task", request_id: asked()[0].request_id, issue_number: 7, how: "now" });
+  assert.equal(at.host.querySelector("[data-action=stop-now]").disabled, true);
+  assert.equal(at.screen.receive({ kind: "stop_task_result", request_id: -1, issue_number: 7 }), false);
+  at.screen.receive({ kind: "stop_task_result", request_id: asked()[0].request_id, issue_number: 7, error: "No agent works on this task any more." });
+  assert.match(at.host.querySelector('[data-stop] [role="alert"]').textContent, /No agent works/);
+  stops([{ issue_number: 7, state: "stopped", by: "project_manager", at: "2026-12-25T01:00:00Z", reason: "Wrong order", saved_commit: "0123456789abcdef" }, { issue_number: 8, state: "saving" }]);
+  assert.match(at.host.querySelector("[data-stop=stopped]").textContent, /The Project Manager stopped this task at .* “Wrong order”Its work is saved in 0123456789\./);
+  at.click("[data-action=put-back]");
+  assert.deepEqual(at.asked("issue_monitor_queue_push"), [{ kind: "issue_monitor_queue_push", issue_numbers: [7] }]);
+  at.close();
+});
+
+test("what is written in a finished task becomes the next task, once", () => {
+  const at = page({ windows: [agentWindow("w1", { status: "stopped" })], inbox: { 7: { state: "merged", issue: { title: "Tidy", state: "open" } } } });
+  const asked = () => at.asked("add_follow_up_task"), form = () => at.host.querySelector("[data-follow-up]");
+  at.screen.open(7);
+  at.screen.setHost(at.host);
+  assert.equal(at.host.querySelectorAll("[data-action=send]").length, 0, "the agent before gets nothing more");
+  const write = text => { const box = form().querySelector("textarea"); box.value = text; box.dispatchEvent(new window.Event("input", { bubbles: true })); };
+  const submit = () => form().dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+  submit();
+  assert.deepEqual(asked(), [], "nothing is made of nothing");
+  write("Say it on the phone too.");
+  submit();
+  submit();
+  assert.deepEqual(asked(), [{ kind: "add_follow_up_task", request_id: asked()[0].request_id, issue_number: 7, text: "Say it on the phone too." }]);
+  const answer = extra => at.screen.receive({ kind: "follow_up_task_result", request_id: asked().at(-1).request_id, issue_number: 7, ...extra });
+  assert.equal(answer({ message: "No new task was made: offline" }), true);
+  assert.match(form().textContent, /No new task was made: offline/);
+  assert.equal(form().querySelector("textarea").value, "Say it on the phone too.", "the text is kept");
+  submit();
+  at.screen.connected();
+  assert.match(form().textContent, /The connection to gwt was lost/);
+  submit();
+  answer({ created: 12, title: "Say it on the phone too", message: "It is under no theme: offline." });
+  assert.match(form().textContent, /Added #12 Say it on the phone tooIt is under no theme/);
+  assert.equal(form().querySelector("textarea").value, "");
+  assert.equal(at.asked("list_issue_monitor").length, 1);
+  at.click("[data-action=open-follow-up]");
+  assert.ok(at.calls.includes("issue 12"));
   at.close();
 });

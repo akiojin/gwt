@@ -457,6 +457,22 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::ResumeWorkspaceAgent { session_id, .. } => {
             FrontendUserActionLog::new("resume_workspace_agent", "workspace").target(session_id)
         }
+        FrontendEvent::ReplyToTaskNote { issue_number, .. } => {
+            FrontendUserActionLog::new("reply_to_task_note", "workspace")
+                .target(issue_number.to_string())
+        }
+        FrontendEvent::ReportMergedCheck {
+            issue_number,
+            works,
+            ..
+        } => FrontendUserActionLog::new("report_merged_check", "workspace")
+            .target(issue_number.to_string())
+            .mode(if *works { "works" } else { "fails" }),
+        FrontendEvent::StageSessionFiles {
+            session_id, files, ..
+        } => FrontendUserActionLog::new("stage_session_files", "workspace")
+            .target(session_id)
+            .mode(files.len().to_string()),
         FrontendEvent::ContinueSession {
             operation_id,
             session_id,
@@ -724,6 +740,16 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
                 gwt::user_hooks::UserHookChange::Remove { .. } => "remove",
             })
         }
+        // The text of a memory never enters the action log.
+        FrontendEvent::ProjectMemory { change, .. } => {
+            use gwt_core::project_memory::MemoryChange;
+            FrontendUserActionLog::new("project_memory", "settings").mode(match change {
+                None => "list",
+                Some(MemoryChange::Edit { .. }) => "edit",
+                Some(MemoryChange::Forget { .. }) => "forget",
+                Some(MemoryChange::Restore(_)) => "restore",
+            })
+        }
         FrontendEvent::GetBoardAuthStatus => {
             FrontendUserActionLog::new("get_board_auth_status", "settings")
         }
@@ -766,6 +792,9 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         }
         FrontendEvent::OwnMachines { request, .. } => {
             FrontendUserActionLog::new("own_machines", "settings").mode(request.name())
+        }
+        FrontendEvent::StandingInstructions { request, .. } => {
+            FrontendUserActionLog::new("standing_instructions", "settings").mode(request.name())
         }
         FrontendEvent::GetMachineSettings => {
             FrontendUserActionLog::new("get_machine_settings", "settings")
@@ -870,6 +899,19 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::SetSchedulerAutonomousMode { enabled } => {
             FrontendUserActionLog::new("set_issue_monitor_autonomous_mode", "issue_monitor")
                 .mode(if *enabled { "on" } else { "off" })
+        }
+        FrontendEvent::SetUpdateHours { hours } => {
+            FrontendUserActionLog::new("set_update_hours", "update").mode(match hours {
+                gwt::update_settings::UpdateHours::Any => "any",
+                gwt::update_settings::UpdateHours::Night => "night",
+            })
+        }
+        FrontendEvent::SetProjectMark { mark } => {
+            FrontendUserActionLog::new("set_project_mark", "project").mode(if mark.is_some() {
+                "own"
+            } else {
+                "automatic"
+            })
         }
         FrontendEvent::SetAutoApplyUpdates { enabled } => {
             FrontendUserActionLog::new("set_auto_apply_updates", "update").mode(if *enabled {
@@ -985,7 +1027,9 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         | FrontendEvent::LoadSessionHistory { .. }
         | FrontendEvent::LoadSessionWork { .. }
         | FrontendEvent::LoadTaskNotes { .. }
+        | FrontendEvent::LoadMergedChecks { .. }
         | FrontendEvent::LoadDecisionCounts { .. }
+        | FrontendEvent::LoadPmOverview { .. }
         | FrontendEvent::LoadFinishedWork { .. }
         | FrontendEvent::LoadThemes { .. }
         | FrontendEvent::Repository { .. }

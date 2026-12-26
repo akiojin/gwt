@@ -13,7 +13,7 @@
 
 use std::path::{Path, PathBuf};
 
-use gwt_config::{PerfConfig, Settings};
+use gwt_config::{OpenScreen, PerfConfig, Settings, WorktreeCleanupMode};
 use serde::{Deserialize, Serialize};
 
 use crate::{agent_names::TraitSpeed, protocol::BackendEvent};
@@ -36,6 +36,9 @@ pub struct MachineSettingsChange {
     /// Where new projects are put, or an empty string for Automatic.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub projects_folder: Option<String>,
+    /// What gwt shows when it is opened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_screen: Option<OpenScreen>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub measurement_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -53,6 +56,11 @@ pub struct MachineSettingsChange {
     /// press gets here: no Project Manager operation takes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paid_speed_allowed: Option<bool>,
+    /// What happens to the worktree of a completed task, for every project
+    /// without a choice of its own (worktree-cleanup FR-022). Only the
+    /// person's own press gets here: no Project Manager operation takes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_cleanup: Option<WorktreeCleanupMode>,
     /// The person has read that agents are no longer registered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registration_notice_read: Option<bool>,
@@ -224,6 +232,18 @@ fn folder_note(folder: &Path, home: Option<&Path>) -> Option<String> {
         })
 }
 
+/// The address that opening gwt shows, from the address of its Home. Read when
+/// gwt is opened, so an unreadable config opens Home.
+///
+/// Only the browser knows its last screen, so Home gets the question.
+pub fn open_url(config: &Path, home_url: &str) -> String {
+    let last = load(config).is_ok_and(|settings| settings.open_screen == OpenScreen::Last);
+    if !last {
+        return home_url.to_string();
+    }
+    format!("{}/?view=last", home_url.trim_end_matches('/'))
+}
+
 fn load(path: &Path) -> Result<Settings, MachineSettingsError> {
     if !path.exists() {
         return Ok(Settings::default());
@@ -272,11 +292,17 @@ pub fn apply_change(
         if let Some(folder) = folder {
             settings.projects_folder = folder;
         }
+        if let Some(screen) = change.open_screen {
+            settings.open_screen = screen;
+        }
         if let Some(enabled) = change.measurement_enabled {
             settings.perf.enabled = enabled;
         }
         if let Some(days) = change.measurement_retention_days {
             settings.perf.retention_days = days;
+        }
+        if let Some(mode) = change.worktree_cleanup {
+            settings.worktree_cleanup.mode = mode;
         }
         Ok(settings.perf.clone())
     })
@@ -356,10 +382,12 @@ fn snapshot(
             .as_deref()
             .and_then(|folder| folder_note(folder, home.as_deref())),
         projects_folder: folder.map(|folder| folder.display().to_string()),
+        open_screen: settings.open_screen,
         terminal_shell: settings.terminal.shell,
         terminal_shells: shells,
         measurement_enabled: settings.perf.enabled,
         measurement_retention_days: settings.perf.retention_days,
+        worktree_cleanup: settings.worktree_cleanup.mode,
         error: error.or(load_error).map(|error| error.to_string()),
     }
 }
@@ -447,6 +475,66 @@ mod tests {
             Settings::load_from_path(&path).unwrap().terminal.shell,
             None
         );
+    }
+
+    /// worktree-cleanup FR-022: off until the person chooses, and a project's
+    /// own choice stays.
+    #[test]
+    fn the_cleanup_of_this_computer_leaves_the_choice_of_a_project() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let path = home.path().join("config.toml");
+        let mode = |event| match event {
+            BackendEvent::MachineSettings {
+                worktree_cleanup,
+                error: None,
+                ..
+            } => worktree_cleanup,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(mode(get_event(&path, None)), WorktreeCleanupMode::Off);
+        assert!(!path.exists(), "looking writes nothing");
+        std::fs::write(
+            &path,
+            "debug = true\n[worktree_cleanup.projects]\n\"owner/kept\" = \"off\"\n",
+        )
+        .unwrap();
+        let change = serde_json::from_value(serde_json::json!({"worktree_cleanup": "auto"}));
+        assert_eq!(
+            mode(update_event(&path, None, &change.unwrap())),
+            WorktreeCleanupMode::Auto
+        );
+        let saved = Settings::load_from_path(&path).unwrap();
+        assert!(saved.debug);
+        assert_eq!(
+            saved.worktree_cleanup.mode_for(Some("owner/kept")),
+            WorktreeCleanupMode::Off
+        );
+    }
+
+    #[test]
+    fn gwt_opens_on_home_until_the_last_screen_is_chosen() {
+        let directory = tempfile::tempdir().unwrap();
+        let config = directory.path().join("config.toml");
+        let url = || open_url(&config, "http://127.0.0.1:4000/");
+        assert_eq!(url(), "http://127.0.0.1:4000/");
+        let choose = |screen| {
+            apply_change(
+                &config,
+                &MachineSettingsChange {
+                    open_screen: Some(screen),
+                    ..Default::default()
+                },
+                &shells(),
+            )
+            .unwrap()
+        };
+        choose(OpenScreen::Last);
+        assert_eq!(url(), "http://127.0.0.1:4000/?view=last");
+        choose(OpenScreen::Home);
+        assert_eq!(url(), "http://127.0.0.1:4000/");
+        std::fs::write(&config, "open_screen = [").unwrap();
+        assert_eq!(url(), "http://127.0.0.1:4000/");
     }
 
     #[test]

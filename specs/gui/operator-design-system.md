@@ -2,7 +2,7 @@
 id: operator-design-system
 title: Operator Design System — デザイントークン・テーマ・Living Telemetry・Operator 安心
 area: gui
-version: 7
+version: 8
 revision: 1
 status: current
 depends_on:
@@ -125,7 +125,7 @@ Fleet Minimap セル hover / switcher 行で `dynamic_title` と最終活動（l
 - **FR-008**: Active な agent ウィンドウは agent 色の pulse rim を表示する。状態が idle / blocked / done に遷移すると rim が変化または消失する。
 - **FR-009**: Status Strip は秒単位で更新されるライブセクションクロック + active / idle / blocked カウンタ + ライブインジケータを表示する。
 - **FR-010**: Command Palette を ⌘P で開く。プロジェクト切替・サーフェス起動・Agent 起動などのアクションを fuzzy 検索可能に提供する。（廃止済み：設計正本 #7007 項目 36,T-035,T-036 の決定「コマンドパレットの画面と導線（⌘K を含む）は作らず」により、この行のうち「コマンドパレット（⌘K/⌘P）」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
-- **FR-011**: Hotkey ⌘B / ⌘G / ⌘L / ⌘? がそれぞれ Board / Git / Logs / Hotkey Overlay にマップされる。（廃止済み：設計正本 #7007 項目 138,151 の決定「ホットキー参照カードは、いずれも作らない」により、この行のうち「ホットキー参照カード」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）（⌘B は廃止済み：掲示板の画面を外したため。2026-12-26）
+- **FR-011**: Hotkey ⌘B / ⌘G / ⌘L / ⌘? がそれぞれ Board / Git / Logs / Hotkey Overlay にマップされる。（廃止済み：設計正本 #7007 項目 138,151 の決定「ホットキー参照カードは、いずれも作らない」により、この行のうち「ホットキー参照カード」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）（⌘B は廃止済み：掲示板の画面を外したため。2026-12-26）（⌘B、⌘G、⌘L、⌘? の割り当てと一覧は、2026-12-26 に FR-074〜FR-077 が置き換えた）
 - **FR-012**: Branch Cleanup / Migration などの既存モーダルは Drawer pattern (slide-over) に置換される。
 - **FR-013**: 通常テーマでは xterm.js の本文テーマ (foreground / background / ANSI palette) は Dark Operator palette に固定する。terminal window の chrome（タイトルバー・タブ strip・操作部・外枠 border）は overall theme に追従する。一方、terminal window の body 領域（`.surface-terminal .window-body` および `.terminal-root` の padding を含む xterm 周辺）は xterm の Dark Operator background と連続させるため、Light テーマでも Dark Operator background (`var(--color-canvas-dark)` 相当) に固定する。tabbed window で `.surface-terminal` 以外のサーフェスがアクティブな場合は、その body は通常のテーマ色 (`var(--color-surface)`) を保つ。forced-colors: active では system colors を優先する。
 - **FR-014**: SPEC-2133 で確定した Agent 色トークンの semantic mapping は保持される。Dark/Light で chroma/lightness のみ再調整する。
@@ -212,6 +212,10 @@ Fleet Minimap セル hover / switcher 行で `dynamic_title` と最終活動（l
 - **FR-071**: It must not become a project workspace preset or require `active_tab_id`.（原典 Release Notes First Wave 4。元は ID なし、転記時に付番）
 - **FR-072**: Existing `open_release_notes` / `release_notes_payload` / `release_notes_error` protocol remains unchanged.（原典 Release Notes First Wave 5。元は ID なし、転記時に付番）
 - **FR-073**: 起動の時に、画面をおおう始まりの画面を出さない。いつもの画面の枠を、読み込み中の表示（帯の「Warming up」、画面の「Opening Issues…」など）のまま、すぐに出す。（2026-12-25、オーナー決定。FR-018 を置き換える）
+- **FR-074**: どの画面でも同じ組み合わせを、1つの表で決める。Mac は `⌘`、Windows と Linux は `Ctrl` を使う。画面へ行くもの：`1` ホーム、`2` Needs you、`3` タスク、`4` 並べた端末、`K` 検索、`,` 設定、`L` ログ。操作：`B` 案内の並びを隠す・出す、`G` ホームを開いて PM への入力欄に入る、`O` プロジェクトを開く（project-tab-management FR-025）、`⇧→` と `⇧←` 次と前の動いている担当、`/` 組み合わせの一覧。`⌘?` でも一覧が開く。プロジェクトを開いていないページで使えない組み合わせは、一覧にも出さない。（2026-12-26、全体のモック「キーボードの操作」。設計正本 #7007 項目 151 の「作らない」は、後から承認されたこのモックが置き換えた）
+- **FR-075**: 組み合わせは、書いている人の邪魔をしない。文字の変換の途中のキーは受け取らない。`⌘` の組み合わせは入力欄と端末の中でも働く。`Ctrl` の組み合わせは、端末の中では端末に渡し、Mac の入力欄では文字の編集に使う。`O` だけは、どの入力欄の中でも働かない。確認の窓などのダイアログが開いている間は、後ろの画面を動かさない。押し続けても1回だけ働く。
+- **FR-076**: 一覧は、組み合わせと行き先を2つの組（Screens、Actions）で並べ、その端末のキーの名前で書く。一覧が開いている間に押した組み合わせは、一覧を閉じてから働く。`Escape` を押すか、外側を押すと閉じ、キーボードの位置は元に戻る。設定の General からも同じ一覧を開ける。
+- **FR-077**: 案内の並びを隠すと、画面の領域が全幅になり、左上に、戻すためのボタン（`Show navigation`）が出る。隠したかどうかは、そのブラウザのタブの間だけ覚える。幅の狭い画面の、開いて閉じる案内は変えない。
 
 ## 受け入れ基準
 
@@ -235,10 +239,10 @@ Fleet Minimap セル hover / switcher 行で `dynamic_title` と最終活動（l
 - **AC-016**: Given tabbed window で `.surface-terminal` 以外のサーフェス（Board / Logs / File Tree など）が選択されている, when そのサーフェスを描画する, then `.window-body` は通常のテーマ色（`--color-surface`）を保ち、terminal 専用の Dark 固定挙動は適用されない（原典 US-3 シナリオ 10）。
 - **AC-017**: gwt の起動中に ⌘P を押すと、プロジェクト切替 Command Palette が overlay として開く（原典 US-4 シナリオ 1）。（廃止済み、2026-12-25 に明記：コマンドパレットの画面と導線（⌘K を含む）は作らない（#7007 項目36）。削除せず明記して残す）
 - **AC-018**: gwt の起動中に ⌘B を押すと、Board サーフェスがフォーカスされる（原典 US-4 シナリオ 2）。（廃止済み：掲示板の画面を外したため、⌘B は何も開かず、ホットキーの一覧にも出さない。2026-12-26）
-- **AC-019**: gwt の起動中に ⌘G を押すと、Git ビューがフォーカスされる（原典 US-4 シナリオ 3）。
+- **AC-019**: gwt の起動中に ⌘G を押すと、Git ビューがフォーカスされる（原典 US-4 シナリオ 3）。（廃止済み：⌘G は、ホームを開いて PM に話す操作になった。FR-074、AC-094。2026-12-26）
 - **AC-020**: gwt の起動中に ⌘L を押すと、Logs ビューがフォーカスされる（原典 US-4 シナリオ 4）。
 - **AC-021**: Branch Cleanup / Migration の従来モーダルは、起動条件を満たすと Drawer pattern (slide-over) として描画される（原典 US-4 シナリオ 5）。
-- **AC-022**: gwt の起動中に ⌘? を押すと、Hotkey overlay が表示される（原典 US-4 シナリオ 6）。
+- **AC-022**: gwt の起動中に ⌘? を押すと、Hotkey overlay が表示される（原典 US-4 シナリオ 6）。（一覧の中身と、開く組み合わせは、FR-074 と FR-076 に従う）
 - **AC-023**: Sidebar Layers で agents / git / hooks の各レイヤーをトグルすると、該当レイヤーの表示が切り替わる（原典 US-4 シナリオ 7）。
 - **AC-024**: Given Sidebar peek 帯（画面左端 4〜8px の細い帯）, when user が pointer hover / keyboard focus / pointer tap のいずれかを行う, then `op-sidebar` が canvas の上に overlay として 240px 展開し、canvas は reflow しない。Panel + peek 領域から pointer が離れて 200〜400ms 経過後に sidebar は収納される。クリック型 `<<` / `>>` chip ボタンと `Cmd+\` hotkey、`localStorage["gwt:ui:sidebar-collapsed"]` の永続化機構は提供しない（原典 US-4 シナリオ 8）。（置き換え、2026-12-25 に明記：FR-021 の注記と同じ。後継は specs/gui/gui-full-refresh.md FR-009。削除せず明記して残す）
 - **AC-025**: Given Bottom Window controls peek 帯（canvas 内 bottom-right の細い帯）, when user が pointer hover / keyboard focus / pointer tap のいずれかを行う, then Tile / Stack / Windows / Add window が canvas の上に overlay として展開し、Tile / Stack / Windows / Add window は連続した hover 維持対象として扱われる。Palette と Zoom controls は元位置で常時表示されるが、その間を通らないと Add window に到達できない配置にはしない。Panel + peek 領域から pointer が離れて 200〜400ms 経過後に収納される。クリック型 `vv` / `^^` chip ボタンと `localStorage["gwt:ui:window-controls"]` の永続化機構は提供しない（原典 US-4 シナリオ 9）。（廃止済み、2026-12-25 に明記：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。FR-022 の注記と同じ。削除せず明記して残す）
@@ -323,6 +327,10 @@ Operator 安心 Addendum の成功基準 6 項目（入力待ちの loud 表示�
 
 - **AC-092**: 画面移動がボタンではなく行クリック／テキストリンク／シェブロンで表され、ボタンは実行する動作だけに使われる。行には押せることが分かる見た目があり、行の中の操作とイベントが分かれ、モバイル幅で行の高さが確保される。（検証方法：各画面の表示確認）（#7007 項目133）
 - **AC-093**: Given gwt を初めて開くブラウザのタブ, when 画面が出る, then 画面をおおう始まりの画面は無く、枠と案内をすぐに使える。（FR-073）
+- **AC-094**: Given プロジェクトのページ, when FR-074 の組み合わせを押す, then 表のとおりの画面が開くか操作が起きる。`G` はホームの PM への入力欄に位置が移る。（FR-074）
+- **AC-095**: Given 文字の変換の途中、または開いているダイアログ, when 組み合わせを押す, then 何も起きない。端末の中の `Ctrl` の組み合わせは端末に届く。（FR-075）
+- **AC-096**: Given 一覧が開いている, when `3` の組み合わせを押す, then 一覧が閉じてタスクの画面が開く。幅 1440、1024、390、360 で、一覧が横にあふれない。（FR-076）
+- **AC-097**: Given 案内の並びを隠した, when 同じタブでページを開き直す, then 隠れたままで、`Show navigation` か同じ組み合わせで戻る。画面の領域は横にあふれない。（FR-077）
 
 ## 非機能要件
 
@@ -367,3 +375,4 @@ SPEC-1933 が GUI Settings にタブ構造を初めて導入する際、Settings
 - v6 r1（2026-12-25、#7007、オーナー決定）：起動の時の始まりの画面（Mission Briefing、FR-018、AC-001、AC-002）を廃止し、FR-073 と受け入れ基準 AC-093 を追加した。
 - v5 r1（2026-12-25、#7007、#3340）：意味変更。キャンバスの窓、窓の操作、Fleet Minimap、Sidebar の自動の収納、MISSION セル、コマンドパレットを指す行に、廃止された部分と後継を明記した。元の文面は変えていない。
 - v7 r1（2026-12-26）：掲示板の画面を外したことに合わせ、FR-011 の ⌘B と AC-018 を廃止済みにした。
+- v8 r1（2026-12-26、全体のモックの反映）：意味変更。どの画面でも同じキーボードの組み合わせ、その一覧、案内の並びを隠す操作を、FR-074〜FR-077・AC-094〜AC-097 に足した。FR-011 の割り当てと AC-019 を置き換えた。

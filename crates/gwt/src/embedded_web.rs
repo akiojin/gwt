@@ -109,11 +109,13 @@ root_js_modules! {
     "theme-manager.js" => "createThemeManager",
     "theme-toggle.js" => "wireThemeToggle",
     "hotkey.js" => "createHotkeyManager",
+    "shortcuts.js" => "installShortcuts",
     "operator-shell.js" => "initOperatorShell",
     "focus-trap.js" => "createFocusTrap",
     // SPEC-1939 Phase 12 / T-IDX-106 — Settings.Index tab renderer.
     "index-settings-panel.js" => "indexSettingsProps",
     "project-hooks.js" => "createProjectHooks",
+    "project-memory.js" => "createProjectMemory",
     // SPEC-2008 Phase 24 — terminal viewport reflow primitives.
     "terminal-viewport-reflow.js" => "attachHostResizeReflow",
     // Issue #7702: IME composition commit gate. app.js imports it at module
@@ -149,10 +151,13 @@ root_js_modules! {
     // SPEC-2780 — release notes window with version selector.
     "release-notes-window.js" => "createReleaseNotesWindow",
     "bug-report.js" => "createBugReport",
+    "guide.js" => "createGuide",
     // SPEC developer-mode: Settings > Measurement. app.js imports it.
     "developer-mode.js" => "createDeveloperMode",
     // SPEC team-work-on-github: Project settings > Team. app.js imports it.
     "team-settings.js" => "createTeamSettings",
+    // SPEC settings-and-profiles FR-039/FR-040: Settings > PM. app.js imports it.
+    "pm-overview.js" => "createPmOverview",
     // SPEC-2809 — Console window for external process stdout/stderr live
     // tail (5 fixed kind tabs: gh / git / docker / agent / runner).
     // SPEC-2014 2026-05-29 amendment — Launch Agent setting controls.
@@ -219,10 +224,13 @@ root_js_modules! {
     "task-conversation.js" => "createTaskConversation",
     "task-screen.js" => "createTaskScreen",
     "task-sessions.js" => "taskOf",
+    "task-answers.js" => "createTaskAnswers",
+    "composer-files.js" => "createComposerFiles",
     "project-chat.js" => "createProjectChat",
     "side-list.js" => "createSideList",
     "needs-you.js" => "needsYou",
     "chat-notices.js" => "createChatNotices",
+    "pm-notices.js" => "pmState",
     "tasks-view.js" => "tasksView",
     "finished-work.js" => "createFinishedWork",
     // The notices of every project; hub-app.js imports it at top level.

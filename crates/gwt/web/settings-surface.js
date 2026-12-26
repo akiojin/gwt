@@ -14,9 +14,13 @@
 // - mountMessageStorage(host): where the open project keeps the messages
 //   between its agents, mounted the same way.
 // - mountPmSettings(host): the Project Manager's state and rules. Returns what ends it.
+// - pmOverview, standingInstructions: how every PM is, and what they always
+//   follow (pm-overview.js). Read while their section is open.
 // - projectHooks: the person's scripts for this project (project-hooks.js).
+// - projectMemory: what its agents learned (project-memory.js).
 // - mountProjectsFolder(host): where new projects go. Returns the mounted island.
 // - getThemeManager(): the page's one theme preference, or nothing before it starts.
+import { cleanMark } from "./side-list.js";
 import { createIslandContainer, mountIsland, placeIslandContainer, removeIslandContainer } from "./react/islands.js";
 import { NO_SUPPORTED_AGENTS, createSupportedAgents, supportedAgentMaintained, supportedAgentsListed } from "./supported-agents.js";
 import { createUiStateStore } from "./ui-state-store.js";
@@ -26,6 +30,12 @@ import { SETUP_REVIEW_STEPS, firstRunSetupUrlPath } from "./first-run-setup.js";
 const SETUP_STEPS = SETUP_REVIEW_STEPS.map(({ step, label }) => ({ step, label, href: firstRunSetupUrlPath(step) }));
 // Links of earlier versions to a section that is part of another one now.
 const MOVED_SECTIONS = { agents: "issues", hooks: "issues" };
+
+// FR-038: the settings of this computer and those of the open project are two
+// screens of one window. What each shows first:
+const FIRST_SECTIONS = { machine: "general", project: "issues" };
+const PROJECT_SECTIONS = ["issues", "team"];
+export const settingsScreen = section => (PROJECT_SECTIONS.includes(section) ? "project" : "machine");
 
 // Empty input = automatic (null). A non-integer or value below 1 is
 // invalid (undefined) and is rejected before anything is sent.
@@ -70,10 +80,13 @@ export function createSettingsSurface({
   mountPmSettings,
   mountProjectsFolder,
   projectHooks = null,
+  projectMemory = null,
   renderProjectEnvironments,
   mountEnvironmentSets,
   mountNotificationSettings,
   mountMessageStorage,
+  // The open projects with their marks (side-list.js).
+  sideStore = createUiStateStore({ projects: [] }),
   getThemeManager = null,
   projectEnvironmentSetsModel = createUiStateStore({}),
   // Issue #7728: the PM half of the project stop/start state.
@@ -85,7 +98,10 @@ export function createSettingsSurface({
   // SPEC developer-mode: the detailed records, under Measurement.
   developerMode = null,
   teamSettings = null,
+  pmOverview = null,
+  standingInstructions = null,
   ownComputers = null,
+  copyText = async text => { await document.defaultView.navigator.clipboard.writeText(text); return true; },
   scheduleFrame,
 }) {
   // Secrets in the environment of an agent are taken out by the backend before
@@ -126,6 +142,7 @@ export function createSettingsSurface({
   const machineSettingsModel = createUiStateStore({
     loaded: false,
     settingsDirectory: "",
+    openScreen: "home",
     terminalShell: null,
     terminalShells: [],
     measurementEnabled: true,
@@ -134,6 +151,7 @@ export function createSettingsSurface({
     lowerWhenBusy: true,
     speed: "",
     paidSpeedAllowed: false,
+    worktreeCleanup: "off",
     earlierPersonalities: [],
     draft: {},
   }, { scheduleFrame });
@@ -141,6 +159,8 @@ export function createSettingsSurface({
   // GitHub, so it happens when General is first shown and on request.
   const setupChecksModel = createUiStateStore({ checks: null, pending: false, error: "" });
   const issueSettingsModel = createUiStateStore({}, { scheduleFrame });
+  // What the last change of this project's mark came to.
+  const projectMarkModel = createUiStateStore({ pending: false, error: "", saved: 0 });
   const globalUpdateModel = createUiStateStore({ auto_apply_updates: null, auto_apply_updates_effective: false, draft: null, loaded: false, drains: {} }, { scheduleFrame });
   const updateCheckModel = createUiStateStore({ label: "" });
   const supportedAgentsModel = createUiStateStore(NO_SUPPORTED_AGENTS, { scheduleFrame });
@@ -149,6 +169,7 @@ export function createSettingsSurface({
     system: systemSettingsModel, machine: machineSettingsModel, setup: setupChecksModel, issues: issueSettingsModel,
     update: globalUpdateModel, updateCheck: updateCheckModel, customAgents: customAgentsModel, customAgentEditor: customAgentEditorModel,
     agentBackends: agentBackendsModel, environmentSets: projectEnvironmentSetsModel, projectManager: projectAutonomyPmModel,
+    projectMark: projectMarkModel, side: sideStore,
   };
   // The open windows, by the element that holds them.
   const windows = new Map();
@@ -264,6 +285,7 @@ export function createSettingsSurface({
     machineSettingsModel.update(() => ({
       loaded: true,
       settingsDirectory: event.settings_directory || "",
+      openScreen: event.open_screen || "home",
       terminalShell: event.terminal_shell || null,
       terminalShells: event.terminal_shells || [],
       measurementEnabled: event.measurement_enabled !== false,
@@ -272,11 +294,20 @@ export function createSettingsSurface({
       lowerWhenBusy: event.lower_when_busy !== false,
       speed: event.speed || "normal",
       paidSpeedAllowed: event.paid_speed_allowed === true,
+      worktreeCleanup: event.worktree_cleanup || "off",
       earlierPersonalities: event.earlier_personalities || [],
       draft: {},
     }));
     if (event.error) setSystemStatus(`Settings were not saved: ${event.error}`, "error");
     else if (saving) setSystemStatus("Saved.", "success");
+  }
+
+  function setProjectMark(root, mark) {
+    projectMarkModel.update(state => ({ ...state, pending: true, error: "" }));
+    if (projectSend(root)({ kind: "set_project_mark", mark }) === "unavailable") applyProjectMark({ error: "gwt is not connected." });
+  }
+  function applyProjectMark({ error }) {
+    projectMarkModel.update(state => ({ pending: false, error: error || "", saved: state.saved + (error ? 0 : 1) }));
   }
 
   function requestSetupChecks(identity = null) {
@@ -296,9 +327,13 @@ export function createSettingsSurface({
     globalUpdateModel.update(state => ({ ...state, draft: enabled }));
     send({ kind: "set_auto_apply_updates", enabled });
   }
+  function setUpdateHours(hours) {
+    globalUpdateModel.update(state => ({ ...state, hoursDraft: hours }));
+    send({ kind: "set_update_hours", hours });
+  }
   // An answer without a status is a refusal: what is saved shows again.
   function applyGlobalUpdateSettings({ status, project_root: root }) {
-    globalUpdateModel.update(state => ({ ...state, draft: null, ...(status && { ...status, loaded: true,
+    globalUpdateModel.update(state => ({ ...state, draft: null, hoursDraft: null, ...(status && { ...status, loaded: true,
       drains: { ...state.drains, [root || ""]: status.update_drain } }) }));
   }
   function applyUpdateApplyFailure(failure) {
@@ -466,7 +501,7 @@ export function createSettingsSurface({
   const command = id => document.dispatchEvent(new document.defaultView.CustomEvent("op:command", { detail: { id } }));
 
   // What other surfaces put into this window.
-  function createMounts(windowData, project) {
+  function createMounts(body, windowData, project) {
     const dispatch = projectSend(project.root);
     return {
       projectsFolder: host => released(mountProjectsFolder(host)),
@@ -502,25 +537,34 @@ export function createSettingsSurface({
         send(message);
       } }) }),
       scripts: projectHooks && (host => released(projectHooks.mount(host))),
+      memory: projectMemory && (host => released(projectMemory.mount(host))),
       team: teamSettings && (host => teamSettings.mount(host)),
+      pmOverview: pmOverview && (host => pmOverview.mount(host)),
+      standingEverywhere: standingInstructions && (host => standingInstructions.mount(host)),
+      standingHere: standingInstructions && (host => standingInstructions.mount(host, { project: true,
+        openOther: () => openSection(body, "pm", true) })),
     };
   }
 
   function createActions(body, windowData, project) {
     return {
-      openSection: section => openSection(body, section),
+      openSection: (section, focus) => openSection(body, section, focus),
+      openScreen: screen => openSection(body, windows.get(body)?.last[screen], true),
       pressed: () => {
         focusWindowLocally(windowData.id);
         send({ kind: "focus_window", id: windowData.id });
       },
       openShortcuts: () => command("open-help"),
+      openGuide: () => command("open-guide"),
+      reportBug: () => command("report-bug"),
       openTerminal: () => command("spawn-shell"),
+      openBranches: () => command("open-branches"),
       openLogs: () => focusOrSpawnPreset("logs"),
       manageTools: onOpenTools,
-      copyText: text => document.defaultView.navigator.clipboard?.writeText(text),
+      copyText,
       checkForUpdates: () => send({ kind: "check_for_updates" }),
       openUpdateLog: path => send({ kind: "open_update_log", ...(path && { log_path: path }) }),
-      setAutoApplyUpdates, checkSetup: requestSetupChecks, saveMachine, setAutostart, setAgentResource,
+      setAutoApplyUpdates, setUpdateHours, checkSetup: requestSetupChecks, saveMachine, setAutostart, setAgentResource,
       setLanguage: language => {
         patchSystem({ language, statusMessage: "Saving…", statusKind: "info" });
         send({ kind: "update_system_settings", language });
@@ -540,6 +584,8 @@ export function createSettingsSurface({
       setAutonomous: enabled => projectSend(project.root)({ kind: "set_issue_monitor_autonomous_mode", enabled }),
       openWork: () => openSettings({ section: "work" }),
       chooseEnvironmentSet: name => chooseEnvironmentSet(project.root, name),
+      cleanMark,
+      setProjectMark: mark => setProjectMark(project.root, mark),
     };
   }
 
@@ -551,6 +597,7 @@ export function createSettingsSurface({
     if (section === "issues" && project.root) {
       send({ kind: "get_project_environment_set" });
       projectHooks?.check();
+      projectMemory?.check();
     }
     body.dispatchEvent(new body.ownerDocument.defaultView.CustomEvent("settings:section-changed", { bubbles: true, detail: { windowId: id, section } }));
   }
@@ -558,7 +605,8 @@ export function createSettingsSurface({
   function openSection(body, name, focus = false) {
     const opened = windows.get(body), target = MOVED_SECTIONS[name] || name;
     if (!opened) return;
-    opened.section.update(state => ({ target, focus: state.focus + (focus ? 1 : 0) }));
+    opened.last[settingsScreen(target)] = target;
+    opened.section.update(state => ({ target, screen: settingsScreen(target), focus: state.focus + (focus ? 1 : 0) }));
     sectionOpened(body, opened, target);
   }
 
@@ -569,16 +617,17 @@ export function createSettingsSurface({
     const project = { root, name: open?.name || open?.title || root.split(/[\\/]/).pop() || "No project" };
     const surfaceOwner = windowData.surface_owner || null, asked = pendingSections.get(surfaceOwner);
     pendingSections.delete(surfaceOwner);
-    const target = MOVED_SECTIONS[asked] || asked || "general";
-    const section = createUiStateStore({ target, focus: asked ? 1 : 0 });
+    const target = MOVED_SECTIONS[asked?.target] || asked?.target || "general";
+    const section = createUiStateStore({ target, screen: settingsScreen(target), focus: asked?.focus ? 1 : 0 });
     const container = createIslandContainer(body);
-    const opened = { id: windowData.id, project, surfaceOwner, section, container };
+    const opened = { id: windowData.id, project, surfaceOwner, section, container,
+      last: { ...FIRST_SECTIONS, [settingsScreen(target)]: target } };
     windows.set(body, opened);
     requestSettingsSnapshots();
     opened.island = mountIsland("settings-window", container, {
-      windowId: windowData.id, title: windowData.title || "Settings", project, surfaceOwner, section, stores,
+      windowId: windowData.id, project, surfaceOwner, section, stores,
       theme: getThemeManager?.(), setupSteps: SETUP_STEPS, reportsNote: AUTOMATIC_REPORTS_NOTE,
-      actions: createActions(body, windowData, project), mounts: createMounts(windowData, project),
+      actions: createActions(body, windowData, project), mounts: createMounts(body, windowData, project),
     });
     sectionOpened(body, opened, target);
   }
@@ -591,6 +640,16 @@ export function createSettingsSurface({
     removeIslandContainer(opened.container);
   }
 
+  const settingsWindow = (root, surfaceOwner) =>
+    [...openWindows()].find(([, opened]) => opened.project.root === root && opened.surfaceOwner === surfaceOwner)?.[0];
+
+  // The navigation opens one of the two screens where it was left.
+  function chooseSettingsScreen(screen) {
+    const existing = settingsWindow(activeProjectTab()?.project_root || "", null);
+    if (existing) openSection(existing, windows.get(existing).last[screen]);
+    else pendingSections.set(null, { target: FIRST_SECTIONS[screen] });
+  }
+
   function openSettings({ section, target = section || "general", project_root: asked, surface_owner: owner } = {}) {
     if (target === "supported-agents") {
       onOpenTools();
@@ -601,8 +660,8 @@ export function createSettingsSurface({
       return;
     }
     const root = asked || activeProjectTab()?.project_root || "", surfaceOwner = owner === "pm" ? "pm" : null;
-    const existing = [...openWindows()].find(([, opened]) => opened.project.root === root && opened.surfaceOwner === surfaceOwner)?.[0];
-    if (!existing) pendingSections.set(surfaceOwner, target);
+    const existing = settingsWindow(root, surfaceOwner);
+    if (!existing) pendingSections.set(surfaceOwner, { target, focus: true });
     focusOrSpawnPreset("settings", { surfaceOwner });
     if (!existing) return;
     openSection(existing, target, true);
@@ -623,6 +682,7 @@ export function createSettingsSurface({
     applyAgentBackendsReceiveEvent,
     applySystemSettingsEvent,
     applyMachineSettings,
+    applyProjectMark,
     applySetupChecks,
     applyAutostartStatus,
     applyAutostartError,
@@ -632,6 +692,7 @@ export function createSettingsSurface({
     requestSupportedAgentRefresh,
     resyncSettings,
     renderSettingsWindow,
+    chooseSettingsScreen,
     disposeSettingsBody,
   };
 }

@@ -52,7 +52,7 @@ function projectPage() {
   globalThis.document = document;
   globalThis.window = window;
   const calls = [];
-  const handlers = Object.fromEntries(["pm", "notifications", "projects", "open", "environments", "updates", "settings", "bug", "chat", "needs", "issues", "works", "index"]
+  const handlers = Object.fromEntries(["pm", "notifications", "projects", "open", "environments", "updates", "settings", "project-settings", "bug", "chat", "needs", "issues", "works", "index"]
     .map(id => [id, () => calls.push(id)]));
   handlers.openTask = task => calls.push(["openTask", task.id]);
   const chrome = createAppChrome({ document, handlers, currentKey: KEY });
@@ -67,11 +67,11 @@ test("AC-1: the header lists its destinations in one fixed order and opens each 
   const { document, calls, item } = projectPage();
   assert.equal(document.querySelector(".app-head .app-head__brand").textContent, "gwt");
   for (const [part, ids] of Object.entries(FRAME)) assert.deepEqual(drawn(document, part), ids, part);
-  const own = ["pm", "notifications", "projects", "open", "environments", "updates", "bug", "chat", "needs", "issues"];
+  const own = ["pm", "notifications", "projects", "open", "environments", "updates", "settings", "project-settings", "bug", "chat", "needs", "issues"];
   for (const id of own) item(id).click();
   assert.deepEqual(calls, own);
-  for (const id of ["home", "tab-home", "tab-projects", "tab-notifications", "project-settings"]) item(id).click();
-  assert.deepEqual(calls.slice(own.length), ["pm", "pm", "projects", "notifications", "settings"], "a second entry opens the same screen");
+  for (const id of ["home", "tab-home", "tab-projects", "tab-notifications"]) item(id).click();
+  assert.deepEqual(calls.slice(own.length), ["pm", "pm", "projects", "notifications"], "a second entry opens the same screen");
 });
 
 test("a phone marks the tab of the screen: a project's screens belong to Projects", async () => {
@@ -88,6 +88,17 @@ test("a phone marks the tab of the screen: a project's screens belong to Project
   assert.deepEqual(await marked("environments"), ["tab-more"], "a part of this computer has no tab of its own");
   assert.deepEqual(await marked("pm"), []);
   assert.deepEqual(await marked(null), []);
+});
+
+test("the settings of this computer and of the project are marked apart (settings-and-profiles FR-038)", async () => {
+  const { document, chrome, item } = projectPage();
+  chrome.setProject({ name: "gwt" });
+  for (const [surface, marked] of [["settings", "settings"], ["project-settings", "project-settings"]]) {
+    chrome.setActiveSurface(surface);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(["settings", "project-settings"].filter(id => item(id).getAttribute("aria-current") === "page"), [marked]);
+  }
+  assert.equal(document.querySelector('[data-destination="tab-projects"]').getAttribute("aria-current"), "page", "a project's screen on a phone");
 });
 
 test("a phone opens the tasks alone or the whole navigation, and choosing a screen or Escape closes it", async () => {
@@ -353,4 +364,29 @@ test("AC-3: the header is one row that scrolls sideways when it must", async () 
   const row = componentsCss.match(/\.app-head__row\s*\{[^}]*\}/)?.[0] || "";
   assert.match(row, /flex-wrap:\s*nowrap/, "entries never wrap onto another row");
   assert.match(row, /overflow-x:\s*auto/, "entries that do not fit scroll sideways");
+});
+
+test("⌘B hides the navigation of this browser tab, and the header brings it back", async () => {
+  const { document, chrome } = projectPage();
+  const kept = new Map();
+  Object.defineProperty(document.defaultView, "sessionStorage", { configurable: true,
+    value: { getItem: key => kept.get(key) ?? null, setItem: (key, value) => kept.set(key, value) } });
+  const show = () => document.querySelector("[data-show-navigation]");
+  assert.equal(show(), null);
+  chrome.toggleNavigation();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(document.documentElement.dataset.navigation, "hidden");
+  assert.equal(kept.get("gwt.navigationHidden"), "true", "the next page of this tab starts the same way");
+  await click(show());
+  assert.equal(document.documentElement.dataset.navigation, undefined);
+  assert.equal(show(), null);
+  assert.match(componentsCss, /@media \(min-width: 861px\) \{\s*html\[data-navigation="hidden"\] \{\s*--app-side-width: 0px;/);
+});
+
+test("the task of a window is found in any open project", () => {
+  const { chrome } = projectPage();
+  assert.equal(chrome.taskInWindow("tab::a"), null);
+  chrome.receive(sideList);
+  assert.equal(chrome.taskInWindow("tab::a").title, "#7 Faster start");
+  assert.equal(chrome.taskInWindow("tab::gone"), null);
 });

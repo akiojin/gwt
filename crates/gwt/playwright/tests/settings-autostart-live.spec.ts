@@ -2,6 +2,7 @@
 import { expect, test, type WebSocketRoute } from "@playwright/test";
 import { gotoLiveGwt, openLiveGwtProject, sendLiveGwtEvent, withLiveGwtBackendLock } from "./_helpers/live-gwt";
 import { chooseInNavigation } from "./_helpers/navigation";
+import { openSettingsTab } from "./_helpers/settings";
 
 const BASE = process.env.GWT_PLAYWRIGHT_BASE_URL ?? "";
 const PROJECT = process.env.GWT_PLAYWRIGHT_PROJECT_ROOT ?? process.cwd();
@@ -62,7 +63,7 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       await expect.poll(() => lostReply).toBe(true);
       await expect(status).toHaveText("Checking login launch status…");
       await expect(toggle).toBeDisabled();
-      await settings.locator('[data-settings-tab="issues"]').click();
+      await openSettingsTab(settings, "issues");
       reconnectRequested = true;
       await page.evaluate(() => {
         const socket = (window as any).__gwtPlaywrightSockets.findLast((socket: WebSocket) =>
@@ -491,7 +492,7 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       const language = panel.getByLabel("Output Language", { exact: true });
       const trust = panel.getByLabel("Trust gwt-managed Codex hooks", { exact: true });
       const status = panel.locator('[data-role="system-settings-status"]');
-      const show = (tab: string) => settings.locator(`[data-settings-tab="${tab}"]`).click();
+      const show = (tab: string) => openSettingsTab(settings, tab);
       await show("general");
       await expect.poll(() => requests.some(request => request.kind === "get_system_settings")).toBe(true);
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
@@ -669,7 +670,7 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       const status = panel.locator('[data-role="autostart-settings-status"]');
       const systemStatus = panel.locator('[data-role="system-settings-status"]');
       const language = panel.getByLabel("Output Language", { exact: true });
-      const show = (tab: string) => settings.locator(`[data-settings-tab="${tab}"]`).click();
+      const show = (tab: string) => openSettingsTab(settings, tab);
       const saveLanguage = async (value: string) => {
         await show("general");
         const before = await page.evaluate(() => (window as any).__gwtPlaywrightMessageSequence ?? 0);

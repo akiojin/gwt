@@ -1128,9 +1128,9 @@ test("A failed task offers a requeue that returns it to the queue without launch
     refresh_enabled: true,
   });
 
-  for (const number of [3628, 3629]) {
+  for (const number of [3628, 3629, 3632]) {
     const requeue = openTask(page, number).querySelector('[data-action="requeue-issue"]');
-    assert.ok(requeue, `a failed launch of #${number} must offer the recovery`);
+    assert.ok(requeue, `#${number}, which waits outside the queue, must offer the recovery`);
     assert.equal(requeue.getAttribute("aria-label"), `Return to the queue Issue #${number}`,
       "the control must say it requeues rather than launches");
     requeue.click();
@@ -1139,7 +1139,7 @@ test("A failed task offers a requeue that returns it to the queue without launch
 
   // The recovery releases a failure hold. Offering it where no hold exists
   // would promise a state change that cannot happen.
-  for (const number of [3630, 3631, 3632]) {
+  for (const number of [3630, 3631]) {
     assert.equal(openTask(page, number).querySelector('[data-action="requeue-issue"]'), null,
       `#${number} holds no failure and must not offer the recovery`);
   }

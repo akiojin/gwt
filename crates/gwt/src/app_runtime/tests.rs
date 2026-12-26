@@ -2183,6 +2183,8 @@ fn sample_runtime_with_events(
         terminal_close_candidates: HashMap::new(),
         terminal_convergence_scan_in_flight: false,
         update_drain_scan_in_flight: false,
+        update_hours: Default::default(),
+        project_marks: Default::default(),
         update_drain_host_blockers: None,
         github_limit: Default::default(),
         terminal_close_grace: Duration::from_secs(60),
@@ -13270,11 +13272,15 @@ mod pm_context_tests;
 #[cfg(test)]
 mod pm_delivery_tests;
 #[cfg(test)]
+mod pm_overview_tests;
+#[cfg(test)]
 mod pm_registration_work_tests;
 #[cfg(test)]
 mod pm_wake_tests;
 #[cfg(test)]
 mod profiling_tests;
+#[cfg(test)]
+mod project_memory_tests;
 #[cfg(test)]
 mod project_navigation_tests;
 #[cfg(test)]
