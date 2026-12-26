@@ -249,6 +249,9 @@ function createProjectPageMetadata({
   // is built from this module, so this module cannot import the bundle.
   showIcon = () => {
   },
+  // The image at an address as a `data:` address, or null. Passed in as well:
+  // the bundle loads nothing over the network.
+  readImage = async () => null,
   scheduleFrame
 } = {}) {
   let name = "Project";
@@ -266,6 +269,7 @@ function createProjectPageMetadata({
   function applyStuck(value) {
     publishSummary({ stuck: value });
   }
+  let picture = null, pictureAsked = null;
   let latestRevision = -1;
   let attentionSyncPending = false;
   function render() {
@@ -287,10 +291,19 @@ function createProjectPageMetadata({
       const color = style.getPropertyValue(token).trim() || "currentColor";
       const foreground = style.getPropertyValue("--color-text-strong").trim() || "currentColor";
       const escape = (value) => value.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;");
-      const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect x="2" y="2" width="28" height="28" rx="7" fill="${escape(color)}"/>${unread ? `<circle cx="25" cy="7" r="6" fill="${escape(foreground)}"/>` : ""}</svg>`;
+      const ground = style.getPropertyValue("--color-canvas").trim() || "none";
+      const mark = picture ? `<image width="32" height="32" href="${escape(picture)}"/><circle cx="25" cy="25" r="6" fill="${escape(color)}" stroke="${escape(ground)}" stroke-width="2"/>` : `<rect x="2" y="2" width="28" height="28" rx="7" fill="${escape(color)}"/>`;
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">${mark}${unread ? `<circle cx="25" cy="7" r="6" fill="${escape(foreground)}"/>` : ""}</svg>`;
       showIcon(`data:image/svg+xml,${encodeURIComponent(svg)}`, { state, unread: String(unread) });
     } catch {
     }
+  }
+  async function setPicture(address) {
+    pictureAsked = address;
+    const image = address ? await readImage(address).catch(() => null) : null;
+    if (pictureAsked !== address || image === picture) return;
+    picture = image;
+    render();
   }
   function setProjectName(value) {
     name = String(value || "Project");
@@ -354,7 +367,7 @@ function createProjectPageMetadata({
     }
     acknowledge();
   });
-  return { setProjectName, update, resetConnection, reportAttention, summary, applyMonitor, applyStuck };
+  return { setProjectName, setPicture, update, resetConnection, reportAttention, summary, applyMonitor, applyStuck };
 }
 });
 
@@ -1191,7 +1204,13 @@ __export(ProjectIcon_exports, {
 });
 module.exports = __toCommonJS(ProjectIcon_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
-const ProjectIcon = ({ project, small = false }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: `side-row__icon${small ? " side-row__icon--small" : ""}${project.wideIcon ? " side-row__icon--wide" : ""}`, "aria-hidden": "true", children: project.icon });
+var import_react = require("react");
+function ProjectIcon({ project, small = false }) {
+  const [lost, setLost] = (0, import_react.useState)(null);
+  const picture = project.picture && project.picture !== lost ? project.picture : null;
+  const kind = picture ? " side-row__icon--picture" : project.wideIcon ? " side-row__icon--wide" : "";
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: `side-row__icon${small ? " side-row__icon--small" : ""}${kind}`, "aria-hidden": "true", children: picture ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", { src: picture, alt: "", draggable: false, onError: () => setLost(picture) }) : project.icon });
+}
 });
 
 define("src/components/SessionFacts.jsx", (module, require) => {
@@ -16052,6 +16071,7 @@ var import_ProjectIcon = require("src/components/ProjectIcon.jsx");
 var import_SettingsControls = require("src/components/SettingsControls.jsx");
 var import_SettingsRow = require("src/components/SettingsRow.jsx");
 var import_explained = require("src/components/explained.js");
+var import_file_input = require("src/hosts/file-input.js");
 var import_focus = require("src/hosts/focus.js");
 var import_MountPoint = require("src/hosts/MountPoint.jsx");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
@@ -16064,12 +16084,40 @@ const PROJECT = {
 };
 const MARKS = ["🌱", "📦", "🧰", "🎮", "📚", "🧪", "🛒", "🗓️"];
 const selectProjects = (state) => state.projects;
-const markNote = (project) => project.ownIcon ? "You chose this mark." : project.wideIcon ? "Another open project starts with the same letter, so this one has more than one." : "The first letter of its name.";
-function Mark({ side, store, actions }) {
+const markNote = (project) => project.picture ? "You chose this image." : project.ownIcon ? "You chose this mark." : project.wideIcon ? "Another open project starts with the same letter, so this one has more than one." : "The first letter of its name.";
+function Pictures({ store, chosen, onChoose }) {
+  const { pictures, error } = (0, import_useStoreSelector.useStoreSelector)(store, selectState);
+  const input = (0, import_react.useRef)(null);
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "settings-mark-pictures", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "settings-help", id: "settings-mark-pictures", children: "Or an image" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "settings-mark-choices", role: "group", "aria-labelledby": "settings-mark-pictures", children: [
+      (pictures ?? []).map(({ path, data }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+        "button",
+        {
+          type: "button",
+          className: "settings-mark-choice",
+          title: path,
+          "aria-label": path,
+          "aria-pressed": chosen === path,
+          onClick: () => onChoose(data, path),
+          children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", { src: data, alt: "", draggable: false })
+        },
+        path
+      )),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", onClick: () => input.current.click(), children: "Choose a file…" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { ref: input, type: "file", accept: "image/*,.ico", hidden: true, "data-mark-file": "", onChange: (event) => {
+        const file = (0, import_file_input.takeFile)(event.currentTarget);
+        if (file) onChoose(file, file.name);
+      } })
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "settings-help", role: "status", children: error ? `The icons of this project could not be listed: ${error}` : pictures === null ? "Looking for icons in this project…" : pictures.length ? "" : "This project has no icon files." })
+  ] });
+}
+function Mark({ side, store, pictures, actions }) {
   const projects = (0, import_useStoreSelector.useStoreSelector)(side, selectProjects);
   const { pending, error, saved } = (0, import_useStoreSelector.useStoreSelector)(store, selectState);
   const [form, setForm] = (0, import_react.useState)(null);
-  const field = (0, import_react.useRef)(null), change = (0, import_react.useRef)(null);
+  const field = (0, import_react.useRef)(null), change = (0, import_react.useRef)(null), asked = (0, import_react.useRef)(0);
   const open = form !== null && form.saved === saved, left = form !== null && !open;
   (0, import_react.useLayoutEffect)(() => {
     if (open) (0, import_focus.focusElement)(field.current);
@@ -16084,26 +16132,51 @@ function Mark({ side, store, actions }) {
   if (!project) return null;
   const mark = open ? actions.cleanMark(form.text) : "";
   const other = mark && projects.find((other2) => other2 !== project && other2.icon === mark);
-  const choose = (text) => setForm({ text, saved });
+  const picture = open ? form.picture : null;
+  const choose = (text) => {
+    asked.current += 1;
+    setForm({ text, saved });
+  };
+  const start = () => {
+    choose("");
+    actions.listPictures();
+  };
+  const choosePicture = async (source, name) => {
+    const ask = asked.current += 1;
+    let chosen;
+    try {
+      chosen = { text: "", picture: await actions.drawPicture(source), name, saved };
+    } catch (failure) {
+      chosen = { problem: failure.message };
+    }
+    if (asked.current === ask) setForm((form2) => form2 && { ...form2, problem: "", ...chosen });
+  };
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { "data-settings-mark": "", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { className: "settings-card-title", children: "Appearance" }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "settings-card", children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_SettingsRow.SettingsRow, { title: "Mark", help: markNote(project), details: open ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", { className: "settings-mark-form", onSubmit: (event) => {
       event.preventDefault();
-      if (mark && !other) actions.setProjectMark(mark);
+      if (picture) actions.setProjectMark({ picture });
+      else if (mark && !other) actions.setProjectMark({ mark });
     }, children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "settings-mark-choices", role: "group", "aria-label": "Choose a picture", children: MARKS.map((choice) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "settings-mark-choice", "aria-pressed": mark === choice, onClick: () => choose(choice), children: choice }, choice)) }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "settings-mark-choices", role: "group", "aria-label": "Choose an emoji", children: MARKS.map((choice) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "settings-mark-choice", "aria-pressed": mark === choice, onClick: () => choose(choice), children: choice }, choice)) }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: "settings-inline-field", children: [
         "Up to two letters, or one emoji",
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { ref: field, type: "text", className: "settings-input", autoComplete: "off", maxLength: 24, value: form.text, onChange: (event) => choose(event.target.value) })
       ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Pictures, { store: pictures, chosen: picture ? form.name : null, onChoose: choosePicture }),
+      picture ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "settings-help settings-mark-chosen", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_ProjectIcon.ProjectIcon, { project: { picture } }),
+        " ",
+        form.name
+      ] }) : null,
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "settings-link-row", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "submit", className: "wizard-button", disabled: !mark || Boolean(other) || pending, children: "Use this mark" }),
-        project.ownIcon ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsButton, { disabled: pending, onClick: () => actions.setProjectMark(null), children: "Back to automatic" }) : null
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "submit", className: "wizard-button", disabled: !(picture || mark && !other) || pending, children: "Use this mark" }),
+        project.ownIcon ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsButton, { disabled: pending, onClick: () => actions.setProjectMark({}), children: "Back to automatic" }) : null
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "settings-help settings-row-reason", role: "alert", children: other ? `${other.name} has this mark now.` : error })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "settings-help settings-row-reason", role: "alert", children: form.problem || (other ? `${other.name} has this mark now.` : error) })
     ] }) : null, children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_ProjectIcon.ProjectIcon, { project }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { ref: change, type: "button", className: "wizard-button", "aria-expanded": open, onClick: () => open ? setForm(null) : choose(""), children: open ? "Cancel" : "Change" })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { ref: change, type: "button", className: "wizard-button", "aria-expanded": open, onClick: () => open ? setForm(null) : start(), children: open ? "Cancel" : "Change" })
     ] }) })
   ] });
 }
@@ -16218,7 +16291,7 @@ function SettingsProject({ windowId, active, project, reportsNote, stores, actio
   const { environments = null, environmentsError = null } = state;
   const view = (0, import_react.useMemo)(() => ({ view: environments, error: environmentsError }), [environments, environmentsError]);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-    project.root ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Mark, { side: stores.side, store: stores.projectMark, actions }) : null,
+    project.root ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Mark, { side: stores.side, store: stores.projectMark, pictures: stores.projectPictures, actions }) : null,
     project.root ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Place, { project, actions }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(HowWorkRuns, { project, state, pmPaused: paused, reportsNote, actions, mounts }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_MountPoint.MountPoint, { mount: mounts.standingHere, active: active && Boolean(project.root) }),

@@ -459,6 +459,10 @@ pub struct Settings {
     /// without one gets its mark from its name.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub project_marks: BTreeMap<String, String>,
+    /// The picture a person chose in its place: the name of gwt's own copy,
+    /// by project key.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub project_pictures: BTreeMap<String, String>,
     /// Workflow filenames allowed for `actions.dispatch`, keyed by `owner/repository`.
     /// An empty map denies every workflow (SPEC #4249 FR-006).
     pub allowed_workflows: BTreeMap<String, Vec<String>>,
@@ -512,6 +516,7 @@ impl Default for Settings {
             server: ServerConfig::default(),
             github_budget: crate::GitHubBudgetConfig::default(),
             project_marks: BTreeMap::new(),
+            project_pictures: BTreeMap::new(),
             allowed_workflows: BTreeMap::new(),
             pr_inventory: PrInventoryConfig::default(),
             build_artifact_gc: crate::BuildArtifactGcConfig::default(),

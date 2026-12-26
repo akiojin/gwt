@@ -91,6 +91,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       import { createPhoneConnection } from "/phone-connection.js";
       import { createGithubApps } from "/github-apps.js";
       import { createToastStack } from "/toast-host.js";
+      import { readImage } from "/project-picture.js";
       import { createProjectPageMetadata, projectAgentSummary } from "/project-page-metadata.js";
       import { chooseFiles, focusTerminal, focusWhenShown, focusWithoutScroll, mountIsland, moveTerminal, placeIslandContainer, setPageIcon, writeTerminal } from "/react/islands.js";
       import { createNotificationCenter } from "/notification-center.js";
@@ -4364,6 +4365,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         applyUpdateCheckLabel,
         applyMachineSettings,
         applyProjectMark,
+        applyProjectPictures,
         applySetupChecks,
         applyIssueSettingsStatus,
         applyExecutionEnvironments,
@@ -4695,8 +4697,11 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
 
       const { update: applyProjectAggregate, ...projectPageMetadata } = createProjectPageMetadata({
         document, window, send, showIcon: (href, data) => setPageIcon(document, href, data),
+        readImage: address => readImage(window, address),
       });
       projectAgentSummaryModel = projectPageMetadata.summary;
+      appChrome.side.subscribe(({ projects }) => projects.find(project => project.current)?.picture ?? null,
+        picture => projectPageMetadata.setPicture(picture));
       // SPEC #5016 AC-HS1: the Issues model and the Work projection feed
       // the one derived operator summary; the strip, the tab title and the Works
       // heading read only that summary.
@@ -5313,6 +5318,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             break;
           case "project_mark":
             applyProjectMark(event);
+            break;
+          case "project_pictures":
+            applyProjectPictures(event);
             break;
           case "machine_settings":
             // The folder's own row says what became of it.

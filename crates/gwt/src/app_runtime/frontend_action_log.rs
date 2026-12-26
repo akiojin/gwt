@@ -912,8 +912,10 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
                 gwt::update_settings::UpdateHours::Night => "night",
             })
         }
-        FrontendEvent::SetProjectMark { mark } => {
-            FrontendUserActionLog::new("set_project_mark", "project").mode(if mark.is_some() {
+        FrontendEvent::SetProjectMark { mark, picture } => {
+            FrontendUserActionLog::new("set_project_mark", "project").mode(if picture.is_some() {
+                "picture"
+            } else if mark.is_some() {
                 "own"
             } else {
                 "automatic"
@@ -1069,6 +1071,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         | FrontendEvent::PoolAccountLoginInput { .. }
         | FrontendEvent::ClosePoolAccountLogin { .. }
         | FrontendEvent::GetProjectEnvironmentSet
+        | FrontendEvent::ListProjectPictures
         | FrontendEvent::SetProjectEnvironmentSet { .. }
         | FrontendEvent::GetFirstRunSetup { .. }
         | FrontendEvent::GetSetupChecks

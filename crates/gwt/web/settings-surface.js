@@ -21,6 +21,7 @@
 // - mountProjectsFolder(host): where new projects go. Returns the mounted island.
 // - getThemeManager(): the page's one theme preference, or nothing before it starts.
 import { cleanMark } from "./side-list.js";
+import { drawPicture } from "./project-picture.js";
 import { createIslandContainer, mountIsland, placeIslandContainer, removeIslandContainer } from "./react/islands.js";
 import { NO_SUPPORTED_AGENTS, createSupportedAgents, supportedAgentMaintained, supportedAgentsListed } from "./supported-agents.js";
 import { createUiStateStore } from "./ui-state-store.js";
@@ -161,6 +162,8 @@ export function createSettingsSurface({
   const issueSettingsModel = createUiStateStore({}, { scheduleFrame });
   // What the last change of this project's mark came to.
   const projectMarkModel = createUiStateStore({ pending: false, error: "", saved: 0 });
+  // The icons of this project's repository; null until they are asked for.
+  const projectPicturesModel = createUiStateStore({ pictures: null, error: "" });
   const globalUpdateModel = createUiStateStore({ auto_apply_updates: null, auto_apply_updates_effective: false, draft: null, loaded: false, drains: {} }, { scheduleFrame });
   const updateCheckModel = createUiStateStore({ label: "" });
   const supportedAgentsModel = createUiStateStore(NO_SUPPORTED_AGENTS, { scheduleFrame });
@@ -169,7 +172,7 @@ export function createSettingsSurface({
     system: systemSettingsModel, machine: machineSettingsModel, setup: setupChecksModel, issues: issueSettingsModel,
     update: globalUpdateModel, updateCheck: updateCheckModel, customAgents: customAgentsModel, customAgentEditor: customAgentEditorModel,
     agentBackends: agentBackendsModel, environmentSets: projectEnvironmentSetsModel, projectManager: projectAutonomyPmModel,
-    projectMark: projectMarkModel, side: sideStore,
+    projectMark: projectMarkModel, projectPictures: projectPicturesModel, side: sideStore,
   };
   // The open windows, by the element that holds them.
   const windows = new Map();
@@ -302,12 +305,21 @@ export function createSettingsSurface({
     else if (saving) setSystemStatus("Saved.", "success");
   }
 
-  function setProjectMark(root, mark) {
+  // Letters, a picture, or neither for the mark that comes from the name.
+  function setProjectMark(root, { mark = null, picture = null } = {}) {
     projectMarkModel.update(state => ({ ...state, pending: true, error: "" }));
-    if (projectSend(root)({ kind: "set_project_mark", mark }) === "unavailable") applyProjectMark({ error: "gwt is not connected." });
+    if (projectSend(root)({ kind: "set_project_mark", mark, picture: picture && picture.split(",")[1] }) === "unavailable") applyProjectMark({ error: "gwt is not connected." });
   }
   function applyProjectMark({ error }) {
     projectMarkModel.update(state => ({ pending: false, error: error || "", saved: state.saved + (error ? 0 : 1) }));
+  }
+
+  function listProjectPictures(root) {
+    projectPicturesModel.update(() => ({ pictures: null, error: "" }));
+    if (projectSend(root)({ kind: "list_project_pictures" }) === "unavailable") applyProjectPictures({ error: "gwt is not connected." });
+  }
+  function applyProjectPictures({ pictures = [], error }) {
+    projectPicturesModel.update(() => ({ pictures, error: error || "" }));
   }
 
   function requestSetupChecks(identity = null) {
@@ -587,7 +599,9 @@ export function createSettingsSurface({
       openWork: () => openSettings({ section: "work" }),
       chooseEnvironmentSet: name => chooseEnvironmentSet(project.root, name),
       cleanMark,
-      setProjectMark: mark => setProjectMark(project.root, mark),
+      setProjectMark: chosen => setProjectMark(project.root, chosen),
+      listPictures: () => listProjectPictures(project.root),
+      drawPicture: source => drawPicture(body.ownerDocument.defaultView, source),
     };
   }
 
@@ -685,6 +699,7 @@ export function createSettingsSurface({
     applySystemSettingsEvent,
     applyMachineSettings,
     applyProjectMark,
+    applyProjectPictures,
     applySetupChecks,
     applyAutostartStatus,
     applyAutostartError,
