@@ -1,4 +1,6 @@
 //! docker-devcontainer-ui FR-030 to FR-032: from the page's request to its reply.
+//! The `docker` of these tests is a shell script.
+#![cfg(unix)]
 
 use super::*;
 
