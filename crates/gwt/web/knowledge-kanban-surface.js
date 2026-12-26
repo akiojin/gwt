@@ -22,7 +22,7 @@ import { monitorDiagnostic } from "./agent-completion-notifications.js";
 // - openIssueLaunchWizard(windowId, issueNumber): launch wizard entry.
 
 // - launchPending: shared Resume/Launch pending controller.
-import { createLaunchOperationId } from "./launch-pending-controller.js";
+import { createLaunchOperationId, workClosePendingKey } from "./launch-pending-controller.js";
 
 const MONITOR_STATE_VIEWS = Object.freeze({
   queued: Object.freeze({ label: "Queued", tone: "idle" }),
@@ -2944,7 +2944,8 @@ export function createKnowledgeKanbanSurface({
           return {
             id: work.id, title: work.title || "Untitled work", status: work.status_category || "",
             branch: work.branch, path: work.worktree_path,
-            close: closable ? { blocked: own.manual_close_allowed === true ? undefined : closeBlockedText(own.close_blocked_reason) } : null,
+            close: closable ? { blocked: own.manual_close_allowed === true ? undefined : closeBlockedText(own.close_blocked_reason),
+              pending: Boolean(launchPending?.isPending(workClosePendingKey(work.id))) } : null,
             agents: (Array.isArray(work.agents) ? work.agents : []).map(agent => {
               const tool = agent.display_name || agent.agent_id || "Agent";
               return { name: agent.agent_name ? `${agent.agent_name} (${tool})` : tool,
@@ -3149,8 +3150,10 @@ export function createKnowledgeKanbanSurface({
             } else if (resumeKnowledgeRelatedSession({ session_id: sessionId }, { agent_session_id: conversationId })) redraw();
           },
           closeWork(id, kind) {
+            if (launchPending?.isPending(workClosePendingKey(id))) return;
             // Discarded work cannot be continued, so a stray press must not decide it.
             if (kind === "discarded" && !window.confirm("Discard this work? It cannot be continued afterwards.")) return;
+            launchPending?.begin(workClosePendingKey(id), "Close work");
             send({ kind: "close_work", work_id: id, close_kind: kind });
           },
         };

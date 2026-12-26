@@ -181,6 +181,56 @@ impl AppRuntime {
         }
     }
 
+    /// Read, or with `change` choose, the branch this project's work starts
+    /// from (workspace-initialization FR-070). Git answers beside the event loop.
+    pub(super) fn project_base_branch_events(
+        &self,
+        context: &ProjectContext,
+        client_id: ClientId,
+        change: Option<Option<String>>,
+    ) -> Vec<OutboundEvent> {
+        // A task that runs was told where to deliver, and is checked against it.
+        let running = change.is_some()
+            && self
+                .project_autonomy_view(context)
+                .is_none_or(|view| view.active_agents > 0);
+        let answer = |root: &Path, error: Option<String>| BackendEvent::ProjectBaseBranch {
+            branch: gwt_git::known_integration_base_branch(root),
+            automatic: gwt_git::automatic_base_branch(root),
+            branches: gwt_git::base_branch_choices(root),
+            error,
+        };
+        let (root, client) = (context.project_root.clone(), client_id.clone());
+        let proxy = self.proxy.for_project(context.clone());
+        let started = self.blocking_tasks.try_spawn(move || {
+            let error = match change {
+                Some(_) if running => {
+                    Some("Tasks are running. Change the branch after they finish.".to_string())
+                }
+                Some(branch) => gwt_git::choose_base_branch(&root, branch.as_deref())
+                    .err()
+                    .map(|error| error.to_string()),
+                None => None,
+            };
+            proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
+                client,
+                answer(&root, error),
+            )]));
+        });
+        match started {
+            Ok(()) => Vec::new(),
+            Err(error) => vec![OutboundEvent::reply(
+                client_id,
+                BackendEvent::ProjectBaseBranch {
+                    branch: None,
+                    automatic: None,
+                    branches: Vec::new(),
+                    error: Some(error.to_string()),
+                },
+            )],
+        }
+    }
+
     fn save_project_mark(
         &mut self,
         key: &str,
@@ -250,6 +300,16 @@ impl AppRuntime {
         }
         let list = self.sent_side_list.as_ref().expect("the list was just set");
         OutboundEvent::reply(client_id, list.whole())
+    }
+
+    /// The tasks of one open project, for its phone.
+    pub(super) fn project_tasks(
+        &self,
+        project: &gwt_core::repo_hash::ProjectKey,
+    ) -> Vec<SideTaskView> {
+        let mut tasks = self.side_list().tasks;
+        tasks.retain(|task| task.project_key == project.as_str());
+        tasks
     }
 
     fn side_list(&self) -> SideList {

@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { createFocusTrap } from "../hosts/createFocusTrap.js";
 import { focusElement } from "../hosts/focus.js";
 import { ProjectExecutionStatus } from "./ProjectExecutionStatus.jsx";
 
@@ -105,7 +106,9 @@ export function ProjectAutonomy({ autonomy, projectTitle = "", onSetRunning, swi
     };
     const document = dialogRef.current.ownerDocument;
     document.addEventListener("keydown", onKeyDown);
+    const release = createFocusTrap(dialogRef.current, { document });
     return () => {
+      release();
       document.removeEventListener("keydown", onKeyDown);
       focusElement(actionRef.current);
     };

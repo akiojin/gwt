@@ -2,8 +2,8 @@
 id: pr-management
 title: PR 管理（PR ステータス表示とライフサイクル）
 area: git
-version: 4
-revision: 2
+version: 5
+revision: 1
 status: current
 depends_on: []
 issues:
@@ -66,7 +66,7 @@ mergeability 再取得の retry 中に PR ステータスを表示すると、�
 - **FR-002**: BACKEND 合成ロジック。`mergeStateStatus=BLOCKED` 単体では `blocked` を確定しない。必須 checks が未完了で、失敗や `CHANGES_REQUESTED` が無い場合は `checking` を返す。必須 checks 失敗、`CHANGES_REQUESTED`、その他の明示的阻害は `blocked` を返す
 - **FR-003**: UI 反映範囲。`PrStatusSection`、Sidebar/Worktree 系など `mergeUiState` を使う UI は同じ意味に揃える。文言が見えない箇所も badge class／挙動が同じ判定に従う（読み替え、2026-12-25：PR、チェック、レビューは独立した画面を作らず、課題の詳細の節に出す（#7007 項目202）。「Sidebar/Worktree 系」は、この節と読む。同じ判定にそろえることは有効）
 - **FR-004**: 既存表示との互換。`merged`／`closed`／`conflicting`／`mergeable` の表示と操作条件は変更しない。`nonRequiredChecksWarning` の挙動は変更しない
-- **FR-005**: 人の差し戻し。GitHub の review の判定が `CHANGES_REQUESTED` の間は、必須 checks と gwt の確認が通っていても、gwt は取り込みへ進めない。取り込みを待っている PR が差し戻されたら、自動の取り込みを解除し、確認の段階へ戻す。試行の回数は増やさず、PM に直し方を尋ねる。差し戻しが解けたら、確認をやり直さずに進める。新しい commit が来た PR は、先に gwt の確認をやり直す
+- **FR-005**: 人の差し戻し。GitHub の review の判定が `CHANGES_REQUESTED` の間は、必須 checks と gwt の確認が通っていても、gwt は取り込みへ進めない。取り込みを待っている PR が差し戻されたら、自動の取り込みを解除し、確認の段階へ戻す。試行の回数は増やさず、PM に直し方を尋ねる。差し戻しが解けたら、確認をやり直さずに進め、解除した自動の取り込みを付け直すよう PM に頼む。新しい commit が来た PR は、先に gwt の確認をやり直す
 - **FR-006**: 差し戻しは Review の行に「差し戻された」と出し、合格と出さない。取り込みを待つ PR について GitHub がまだ取り込めるかを答えていない間は、Merge の行に確かめている途中と出し、準備済みと出さない。この待ちは人への依頼に数えない
 
 ## 受け入れ基準
@@ -78,7 +78,7 @@ mergeability 再取得の retry 中に PR ステータスを表示すると、�
 - **AC-005**: 必須 checks 実行中の PR が `Blocked` ではなく `Checking merge status...` と表示される（原典 SC-001）
 - **AC-006**: 必須 checks 失敗または `CHANGES_REQUESTED` の PR は引き続き `Blocked` と表示される（原典 SC-002）
 - **AC-007**: `MERGED`／`CLOSED`／`CONFLICTING`／`MERGEABLE` の既存挙動に回帰がない（原典 SC-003）
-- **AC-008**: 必須 checks が成功し、gwt の確認も通った PR の review が `CHANGES_REQUESTED` のとき、取り込みへ進まず、理由が残り、試行の回数は変わらない。取り込み待ちの PR が差し戻されたときは、自動の取り込みを解除して確認の段階へ戻る。判定が変わると、次の見回りで取り込み待ちへ進む（検証方法：自動テスト）
+- **AC-008**: 必須 checks が成功し、gwt の確認も通った PR の review が `CHANGES_REQUESTED` のとき、取り込みへ進まず、理由が残り、試行の回数は変わらない。取り込み待ちの PR が差し戻されたときは、自動の取り込みを解除して確認の段階へ戻る。判定が変わると、次の見回りで取り込み待ちへ進み、自動の取り込みの付け直しを PM に頼む（検証方法：自動テスト）
 - **AC-009**: 課題の詳細は、差し戻された PR の Review を合格と表示しない。取り込めるか未確定の PR の Merge を準備済みと表示しない（検証方法：自動テスト）
 
 ## 非機能要件
@@ -107,3 +107,4 @@ mergeability 再取得の retry 中に PR ステータスを表示すると、�
 - v3 r1（2026-12-25、#7007）：意味変更。FR-003 の Sidebar と Worktree 系の表示先を、課題の詳細の節に読み替えた。元の文面は変えていない。
 - v4 r1（2026-12-26、#7007）：意味変更。人が GitHub で差し戻した PR と、取り込めるかが未確定の PR を、gwt の取り込みの判定と課題の詳細に反映した。FR-005、FR-006、AC-008、AC-009 を追加した。
 - v4 r2（2026-12-26、#7007）：FR-006 の 2 つの状態を、タスクの会話の「Merge waits for」にも、だれを待っているかの文で出すようにした。意味は変えていない。
+- v5 r1（2026-12-26、#7007）：意味変更。FR-005 と AC-008 で、差し戻しが解けた時に、自動の取り込みの付け直しを PM に頼むことにした。解除したままになり、承認の後も取り込まれなかった。

@@ -326,6 +326,11 @@ impl TransportState {
     pub fn send_mobile_resync(&self, request: crate::mobile_transport::MobileResync) {
         self.send(TransportEvent::MobileResync(request));
     }
+
+    /// Host-only: a mobile session reads or asks something of its Project.
+    pub fn send_mobile_project(&self, request: crate::mobile_project::MobileProjectRequest) {
+        self.send(TransportEvent::MobileProject(request));
+    }
 }
 pub enum TransportEvent {
     BrowserDisconnected {
@@ -333,6 +338,7 @@ pub enum TransportEvent {
     },
     MobileInput(Arc<crate::mobile_connection::MobileInputRequest>),
     MobileResync(crate::mobile_transport::MobileResync),
+    MobileProject(crate::mobile_project::MobileProjectRequest),
     FreshExecutionReadyResend {
         grant: AgentCapabilityGrant,
         request: crate::AgentExecutionContinuationRequest,
@@ -3900,7 +3906,7 @@ pub async fn send_agent_self_close_acceptance_for_test<S>(
 
 #[cfg(test)]
 mod tests {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn closing_a_client_revokes_its_native_input_permit_without_a_writer_wait() {
         use super::{ClientHub, ClientScope};

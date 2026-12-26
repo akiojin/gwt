@@ -61,7 +61,7 @@ export const notResumed = view => text(view?.message) && `It did not go on when 
 function factsOf({ measured = {}, record, member, branch, sessionId, startedAt, check }) {
   const tokens = [["in", measured.input_tokens], ["cached", measured.cache_tokens], ["out", measured.output_tokens]].filter(([, value]) => Number.isFinite(value))
     .map(([label, value]) => `${compact.format(value)} ${label}`).join(" · ");
-  const at = [measured.branch ?? branch, measured.ahead_of_develop > 0 && `${measured.ahead_of_develop} ahead of develop`].filter(Boolean).join(" · ");
+  const at = [measured.branch ?? branch, measured.ahead_of_base > 0 && `${measured.ahead_of_base} ahead of ${measured.base_branch}`].filter(Boolean).join(" · ");
   // A model that stands in is named with the one that was asked for.
   const model = measured.substituted_for ? `${measured.model || "Tool default"} (instead of ${measured.substituted_for})` : measured.model ?? record?.model ?? member?.model;
   return [["Kind", KINDS[measured.kind]], ["Level", LEVELS[measured.level]], ["Reasoning", starting(measured.reasoning ?? record?.reasoning)],

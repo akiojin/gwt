@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { DecisionOptions } from "../components/DecisionOptions.jsx";
 import { TaskMark } from "../components/TaskMark.jsx";
+import { createFocusTrap } from "../hosts/createFocusTrap.js";
 import { focusElement } from "../hosts/focus.js";
 import { followEnd, restoreScrollAnchor, scrollIntoCenter, scrollToEnd } from "../hosts/scroll.js";
 import { localTimeLabel, relativeTimeLabel } from "./time-labels.js";
@@ -353,7 +354,11 @@ export function HomeConversation({ store, actions, drafts }) {
     };
     const document = dialogRef.current.ownerDocument;
     document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
+    const release = createFocusTrap(dialogRef.current, { document });
+    return () => {
+      release();
+      document.removeEventListener("keydown", onKeyDown);
+    };
   }, [removing]);
 
   const jumpTo = id => {

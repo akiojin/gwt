@@ -591,6 +591,7 @@ fn clone_project_start_validation_uses_clone_project_error_event() {
             url: "".to_string(),
             parent_path: "".to_string(),
             accounts: None,
+            base_branch: None,
         },
     );
 
@@ -662,7 +663,7 @@ fn clone_project_start_refuses_registered_origin_before_clone_side_effects() {
             "clone-client",
             "git@github.com:EXAMPLE/Registered.git",
             parent.to_str().expect("parent path"),
-            None,
+            Default::default(),
         );
         assert!(started
             .iter()

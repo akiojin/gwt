@@ -2608,6 +2608,7 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::GetSetupChecks
             | FrontendEvent::SaveGitIdentity { .. }
             | FrontendEvent::InspectProject { .. }
+            | FrontendEvent::PutUnderGit { .. }
             | FrontendEvent::StartFirstRunSetup { .. }
             | FrontendEvent::StartToolSignIn { .. }
             | FrontendEvent::StartGithubSignIn { .. }
@@ -2727,6 +2728,7 @@ enum UserEvent {
     ),
     MobileInput(Arc<gwt::mobile_connection::MobileInputRequest>),
     MobileResync(gwt::mobile_transport::MobileResync),
+    MobileProject(gwt::mobile_project::MobileProjectRequest),
     /// The person answered this PC's own window for one waiting phone.
     MobilePhoneAnswer(String, Result<bool, String>),
     MobilePanel(
@@ -4756,6 +4758,7 @@ mod tests {
                 path: "/tmp/repo".to_string(),
                 request_id: None,
                 accounts: None,
+                base_branch: None,
             }
         ));
 
@@ -6234,12 +6237,14 @@ mod tests {
             pending_fresh_execution_launches: HashMap::new(),
 
             inflight_launches: HashMap::new(),
+            permission_check_wizards: HashMap::new(),
             window_launches: HashMap::new(),
             not_resumed: HashMap::new(),
             initial_launch_workers: HashMap::new(),
             project_open_started: None,
             pending_startup_pm_tabs: Vec::new(),
             pending_pm_launch_retry_tabs: Vec::new(),
+            pm_tabs_without_a_tool: Vec::new(),
             pending_frontend_ready_snapshots: Vec::new(),
             gui_slice_continue_queued: false,
             deferred_scheduler_launches: None,
@@ -8363,6 +8368,7 @@ mod tests {
                     path: scratch.display().to_string(),
                     request_id: None,
                     accounts: None,
+                    base_branch: None,
                 },
             )
             .is_empty());
@@ -12729,6 +12735,10 @@ fn main() -> std::io::Result<()> {
             }
             Event::UserEvent(UserEvent::MobileResync(request)) => {
                 let events = app.mobile_resync_events(&request);
+                clients.dispatch(events);
+            }
+            Event::UserEvent(UserEvent::MobileProject(request)) => {
+                let events = app.mobile_project_events(request);
                 clients.dispatch(events);
             }
             Event::UserEvent(UserEvent::MobileInput(request)) => {

@@ -143,12 +143,50 @@ test("a taken place is said before the copy starts, and another one clears it", 
   assert.equal(find("[data-open-start]").disabled, false);
 });
 
-test("a folder without Git is not started", () => {
-  const { open, find, type, answer } = fixture("?view=open&from=folder");
-  type("/home/dev/haiku-note");
-  answer({ folder: { shape: "no_git" } });
-  assert.match(open().textContent, /not under Git yet/);
+// workspace-initialization FR-058 and AC-058.
+test("a folder without Git is put under it first, where the person chose", () => {
+  const { find, last, type, answer, press, document } = fixture("?view=open&from=folder");
+  type("/home/dev/Haiku ノート");
+  const record = { files: 14, more_left_out: 2, left_out: [{ path: ".env", why: "secret" }, { path: "node_modules/", why: "made_again" }] };
+  answer({ folder: { shape: "no_git", first_record: record } });
+  assert.match(find("h2").textContent, /not under Git yet/);
+  assert.match(find('[data-open-row="record"]').textContent, /14 files/);
+  const facts = find(".gwt-open__facts");
+  assert.equal(facts.hasAttribute("open"), true, "a file that may hold a secret is shown at once");
+  assert.match(facts.textContent, /Left out \(4\).*\.env.*password.*node_modules.*2 more files/s);
+  assert.equal(last("put_under_git"), undefined, "nothing is made before the choice");
+
+  const name = find("[data-open-github-name]");
+  assert.equal(name.getAttribute("value"), "Haiku");
+  const rename = value => { name.value = value; name.dispatchEvent(new document.defaultView.Event("input", { bubbles: true })); };
+  rename("");
+  assert.equal(find("[data-open-start]").disabled, true);
+  rename("haiku-note");
+  press("[data-open-start]");
+  const { request_id: id, ...asked } = last("put_under_git");
+  assert.deepEqual(asked, { kind: "put_under_git", path: "/home/dev/Haiku ノート", github_name: "haiku-note" });
+  assert.equal(find("[data-open-start]").disabled, true);
+  answer(undefined, { request_id: id, error: "GitHub already has a repository of yours named haiku-note. Choose another name." });
+  assert.match(find("[data-open-error]").textContent, /Choose another name/);
+  assert.equal(find("[data-open-github-name]").disabled, false);
+
+  press('input[value="local"]');
+  assert.equal(find("[data-open-github-name]"), null);
+  press("[data-open-start]");
+  assert.equal("github_name" in last("put_under_git"), false);
+  answer({ base_branch: "main", folder: { shape: "checkout", uncommitted: 0 }, instructions: [] }, { request_id: last("put_under_git").request_id });
+  assert.match(find("h2").textContent, /is ready to start/);
+  assert.match(find('[data-open-row="auto"]').textContent, /only on this computer/);
+  assert.equal(last("reopen_recent_project"), undefined, "opening it is still a press of its own");
+});
+
+test("a folder of many projects says why it is not started", () => {
+  const { find, type, answer } = fixture("?view=open&from=folder");
+  type("/home/dev");
+  answer({ folder: { shape: "no_git", first_record: { files: 0, refused: "This folder holds more than one project. Choose the folder of one." } } });
+  assert.match(find("[data-open-warning]").textContent, /Choose the folder of one/);
   assert.equal(find("[data-open-start]"), null);
+  assert.equal(find("[data-open-keep]"), null);
 });
 
 test("a failed copy keeps the choice and links a project that is already here", () => {
@@ -172,6 +210,37 @@ const computer = {
   environments: [environment("claude", "Claude Code"), environment("codex", "Codex")],
   pm: { saved: true, entries: [{ environment_id: "codex" }, { environment_id: "claude" }] },
 };
+
+// workspace-initialization FR-070 and AC-056.
+test("another branch to start from is looked at before the project opens on it", () => {
+  const { document, find, last, type, answer, socket, press } = fixture();
+  const branches = ["develop", "main", "release/next"];
+  type("library");
+  socket.deliver({ kind: "github_repository_search_results", query: "library", repositories: [{ full_name: "example/library-desk" }] });
+  press("[data-open-results] button");
+  answer({ ...found, base_branch: "develop", branches }, { clone_parent: "/home/dev/Workspace" });
+  const pick = () => find("[data-open-base]"), shown = () => pick().value, choose = name => {
+    const options = [...pick().querySelectorAll("option")];
+    for (const option of options) option.selected = false;
+    options.find(option => option.textContent === name).selected = true;
+    pick().dispatchEvent(new document.defaultView.Event("change", { bubbles: true }));
+  };
+  assert.deepEqual([...pick().querySelectorAll("option")].map(option => option.textContent), branches);
+  choose("release/next");
+  assert.equal(last("inspect_project").base_branch, "release/next");
+  assert.equal(pick().disabled, true);
+  assert.equal(find("[data-open-start]").disabled, true, "nothing starts before the answer");
+  answer(undefined, { error: "This repository has no branch named release/next." });
+  assert.match(find("[data-open-error]").textContent, /no branch named release\/next/);
+  assert.equal(shown(), "develop", "what was there stays");
+
+  choose("main");
+  answer({ ...found, base_branch: "main", branches });
+  assert.equal(Boolean(find("[data-open-error]")), false);
+  assert.equal(shown(), "main");
+  press("[data-open-start]");
+  assert.equal(last("clone_project_start").base_branch, "main");
+});
 
 test("the accounts a project uses are chosen before it opens", () => {
   const { find, last, type, answer, socket, press } = fixture("?view=open&from=folder");

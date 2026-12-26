@@ -1,6 +1,7 @@
 // SPEC #5016 — Issues rows combine cached KnowledgeListItem content
 // with live inbox lifecycle state in the shared presentation model.
 
+import { createLaunchPendingController } from "../launch-pending-controller.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -1532,8 +1533,10 @@ test("Issue #4783: Related Work closes only an exact backend-approved child Work
         close_blocked_reason: "live_agent" },
     ],
   }] };
+  const launchPending = createLaunchPendingController({ setTimeoutFn: () => 1, clearTimeoutFn() {},
+    onChange: () => surface?.renderAllKnowledgeBridgeWindows() });
   const { body, surface, load, sent } = await makeFixture({
-    getActiveWorkProjection: () => projection,
+    getActiveWorkProjection: () => projection, launchPending,
   });
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));
   surface.applyKnowledgeReceiveEvent({ kind: "knowledge_entries", id: "win-1", knowledge_kind: "issue",
@@ -1551,6 +1554,11 @@ test("Issue #4783: Related Work closes only an exact backend-approved child Work
   const buttons = card => [...card.querySelectorAll(".workspace-detail-work-actions button")];
   assert.deepEqual(buttons(cards[0]).map(button => button.textContent), ["Done", "Discard"]);
   buttons(cards[0])[0].click();
+  assert.equal(buttons(cards[0])[0].getAttribute("aria-busy"), "true", "it waits for the answer");
+  buttons(cards[0])[0].click();
+  assert.equal(sent.filter(message => message.kind === "close_work").length, 1, "one press asks once");
+  launchPending.settle("close:orphan-work");
+  assert.equal(buttons(cards[0])[0].getAttribute("aria-busy"), null);
   let discard = false;
   window.confirm = () => discard;
   buttons(cards[0])[1].click();

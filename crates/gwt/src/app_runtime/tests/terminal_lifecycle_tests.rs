@@ -506,6 +506,7 @@ fn attach_registry_sessions_caps_total_agents_on_the_wire() {
             stuck: None,
             session_id: format!("rec-{index:02}"),
             window_id: None,
+            agent_color: None,
             agent_id: format!("custom-agent-{index:02}"),
             agent_name: None,
             display_name: format!("Claude {index:02}"),
@@ -593,6 +594,7 @@ fn attach_registry_sessions_keeps_latest_entry_per_agent_identity() {
             stuck: None,
             session_id: session_id.to_string(),
             window_id: None,
+            agent_color: None,
             agent_id: String::new(),
             agent_name: None,
             display_name: display_name.to_string(),
@@ -1114,6 +1116,7 @@ fn attach_registry_sessions_recomputes_agent_counters_after_identity_collapse() 
             stuck: None,
             session_id: session_id.to_string(),
             window_id: None,
+            agent_color: None,
             agent_id: String::new(),
             agent_name: None,
             display_name: display_name.to_string(),
@@ -1218,6 +1221,7 @@ fn attach_registry_sessions_drops_ghost_agents_without_identity_or_sessions() {
             stuck: None,
             session_id: session_id.to_string(),
             window_id: None,
+            agent_color: None,
             agent_id: String::new(),
             agent_name: None,
             display_name: display_name.to_string(),
@@ -1345,6 +1349,7 @@ fn attach_registry_sessions_dedupes_agents_sharing_a_conversation() {
             stuck: None,
             session_id: session_id.to_string(),
             window_id: None,
+            agent_color: None,
             agent_id: agent_id.to_string(),
             agent_name: None,
             display_name: display_name.to_string(),
@@ -1457,6 +1462,7 @@ fn attach_registry_sessions_filters_agents_from_other_workspace_rows() {
             stuck: None,
             session_id: session_id.to_string(),
             window_id: None,
+            agent_color: None,
             agent_id: display_name.to_ascii_lowercase().replace(' ', "-"),
             agent_name: None,
             display_name: display_name.to_string(),
@@ -1806,6 +1812,7 @@ fn active_works_are_sorted_by_latest_update_descending() {
         stuck: None,
         session_id: "sess-fresh".to_string(),
         window_id: None,
+        agent_color: None,
         agent_id: "claude".to_string(),
         agent_name: None,
         display_name: "Claude".to_string(),
@@ -2490,6 +2497,129 @@ fn work_branch_scan_targets_preserve_merged_pr_dirty_guard() {
         targets[0].has_merged_pr,
         "case-insensitive merged PR metadata must request a dirty-worktree guard"
     );
+}
+
+/// Issue #8121: on 2026-12-26 one agent start ran about a thousand Git
+/// processes on a host with hundreds of finished worktrees. A worktree that
+/// comes says nothing about the others.
+#[test]
+fn starting_work_measures_only_the_new_worktree() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).expect("create repo");
+    init_repo_with_initial_commit(&repo);
+    let develop = ["update-ref", "refs/remotes/origin/develop"];
+    run_git(&repo, &[&develop[..], &["HEAD"]].concat());
+    let start = |name: &str| {
+        let (branch, worktree) = (format!("work/{name}"), temp.path().join(name));
+        let path = worktree.to_str().unwrap();
+        run_git(&repo, &["worktree", "add", "-q", "-b", &branch, path]);
+        run_git(
+            &repo,
+            &["config", &format!("branch.{branch}.remote"), "origin"],
+        );
+        let mut event = gwt_core::workspace_projection::WorkEvent::new(
+            gwt_core::workspace_projection::WorkEventKind::Update,
+            name,
+            gwt_core::timestamp::UtcTimestamp::now(),
+        );
+        event.execution_container = Some(
+            gwt_core::workspace_projection::WorkspaceExecutionContainerRef {
+                branch: Some(branch),
+                worktree_path: Some(worktree.clone()),
+                pr_number: None,
+                pr_url: None,
+                pr_state: None,
+            },
+        );
+        record_legacy_workspace_work_event_for_test(&repo, event).expect("record work");
+        worktree
+    };
+    let finished = ["one", "two", "three"].map(start);
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let context = runtime.project_context_for_root(&repo).unwrap();
+    let mut cache = super::super::WorkMergeScanCache::default();
+    let mut scan = || {
+        let mut result = None;
+        let events = capture_tracing_events(|| {
+            result = AppRuntime::prepare_work_merge_status_scan(&context, &mut cache);
+        });
+        let label = |event: &CapturedTracingEvent| {
+            let started = event.fields.get("phase").is_some_and(|it| it == "start");
+            (event.target == "gwt.process.summary" && started)
+                .then(|| event.fields["label"].clone())
+        };
+        let labels: Vec<_> = events.iter().filter_map(label).collect();
+        let measured = labels.iter().filter(|it| it.contains(" status "));
+        let measured = measured.count();
+        let Some(UserEvent::WorkMergeStatus {
+            merged_branches,
+            dirty_branches,
+            ..
+        }) = result
+        else {
+            panic!("the scan reports a status");
+        };
+        let mut merged: Vec<_> = merged_branches.into_keys().collect();
+        merged.sort();
+        let mut dirty: Vec<_> = dirty_branches.into_iter().collect();
+        dirty.sort();
+        (measured, merged, dirty)
+    };
+    let all = ["work/one", "work/three", "work/two"].map(str::to_owned);
+    assert_eq!(scan(), (3, all.to_vec(), Vec::new()));
+    // Some systems still report what was written just before the watch began.
+    for _ in 0..50 {
+        if scan().0 == 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100)); // test-hygiene: allow-sleep lets the notices of the setup arrive
+    }
+
+    let git = repo.join(".git");
+    let exclude = fs::read(git.join("info/exclude")).unwrap_or_default();
+    let new = start("zero");
+    // What gwt writes beside Git's own files while it prepares the worktree.
+    fs::create_dir_all(git.join("info")).unwrap();
+    fs::write(git.join("info/exclude"), exclude).unwrap();
+    let holder = git.join("gwt-config-write.lock.holder.json");
+    fs::write(&holder, "{}").unwrap();
+    fs::remove_file(&holder).unwrap();
+    // The start fetched a newer base, and dropped a merged remote branch.
+    let moved = gwt_core::process::hidden_command("git")
+        .args(["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "moved"])
+        .current_dir(&repo)
+        .output()
+        .expect("a newer base");
+    let moved = String::from_utf8(moved.stdout).unwrap();
+    run_git(&repo, &[&develop[..], &[moved.trim()]].concat());
+    run_git(&repo, &["pack-refs", "--include", "refs/remotes/*"]);
+    std::thread::sleep(Duration::from_millis(300)); // test-hygiene: allow-sleep lets the notices of these writes arrive
+    let mut merged = [&all[..], &["work/zero".to_owned()]].concat();
+    assert_eq!(scan(), (1, merged.clone(), Vec::new()));
+
+    // Neither the watch from before nor the one of the new worktree is lost.
+    for (worktree, branch) in [(&finished[0], "work/one"), (&new, "work/zero")] {
+        fs::write(worktree.join("unsaved.txt"), "mine").unwrap();
+        // test-hygiene: allow-wall-clock-deadline Real notify-to-Git contract; only bounds a hung OS delivery probe.
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            let (_, clean, dirty) = scan();
+            if dirty.iter().any(|it| it == branch) {
+                merged.retain(|it| it != branch);
+                assert_eq!(clean, merged);
+                break;
+            }
+            // test-hygiene: allow-wall-clock-deadline Real OS delivery liveness bound, not a latency or ordering assertion.
+            assert!(std::time::Instant::now() < deadline, "{branch} is watched");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
 }
 
 #[test]
