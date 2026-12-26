@@ -426,6 +426,13 @@ pub fn gwt_workspace_work_events_intake_state_path(repo_hash: &RepoHash) -> Path
     gwt_project_dir(repo_hash).join("project-state/work-events-intake.json")
 }
 
+/// Work events that recovery moved out of a worktree before releasing it.
+pub fn gwt_recovered_work_events_dir_for_repo_path(repo_path: &Path) -> PathBuf {
+    gwt_project_dir_for_repo_path(repo_path)
+        .join("recovered-work-events")
+        .join("events")
+}
+
 /// Return the intake fingerprint cache path for a repository path.
 pub fn gwt_workspace_work_events_intake_state_path_for_repo_path(repo_path: &Path) -> PathBuf {
     let repo_hash = project_scope_hash(repo_path);

@@ -1324,6 +1324,11 @@ live な gwt launch も無い `work/*` worktree を、そのローカルブラ�
 持つ worktree は残し、そのファイル名を示します。エージェントの作業の記録（`tasks/` と
 `.gwt/`）は、削除の前に `~/.gwt/projects/<repo-hash>/worktree-archive/` へ写します。
 
+コミットしていない変更のある worktree を強制で片付ける時、gwt は先にその変更を取っておきます。
+`worktree.saved_work` は、取っておいた写しを新しい順に、ブランチ、時刻、変わったファイルと一緒に
+一覧にし、新しいブランチとして戻す `git branch` の命令も示します。読むだけの操作です。写しは、
+自分で Git から消すまで残ります。
+
 タスクの Issue が閉じたら、gwt が自分でその worktree を削除することもできます。既定では
 オフです。`~/.gwt/config.toml` で、端末全体またはプロジェクトごとに有効にします。
 

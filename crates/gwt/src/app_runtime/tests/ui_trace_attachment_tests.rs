@@ -1279,6 +1279,8 @@ fn app_runtime_agent_failed_ack_runs_ui_finalize_without_a_local_write() {
                 acceptance_snapshot: None,
                 criteria_change: None,
                 review_criteria: None,
+                bundle_reviews: Vec::new(),
+                person_pause: None,
                 retry_not_before: None,
                 retry_hold_reason: None,
                 retry_hold_provider: None,
@@ -1350,6 +1352,20 @@ fn app_runtime_agent_failed_ack_runs_ui_finalize_without_a_local_write() {
     assert_eq!(fs::read(&prefs_path).expect("reload prefs"), before);
 }
 
+/// The saved scheduler state without the count of what each host runs. A live
+/// owner writes that on its own clock, so it can change while a callback that
+/// must write nothing is watched.
+fn prefs_without_census(path: &Path) -> serde_json::Value {
+    let mut prefs: serde_json::Value =
+        serde_json::from_slice(&fs::read(path).expect("read scheduler prefs"))
+            .expect("parse scheduler prefs");
+    prefs
+        .as_object_mut()
+        .expect("scheduler prefs object")
+        .remove("monitor_runtime_counts");
+    prefs
+}
+
 #[test]
 fn app_runtime_agent_failed_ack_closes_default_mode_monitor_bootstrap_error_window() {
     use gwt::project_runtime::events::{OwnerCommand, OwnerEvent};
@@ -1384,9 +1400,9 @@ fn app_runtime_agent_failed_ack_closes_default_mode_monitor_bootstrap_error_wind
             .pending_launch_feedback_contexts
             .insert(window_id.clone(), feedback.clone());
         owner_fixture_block_on(owner.wait_monitor_idle()).unwrap();
-        let before = fs::read(&prefs_path).unwrap();
+        let before = prefs_without_census(&prefs_path);
         runtime.scheduler_agent_failed_result_events(&window_id, bootstrap_error, Some(42), Ok(()));
-        assert_eq!(fs::read(&prefs_path).unwrap(), before);
+        assert_eq!(prefs_without_census(&prefs_path), before);
         assert!(
             runtime.tracked_window_exists(&window_id),
             "a Monitor failure ACK without a current PTY exit must retain the live pane"
@@ -1547,14 +1563,14 @@ fn app_runtime_agent_failed_ack_closes_default_mode_monitor_bootstrap_error_wind
             AppEventProxy::Stub(events) => events.clone(),
             _ => panic!("recorded actual owner close completion"),
         };
-        let before_callback = fs::read(&prefs_path).unwrap();
+        let before_callback = prefs_without_census(&prefs_path);
         let events = runtime.scheduler_agent_failed_result_events(
             &window_id,
             bootstrap_error,
             Some(42),
             Ok(()),
         );
-        assert_eq!(fs::read(&prefs_path).unwrap(), before_callback);
+        assert_eq!(prefs_without_census(&prefs_path), before_callback);
         drain_queued_blocking_tasks(&closes);
         apply_recorded_window_close_finalized(&mut runtime, &recorded);
         assert!(!runtime
@@ -1662,14 +1678,14 @@ fn app_runtime_agent_failed_ack_closes_default_mode_monitor_bootstrap_error_wind
                 .executor
                 .block_on(fresh.owner.wait_monitor_idle())
                 .unwrap();
-            let before_callback = fs::read(&prefs_path).unwrap();
+            let before_callback = prefs_without_census(&prefs_path);
             let events = runtime.scheduler_agent_failed_result_events(
                 &window_id,
                 bootstrap_error,
                 None,
                 Ok(()),
             );
-            assert_eq!(fs::read(&prefs_path).unwrap(), before_callback);
+            assert_eq!(prefs_without_census(&prefs_path), before_callback);
             assert!(events.iter().any(|event| matches!(&event.event,
                 BackendEvent::SchedulerToast { level, issue_number, .. }
                     if level == "error" && *issue_number == Some(fresh.authority.number))));

@@ -1020,7 +1020,7 @@ pub struct OwnerHandle {
 }
 impl OwnerHandle {
     /// A handle without an owner behind it, and what is sent to it.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn without_owner() -> (Self, mpsc::Receiver<OwnerMessage>) {
         let (sender, receiver) = mpsc::channel();
         let handle = Self {
@@ -4596,6 +4596,13 @@ impl OwnerState {
                 Err(error) => {
                     let _ = reply.send(Err(error));
                 }
+                // Keys from the terminal itself answer the question.
+                Ok(_) if text.is_some() && self.choice_is_open(&id) => {
+                    let _ = reply.send(Err(
+                        "This agent is asking a question on its screen, so nothing was sent. Answer it in the terminal first."
+                            .into(),
+                    ));
+                }
                 Ok(entry) => {
                     let started = std::time::Instant::now();
                     self.account_input_started(&id, incarnation);
@@ -5117,8 +5124,9 @@ impl OwnerState {
             .ok_or_else(|| "pane incarnation mismatch".to_string()).and_then(|runtime| {
             let pane = runtime.pane.lock().map_err(|error| error.to_string())?;
             let agent = runtime.agent.as_ref();
+            let (rows, cols) = pane.screen().size();
             Ok(json!({
-                "id":id, "incarnation":incarnation, "screen":pane.screen().contents(),
+                "id":id, "incarnation":incarnation, "grid":(cols, rows), "screen":pane.screen().contents(),
                 "screen_ansi":pane.snapshot_bytes(), "screen_seq":pane.output_seq(), "seq":pane.output_seq(),
                 "has_unsent_user_input":pane.has_unsent_user_input(),
                 "input_observation":super::events::OwnerInputObservation::capture(&runtime.pty),
@@ -11914,6 +11922,21 @@ impl OwnerState {
         } else {
             crate::WindowPreset::Shell
         }
+    }
+
+    fn choice_is_open(&self, id: &str) -> bool {
+        self.runtimes.get(id).is_some_and(|runtime| {
+            let provider = super::runtime_events::approval_provider(
+                runtime
+                    .agent
+                    .as_ref()
+                    .map(|agent| agent.active.agent_id.as_str()),
+            );
+            runtime.agent.is_some()
+                && runtime.pane.lock().is_ok_and(|pane| {
+                    crate::window_state::choice_is_open(provider, &pane.screen().contents())
+                })
+        })
     }
 
     pub(crate) fn begin_policy_input(&mut self, id: &str, bytes: &[u8]) {

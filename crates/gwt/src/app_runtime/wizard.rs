@@ -3837,7 +3837,7 @@ impl AppRuntime {
             .map(|mut event| {
                 if let BackendEvent::SchedulerToast { message, .. } = &mut event.event {
                     if message == "Issues launch prepared" {
-                        *message = "Scheduler settings opened".to_string();
+                        *message = gwt::notices::SETTINGS_OPENED.to_string();
                     }
                 }
                 if matches!(event.event, BackendEvent::LaunchWizardState { .. }) {
@@ -3989,7 +3989,7 @@ impl AppRuntime {
                     notification_transition: None,
                     notification_transition_id: None,
                     level: "info".to_string(),
-                    message: "Scheduler settings opened".to_string(),
+                    message: gwt::notices::SETTINGS_OPENED.to_string(),
                     issue_number: None,
                 },
             ),
@@ -8351,7 +8351,7 @@ impl AppRuntime {
                     notification_transition: None,
                     notification_transition_id: None,
                     level: "info".to_string(),
-                    message: "Scheduler settings saved".to_string(),
+                    message: gwt::notices::SETTINGS_SAVED.to_string(),
                     issue_number,
                 },
             ),
@@ -8732,6 +8732,7 @@ mod review_dispatch_tests {
             linked_issue_kind: gwt::LinkedIssueKind::Spec,
             slice: None,
             design: None,
+            bundle: Vec::new(),
         };
         let prompt = build_review_dispatch_prompt(&dispatch);
         assert!(

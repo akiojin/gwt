@@ -14,6 +14,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use super::batch::Batch;
 use crate::timestamp::UtcTimestamp;
 use fs2::FileExt;
 use tracing_appender::non_blocking::{NonBlocking, WorkerGuard};
@@ -81,7 +82,8 @@ pub fn build(log_dir: &Path) -> std::io::Result<(NonBlocking, WorkerGuard)> {
     std::fs::create_dir_all(log_dir)?;
     tighten_log_dir_permissions(log_dir);
 
-    let file_appender = BoundedDailyWriter::new(log_dir, MAX_LOG_BYTES)?;
+    let mut file_appender = BoundedDailyWriter::new(log_dir, MAX_LOG_BYTES)?;
+    file_appender.collect_records();
     let (non_blocking, guard) = tracing_appender::non_blocking(file_appender);
     Ok((non_blocking, guard))
 }
@@ -107,6 +109,9 @@ struct BoundedDailyWriter {
     max_bytes: u64,
     partial_record: Vec<u8>,
     discarding_record: bool,
+    /// The records that wait for the next `flush`, and since when this writer
+    /// exists. `None` writes each record at once.
+    batch: Option<(Batch, Instant)>,
     /// What the other days hold, as last listed for this active file.
     other_days: RefCell<Option<OtherDays>>,
 }
@@ -132,6 +137,7 @@ impl BoundedDailyWriter {
             max_bytes,
             partial_record: Vec::new(),
             discarding_record: false,
+            batch: None,
             other_days: RefCell::new(None),
         };
         // Apply the ceiling to logs left by previous versions before accepting
@@ -140,13 +146,43 @@ impl BoundedDailyWriter {
         Ok(writer)
     }
 
-    fn write_record(&self, record: &[u8]) -> io::Result<()> {
-        self.append_record(record).inspect_err(|_| {
-            // The worker thread has nobody to return the error to. An empty
-            // record only checks the size limit, so nothing is lost with it.
-            if !record.is_empty() {
-                WRITE_FAILURES.fetch_add(1, Ordering::Relaxed);
+    /// Write several records together. Only for a thread of its own: `flush`
+    /// then waits for more of them.
+    fn collect_records(&mut self) {
+        let now = Instant::now();
+        self.batch = Some((Batch::new(now), now));
+    }
+
+    fn complete_record(&mut self, record: &[u8]) -> io::Result<()> {
+        match &mut self.batch {
+            Some((batch, _)) => {
+                if batch.push(record, Instant::now()) {
+                    return self.write_batch();
+                }
+                Ok(())
             }
+            None => self.write_record(record),
+        }
+    }
+
+    fn write_batch(&mut self) -> io::Result<()> {
+        let Some((batch, _)) = &mut self.batch else {
+            return Ok(());
+        };
+        let (bytes, records) = batch.drain(Instant::now());
+        self.write_records(&bytes, records)
+    }
+
+    fn write_record(&self, record: &[u8]) -> io::Result<()> {
+        // An empty record only checks the size limit, so nothing is lost with
+        // it.
+        self.write_records(record, u64::from(!record.is_empty()))
+    }
+
+    fn write_records(&self, bytes: &[u8], records: u64) -> io::Result<()> {
+        self.append_record(bytes).inspect_err(|_| {
+            // The worker thread has nobody to return the error to.
+            WRITE_FAILURES.fetch_add(records, Ordering::Relaxed);
         })
     }
 
@@ -163,11 +199,12 @@ impl BoundedDailyWriter {
         Ok(held.saturating_add(incoming) <= self.max_bytes)
     }
 
+    /// Append one or more complete records.
     fn append_record(&self, record: &[u8]) -> io::Result<()> {
         // Do not use NamedFileLock or tracing here: logging about this lock
         // would recursively enter the subscriber. All cooperating GUI/gwtd
         // writers use the same stable lock and reopen the current file per
-        // record, so a peer's truncation never leaves a stale file handle.
+        // write, so a peer's truncation never leaves a stale file handle.
         self.lock.lock_exclusive()?;
         let result = (|| {
             let path = current_log_file(&self.log_dir);
@@ -234,12 +271,12 @@ impl Write for BoundedDailyWriter {
                 ));
             }
             if self.partial_record.is_empty() && complete {
-                self.write_record(chunk)?;
+                self.complete_record(chunk)?;
             } else {
                 self.partial_record.extend_from_slice(chunk);
                 if complete {
                     let record = std::mem::take(&mut self.partial_record);
-                    self.write_record(&record)?;
+                    self.complete_record(&record)?;
                 }
             }
         }
@@ -247,8 +284,17 @@ impl Write for BoundedDailyWriter {
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        // Completed records are unbuffered; never persist an incomplete tail.
-        Ok(())
+        // Never persist an incomplete tail. The worker calls this whenever its
+        // queue is empty. Records that arrive while it waits stay in the queue
+        // for the next batch.
+        let Some((batch, started)) = &self.batch else {
+            return Ok(());
+        };
+        let Some(wait) = batch.wait(*started, Instant::now()) else {
+            return Ok(());
+        };
+        std::thread::sleep(wait);
+        self.write_batch()
     }
 }
 
@@ -683,6 +729,45 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), [b'x'; 16]);
         restarted.write_all(b"{\"n\":4}\n").unwrap();
         assert_eq!(std::fs::read_to_string(path).unwrap(), "{\"n\":4}\n");
+    }
+
+    /// Issue #8624: one lock, one look at the directory and one write for all
+    /// that came together, and nothing left behind when the process ends.
+    #[test]
+    fn records_that_come_together_are_written_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = current_log_file(dir.path());
+        let mut writer = BoundedDailyWriter::new(dir.path(), MAX_LOG_BYTES).unwrap();
+        writer.collect_records();
+        writer.write_all(b"{\"n\":1}\n{\"n\":").unwrap();
+        writer.write_all(b"2}\n{\"n\":3").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
+        writer.flush().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "{\"n\":1}\n{\"n\":2}\n",
+            "the unfinished record waits for its end"
+        );
+        writer.flush().unwrap();
+
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let before = WRITE_FAILURES.load(Ordering::Relaxed);
+        writer.write_all(b"}\n{\"n\":4}\n").unwrap();
+        assert!(writer.flush().is_err());
+        assert!(
+            WRITE_FAILURES.load(Ordering::Relaxed) >= before + 2,
+            "every record of a refused batch is counted"
+        );
+        std::fs::remove_dir(&path).unwrap();
+
+        let (mut log, guard) = build(dir.path()).unwrap();
+        for number in 0..500 {
+            log.write_all(format!("{{\"n\":{number}}}\n").as_bytes())
+                .unwrap();
+        }
+        drop(guard);
+        assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 500);
     }
 
     #[test]

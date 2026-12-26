@@ -509,6 +509,15 @@ impl MobileConnection {
         Ok((session, authority))
     }
 
+    /// The paired device behind this connection; naming it grants nothing.
+    pub(crate) fn device_id(&self) -> String {
+        self.session
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .device_id
+            .clone()
+    }
+
     /// Runtime provenance only; it grants nothing.
     pub(crate) fn belongs_to(&self, authority: &Arc<RwLock<MobileAuthorization>>) -> bool {
         Arc::ptr_eq(&self.authorization, authority)

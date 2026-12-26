@@ -283,6 +283,11 @@ test.describe("Machine settings", () => {
       waiting: { ...base, pairing: { ...waiting, asking: false, problem: null } },
       window: { ...base, pairing: { ...waiting, asking: true, problem: null } },
       problem: { ...base, pairing: { ...waiting, asking: false, problem: "The window closed without an answer." } },
+      port: {
+        ...base,
+        link: { ...base.link, last_failure: "the phone and this PC could not reach each other directly on these networks (phone: IPv4 and IPv6; this computer: IPv4)",
+          udp_port: 24817, udp_port_problem: "Another program on this computer uses this port." },
+      },
       stopped: {
         ...base, enabled: false, devices: [],
         stopped: { unsaved: "ended_access", cause: "No space left on device (os error 28)" },
@@ -298,7 +303,7 @@ test.describe("Machine settings", () => {
         await openSettingsTab(settings, "system");
         // Stopped, gwt cannot read its phones, so it lists none.
         await expect(phone.getByText(name === "stopped" ? "No space left on device (os error 28)" : "Allowed phones (1)")).toBeVisible();
-        const turnOn = { off: "Turn on", stopped: "Turn on again" }[name];
+        const turnOn = { off: "Turn on", port: "Stop using it: Fixed port: UDP 24817", stopped: "Turn on again" }[name];
         if (turnOn) await expect(phone.getByRole("button", { name: turnOn, exact: true })).toBeVisible();
         else await expect(phone.getByText("012 345", { exact: true })).toBeVisible();
         await expect(phone.getByRole("button", { name: "Allow", exact: true })).toHaveCount(["waiting", "problem"].includes(name) ? 1 : 0);

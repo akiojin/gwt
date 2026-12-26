@@ -485,6 +485,17 @@ pub fn has_unresolved_concerns(repo_path: &Path) -> Result<bool> {
         > 0)
 }
 
+/// The concerns that still wait for an answer, by id.
+pub fn unresolved_concern_ids(repo_path: &Path) -> Result<Vec<String>> {
+    Ok(ConcernStore::for_repo(repo_path)
+        .list(ConcernFilter::default())?
+        .concerns
+        .into_iter()
+        .filter(|concern| is_unresolved(concern.state))
+        .map(|concern| concern.id)
+        .collect())
+}
+
 fn validate_new(input: &NewConcern) -> Result<()> {
     validate_nonempty("summary", &input.summary)?;
     validate_measurement_definition(&input.symptom_measurement)?;

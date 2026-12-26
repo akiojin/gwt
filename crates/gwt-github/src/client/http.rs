@@ -3087,6 +3087,10 @@ fn parse_theme_issue(node: &Value, repository: &str) -> Option<ThemeIssue> {
                 number: IssueNumber(sub["number"].as_u64()?),
                 title: text(sub, "title"),
                 state: parse_issue_state(sub["state"].as_str().unwrap_or_default()),
+                cancelled: matches!(
+                    sub["stateReason"].as_str(),
+                    Some("NOT_PLANNED" | "DUPLICATE")
+                ),
                 url: text(sub, "url"),
                 in_repository: sub["repository"]["nameWithOwner"]
                     .as_str()
@@ -3635,7 +3639,7 @@ fragment theme on Issue{
   number title body url
   labels(first:20){ nodes{ name } }
   subIssuesSummary{ total completed }
-  subIssues(first:100){ nodes{ number title state url repository{ nameWithOwner } } }
+  subIssues(first:100){ nodes{ number title state stateReason url repository{ nameWithOwner } } }
 }
 "#;
 
@@ -4190,6 +4194,20 @@ impl<T: HttpTransport> IssueClient for HttpIssueClient<T> {
             json!({ "sub_issue_id": id, "replace_parent": replace_parent }),
         )?;
         Ok(())
+    }
+
+    fn list_open_sub_issues(&self, parent: IssueNumber) -> Result<Vec<IssueNumber>, ApiError> {
+        let response = self.rest_get(&format!(
+            "/repos/{}/{}/issues/{}/sub_issues?per_page=100",
+            self.owner, self.repo, parent.0
+        ))?;
+        let rows: Vec<Value> = serde_json::from_str(&response.body)
+            .map_err(|e| ApiError::Unexpected(format!("sub-issues json: {e}")))?;
+        Ok(rows
+            .iter()
+            .filter(|row| row["state"] == "open")
+            .filter_map(|row| row["number"].as_u64().map(IssueNumber))
+            .collect())
     }
 
     fn remove_sub_issue(&self, parent: IssueNumber, issue: IssueNumber) -> Result<(), ApiError> {

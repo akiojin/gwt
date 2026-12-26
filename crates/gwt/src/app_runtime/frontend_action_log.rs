@@ -793,7 +793,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
             codex_trust_managed_hooks,
             ..
         } => FrontendUserActionLog::new("update_system_settings", "settings")
-            .target(language)
+            .target(language.as_deref().unwrap_or_default())
             .force(codex_trust_managed_hooks.unwrap_or(false)),
         FrontendEvent::DeveloperMode { request, .. } => {
             FrontendUserActionLog::new("developer_mode", "settings").mode(request.name())

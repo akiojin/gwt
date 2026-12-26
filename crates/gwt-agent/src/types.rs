@@ -650,6 +650,22 @@ pub enum DockerLifecycleIntent {
     CreateAndStart,
 }
 
+impl DockerLifecycleIntent {
+    /// What a Session keeps of the choice made for one launch (SPEC docker-
+    /// devcontainer-ui FR-018).
+    ///
+    /// `Restart` and `Recreate` were asked for once. Repeating them when the
+    /// conversation continues would stop every other agent working in the same
+    /// container, so they are kept as `Connect`, which still starts a stopped
+    /// service.
+    pub fn without_one_time_action(self) -> Self {
+        match self {
+            Self::Restart | Self::Recreate => Self::Connect,
+            Self::Connect | Self::Start | Self::CreateAndStart => self,
+        }
+    }
+}
+
 /// Session-level workflow policy bypass for ownerless operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WorkflowBypass {

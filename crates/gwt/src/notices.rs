@@ -10,7 +10,7 @@
 //! count. The records of a project are never read for it.
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     sync::{mpsc, Arc, LazyLock, Mutex, PoisonError},
     time::Duration,
@@ -136,9 +136,10 @@ pub enum NoticeSignal {
         blackout: Option<String>,
     },
     /// The merged tasks of a project that wait for the person's own checks.
+    /// `None` when the project has no task at all, or none was read yet.
     Checks {
         project_key: String,
-        tasks: Vec<(u64, String)>,
+        tasks: Option<Vec<(u64, String)>>,
     },
     Window {
         project_key: String,
@@ -211,11 +212,13 @@ impl NoticeSignal {
             }),
             BackendEvent::SchedulerInbox { items } => Some(Self::Checks {
                 project_key: project_key?,
-                tasks: items
-                    .iter()
-                    .filter(|item| item.own_checks > 0)
-                    .map(|item| (item.issue.number, item.issue.title.clone()))
-                    .collect(),
+                tasks: (!items.is_empty()).then(|| {
+                    items
+                        .iter()
+                        .filter(|item| item.own_checks > 0)
+                        .map(|item| (item.issue.number, item.issue.title.clone()))
+                        .collect()
+                }),
             }),
             BackendEvent::WindowState { window_id, state } => Some(Self::Window {
                 project_key: project_key?,
@@ -305,8 +308,10 @@ pub struct NoticeList {
     windows: HashMap<String, (WindowProcessStatus, Option<String>)>,
     /// What each project's Issues said last, with the row it made.
     standing: HashMap<String, Standing>,
-    /// The merged tasks each project had for the person to check.
-    checks: HashMap<String, Vec<u64>>,
+    /// The merged tasks each project was told to have for the person to check.
+    checks: BTreeMap<String, Vec<u64>>,
+    /// The projects whose tasks were read since gwt started.
+    checks_read: HashSet<String>,
     sent: Option<Sent>,
     saver: Option<Saver>,
 }
@@ -323,12 +328,18 @@ struct SavedNotices {
     version: u32,
     dropped: u64,
     notices: Vec<Notice>,
+    /// So that a check is told once, also when gwt starts again.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    checks: BTreeMap<String, Vec<u64>>,
 }
 
 const LAUNCH_REQUESTED: &str = "Issues launch requested";
 
 /// The dialog that opened or closed already answers the press.
-const ANSWERS_ON_SCREEN: [&str; 2] = ["Issues settings opened", "Issues settings saved"];
+const ANSWERS_ON_SCREEN: [&str; 2] = [SETTINGS_OPENED, SETTINGS_SAVED];
+/// What gwt says when the scheduler's settings open and are saved.
+pub const SETTINGS_OPENED: &str = "Scheduler settings opened";
+pub const SETTINGS_SAVED: &str = "Scheduler settings saved";
 
 /// Times, durations and the number of a repeated request vary between
 /// occurrences of one cause. The page's `normalizeMonitorText` follows the
@@ -411,12 +422,20 @@ impl NoticeList {
                 None
             }
         };
-        let (rows, dropped) =
-            saved.map_or_else(Default::default, |saved| (saved.notices, saved.dropped));
+        Self {
+            saver: Saver::spawn(path),
+            ..Self::from_saved(saved)
+        }
+    }
+
+    fn from_saved(saved: Option<SavedNotices>) -> Self {
+        let (rows, dropped, checks) = saved.map_or_else(Default::default, |saved| {
+            (saved.notices, saved.dropped, saved.checks)
+        });
         Self {
             rows,
             dropped,
-            saver: Saver::spawn(path),
+            checks,
             ..Self::default()
         }
     }
@@ -439,6 +458,7 @@ impl NoticeList {
         SavedNotices {
             version: FILE_VERSION,
             dropped: self.dropped,
+            checks: self.checks.clone(),
             notices: self
                 .rows
                 .iter()
@@ -472,7 +492,7 @@ impl NoticeList {
                 blackout,
             } => self.observe_standing(project_key, last_error, blackout, now),
             NoticeSignal::Checks { project_key, tasks } => {
-                self.observe_checks(&project_key, &tasks, now)
+                self.observe_checks(&project_key, tasks.as_deref(), now)
             }
             NoticeSignal::Window {
                 project_key,
@@ -539,7 +559,23 @@ impl NoticeList {
 
     /// One row for each merged task with a check that only the person makes. It
     /// is read when nothing is left to check. The list arrives often.
-    fn observe_checks(&mut self, project_key: &str, tasks: &[(u64, String)], now: UtcTimestamp) {
+    ///
+    /// `None` is a project without any task. That is also what a project says
+    /// before its first scan, so it ends no notice until tasks were read, and
+    /// it never makes one that was told before news again.
+    fn observe_checks(
+        &mut self,
+        project_key: &str,
+        tasks: Option<&[(u64, String)]>,
+        now: UtcTimestamp,
+    ) {
+        if tasks.is_some() {
+            self.checks_read.insert(project_key.to_owned());
+        } else if !self.checks_read.contains(project_key) {
+            return;
+        }
+        let scanned = tasks.is_some();
+        let tasks = tasks.unwrap_or_default();
         let id_of = |number: u64| row_id(Some(project_key), &["checks", &number.to_string()]);
         let over: Vec<_> = self
             .rows
@@ -554,6 +590,9 @@ impl NoticeList {
             .collect();
         for id in over {
             self.resolve(&id);
+        }
+        if !scanned {
+            return;
         }
         let now_open = tasks.iter().map(|(number, _)| *number).collect();
         let told = self.checks.insert(project_key.to_owned(), now_open);
@@ -629,6 +668,22 @@ impl NoticeList {
             }
         }
         standing.blackout = blackout;
+        if first {
+            // A failure from before gwt started again is over unless it is
+            // reported now.
+            let still = last_error.as_deref();
+            self.update(|row| {
+                let ends = row.state == Some(NoticeState::IssuesFailure)
+                    && row.project_key.as_ref() == Some(&project_key)
+                    && !row.resolved
+                    && !still.is_some_and(|text| {
+                        row.id == row_id(Some(&project_key), &["issues", "error", "", &cause(text)])
+                    });
+                row.resolved |= ends;
+                row.unread &= !ends;
+                ends
+            });
+        }
         if standing.last_error.as_deref().map(cause) != last_error.as_deref().map(cause) {
             if let Some(row) = standing.error_row.take() {
                 self.resolve(&row);
@@ -781,6 +836,15 @@ impl NoticeList {
     pub fn forget_window(&mut self, window_id: &str) {
         self.windows.remove(window_id);
         self.remove(|row| row.level == "error" && row.window_id.as_deref() == Some(window_id));
+        // Nobody waits in it any more.
+        self.update(|row| {
+            let ends = row.category == NotificationCategory::Decision
+                && row.window_id.as_deref() == Some(window_id)
+                && !row.resolved;
+            row.resolved |= ends;
+            row.unread &= !ends;
+            ends
+        });
     }
 
     fn is_open(&self, id: &str) -> bool {

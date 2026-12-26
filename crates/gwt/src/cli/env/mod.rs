@@ -420,6 +420,13 @@ impl<'a, C: IssueClient> IssueClient for ClientRef<'a, C> {
         self.inner.add_sub_issue(parent, issue, replace_parent)
     }
 
+    fn list_open_sub_issues(
+        &self,
+        parent: IssueNumber,
+    ) -> Result<Vec<IssueNumber>, gwt_github::client::ApiError> {
+        self.inner.list_open_sub_issues(parent)
+    }
+
     fn remove_sub_issue(
         &self,
         parent: IssueNumber,
