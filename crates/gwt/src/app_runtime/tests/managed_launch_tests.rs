@@ -3114,6 +3114,13 @@ fn launch_failure_retains_structured_retry_metadata_in_terminal_status() {
             "active_launch_authority_rejected",
             false,
         ),
+        (
+            AgentLaunchError::from(
+                "Codex installed runner failed its health check. installed executable not resolved.",
+            ),
+            "launch_failed",
+            true,
+        ),
     ] {
         let tab = sample_project_tab_with_window_at(
             "tab-1",
@@ -3152,6 +3159,16 @@ fn launch_failure_retains_structured_retry_metadata_in_terminal_status() {
         // This is a read-model classification contract. Keep the actual owner
         // identity/Session fingerprint while exercising each canonical error's
         // presentation scalars; none of these observations authorizes input.
+        // A new PM whose tool is not installed never ran, so its pane goes
+        // (clean-environment-bootstrap AC-004).
+        let without_tool = error.detail.contains("not resolved");
+        if without_tool {
+            runtime
+                .project_state_mut(&context)
+                .unwrap()
+                .pending_pm_launches
+                .insert(window_id.clone(), context.project_root.clone());
+        }
         let mut failure = captured.clone();
         failure.detail = error.detail;
         failure.error_code = error.error_code.into();
@@ -3182,6 +3199,7 @@ fn launch_failure_retains_structured_retry_metadata_in_terminal_status() {
         let value = serde_json::to_value(&response.event).unwrap();
         assert_eq!(value["error_code"], error_code);
         assert_eq!(value["retryable"], retryable);
+        assert_eq!(runtime.window_lookup.contains_key(&window_id), !without_tool);
     }
     pane_control_tests::control_close(&owner, &caller);
 }
