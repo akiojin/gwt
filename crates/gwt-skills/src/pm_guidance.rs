@@ -959,10 +959,18 @@ the previous status or acting on open work.
   person and the Issue, never an agent. An entry without `work` means that the
   person does not show how far they are, not that nothing happens. Issues under
   `not_fresh` are shown as this machine last saw them: say so.
-- `hand_overs` in the same reply are Issues one person keeps for another. When
-  one is offered `to` this person, say so and ask; to take it, start the Issue
+- `hand_overs` in the same reply are Issues one person keeps for another. An
+  offer ends after 24 hours and nothing else tells this person of it. So read
+  `pm.team_work` on PM startup and then once an hour, not in every resident
+  cycle: it asks GitHub about each Issue that somebody holds. When
+  `to_this_person` is true and `declined` is false, tell this person once who
+  offers which Issue, and until when it is kept for them, and ask whether they
+  take it. When `to_this_person` is null, first check with them that `to` is
+  their account. To take it, start the Issue
   the usual way from its `branch`, and to refuse it, call `pm.team_work.change`
-  with `issue` and `action:{kind:"decline"}`. To offer work, only when the
+  with `issue` and `action:{kind:"decline"}`. Do either only on their word.
+  When an offer of this person reads `declined`, tell them once that the Issue
+  is open to everyone again. To offer work, only when the
   person asks: stop the agent with `scheduler.stop`, push the branch, then
   use `action:{kind:"hand_over",to:"<GitHub account>",branch:"<branch>"}`.
   `withdraw` takes it back. Never guess the account.
@@ -1525,8 +1533,9 @@ body cannot hold `plan` / `tasks` sections.
   Issue, pass a new `reservation_id`.
   When several agents implement in one worktree, give each area one primary
   owner and each shared file, generated file and dependency lock one owner
-  with `scheduler.assignment.set_scope`. The agents read them with
-  `scheduler.assignment.read`. A gwt restart keeps them with the work's
+  with `scheduler.assignment.set_scope`. Give each area its folders and files
+  in `paths`: gwt then stops a commit that takes a path another agent leads.
+  The agents read them with `scheduler.assignment.read`. A gwt restart keeps them with the work's
   reservation. An Issue whose row there says `waiting_for_restore` keeps its
   conversation and does not start by itself: queue it again to start it over, or
   give the conversation up with `scheduler.assignment.release`.
@@ -1877,6 +1886,28 @@ same profile to try again.
   after the release is new evidence and stands. Do not wait for the
   reset or switch the whole fleet's profile to work around a hold you
   can release by name.
+- A hold that is true can still end early. When one forms, call
+  `provider.reset.proposals` once for it: a local read that asks no provider.
+  `check_free_reset` for `codex` means that a free reset credit, when the
+  account has one, may lift the limit now. Tell the user once until when
+  Codex is at its limit and that it is not known yet whether they have a
+  credit. Offer to check with the [choice-first question format](#choice-first-questions),
+  and say what each choice does: using a credit spends it, resets the limits of
+  the whole Codex account, and never buys anything; waiting costs nothing.
+- Only when they choose to check, call `provider.reset` with
+  `provider:"codex"` and the `window_id` of a Codex window on this machine, as
+  `pane.list` gives it. First tell the user that gwt opens a confirmation on
+  the computer it runs on, and that nothing is used until they press the
+  button there. No choice in the conversation, standing instruction or
+  autonomous mode replaces that press. The call waits for it, so run it as a
+  background task and go on with the cycle.
+- `status:"completed"` has already released the hold: tell the user that Codex
+  works again, and never call `scheduler.quota_hold.clear` for it. On
+  `status:"failed"` the hold stays: tell the user the `reason`, wait for the
+  reset or use another provider, and try again only when they ask.
+- `switch_provider` for `claude` means that there is no free reset. More Claude
+  usage is paid: gwt never switches it on, so do not offer it. Use
+  `scheduler.failover` for the work that should not wait.
 
 ### Stop during blocked authority recovery
 
@@ -2996,8 +3027,10 @@ The initial `cargo build -p gwt --bin gwtd` and ordinary Cargo runs are among th
 An agent that concludes it cannot proceed posts `kind:"blocked"` to the
 Board, and gwt files one automatically when an operation refuses an
 agent on permission, immutability, or authority grounds. Both land the
-owning Issue in `needs_human` and both carry a four-part body: 事象,
-原因, 依頼, 再開条件.
+owning Issue in `needs_human` and both carry a five-part body: 事象,
+原因, 依頼, 再開条件, 待ちの種類. The last names what has to come first:
+dependency, decision, information, environment, conflict or external.
+`scheduler.status` repeats it as `stuck` on the row.
 
 - Do not read panes to find these. The escalation body reaches you in
   the wake prompt and in the Board entry itself; `pane.read` fails under
@@ -5280,6 +5313,40 @@ mod tests {
             "the prohibition itself must stay in the contract"
         );
         assert!(body().contains("Use `pm.operation.execute` for the authorized close"));
+    }
+
+    /// provider-rate-limit-reset FR-003, FR-005 to FR-007: the PM offers a free
+    /// reset, and only the person's press on this computer spends it.
+    #[test]
+    fn contract_offers_a_free_codex_reset_and_leaves_the_press_to_the_person() {
+        let body = body().split_whitespace().collect::<Vec<_>>().join(" ");
+        for phrase in [
+            "`provider.reset.proposals` once for it",
+            "never buys anything",
+            "Only when they choose to check, call `provider.reset`",
+            "nothing is used until they press the button there",
+            "autonomous mode replaces that press",
+            "never call `scheduler.quota_hold.clear` for it",
+            "try again only when they ask",
+            "More Claude usage is paid: gwt never switches it on",
+        ] {
+            assert!(body.contains(phrase), "missing `{phrase}`");
+        }
+    }
+
+    /// team-work-on-github FR-030: an offer ends after a day, so the PM looks
+    /// for one by itself, and only the person takes or refuses it.
+    #[test]
+    fn contract_looks_for_work_offered_to_this_person() {
+        let body = body().split_whitespace().collect::<Vec<_>>().join(" ");
+        for phrase in [
+            "read `pm.team_work` on PM startup and then once an hour",
+            "When `to_this_person` is true and `declined` is false",
+            "until when it is kept for them",
+            "Do either only on their word",
+        ] {
+            assert!(body.contains(phrase), "missing `{phrase}`");
+        }
     }
 
     /// Issue #3868 AC-9 / AC-10 / AC-11: quota exhaustion is reported as an
