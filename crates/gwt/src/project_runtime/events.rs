@@ -159,6 +159,11 @@ pub struct OwnerMonitorLaunchRejection {
     /// prove the exact unclaimed delivery and absence of live/pending work.
     #[serde(default)]
     pub preparation_exhausted: bool,
+    /// Why the GUI could not prepare the launch, when it is none of the
+    /// refusals the owner proves again. The owner settles it only while the
+    /// exact delivery is unclaimed, so no work can be cut off by it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<String>,
     pub expected_delivery: Option<Box<crate::scheduler::PendingSchedulerLaunchDelivery>>,
     pub expected_profile: Option<crate::SchedulerLaunchProfile>,
     /// Original saved head and pool; only a pre-command answer refusal uses this readset.
