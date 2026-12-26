@@ -2081,6 +2081,9 @@ pub struct WorkspaceView {
     /// Windows whose agent is still being started, or never started.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub launches: Vec<crate::launch_stage::WindowLaunchView>,
+    /// Stopped windows whose agent gwt did not bring back, and why.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_resumed: Vec<crate::session_history::SessionNotResumedView>,
 }
 
 /// Select the owning project's log or process-wide diagnostics.
