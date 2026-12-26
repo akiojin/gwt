@@ -6782,13 +6782,13 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 .gwt-open__facts dd { margin: 0; font-size: var(--type-xs); overflow-wrap: anywhere; }
 .gwt-env__top { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--space-3); }
 .gwt-env__top .exec-env__header { flex: 1 1 320px; }
-.gwt-env__moves summary { color: var(--color-text-muted); font-size: var(--type-base); cursor: pointer; }
-.gwt-env__list { margin: 0; padding: 0; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); list-style: none; }
-.gwt-account { display: grid; grid-template-columns: 24px minmax(0, 4fr) minmax(0, 3fr) minmax(244px, 5fr) auto; align-items: center; gap: var(--space-3); padding: var(--space-3) var(--space-4); background: var(--color-surface); }
+.gwt-env__moves summary { color: var(--color-text-muted); font-size: var(--type-xs); cursor: pointer; }
+.gwt-env__list { margin: 0; padding: 0; border: 1px solid var(--color-border); border-radius: var(--radius-lg); background: var(--color-surface); list-style: none; }
+.gwt-account { display: grid; grid-template-columns: 24px minmax(0, 4fr) minmax(0, 3fr) minmax(244px, 5fr) auto; align-items: center; gap: var(--space-3); padding: 10px 14px; background: var(--color-surface); }
 .gwt-env__list[data-several] > .gwt-account { grid-template-columns: 14px 24px minmax(0, 4fr) minmax(0, 3fr) minmax(244px, 5fr) auto; }
-.gwt-account:first-child { border-radius: var(--radius-md) var(--radius-md) 0 0; }
-.gwt-account:last-child { border-radius: 0 0 var(--radius-md) var(--radius-md); }
-.gwt-account:only-child { border-radius: var(--radius-md); }
+.gwt-account:first-child { border-radius: var(--radius-lg) var(--radius-lg) 0 0; }
+.gwt-account:last-child { border-radius: 0 0 var(--radius-lg) var(--radius-lg); }
+.gwt-account:only-child { border-radius: var(--radius-lg); }
 .gwt-account + .gwt-account { border-top: 1px solid var(--color-border); }
 .gwt-account[data-off] :is(.gwt-env__open, .gwt-account__tools-used, .op-usage-wins) { opacity: 0.55; }
 .gwt-account[data-moved] { background: var(--color-accent-soft); }
@@ -6801,7 +6801,7 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 .gwt-account__tools-used { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-2); color: var(--color-text); font-size: var(--type-xs); }
 .gwt-account__tools-used [data-missing] { color: var(--color-text-muted); }
 .gwt-account__makers { display: flex; flex-direction: column; }
-.exec-env .gwt-account__makers button { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-0-5) var(--space-3); padding: var(--space-3) var(--space-4); border: 0; border-radius: 0; background: transparent; color: var(--color-text); text-align: start; }
+.exec-env .gwt-account__makers button { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-0-5) var(--space-3); padding: 11px 14px; border: 0; border-radius: 0; background: transparent; color: var(--color-text); text-align: start; font: 400 var(--type-base) / 1.5 var(--font-body); }
 .exec-env .gwt-account__makers button + button { border-top: 1px solid var(--color-border); }
 .exec-env .gwt-account__makers button:hover:enabled { background: var(--color-surface-elevated); }
 .exec-env .gwt-account__makers button:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: -2px; }
@@ -6809,16 +6809,16 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 .gwt-account__maker b { color: var(--color-text-strong); font-weight: 600; }
 .gwt-account__maker { font-weight: 400; }
 .gwt-account__maker-tool { grid-row: 1; grid-column: 2; }
-.gwt-account__ways { display: flex; gap: 2px; align-self: flex-start; padding: 2px; border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-canvas); }
-.exec-env .gwt-account__ways button { min-height: 32px; border: 0; background: transparent; color: var(--color-text-muted); }
+.gwt-account__ways { display: flex; gap: 2px; align-self: flex-start; padding: 2px; border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-canvas); }
+.exec-env .gwt-account__ways button { min-height: 24px; border: 0; background: transparent; color: var(--color-text-muted); }
 .exec-env .gwt-account__ways button[aria-pressed="true"] { background: var(--color-surface-elevated); color: var(--color-text-strong); }
 .gwt-account__tools { margin: 0; padding: 0; list-style: none; }
-.gwt-account__tools li { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-height: 48px; padding: var(--space-2) var(--space-4); }
+.gwt-account__tools li { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-height: 44px; padding: var(--space-2) 14px; }
 .gwt-account__tools li + li { border-top: 1px solid var(--color-border); }
 .gwt-account__tools li > span { display: flex; flex-direction: column; min-width: 0; }
 .gwt-account__tools li span span { color: var(--color-text-muted); font-size: var(--type-xs); }
-.gwt-env__place { color: var(--color-text-muted); font-size: var(--type-xs); font-variant-numeric: tabular-nums; text-align: center; }
-.exec-env button.gwt-env__open { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-0-5); min-width: 0; padding: var(--space-1); border: 0; border-radius: var(--radius-sm); background: transparent; text-align: left; overflow-wrap: anywhere; }
+.gwt-env__place { color: var(--color-text-faint); font-size: var(--type-xs); font-variant-numeric: tabular-nums; text-align: center; font-family: var(--font-mono); }
+.exec-env button.gwt-env__open { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-0-5); min-width: 0; padding: var(--space-1); border: 0; border-radius: var(--radius-sm); background: transparent; text-align: left; overflow-wrap: anywhere; font: 400 var(--type-base) / 1.5 var(--font-body); }
 .exec-env button.gwt-env__open:hover b { text-decoration: underline; }
 .gwt-env__open b { color: var(--color-text-strong); font-weight: 600; }
 .gwt-env__open span { color: var(--color-text-muted); font-size: var(--type-xs); }
@@ -6826,14 +6826,14 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 .exec-env .op-usage-win__pct { white-space: nowrap; }
 .exec-env:is([data-view="detail"], [data-view="add"]) > :not(nav) { box-sizing: border-box; width: 100%; max-width: 760px; }
 .gwt-account .op-usage-win { grid-template-columns: 52px minmax(36px, 1fr) 40px auto; column-gap: var(--space-2); }
-.gwt-account .op-usage-bar { background: var(--color-neutral-soft); }
+.gwt-account .op-usage-bar { background: var(--color-neutral-soft); height: 4px; }
 .gwt-account .gwt-env__usage button { align-self: flex-start; }
 .gwt-env__state[data-state="signed_out"],
 .gwt-env__state[data-state="settings"],
 .gwt-env__state[data-state="not_installed"] { color: var(--color-state-needs-input); }
 .gwt-env__state[data-state="limit"] { color: var(--color-state-blocked); }
 .gwt-env__controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-1); }
-.gwt-env__controls button { min-width: 32px; min-height: 32px; }
+.gwt-env__controls button { min-width: 26px; min-height: 26px; }
 .gwt-env__form { display: flex; flex-direction: column; gap: var(--space-4); max-width: 640px; }
 .gwt-env__form fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 .gwt-env__form > .exec-env__back { align-self: flex-start; }
@@ -6842,7 +6842,7 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 .exec-env__later :is(p, ul) { margin: 0; }
 .exec-env__later ul { padding-inline-start: var(--space-4); }
 .exec-env__later a { color: var(--color-link); }
-.gwt-env__choices { border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); }
+.gwt-env__choices { border: 1px solid var(--color-border); border-radius: var(--radius-lg); background: var(--color-surface); }
 .gwt-env__name { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-2); }
 .gwt-env__name label { flex: 1 1 200px; }
 .exec-env summary { cursor: pointer; }
