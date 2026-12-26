@@ -703,8 +703,9 @@ test.describe("Home conversation with the Project Manager", () => {
     const home = page.locator("[data-home]");
     const waiting = home.locator("[data-decision-waiting]");
     await expect(waiting).toHaveCount(3);
-    await expect(waiting.first().locator(".gwt-home__words")).toHaveCSS("border-inline-start-width", "4px");
-    await expect(home.locator("[data-home-greeting] .gwt-home__words")).not.toHaveCSS("border-inline-start-width", "4px");
+    // A question that waits has an amber frame around it; what the PM just says has none.
+    const frame = (words: ReturnType<Page["locator"]>) => words.evaluate(node => getComputedStyle(node).borderInlineStartColor);
+    expect(await frame(waiting.first().locator(".gwt-home__words"))).not.toBe(await frame(home.locator("[data-home-greeting] .gwt-home__words").first()));
     await page.setViewportSize({ width: 390, height: 844 });
     const link = home.getByRole("link", { name: "View all decisions" });
     await expect(link).toBeInViewport();

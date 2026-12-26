@@ -1109,12 +1109,12 @@ test("fixed window headers offer no titlebar drag, docking, or ungroup controls"
 });
 test("modal buttons follow the ghost / primary / destructive hierarchy (SPEC-3038 FR-011 / US-5)", () => {
   const css = readFileSync(resolve(here, "../styles/components.css"), "utf8");
-  // Base wizard buttons become ghost — the solid dark-block treatment is
-  // reserved for the single primary action per view.
+  // Base wizard buttons stand on the ground of a card (operator-design-system
+  // FR-054); the solid fill is reserved for the single primary action per view.
   assert.match(
     css,
-    /:root\[data-theme\] \.wizard-button\s*\{[^}]*background:\s*transparent/,
-    "base .wizard-button must be ghost (transparent background)",
+    /:root\[data-theme\] \.wizard-button\s*\{[^}]*background:\s*var\(--color-surface\)/,
+    "base .wizard-button stands on the card ground",
   );
   // Primary stays the single solid fill.
   assert.match(

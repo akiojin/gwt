@@ -345,7 +345,7 @@ test("Logs chrome is backed by Operator tokens", () => {
   assert.ok(rule, "the Logs input chrome must remain defined");
   assert.match(rule, /border-radius:\s*var\(--radius-sm\)/);
   assert.match(rule, /border:\s*1px solid var\(--color-border-strong\)/);
-  assert.match(rule, /background:\s*var\(--color-surface\)/);
+  assert.match(rule, /background:\s*var\(--color-field\)/);
   assert.match(rule, /color:\s*var\(--color-text\)/);
 });
 

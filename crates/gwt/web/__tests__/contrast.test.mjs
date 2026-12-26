@@ -30,6 +30,13 @@ const REQUIRED_PAIRS = [
   ["--color-text-muted", "--color-raised", NORMAL_AA, "muted text on what floats"],
   ["--color-text-strong", "--color-raised", NORMAL_AA, "strong text on what floats"],
   ["--color-link", "--color-raised", NORMAL_AA, "link on what floats"],
+  ["--color-text-faint", "--color-canvas", NORMAL_AA, "faint text on the page"],
+  ["--color-text-faint", "--color-rail", NORMAL_AA, "faint text on the rail"],
+  ["--color-text-faint", "--color-surface", NORMAL_AA, "faint text on a card"],
+  ["--color-text-faint", "--color-surface-elevated", NORMAL_AA, "faint text on a chosen row"],
+  ["--color-text-faint", "--color-raised", NORMAL_AA, "faint text on what floats"],
+  ["--color-text", "--color-field", NORMAL_AA, "text in a field"],
+  ["--color-text-muted", "--color-field", NORMAL_AA, "placeholder in a field"],
   ["--color-text-strong", "--color-canvas", NORMAL_AA, "strong text on canvas"],
   ["--color-text-strong", "--color-surface", NORMAL_AA, "strong text on surface"],
   ["--color-text-strong", "--color-surface-elevated", NORMAL_AA, "strong text on surface-elevated"],
@@ -496,3 +503,17 @@ function contrastRatioRgb(fg, bg) {
 function contrastRatio(fg, bg) {
   return contrastRatioRgb(parseColor(fg), parseColor(bg));
 }
+
+// operator-design-system FR-081: every box one types in has the same ground.
+test("a rule that styles a text field gives it the field ground", () => {
+  const wrong = [];
+  for (const file of ["components.css", "task-conversation.css", "works-agents.css", "app.css"]) {
+    const css = readFileSync(resolve(here, "../styles", file), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+    for (const [, head, body] of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+      if (!/(?:^|[\s>(,])textarea\s*(?:$|[,)])/.test(head.trim()) || /:(?:hover|disabled|read-only)/.test(head)) continue;
+      const ground = body.match(/(?:^|[;\s])background(?:-color)?:\s*([^;]+)/)?.[1].trim();
+      if (ground && !["var(--color-field)", "transparent", "none"].includes(ground)) wrong.push(`${file} ${head.trim()}: ${ground}`);
+    }
+  }
+  assert.deepEqual(wrong, []);
+});
