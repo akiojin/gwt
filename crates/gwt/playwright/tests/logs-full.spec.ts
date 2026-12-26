@@ -52,29 +52,6 @@ test("records, their details and the filters fit every width", async ({ page }, 
   }
 });
 
-// FR-027: on a phone the records come first, and a filter in use is never folded away.
-test("a phone folds the controls that are used less", async ({ page }, info) => {
-  const more = logs(page).locator(".logs-more-toggle");
-  const search = logs(page).getByLabel("Filter by text");
-  await expect(more).toBeHidden();
-  await expect(search).toBeVisible();
-  await page.setViewportSize({ width: 360, height: 800 });
-  await expect(search).toBeHidden();
-  const bar = (await logs(page).locator(".logs-filter-bar").boundingBox())!;
-  expect(bar.height, "source and level only").toBeLessThan(125);
-  await more.click();
-  await expect(more).toHaveAttribute("aria-expanded", "true");
-  await expect(logs(page).getByRole("button", { name: "Report a gwt bug" })).toBeVisible();
-  const open = info.outputPath("logs-more-360.png");
-  await page.screenshot({ path: open });
-  await info.attach("logs-more-360", { path: open, contentType: "image/png" });
-  await search.fill("docker");
-  await expect(more).toBeDisabled();
-  await search.fill("");
-  await more.click();
-  await expect(search).toBeHidden();
-});
-
 // bug-report-sheet FR-001: the same sheet as in the navigation.
 test("a gwt bug is reported from the logs", async ({ page }) => {
   await logs(page).getByRole("button", { name: "Report a gwt bug" }).click();

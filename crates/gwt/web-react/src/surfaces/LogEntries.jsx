@@ -1,4 +1,4 @@
-import { memo, useState } from "react";
+import { memo } from "react";
 
 const LEVELS = [["debug", "All"], ["info", "Info and up"], ["warn", "Warnings and up"], ["error", "Errors only"]];
 const SCOPES = [["project", "Project logs"], ["global", "gwt logs"]];
@@ -95,32 +95,25 @@ export function LogsWindow({
   entries, total, loading, error, unreadAlerts, scope, severity, levelCounts, processKind, query, selectedEntryId, copyResult, normalizeSeverity,
   onRefresh, onUnread, onScope, onSeverity, onProcessKind, onQuery, onClearFilters, onFocusWindow, onSelect, onCopy, onOpenIssue, onReportBug, messagesError,
 }) {
-  const [more, setMore] = useState(false);
-  // On a phone the rest of the controls is folded away, but never a filter that hides records.
-  const filtering = Boolean(processKind || query);
-  const moreOpen = more || filtering;
   return (
     <div className="logs-root" onMouseDown={onFocusWindow}>
-      <div className="logs-filter-bar" data-more={moreOpen}>
+      <div className="logs-filter-bar">
         <Choice name="scope" label="Log source" options={SCOPES} value={scope} onChange={onScope} />
-        <button className="text-button logs-more-toggle" type="button" aria-expanded={moreOpen} disabled={filtering}
-          aria-label={moreOpen ? "Less log controls" : "More log controls"}
-          onClick={() => setMore(open => !open)}>{moreOpen ? "Less" : "More"}</button>
         <Choice name="level" label="Level" options={LEVELS} value={severity} counts={levelCounts} onChange={onSeverity} />
-        <select className="logs-process-kind-select logs-extra settings-select" aria-label="Process" value={processKind}
+        <select className="logs-process-kind-select settings-select" aria-label="Process" value={processKind}
           onChange={event => onProcessKind(event.target.value)}>
           <option value="">All processes</option>
           {KINDS.map(([kind, label]) => scope === "global" && kind === "messages" ? null : <option key={kind} value={kind}>{label}</option>)}
         </select>
-        <input className="logs-search-input logs-extra" type="search" value={query} aria-label="Filter by text"
+        <input className="logs-search-input" type="search" value={query} aria-label="Filter by text"
           onInput={event => onQuery(event.target.value)} placeholder="Filter message, source, or fields" />
         <div className="logs-tools">
           <button className="text-button logs-unread-button" type="button"
             hidden={unreadAlerts === 0} onClick={onUnread}>
             {unreadAlerts === 1 ? "1 unread alert" : `${unreadAlerts} unread alerts`}
           </button>
-          <button className="icon-button logs-extra" data-action="refresh-logs" aria-label="Refresh logs" onClick={onRefresh}>↻</button>
-          {onReportBug ? <button type="button" className="wizard-button is-compact logs-extra" data-action="report-bug" onClick={onReportBug}>Report a gwt bug</button> : null}
+          <button className="icon-button" data-action="refresh-logs" aria-label="Refresh logs" onClick={onRefresh}>↻</button>
+          {onReportBug ? <button type="button" className="wizard-button is-compact" data-action="report-bug" onClick={onReportBug}>Report a gwt bug</button> : null}
         </div>
       </div>
       {error && <div className="logs-status error" role="alert">{error}</div>}
