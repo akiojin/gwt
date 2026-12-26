@@ -398,6 +398,7 @@ test("Other holds only work without a task, and steps aside for a search", async
   await expect(row(page, "remote-start:feature/linked")).toHaveCount(0);
   await page.screenshot({ path: test.info().outputPath("issue-other.png") });
   // What can be done with the work is on top; gwt's own records stay folded.
+  await row(page, "other-paused").click();
   const detail = page.locator(".workspace-overview-detail-pane");
   await expect(detail.locator('[data-action="continue-work"]')).toBeVisible();
   await expect(detail.locator('details[data-section="records"]')).not.toHaveAttribute("open");

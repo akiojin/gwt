@@ -156,6 +156,7 @@ pub mod start_note;
 pub mod start_work;
 pub mod system_settings;
 pub mod task_registration;
+pub mod task_tokens;
 pub mod terminal_gwtd;
 pub mod themes;
 pub mod update_control;
