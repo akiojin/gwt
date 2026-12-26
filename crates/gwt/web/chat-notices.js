@@ -94,8 +94,10 @@ export function createChatNotices({ setTimeoutFn, clearTimeoutFn, now = () => Da
   };
 }
 
-// The mark on Home: the most pressing notice in a few words.
-export function noticeMark(live) {
+// The mark on Home: the most pressing notice in a few words. The accounts of a
+// project are told in its own chat.
+export function noticeMark(all) {
+  const live = all.filter(({ id }) => id !== "accounts");
   const notice = live.find(({ tone }) => tone === "error") ?? live[0];
   return notice ? { tone: notice.tone, label: notice.title } : null;
 }

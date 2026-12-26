@@ -457,6 +457,32 @@ test.describe("Execution environment definitions", () => {
     expect(errors, "zero console/page errors").toEqual([]);
   });
 
+  // SPEC tools-and-accounts FR-033
+  test("the project's chat says when every account chosen for it is at its limit", async ({ page }, info) => {
+    test.skip(Boolean(liveUrl), "uses the deterministic fixture backend");
+    const errors = captureUsageErrors(page);
+    await open(page, true);
+    await chooseInNavigation(page, '.project-screens [data-surface="chat"]');
+    const notice = page.locator('[data-chat-notice="accounts"]');
+    const reset = new Date(Date.now() + 2 * 3_600_000).toISOString();
+    const claude = (used_percent: number) => [{ provider: "claude_code", limit_reached: used_percent === 100,
+      windows: [{ kind: "five_hour", used_percent, resets_at: reset }], state: { kind: "ok" } }];
+    await emitProviderUsage(page, claude(100));
+    await expect(notice).toHaveCount(0);
+    const choose = (ids: string[] | null) => page.evaluate(ids => (window as any).__chooseProjectAccounts(ids), ids);
+    await choose(["claude"]);
+    await expect(notice).toContainText("Every chosen account is at its limit");
+    await page.screenshot({ path: info.outputPath("chosen-accounts-limit.png") });
+    await emitProviderUsage(page, claude(20));
+    await expect(notice).toHaveCount(0);
+    await choose([]);
+    await expect(notice).toContainText("The chosen accounts cannot be used now");
+    await page.screenshot({ path: info.outputPath("chosen-accounts-gone.png") });
+    await notice.getByRole("button", { name: "Choose again" }).click();
+    await expect(page.locator("[data-project-accounts]")).toContainText("The chosen accounts are gone.");
+    expect(errors, "zero console/page errors").toEqual([]);
+  });
+
   test("the Project Manager's settings lead to the accounts, which say what it uses", async ({ page }) => {
     const errors = captureUsageErrors(page);
     await open(page, true);
@@ -807,6 +833,10 @@ async function installProviderUsageBackend(page: any, withSettings = false, with
     (window as any).__setProjectEnvironments = (ids: string[]) => {
       environmentState.list = ids;
       environmentState.saved = true;
+      socketRef?.emit(environmentsView());
+    };
+    (window as any).__chooseProjectAccounts = (ids: string[] | null) => {
+      environmentState.chosen = ids;
       socketRef?.emit(environmentsView());
     };
     (window as any).__setEnvironmentRuntime = (id: string, runtime: unknown) => {

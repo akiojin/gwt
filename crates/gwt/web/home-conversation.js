@@ -579,10 +579,11 @@ export function createHomeConversation({
       quote: takeHomeQuote(win) };
   // A link to a project's message opens that project's channel.
   const state = createUiStateStore(route.project ? { ...EMPTY_STATE, place: "channels", channel: route.project, jump: route.message } : EMPTY_STATE);
-  // A project's own chat tells of its connection alone; the rest is Home's.
+  // A project's own chat tells of its connection and its accounts; the rest is
+  // Home's.
   const shownNotices = () => {
     const { live, past } = notices?.store.read() ?? NO_NOTICES;
-    const own = ({ id }) => !projectKey || id.startsWith("connection");
+    const own = ({ id }) => !projectKey || /^(connection|accounts)/.test(id);
     return { live: live.filter(own), past: past.filter(own) };
   };
   const shownView = current => withNotices(homeView(current, route), shownNotices());

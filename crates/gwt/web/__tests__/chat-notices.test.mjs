@@ -100,6 +100,14 @@ test("the chat holds the notice at its end, then the past one where it happened,
   const log = document.querySelector('[role="log"]');
   assert.equal(log.lastElementChild.dataset.chatNotice, "connection");
   assert.equal(log.lastElementChild.querySelector("button"), null);
+  // tools-and-accounts FR-033: the project's own accounts are told here too.
+  notices.setAccounts({ reason: "unusable" });
+  await settle();
+  const opened = [];
+  document.addEventListener("settings:open", event => opened.push(event.detail));
+  document.querySelector('[data-chat-notice="accounts"] button').click();
+  assert.deepEqual(opened, [{ target: "issues" }]);
+  notices.setAccounts(null);
   time.pass(120_000);
   notices.setConnected(true);
   chat.connected();
@@ -122,6 +130,7 @@ test("a project whose chosen accounts cannot start anything says why, and offers
   assert.equal(live().length, 1);
   assert.match(live()[0].text, /does not switch to another account\. It goes on by itself when the first one has room again at \d/);
   assert.equal(live()[0].action.id, "choose-accounts");
+  assert.equal(noticeMark(live()), null, "Home says nothing of one project");
   notices.setAccounts({ reason: "limit", until: null });
   assert.match(live()[0].text, /when one of them has room again/);
   notices.setAccounts({ reason: "unusable" });
