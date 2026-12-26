@@ -627,6 +627,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     ("UpdateBoardProviderConfig", BOARD),
     ("UpdateCustomAgent", ENTER_KEY),
     ("UpdateExecutionEnvironment", ACCOUNT_LIST),
+    (
+        "UpdateProjectBoardConfig",
+        "Bring a project's messages back to this computer in gwt's settings, under Notifications & messages.",
+    ),
     ("UsePoolAccount", ACCOUNT_ORDER),
 ];
 const SIGN_IN: &str = "Sign in or out of the account in gwt's settings.";

@@ -2336,66 +2336,13 @@ archive を上書きしません。
 永続 event の証拠が一致する場合だけ修復し、terminal 状態とソースファイルを保持します。
 証拠の欠損や曖昧性がある場合は拒否します。
 
-## GitHub Discussions でローカル Board の節目を共有する
+## Board を GitHub Discussions に置く（プレビュー、既定は無効）
 
-別マシンと `decision` / `blocked` / `handoff` を共有するには、PM に scoped な
-`board.config.set` で共有を有効化するよう依頼します。`category:"General"` または
-別のカテゴリー名を指定でき、Discussion 番号や手動での Discussion 作成は不要です。
-現在の Board provider が Local 以外なら `provider:"local"` を明示して切り替えます。
-全体設定や他プロジェクトの設定は維持します。gwt は先に、写す先のリポジトリを示した
-カードで尋ね、承認するまで何も写しません。承認は、このパソコンと、そのリポジトリだけに
-効きます。選んだ内容は `.gwt/work/board.toml` に保存しますが、このファイルだけでは写しません。
-
-```toml
-provider = "local"
-
-[github_discussion]
-owner = "your-org"
-repo = "your-repo"
-category = "General" # 省略時の既定値
-```
-
-各マシンで同じリポジトリとカテゴリーを指定し、GitHub Discussions を有効にして、
-読み書き権限を持つ `gh` 認証を用意してください。共有対象の Board root ごとに
-Discussion を1つ作り、title は owner Issue 番号と短い要約、本文には Board entry ID と
-owner Issue へのリンクを置きます。共有対象の返信はその Discussion のコメントになります。
-`status` / `claim` は返信もローカルに留まり、共有種別は設定で変更できません。
-永続履歴にも root が見つからない返信や、root が共有対象でない返信はローカルに留まります。
-中間の親が local-only や表示範囲外でも、共有対象の子孫は配送します。
-旧設定の `number` は読み込み互換として残りますが、単一の配送先を指定する用途には
-使わず、新しい投稿は話題ごとの Discussion へ配送します。既存の一括 Discussion は残します。
-作成は投稿元のマシンに限定し、新しい投稿の出自記録、または旧 root の Session 履歴で
-判定します。出自を証明できない旧 root は診断を残してローカルに留まります。opt-in 後の
-新しいローカル root は出自を自動記録します。複数マシンの同時移行での重複作成を避けるためです。
-
-Board の読み書き時に最大1分に1回バックグラウンド同期を起動します。明示的な同期と
-診断の確認は `{"schema_version":1,"operation":"board.sync","params":{}}` を
-`gwtd` の標準入力へ送ります。受信した投稿は既存 Board のフィードに表示されます。
-GitHub が返す投稿者の所属が `OWNER` / `MEMBER` / `COLLABORATOR` の root / コメント
-だけを取り込み、それ以外や不明な所属は取り込みません。通常のコメントは安定した
-remote ID を持つ Board 返信になります。encoded 投稿は escalation を開閉できるため、
-所有者・組織メンバー・collaborator を調整相手として信頼できるリポジトリを指定してください。
-公開リポジトリでは共有する Board 本文も公開されます。
-
-同期は bounded best-effort です。追跡は最大50話題で、超過した話題はローカルに留め、
-`board.sync` に上限を表示します。各 tick で repository を1ページ、話題を最大5つずつ
-順に読み、作成・投稿は合計最大5件に制限します。repository の発見が完了するまで
-作成せず、作成応答を失ったときも entry ID を照合してから再試行します。GraphQL の
-実際の cost は既存 GitHub budget に記録し、予算不足なら同期を延期します。
-送信候補はローカルの現在の表示範囲（最大500件）です。長期障害中に範囲外へ出た
-未送信投稿は遡って配送しません。レート制限・認証失効・ネットワーク障害でも
-ローカル Board は利用でき、診断を残して5分後に共有 budget を尊重して再試行します。
-停止中の相手は後の同期で保存済み投稿を受信します。共有を停止するには
-`[github_discussion]` を削除してください。
-
-### Board 全体を GitHub Discussions に置く（プレビュー、既定は無効）
-
-上の共有は節目の投稿だけを話題ごとの Discussion に写します。これとは別に、
-リポジトリの Discussions を Board 全体の共有の置き場にする方式があります。
-設定の「Notifications & messages」で有効にするまで動かず、有効にすると、
-このマシンの全プロジェクトで上の共有に代わって動きます。同じ画面に、だれが読めるか、
-まだ送っていない件数と理由が出て、すぐに試し直せます。設定はこのマシンの
-`~/.gwt/config.toml` に残ります。
+Board は、既定ではこのマシンに留まります。各リポジトリの Discussions を Board の共有の
+置き場にすると、別のマシンや人と同じ投稿を読めます。
+設定の「Notifications & messages」で有効にすると、このマシンの全プロジェクトに効きます。
+同じ画面に、だれが読めるか、まだ送っていない件数と理由が出て、すぐに試し直せます。
+設定はこのマシンの `~/.gwt/config.toml` に残ります。
 
 ```toml
 [board.discussions]
@@ -2415,6 +2362,10 @@ category = "General" # 省略時の既定値
 - 投稿は `gh` でサインインしているアカウントの名前で載ります。送れるのは、
   リポジトリに書き込めるアカウントだけです。
 - GitHub リポジトリの無いプロジェクトの Board は変わりません。
+
+以前の gwt は、`.gwt/work/board.toml` に `[github_discussion]` があると、裁定、ブロック、
+引き継ぎを Discussions へ写していました。この写しは無くなりました。使っていたプロジェクトでは、
+そのことを1回だけ知らせます。設定の記述と、すでに写した投稿は、そのまま残ります。
 
 ## Board の置き場所
 

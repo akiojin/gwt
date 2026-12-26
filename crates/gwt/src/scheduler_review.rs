@@ -74,8 +74,7 @@ fn required_ci(
             gwt_core::process_console::ProcessKind::Gh,
             "gh",
             args,
-            gwt_core::process_console::SpawnOptions::new("review verdict CI readiness")
-                .current_dir(repo_path)
+            gwt_git::pr_status::project_gh_options("review verdict CI readiness", repo_path)
                 .forward_output(false),
             deadline,
         )

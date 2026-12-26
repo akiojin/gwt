@@ -2944,9 +2944,7 @@ pub(crate) fn archive_untracked_work_events_for_recovery(worktree: &Path) -> io:
     let worktree = canonical_worktree.as_path();
     let dirty = work_event_dirty_paths(worktree)
         .map_err(|()| io::Error::other("cannot inspect Work events before execution recovery"))?;
-    let archive_dir = gwt_core::paths::gwt_project_dir_for_repo_path(worktree)
-        .join("recovered-work-events")
-        .join("events");
+    let archive_dir = gwt_core::paths::gwt_recovered_work_events_dir_for_repo_path(worktree);
     let mut archived = 0;
     for dirty in dirty {
         if dirty.state != WorkEventPathState::Untracked
