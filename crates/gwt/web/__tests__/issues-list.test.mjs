@@ -538,6 +538,29 @@ for (const forced of [false, true]) {
   });
 }
 
+test("AC-046: two issues closed one after the other each stop their agent or say why not", async t => {
+  const page = await mount({ windows: [agent("six", 6), agent("seven", 7), agent("eight", 8)] });
+  t.after(page.close);
+  page.show([issue(6), issue(7), issue(8)]);
+  const closes = [6, 7, 8].map(number => {
+    page.openDetail(issue(number), { sections: [{ ...markdown("Body"), title: "Description" }] });
+    page.action("close-issue").click();
+    page.action("close-issue-not-needed").click();
+    return page.sent.filter(message => message.kind === "edit_issue").at(-1);
+  });
+  const receive = event => page.surface.applyKnowledgeReceiveEvent({ id: "win-1", knowledge_kind: "issue", ...event });
+  const closed = ({ request_id, number }) => receive({ kind: "knowledge_detail", request_id,
+    detail: { number, title: `Issue ${number}`, state: "closed", labels: [], sections: [], related_works: [] } });
+  const stops = () => page.sent.filter(message => message.kind === "stop_window").map(message => message.id);
+  closed(closes[0]);
+  assert.deepEqual(stops(), ["six"]);
+  receive({ kind: "knowledge_error", request_id: closes[1].request_id, message: "GitHub did not close the issue." });
+  closed(closes[2]);
+  assert.deepEqual(stops(), ["six", "eight"]);
+  page.openDetail(issue(7), { sections: [{ ...markdown("Body"), title: "Description" }] });
+  assert.match(page.body.querySelector(".issue-close-confirm [role=alert]").textContent, /did not close/);
+});
+
 test("a task opened before the Tasks screen was ever shown is read and shown", async t => {
   const targets = new Map([["issue", { knowledgeKind: "issue", number: 900 }]]);
   const page = await mount({ surface: { pendingIndexOpenTargetsByPreset: targets } });

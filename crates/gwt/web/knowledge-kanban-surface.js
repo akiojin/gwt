@@ -1444,6 +1444,7 @@ export function createKnowledgeKanbanSurface({
             detailRequestNumber: null,
             // The detail's answer went to a connection that is gone.
             detailInterrupted: false,
+            issueEdits: new Map(),
             searchRequestId: 0,
             inFlightSearchRequestId: 0,
             searchInFlight: false,
@@ -2285,7 +2286,7 @@ export function createKnowledgeKanbanSurface({
         state.detailLoading = true;
         const requestId = nextKnowledgeLoadRequestId++;
         state.detailRequestId = requestId;
-        if (issueChange) state.issueEdit = { ...state.issueEdit, requestId };
+        if (issueChange) state.issueEdits.get(number).requestId = requestId;
         state.detailRequestSelectionGeneration = state.selectionGeneration;
         state.detailRequestNumber = number;
         const effectiveKind = knowledgeKind || state.kind;
@@ -2311,7 +2312,7 @@ export function createKnowledgeKanbanSurface({
         if (subtaskChange?.kind === "add") state.subtaskDraftRequest = requestId;
         if (send(message) === "unavailable" && change != null) {
           state.detailLoading = false;
-          if (issueChange) failIssueEdit(state, "gwt is not connected. Try again when it is.");
+          if (issueChange) failIssueEdit(state.issueEdits.get(number), "gwt is not connected. Try again when it is.");
           else state.error = "Could not edit the subtask. Reconnect and try again.";
           renderKnowledgeStatusOnly(windowId, state);
           renderKnowledgeDetailOnly(windowId, state);
@@ -2675,8 +2676,8 @@ export function createKnowledgeKanbanSurface({
       }
 
       // One change a person makes to an Issue on GitHub: its title, a comment
-      // or a close. `state.issueEdit` holds the change on its way and the
-      // refusal of the last one; the drafts stay until GitHub took them.
+      // or a close. `state.issueEdits` holds, by Issue, the change on its way or
+      // the refusal of the last one; the drafts stay until GitHub took them.
       function issueDraft(state, field, number) {
         return state.issueDrafts?.get(`${field}:${number}`);
       }
@@ -2698,19 +2699,19 @@ export function createKnowledgeKanbanSurface({
       } });
 
       function submitIssueEdit(windowId, state, number, field, change, stopWindows = []) {
-        state.issueEdit = { number, field, change, stopWindows, error: "" };
+        state.issueEdits.set(number, { number, field, stopWindows, requestId: null, error: "" });
         dispatchKnowledgeDetailRequest(windowId, "issue", number, { issueChange: change });
       }
 
-      function failIssueEdit(state, message) {
-        state.issueEdit = { ...state.issueEdit, requestId: null, error: message };
+      function failIssueEdit(edit, message) {
+        edit.requestId = null;
+        edit.error = message;
       }
 
       // GitHub took the change: drop its draft and carry the new title and
       // state to the list rows, which are only read again on the next refresh.
-      function settleIssueEdit(state, detail) {
-        const { number, field, stopWindows } = state.issueEdit;
-        state.issueEdit = null;
+      function settleIssueEdit(state, { number, field, stopWindows }, detail) {
+        state.issueEdits.delete(number);
         setIssueDraft(state, field, number, undefined);
         const updated = rows => Array.isArray(rows) ? rows.map(row =>
           row?.number === number ? { ...row, title: detail.title, state: detail.state } : row) : rows;
@@ -2720,13 +2721,13 @@ export function createKnowledgeKanbanSurface({
       }
 
       function issueEditError(state, number, field) {
-        const edit = state.issueEdit;
-        return edit?.number === number && edit.field === field ? edit.error : "";
+        const edit = state.issueEdits.get(number);
+        return edit?.field === field ? edit.error : "";
       }
 
       function issueEditPending(state, number, field = null) {
-        const edit = state.issueEdit;
-        return Boolean(edit?.requestId) && edit.number === number && (!field || edit.field === field);
+        const edit = state.issueEdits.get(number);
+        return Boolean(edit?.requestId) && (!field || edit.field === field);
       }
 
       function closeIssuePreview(windowId, state) {
@@ -3013,7 +3014,7 @@ export function createKnowledgeKanbanSurface({
         const description = () => String((detail().sections || []).find(section => section.title === "Description" && !section.comment)?.body || "");
         const cancel = field => {
           setIssueDraft(state(), field, number(), undefined);
-          if (state().issueEdit?.field === field) state().issueEdit = null;
+          if (state().issueEdits.get(number())?.field === field) state().issueEdits.delete(number());
           redraw();
         };
         return {
@@ -3800,11 +3801,12 @@ export function createKnowledgeKanbanSurface({
           renderCompletion();
           return;
         }
-        const editRequest = state.issueEdit?.requestId;
-        const editReceipt = [errorReceipt, detailReceipt].find(event => event && editRequest && event.request_id === editRequest);
-        if (editReceipt && editReceipt === errorReceipt) {
-          failIssueEdit(state, errorReceipt.message);
-          state.detailLoading = false;
+        const answered = (errorReceipt || detailReceipt)?.request_id;
+        const edit = answered && [...state.issueEdits.values()].find(({ requestId }) => requestId === answered);
+        if (edit && errorReceipt) {
+          failIssueEdit(edit, errorReceipt.message);
+          // The person may be waiting for another Issue meanwhile.
+          if (answered === state.detailRequestId) state.detailLoading = false;
           renderKnowledgeDetailOnly(windowId, state);
           return;
         }
@@ -3887,9 +3889,9 @@ export function createKnowledgeKanbanSurface({
         if (detailReceipt) {
           const event = detailReceipt;
           if (normalizeKnowledgeKind(event.knowledge_kind) !== normalizeKnowledgeKind(state.kind) ||
-              !(editReceipt || knowledgeDetailRequestMatches(state, event))) return;
-          if (editReceipt) {
-            for (const id of settleIssueEdit(state, event.detail)) send({ kind: "stop_window", id });
+              !(edit || knowledgeDetailRequestMatches(state, event))) return;
+          if (edit) {
+            for (const id of settleIssueEdit(state, edit, event.detail)) send({ kind: "stop_window", id });
             // The person may have opened another Issue meanwhile.
             if (event.detail.number !== state.selectedNumber) {
               renderKnowledgeBridge(windowId);
@@ -3964,7 +3966,7 @@ export function createKnowledgeKanbanSurface({
         }
         if (detailReceipt) {
           // A new title or a closed Issue changes its row as well.
-          if (editReceipt) renderKnowledgeBridge(windowId);
+          if (edit) renderKnowledgeBridge(windowId);
           renderKnowledgeSelection(windowId, state, previousNumber);
           return;
         }
