@@ -58,6 +58,9 @@ pub struct MobileMessage {
     pub pm: bool,
     pub text: String,
     pub at: Option<String>,
+    /// The PM cannot read it yet; gwt keeps it for the PM.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub waits: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -197,6 +200,7 @@ fn message(message: &PmConversationMessage) -> MobileMessage {
         pm: message.role == PmConversationRole::Assistant,
         text: shortened(&message.text),
         at: message.timestamp.clone(),
+        waits: false,
     }
 }
 
@@ -273,6 +277,18 @@ impl MobileProjectView {
             messages: messages[messages.len().saturating_sub(MESSAGES)..]
                 .iter()
                 .map(|said| message(said))
+                .chain(
+                    view.held
+                        .iter()
+                        .filter(|held| !held.access_ended)
+                        .map(|held| MobileMessage {
+                            id: held.id.clone(),
+                            pm: false,
+                            text: shortened(&held.text),
+                            at: Some(held.at.clone()),
+                            waits: true,
+                        }),
+                )
                 .collect(),
             questions: view.decisions.iter().map(question).collect(),
             problem: view.error.clone(),
@@ -388,6 +404,24 @@ mod tests {
             started_at_ms: None,
             window_id: None,
         }
+    }
+
+    #[test]
+    fn a_message_that_waits_for_the_pm_is_shown_as_waiting() {
+        let project = ProjectKey::parse(PROJECT).unwrap();
+        let mut view = view(Vec::new());
+        view.held = [("h1", false), ("h2", true)]
+            .map(|(id, access_ended)| crate::overall_pm::delivery::Held {
+                id: id.into(),
+                at: "2026-12-26T10:00:00Z".into(),
+                text: "Look at the footer".into(),
+                access_ended,
+            })
+            .into();
+        let seen = MobileProjectView::new(&project, &view, &[]).unwrap();
+        let ids: Vec<_> = seen.messages.iter().map(|said| said.id.as_str()).collect();
+        assert_eq!(ids, ["h1"], "what is not sent waits for nobody");
+        assert!(seen.messages[0].waits && !seen.messages[0].pm);
     }
 
     #[test]

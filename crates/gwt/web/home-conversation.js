@@ -92,6 +92,7 @@ const OVERALL_COPY = {
     limit: until => `Its PM is at the usage limit. It reads this when the limit resets${until ? ` (${until})` : ""}.`,
     stopped: "Its PM is not running. It reads this once it runs.",
     busy: "Its PM finishes what it is on, then reads this.",
+    accessEnded: "Not sent. You ended the access of the phone it came from.",
   },
   passedOn: "passed on your message",
   unreadable: "The conversation with the overall Project Manager could not be read. It may be incomplete. Reload Home to try again.",
@@ -406,7 +407,7 @@ function homeConversationView(state, route) {
     const id = heldTopicId(held.id);
     return { id, kind: "message", projectKey: project.key, project: project.title, createdAt: held.at, lines: [text].filter(Boolean),
       attachments: state.sent.find(sent => sent.messageId === held.id)?.attachments ?? attachments,
-      status: pmStates.get(project.key).held, held: held.id, error: state.failure?.topicId === id ? state.failure.message : "" };
+      status: held.access_ended ? OVERALL_COPY.held.accessEnded : pmStates.get(project.key).held, held: held.id, error: state.failure?.topicId === id ? state.failure.message : "" };
   }));
   const keptIds = new Set(kept.map(topic => topic.held));
   const messages = state.sent.filter(message => !message.nativeId && !keptIds.has(message.messageId)).map(message => ({

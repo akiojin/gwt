@@ -349,6 +349,16 @@ test("AC-039: at its usage limit a PM says when it answers, and what was sent is
   assert.equal(home.messages().filter(message => message.textContent.includes("Look at the footer")).length, 0);
 });
 
+test("words of a phone whose access ended are shown as not sent, and can be cancelled", async () => {
+  const home = fixture();
+  await home.load([{ ...projectView(ALPHA, "Alpha"), pm_limit: { returns_at: later },
+    held: [{ id: "h-1", at: at(0), text: "Look at the footer", access_ended: true }] }], undefined);
+  const said = home.messages().find(message => message.textContent.includes("Look at the footer"));
+  assert.match(said.textContent, /Not sent\. You ended the access of the phone it came from\./);
+  assert.doesNotMatch(said.textContent, /The PM reads it/);
+  assert.ok(said.querySelector("[data-home-held-cancel]"));
+});
+
 test("AC-039: the overall PM tells its own limit in All", async () => {
   const home = fixture();
   await home.load([projectView(ALPHA, "Alpha")], overall([], { pm_limit: { returns_at: null } }));
