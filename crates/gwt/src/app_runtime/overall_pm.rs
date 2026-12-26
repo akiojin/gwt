@@ -92,6 +92,13 @@ pub(super) fn send_observation(proxy: &AppEventProxy) {
     }
 }
 
+/// What the owner said to a project's PM, and the phone it came from.
+pub(super) struct Said {
+    pub(super) text: String,
+    pub(super) attachments: Vec<gwt::FileAttachment>,
+    pub(super) from: Option<delivery::FromPhone>,
+}
+
 impl ProjectTabRuntime {
     /// Whether this is the overall PM's own place and not a project.
     pub(crate) fn is_overall_pm_home(&self) -> bool {
@@ -475,11 +482,14 @@ impl AppRuntime {
         client_id: ClientId,
         key: String,
         worktree: PathBuf,
-        text: String,
         request_id: u64,
-        attachments: Vec<gwt::FileAttachment>,
-        from: Option<delivery::FromPhone>,
+        said: Said,
     ) -> Vec<OutboundEvent> {
+        let Said {
+            text,
+            attachments,
+            from,
+        } = said;
         let uploads = self.attachment_uploads.clone();
         let proxy = self.proxy.clone();
         let reply_to = client_id.clone();
