@@ -7581,6 +7581,7 @@ pub(crate) mod tests {
         );
         monitor.inbox.push(crate::SchedulerInboxItem {
             stuck: None,
+            own_checks: 0,
             start_waits: Vec::new(),
             dependency: None,
             issue: issue(42),

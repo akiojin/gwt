@@ -335,6 +335,12 @@ fn a_project_connection_reads_the_decision_counts_without_a_pm_window() {
         .unwrap();
     }
     let (mut runtime, recorded, tasks, project_key) = home_runtime(temp.path());
+    // issue-completion-settlement FR-034: a merged task to check counts too.
+    let root = runtime.tabs[0].project_root.clone();
+    let mut merged = [7, 8]
+        .map(|number| pm_wake_inbox_item(number, gwt::MonitorInboxState::AwaitingVerification));
+    merged[0].own_checks = 2;
+    runtime.replace_knowledge_monitor_snapshot(&root, &merged);
     let scope = ClientScope::Project(runtime.test_context().project_key.clone());
     let immediate = runtime.handle_frontend_event_in_scope(
         "project".into(),
@@ -368,7 +374,7 @@ fn a_project_connection_reads_the_decision_counts_without_a_pm_window() {
     assert_eq!(replies[0]["request_id"], 4);
     assert_eq!(
         replies[0]["projects"],
-        serde_json::json!([{"project_key": project_key, "waiting_count": 3}])
+        serde_json::json!([{"project_key": project_key, "waiting_count": 3, "checks_count": 1}])
     );
 }
 

@@ -263,3 +263,24 @@ test("an unreadable queue is not taken for an empty one", async () => {
   const { find } = await page({ decisions: [], waiting_count: null, error: "unreadable" });
   assert.match(find("[data-needs-empty]").textContent, /could not be read/);
 });
+
+// issue-completion-settlement FR-034.
+test("a merged task that only the person can check stands here, and one press opens it", async () => {
+  const checks = [{ issue_number: 7, title: "Tidy the panel", count: 2 }, { issue_number: 9, title: "Export", count: 1 }];
+  const { chat, find, press, opened, deliver, host } = await page({ decisions: [], checks });
+  const reread = () => { chat.setHost("needs", null); chat.setHost("needs", host("needs")); };
+  assert.equal(find("[data-needs-empty]"), null, "something needs the person");
+  assert.equal(find("[data-home-waitjump]").textContent, "2 merged tasks to check");
+  assert.match(find('[data-needs="checks"]').textContent, /Merged, ready for you to check/);
+  assert.match(find('[data-need-check="7"]').textContent, /Tidy the panel.*Merged\. 2 things are left for you to check · #7/);
+  assert.match(find('[data-need-check="9"]').textContent, /One thing is left/);
+  await press(find('[data-need-check="7"] .need-head'));
+  assert.deepEqual(opened, [[KEY, 7]]);
+  reread();
+  await deliver({ decisions: [question("a")], checks: checks.slice(1) });
+  assert.equal(find("[data-home-waitjump]").textContent, "1 decision waiting · 1 merged task to check");
+  reread();
+  await deliver({ decisions: [] });
+  assert.equal(find('[data-needs="checks"]'), null);
+  assert.ok(find("[data-needs-empty]"));
+});

@@ -74,6 +74,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       import { createAgentCompletionNotifier, projectNoticeName } from "/agent-completion-notifications.js";
       import { createBugReport } from "/bug-report.js";
       import { createGuide } from "/guide.js";
+      import { unheardView } from "/monitor-issues.js";
       import { createDeveloperMode } from "/developer-mode.js";
       import { createOwnComputers, createTeamSettings, sharingMark } from "/team-settings.js";
       import { createReleaseNotesWindow } from "/release-notes-window.js";
@@ -152,7 +153,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       } from "/terminal-viewport-reflow.js";
       // Issue #7702: drop the compositionend echo of an IME commit xterm
       // already sent from keydown. Registered below, after terminal.open().
-      import { createTerminalInputCommitGate } from "/terminal-input-commit.js";
+      import { createTerminalInputCommitGate, typedText } from "/terminal-input-commit.js";
 
       import {
         createProjectionSpliceReceiver,
@@ -565,27 +566,31 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         const runtimeStates = Object.fromEntries(windowRuntimeStateMap);
         const waitingDetails = Object.fromEntries([...detailMap].filter(([id]) => runtimeStates[id] === "waiting"));
         const haltDetails = Object.fromEntries([...detailMap].filter(([id]) => HALTED_RUNTIME_STATES.has(runtimeStates[id])));
+        const startDetails = Object.fromEntries([...detailMap].filter(([, detail]) => unheardView(detail)));
         windowCatalogModel.update(state => {
           if (state.catalog.focusedId === focusedId
+              && JSON.stringify(state.catalog.startDetails || {}) === JSON.stringify(startDetails)
               && JSON.stringify(state.catalog.waitingDetails || {}) === JSON.stringify(waitingDetails)
               && JSON.stringify(state.catalog.haltDetails || {}) === JSON.stringify(haltDetails)
               && JSON.stringify(state.catalog.appState) === JSON.stringify(catalogAppState)
               && JSON.stringify(state.catalog.runtimeStates) === JSON.stringify(runtimeStates)) return state;
           return { ...state, catalog: {
-            appState: catalogAppState, runtimeStates, waitingDetails, haltDetails, focusedId,
+            appState: catalogAppState, runtimeStates, waitingDetails, haltDetails, startDetails, focusedId,
             version: state.catalog.version + 1,
           } };
         });
       }
 
-      function publishWindowCatalogRuntime(windowId, status, waitingDetail, haltDetail) {
+      function publishWindowCatalogRuntime(windowId, status, waitingDetail, haltDetail, startDetail) {
         if (reconcilingWindowCatalog) return;
         windowCatalogModel.update(state => state.catalog.runtimeStates[windowId] === status
             && state.catalog.waitingDetails?.[windowId] === waitingDetail
-            && state.catalog.haltDetails?.[windowId] === haltDetail ? state : ({
+            && state.catalog.haltDetails?.[windowId] === haltDetail
+            && state.catalog.startDetails?.[windowId] === startDetail ? state : ({
           ...state, catalog: { ...state.catalog,
             waitingDetails: { ...state.catalog.waitingDetails, [windowId]: waitingDetail },
             haltDetails: { ...state.catalog.haltDetails, [windowId]: haltDetail },
+            startDetails: { ...state.catalog.startDetails, [windowId]: startDetail },
             runtimeStates: { ...state.catalog.runtimeStates, [windowId]: status },
             version: state.catalog.version + 1,
           },
@@ -1893,7 +1898,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // otherwise the live dynamic title detail.
       function windowActivityDetail(windowData) {
         const statusDetail = String(detailMap.get(windowData?.id) || "").trim();
-        if (statusDetail) return statusDetail;
+        if (statusDetail) return unheardView(statusDetail)?.reason ?? statusDetail;
         return String(windowData?.dynamic_title_detail || "").trim();
       }
 
@@ -2650,25 +2655,45 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         openSurface("issues");
       }
 
-      function openTask({ windowId, issue, name, terminal }) {
+      function openTask({ windowId, issue, name, terminal, draft }) {
         // The agent shortcut lands in the terminal, ready to type.
         terminalToFocus = terminal ? windowId : null;
         if (issue && taskScreen?.has(issue)) {
-          taskScreen.open(issue, { title: name, windowId, terminal });
+          taskScreen.open(issue, { title: name, windowId, terminal, draft });
           openSurface("task");
         } else if (!issue && windowId && taskScreen?.has(null, windowId)) {
           // An agent that was started by hand is a task without an issue.
-          taskScreen.open(null, { title: name || windowDisplayTitle(workspaceWindowById(windowId)), windowId, terminal });
+          taskScreen.open(null, { title: name || windowDisplayTitle(workspaceWindowById(windowId)), windowId, terminal, draft });
           openSurface("task");
         } else if (windowId && workspaceWindowById(windowId)) frameWindow(windowId);
         else if (issue) runIssueWindowHeaderAction("open-issue", { linked_issue_number: issue });
       }
 
+      // An agent that ended reads nothing any more. What is typed into its
+      // terminal goes on in its conversation, which starts it again with it
+      // (agent-interruption-lifecycle FR-013).
+      function writeInConversation(windowId, data) {
+        const windowData = workspaceWindowById(windowId);
+        if (!isAgentWindowPreset(windowData?.preset) || !HALTED_RUNTIME_STATES.has(runtimeStateForWindow(windowData))) return false;
+        const draft = typedText(data);
+        if (draft === null) return true;
+        if (windowData.is_pm) projectChat?.write(draft);
+        else {
+          const issue = issueOfWindow(windowId) ?? null;
+          if (!taskScreen?.has(issue, windowId)) return false;
+          openTask({ issue, windowId, draft });
+        }
+        return true;
+      }
+
+      const issueOfWindow = windowId => agentActivityModel.read().agents.find(agent => agent.window_id === windowId)?.issue_number
+        ?? workspaceWindowById(windowId)?.linked_issue_number;
+
       // An agent's window belongs to its task's screen. One that works on no
       // task, such as a review or a tool started by hand, shows its own window.
       function openAgentWindow(windowId, options) {
         const data = workspaceWindowById(windowId);
-        const issue = agentActivityModel.read().agents.find(agent => agent.window_id === windowId)?.issue_number ?? data?.linked_issue_number;
+        const issue = issueOfWindow(windowId);
         if (issue && surfaceForWindow(data) === "agent" && taskScreen.has(issue, windowId)) openTask({ issue, windowId, ...options });
         else splitSurfaces.showWindow(windowId);
       }
@@ -2830,7 +2855,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             }
             const effectiveDetail = detailMap.get(windowId) || "";
             publishWindowCatalogRuntime(windowId, status, runtimeState === "waiting" && effectiveDetail || undefined,
-              HALTED_RUNTIME_STATES.has(runtimeState) && effectiveDetail || undefined);
+              HALTED_RUNTIME_STATES.has(runtimeState) && effectiveDetail || undefined,
+              unheardView(effectiveDetail) ? effectiveDetail : undefined);
             const nextRuntimeStatusKey = windowRuntimeStatusRenderKey(
               windowId,
               runtimeState,
@@ -2867,7 +2893,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
 
       // SPEC-2356 Anshin Addendum (FR-041/FR-044): a stopped/errored agent runtime
       // shows RESTART; a live one shows STOP. Non-agent windows hide both.
-      const STOPPED_RUNTIME_STATES = new Set(["stopped", "exited", "error"]);
+      const STOPPED_RUNTIME_STATES = new Set(["stopped", "exited", "error", "interrupted"]);
 
       function windowCanRestart(windowData, runtimeState) {
         return shouldShowRuntimeStatus(windowData) && !windowData.is_pm && windowData.preset !== "shell" && STOPPED_RUNTIME_STATES.has(runtimeState);
@@ -3290,7 +3316,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             windowId,
             wsState,
           });
-          send({ kind: "terminal_input", id: windowId, data: settled.data });
+          if (!writeInConversation(windowId, settled.data)) send({ kind: "terminal_input", id: windowId, data: settled.data });
         });
         const runtime = {
           nativeIdentity,
@@ -5482,14 +5508,16 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         if (!Number.isSafeInteger(event.request_id) || event.request_id <= current.applied) return current;
         const projects = event.projects || [];
         const known = projects.filter(project => Number.isSafeInteger(project.waiting_count) && project.waiting_count >= 0);
+        // A merged task with a check that only the person makes waits as well.
+        const waitingIn = project => project.waiting_count + (project.checks_count || 0);
         const own = known.find(project => project.project_key === routeProjectKey);
-        const atLeast = known.reduce((sum, project) => sum + project.waiting_count, 0);
+        const atLeast = known.reduce((sum, project) => sum + waitingIn(project), 0);
         return {
           applied: event.request_id,
           total: known.length && known.length === projects.length ? atLeast : null,
           atLeast,
           own: own ? own.waiting_count : null,
-          byProject: Object.fromEntries(projects.map(project => [project.project_key, project.waiting_count ?? null])),
+          byProject: Object.fromEntries(projects.map(project => [project.project_key, known.includes(project) ? waitingIn(project) : null])),
         };
       }
 
@@ -5670,7 +5698,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           projectKey: routeProjectKey, catalog: windowCatalogModel.read().catalog, activity: agentActivityModel.read(),
           roster: rosterModel.read(), telemetry: worksTelemetryModel.read(), inbox: schedulerModel.read().inboxByIssue,
           works: activeWorkProjectionModel.read()?.projection?.active_works, status: schedulerModel.read().status,
-          themeOf: projectThemes.parentTheme, finishedOf: isFinished,
+          themeOf: projectThemes.parentTheme, finishedOf: isFinished, toolName: id => AGENT_ROLE_LABELS[normalizedAgentRoleKey(id)],
         }),
         sources: [windowCatalogModel, agentActivityModel, rosterModel, worksTelemetryModel, schedulerModel, activeWorkProjectionModel],
         openTerminal: openTaskTerminal,

@@ -9493,6 +9493,7 @@ mod tests {
     ) -> crate::scheduler::SchedulerInboxSummary {
         crate::scheduler::SchedulerInboxSummary {
             stuck: None,
+            own_checks: 0,
             start_waits: Vec::new(),
             needs_human_reason: None,
             dependency: None,
@@ -16375,6 +16376,7 @@ mod tests {
             released: Vec::new(),
             inbox: vec![crate::scheduler::SchedulerInboxSummary {
                 stuck: None,
+                own_checks: 0,
                 start_waits: Vec::new(),
                 needs_human_reason: None,
                 dependency: None,
@@ -16533,6 +16535,7 @@ mod tests {
                 released: Vec::new(),
                 inbox: vec![crate::scheduler::SchedulerInboxSummary {
                     stuck: None,
+                    own_checks: 0,
                     start_waits: Vec::new(),
                     needs_human_reason: None,
                     dependency: None,
@@ -21515,6 +21518,7 @@ command = "my-agent-cli"
             released: Vec::new(),
             inbox: vec![crate::scheduler::SchedulerInboxSummary {
                 stuck: None,
+                own_checks: 0,
                 start_waits: Vec::new(),
                 needs_human_reason: None,
                 dependency: None,

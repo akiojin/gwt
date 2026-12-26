@@ -3799,6 +3799,10 @@ pub struct SchedulerInboxItem {
     /// (work-item-model-unification FR-015). Projected, never stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stuck: Option<gwt_core::stuck_reason::StuckReason>,
+    /// How many checks after the merge only the person makes
+    /// (issue-completion-settlement FR-034). Projected, never stored.
+    #[serde(default, skip_serializing_if = "crate::merged_checks::is_none")]
+    pub own_checks: usize,
 }
 
 /// SPEC-3431 FR-033: the exact identity a PM-requested stop must match.
@@ -5855,6 +5859,10 @@ pub struct SchedulerInboxSummary {
     /// (work-item-model-unification FR-015). Projected, never stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stuck: Option<gwt_core::stuck_reason::StuckReason>,
+    /// How many checks after the merge only the person makes
+    /// (issue-completion-settlement FR-034). Projected, never stored.
+    #[serde(default, skip_serializing_if = "crate::merged_checks::is_none")]
+    pub own_checks: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dependency: Option<SchedulerDependencyStatus>,
     pub issue_number: u64,
@@ -14736,6 +14744,7 @@ impl SchedulerState {
         self.queue.retain(|queued| *queued != issue.number);
         self.upsert_inbox(SchedulerInboxItem {
             stuck: None,
+            own_checks: 0,
             start_waits: Vec::new(),
             dependency: None,
             launch_plan: Some(scheduler_launch_plan(&issue)),
@@ -17057,6 +17066,7 @@ impl SchedulerState {
                     .error_message
                     .or_else(|| self.pending_session_start_diagnosis_at(item.issue.number, now));
                 item.start_waits = self.start_waits_in(&prefs, item.issue.number, now);
+                item.own_checks = crate::merged_checks::own_checks(&item);
                 item.stuck = item.stuck_reason();
                 item
             })
@@ -18137,6 +18147,7 @@ impl SchedulerState {
                     let runtime = self.runtime_consistency_at(item.issue.number, now);
                     SchedulerInboxSummary {
                         stuck: item.stuck_reason(),
+                        own_checks: crate::merged_checks::own_checks(item),
                         start_waits: self.start_wait_summaries(&prefs, item.issue.number, now),
                         dependency: item.dependency.clone(),
                         issue_number: item.issue.number,
@@ -22049,6 +22060,7 @@ impl SchedulerState {
         };
         let item = SchedulerInboxItem {
             stuck: None,
+            own_checks: 0,
             start_waits: Vec::new(),
             dependency: None,
             launch_plan: Some(scheduler_launch_plan(&issue)),
@@ -22340,6 +22352,7 @@ impl SchedulerState {
             });
         let item = SchedulerInboxItem {
             stuck: None,
+            own_checks: 0,
             start_waits: Vec::new(),
             dependency: None,
             launch_plan: Some(scheduler_launch_plan(&issue)),
@@ -22600,6 +22613,7 @@ impl SchedulerState {
         });
         self.upsert_inbox(SchedulerInboxItem {
             stuck: None,
+            own_checks: 0,
             start_waits: Vec::new(),
             dependency: None,
             launch_plan: Some(scheduler_launch_plan(&issue)),
@@ -33374,6 +33388,7 @@ mod tests {
                 needs_human_count: Some(0),
                 released: Vec::new(),
                 inbox: vec![SchedulerInboxSummary {
+                    own_checks: 0,
                     stuck: Some(gwt_core::stuck_reason::StuckReason::new(
                         gwt_core::stuck_reason::StuckKind::Conflict,
                         "Another gwt works on this task: other-agent.",

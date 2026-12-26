@@ -39,6 +39,7 @@ const COPY = {
   pmRole: "Your PM",
   waiting: count => `${count} decision${count === 1 ? "" : "s"} waiting`,
   noneWaiting: "No decisions waiting",
+  toCheck: count => `${count} merged task${count === 1 ? "" : "s"} to check`,
   loading: "Checking what needs you…",
   greeting: {
     noProjects: "Hello. There are no projects yet. Open your first project and I will tell you here when something needs you.",
@@ -147,7 +148,7 @@ function withDecisions(state, event, olderPage = false) {
       key: project.project_key, title: name || `Untitled project ${index + 1}`, mentionable: Boolean(name),
       pmAvailable: Boolean(project.pm_available), pmLimit: project.pm_limit ?? null, pmHold: project.pm_hold ?? null,
       windowId: project.pm_window_id ?? null, held: project.held || [], newConversations: project.new_conversations || [], pmInterrupted: Boolean(project.pm_interrupted), error: project.error || null,
-      decisions: project.decisions || [], waitingCount: project.waiting_count,
+      decisions: project.decisions || [], checks: project.checks || [], waitingCount: project.waiting_count,
       answered: project.answered || [], withdrawn: project.withdrawn || [],
       conversation: project.conversation,
       ...conversationHistory(priorProjects.get(project.project_key), project.conversation),
@@ -351,7 +352,9 @@ function waitingIn(state, waiting) {
     key: project.key, title: project.title, url: `${projectUrlPath(project.key)}?view=needs`,
     items: waiting.filter(topic => topic.projectKey === project.key).map(({ id, item, issue, subject, createdAt }) => ({
       id, issue, question: subject, createdAt, url: `${projectUrlPath(project.key)}?${new URLSearchParams({ view: "needs", decision: item.id })}`,
-    })),
+    })).concat((project.checks || []).map(({ issue_number: issue, title }) => ({
+      id: `check:${project.key}:${issue}`, issue, question: `Check “${title}”`, createdAt: null, url: projectSessionUrlPath(project.key, { issue }),
+    }))),
   })).filter(project => project.items.length);
 }
 
@@ -435,6 +438,7 @@ function homeConversationView(state, route) {
   // topics drawn here.
   const complete = state.loaded && state.projects.every(project =>
     !project.error && Number.isSafeInteger(project.waitingCount) && project.waitingCount >= 0);
+  const toCheck = state.projects.reduce((sum, project) => sum + (project.checks?.length ?? 0), 0);
   const count = complete ? state.projects.reduce((sum, project) => sum + project.waitingCount, 0) : null;
   const notices = state.projects.filter(project => project.error)
     .map(project => COPY.loadFailed(project.title === project.key ? "this project" : project.title));
@@ -460,7 +464,7 @@ function homeConversationView(state, route) {
     waiting: count,
     waitingAtLeast: atLeast,
     waitingLabel: !state.loaded ? "Loading decisions…" : count == null ? "Decision count unavailable"
-      : count ? COPY.waiting(count) : COPY.noneWaiting,
+      : [count || !toCheck ? count ? COPY.waiting(count) : COPY.noneWaiting : "", toCheck ? COPY.toCheck(toCheck) : ""].filter(Boolean).join(" · "),
     // The first decision down the timeline that has not been put off.
     firstWaitingId: (topics.find(topic => topic.kind === "decision" && !topic.deferred)
       ?? topics.find(topic => topic.kind === "decision"))?.id ?? null,
@@ -479,7 +483,7 @@ function homeConversationView(state, route) {
       status: pending?.reopen ? { [pending.topicId]: COPY.reopening } : {},
       errors: state.failure?.topicId ? { [state.failure.topicId]: state.failure.message } : {},
     }) : null,
-    decisionsUrl: !route.decisions && count > 0 ? HUB_DECISIONS_URL_PATH : null,
+    decisionsUrl: !route.decisions && (count > 0 || toCheck > 0) ? HUB_DECISIONS_URL_PATH : null,
     initialMessage: route.project && route.message ? topicId(route.project, route.message) : null,
     busy: Boolean(pending),
     composer: {

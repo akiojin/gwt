@@ -18,6 +18,7 @@ const COPY = {
   unknownHint: "Some questions could not be read, so this list may be incomplete.",
   changed: "The PM changed these first",
   toCheck: count => `${count} to check`,
+  checks: "Merged, ready for you to check",
   answered: "Answered",
   takenBack: "Taken back by the PM",
   deferred: "Decide later",
@@ -178,10 +179,14 @@ export function NeedsYou({ view, actions }) {
       </header>
       {view.notices.map(notice => <p className="gwt-home__note gwt-home__note--error" role="alert" key={notice}>{notice}</p>)}
       {needs.waiting.length ? <div className="need-cards" aria-label={COPY.waiting}>{cards(needs.waiting)}</div>
-        : view.loaded && !needs.changed.length ? <div className="task-empty" data-needs-empty>
+        : view.loaded && !needs.changed.length && !needs.checks.length ? <div className="task-empty" data-needs-empty>
           <h2>{view.waiting === null ? COPY.unknown : COPY.empty}</h2>
           <p>{view.waiting === null ? COPY.unknownHint : COPY.emptyHint}</p>
         </div> : null}
+      {needs.checks.length ? <Section id="checks" title={COPY.checks} count={needs.checks.length}>
+        <div className="need-rows">{needs.checks.map(row => <div className="need-answered" key={row.id} data-need-check={row.issue}>
+          <Head row={row} mark={<TaskMark state="waiting" />} note={row.note} actions={actions} /></div>)}</div>
+      </Section> : null}
       {needs.changed.length ? <Section id="changed" title={COPY.changed} count={COPY.toCheck(needs.changed.length)}><div className="need-cards">{cards(needs.changed)}</div></Section> : null}
       {needs.answered.length ? <Section id="answered" title={COPY.answered} count={needs.answered.length}>
         <div className="need-rows">{needs.answered.map(row => <Answered key={row.id} row={row} busy={busy} actions={actions} />)}</div>

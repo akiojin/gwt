@@ -2497,6 +2497,17 @@ impl From<&gwt_core::coordination::BoardEntry> for LogMessageView {
 pub struct DecisionCountView {
     pub project_key: String,
     pub waiting_count: Option<usize>,
+    /// Merged tasks with a check that only the person makes.
+    pub checks_count: usize,
+}
+
+/// A merged task with checks that only the person makes
+/// (issue-completion-settlement FR-034).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OwnChecksView {
+    pub issue_number: u64,
+    pub title: String,
+    pub count: usize,
 }
 
 /// Issue #7639: what one open project contributes to the Home conversation.
@@ -2530,6 +2541,9 @@ pub struct HomeProjectConversationView {
     /// The queue's own waiting count; Home never recounts the items.
     pub waiting_count: usize,
     pub decisions: Vec<gwt_core::decision_queue::DecisionItem>,
+    /// Merged tasks that wait for the person's own checks.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<OwnChecksView>,
     /// Cards the PM took back, with when and why. Not waiting.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub withdrawn: Vec<gwt_core::decision_queue::DecisionItem>,
@@ -2573,6 +2587,7 @@ impl HomeProjectConversationView {
             held: Vec::new(),
             waiting_count: queue.waiting_count,
             decisions: queue.items,
+            checks: Vec::new(),
             withdrawn: queue.withdrawn,
             answered: queue.answered,
             conversation: None,

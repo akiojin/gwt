@@ -25,8 +25,8 @@ const COPY = {
   tabsLabel: "Project screens",
   pm: {
     title: "Project Manager",
-    waiting: count => `${count} decision${count === 1 ? "" : "s"} waiting`,
-    none: "no decisions waiting",
+    waiting: count => `${count} waiting for you`,
+    none: "nothing waits for you",
     // What the PM of all projects is doing, as the shape and the word beside it.
     states: {
       running: ["active", "Running"], starting: ["launching", "Starting"],
@@ -52,7 +52,7 @@ const COPY = {
     notifications: { label: "Notifications", title: "Notifications: what the PM and the agents reported" },
     more: { label: "More", title: "All screens" },
     chat: { label: "PM", title: "Talk with this project's Project Manager" },
-    needs: { label: "Needs you", title: "Decisions waiting in this project" },
+    needs: { label: "Needs you", title: "What waits for you in this project" },
     issues: { label: "Tasks", title: "Tasks: every open task by theme, and what runs now (⌘3)" },
     history: { label: "Agent history", title: "Agent history: assignments and plans for this project" },
     specs: { label: "Specs", title: "Specs: what this project is meant to do, read from its spec files" },

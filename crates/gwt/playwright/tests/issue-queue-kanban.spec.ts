@@ -802,13 +802,14 @@ test("pending SessionStart diagnosis clears when late readiness arrives", async 
   const diagnosis = "SessionStart readiness pending: hooks.json missing; check hook discovery and works.lock contention";
   await page.evaluate(diagnosis => (window as any).__queueInbox([
     {issue:{number:5},state:"launching",error_message:diagnosis}]), diagnosis);
-  await expect(row(page,5)).toContainText(diagnosis);
+  await expect(row(page,5)).toContainText("It has not told gwt yet that it started.");
+  await expect(row(page,5)).not.toContainText("hooks.json");
   await expect(inGroup(page, "active", 5)).toBeVisible();
   const pendingScreenshot = test.info().outputPath("readiness-pending.png");
   await page.screenshot({path:pendingScreenshot});
   await test.info().attach("readiness-pending", {path:pendingScreenshot,contentType:"image/png"});
   await page.evaluate(() => (window as any).__queueInbox([{issue:{number:5},state:"launched"}]));
-  await expect(row(page,5)).not.toContainText("SessionStart readiness pending:");
+  await expect(row(page,5)).not.toContainText("has not told gwt");
   await expect(inGroup(page, "active", 5)).toBeVisible();
 });
 
