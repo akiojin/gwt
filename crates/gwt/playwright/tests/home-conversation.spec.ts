@@ -25,7 +25,7 @@ const decision = (id: string, minutes: number, question: string, options: string
   reason: "Nothing else changes by waiting.", status: "open", created_at: minutesAgo(minutes), deferred_seq: null,
 });
 
-type NativeMessage = { id: string; role: string; text: string };
+type NativeMessage = { id: string; role: string; text: string; author?: string };
 type Conversation = {
   availability: string;
   messages: NativeMessage[];
@@ -151,6 +151,7 @@ async function installHomeBackend(page: Page, backend: Backend) {
         } else if (message.kind === "home_message_move") {
           state.sent.push(message);
           const moved = backend.all!.messages.find(item => item.id === message.message_id);
+          moved.candidates = [];
           moved.sent_to = message.project_keys.map((key: string) => ({ project_key: key, name: key, theme: null, state: "delivered" }));
           this.reply({ kind: "home_message_result", request_id: message.request_id, message_id: message.message_id, ok: true, error: null });
         } else if (message.kind === "home_pm_send") {
@@ -199,6 +200,67 @@ const overallMessage = (id: string, minutes: number, author: "owner" | "pm", tex
   id, at: minutesAgo(minutes), author, text, cancelled: false, sent_to: [], candidates: [], source: null, decision: null, ...extra,
 });
 const passedTo = (target: typeof alpha, theme: string | null = null) => ({ project_key: target.project_key, name: target.title, theme, state: "delivered" });
+
+// SPEC pm-conversation-home AC-025 and AC-035 to AC-037.
+for (const width of [1440, 390]) {
+  test(`the chat says what an answer changes, who spoke and why a message waits at ${width}px`, async ({ page }, info) => {
+    const errors = collectBrowserErrors(page);
+    await page.setViewportSize({ width, height: 1000 });
+    const said = (id: string, role: string, text: string, extra = {}) => ({ id, role, text, ...extra });
+    const conversation = [
+      { ...twoProjects.conversation[0],
+        decisions: [{ ...decision("d-1", 20, "Which day should the return date move to?", ["The next open day", "Keep it as it is"]),
+          option_effects: ["Only books lent from now on change.", "Some books are due while the library is closed."] }],
+        conversation: { availability: "available", messages: [
+          said("m-1", "user", 'Follow this plan\n\nFiles: ["/w/.gwt/drop-files/0123456789abcdef0123456789abcdef-plan for spring.pdf", "/w/.gwt/drop-files/0123456789abcdef0123456789abcdef-top.png"]'),
+          said("m-2", "user", "Use the white photo everywhere", { author: "overall_pm" }),
+          said("m-3", "assistant", "I replace it on all three pages."),
+        ] } },
+      { ...twoProjects.conversation[1], decisions: [], pm_limit: { returns_at: new Date(Date.now() + 3_600_000).toISOString() } },
+    ];
+    await openHome(page, themeOf(info.project.name), { ...twoProjects, conversation });
+    const home = page.locator("[data-home]");
+    const fits = async () => expect(await home.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+    const card = home.locator("[data-decision-waiting]");
+    await expect(card.locator("[data-home-option]").first()).toContainText("RecommendedOnly books lent from now on change.");
+    await expect(card.getByRole("button", { name: "Open task #7742" })).toBeVisible();
+    await expect(home.locator(".gwt-home__attachments li")).toHaveText(["plan for spring.pdf", "top.png"]);
+    await expect(home.locator(".gwt-home__msg", { hasText: "Use the white photo" })).toContainText("Overall Project Manager");
+    await fits();
+    await page.screenshot({ path: info.outputPath(`home-chat-question-${width}.png`) });
+    await card.getByRole("button", { name: "Answer in your own words" }).click();
+    await expect(home.locator("[data-home-replychip]")).toContainText("Which day should the return date move to?");
+    expect(errors).toEqual([]);
+  });
+
+  test(`a message to the overall PM says where it waits and goes to the projects chosen at ${width}px`, async ({ page }, info) => {
+    const errors = collectBrowserErrors(page);
+    await page.setViewportSize({ width, height: 1000 });
+    const conversation = twoProjects.conversation.map((entry, index) => ({ ...entry, decisions: [],
+      ...(index ? { pm_limit: { returns_at: new Date(Date.now() + 3_600_000).toISOString() } } : {}) }));
+    await openHome(page, themeOf(info.project.name), { ...twoProjects, conversation,
+      all: { pm_state: "running", replying: false, before: null, waiting_total: 0, unreadable: [], error: null, messages: [
+        overallMessage("1", 40, "owner", "No new releases over the holidays", { attachments: [{ name: "plan.pdf" }], sent_to: [
+          { ...passedTo(alpha), state: "queued", reason: "This project's PM is not running." }, { ...passedTo(beta), state: "queued" }] }),
+        overallMessage("2", 5, "owner", "Update the year at the bottom", { candidates: [passedTo(alpha, "Winter page"), passedTo(beta)] }),
+      ] } });
+    const timeline = page.locator(".gwt-home__timeline");
+    await expect(timeline.locator("[data-home-held]")).toHaveText([/is not running/, /usage limit\. It reads this when the limit resets \(/]);
+    await expect(timeline.locator(".gwt-home__attachments li")).toHaveText("plan.pdf");
+    const pass = timeline.locator("[data-home-pass]");
+    await expect(pass).toBeDisabled();
+    await timeline.getByRole("checkbox", { name: /Alpha/ }).check();
+    await timeline.getByRole("checkbox", { name: /Beta/ }).check();
+    await expect(pass).toHaveText("Pass on to 2 projects");
+    expect(await timeline.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+    await page.screenshot({ path: info.outputPath(`home-chat-passed-${width}.png`) });
+    await pass.click();
+    await expect.poll(() => page.evaluate(() => (window as any).__homeSent.at(-1)))
+      .toMatchObject({ kind: "home_message_move", message_id: "2", project_keys: [alpha.project_key, beta.project_key] });
+    await expect(timeline.locator("[data-home-candidates]")).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+}
 
 // SPEC pm-conversation-home FR-023 to FR-026 (AC-021 to AC-024).
 for (const width of [1440, 1024, 390, 360]) {

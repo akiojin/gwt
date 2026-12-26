@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { DecisionOptions } from "../components/DecisionOptions.jsx";
 import { TaskMark } from "../components/TaskMark.jsx";
 import { focusElement } from "../hosts/focus.js";
 import { localTimeLabel, relativeTimeLabel } from "./time-labels.js";
@@ -19,7 +20,6 @@ const COPY = {
   answered: "Answered",
   takenBack: "Taken back by the PM",
   deferred: "Decide later",
-  recommended: "Recommended",
   own: "Answer in your own words",
   ownLabel: "Your answer",
   send: "Send answer",
@@ -70,16 +70,7 @@ function Card({ card, busy, inProject, actions }) {
       <div className="need-card__body">
         {card.deferred && !card.status ? <span className="need-pill">{COPY.deferred}</span> : null}
         {card.lead ? <p className="need-card__lead">{card.lead}</p> : null}
-        {card.options.length ? <div className="need-options" data-explained={card.options.some(option => option.effect) || undefined}>
-          {card.options.map((option, index) => (
-            <button type="button" className="wizard-button" key={index} data-home-option={index} disabled={busy} aria-label={option.label}
-              aria-description={[option.recommended ? COPY.recommended : "", option.effect].filter(Boolean).join(". ") || undefined}
-              onClick={() => actions.answer(card.id, index)}>
-              <span>{option.label}{option.recommended ? <small>{COPY.recommended}</small> : null}</span>
-              {option.effect ? <small>{option.effect}</small> : null}
-            </button>
-          ))}
-        </div> : null}
+        <DecisionOptions options={card.options} busy={busy} onAnswer={index => actions.answer(card.id, index)} />
         {writing ? (
           <form className="need-own" onSubmit={send}>
             <textarea rows={2} autoFocus aria-label={COPY.ownLabel} value={text} readOnly={busy} onInput={event => setText(event.currentTarget.value)}

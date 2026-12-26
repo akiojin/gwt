@@ -149,13 +149,86 @@ test("AC-023: an undecided message offers its candidates and can be cancelled", 
   const home = fixture();
   await home.load([projectView(ALPHA, "Alpha"), projectView(BETA, "Beta")], overall([
     owner("6", 2, "Make it larger", { candidates: [sentTo(ALPHA, "Alpha", "queued"), sentTo(BETA, "Beta", "queued")] })]));
-  assert.equal(home.document.querySelectorAll("[data-home-candidates] [data-home-move]").length, 2);
+  assert.equal(home.document.querySelectorAll("[data-home-candidates] > label").length, 2);
   await click(home.$("[data-home-cancel]"));
   const [cancel] = home.sent("home_message_cancel");
   assert.equal(cancel.message_id, "6");
   home.socket.deliver({ kind: "home_message_result", request_id: cancel.request_id, message_id: "6", ok: false, error: "late" });
   await settle();
   assert.match(home.$(".gwt-home__status--error").textContent, /was not made/);
+});
+
+test("AC-035: an undecided message goes to every project chosen, also one the PM did not name", async () => {
+  const home = fixture();
+  const GAMMA = "1111222233334444";
+  await home.load([projectView(ALPHA, "Alpha"), projectView(BETA, "Beta"), projectView(GAMMA, "Gamma")], overall([
+    owner("6", 2, "Update the year", { candidates: [sentTo(ALPHA, "Alpha", "queued", "Winter page"), sentTo(BETA, "Beta", "queued")] })]));
+  const pass = () => home.$("[data-home-pass]");
+  const choose = async key => { home.$(`[data-home-candidate="${key}"]`).click(); await settle(); };
+  assert.match(home.$("[data-home-candidates] > label").textContent, /Alpha.*Winter page/);
+  assert.equal(pass().disabled, true, "nothing is chosen for the person");
+  await choose(ALPHA);
+  assert.equal(pass().textContent, "Pass on");
+  await choose(GAMMA);
+  assert.equal(pass().textContent, "Pass on to 2 projects");
+  await click(pass());
+  assert.deepEqual(home.sent("home_message_move").map(({ message_id: id, project_keys: keys }) => [id, keys]), [["6", [ALPHA, GAMMA]]]);
+});
+
+test("AC-036: a passed message says why it is not read yet", async () => {
+  const home = fixture();
+  const GAMMA = "1111222233334444", DELTA = "5555666677778888", OMEGA = "9999000011112222";
+  const limit = { returns_at: new Date(Date.now() + 3_600_000).toISOString() };
+  await home.load([{ ...projectView(ALPHA, "Alpha"), pm_limit: limit }, projectView(BETA, "Beta"), projectView(GAMMA, "Gamma"), projectView(OMEGA, "Omega")],
+    overall([owner("5", 3, "Use the white photo", { sent_to: [sentTo(ALPHA, "Alpha", "queued"),
+      { ...sentTo(BETA, "Beta", "queued"), reason: "This project's PM is not running." }, sentTo(GAMMA, "Gamma", "queued"),
+      { ...sentTo(DELTA, "Delta", "unavailable"), reason: "The project is not open." }, sentTo(OMEGA, "Omega")] })]));
+  const rows = [...home.document.querySelectorAll(".gwt-home__route-item")].map(node => node.textContent);
+  assert.match(rows[0], /Alpha.*usage limit\. It reads this when the limit resets \(\S+ \d\d:\d\d\)/);
+  assert.match(rows[1], /Beta.*is not running/);
+  assert.match(rows[2], /Gamma.*finishes what it is on/);
+  assert.match(rows[3], /Delta.*Not passed on yet.*project is closed.*Open Projects/);
+  assert.equal(rows[4], "OmegaPassed on");
+});
+
+test("AC-037: a decision in the chat says what each answer changes and opens its task", async () => {
+  const home = fixture();
+  const waiting = decision("d-1", "Publish on Friday?", { issue: 42, option_effects: ["Readers see it this week.", "It waits for the photos."] });
+  await home.load([projectView(ALPHA, "Alpha", [waiting])], undefined);
+  const options = [...home.document.querySelectorAll("[data-home-option]")];
+  assert.equal(options[0].textContent, "YesRecommendedReaders see it this week.");
+  assert.equal(options[1].textContent, "NoIt waits for the photos.");
+  await click(home.$("[data-home-own]"));
+  assert.match(home.$("[data-home-replychip]").textContent, /Publish on Friday\?/);
+  assert.equal(home.$('[data-home-task="42"]').getAttribute("aria-label"), "Open task #42");
+});
+
+test("AC-025: a channel tells the overall PM's hand-over from what was written there", async () => {
+  const home = fixture();
+  const said = (id, minutes, author) => ({ id, role: "user", text: "Use the white photo", timestamp: at(minutes), ...(author ? { author } : {}) });
+  await home.load([projectView(ALPHA, "Alpha", [], [said("m1", 9), said("m2", 4, "overall_pm")])], undefined);
+  const [own, passed] = home.messages();
+  assert.match(own.querySelector(".gwt-home__meta").textContent, /^You/);
+  assert.match(passed.querySelector(".gwt-home__meta").textContent, /^Overall Project Manager.*passed on your message/);
+  assert.ok(passed.classList.contains("gwt-home__msg--pm"));
+});
+
+test("AC-025: the names of sent files stay after a reload", async () => {
+  const token = "0123456789abcdef0123456789abcdef";
+  const files = `Files: ["/w/.gwt/drop-files/${token}-plan.pdf", "C:\\\\w\\\\.gwt\\\\drop-files\\\\${token}-a \\"b\\".png"]`;
+  const names = node => [...node.querySelectorAll(".gwt-home__attachments li")].map(item => item.textContent);
+  const channel = fixture();
+  await channel.load([projectView(ALPHA, "Alpha", [], [
+    { id: "m1", role: "user", text: `Follow these\n\n${files}`, timestamp: at(4) },
+    { id: "m2", role: "user", text: 'Read this\n\nFile: "/etc/hosts"', timestamp: at(3) }])], undefined);
+  const [sent, typed] = channel.messages();
+  assert.equal(sent.querySelector("p:not(.gwt-home__meta)").textContent, "Follow these");
+  assert.deepEqual(names(sent), ["plan.pdf", 'a "b".png']);
+  assert.match(typed.textContent, /\/etc\/hosts/, "a path that gwt did not store stays as it was written");
+
+  const all = fixture();
+  await all.load([projectView(ALPHA, "Alpha")], overall([owner("5", 3, "Follow these", { attachments: [{ name: "plan.pdf" }] })]));
+  assert.deepEqual(names(all.messages()[0]), ["plan.pdf"]);
 });
 
 test("AC-024: a report in All opens the project PM's own message in its channel", async () => {
