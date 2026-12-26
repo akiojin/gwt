@@ -195,6 +195,7 @@ function chromeView(shown, handlers) {
     brand: COPY.brand,
     device: state.device,
     project: state.project,
+    sharing: state.sharing,
     navLabel: COPY.navLabel,
     sideLabel: COPY.sideLabel,
     machineLabel: COPY.machineLabel,
@@ -213,7 +214,7 @@ export function createAppChrome({ document, handlers = {}, currentKey = null }) 
   const sideList = createSideList({ currentKey });
   let state = {
     connection: "unavailable", notice: null,
-    decisions: null, decisionsAtLeast: 0, needs: null, device: "", project: null, unread: 0, unreadDecisions: 0, unreadHasError: false, notificationsOpen: false, navigationOpen: false, surface: null, version: "",
+    decisions: null, decisionsAtLeast: 0, needs: null, device: "", project: null, sharing: null, unread: 0, unreadDecisions: 0, unreadHasError: false, notificationsOpen: false, navigationOpen: false, surface: null, version: "",
     navigationHidden: readNavigationHidden(document.defaultView),
   };
   setNavigationHidden(document, state.navigationHidden);
@@ -294,6 +295,10 @@ export function createAppChrome({ document, handlers = {}, currentKey = null }) 
     // The project this page shows and its one-word state, or null on `/`.
     setProject: project => {
       if (JSON.stringify(project) !== JSON.stringify(state.project)) set({ project });
+    },
+    // How the work of this project is shared, or null when it is not.
+    setSharing: sharing => {
+      if (JSON.stringify(sharing) !== JSON.stringify(state.sharing)) set({ sharing });
     },
     setNotifications: ({ count = 0, decisions = 0, hasError = false, open = false } = {}) =>
       set({ unread: count, unreadDecisions: decisions, unreadHasError: hasError, notificationsOpen: open }),

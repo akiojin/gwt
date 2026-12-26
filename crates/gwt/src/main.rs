@@ -356,6 +356,11 @@ fn record_update_available(
     app: &mut AppRuntime,
     state: gwt_core::update::UpdateState,
 ) -> Vec<OutboundEvent> {
+    if gwt_core::update::update_awaiting_os_restart().is_some() {
+        // Nothing can be applied before Windows restarts, so nothing is
+        // offered or downloaded either (installer-and-update FR-108).
+        return Vec::new();
+    }
     if app.update_download_in_flight.is_some() {
         let known = app
             .deferred_update_discovery
@@ -407,6 +412,20 @@ fn admit_update_download(
 ) -> (bool, Vec<OutboundEvent>) {
     if client_id == app_runtime::UPDATE_AUTO_APPLY_CLIENT_ID && !app.automatic_updates_enabled() {
         return (false, Vec::new());
+    }
+    if let Some(waiting) = gwt_core::update::update_awaiting_os_restart() {
+        return (
+            false,
+            vec![OutboundEvent::reply(
+                client_id,
+                BackendEvent::UpdateApplyError {
+                    message: Some(gwt_core::update::os_restart_notice(&waiting.to_version)),
+                    stage: None,
+                    reason: None,
+                    log_path: None,
+                },
+            )],
+        );
     }
     if app.update_download_in_flight.is_some() {
         if app
@@ -13385,6 +13404,7 @@ fn main() -> std::io::Result<()> {
                     attempt: 1,
                     helper_pid: None,
                     target_exe: gwt_core::update::update_resume_target(),
+                    os_restart_required: false,
                 };
                 let roots = app.tabs.iter()
                     .filter(|tab| tab.kind == gwt::ProjectKind::Git)

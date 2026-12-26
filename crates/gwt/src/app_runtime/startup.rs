@@ -2648,6 +2648,16 @@ impl AppRuntime {
         let Some(settlement) =
             gwt_core::update::settle_update_resume_marker(env!("CARGO_PKG_VERSION"), now)
         else {
+            if let Some(marker) = gwt_core::update::update_awaiting_os_restart() {
+                // The apply is over for gwt, so its projects go on meanwhile.
+                self.update_drain_released_projects =
+                    self.release_update_drain_holds(&marker.projects);
+                self.pending_update_resume_notice = Some((
+                    "warn".to_string(),
+                    gwt_core::update::os_restart_notice(&marker.to_version),
+                ));
+                return;
+            }
             if let Some(result) = gwt_core::update::take_cli_update_resume_notice() {
                 let level = match result.outcome {
                     gwt_core::update::UpdateApplyOutcome::Success => "info",

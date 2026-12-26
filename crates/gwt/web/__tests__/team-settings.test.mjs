@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { parseHTML } from "linkedom";
 
-import { createOwnComputers, createTeamSettings } from "../team-settings.js";
+import { createOwnComputers, createTeamSettings, sharingMark } from "../team-settings.js";
 import { createUiStateStore } from "../ui-state-store.js";
 
 const TEAM = {
@@ -151,4 +151,20 @@ test("the other computers, one that cannot be read and a failed exchange are all
   await answer();
   assert.match(text(), /Share between my computers/);
   assert.match(ownComputers({ delivery: "unavailable" }).text(), /Not connected to gwt.*The state is not known/);
+});
+
+// SPEC team-work-on-github FR-030 (AC-018).
+test("the mark says what is shared, and is absent when only claims are", () => {
+  const sent = [];
+  createTeamSettings({ send: message => sent.push(message), replies: createUiStateStore(null) }).askSharing();
+  assert.deepEqual(sent, [{ kind: "team", request_id: 0, action: "sharing" }]);
+  assert.equal(sharingMark({ ...VIEW, board_shared: false }), null);
+  assert.equal(sharingMark({ ...VIEW, repository: null }), null);
+  assert.deepEqual(sharingMark(VIEW), { label: "Shared through GitHub", paused: false,
+    title: "octo/app shares the Board and questions between PMs. Open the Team settings" });
+  const all = sharingMark({ ...VIEW, visibility: "PUBLIC", share_progress: true, questions_stopped: true });
+  assert.deepEqual([all.label, all.paused], ["Questions stopped", true]);
+  assert.equal(all.title, "octo/app shares the Board and questions between PMs, and how far running work is. Everybody can read it. " +
+    "Questions between PMs are stopped. Open the Team settings");
+  assert.equal(sharingMark({ ...VIEW, board_shared: false, share_progress: true, questions_stopped: true }).paused, false, "without the Board there are no questions");
 });

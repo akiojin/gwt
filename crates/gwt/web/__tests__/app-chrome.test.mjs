@@ -52,7 +52,7 @@ function projectPage() {
   globalThis.document = document;
   globalThis.window = window;
   const calls = [];
-  const handlers = Object.fromEntries(["pm", "notifications", "projects", "open", "environments", "updates", "settings", "project-settings", "bug", "chat", "needs", "issues", "works", "index"]
+  const handlers = Object.fromEntries(["pm", "notifications", "projects", "open", "environments", "updates", "settings", "project-settings", "team", "bug", "chat", "needs", "issues", "works", "index"]
     .map(id => [id, () => calls.push(id)]));
   handlers.openTask = task => calls.push(["openTask", task.id]);
   const chrome = createAppChrome({ document, handlers, currentKey: KEY });
@@ -389,4 +389,19 @@ test("the task of a window is found in any open project", () => {
   chrome.receive(sideList);
   assert.equal(chrome.taskInWindow("tab::a").title, "#7 Faster start");
   assert.equal(chrome.taskInWindow("tab::gone"), null);
+});
+
+// SPEC team-work-on-github FR-030 (AC-018).
+test("the mark of a shared project stands beside its name and opens Team", async () => {
+  const { document, chrome, calls } = projectPage();
+  chrome.setProject({ name: "gwt" });
+  assert.equal(document.querySelector("[data-project-sharing]"), null);
+  chrome.setSharing({ label: "Shared through GitHub", paused: false, title: "octo/app shares the Board." });
+  const mark = document.querySelector("[data-project-sharing]");
+  assert.deepEqual([mark.textContent, mark.dataset.projectSharing], ["Shared through GitHub", "on"]);
+  assert.equal(mark.getAttribute("aria-label"), "Shared through GitHub. octo/app shares the Board.");
+  await click(mark);
+  assert.deepEqual(calls, ["team"]);
+  chrome.setSharing(null);
+  assert.equal(document.querySelector("[data-project-sharing]"), null);
 });

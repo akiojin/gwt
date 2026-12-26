@@ -32,6 +32,7 @@ function UpdateState({ store, projectRoot, onOpenLog }) {
   return <>
     <Help>{`Saved: ${saved == null ? "Default (Off)" : saved ? "On" : "Off"} · Effective: ${state.auto_apply_updates_effective ? "On" : "Off"}`}</Help>
     <Help data-update-last-apply-result="true" role={result?.outcome === "failure" ? "alert" : undefined}>{lastUpdateText(result)}</Help>
+    {state.awaiting_os_restart ? <Help data-update-os-restart="true" role="status">{`v${state.awaiting_os_restart} is installed. Restart Windows to start using it.`}</Help> : null}
     {error ? <Help data-update-last-apply-error="true" role="alert">
       {`Last apply error: ${error.stage || "Update"} — ${error.reason || "Unknown reason"} · ${error.at}`}</Help> : null}
     {error || result?.outcome === "failure" ? <button type="button" className="wizard-button is-compact" data-update-open-log="true"

@@ -14480,6 +14480,7 @@ impl AppRuntime {
             gwt_core::update::effective_current_version_for(env!("CARGO_PKG_VERSION"), current_exe);
         let Some(manifest) = gwt_core::update::load_pending_update_manifest().filter(|manifest| {
             gwt_core::update::pending_version_is_newer(&manifest.version, &current_version)
+                && gwt_core::update::update_awaiting_os_restart().is_none()
                 && !matches!(&self.pending_update,
                     Some(gwt_core::update::UpdateState::Available { latest, .. })
                         if gwt_core::update::pending_version_is_newer(latest, &manifest.version))

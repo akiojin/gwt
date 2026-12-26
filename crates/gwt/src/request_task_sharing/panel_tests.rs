@@ -26,6 +26,11 @@ fn the_switches_are_saved_and_github_is_asked_only_for_the_whole_state() {
     assert!(shared.share_progress);
     assert_eq!((shared.team, shared.error), (None, None));
 
+    let mark = ask(root, Request::Sharing, untouched());
+    assert_eq!((mark.share_progress, mark.board_shared), (true, false));
+    assert_eq!(mark.repository.as_deref(), Some("octo/app"));
+    assert_eq!((mark.team, mark.error), (None, None));
+
     let stopped = ask(root, Request::StopQuestions { stopped: true }, untouched());
     assert!(stopped.questions_stopped && stopped.share_progress);
     // Another start of gwt reads the same.

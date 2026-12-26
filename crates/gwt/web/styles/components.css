@@ -1786,9 +1786,40 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   color: var(--color-state-needs-input);
 }
 
+/* A mark, not an alarm: work of this project is shared through GitHub. */
+.app-head__sharing {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--color-text-muted);
+  font: inherit;
+  font-size: var(--type-xs);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.app-head__sharing:hover {
+  color: var(--color-text-strong);
+}
+
+.app-head__sharing[data-project-sharing="paused"] {
+  border-style: dashed;
+}
+
+.app-head__sharing .app-head__icon {
+  width: 14px;
+  height: 14px;
+}
+
 /* The entries need the width first; the page names its project too. */
 @media (max-width: 1099px) {
-  .app-head__project-state {
+  .app-head__project-state,
+  .app-head__sharing-label {
     display: none;
   }
 }
