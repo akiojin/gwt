@@ -4901,7 +4901,9 @@ mod tests {
             .split("#[cfg(test)]")
             .next()
             .unwrap();
-        assert_eq!(usage.matches(".dispatch(").count(), 1);
+        // The usage itself, and the notice that today's tokens passed the mark.
+        assert_eq!(usage.matches(".dispatch(").count(), 2);
+        assert!(usage.contains("gwt::daily_tokens::due("));
         // Account rows are global, but past sessions go only to their project.
         assert!(!usage.contains("OutboundEvent::broadcast("));
         assert!(usage.contains("BackendEvent::ProviderUsage {"));
