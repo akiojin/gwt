@@ -69,7 +69,13 @@ fn embedded_web_status_strip_and_tab_title_use_plain_words() {
     let strip = status_strip_jsx();
     assert!(strip.contains("connected ? \"Connected\" : \"Disconnected\""));
     for label in [
-        "Project", "Running", "Idle", "Blocked", "Work", "Auto-run", "Load",
+        "Project",
+        "Running",
+        "Idle",
+        "Blocked",
+        "Work",
+        "Run automatically",
+        "Load",
     ] {
         assert!(
             strip.contains(&format!(
