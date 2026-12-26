@@ -2179,6 +2179,7 @@ fn sample_runtime_with_events(
         overall_pm: Default::default(),
         known_themes: Default::default(),
         decision_answer_sequence: 0,
+        waiting_decisions: Default::default(),
         scheduler_review_dispatch_windows: HashSet::new(),
         terminal_close_candidates: HashMap::new(),
         terminal_convergence_scan_in_flight: false,
@@ -10852,6 +10853,7 @@ fn workspace_test_agent_with_conversation(
     conversation: &str,
 ) -> gwt::ActiveWorkAgentView {
     gwt::ActiveWorkAgentView {
+        stuck: None,
         session_id: session_id.to_string(),
         window_id: None,
         agent_id: "codex".to_string(),
@@ -12091,6 +12093,7 @@ fn commit_pm_worktree_change(worktree: &Path, file: &str, contents: &str, messag
 
 fn pm_wake_inbox_item(number: u64, state: gwt::MonitorInboxState) -> gwt::SchedulerInboxItem {
     gwt::SchedulerInboxItem {
+        stuck: None,
         start_waits: Vec::new(),
         dependency: None,
         issue: gwt::SchedulerIssue {

@@ -246,6 +246,63 @@ fn load_tray_icon_rgba_for_state(has_error: bool) -> Option<(Vec<u8>, u32, u32)>
     Some((rgba, width, height))
 }
 
+/// Digits and `+` for the count on the icon, 3 x 5, one row per number.
+#[cfg(any(not(target_os = "macos"), test))]
+fn tray_glyph(character: char) -> [u8; 5] {
+    match character {
+        '1' => [0b010, 0b110, 0b010, 0b010, 0b111],
+        '2' => [0b111, 0b001, 0b111, 0b100, 0b111],
+        '3' => [0b111, 0b001, 0b111, 0b001, 0b111],
+        '4' => [0b101, 0b101, 0b111, 0b001, 0b001],
+        '5' => [0b111, 0b100, 0b111, 0b001, 0b111],
+        '6' => [0b111, 0b100, 0b111, 0b101, 0b111],
+        '7' => [0b111, 0b001, 0b010, 0b010, 0b010],
+        '8' => [0b111, 0b101, 0b111, 0b101, 0b111],
+        '9' => [0b111, 0b101, 0b111, 0b001, 0b111],
+        _ => [0b000, 0b010, 0b111, 0b010, 0b000],
+    }
+}
+
+/// Put `mark` (one or two characters) in the upper right corner; the error mark
+/// keeps the lower one. Everything stands on a 16 x 16 grid, so that it stays
+/// readable at the smallest size of a system tray. The macOS menu bar shows
+/// the count as text beside the icon instead.
+#[cfg(any(not(target_os = "macos"), test))]
+fn draw_tray_waiting_mark(rgba: &mut [u8], width: u32, mark: &str) {
+    let glyphs: Vec<_> = mark.chars().map(tray_glyph).collect();
+    // Three cells a character and one between two.
+    let columns = glyphs.len() as u32 * 4 - 1;
+    let (wide, corner) = if columns == 3 { (7, 3.0) } else { (9, 3.0) };
+    let high = 7;
+    let cell = (width / 16).max(1);
+    let left = width - wide * cell;
+    let at_cell = |at: u32| (at as f32 + 0.5) / cell as f32;
+    // How far a point is past the straight part of an edge.
+    let past = |at: f32, length: u32| (corner - at).max(at - (length as f32 - corner)).max(0.0);
+    for y in 0..high * cell {
+        for x in 0..wide * cell {
+            let from_corner = past(at_cell(x), wide).hypot(past(at_cell(y), high));
+            if from_corner > corner {
+                continue;
+            }
+            let column = (x / cell).checked_sub((wide - columns) / 2);
+            let row = (y / cell).checked_sub(1);
+            let written = column.zip(row).is_some_and(|(column, row)| {
+                row < 5
+                    && column < columns
+                    && column % 4 < 3
+                    && glyphs[(column / 4) as usize][row as usize] >> (2 - column % 4) & 1 == 1
+            });
+            let at = ((y * width + left + x) * 4) as usize;
+            rgba[at..at + 4].copy_from_slice(if written {
+                &[255, 255, 255, 255]
+            } else {
+                &[146, 78, 0, 255]
+            });
+        }
+    }
+}
+
 /// Pixels per point of the macOS menu bar images: 36 px drawn at 18 pt.
 #[cfg(any(target_os = "macos", test))]
 const TRAY_TEMPLATE_SCALE: f64 = 2.0;
@@ -263,16 +320,76 @@ fn load_tray_template_rgba_for_state(has_error: bool) -> Option<(Vec<u8>, u32, u
     })
 }
 
-#[cfg(target_os = "macos")]
-fn load_tray_icon_for_state(has_error: bool) -> Option<tray_icon::Icon> {
-    let (rgba, width, height) = load_tray_template_rgba_for_state(has_error)?;
-    tray_icon::Icon::from_rgba_with_scale(rgba, width, height, TRAY_TEMPLATE_SCALE).ok()
+/// The icon as it looks with and without a failed agent, decoded once.
+struct TrayIcons {
+    normal: Option<(Vec<u8>, u32, u32)>,
+    error: Option<(Vec<u8>, u32, u32)>,
 }
 
-#[cfg(not(target_os = "macos"))]
-fn load_tray_icon_for_state(has_error: bool) -> Option<tray_icon::Icon> {
-    let (rgba, width, height) = load_tray_icon_rgba_for_state(has_error)?;
-    tray_icon::Icon::from_rgba(rgba, width, height).ok()
+impl TrayIcons {
+    #[cfg(target_os = "macos")]
+    fn load() -> Self {
+        Self {
+            normal: load_tray_template_rgba_for_state(false),
+            error: load_tray_template_rgba_for_state(true),
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn load() -> Self {
+        Self {
+            normal: load_tray_icon_rgba_for_state(false),
+            error: load_tray_icon_rgba_for_state(true),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn icon(&self, look: &TrayLook) -> Option<tray_icon::Icon> {
+        let (rgba, width, height) = self.of(look).clone()?;
+        tray_icon::Icon::from_rgba_with_scale(rgba, width, height, TRAY_TEMPLATE_SCALE).ok()
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn icon(&self, look: &TrayLook) -> Option<tray_icon::Icon> {
+        let (mut rgba, width, height) = self.of(look).clone()?;
+        if let Some(mark) = look.waiting.mark() {
+            draw_tray_waiting_mark(&mut rgba, width, &mark);
+        }
+        tray_icon::Icon::from_rgba(rgba, width, height).ok()
+    }
+
+    fn of(&self, look: &TrayLook) -> &Option<(Vec<u8>, u32, u32)> {
+        if look.has_error {
+            &self.error
+        } else {
+            &self.normal
+        }
+    }
+}
+
+/// What the icon says at a glance: a failed agent, and how many decisions wait.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct TrayLook {
+    has_error: bool,
+    waiting: gwt::cli::tray::menu::WaitingDecisions,
+}
+
+impl TrayLook {
+    fn tooltip(self) -> String {
+        match self.waiting.label() {
+            Some(count) => format!("{APP_NAME} — {count} waiting for you"),
+            None => format!("{APP_NAME} — open the browser UI"),
+        }
+    }
+
+    fn show(self, tray: &tray_icon::TrayIcon, icons: &TrayIcons) -> tray_icon::Result<()> {
+        if let Some(icon) = icons.icon(&self) {
+            set_tray_icon(tray, icon)?;
+        }
+        #[cfg(target_os = "macos")]
+        tray.set_title(self.waiting.label());
+        tray.set_tooltip(Some(self.tooltip()))
+    }
 }
 
 /// Every icon change goes through these two, so that the macOS template flag
@@ -1879,10 +1996,12 @@ impl AgentRosterRefreshPacer {
         AgentRosterRefreshAdmission::Now
     }
 
-    /// Let a refresh that took this long run for a hundredth of the time.
+    /// Let a refresh that took this long run for a three-hundredth of the time:
+    /// a host with tens of thousands of past Sessions spent a third of its idle
+    /// load on this one view. A seat that opens or closes doesn't wait for it.
     fn measured(&mut self, project_root: &Path, took: std::time::Duration) {
         if let Some(project) = self.projects.get_mut(project_root) {
-            let share = (AGENT_ROSTER_REFRESH_INTERVAL / 100).as_nanos();
+            let share = (AGENT_ROSTER_REFRESH_INTERVAL / 300).as_nanos();
             let pace = took.as_nanos().div_ceil(share);
             project.pace = u32::try_from(pace)
                 .unwrap_or(u32::MAX)
@@ -3056,6 +3175,11 @@ enum UserEvent {
     },
     /// The overall PM's switch and what waits for any PM (#8152).
     OverallPmObserved(app_runtime::overall_pm::OverallPmObservation),
+    /// The decisions that wait for the person, for the menu bar.
+    WaitingDecisionsCounted {
+        scan: u64,
+        waiting: gwt::cli::tray::menu::WaitingDecisions,
+    },
     /// A worker took one delivery out of the queue for its PM's pane.
     PmDeliveryClaimed(Box<app_runtime::overall_pm::ClaimedPmDelivery>),
     /// Issue #7742: answers recorded in the decision queue that still have to
@@ -3420,6 +3544,36 @@ mod tests {
         assert_eq!(super::load_tray_icon_rgba_for_state(false).unwrap(), normal);
     }
 
+    /// Issue #7007: the count is on the icon, clear of the error mark.
+    #[test]
+    fn tray_waiting_mark_draws_each_count_in_the_upper_right_corner() {
+        let (error, width, height) = super::load_tray_icon_rgba_for_state(true).unwrap();
+        let mut looks = std::collections::HashSet::new();
+        for mark in ["1", "2", "3", "4", "5", "6", "7", "8", "9", "9+", "3+"] {
+            let mut marked = error.clone();
+            super::draw_tray_waiting_mark(&mut marked, width, mark);
+            for (index, (now, before)) in marked
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(error.as_chunks::<4>().0)
+                .enumerate()
+            {
+                let (x, y) = (index as u32 % width, index as u32 / width);
+                assert!(
+                    now == before || (x >= width * 7 / 16 && y < height / 2),
+                    "{mark} at {x},{y}"
+                );
+            }
+            assert!(marked.as_chunks::<4>().0.contains(&[146, 78, 0, 255]));
+            assert!(looks.insert(marked), "{mark} looks like another count");
+        }
+        // The smallest size a system tray uses.
+        let mut small = vec![0; 16 * 16 * 4];
+        super::draw_tray_waiting_mark(&mut small, 16, "9+");
+        assert!(small.as_chunks::<4>().0.contains(&[255; 4]));
+    }
+
     #[test]
     fn macos_tray_template_is_a_small_mask_whose_error_state_differs_by_shape() {
         let (normal, width, height) =
@@ -3522,6 +3676,7 @@ mod tests {
         assert_eq!(menu.matches("Submenu::new(\"Projects\"").count(), 1);
         let ordered = [
             "&tray_open,",
+            "&tray_needs_you,",
             "&tray_copy_url,",
             "&tray_projects,",
             "&tray_open_project,",
@@ -4257,6 +4412,8 @@ mod tests {
             terminal_queue: Vec::new(),
             unqueued_open_count: 0,
             other_terminal_queue_count: 0,
+            delivery_limits: None,
+            queued_elsewhere: Vec::new(),
             active_count: 0,
             drain: None,
             task_stops: Vec::new(),
@@ -5403,12 +5560,12 @@ mod tests {
         let start = std::time::Instant::now();
         let mut pacer = crate::AgentRosterRefreshPacer::default();
         assert_eq!(pacer.admit(root, seats(&["a"]), start), Now);
-        pacer.measured(root, interval / 100);
+        pacer.measured(root, interval / 300);
         assert_eq!(pacer.admit(root, seats(&["a"]), start), Defer(interval));
         assert_eq!(pacer.admit(root, seats(&["a"]), start + interval), Now);
 
-        // Three hundredths of an interval: every third interval.
-        pacer.measured(root, interval * 3 / 100);
+        // Three times that share: every third interval.
+        pacer.measured(root, interval / 300 * 3);
         let at = start + interval + interval / 2;
         assert_eq!(
             pacer.admit(root, seats(&["a"]), at),
@@ -6044,6 +6201,7 @@ mod tests {
             overall_pm: Default::default(),
             known_themes: Default::default(),
             decision_answer_sequence: 0,
+            waiting_decisions: Default::default(),
             terminal_close_candidates: HashMap::new(),
             terminal_convergence_scan_in_flight: false,
             update_drain_scan_in_flight: false,
@@ -12004,6 +12162,12 @@ fn main() -> std::io::Result<()> {
         true,
         None,
     );
+    let tray_needs_you = MenuItem::with_id(
+        gwt::cli::tray::menu::ids::NEEDS_YOU,
+        gwt::cli::tray::menu::WaitingDecisions::default().menu_label(),
+        true,
+        None,
+    );
     let tray_quit = MenuItem::with_id(gwt::cli::tray::menu::ids::QUIT, "Quit", true, None);
     let tray_projects = Submenu::new("Projects", false);
     let mut tray_generation = gwt::cli::tray::menu::TrayMenuGeneration::new(
@@ -12014,6 +12178,7 @@ fn main() -> std::io::Result<()> {
     tray_menu
         .append_items(&[
             &tray_open,
+            &tray_needs_you,
             &tray_copy_url,
             &tray_projects,
             &PredefinedMenuItem::separator(),
@@ -12029,16 +12194,15 @@ fn main() -> std::io::Result<()> {
     // AppIndicator extension). Treat that as best-effort — the
     // embedded server still runs and `gwt open` (Phase 6) can still
     // surface the URL.
-    let tray_normal_icon = load_tray_icon_for_state(false);
-    let tray_error_icon = load_tray_icon_for_state(true);
-    let mut tray_has_error = false;
+    let tray_icons = TrayIcons::load();
+    let mut tray_look = TrayLook::default();
     let tray_icon_handle = if tray_args.no_tray {
         None
     } else {
-        tray_normal_icon.clone()
+        tray_icons.icon(&tray_look)
         .and_then(|icon| {
             with_tray_icon(TrayIconBuilder::new(), icon)
-                .with_tooltip(format!("{APP_NAME} — open the browser UI"))
+                .with_tooltip(tray_look.tooltip())
                 .with_menu(Box::new(tray_menu))
                 .build()
                 .ok()
@@ -12920,6 +13084,9 @@ fn main() -> std::io::Result<()> {
                 // closing a decision through gwtd) are delivered on this tick.
                 app.scan_decision_answers();
                 app.scan_overall_pm();
+                if tray_icon_handle.is_some() {
+                    app.scan_waiting_decisions();
+                }
                 let mut events = app.terminal_convergence_tick_events();
                 // Issue #3906 AC-8: the 15 s convergence tick is also the
                 // update drain's clock (two clear ticks = quiescent).
@@ -13193,6 +13360,13 @@ fn main() -> std::io::Result<()> {
             }
             Event::UserEvent(UserEvent::DecisionAnswersPending { project_root, deliveries }) => {
                 clients.dispatch(app.deliver_decision_answers(&project_root, deliveries));
+                // An answer given on a page shows in the menu bar at once.
+                if tray_icon_handle.is_some() {
+                    app.scan_waiting_decisions();
+                }
+            }
+            Event::UserEvent(UserEvent::WaitingDecisionsCounted { scan, waiting }) => {
+                app.waiting_decisions_counted(scan, waiting);
             }
             Event::UserEvent(UserEvent::ProjectObservationInvalidationCompleted(completed)) => {
                 app.project_observation_invalidation_completed(*completed);
@@ -13560,7 +13734,7 @@ fn main() -> std::io::Result<()> {
             Event::UserEvent(UserEvent::MenuEvent(event)) => {
                 use gwt::cli::tray::menu::MenuAction;
                 match MenuAction::from_id(event.id.as_ref()) {
-                    Some(action @ (MenuAction::Open | MenuAction::OpenProject | MenuAction::Clone)) => {
+                    Some(action @ (MenuAction::Open | MenuAction::NeedsYou | MenuAction::OpenProject | MenuAction::Clone)) => {
                         let target_url = if action == MenuAction::Open {
                             gwt::machine_settings::open_url(&gwt_core::paths::gwt_config_path(), &browser_url)
                         } else {
@@ -13645,19 +13819,17 @@ fn main() -> std::io::Result<()> {
                 }
                 if let Some(tray_icon) = &tray_icon_handle {
                     let snapshot = app.tray_snapshot_after_aggregate_refresh();
-                    let has_error = snapshot.has_error();
+                    let look = TrayLook { has_error: snapshot.has_error(), waiting: snapshot.waiting };
                     if let Err(error) = tray_generation.rebuild(snapshot, &browser_url, |next| {
                         apply_tray_projects(&tray_projects, next)
                     }) {
                         tracing::warn!(target: "gwt_tray", %error, "tray Projects rebuild failed");
                     }
-                    if has_error != tray_has_error {
-                        let icon = if has_error { &tray_error_icon } else { &tray_normal_icon };
-                        if let Some(icon) = icon {
-                            match set_tray_icon(tray_icon, icon.clone()) {
-                                Ok(()) => tray_has_error = has_error,
-                                Err(error) => tracing::warn!(target: "gwt_tray", %error, "tray error icon update failed"),
-                            }
+                    if look != tray_look {
+                        tray_needs_you.set_text(look.waiting.menu_label());
+                        match look.show(tray_icon, &tray_icons) {
+                            Ok(()) => tray_look = look,
+                            Err(error) => tracing::warn!(target: "gwt_tray", %error, "tray icon update failed"),
                         }
                     }
                 }

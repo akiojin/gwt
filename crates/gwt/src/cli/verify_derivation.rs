@@ -2280,7 +2280,8 @@ mod tests {
             workflow_cargo_tests("nightly.yml", "test-windows-default-parallel"),
             vec![
                 format!("{nightly_gate} --no-run"),
-                nightly_gate.clone(),
+                // One failure must not hide the others of a night.
+                format!("{nightly_gate} --no-fail-fast"),
                 format!("{nightly_core} --no-run"),
                 nightly_core,
             ],

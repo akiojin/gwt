@@ -488,7 +488,7 @@ impl Poller {
                 &gwt_core::usage::account_limits::account_limits_path(),
             ),
         );
-        let consumption = self.consumption(&config, &accounts, now, force);
+        let consumption = self.consumption(&config, &store, &accounts, now, force);
         let known_past = self.known_past.take().filter(|known| {
             !look_again
                 && known.open_conversations == open_conversations
@@ -612,6 +612,7 @@ impl Poller {
     fn consumption(
         &mut self,
         config: &UsageConfig,
+        store: &crate::execution_environments::Store,
         accounts: &[ProviderUsage],
         now: UtcTimestamp,
         force: bool,
@@ -628,9 +629,13 @@ impl Poller {
         }
         // Claude consumption is read from local transcripts only, so it does not
         // require the account opt-in (mirrors Claude per-session usage).
-        if let Some(home) = claude::claude_home() {
+        // Codex accounts keep their conversations in one place; each added
+        // Claude account has its own.
+        let homes = crate::account_homes::claude_history_homes(store);
+        if !homes.is_empty() {
+            let homes: Vec<_> = homes.iter().map(PathBuf::as_path).collect();
             let week_start = week_start_for(accounts, UsageProvider::ClaudeCode, now);
-            out.push(self.transcripts.claude_consumption(&home, week_start, now));
+            out.push(self.transcripts.claude_consumption(&homes, week_start, now));
         }
         self.cached_consumption = out.clone();
         self.last_consumption_at = Some(now);
@@ -2497,6 +2502,67 @@ mod tests {
         assert_eq!(fb2, now() - SignedDuration::days(7));
     }
 
+    /// provider-usage-and-rate-limits AC-048.
+    #[test]
+    fn consumption_adds_up_every_claude_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(dir.path());
+        let line = |id: &str, output: u64| {
+            serde_json::json!({
+                "type": "assistant", "timestamp": now(), "requestId": id,
+                "message": {"id": id, "usage": {
+                    "input_tokens": 10, "output_tokens": output,
+                    "cache_read_input_tokens": 9_000, "cache_creation_input_tokens": 5
+                }}
+            })
+            .to_string()
+                + "\n"
+        };
+        let talk = |home: &std::path::Path, text: String| {
+            let project = home.join("projects/project");
+            std::fs::create_dir_all(&project).unwrap();
+            std::fs::write(project.join("one.jsonl"), text).unwrap();
+        };
+        let default = dir.path().join(".claude");
+        talk(&default, line("a", 1));
+        let _claude = gwt_core::test_support::ScopedEnvOverride::set("CLAUDE_CONFIG_DIR", &default);
+        let mut store = crate::execution_environments::Store::default();
+        let config = UsageConfig {
+            codex_enabled: false,
+            ..UsageConfig::default()
+        };
+        let mut poller = Poller::default();
+        let mut today = |store: &_| {
+            poller.transcripts.begin_poll();
+            let rows = poller.consumption(&config, store, &[], now(), true);
+            poller.transcripts.end_poll();
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].today, rows[0].this_week);
+            (rows[0].today.input, rows[0].today.output)
+        };
+        assert_eq!(today(&store), (10, 1));
+
+        // The added account went on with a copy of the first conversation. A
+        // home that is not the account's own is never read.
+        let added = crate::account_homes::prepare("claude", "claude-2").unwrap();
+        talk(&added, line("a", 1) + &line("b", 100));
+        let elsewhere = dir.path().join("elsewhere");
+        talk(&elsewhere, line("c", 1_000));
+        for (id, home) in [("claude-2", &added), ("claude-3", &elsewhere)] {
+            store.accounts.push(crate::execution_environments::Account {
+                id: id.into(),
+                tool: "claude".into(),
+                name: id.into(),
+                credential_home: Some(home.display().to_string()),
+                added_at: None,
+                origin: None,
+                sign_in_identity: None,
+                api_key_end: None,
+            });
+        }
+        assert_eq!(today(&store), (20, 101));
+    }
+
     #[test]
     fn consumption_serves_cache_when_not_due() {
         let mut poller = Poller::default();
@@ -2509,7 +2575,7 @@ mod tests {
         };
         // Not forced and within the cache window → returns the cached value
         // untouched without scanning the filesystem.
-        let out = poller.consumption(&config, &[], now(), false);
+        let out = poller.consumption(&config, &Default::default(), &[], now(), false);
         assert_eq!(out, cached);
     }
 }

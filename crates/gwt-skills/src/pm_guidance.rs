@@ -1443,6 +1443,9 @@ body cannot hold `plan` / `tasks` sections.
   has an inbox row. Read fresh status, pass `expected_priority_order` and a
   reason, then read back the applied order. Priority grants no readiness or claim
   authority, and it queues nothing.
+- `queued_elsewhere` in `scheduler.status` names the Issues another machine has
+  in its queue or works on, with `machine` and `until`. Leave those to that
+  machine and queue something else.
 - While autonomous mode is ON, `scheduler.queue.push` with `force:true` is
   refused for you: taking over another owner's claim stays an owner GUI control.
   `scheduler.queue.remove` needs `expected_queue_order`, and `all_terminals`
@@ -1533,8 +1536,9 @@ body cannot hold `plan` / `tasks` sections.
   Issue, pass a new `reservation_id`.
   When several agents implement in one worktree, give each area one primary
   owner and each shared file, generated file and dependency lock one owner
-  with `scheduler.assignment.set_scope`. The agents read them with
-  `scheduler.assignment.read`. A gwt restart keeps them with the work's
+  with `scheduler.assignment.set_scope`. Give each area its folders and files
+  in `paths`: gwt then stops a commit that takes a path another agent leads.
+  The agents read them with `scheduler.assignment.read`. A gwt restart keeps them with the work's
   reservation. An Issue whose row there says `waiting_for_restore` keeps its
   conversation and does not start by itself: queue it again to start it over, or
   give the conversation up with `scheduler.assignment.release`.
@@ -3026,8 +3030,10 @@ The initial `cargo build -p gwt --bin gwtd` and ordinary Cargo runs are among th
 An agent that concludes it cannot proceed posts `kind:"blocked"` to the
 Board, and gwt files one automatically when an operation refuses an
 agent on permission, immutability, or authority grounds. Both land the
-owning Issue in `needs_human` and both carry a four-part body: 事象,
-原因, 依頼, 再開条件.
+owning Issue in `needs_human` and both carry a five-part body: 事象,
+原因, 依頼, 再開条件, 待ちの種類. The last names what has to come first:
+dependency, decision, information, environment, conflict or external.
+`scheduler.status` repeats it as `stuck` on the row.
 
 - Do not read panes to find these. The escalation body reaches you in
   the wake prompt and in the Board entry itself; `pane.read` fails under
@@ -3053,6 +3059,7 @@ They work only from the registered PM session. Read `status` in the reply:
 `performed: false` means nothing changed.
 
 - Run without asking: `settings.system.set {language}`, `usage.refresh`,
+  `settings.environment_set.create {name}` (empty; the user enters the variables),
   `update.download.cancel {version?}`, `update.auto_apply.cancel`.
 - Run only after the user approves the exact run. Pass `reason`, one sentence
   for the user in their language:
@@ -3062,6 +3069,8 @@ They work only from the registered PM session. Read `status` in the reply:
   `agent.tool.maintain {agent_id, action}`,
   `agent.tool.auto_update.set {enabled}`, `agent.custom.delete {agent_id}`,
   `agent.backend.delete {agent, id}`,
+  `settings.environment_set.default.set {name}`,
+  `settings.environment_set.delete {name}`, `pane.restart {id}`,
   `settings.agent_resource.set {agent_resource}`,
   `settings.board_provider.set {board_provider}`,
   `settings.autostart.set {enabled}`, `usage.claude_account.set {enabled}`,
@@ -3078,11 +3087,13 @@ They work only from the registered PM session. Read `status` in the reply:
 - Read first: `settings.system.read`, `settings.autostart.read`,
   `settings.machine.read`, `settings.notifications.read`,
   `settings.board_auth.read`, `project.environment_set.read`,
+  `settings.environment_set.list`, `pane.restart.candidates`,
   `agent.tool.list`, `agent.custom.list`, `agent.backend.list {agent}`,
   `update.restart_impact`, `repository.labels`, `repository.search {query}`,
   `metrics.landed`.
 - `pm.capabilities` rows with reason `owner_only` stay with the user: signing
-  in, entering keys, choosing the PM, restarting gwt at once. Give the user
+  in, entering keys or variables, choosing or restarting the PM, restarting
+  gwt or stopping an agent at once. Give the user
   the row's `owner_action`. Never ask them to send you a key or a password.
 
 ## Before handing an action to the owner
