@@ -209,7 +209,7 @@ fn a_task_is_added_under_its_theme_and_then_queued() {
                     client_id, event, ..
                 } => {
                     assert_eq!(client_id, "themes");
-                    follow_ups.push(serde_json::to_value(&event).unwrap());
+                    follow_ups.push(format!("{event:?}"));
                 }
                 _ => panic!("an answer and a request"),
             }
@@ -224,17 +224,11 @@ fn a_task_is_added_under_its_theme_and_then_queued() {
     assert_eq!(reply["request_id"], 4);
     assert_eq!(reply["task"]["number"], 2);
     assert_eq!(reply["task"]["theme"], 1);
-    assert_eq!(
-        follow_ups,
-        [serde_json::json!({"kind": "issue_monitor_queue_push", "issue_numbers": [2]})]
-    );
+    assert_eq!(follow_ups, ["IssueMonitorQueuePush { issue_numbers: [2] }"]);
 
     let (_, follow_ups) =
         add(serde_json::json!({"kind": "add_task", "request_id": 5, "title": "Later"}));
-    assert_eq!(
-        follow_ups,
-        [serde_json::json!({"kind": "list_issue_monitor"})]
-    );
+    assert_eq!(follow_ups, ["ListIssueMonitor"]);
 
     let (reply, follow_ups) =
         add(serde_json::json!({"kind": "add_task", "request_id": 6, "title": " ", "queue": true}));
