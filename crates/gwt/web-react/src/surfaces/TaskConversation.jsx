@@ -1,4 +1,4 @@
-import { memo, useLayoutEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { MarkdownTree } from "../hosts/MarkdownTree.jsx";
 import { TerminalKeys } from "../components/TerminalKeys.jsx";
@@ -9,6 +9,7 @@ import { SessionFacts } from "../components/SessionFacts.jsx";
 import { AttachButton, ComposerFiles, SentFiles } from "../components/ComposerFiles.jsx";
 import { MergedChecks } from "../components/MergedChecks.jsx";
 import { NoteReply } from "../components/NoteReply.jsx";
+import { focusAtEnd } from "../hosts/focus.js";
 import { sendsOnEnter } from "../hosts/keys.js";
 import { Answer } from "./NeedsYou.jsx";
 import { localTimeLabel, relativeTimeLabel } from "./time-labels.js";
@@ -158,7 +159,7 @@ function Note({ note, actions }) {
     <OwnFold className="task-talk__note" data-note={note.id} label={label}>
       {[note, ...(note.replies || [])].map((part, index) => (
         <div className="task-talk__reply" key={index}>
-          <p className="task-talk__who"><b>{part.author}</b><Time iso={part.at} /></p>
+          <p className="task-talk__who"><b>{part.author}</b><Time iso={part.at} />{part.unsent ? <span data-unsent="">{part.unsent}</span> : null}</p>
           <Words message={part} />
         </div>
       ))}
@@ -190,6 +191,27 @@ function Launch({ session }) {
   return <p className="task-talk__launch" role="status" data-launch-stage={launch.stage}>
     <b>{session.name} is starting</b><span>{LAUNCH_STAGES[launch.stage] ?? "Starting"}…</span></p>;
 }
+
+// Its tool runs, but nothing told gwt that it started, so gwt cannot follow it.
+function Unheard({ session, actions, askToStop }) {
+  return (
+    <section className="task-talk__waits" role="status" aria-label={`${session.name} has not reported its start`} data-unheard={session.unheard.cause}>
+      <h2>{session.name} has not reported yet</h2>
+      <p>{session.tool} runs, but it has not told gwt that it started, so gwt cannot follow its work.</p>
+      <p>{session.unheard.reason}</p>
+      <div>
+        <button type="button" className="wizard-button is-compact" data-action="unheard-terminal" onClick={() => actions.showTerminal(session.id)}>See its terminal</button>
+        {session.unheard.cause === "busy" ? null : <button type="button" className="wizard-button is-compact" data-action="unheard-stop" onClick={() => askToStop(session.id)}>Stop…</button>}
+      </div>
+    </section>
+  );
+}
+
+const Typing = ({ agent }) => (
+  <article className="task-talk__message task-talk__message--agent" role="status" aria-label={`${agent.name} is answering`} data-typing="">
+    <ToolMark /><div className="task-talk__said"><div className="task-talk__words">…</div></div>
+  </article>
+);
 
 function Failure({ failure, actions }) {
   const facts = [["Next try", failure.nextAt ? <>{localTimeLabel(failure.nextAt)}{failure.automatic ? " (starts by itself)" : ""}</> : failure.automatic === false ? "Not by itself" : ""],
@@ -356,7 +378,7 @@ function FollowUp({ followUp, actions }) {
   );
 }
 
-function Conversation({ view, actions }) {
+function Conversation({ view, actions, askToStop }) {
   const list = useRef(null);
   const following = useRef(true);
   const anchor = useRef(null);
@@ -367,7 +389,7 @@ function Conversation({ view, actions }) {
       anchor.current = null;
       if (kept.node?.isConnected) restoreScrollAnchor(list.current, kept.node, kept.top);
     } else if (following.current) scrollToEnd(list.current);
-  }, [first, last, view.items.length, view.failure, view.waits?.length, view.question, view.answered, view.checks?.left]);
+  }, [first, last, view.items.length, view.failure, view.waits?.length, view.stuck?.reason, view.question, view.answered, view.checks?.left, view.typing.length]);
   const older = () => {
     // What is at the top now stays where it is once older messages stand above.
     const node = list.current?.querySelector("[data-item]");
@@ -382,11 +404,15 @@ function Conversation({ view, actions }) {
       {view.loading ? <p role="status">Reading the conversation…</p> : null}
       {view.errors.map(error => <p className="task-talk__error" role="alert" key={error}>{error}</p>)}
       {view.details.map(detail => <p className="task-talk__quiet" key={detail}>{detail}</p>)}
-      {!view.items.length && !view.loading && !view.errors.length && !view.details.length && !view.failure && !view.waits?.length
+      {!view.items.length && !view.loading && !view.errors.length && !view.details.length && !view.failure && !view.waits?.length && !view.stuck
         ? <p className="task-talk__quiet">{view.selected ? "Nothing has been said yet." : "No agent has worked on this task yet."}</p> : null}
       {view.sessions.map(session => session.launch && !session.launch.failure ? <Launch key={session.id} session={session} /> : null)}
+      {view.typing.map(agent => <Typing key={agent.id} agent={agent} />)}
+      {view.sessions.map(session => session.unheard ? <Unheard key={session.id} session={session} actions={actions} askToStop={askToStop} /> : null)}
       {view.waits?.length ? <section className="task-talk__waits" role="status" aria-label="Why it has not started">
         <h2>In the queue</h2>{view.waits.map(wait => <p key={wait}>{wait}</p>)}</section> : null}
+      {view.stuck ? <section className="task-talk__waits" role="status" aria-label="Why it is stuck" data-stuck={view.stuck.kind ?? ""}>
+        <h2>Stuck</h2>{view.stuck.label ? <p><b>{view.stuck.label}</b></p> : null}{view.stuck.reason ? <p className="task-talk__plain">{view.stuck.reason}</p> : null}</section> : null}
       {view.failure ? <Failure failure={view.failure} actions={actions} /> : null}
       {view.checks ? <MergedChecks checks={view.checks} onReport={actions.reportCheck} /> : null}
       {view.answered && !view.question ? <Answered said={view.answered} actions={actions} /> : null}
@@ -421,10 +447,13 @@ export function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal,
   const view = useStoreSelector(store, selectView);
   const [facts, setFacts] = useState(false);
   const [stopping, setStopping] = useState(null);
+  const root = useRef(null);
+  // A text that was begun in the terminal goes on in the box.
+  useEffect(() => { if (view?.writing) focusAtEnd(root.current?.querySelector(".task-talk__composer textarea")); }, [view?.key, view?.writing]);
   if (!view) return null;
   const { selected } = view;
   return (
-    <section className="task-talk" data-task={view.key} data-tab={view.tab} aria-label={view.title}>
+    <section className="task-talk" ref={root} data-task={view.key} data-tab={view.tab} aria-label={view.title}>
       <header className="task-talk__head">
         {onBack ? <button type="button" className="text-button" data-action="back" onClick={onBack}>‹ Tasks</button> : null}
         <h1>{view.number && view.title !== `Issue #${view.number}` ? <span className="task-talk__number">#{view.number}</span> : null}{view.title}</h1>
@@ -448,7 +477,7 @@ export function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal,
       <Stalled notes={view.notes} />
       {selected?.reason ? <p className="task-talk__quiet" data-reason="">{selected.reason}</p> : null}
       <div className="task-talk__body">
-        {view.tab === "terminal" ? <Terminal view={view} actions={actions} openTerminal={openTerminal} /> : <Conversation key={view.key} view={view} actions={actions} />}
+        {view.tab === "terminal" ? <Terminal view={view} actions={actions} openTerminal={openTerminal} /> : <Conversation key={view.key} view={view} actions={actions} askToStop={id => { actions.select(id); setStopping(id); }} />}
         {facts && selected?.facts?.length ? <aside className="task-talk__facts" aria-label="Session details"><SessionFacts facts={selected.facts} open={selected.open} /></aside> : null}
       </div>
       {view.followUp && view.tab === "conversation" ? <FollowUp followUp={view.followUp} actions={actions} /> : null}

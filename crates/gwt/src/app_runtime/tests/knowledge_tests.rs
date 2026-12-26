@@ -1486,6 +1486,7 @@ fn app_runtime_load_logs_replies_with_current_log_snapshot() {
         FrontendEvent::LoadLogs {
             id: window_id.clone(),
             scope: LogScopeSelection::default(),
+            project_key: None,
         },
     );
 
@@ -1721,6 +1722,7 @@ fn app_runtime_routes_restored_opened_and_queued_logs_by_project_scope() {
             FrontendEvent::LoadLogs {
                 id: logs_a_id.clone(),
                 scope: LogScopeSelection::Global,
+                project_key: None,
             },
         )
         .into_iter()
@@ -1735,6 +1737,74 @@ fn app_runtime_routes_restored_opened_and_queued_logs_by_project_scope() {
     assert!(global_entries.iter().all(|entry| {
         entry.message != "snapshot-project-a" && entry.message != "snapshot-project-b"
     }));
+
+    // logs-window FR-023: the log of another open project, chosen by its key.
+    let mut ask = |event: serde_json::Value| {
+        runtime.handle_frontend_event_for_project(
+            &context_a,
+            "client-1".to_string(),
+            serde_json::from_value(event).expect("frontend event"),
+        )
+    };
+    let mut load = |key: &str| {
+        ask(serde_json::json!({"kind": "load_logs", "id": logs_a_id, "scope": "project", "project_key": key}))
+            .into_iter()
+            .find_map(|event| match event.event {
+                BackendEvent::LogEntries { entries, .. } => Some(Ok(entries)),
+                BackendEvent::LogError { message, .. } => Some(Err(message)),
+                _ => None,
+            })
+            .expect("an answer")
+    };
+    let entries = load(context_b.project_key.as_str()).expect("project B is open");
+    assert_eq!(entries[0].message, "snapshot-project-b");
+    assert_eq!(
+        entries[0].project_scope.as_deref(),
+        Some(context_b.project_key.as_str()),
+        "the page finds the records of a project by its key"
+    );
+    assert_eq!(
+        load(context_a.project_key.as_str()).expect("its own")[0].message,
+        "snapshot-project-a"
+    );
+    assert!(load("0000000000000000").unwrap_err().contains("not open"));
+
+    recorded_events.lock().unwrap().clear();
+    let refused = ask(
+        serde_json::json!({"kind": "export_logs", "id": logs_a_id, "request_id": 4, "project_key": "gone"}),
+    );
+    assert!(matches!(
+        &refused[..],
+        [OutboundEvent { event: BackendEvent::LogsExport { request_id: 4, error: Some(_), text, .. }, .. }] if text.is_empty()
+    ));
+    let answered = ask(
+        serde_json::json!({"kind": "export_logs", "id": logs_a_id, "request_id": 5, "project_key": context_b.project_key.as_str()}),
+    );
+    assert!(answered.is_empty(), "the file is made off the event loop");
+    let mut exported = None;
+    gwt_core::test_support::wait_until("the file of the other project's log", || {
+        exported = recorded_events
+            .lock()
+            .unwrap()
+            .iter()
+            .find_map(|event| match event {
+                UserEvent::Dispatch(events) => events.iter().find_map(|event| match &event.event {
+                    BackendEvent::LogsExport {
+                        request_id: 5,
+                        text,
+                        records,
+                        error: None,
+                        ..
+                    } => Some((text.clone(), *records)),
+                    _ => None,
+                }),
+                _ => None,
+            });
+        exported.is_some()
+    });
+    let exported = exported.unwrap();
+    assert_eq!(exported.1, 1);
+    assert!(exported.0.contains("snapshot-project-b") && !exported.0.contains("snapshot-global"));
 
     runtime.select_project_tab_events("tab-a");
     let ui_trace_path = runtime
@@ -1803,6 +1873,7 @@ fn app_runtime_routes_restored_opened_and_queued_logs_by_project_scope() {
             &FrontendEvent::LoadLogs {
                 id: logs_a_id.clone(),
                 scope: LogScopeSelection::Global,
+                project_key: None,
             }
         )
         .is_none());
@@ -1972,6 +2043,7 @@ fn app_runtime_load_logs_emits_warning_for_skipped_lines() {
         FrontendEvent::LoadLogs {
             id: window_id.clone(),
             scope: LogScopeSelection::default(),
+            project_key: None,
         },
     );
 

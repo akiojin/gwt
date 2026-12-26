@@ -104,3 +104,13 @@ export function createTerminalInputCommitGate({ schedule } = {}) {
 
   return { attach, accept };
 }
+
+// What a person typed or pasted, without the keys that only a running program
+// understands. Enter alone is an empty text, and null is nothing to pass on.
+export function typedText(data) {
+  const pasted = /^\x1b\[200~([\s\S]*)\x1b\[201~$/.exec(data)?.[1];
+  if (pasted !== undefined) return pasted.replace(/\r\n?/g, "\n") || null;
+  if (data === "\r") return "";
+  // eslint-disable-next-line no-control-regex
+  return data.startsWith("\x1b") ? null : data.replace(/\r\n?/g, "\n").replace(/[\x00-\x09\x0b-\x1f\x7f]/g, "") || null;
+}

@@ -326,6 +326,11 @@ impl TransportState {
     pub fn send_mobile_resync(&self, request: crate::mobile_transport::MobileResync) {
         self.send(TransportEvent::MobileResync(request));
     }
+
+    /// Host-only: a mobile session reads or asks something of its Project.
+    pub fn send_mobile_project(&self, request: crate::mobile_project::MobileProjectRequest) {
+        self.send(TransportEvent::MobileProject(request));
+    }
 }
 pub enum TransportEvent {
     BrowserDisconnected {
@@ -333,6 +338,7 @@ pub enum TransportEvent {
     },
     MobileInput(Arc<crate::mobile_connection::MobileInputRequest>),
     MobileResync(crate::mobile_transport::MobileResync),
+    MobileProject(crate::mobile_project::MobileProjectRequest),
     FreshExecutionReadyResend {
         grant: AgentCapabilityGrant,
         request: crate::AgentExecutionContinuationRequest,
@@ -3900,7 +3906,7 @@ pub async fn send_agent_self_close_acceptance_for_test<S>(
 
 #[cfg(test)]
 mod tests {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn closing_a_client_revokes_its_native_input_permit_without_a_writer_wait() {
         use super::{ClientHub, ClientScope};
@@ -5479,10 +5485,11 @@ mod tests {
                 "{kind} ends a pending request and must not be droppable"
             );
         }
-        // Pure progress and notices stay droppable.
-        for kind in ["branch_cleanup_progress", "issue_monitor_toast"] {
-            assert_eq!(queue_class_for_kind(kind), QueueClass::Lossy, "{kind}");
-        }
+        // Pure progress stays droppable: the next one replaces it.
+        assert_eq!(
+            queue_class_for_kind("branch_cleanup_progress"),
+            QueueClass::Lossy
+        );
     }
 
     // SPEC #5016 AC-14: a maintenance result ends the operator's request and
@@ -6902,6 +6909,46 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    /// What is said only once arrives, in its order, while an agent writes a
+    /// lot to its terminal.
+    #[test]
+    fn one_time_notices_survive_a_terminal_flood() {
+        let queue = ClientQueue::default();
+        for index in 0..(LOSSY_HIGH_WATER + 20) {
+            queue.enqueue(&prepare_outbound(&terminal_output(
+                "tab-1::agent-1",
+                &format!("chunk-{index}"),
+            )));
+        }
+        let kinds = [
+            "issue_monitor_toast",
+            "update_ready",
+            "update_auto_apply",
+            "update_apply_pending_persisted",
+            "migration_detected",
+        ];
+        for kind in kinds.iter().chain(&kinds[..1]) {
+            queue.enqueue(&PreparedOutbound {
+                payload: SharedOutboundPayload::Serialized(Arc::from(format!(
+                    r#"{{"kind":"{kind}"}}"#
+                ))),
+                source_project: None,
+                kind,
+                coalesce_key: None,
+                repair_pane_id: None,
+                class: queue_class_for_kind(kind),
+                terminal_pane: None,
+                stream_seq: None,
+            });
+        }
+        let (payloads, _) = drain_all(&queue);
+        let arrived: Vec<_> = payloads
+            .iter()
+            .filter(|payload| !payload.contains("terminal_output"))
+            .collect();
+        assert_eq!(arrived.len(), kinds.len() + 1, "{arrived:?}");
     }
 
     // Issue #3315: under a terminal-output flood that saturates the lossy
