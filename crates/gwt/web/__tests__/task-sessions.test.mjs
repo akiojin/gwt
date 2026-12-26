@@ -257,3 +257,23 @@ test("what a whole task used names the conversations nobody can measure (agent-s
   assert.deepEqual(read(null, { requestId: 4 }).tokens, { reading: true, error: "", facts: [] });
   assert.equal(withTokens(task, null), task);
 });
+
+test("every try that failed is told with its time, its agent and its reason", () => {
+  const members = [{ name: "Mika", history: [history("one", "2026-12-20T00:00:00Z"), history("two", "2026-12-20T02:00:00Z", { provider: "claude" }), history("check", "2026-12-20T02:30:00Z", { role: "review" })] }];
+  const inbox = { 7: { state: "needs_human", error_message: "autonomous attempts exhausted (3/3): tests failed", issue: { state: "open" } } };
+  const tries = [{ number: 1, failed_at: "2026-12-20T01:00:00Z", reason: "build failed" }, { number: 2, failed_at: "2026-12-20T03:00:00Z", reason: "tests failed" },
+    { number: 3, failed_at: "2026-12-20T03:01:00Z", reason: "" }];
+  const failure = kept => taskOf(7, { ...sources({ members, inbox }), status: { autonomous_issues: [{ issue_number: 7, attempts: 3, tries: kept }] } }).failure;
+  assert.deepEqual(failure(tries).tries.map(item => [item.number, item.name, item.reason]),
+    [[1, "Codex", "build failed"], [2, "Claude Code", "tests failed"], [3, "", "gwt recorded no reason."]], "no agent started for the third");
+  assert.equal(failure(tries.slice(0, 1)).tries, undefined, "one try is the reason that already stands there");
+});
+
+test("tasks that share one agent name each other, and an agent on another model says so", () => {
+  const inbox = { 7: { state: "launched", issue: { state: "open" }, dependency: { bundle_with: [8, 9, 10] } }, 8: { state: "bundled_with", dependency: { bundled_with: 7 } }, 9: { dependency: { bundled_with: 7 } }, 10: {} };
+  const together = number => taskOf(number, sources({ inbox })).together;
+  assert.deepEqual([together(7), together(8), together(10)], [[8, 9], [7, 9], []], "one that was not taken in stands alone");
+  const standsIn = measured => taskOf(7, sources({ windows: [window("a")], telemetry: { by_window: { a: measured } } })).sessions[0].standsIn;
+  assert.deepEqual(standsIn({ model: "sonnet", substituted_for: "opus" }), { asked: "opus", runs: "sonnet" });
+  assert.equal(standsIn({ model: "opus" }), null);
+});

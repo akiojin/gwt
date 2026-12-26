@@ -181,6 +181,29 @@ for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 
       await photo(page, info, "task-paused");
     });
 
+    test("names the tasks its agent does too, and a model that stands in for the one asked for", async ({ page }, info) => {
+      const screen = await openProject(page);
+      await chooseInNavigation(page, '[data-side-task="t1"]');
+      await expect(screen.getByRole("textbox", { name: "Message to Claude Code" })).toBeVisible();
+      await page.evaluate(() => {
+        const emit = (window as any).__taskScreenEmit, project = location.pathname.split("/")[2];
+        const row = (number: number, title: string, dependency: object) => ({ state: "launched", dependency: { blocked_by: [], cycle: false, bundle_with: [], ...dependency },
+          issue: { number, title, state: "open", labels: [], url: `https://github.com/example/repo/issues/${number}` } });
+        emit({ kind: "issue_monitor_inbox", items: [row(8231, "Split the output panel into tabs", { bundle_with: [8232, 8233] }),
+          row(8232, "Name each tab", { bundled_with: 8231 }), row(8233, "Close a tab with the keyboard", { bundled_with: 8231 })] });
+        emit({ kind: "local_agent_activity", activity: { project_key: project, host_id: "h", observed_at: new Date().toISOString(),
+          agents: [{ window_id: "mika-window", session_id: "session-mika", issue_number: 8231, runtime_incarnation: 1 }] } });
+        emit({ kind: "provider_usage", sessions: [{ session_id: "session-mika", project_path: "/fixture", provider: "claude", state: { kind: "ok" }, model: "Sonnet 5", substituted_for: "Opus 5.6" }] });
+      });
+      await expect(screen.locator("[data-together]")).toContainText("One agent does this task together with #8232, #8233.");
+      const standIn = screen.getByRole("status", { name: "Claude Code runs another model" });
+      await expect(standIn).toContainText("gwt asked for Opus 5.6, and it runs Sonnet 5.");
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+      await photo(page, info, "task-shared-agent");
+      await standIn.getByRole("button", { name: "Start again with Opus 5.6…" }).click();
+      await expect(screen.getByRole("form", { name: "Stop task #8231?" }).getByRole("radio", { name: /^Put it at the front of the queue/ })).toBeChecked();
+    });
+
     test("is stopped after its work is saved, or now, and says who stopped it", async ({ page }, info) => {
       const screen = await openProject(page);
       await chooseInNavigation(page, '[data-side-task="t1"]');
@@ -231,6 +254,13 @@ for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 
         branch: "work/issue-8231", worktree_path: "/fixture/work/issue-8231", pr_number: 8240, agents: [{ session_id: "session-mika" }], works: [] }] } }));
       await expect(held).toContainText("The branch work/issue-8231, its folder, PR #8240 and the conversation.");
       await expect(held).toContainText("None waits for this one.");
+      // Each try that failed, from the second one on (FR-080).
+      await page.evaluate(() => (window as any).__taskScreenEmit({ kind: "issue_monitor_status", status: { enabled: true, state: "active", queue_len: 0, active_count: 0, max_active_agents: 2,
+        autonomous_issues: [{ issue_number: 8231, attempts: 2, tries: [{ number: 1, failed_at: "2026-12-25T00:30:00Z", reason: "The checks failed: the tabs keep their scroll position." },
+          { number: 2, failed_at: "2026-12-25T01:30:00Z", reason: "The tool ended with code 1." }] }] } }));
+      const tries = held.getByRole("list", { name: "Each try that failed" }).getByRole("listitem");
+      await expect(tries).toHaveCount(2);
+      await expect(tries.first()).toContainText("The checks failed: the tabs keep their scroll position.");
       await photo(page, info, "task-given-up");
       expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
       await held.getByRole("button", { name: "Put it back in the queue" }).click();

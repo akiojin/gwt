@@ -5,7 +5,7 @@ import { cleanupBlockedTitle, closeBlockedText } from "./issue-other-surface.js"
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, createIslandContainer, focusElement, mountIsland, placeIslandContainer, projectAutonomyState } from "./react/islands.js";
 import { createFinishedWork, finishedView, resultsView } from "./finished-work.js";
-import { givenUp, startWaitLabel, startWaitsOf, stuckView, unheardView, waitsForAnswer } from "./monitor-issues.js";
+import { givenUp, sharedAgentOf, startWaitLabel, startWaitsOf, stuckView, unheardView, waitsForAnswer } from "./monitor-issues.js";
 import { decisionWaitsView } from "./project-page-metadata.js";
 import { createStartNotes } from "./start-notes.js";
 import { howItRuns } from "./task-sessions.js";
@@ -737,7 +737,7 @@ function issuePullRequestFacts(work, record) {
     const named = suffix => checks.split(", ").filter(check => check.endsWith(suffix)).map(check => check.slice(0, -suffix.length));
     const failed = named(" (failed)"), waiting = [...named(" (pending)"), ...named(" (not reported)")];
     facts.push(["Checks", [failed.length ? `Failed: ${failed.join(", ")}` : "", waiting.length ? `Not finished: ${waiting.join(", ")}` : ""]
-      .filter(Boolean).join(". ") || checks]);
+      .filter(Boolean).join(". ") || checks, failed.map(check => ({ name: check, url: record.gate_hold.failed_checks?.[check] })).filter(({ url }) => /^https:\/\//.test(url))]);
   } else if (passed || (record.gate_hold && !closed.has("branch protection"))) facts.push(["Checks", "Passed"]);
   if (record.review_failure) {
     const { criteria = [], findings = [] } = record.review_failure;
@@ -2937,6 +2937,7 @@ export function createKnowledgeKanbanSurface({
           agents: agents.map(issueDetailAgent),
           pullRequest: work?.pr_number ? { number: work.pr_number, url: String(work.pr_url || "").trim(),
             facts: issuePullRequestFacts(work, issueAutonomousRecord(number)) } : null,
+          together: open ? sharedAgentOf(number, schedulerModel.read().inboxByIssue) : [],
           run: howItRuns(detail.work, { open, toolName, formatTime,
             agents: agents.map(target => ({ id: target.id, name: windowDisplayTitle?.(target) || target.title || "Agent", account: agentAccount(target.id) })) }),
           operations: issueDetailOperations(context, detail, agents.length > 0),
@@ -3055,6 +3056,8 @@ export function createKnowledgeKanbanSurface({
           },
           answerOnHome: () => openDecisions(),
           askPm: () => askProjectManager({ number: number(), title: drawing.context.entry.title }),
+          askToSeparate: others => askProjectManager({ number: number(), title: drawing.context.entry.title,
+            request: `Please give this task an agent of its own, apart from ${others.map(other => `#${other}`).join(", ")}.` }),
           askForCriteria: () => askProjectManager({ number: number(), title: drawing.context.entry.title,
             request: "Please write what counts as done for this task." }),
           askForChange: () => askProjectManager({ number: number(), title: drawing.context.entry.title, request: "Please change how this task runs: " }),
