@@ -24,7 +24,10 @@ use gwt_github::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{issue_work, questions};
+use super::{
+    issue_work, questions,
+    record::{self, Act, Entry},
+};
 use crate::SchedulerState;
 
 /// How many Issues one read asks GitHub about.
@@ -220,7 +223,7 @@ pub(crate) fn read<C: IssueClient + ?Sized>(
 }
 
 /// What a person can do with work on an Issue of the repository.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TeamAction {
     /// Offer stopped work to a GitHub account. It takes the work by starting
@@ -243,6 +246,7 @@ pub(crate) fn act<C: IssueClient + ?Sized>(
     client: &C,
     issue: u64,
     action: &TeamAction,
+    role: record::Role,
     now: UtcTimestamp,
 ) -> Result<(), String> {
     let number = IssueNumber(issue);
@@ -277,9 +281,24 @@ pub(crate) fn act<C: IssueClient + ?Sized>(
         TeamAction::Decline {} => decline_hand_over(client, number, &owner, &at),
     };
     match outcome.map_err(|error| error.to_string())? {
-        HandOverOutcome::Done => Ok(()),
-        HandOverOutcome::Refused(reason) => Err(reason),
+        HandOverOutcome::Done => {}
+        HandOverOutcome::Refused(reason) => return Err(reason),
     }
+    let (act, with) = match action {
+        TeamAction::HandOver { to, .. } => (Act::Offered, Some(to.clone())),
+        TeamAction::Withdraw {} => (Act::Withdrawn, None),
+        TeamAction::Decline {} => (Act::Declined, None),
+    };
+    record::add(
+        project_root,
+        &Entry {
+            at: now,
+            issue: Some(issue),
+            with,
+            ..Entry::here(act, role)
+        },
+    );
+    Ok(())
 }
 
 /// Whether a copy of a claim may still run or offer the Issue. The copy can be

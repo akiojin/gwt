@@ -91,13 +91,17 @@ fn a_task_is_one_issue_and_shows_its_most_pressing_agent() {
     persisted.windows.extend([second, pm]);
     tab.workspace = WindowRegistry::from_persisted(persisted);
     let root = tab.project_root.clone();
-    let inbox = [
+    let mut inbox = [
         (42, gwt::MonitorInboxState::AgentFailed),
         (43, gwt::MonitorInboxState::NeedsHuman),
         (44, gwt::MonitorInboxState::LaunchFailed),
         (45, gwt::MonitorInboxState::Queued),
+        (46, gwt::MonitorInboxState::AwaitingVerification),
+        (47, gwt::MonitorInboxState::AwaitingVerification),
     ]
     .map(|(number, state)| pm_wake_inbox_item(number, state));
+    // issue-completion-settlement FR-034: only the person can check it.
+    inbox[4].own_checks = 1;
     runtime.replace_knowledge_monitor_snapshot(&root, &inbox);
 
     let list = change(&mut runtime).unwrap();
@@ -122,6 +126,7 @@ fn a_task_is_one_issue_and_shows_its_most_pressing_agent() {
             (42, "Issue 42", "waiting", Some("a::second")),
             (43, "Issue 43", "waiting", None),
             (44, "Issue 44", "error", None),
+            (46, "Issue 46", "waiting", None),
         ]
     );
     assert_eq!(list["projects"][0]["error"], true);
@@ -274,4 +279,93 @@ fn a_chosen_mark_is_saved_for_its_project_and_sent_to_every_page() {
     assert_eq!(saved().len(), 2);
     assert!(set(&mut runtime, "a", None).0.is_null());
     assert_eq!(saved().into_values().collect::<Vec<_>>(), ["🗓️"]);
+}
+
+/// FR-046: a chosen picture is kept as gwt's own copy, reaches every page with
+/// the list, and leaves with its copy once letters or the automatic mark come back.
+#[test]
+fn a_chosen_picture_is_kept_for_its_project_until_another_mark_is_chosen() {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut runtime = aggregate_test_runtime(temp.path());
+    change(&mut runtime).unwrap();
+    let set = |runtime: &mut AppRuntime, tab: &str, chosen: serde_json::Value| {
+        let mut event = serde_json::json!({"kind": "set_project_mark"});
+        event
+            .as_object_mut()
+            .unwrap()
+            .extend(chosen.as_object().unwrap().clone());
+        let events = runtime.handle_frontend_event_in_scope(
+            "page".into(),
+            serde_json::from_value(event).unwrap(),
+            &ClientScope::Project(runtime.project_key_for_tab(tab).unwrap().clone()),
+        );
+        let events: Vec<_> = events
+            .iter()
+            .map(|event| serde_json::to_value(&event.event).unwrap())
+            .collect();
+        (events[0]["error"].clone(), events.get(1).cloned())
+    };
+    let png = |shade: u8| {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(128, 128, image::Rgba([shade, 0, 0, 255]))
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        STANDARD.encode(bytes.into_inner())
+    };
+    let copies = || {
+        std::fs::read_dir(gwt::project_pictures::directory())
+            .map(|files| files.count())
+            .unwrap_or_default()
+    };
+
+    assert!(set(&mut runtime, "a", serde_json::json!({"mark": "gx"}))
+        .0
+        .is_null());
+    let (error, list) = set(&mut runtime, "a", serde_json::json!({"picture": png(1)}));
+    assert!(error.is_null());
+    let row = &list.expect("the change for every page")["projects"][0];
+    assert_eq!(row["mark"], "GX", "the letters wait under the picture");
+    let address = row["picture"].as_str().unwrap().to_string();
+    let name = address.strip_prefix("/project-pictures/").unwrap();
+    assert!(
+        gwt::project_pictures::file(&gwt::project_pictures::directory(), name)
+            .unwrap()
+            .is_file()
+    );
+
+    // Two projects with one picture share the copy.
+    assert!(
+        set(&mut runtime, "b", serde_json::json!({"picture": png(1)}))
+            .0
+            .is_null()
+    );
+    assert_eq!(copies(), 1);
+    assert!(
+        set(&mut runtime, "a", serde_json::json!({"picture": png(2)}))
+            .0
+            .is_null()
+    );
+    assert_eq!(copies(), 2, "the other project still uses the first one");
+
+    let (error, list) = set(
+        &mut runtime,
+        "a",
+        serde_json::json!({"picture": "nonsense"}),
+    );
+    assert!(error.is_string());
+    assert!(list.is_none());
+    let (_, list) = set(&mut runtime, "a", serde_json::json!({"mark": "gy"}));
+    let row = &list.unwrap()["projects"][0];
+    assert_eq!(
+        (&row["mark"], row.get("picture")),
+        (&serde_json::json!("GY"), None)
+    );
+    assert!(set(&mut runtime, "b", serde_json::json!({"mark": null}))
+        .0
+        .is_null());
+    assert_eq!(copies(), 0);
+    let saved = gwt_config::Settings::load_from_path(&gwt_core::paths::gwt_config_path()).unwrap();
+    assert!(saved.project_pictures.is_empty());
 }

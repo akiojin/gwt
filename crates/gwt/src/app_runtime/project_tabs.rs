@@ -608,6 +608,19 @@ impl AppRuntime {
         )
     }
 
+    /// Open the closed project that a page (`/p/<key>`) waits for.
+    pub(super) fn open_project_route_events(
+        &mut self,
+        project_key: gwt_core::repo_hash::ProjectKey,
+        path: PathBuf,
+    ) -> Vec<OutboundEvent> {
+        let source = ProjectNavigationSource::Route {
+            project_key,
+            path: path.clone(),
+        };
+        self.request_project_open(path, source, None)
+    }
+
     pub(crate) fn open_project_path_with_request_events(
         &mut self,
         path: PathBuf,
@@ -672,21 +685,28 @@ impl AppRuntime {
         let proxy = self.proxy.clone();
         let sessions_dir = self.sessions_dir.clone();
         let prepares_overall_pm = request.source == ProjectNavigationSource::OverallPm;
+        let explained =
+            matches!(request.source, ProjectNavigationSource::Route { .. }).then(|| path.clone());
         if let Err(error) = self.blocking_tasks.try_spawn(move || {
+            let result = if prepares_overall_pm {
+                gwt::overall_pm::prepare_home()
+                    .map_err(|error| error.to_string())
+                    .and_then(|home| prepare_project_open(home, sessions_dir))
+            } else {
+                accounts
+                    .map_or(Ok(()), |chosen| {
+                        super::execution_environments::save_opening_accounts(&path, chosen)
+                    })
+                    .and_then(|()| prepare_project_open(path, sessions_dir))
+            };
+            let folder = explained
+                .filter(|_| result.is_err())
+                .map(|path| crate::runtime_support::project_folder_state(&path));
             proxy.send(UserEvent::ProjectNavigationPrepared(Box::new(
                 ProjectNavigationPrepared {
                     request: request_for_worker,
-                    result: if prepares_overall_pm {
-                        gwt::overall_pm::prepare_home()
-                            .map_err(|error| error.to_string())
-                            .and_then(|home| prepare_project_open(home, sessions_dir))
-                    } else {
-                        accounts
-                            .map_or(Ok(()), |chosen| {
-                                super::execution_environments::save_opening_accounts(&path, chosen)
-                            })
-                            .and_then(|()| prepare_project_open(path, sessions_dir))
-                    },
+                    result,
+                    folder,
                 },
             )));
         }) {
@@ -718,6 +738,9 @@ impl AppRuntime {
                 message,
                 existing_project_key: None,
             },
+            ProjectNavigationSource::Route { project_key, path } => {
+                return self.unopened_folder_events(project_key, path, None, message);
+            }
             ProjectNavigationSource::Open { request_id } => BackendEvent::ProjectOpenError {
                 message,
                 request_id: request_id.clone(),
@@ -788,6 +811,9 @@ impl AppRuntime {
                     "superseded by a newer project navigation".to_string(),
                 );
             }
+            if let ProjectNavigationSource::Route { project_key, path } = &prepared.request.source {
+                return self.superseded_project_route_events(project_key, path);
+            }
             return Vec::new();
         }
         match prepared.result {
@@ -798,7 +824,12 @@ impl AppRuntime {
                     prepared.request.id,
                     Err(ProjectOpenControlFailure::Rejected(error.clone())),
                 );
-                self.project_open_error_events(&prepared.request.source, error)
+                match &prepared.request.source {
+                    ProjectNavigationSource::Route { project_key, path } => {
+                        self.unopened_folder_events(project_key, path, prepared.folder, error)
+                    }
+                    source => self.project_open_error_events(source, error),
+                }
             }
             Ok(ProjectNavigationPayload::Open(open)) => {
                 tracing::info!(request_id = prepared.request.id, project_key = %open.project_key, "project-open preparation finished");
@@ -812,7 +843,16 @@ impl AppRuntime {
                 self.pending_project_navigation = None;
                 let project_key = open.project_key.clone();
                 match self.commit_prepared_project_open(open, &prepared.request.source) {
-                    Ok(events) => {
+                    Ok(mut events) => {
+                        if let ProjectNavigationSource::Route {
+                            project_key: asked, ..
+                        } = &prepared.request.source
+                        {
+                            events.extend(super::project_route::moved_address_event(
+                                asked,
+                                &project_key,
+                            ));
+                        }
                         self.record_project_open_route(prepared.request.id);
                         self.settle_project_open_waiter(prepared.request.id, Ok(project_key));
                         events
@@ -1038,6 +1078,7 @@ impl AppRuntime {
                 path: prepared.recent_path.clone(),
                 title,
                 kind: prepared.target.kind,
+                project_key: Some(prepared.project_key.to_string()),
             },
         );
         self.recent_projects.truncate(12);
@@ -1081,6 +1122,11 @@ impl AppRuntime {
     fn remember_recent_clone_workspace_home(&mut self, workspace_home: &Path) {
         let canonical_home =
             dunce::canonicalize(workspace_home).unwrap_or_else(|_| workspace_home.to_path_buf());
+        let project_key = self
+            .recent_projects
+            .iter()
+            .find(|entry| same_worktree_path(&entry.path, &canonical_home))
+            .and_then(|entry| entry.project_key.clone());
         self.recent_projects
             .retain(|entry| !same_worktree_path(&entry.path, &canonical_home));
         self.recent_projects.insert(
@@ -1089,6 +1135,7 @@ impl AppRuntime {
                 path: canonical_home.clone(),
                 title: gwt::project_title_from_path(&canonical_home),
                 kind: gwt::ProjectKind::Git,
+                project_key,
             },
         );
         if self.recent_projects.len() > 12 {
@@ -1223,6 +1270,7 @@ impl AppRuntime {
                     ProjectNavigationPrepared {
                         request: request_for_worker,
                         result: prepare_project_switch(tab_id_for_worker, project_root),
+                        folder: None,
                     },
                 )));
             })

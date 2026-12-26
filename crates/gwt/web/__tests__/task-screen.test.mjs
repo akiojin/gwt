@@ -11,14 +11,14 @@ globalThis.document ??= document;
 const agentWindow = (id, extra = {}) => ({ id, session_id: `s-${id}`, agent_id: "claude", agent_name: "Mika", preset: "agent", status: "running", linked_issue_number: 7, ...extra });
 
 // The page around the screen: its state, what it was asked, and its terminals.
-function page({ windows = [agentWindow("w1")], inbox = {}, answer = "sent" } = {}) {
+function page({ windows = [agentWindow("w1")], launches = [], inbox = {}, answer = "sent" } = {}) {
   const frames = new Set();
   const flush = () => { for (const run of [...frames]) { frames.delete(run); run(); } };
-  const model = createUiStateStore({ windows, inbox }, { scheduleFrame: run => { frames.add(run); return () => frames.delete(run); } });
+  const model = createUiStateStore({ windows, launches, inbox }, { scheduleFrame: run => { frames.add(run); return () => frames.delete(run); } });
   const sent = [], terminals = [], calls = [];
   const screen = createTaskScreen({
     document, project: "p",
-    read: () => ({ projectKey: "p", catalog: { appState: { tabs: [{ project_key: "p", workspace: { windows: model.read().windows } }] } },
+    read: () => ({ projectKey: "p", catalog: { appState: { tabs: [{ project_key: "p", workspace: { windows: model.read().windows, launches: model.read().launches } }] } },
       activity: { agents: [] }, roster: { members: [] }, telemetry: {}, inbox: model.read().inbox, status: model.read().status }),
     sources: [model],
     send: message => { sent.push(message); return answer; },
@@ -34,6 +34,25 @@ function page({ windows = [agentWindow("w1")], inbox = {}, answer = "sent" } = {
 const reply = (request, extra = {}) => ({ kind: "session_history", request_id: request.request_id, session_id: request.session_id, history: {
   record: { running: true, continuation: { available: false, keeps_conversation: true, unavailable: "running" } },
   conversation: { conversation_id: "c", availability: "ready", messages: [{ id: "m1", role: "assistant", text: "Done.", timestamp: "2026-12-25T01:00:00Z" }], older_messages: [], has_older: false }, ...extra } });
+
+test("a text begun in the terminal of an ended agent goes on in the conversation (agent-interruption-lifecycle FR-013)", async () => {
+  const at = page({ windows: [agentWindow("w1", { status: "stopped" })] });
+  at.screen.open(7, { windowId: "w1", draft: "Please a" });
+  at.screen.setHost(at.host);
+  const box = () => at.host.querySelector(".task-talk__composer textarea");
+  const value = () => box()[Object.keys(box()).find(key => key.startsWith("__reactProps"))].value;
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(at.host.querySelector("[data-task]").dataset.tab, "conversation");
+  assert.equal(value(), "Please a");
+  assert.deepEqual(at.asked("continue_session"), [], "nothing is sent by itself");
+  at.screen.open(7, { windowId: "w1", draft: "dd" });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(value(), "Please a\ndd", "what stood there is kept");
+  at.screen.open(7, { windowId: "w1" });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(value(), "Please a\ndd");
+  at.close();
+});
 
 test("a task has a screen while an agent worked on it or none could start", () => {
   const at = page({ inbox: { 8: { state: "launch_failed", error_message: "The disk is full." }, 9: { state: "queued" } } });
@@ -93,10 +112,12 @@ test("what agents put on record about the task stands in its conversation, and i
   at.screen.receive({ kind: "task_notes_changed" });
   const unowned = { related_owners: [] };
   at.screen.receive({ kind: "task_notes", request_id: 3, issue_number: 7, error: "The questions could not be read.",
+    unsent: [{ entry_id: "named", state: "queued" }],
     entries: [post("plain", 1, unowned), post("named", 2, { parent_id: "plain" }), post("untagged", 3, { ...unowned, parent_id: "plain" }), post("other", 4, unowned)] });
   assert.deepEqual(shown(), ["plain"], "what could be read is shown");
   at.click('[data-note="plain"] button');
   await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual([...at.host.querySelectorAll('[data-note="plain"] [data-unsent]')].map(node => node.textContent), ["Not on GitHub yet"]);
   assert.match(at.host.querySelector('[data-note="plain"]').textContent, /about plain.*about named.*about untagged/s, "a thread that names the task once is whole");
   at.screen.open(8);
   assert.equal(asked().at(-1).issue_number, 8);
@@ -333,6 +354,19 @@ test("an agent that was started by hand has the same screen without an issue", (
   assert.match(at.host.querySelector("[data-message]").textContent, /Done\./, "what was said stays when the window is closed");
   at.screen.open(7);
   assert.equal(at.host.querySelector("h1").textContent, "Issue #7");
+  at.close();
+});
+
+test("an agent started by hand that failed before it had a conversation says why on the same screen", () => {
+  const at = page({ windows: [agentWindow("w1", { linked_issue_number: null, session_id: null, status: "error" })],
+    launches: [{ window_id: "w1", stage: "docker_image", failure: "No such image." }] });
+  assert.equal(at.screen.has(null, "w1"), true);
+  at.screen.open(null, { title: "Try the new parser", windowId: "w1" });
+  at.screen.setHost(at.host);
+  assert.equal(at.host.querySelector("h1").textContent, "Try the new parser");
+  assert.match(at.host.querySelector("[data-task-failure]").textContent, /Could not start.*No such image\./);
+  assert.equal(at.host.querySelector('[data-action="retry"]'), null, "it is in no queue to be put back into");
+  assert.equal(at.asked("load_session_history").length, 0);
   at.close();
 });
 

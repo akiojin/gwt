@@ -52,7 +52,7 @@ function projectPage() {
   globalThis.document = document;
   globalThis.window = window;
   const calls = [];
-  const handlers = Object.fromEntries(["pm", "notifications", "projects", "open", "environments", "updates", "settings", "project-settings", "bug", "chat", "needs", "issues", "works", "index"]
+  const handlers = Object.fromEntries(["pm", "notifications", "projects", "open", "environments", "updates", "settings", "project-settings", "team", "bug", "chat", "needs", "issues", "works", "index"]
     .map(id => [id, () => calls.push(id)]));
   handlers.openTask = task => calls.push(["openTask", task.id]);
   const chrome = createAppChrome({ document, handlers, currentKey: KEY });
@@ -190,7 +190,7 @@ test("the PM entry says what the PM of all projects is doing", async () => {
     chrome.receive({ kind: "side_list", full: false, projects: [], tasks: [], removed: [], pm });
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(state().textContent, label);
-    assert.equal(item("pm").getAttribute("aria-label"), `Project Manager: 2 decisions waiting. ${label}`);
+    assert.equal(item("pm").getAttribute("aria-label"), `Project Manager: 2 waiting for you. ${label}`);
   }
 });
 
@@ -233,7 +233,7 @@ test("a project's tabs mark its screen, and More names the screen it leads to", 
   await settle();
   assert.equal(item("needs").getAttribute("aria-current"), "page");
   assert.equal(item("needs").querySelector(".app-head__count").textContent, "3");
-  assert.equal(item("needs").getAttribute("aria-label"), "Needs you: 3 decisions waiting");
+  assert.equal(item("needs").getAttribute("aria-label"), "Needs you: 3 waiting for you");
   assert.equal(more.textContent, "More");
   chrome.setActiveSurface("branches");
   await settle();
@@ -325,8 +325,8 @@ test("the phone's Projects tab counts every waiting decision", () => {
   assert.equal(pm.querySelector(".app-head__label").textContent, "PM");
   assert.equal(count().textContent, "3");
   assert.equal(count().hidden, false);
-  assert.equal(item("tab-projects").getAttribute("aria-label"), "Projects: 3 decisions waiting");
-  assert.equal(pm.getAttribute("aria-label"), "Project Manager: 3 decisions waiting");
+  assert.equal(item("tab-projects").getAttribute("aria-label"), "Projects: 3 waiting for you");
+  assert.equal(pm.getAttribute("aria-label"), "Project Manager: 3 waiting for you");
   chrome.setPm({ decisions: null, decisionsAtLeast: 2 });
   assert.equal(count().textContent, "2+", "the readable part is a minimum");
   chrome.setPm({ decisions: null });
@@ -449,4 +449,19 @@ test("the task of a window is found in any open project", () => {
   chrome.receive(sideList);
   assert.equal(chrome.taskInWindow("tab::a").title, "#7 Faster start");
   assert.equal(chrome.taskInWindow("tab::gone"), null);
+});
+
+// SPEC team-work-on-github FR-035 (AC-024).
+test("the mark of a shared project stands beside its name and opens Team", async () => {
+  const { document, chrome, calls } = projectPage();
+  chrome.setProject({ name: "gwt" });
+  assert.equal(document.querySelector("[data-project-sharing]"), null);
+  chrome.setSharing({ label: "Shared through GitHub", paused: false, title: "octo/app shares the Board." });
+  const mark = document.querySelector("[data-project-sharing]");
+  assert.deepEqual([mark.textContent, mark.dataset.projectSharing], ["Shared through GitHub", "on"]);
+  assert.equal(mark.getAttribute("aria-label"), "Shared through GitHub. octo/app shares the Board.");
+  await click(mark);
+  assert.deepEqual(calls, ["team"]);
+  chrome.setSharing(null);
+  assert.equal(document.querySelector("[data-project-sharing]"), null);
 });

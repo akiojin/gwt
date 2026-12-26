@@ -41,22 +41,22 @@ test("shared migration state preserves tab fences and modal actions", async ({ p
   await expect(dialog).toHaveAttribute("aria-modal", "true");
   await expect(dialog).toBeFocused();
   await page.keyboard.press("Tab");
-  await expect(dialog).toBeFocused();
-  await expect(dialog.getByRole("button")).toHaveCount(1);
-  await expect(dialog.getByRole("button", { name: "Migrate", exact: true })).toBeDisabled();
-  await expect(dialog.getByRole("region", { name: "Locked worktrees" })).toContainText('git worktree unlock "/fixture/project-hotfix"');
+  await expect(dialog.getByRole("button", { name: "Not now", exact: true })).toBeFocused();
+  await expect(dialog.getByRole("button")).toHaveText(["Not now", "Change the layout"]);
+  await expect(dialog.getByRole("button", { name: "Change the layout", exact: true })).toBeDisabled();
+  await expect(dialog.getByRole("region", { name: "Locked work folders" })).toContainText('git worktree unlock "/fixture/project-hotfix"');
   await page.keyboard.press("Escape");
   await expect(modal).toHaveClass(/open/);
   await inject(detected);
-  await dialog.getByRole("button", { name: "Migrate", exact: true }).click();
+  await dialog.getByRole("button", { name: "Change the layout", exact: true }).click();
   await expect.poll(() => page.evaluate(() => (window as any).__migrationActions)).toEqual([
     { kind: "start_migration", tab_id: detected.tab_id },
   ]);
   await expect(dialog).toHaveAttribute("aria-busy", "true");
-  await expect(dialog).toContainText("Validating workspace");
+  await expect(dialog).toContainText("Checking the folder");
   await inject({ kind: "migration_progress", tab_id: detected.tab_id, phase: "bareify", percent: 42 });
   await expect(dialog.locator("progress")).toHaveAttribute("value", "42");
-  await expect(dialog).toContainText("Building bare repository");
+  await expect(dialog).toContainText("Moving Git's records");
   await dialog.hover();
   await dialog.focus();
   const burst = async (last: number, suspendRaf: boolean) => page.evaluate(async ({ tabId, last, suspendRaf }) => {
@@ -114,18 +114,19 @@ test("shared migration state preserves tab fences and modal actions", async ({ p
   const failure = { kind: "migration_error", tab_id: detected.tab_id, phase: "worktrees", message: "Fixture failure", recovery: "rolled_back" };
   await inject(failure);
   await expect(dialog).toHaveAttribute("aria-busy", "false");
-  await expect(dialog).toContainText("Setting up worktrees");
+  await expect(dialog).toContainText("Making a folder for each branch");
   await expect(dialog).toContainText("Fixture failure");
-  await expect(dialog).toContainText("All partial changes were rolled back");
+  await expect(dialog).toContainText("Everything was put back as it was");
   await page.screenshot({ animations: "disabled", path: testInfo.outputPath(`migration-error-${theme}.png`) });
-  await dialog.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(dialog.getByRole("button")).toHaveText(["Not now", "Try again"]);
+  await page.keyboard.press("Escape");
   await expect(modal).not.toHaveClass(/open/);
   await expect(modal).toHaveAttribute("aria-hidden", "true");
   await expect(trigger).toBeFocused();
   await inject({ kind: "migration_progress", tab_id: detected.tab_id, percent: 80 });
   await expect(modal).not.toHaveClass(/open/);
   await inject(detected);
-  await expect(dialog.getByRole("button", { name: "Migrate", exact: true })).toBeEnabled();
+  await expect(dialog.getByRole("button", { name: "Change the layout", exact: true })).toBeEnabled();
   await inject(failure);
   await page.keyboard.press("Escape");
   await expect(modal).not.toHaveClass(/open/);
@@ -133,5 +134,11 @@ test("shared migration state preserves tab fences and modal actions", async ({ p
   await inject({ kind: "migration_done", tab_id: detected.tab_id });
   await expect(modal).not.toHaveClass(/open/);
   expect(await page.evaluate(() => (window as any).__migrationActions)).toHaveLength(1);
+  // Leaving is a way out, and changes nothing.
+  await inject(detected);
+  await page.screenshot({ animations: "disabled", path: testInfo.outputPath(`migration-confirm-${theme}.png`) });
+  await dialog.getByRole("button", { name: "Not now", exact: true }).click();
+  await expect(page).toHaveURL(/\/\?view=projects$/);
+  await expect(page.locator("[data-hub-projects]")).toBeVisible();
   expect(errors).toEqual([]);
 });

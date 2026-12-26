@@ -119,7 +119,7 @@ test.describe("First-run setup", () => {
     // The ledger is empty, so the Project Manager is a new agent and needs a name.
     const next = setup.getByRole("button", { name: "Next — Project" });
     await expect(setup.getByRole("radio")).toHaveCount(0);
-    await expect(setup).toContainText("implementation, bug fixing, design and verification");
+    await expect(setup).not.toContainText("team member");
     await expect(next).toBeDisabled();
     await expect(setup.locator("[data-setup-reason]")).toHaveText("Next becomes available once the new agent has a name.");
     await setup.getByRole("textbox", { name: "Name of the new agent" }).fill("Aoi");
