@@ -192,6 +192,12 @@ pub struct DecisionItem {
     pub recommendation: Option<String>,
     #[serde(default)]
     pub reason: Option<String>,
+    /// What speaks against the recommendation, and what nobody knows yet, in
+    /// the asker's words. Absent on gwt's own cards and on older ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub against: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unknowns: Option<String>,
     #[serde(default)]
     pub impact: Option<String>,
     #[serde(default)]
@@ -315,6 +321,10 @@ pub struct Registration {
     pub option_effects: Vec<String>,
     pub recommendation: Option<String>,
     pub reason: Option<String>,
+    /// Required on what reaches the user, "None found" included: a card that
+    /// only argues for its recommendation hides that nobody looked (FR-031).
+    pub against: Option<String>,
+    pub unknowns: Option<String>,
     pub session_id: Option<String>,
     /// The registered PM asks. Its question may belong to no Issue, and the
     /// answer goes to whichever PM is registered by then (Issue #9174).
@@ -486,6 +496,8 @@ fn new_item(
         option_effects: Vec::new(),
         recommendation: None,
         reason: None,
+        against: None,
+        unknowns: None,
         impact: None,
         owner: None,
         detail_text: None,
@@ -532,6 +544,8 @@ pub fn register(repo_path: &Path, input: &Registration) -> Result<RegisterOutcom
     let session_id = required_text("session_id", input.session_id.as_deref(), &mut missing)?;
     let recommendation = optional_text("recommendation", input.recommendation.as_deref())?;
     let reason = optional_text("reason", input.reason.as_deref())?;
+    let against = optional_text("against", input.against.as_deref())?;
+    let unknowns = optional_text("unknowns", input.unknowns.as_deref())?;
     let mut options = Vec::new();
     for option in &input.options {
         if let Some(option) = optional_text("option", Some(option))? {
@@ -554,6 +568,20 @@ pub fn register(repo_path: &Path, input: &Registration) -> Result<RegisterOutcom
         }
         if recommendation.is_none() {
             missing.push("recommendation".to_string());
+        }
+        for (name, says, text) in [
+            (
+                "against",
+                "what speaks against the recommendation",
+                &against,
+            ),
+            ("unknowns", "what is not known yet", &unknowns),
+        ] {
+            if text.is_none() {
+                missing.push(format!(
+                    "{name} ({says}; when you looked and found nothing, say so)"
+                ));
+            }
         }
     }
     if !missing.is_empty() {
@@ -591,6 +619,8 @@ pub fn register(repo_path: &Path, input: &Registration) -> Result<RegisterOutcom
         item.option_effects = option_effects;
         item.recommendation = recommendation;
         item.reason = reason;
+        item.against = against;
+        item.unknowns = unknowns;
         item.waiters.push(waiter);
         queue.items.push(item.clone());
         Ok((
@@ -1489,6 +1519,8 @@ mod tests {
             option_effects: Vec::new(),
             recommendation: Some("Keep JSON".into()),
             reason: Some("Smallest change".into()),
+            against: Some("One file grows with every decision.".into()),
+            unknowns: Some("How large it gets in a year.".into()),
             session_id: Some(session.into()),
             from_pm: false,
         }
@@ -1508,6 +1540,31 @@ mod tests {
         }
         .scope()
         .unwrap()
+    }
+
+    /// FR-031: what the PM closes may leave both out, gwt's own cards carry
+    /// neither, and a queue written before they existed still reads.
+    #[test]
+    fn only_what_an_agent_puts_to_the_user_must_say_what_speaks_against_it() {
+        let (_home, _guard, repo) = scoped();
+        let one_sided = |kind: &str| Registration {
+            against: None,
+            unknowns: Some(" ".into()),
+            ..registration(1, kind, kind, "a")
+        };
+        for kind in ["product", "scope"] {
+            let error = register(&repo, &one_sided(kind)).unwrap_err().to_string();
+            assert!(
+                error.contains("against") && error.contains("unknowns"),
+                "{error}"
+            );
+        }
+        let technical = register(&repo, &one_sided("technical")).unwrap().item;
+        assert_eq!((technical.against, technical.unknowns), (None, None));
+        register_operation_confirmation(&repo, &confirmed_scope(), "- number: 12", "why").unwrap();
+        let saved = fs::read_to_string(queue_path(&repo)).unwrap();
+        assert!(!saved.contains("against") && !saved.contains("unknowns"));
+        assert_eq!(list(&repo, None, false).unwrap().len(), 2);
     }
 
     /// Issue #7518: an approval is for what the user just saw. A day later, or

@@ -319,8 +319,8 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
             .window(id)
             .mode(format!("{entry_kind:?}"))
             .count(body.len()),
-        FrontendEvent::RetryBoardSharing { id } => {
-            FrontendUserActionLog::new("retry_board_sharing", "board").window(id)
+        FrontendEvent::RetryBoardSharing { project_root } => {
+            FrontendUserActionLog::new("retry_board_sharing", "settings").target(project_root)
         }
         FrontendEvent::OpenBoardOriginAgent {
             id,
@@ -362,6 +362,9 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
             FrontendUserActionLog::new("delete_profile", "profile")
                 .window(id)
                 .profile(profile_name)
+        }
+        FrontendEvent::ExportLogs { id, .. } => {
+            FrontendUserActionLog::new("export_logs", "logs").window(id)
         }
         FrontendEvent::LoadLogs { id, .. } => {
             FrontendUserActionLog::new("load_logs", "logs").window(id)
@@ -959,6 +962,11 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::ListScheduler => {
             FrontendUserActionLog::new("list_issue_monitor", "issue_monitor")
         }
+        FrontendEvent::AddTask { task, queue, .. } => {
+            FrontendUserActionLog::new("add_task", "issue_monitor")
+                .mode(if *queue { "queue" } else { "register" })
+                .count(task.title.len())
+        }
         FrontendEvent::QuickRegisterIssue { title, launch, .. } => {
             FrontendUserActionLog::new("quick_register_issue", "issue_monitor")
                 .mode(if *launch { "launch" } else { "register" })
@@ -1023,7 +1031,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         | FrontendEvent::TerminalInput { .. }
         | FrontendEvent::LoadPmConversation { .. }
         | FrontendEvent::LoadHomeConversation { .. }
-        | FrontendEvent::LoadHomeSessions { .. }
+        | FrontendEvent::LoadToday { .. }
         | FrontendEvent::LoadSessionHistory { .. }
         | FrontendEvent::LoadSessionWork { .. }
         | FrontendEvent::LoadTaskNotes { .. }

@@ -1228,16 +1228,16 @@ after its Issue closes or its work is confirmed complete. Missing or inconclusiv
 blocker information allows scheduling; cycles show a warning and ignore
 only the cyclic links. Removing the marker also removes the wait on the next scan.
 
-The Kanban board starts at full width. Select a card to open its preview and use
-**Issue / Output** to switch between the body and acceptance criteria and the
-agent's read-only output. With automatic tiers enabled, cards show the running
-tier or the current next-tier selection. The preview shows provider, model and
-effort in both tabs. **Raise one tier** raises only this Issue's minimum for its
+**Tasks** starts as a full-width list. Select a task to open it in the place of
+the list. Once an agent has worked on it, **Conversation / Terminal / Issue**
+switch between what was said, the agent's terminal, and the body with its
+acceptance criteria. With automatic tiers enabled, the Issue shows the running
+tier or the current next-tier selection with its provider, model and effort.
+**Raise one tier** raises only this Issue's minimum for its
 next launch; a running agent keeps its profile. Changes appear after the server
 accepts them, and the highest tier explains why it cannot be raised. Next-tier
-previews remain subject to launch-time checks. **Windowize** opens the agent in its native terminal.
-**Close preview** or Escape restores the full board. At narrow widths the preview overlays the
-board; columns scroll horizontally instead of shrinking. The legacy
+previews remain subject to launch-time checks. **Open window** opens the agent in its native terminal.
+**‹ Tasks** or Escape returns to the same place in the list. The legacy
 `issue_monitor` preset opens this same Issue surface.
 
 How many tasks run at once is one number for this computer, shared by all projects. Its default **Auto** policy reflects CPU,
@@ -1909,8 +1909,11 @@ For 24 hours, or until that person declines, nobody else can start the Issue.
 They take it by starting the Issue the usual way. `withdraw` takes the offer
 back, and `decline` answers no.
 
-The PMs of two people can also ask each other questions while the Board is
-shared on GitHub Discussions (`[board.discussions] enabled = true`).
+The PMs of two people can also ask each other questions while the messages
+between agents are shared on GitHub Discussions. Turn that on in Settings >
+Notifications & messages; it is off at first. gwt says who will be able to read
+the messages and asks once more before it starts. The switch applies to every
+project on this computer (`[board.discussions] enabled` in `~/.gwt/config.toml`).
 `pm.team_question` lists the open ones, and `pm.team_question.change` asks
 (`{"action":{"kind":"ask","to":"<GitHub account>","text":"...","issue":123}}`),
 answers or closes one. The text stays in the repository's Discussions, so in a
@@ -2638,8 +2641,10 @@ synchronization. Remove `[github_discussion]` to disable sharing.
 
 The section above mirrors milestones, one Discussion per topic. A second mode
 makes the repository's Discussions the shared home of the whole Board. It is off
-until this machine's `~/.gwt/config.toml` turns it on, and it then replaces the
-mirror for every project on this machine:
+until you turn it on in Settings > Notifications & messages, and it then replaces
+the mirror for every project on this machine. There gwt also says who can read
+the messages, what waits to be sent and why, and lets you try again. The switch
+is kept in this machine's `~/.gwt/config.toml`:
 
 ```toml
 [board.discussions]

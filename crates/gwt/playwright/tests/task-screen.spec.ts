@@ -195,10 +195,16 @@ for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 
       await expect(waits).toContainText("Waiting for #8228.");
       await expect(waits).toContainText("All 2 places are in use.");
       await photo(page, info, "task-waits");
+      await row({ state: "blocked_by_dependency", exclusion_reason: "Waiting for #8228.", stuck: { kind: "dependency", reason: "Waits until #8228 is done." } });
+      const stuck = screen.getByRole("status", { name: "Why it is stuck" });
+      await expect(stuck).toContainText("Waits for another task");
+      await expect(stuck).toContainText("Waits until #8228 is done.");
+      await expect(waits).toHaveCount(0);
+      await photo(page, info, "task-stuck");
       await row({ state: "needs_human", error_message: "autonomous attempts exhausted (3/3): The tool ended with code 1." });
       const held = screen.getByRole("alert").filter({ hasText: "Waiting for you" });
       await expect(held).toContainText("The tool ended with code 1.");
-      await expect(waits).toHaveCount(0);
+      await expect(waits.or(stuck)).toHaveCount(0);
       await photo(page, info, "task-given-up");
       expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
       await held.getByRole("button", { name: "Put it back in the queue" }).click();

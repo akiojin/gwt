@@ -247,7 +247,10 @@ export function createProfileWindowSurface({ send, focusWindowLocally, sendWindo
   }
 
   function deleteProfile(windowId, name) {
-    if (!window.confirm(`Delete the "${name}" environment variable set? Projects that use it will have no set assigned.`)) {
+    const set = readProfileState(windowId).snapshot?.profiles?.find(profile => profile.name === name);
+    const known = set?.assigned_projects || [], others = (set?.assigned_project_count || 0) - known.length;
+    const users = known.length ? ` (${known.join(", ")}${others > 0 ? ` and ${others} more` : ""})` : "";
+    if (!window.confirm(`Delete the "${name}" environment variable set? Projects that use it${users} will have no set assigned.`)) {
       return;
     }
     if (name === readProfileState(windowId).selectedProfile) clearSaveTimer(windowId);

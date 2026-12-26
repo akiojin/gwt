@@ -31,7 +31,7 @@ test.describe("Machine settings", () => {
       const profiles = [
         { name: "default", description: "", env_vars: [], disabled_env: [], is_default: true, is_active: true, assigned_project_count: 0 },
         { name: "review", description: "For reviews", env_vars: [{ key: "SERVICE_TOKEN", value: secret }], disabled_env: ["HTTP_PROXY"],
-          is_default: false, is_active: false, assigned_project_count: 1 },
+          is_default: false, is_active: false, assigned_project_count: 3, assigned_projects: ["Atelier", "Settings Fixture"] },
       ];
       const workspace = { kind: "workspace_state", workspace: {
         app_version: "playwright", active_tab_id: "tab-1", recent_projects: [],
@@ -81,7 +81,23 @@ test.describe("Machine settings", () => {
         standing("overall_pm", [said("s2", "Ask before anything that costs money, and say how much it is and what it is for.")]),
         standing("project", [said("s3", "Start the tasks of the release first.", { issues: [7] })]),
       ];
+      const sharing: any = { enabled: false, category: "General", repository: "octo/app", url: "https://github.com/octo/app/discussions",
+        visibility: "PUBLIC", unsent: 0, refused: 0 };
+      const messagePlace = () => ({ kind: "project_board_config", project_root: "/fixture", resolved_provider: "local", resolved_source: "global",
+        signed_in: false, sharing: structuredClone(sharing) });
       const answers: Record<string, (message: any) => object> = {
+        get_project_board_config: messagePlace,
+        update_board_discussions: ({ enabled, category }) => {
+          if (enabled !== undefined) sharing.enabled = enabled;
+          if (category !== undefined) sharing.category = category || "General";
+          Object.assign(sharing, sharing.enabled ? { problem: "discussions_disabled", retry_at: "2031-01-05T06:00:00Z", unsent: 3, refused: 1 }
+            : { problem: undefined, retry_at: undefined });
+          return messagePlace();
+        },
+        retry_board_sharing: () => {
+          Object.assign(sharing, { problem: undefined, retry_at: undefined, unsent: 0, refused: 0, last_checked: "2026-12-26T01:00:00Z" });
+          return messagePlace();
+        },
         load_pm_overview: ({ request_id }) => ({ kind: "pm_overview", request_id, overall_on: true,
           overall: { project_key: "00000000000000aa", name: "Overall PM", state: "running" }, projects: [
             { project_key: location.pathname.split("/").filter(Boolean).at(-1), name: "Settings Fixture", state: "running" },
@@ -207,7 +223,10 @@ test.describe("Machine settings", () => {
         await openSettingsTab(settings, tab);
         const panel = settings.locator(`[data-settings-panel="${tab}"]`);
         await expect(panel).toBeVisible();
-        if (tab === "environment") await expect(panel.getByText('Variables in "review"')).toBeVisible();
+        if (tab === "environment") {
+          await expect(panel.getByText('Variables in "review"')).toBeVisible();
+          await expect(panel.locator('[data-profile="review"] .profile-row-meta')).toContainText("Assigned to Atelier, Settings Fixture and 1 more");
+        }
         if (tab === "pm") await expect(panel.getByText(/Claude Code/).first()).toBeVisible();
         if (tab === "work") await expect(panel.getByRole("spinbutton", { name: "Tasks at once", exact: true })).toHaveValue("3");
         if (tab === "board") await expect(panel.getByRole("switch", { name: "Quiet hours", exact: true })).toBeVisible();
@@ -524,7 +543,48 @@ test.describe("Machine settings", () => {
       .toEqual({ enabled: true, start: "22:00", end: "07:00" });
     expect(await sent(page, "native_notification_permission"), "opening the tab never asks")
       .toEqual([{ kind: "native_notification_permission", ask: false }]);
-    await expect(panel.getByText("The messages are kept on this computer.", { exact: true })).toBeVisible();
+    await expect(panel.getByText("All messages are kept on this computer. Sharing adds a copy on GitHub.", { exact: true })).toBeVisible();
+  });
+
+  test("board-remote-discussion-sync AC-030: messages are shared only after the page said who can read them", async ({ page }, info) => {
+    await openSettingsTab(page, "board");
+    const panel = page.locator('[data-settings-panel="board"]');
+    const share = panel.getByRole("switch", { name: "Share on GitHub Discussions", exact: true });
+    await expect(share).not.toBeChecked();
+    await expect(panel.getByText("Kept on this computer.", { exact: true })).toBeVisible();
+    const pictures = async (name: string, shown: any) => {
+      for (const [width, height] of WIDTHS) {
+        await page.setViewportSize({ width, height });
+        await shown.scrollIntoViewIfNeeded();
+        expect(await page.locator(".settings-body").evaluate(node => node.scrollWidth <= node.clientWidth), `${name} fits ${width}px`).toBe(true);
+        const shot = info.outputPath(`${name}-${width}.png`);
+        await page.screenshot({ path: shot });
+        await info.attach(`${name}-${width}`, { path: shot, contentType: "image/png" });
+      }
+    };
+    await share.click();
+    const ask = panel.getByRole("group", { name: "Other people will be able to read these messages" });
+    await expect(ask).toContainText("octo/app is public: everybody on the internet can read them.");
+    await expect(share).not.toBeChecked();
+    await pictures("settings-share-ask", ask);
+    await ask.getByRole("button", { name: "Do not share", exact: true }).click();
+    await expect(ask).toBeHidden();
+    expect(await sent(page, "update_board_discussions")).toEqual([]);
+
+    await share.click();
+    await ask.getByRole("button", { name: "Share them", exact: true }).click();
+    await expect(share).toBeChecked();
+    await expect(panel.getByRole("alert")).toContainText("Discussions are off in octo/app.");
+    await expect(panel.getByText("3 messages not on GitHub yet.")).toBeVisible();
+    await pictures("settings-shared", panel.getByRole("alert"));
+    await panel.getByRole("button", { name: "Try again", exact: true }).click();
+    await expect(panel.getByText(/^Last checked /)).toBeVisible();
+    const category = panel.getByLabel("Discussions category");
+    await category.fill("Ideas");
+    await category.press("Enter");
+    await share.click();
+    await expect(panel.getByText("Kept on this computer.", { exact: true })).toBeVisible();
+    expect((await sent(page, "update_board_discussions")).map(({ enabled, category: name }: any) => enabled ?? name)).toEqual([true, "Ideas", false]);
   });
 
   test("tools-and-accounts FR-031: this project uses the same accounts, or chooses its own", async ({ page }, info) => {

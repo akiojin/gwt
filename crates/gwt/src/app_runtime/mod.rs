@@ -1229,6 +1229,7 @@ enum WorktreeFormProjection {
     Resolve,
 }
 
+mod add_task;
 mod execution_environments;
 mod finished_work;
 mod follow_up_task;
@@ -1255,7 +1256,6 @@ mod team;
 use first_run_setup::SetupSave;
 mod gui_slice;
 mod home_conversation;
-mod home_sessions;
 mod launch_errors;
 mod loaders;
 mod merged_checks;
@@ -1295,6 +1295,7 @@ mod task_stop;
 pub(crate) use task_stop::TaskStopCompletion;
 pub(crate) mod terminal_convergence;
 mod title_sync;
+mod today;
 mod ui_trace;
 mod window;
 mod wizard;
@@ -2158,6 +2159,11 @@ pub(crate) enum ProjectNavigationSource {
     Open {
         request_id: Option<String>,
     },
+    /// The page of a closed project was opened, and waits for it.
+    Route {
+        project_key: gwt_core::repo_hash::ProjectKey,
+        path: PathBuf,
+    },
     /// gwt opens the overall PM's own place. Nobody navigates to it.
     OverallPm,
     Clone {
@@ -2227,6 +2233,9 @@ pub(crate) enum ProjectNavigationPayload {
 pub(crate) struct ProjectNavigationPrepared {
     pub(crate) request: ProjectNavigationRequest,
     pub(crate) result: Result<ProjectNavigationPayload, String>,
+    /// How the folder was found, when a page waits for a project that did
+    /// not open.
+    pub(crate) folder: Option<gwt::ProjectFolderState>,
 }
 
 /// SPEC-3075 FR-006: at most this many Workspaces get an AI-polished summary per
@@ -2549,8 +2558,6 @@ pub struct AppRuntime {
     pub(crate) decision_answer_sequence: u64,
     /// The overall PM and what waits for any PM (#8152).
     pub(crate) overall_pm: overall_pm::OverallPmRuntime,
-    /// Theme names by Issue, as last read, for the work list on Home.
-    pub(crate) known_themes: home_sessions::KnownThemes,
     /// Issue #3927 (SPEC #3340 FR-045): grace candidates for runtime-owned
     /// terminal close, keyed by combined window id. Process-local only.
     /// Issue #4084: agent windows launched as independent review dispatches
@@ -5572,9 +5579,13 @@ impl AppRuntime {
         // `~/.gwt/projects/<key>/workspace.json`.
         let legacy_active_tab_id = persisted.legacy_active_tab_id;
         let overall_pm_on = gwt::overall_pm::enabled();
+        let recent_projects =
+            dedupe_recent_projects(normalize_recent_projects(persisted.recent_projects));
+        let (open_projects, gone) =
+            set_aside_projects_without_folder(persisted.tabs, &recent_projects);
+        let recent_projects = prune_missing_recent_projects(recent_projects, &gone);
         let tabs = collapse_duplicate_session_tabs(
-            persisted
-                .tabs
+            open_projects
                 .into_iter()
                 .filter(|tab| overall_pm_on || !gwt::overall_pm::is_home(&tab.project_root))
                 .collect(),
@@ -5623,10 +5634,8 @@ impl AppRuntime {
             project_navigation_request: 0,
             pending_project_navigation: None,
             project_picker: Default::default(),
-            project_route: Default::default(),
-            recent_projects: prune_missing_recent_projects(dedupe_recent_projects(
-                normalize_recent_projects(persisted.recent_projects),
-            )),
+            project_route: project_route::ProjectRouteState::at_startup(&recent_projects),
+            recent_projects,
             profile_selections: HashMap::new(),
             profile_config_path: None,
             runtimes: HashMap::new(),
@@ -5694,7 +5703,6 @@ impl AppRuntime {
             decision_answers_sent: HashSet::new(),
             decision_answers_in_flight: HashMap::new(),
             overall_pm: Default::default(),
-            known_themes: Default::default(),
             decision_answer_sequence: 0,
             scheduler_review_dispatch_windows: HashSet::new(),
             terminal_close_candidates: HashMap::new(),
@@ -12249,6 +12257,7 @@ impl AppRuntime {
             | FrontendEvent::LoadBoardHistory { id, .. }
             | FrontendEvent::LoadProfile { id, .. }
             | FrontendEvent::LoadLogs { id, .. }
+            | FrontendEvent::ExportLogs { id, .. }
             | FrontendEvent::LoadKnowledgeBridge { id, .. }
             | FrontendEvent::CheckKnowledgeRevision { id, .. }
             | FrontendEvent::ReportKnowledgeError { id, .. }
@@ -12263,7 +12272,6 @@ impl AppRuntime {
             | FrontendEvent::ClearBranchCleanupStatus { id, .. }
             | FrontendEvent::PostBoardEntry { id, .. }
             | FrontendEvent::OpenBoardOriginAgent { id, .. }
-            | FrontendEvent::RetryBoardSharing { id }
             | FrontendEvent::SelectProfile { id, .. }
             | FrontendEvent::CreateProfile { id, .. }
             | FrontendEvent::SetActiveProfile { id, .. }
@@ -12423,9 +12431,7 @@ impl AppRuntime {
                 message_id,
                 request_id,
             } => self.home_message_events(client_id, message_id, None, request_id),
-            FrontendEvent::LoadHomeSessions { request_id } => {
-                self.home_sessions_events(client_id, request_id)
-            }
+            FrontendEvent::LoadToday { request_id } => self.today_events(client_id, request_id),
             FrontendEvent::HomePmSend {
                 project_key,
                 text,
@@ -12717,7 +12723,7 @@ impl AppRuntime {
                 self.board_oauth_port_update_events(client_id, port)
             }
             FrontendEvent::UpdateBoardDiscussions { enabled, category } => {
-                self.board_discussions_update_events(client_id, enabled, category)
+                self.board_discussions_update_events(client_id, None, enabled, category)
             }
             FrontendEvent::UpdateSystemSettings {
                 language,
@@ -12797,6 +12803,7 @@ impl AppRuntime {
             FrontendEvent::RebuildIndexCell { project_root, .. }
             | FrontendEvent::RefreshIndexStatus { project_root }
             | FrontendEvent::GetProjectBoardConfig { project_root }
+            | FrontendEvent::RetryBoardSharing { project_root }
             | FrontendEvent::UpdateProjectBoardConfig { project_root, .. } => {
                 same_worktree_path(Path::new(project_root), &context.project_root)
             }
@@ -12834,6 +12841,7 @@ impl AppRuntime {
             | FrontendEvent::LoadBoardHistory { id, .. }
             | FrontendEvent::LoadProfile { id, .. }
             | FrontendEvent::LoadLogs { id, .. }
+            | FrontendEvent::ExportLogs { id, .. }
             | FrontendEvent::LoadKnowledgeBridge { id, .. }
             | FrontendEvent::CheckKnowledgeRevision { id, .. }
             | FrontendEvent::ReportKnowledgeError { id, .. }
@@ -12848,7 +12856,6 @@ impl AppRuntime {
             | FrontendEvent::ClearBranchCleanupStatus { id, .. }
             | FrontendEvent::PostBoardEntry { id, .. }
             | FrontendEvent::OpenBoardOriginAgent { id, .. }
-            | FrontendEvent::RetryBoardSharing { id }
             | FrontendEvent::SelectProfile { id, .. }
             | FrontendEvent::CreateProfile { id, .. }
             | FrontendEvent::SetActiveProfile { id, .. }
@@ -12951,7 +12958,7 @@ impl AppRuntime {
             }
             // Issue #7639: the Home conversation belongs to the Hub connection.
             FrontendEvent::LoadHomeConversation { .. }
-            | FrontendEvent::LoadHomeSessions { .. }
+            | FrontendEvent::LoadToday { .. }
             | FrontendEvent::HomeMessageMove { .. }
             | FrontendEvent::HomeMessageCancel { .. } => Vec::new(),
             FrontendEvent::LoadDecisionCounts { request_id } => {
@@ -13527,9 +13534,17 @@ impl AppRuntime {
                 all,
             ),
             FrontendEvent::LoadProfile { id } => self.load_profile_events(&client_id, &id),
-            FrontendEvent::LoadLogs { id, scope } => {
-                self.load_logs_scoped_events(&client_id, &id, scope)
-            }
+            FrontendEvent::LoadLogs {
+                id,
+                scope,
+                project_key,
+            } => self.load_logs_scoped_events(&client_id, &id, scope, project_key.as_deref()),
+            FrontendEvent::ExportLogs {
+                id,
+                request_id,
+                scope,
+                project_key,
+            } => self.export_logs_events(&client_id, &id, request_id, scope, project_key),
             FrontendEvent::CheckKnowledgeRevision { id, knowledge_kind } => {
                 self.check_knowledge_revision_events(&client_id, &id, knowledge_kind)
             }
@@ -13705,8 +13720,8 @@ impl AppRuntime {
                     discussion,
                 },
             ),
-            FrontendEvent::RetryBoardSharing { id } => {
-                self.retry_board_sharing_events(&client_id, &id)
+            FrontendEvent::RetryBoardSharing { .. } => {
+                self.retry_board_sharing_events(client_id, context)
             }
             FrontendEvent::OpenBoardOriginAgent {
                 id,
@@ -14257,6 +14272,11 @@ impl AppRuntime {
             | FrontendEvent::SetAgentExecutionEnvironments { .. }) => {
                 self.execution_environment_events(&client_id, Some(context), event)
             }
+            FrontendEvent::AddTask {
+                request_id,
+                task,
+                queue,
+            } => self.add_task_events(client_id, context, request_id, task, queue),
             FrontendEvent::LoadFinishedWork { request_id } => {
                 self.finished_work_events(client_id, context, request_id)
             }
@@ -14383,7 +14403,8 @@ impl AppRuntime {
                 self.board_oauth_port_update_events(client_id, port)
             }
             FrontendEvent::UpdateBoardDiscussions { enabled, category } => {
-                self.board_discussions_update_events(client_id, enabled, category)
+                let root = Some(context.project_root.as_path());
+                self.board_discussions_update_events(client_id, root, enabled, category)
             }
             FrontendEvent::GetProjectBoardConfig { project_root } => {
                 self.project_board_config_events(client_id, project_root)

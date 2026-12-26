@@ -94,6 +94,15 @@ const dOld = decision("d-old", 60, "Approve the plan for the refresh?", ["Approv
 const dMid = decision("d-mid", 48, "Fix the mapping and continue the import?", ["Fix and continue", "Stop the import"]);
 const twoProjects = [project(alpha, [dNew, dOld]), project(beta, [dMid])];
 
+// SPEC decision-queue FR-031 (AC-020).
+test("a question in the conversation says what speaks against it and what is unknown, in sentences", () => {
+  const { load, topics } = fixture();
+  load([alpha], [project(alpha, [{ ...dNew, against: "It takes a day longer.", unknowns: "Who else uses it." }, dOld])]);
+  const [older, newer] = topics();
+  assert.match(newer.textContent, /Speaks against it: It takes a day longer\..*Still unknown: Who else uses it\..*Only this project is affected\./s);
+  assert.doesNotMatch(older.textContent, /Speaks against it|Still unknown/);
+});
+
 test("AC-1: Home is the conversation with the PM and carries no project status or count", () => {
   const { document, home, load, topics } = fixture();
   load([alpha, beta], twoProjects);

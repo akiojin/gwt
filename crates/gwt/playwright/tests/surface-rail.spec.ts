@@ -10,6 +10,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { agentTerminal, openAgent, openTasks } from "./_helpers/agent-entry";
 import { chooseInNavigation } from "./_helpers/navigation";
+import { tellNotices } from "./_helpers/notices";
 import { MACHINE_SETTINGS, openSettingsTab } from "./_helpers/settings";
 import { openPmSettings, openPmTerminal } from "./_helpers/pm-settings";
 
@@ -121,6 +122,12 @@ test.describe("Surface rail", () => {
     await page.goto(surfaceAppUrl);
     await expect(windowById(page, "logs-window")).toBeVisible({ timeout: 10_000 });
     const strip = page.locator("#op-status-strip");
+    await page.evaluate(() => (window as any).__surfaceRailSocket().emit({ kind: "issue_monitor_status", status: {
+      enabled: true, state: "idle", active_count: 0, max_active_agents: 16, terminal_queue: [], queue_len: 0,
+      decision_waits: { count: 128, since: new Date(Date.now() - 125 * 60_000).toISOString() },
+    } }));
+    await expect(page.locator("#op-strip-decision-waits")).toHaveText("128 wait for the PM · 2 h");
+    await expect(page.locator("#op-strip-issue-monitor")).toHaveAttribute("title", /128 tasks wait for the Project Manager's decision/);
     await page.locator("#op-strip-issue-monitor-value").evaluate(node => { node.textContent = "Idle · 128 queued · 12 of 16 active"; });
     await page.locator("#op-strip-needs-human").evaluate(node => {
       node.removeAttribute("hidden");
@@ -259,6 +266,8 @@ test.describe("Surface rail", () => {
     // Runtime attention uses the real frameWindow entry point.
     await page.evaluate(() => (window as any).__updateSurfaceAgent("agent-one", { purpose_title: "Split the report" }, true));
     await page.evaluate(() => (window as any).__surfaceRailSocket().emit({ kind: "terminal_status", id: "agent-one", status: "waiting" }));
+    await tellNotices(page, { id: "wait", category: "decision", level: "warn", title: "Waiting for input",
+      message: "Split the report is waiting for your input.", window_id: "agent-one" });
     const notice = page.locator(".toast-alerts__item").filter({ hasText: "Split the report is waiting for your input." });
     await expect(notice).toBeVisible();
     await expect(notice).not.toContainText("agent-one");
@@ -289,11 +298,12 @@ test.describe("Surface rail", () => {
         impact: "Only the list changes.", status: "open", created_at: at(12), deferred_seq: null, ...extra });
       const queue = {
         decisions: [
-          card("list", { question: "Where should the task list stand?", option_effects: ["The list stays on the left.", "The list moves into its own tab."] }),
+          card("list", { question: "Where should the task list stand?", option_effects: ["The list stays on the left.", "The list moves into its own tab."],
+            against: "Two of the five people asked look for it in its own tab first.", unknowns: "How it reads with more than 200 tasks. Nobody has tried it." }),
           card("undo", { issue: null, kind: "pm_decision", target: "pm-operation:scheduler.config", question: "Keep or undo the PM's `scheduler.config` changes?",
             materials: "Most tasks at once: 6 → 5", options: ["Keep — ratify what the PM did", "Undo — the PM rolls the change back"], recommendation: "Keep — ratify what the PM did" }),
         ],
-        answered: [{ id: "old", issue: 7, question: "Which storage should the queue use?", answer: { text: "1. Keep JSON", by: "user", answered_at: at(90) } }],
+        answered: [{ id: "old", issue: 7, question: "Which storage should the queue use?", can_take_back: true, answer: { text: "1. Keep JSON", by: "user", answered_at: at(90) } }],
         withdrawn: [card("gone", { question: "Merge the first screen as it is?", withdrawal: { gone: "pr_merged", subject: "PR #9", reason: "It was merged before you answered.", withdrawn_at: at(240) } })],
       };
       await page.addInitScript(queue => { (window as any).__needsYouQueue = queue; }, queue);
@@ -302,6 +312,8 @@ test.describe("Surface rail", () => {
       const needs = page.locator(".needs-you");
       await expect(needs.locator(".need-card")).toHaveCount(2);
       await expect(needs.locator('[data-needs="changed"]')).toContainText("Most tasks at once: 6 → 5");
+      // SPEC decision-queue FR-031: both stand on the card, the details closed.
+      await expect(needs.locator('[data-home-topic$=":list"] .need-facts')).toHaveText(/Speaks against it.*its own tab first\..*Still unknown.*Nobody has tried it\./s);
       await expect(needs.locator('[data-needs="answered"]')).toContainText("Answer: Keep JSON");
       const back = needs.locator('[data-need-taken-back="gone"]');
       await back.getByRole("button").first().click();
@@ -310,6 +322,9 @@ test.describe("Surface rail", () => {
       await page.screenshot({ path: testInfo.outputPath(`needs-you-${width}.png`) });
       await back.scrollIntoViewIfNeeded();
       await page.screenshot({ path: testInfo.outputPath(`needs-you-end-${width}.png`) });
+      // decision-queue FR-028 and FR-029: both ended questions can be put back.
+      await expect(back.getByRole("button", { name: "Decide this myself" })).toBeVisible();
+      await expect(needs.locator('[data-need-answered="old"] [data-need-reopen]')).toHaveText("Take back the answer");
       await needs.getByRole("button", { name: "Undo", exact: true }).click();
       await expect.poll(async () => (await sentMessages(page)).filter(message => message.kind === "home_answer_decision").map(message => message.answer))
         .toEqual(["2. Undo — the PM rolls the change back"]);
@@ -1003,6 +1018,8 @@ test.describe("Surface rail", () => {
       await expect.poll(minHeights, { message: "601px keeps the desktop control sizes" }).toEqual(desktop);
       for (const [width, height] of [[320, 568], [390, 844]]) {
         await page.setViewportSize({ width, height });
+        // logs-window FR-027: a phone opens the controls that are used less with one tap.
+        if (await logs.locator(".logs-more-toggle").getAttribute("aria-expanded") === "false") await logs.locator(".logs-more-toggle").tap();
         const viewport = await page.evaluate(() => document.documentElement.clientWidth);
         const measured = await sizes();
         expect(measured.map(control => control.name)).toEqual(expect.arrayContaining(["Refresh logs", "text-button logs-unread-button", "Process", "Filter by text", "logs-entry-main"]));

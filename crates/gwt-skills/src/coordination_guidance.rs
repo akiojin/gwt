@@ -215,16 +215,21 @@ not wait for the Stop gate. The routine
 notice is a `status` post, it cannot say why you stopped, and while an
 unblock request is open gwt withholds it entirely.
 
-A blocked body MUST carry these four labelled lines, or `board.post`
+A blocked body MUST carry these five labelled lines, or `board.post`
 refuses it:
 
     事象: <what happened; paste the refused operation and its exact error text>
     原因: <why you cannot proceed; say so plainly if the cause is unknown>
     依頼: <what you need from the PM: fresh launch / spec ruling / tool fix / ...>
     再開条件: <what has to be true before work can resume>
+    待ちの種類: <one of dependency / decision / information / environment / conflict / external>
 
-`Symptom:` / `Cause:` / `Request:` / `Resume:` are accepted in place of
-the Japanese labels. Attach the owning Issue with `params.owners`; a
+`Symptom:` / `Cause:` / `Request:` / `Resume:` / `Waiting for:` are
+accepted in place of the Japanese labels. The kind is what has to come
+first: another task (dependency), a decision, facts such as an answer or
+a log (information), a tool, permission, release or computer
+(environment), someone else's hold on the same files or task (conflict),
+or a party outside the project (external). Attach the owning Issue with `params.owners`; a
 blocked post inherits your session's Issue when you omit it, and an
 escalation with no owner cannot reach `scheduler.status`
 `needs_human`.
@@ -240,7 +245,7 @@ operation is refused on permission, immutability, or authority grounds
 (for example `execution.reopen` on a completed record, or
 `workspace.ensure` with a mismatched authority), and when you settle the
 execution with `execution.blocked`, whose `params.reason` becomes the
-escalation. Add the context gwt could not know; do not post a second
+escalation and whose optional `params.waits_for` is that kind. Add the context gwt could not know; do not post a second
 escalation for the same operation.
 
 When the blocker clears, close the escalation explicitly - nothing else
@@ -288,14 +293,16 @@ If the topic is already there, wait on it with `decision.attach`
 (`params.id`). Otherwise register it:
 
     gwtd <<'JSON'
-    {"schema_version":1,"operation":"decision.register","params":{"issue":2338,"kind":"scope","target":"export format","question":"Should the export include archived rows?","materials":"Archived rows double the file size; the spec does not mention them.","options":["Include them","Exclude them"],"option_effects":["Everything is in one file, twice the size","The file stays small; archived rows need their own export"],"recommendation":"Exclude them","reason":"Matches the current list view"}}
+    {"schema_version":1,"operation":"decision.register","params":{"issue":2338,"kind":"scope","target":"export format","question":"Should the export include archived rows?","materials":"Archived rows double the file size; the spec does not mention them.","options":["Include them","Exclude them"],"option_effects":["Everything is in one file, twice the size","The file stays small; archived rows need their own export"],"recommendation":"Exclude them","reason":"Matches the current list view","against":"Two users asked for a full export last month.","unknowns":"How many projects have archived rows."}}
     JSON
 
 `issue`, `kind`, `target`, `question` and `materials` are always required.
 `kind` is `product` or `scope` (these reach the user and also require at
-least two `options` and a `recommendation`; `option_effects` says in one
-line each what choosing that option changes) or `technical` or `process`
-(the PM closes these). A registration missing a required field is
+least two `options`, a `recommendation`, `against` and `unknowns`;
+`option_effects` says in one line each what choosing that option changes) or `technical` or `process`
+(the PM closes these). `against` is what speaks against your own
+recommendation, `unknowns` what is not known yet: look for both, and when you
+found nothing, write that. A registration missing a required field is
 refused. Registering the same issue, kind and target again returns the
 existing decision and attaches you to it instead of creating a second
 one. After registering, end the turn and wait: the answer arrives as input
@@ -817,15 +824,20 @@ mentions 由来の audience に scope されます。mention 省略を broadcast
 できないため代用になりません。未解決の unblock 要請がある間、gwt はその
 定型投稿自体を抑止します。
 
-blocked の本文には次の 4 項目を必ずラベル行として含めます。欠けている
+blocked の本文には次の 5 項目を必ずラベル行として含めます。欠けている
 場合 `board.post` は投稿を拒否します:
 
     事象: <何が起きたか。拒否された operation とエラー文言をそのまま貼る>
     原因: <なぜ進めないのか。未判明ならそう書く>
     依頼: <PM に何をしてほしいか: fresh launch / 仕様裁定 / ツール修正 など>
     再開条件: <何が満たされれば作業を再開できるか>
+    待ちの種類: <依存 / 判断 / 情報 / 環境 / 競合 / 外部 のどれか1つ>
 
-`Symptom:` / `Cause:` / `Request:` / `Resume:` も受け付けます。担当 Issue
+`Symptom:` / `Cause:` / `Request:` / `Resume:` / `Waiting for:` も受け付け
+ます。種類は、先に要るものです: 別の課題（依存）、だれかの判断（判断）、
+答えや記録などの事実（情報）、道具・権限・公開・別の端末（環境）、同じ
+ファイルや課題を持つほかの担当（競合）、プロジェクトの外の相手（外部）。
+担当 Issue
 は `params.owners` で付けます（省略時は session の Issue を継承）。owner の
 無い escalation は `scheduler.status` の `needs_human` に届きません。
 
@@ -838,7 +850,7 @@ Board は流れ、pane は閉じれば transcript ごと消えるためです。
 immutability / authority 由来で operation が拒否された場合（例: 完了済み
 record への `execution.reopen`、authority 不整合の `workspace.ensure`）と、
 `execution.blocked` で execution を終端させた場合（`params.reason` が
-escalation 本文になります）。gwt が知り得ない文脈を補足し、同じ operation
+escalation 本文になります。`params.waits_for` で種類を渡せます）。gwt が知り得ない文脈を補足し、同じ operation
 について二重に起票しないでください。
 
 blocker が解消したら、必ず明示的に escalation を閉じます（他の投稿では
@@ -885,13 +897,15 @@ blocker が解消したら、必ず明示的に escalation を閉じます（他
 無ければ登録します:
 
     gwtd <<'JSON'
-    {"schema_version":1,"operation":"decision.register","params":{"issue":2338,"kind":"scope","target":"export format","question":"Should the export include archived rows?","materials":"Archived rows double the file size; the spec does not mention them.","options":["Include them","Exclude them"],"option_effects":["Everything is in one file, twice the size","The file stays small; archived rows need their own export"],"recommendation":"Exclude them","reason":"Matches the current list view"}}
+    {"schema_version":1,"operation":"decision.register","params":{"issue":2338,"kind":"scope","target":"export format","question":"Should the export include archived rows?","materials":"Archived rows double the file size; the spec does not mention them.","options":["Include them","Exclude them"],"option_effects":["Everything is in one file, twice the size","The file stays small; archived rows need their own export"],"recommendation":"Exclude them","reason":"Matches the current list view","against":"Two users asked for a full export last month.","unknowns":"How many projects have archived rows."}}
     JSON
 
 `issue` / `kind` / `target` / `question` / `materials` は常に必須です。
 `kind` は `product` / `scope`（ユーザーへ上がる。`options` 2 件以上と
-`recommendation` も必須。`option_effects` に、選ぶと何が変わるかを選択肢ごとに
-1 行で書く）または `technical` / `process`（PM が閉じる）です。
+`recommendation`、`against`、`unknowns` も必須。`option_effects` に、選ぶと何が変わるかを選択肢ごとに
+1 行で書く）または `technical` / `process`（PM が閉じる）です。`against` には自分の推奨に
+反対する材料、`unknowns` にはまだ分かっていないことを書きます。どちらも探し、
+見つからなかったときは、見つからなかったと書きます。
 必須項目が欠けた登録は拒否されます。同じ issue・kind・target の再登録は
 新規に作らず、既存の判断を返してそこへぶら下げます。登録後は turn を終えて
 待ちます。回答はこの session への入力として届きます。尋ねた前提が消えたときは
@@ -1463,6 +1477,7 @@ mod tests {
             "原因:",
             "依頼:",
             "再開条件:",
+            "待ちの種類:",
             "params.resolves",
             "scheduler.status",
             "needs_human",
@@ -1480,6 +1495,7 @@ mod tests {
             "原因:",
             "依頼:",
             "再開条件:",
+            "待ちの種類:",
             "params.resolves",
             "needs_human",
             "issue.comment",

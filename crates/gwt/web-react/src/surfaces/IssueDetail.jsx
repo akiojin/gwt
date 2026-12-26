@@ -4,7 +4,6 @@ import { IssueNotice, RenderGuard } from "../components/IssueNotice.jsx";
 import { explainedProps } from "../components/explained.js";
 import { MarkdownTree } from "../hosts/MarkdownTree.jsx";
 import { goToSection } from "../hosts/focus.js";
-import { BorrowedTerminal } from "../hosts/TerminalHost.jsx";
 import { useDraft } from "../hosts/useDraft.js";
 
 // The Issue of one task, in the place of the list: one issue, and what can be done with it. The
@@ -58,40 +57,15 @@ const CLOSE_PREVIEW = { text: "Return to the list of tasks.", key: "close-previe
 
 // The head of a task's Issue, the same as on the task's conversation, which is
 // one press away once somebody worked on it.
-function Tabs({ tab, begun, actions }) {
+function Tabs({ begun, actions }) {
   return <header className="task-talk__head issue-detail-tabs">
     <button type="button" className="text-button" data-action="close-issue-preview" {...explainedProps(CLOSE_PREVIEW)} onClick={actions.closePreview}>‹ Tasks</button>
-    <div className="task-talk__tabs" role="group" aria-label="View">
-      {begun && [["conversation", "Conversation"], ["terminal", "Terminal"]].map(([id, label]) =>
+    {begun && <div className="task-talk__tabs" role="group" aria-label="View">
+      {[["conversation", "Conversation"], ["terminal", "Terminal"]].map(([id, label]) =>
         <button key={id} type="button" data-task-view={id} aria-pressed={false} onClick={() => actions.openTask(id)}>{label}</button>)}
-      {[["issue", "Issue"], ["output", "Output"]].map(([id, label]) => <button key={id} type="button"
-        data-issue-detail-view={id} aria-pressed={tab === id} onClick={() => actions.showTab(id)}>{label}</button>)}
-    </div>
+      <button type="button" data-task-view="issue" aria-pressed={true}>Issue</button>
+    </div>}
   </header>;
-}
-
-function AgentPreview({ preview, actions }) {
-  return <section className="issue-preview" data-window-id={preview.windowId} data-issue-number={preview.number}>
-    <div className="issue-preview-header">
-      <span className="issue-preview-mode">Read-only preview</span>
-      <div className="issue-preview-title-wrap">
-        <div className="issue-preview-title">{preview.title}</div>
-        <div className="issue-preview-meta">{preview.meta}</div>
-      </div>
-      <Badge badge={preview.badge} className="knowledge-monitor-chip" data-status={preview.status} />
-      <button type="button" className="wizard-button" data-action={preview.action.id} aria-label={preview.action.aria}
-        onClick={event => { event.stopPropagation(); actions.run(preview.action.id); }}>{preview.action.label}</button>
-    </div>
-    <div className="issue-preview-terminal"><BorrowedTerminal key={preview.terminal.key} id={preview.windowId} open={actions.openTerminal} /></div>
-  </section>;
-}
-
-function Output({ output, actions }) {
-  if (output.preview) return <AgentPreview key={output.preview.windowId} preview={output.preview} actions={actions} />;
-  return <>
-    <div className="knowledge-detail-empty issue-preview-empty">{output.reason}</div>
-    {output.focus && <IssueAction action={output.focus} onRun={actions.run} />}
-  </>;
 }
 
 function EditError({ error }) {
@@ -426,12 +400,8 @@ export function IssueDetail({ view, actions }) {
 function Pane({ view, actions }) {
   if (view.hidden) return null;
   return <>
-    {view.tab && <Tabs tab={view.tab} begun={view.begun} actions={actions} />}
+    {view.head && <Tabs begun={view.begun} actions={actions} />}
     {view.notice && <IssueNotice notice={view.notice} onOpen={actions.openNotice} />}
-    {view.output && <>
-      {view.output.tiers && <Tiers tiers={view.output.tiers} actions={actions} />}
-      <Output output={view.output} actions={actions} />
-    </>}
     {view.waiting && <div className="knowledge-detail-empty">{view.waiting}{view.waiting === "Select an Issue"
       && <div className="issue-detail-hint">Select a card to see its acceptance criteria and next action.</div>}</div>}
     {/* Another issue starts at its top, with nothing opened or typed. */}

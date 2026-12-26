@@ -3,6 +3,7 @@ import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { join } from "node:path";
 import { readFileSync } from "node:fs";
 import { chooseInNavigation } from "./_helpers/navigation";
+import { tellNotices } from "./_helpers/notices";
 import { chooseInViewsMenu, openTaskIssue, showTaskList } from "./_helpers/tasks-screen";
 import { openSettingsTab } from "./_helpers/settings";
 
@@ -121,12 +122,6 @@ test.describe("Tasks touch navigation", () => {
 
       await row(page, 1).locator(".knowledge-row-select").tap();
       await expect(detail).toContainText("Description for #1");
-      for (const view of ["output", "issue"]) {
-        const tab = detail.locator(`[data-issue-detail-view="${view}"]`);
-        expect((await tab.boundingBox())!.height, `${view} tab at ${width}px`).toBeGreaterThanOrEqual(44);
-        await tab.tap();
-        await expect(tab).toHaveAttribute("aria-pressed", "true");
-      }
       expect(await fits(), "the page does not scroll sideways").toBe(true);
       await detail.locator('[data-action="close-issue-preview"]').tap();
       await expect(detail).toBeHidden();
@@ -256,8 +251,7 @@ test("Issue #6690 delivered open parent waits without an Agent failed badge", as
   await expect(parent).not.toContainText(/Agent failed|Agent error|Needs (?:human|your attention)/);
   await expect(inGroup(page, "done", 42)).toHaveCount(0);
   await parent.locator(".knowledge-row-select").click();
-  await page.locator('.knowledge-detail-pane [data-issue-detail-view="output"]').click();
-  await expect(page.locator(".knowledge-detail-pane .issue-preview-empty")).toHaveText("Waiting in queue. No agent has started.");
+  await expect(page.locator(".knowledge-detail-pane .issue-place")).toContainText(/start/);
   await expect(inGroup(page, "error", 43)).toBeVisible();
 });
 
@@ -475,7 +469,7 @@ test("Issue #5401 preserves focused controls across state changes and identical 
   await expect(inGroup(page, "queued", 1)).toBeVisible();
   await expect(select).toBeFocused();
   const detail = await openTask(page, 2);
-  const detailTab = detail.getByRole("button", { name: "Issue", exact: true });
+  const detailTab = detail.locator('[data-action="close-issue-preview"]');
   await detailTab.focus();
   await page.evaluate(() => (window as any).__queueEntries(undefined));
   await expect(detailTab).toBeFocused();
@@ -833,9 +827,7 @@ test("Issue #5415 failed initial startup requeues once and releases its Active s
   await expect(inGroup(page, "queued", 5)).toBeVisible();
   await expect(inGroup(page, "active", 5)).toHaveCount(0);
   await expect(row(page, 5)).toHaveCount(1);
-  await page.evaluate(message => (window as any).__queueEvent({
-    kind: "issue_monitor_toast", level: "error", issue_number: 5, message,
-  }), diagnosis);
+  await tellNotices(page, { id: "timeout", level: "error", issue_number: 5, message: "An Issues request failed.", details: diagnosis });
   await page.locator("#op-notifications-button").click();
   await expect(page.locator("#notification-center")).toContainText(diagnosis);
 });
@@ -1107,8 +1099,7 @@ test("T-7a: the states of a task explain themselves with keyboard focus and hove
   expect(await controlMessages()).toEqual(before);
 
   await openTask(page, 5);
-  await page.getByRole("button", { name: "Output", exact: true }).click();
-  for (const selector of [".issue-preview .knowledge-monitor-chip", ".issue-split-pair .knowledge-row-badge"]) {
+  for (const selector of [".issue-detail-status .knowledge-row-badge", ".issue-split-pair .knowledge-row-badge"]) {
     if (selector.startsWith(".issue-split")) await openView(page, '[data-issue-view="split"]');
     const state = page.locator(selector);
     await state.focus();
@@ -1452,18 +1443,15 @@ test("selected tasks are moved from the bar", async ({ page }) => {
   await expect(row(page, 2).getByRole("checkbox")).not.toBeChecked();
 });
 
-test("opening a task keeps issue body, acceptance and provenance beside switchable output", async ({page}) => {
+test("opening a task keeps issue body, acceptance and provenance in the place of the list", async ({page}) => {
   const detail=page.locator(".knowledge-detail-pane");
   for (const [number,source] of [[3,"Operator"],[4,"Earlier version"]] as const) {
     await openTaskIssue(page.locator(".surface-knowledge"), number);
-    await expect(page.getByRole("button",{name:"Issue",exact:true})).toHaveAttribute("aria-pressed","true");
     await expect(detail.getByText(`Description for #${number}`, {exact:true})).toBeVisible();
     await detail.locator(".knowledge-section").filter({hasText:"Acceptance criteria"}).locator("summary").click();
     await expect(detail.getByText(`AC-${number}: expected behavior`, {exact:true})).toBeVisible();
     await expect(detail.locator(".issue-detail-provenance")).toHaveText(`Queued by: ${source}`);
   }
-  await page.getByRole("button",{name:"Output",exact:true}).click();
-  await expect(detail.locator(".issue-preview-empty")).toHaveText("Waiting in queue. No agent has started.");
   await expect(page.locator(".tasks-screen"), "the list waits behind it").toBeHidden();
 });
 
@@ -1494,7 +1482,7 @@ test("Issue #7645 shows delayed theme progress and edits issue subtasks", async 
   await expect(progress).toHaveAttribute("aria-valuemax", "1");
 });
 
-test("T-F2: tier raise is per-Issue, server-confirmed and retained beside body and Output", async ({page}) => {
+test("T-F2: tier raise is per-Issue, server-confirmed and retained beside the body", async ({page}) => {
   const facts = { issue_number: 3, tier_count: 3, next_minimum_tier: 0,
     next_launch: { tier: 1, agent_id: "claude", model: "sonnet", reasoning: "medium" } };
   await confirm(page, [3, 4], { tier_config_token: "observed-config", tier_facts: [facts] });
@@ -1518,16 +1506,13 @@ test("T-F2: tier raise is per-Issue, server-confirmed and retained beside body a
   await expect(detail.locator(".issue-detail-body .knowledge-section").filter({hasText:"Acceptance criteria"})).toHaveJSProperty("open", true);
   await expect(tiers.getByRole("button", {name:/Raise one tier/})).toBeDisabled();
   await expect(tiers).toContainText("Highest configured tier");
-  await page.getByRole("button", {name:"Output",exact:true}).click();
-  await expect(tiers).toContainText("Next tier 2");
-  await expect(detail).toContainText("Waiting in queue");
   await confirm(page, [3, 4], { tier_facts: [{...facts, next_launch:undefined,
     next_launch_unavailable_reason:"Every provider is held"}] });
   await expect(tiers).toContainText("Every provider is held");
   await expect(tiers.getByRole("button", {name:/Raise one tier/})).toBeDisabled();
 });
 
-test("T-F2: exact running profile stays distinct from the next override in both preview tabs", async ({page}) => {
+test("T-F2: exact running profile stays distinct from the next override", async ({page}) => {
   await confirm(page, [3, 4], { tier_config_token: "observed-config", tier_facts: [{ issue_number:5, tier_count:3,
     next_launch:{tier:1,agent_id:"claude",model:"sonnet",reasoning:"medium"},
     confirmed_launch:{tier:0,window_id:"tab-queue::agent-5",delivery_id:"delivery-5",
@@ -1535,13 +1520,9 @@ test("T-F2: exact running profile stays distinct from the next override in both 
   }] });
   await openTaskIssue(page.locator(".surface-knowledge"), 5);
   const tiers = page.locator(".issue-detail-tier");
-  for (const name of ["Issue", "Output"]) {
-    await page.getByRole("button", {name,exact:true}).click();
-    await expect(tiers).toContainText("Running tier 0 · codex / gpt-6-luna / low");
-    await expect(tiers).toContainText("Next tier 1 · claude / sonnet / medium");
-    await expect(tiers).toContainText("A running agent keeps its current profile");
-  }
-  await page.getByRole("button", {name:"Issue",exact:true}).click();
+  await expect(tiers).toContainText("Running tier 0 · codex / gpt-6-luna / low");
+  await expect(tiers).toContainText("Next tier 1 · claude / sonnet / medium");
+  await expect(tiers).toContainText("A running agent keeps its current profile");
   await page.screenshot({path:test.info().outputPath(`issue-4499-tier-actual-${test.info().project.name.includes("light") ? "light" : "dark"}.png`)});
   await page.evaluate(() => (window as any).__queueActivity([]));
   await expect(tiers).not.toContainText("Running tier");

@@ -23,12 +23,12 @@ const issue = (number, completed, extra = {}) => ({
 });
 const rows = [
   {
-    number: 7, title: "Full refresh", summary: "Rebuild every screen.", url: "https://github.com/o/r/issues/7",
+    number: 7, title: "Full refresh", summary: "Rebuild every screen.", purpose: "Rebuild every screen.", doneWhen: [], state: null, url: "https://github.com/o/r/issues/7",
     total: 3, completed: 1, percent: 33, status: "in_progress",
     issues: [issue(8, false), issue(9, true), issue(3, false, { inRepository: false, url: "https://github.com/o/other/issues/3" })],
   },
   {
-    number: 20, title: "Crash fix", summary: "", url: "https://github.com/o/r/issues/20",
+    number: 20, title: "Crash fix", summary: "", purpose: "", doneWhen: [], state: null, url: "https://github.com/o/r/issues/20",
     total: 1, completed: 1, percent: 100, status: "almost_done", issues: [issue(21, true)],
   },
 ];
@@ -111,18 +111,18 @@ test("A-23: deleting a theme asks first and says what happens to the issues unde
   assert.match(dialog.querySelector("[data-theme-delete-undo]").textContent, /Nothing is erased\. Reopen the Issue on GitHub to bring the theme back\./);
   assert.deepEqual(page.calls, [], "nothing is deleted before the confirmation");
 
-  await page.click(dialog.querySelector("[data-theme-delete-cancel]"));
+  await page.click(dialog.querySelector("[data-dialog-cancel]"));
   assert.equal(page.document.querySelector("[data-theme-delete-dialog]"), null);
   assert.deepEqual(page.calls, []);
 
   await page.click(page.document.querySelector("[data-theme-delete]"));
-  await page.click(page.document.querySelector("[data-theme-delete-confirm]"));
+  await page.click(page.document.querySelector("[data-theme-delete-dialog] [data-dialog-confirm]"));
   assert.deepEqual(page.calls, [["confirmDelete", 7]]);
 
   // While GitHub answers, neither button acts; a refusal stays in the dialog.
   await page.set({ deleting: true });
-  assert.ok(page.document.querySelector("[data-theme-delete-confirm]").disabled);
-  assert.ok(page.document.querySelector("[data-theme-delete-cancel]").disabled);
+  assert.ok(page.document.querySelector("[data-theme-delete-dialog] [data-dialog-confirm]").disabled);
+  assert.ok(page.document.querySelector("[data-theme-delete-dialog] [data-dialog-cancel]").disabled);
   await page.set({ deleting: false, deleteError: "Closing an Issue needs write access to the repository." });
   assert.match(page.document.querySelector("[data-theme-delete-dialog] [role=alert]").textContent, /write access/);
   page.unmount();

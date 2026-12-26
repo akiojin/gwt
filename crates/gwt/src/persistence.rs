@@ -216,6 +216,10 @@ pub struct RecentProjectEntry {
     pub path: PathBuf,
     pub title: String,
     pub kind: ProjectKind,
+    /// The address (`/p/<key>`) this project had when its folder was last
+    /// read. It names the project while the folder is not there to ask.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_key: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -750,6 +754,7 @@ pub fn migrate_legacy_workspace_state(
                     path: fallback_project_root.to_path_buf(),
                     title,
                     kind: fallback_kind,
+                    project_key: None,
                 }],
             },
             vec![(fallback_project_root.to_path_buf(), workspace)],
@@ -964,11 +969,13 @@ mod tests {
                     path: project_root.clone(),
                     title: "demo".to_string(),
                     kind: ProjectKind::Git,
+                    project_key: None,
                 },
                 RecentProjectEntry {
                     path: dir.path().join("notes"),
                     title: "notes".to_string(),
                     kind: ProjectKind::NonRepo,
+                    project_key: None,
                 },
             ],
             tabs: vec![

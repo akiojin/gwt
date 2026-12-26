@@ -158,7 +158,7 @@ function Note({ note, actions }) {
     <OwnFold className="task-talk__note" data-note={note.id} label={label}>
       {[note, ...(note.replies || [])].map((part, index) => (
         <div className="task-talk__reply" key={index}>
-          <p className="task-talk__who"><b>{part.author}</b><Time iso={part.at} /></p>
+          <p className="task-talk__who"><b>{part.author}</b><Time iso={part.at} />{part.unsent ? <span data-unsent="">{part.unsent}</span> : null}</p>
           <Words message={part} />
         </div>
       ))}
@@ -367,7 +367,7 @@ function Conversation({ view, actions }) {
       anchor.current = null;
       if (kept.node?.isConnected) restoreScrollAnchor(list.current, kept.node, kept.top);
     } else if (following.current) scrollToEnd(list.current);
-  }, [first, last, view.items.length, view.failure, view.waits?.length, view.question, view.answered, view.checks?.left]);
+  }, [first, last, view.items.length, view.failure, view.waits?.length, view.stuck?.reason, view.question, view.answered, view.checks?.left]);
   const older = () => {
     // What is at the top now stays where it is once older messages stand above.
     const node = list.current?.querySelector("[data-item]");
@@ -382,11 +382,13 @@ function Conversation({ view, actions }) {
       {view.loading ? <p role="status">Reading the conversation…</p> : null}
       {view.errors.map(error => <p className="task-talk__error" role="alert" key={error}>{error}</p>)}
       {view.details.map(detail => <p className="task-talk__quiet" key={detail}>{detail}</p>)}
-      {!view.items.length && !view.loading && !view.errors.length && !view.details.length && !view.failure && !view.waits?.length
+      {!view.items.length && !view.loading && !view.errors.length && !view.details.length && !view.failure && !view.waits?.length && !view.stuck
         ? <p className="task-talk__quiet">{view.selected ? "Nothing has been said yet." : "No agent has worked on this task yet."}</p> : null}
       {view.sessions.map(session => session.launch && !session.launch.failure ? <Launch key={session.id} session={session} /> : null)}
       {view.waits?.length ? <section className="task-talk__waits" role="status" aria-label="Why it has not started">
         <h2>In the queue</h2>{view.waits.map(wait => <p key={wait}>{wait}</p>)}</section> : null}
+      {view.stuck ? <section className="task-talk__waits" role="status" aria-label="Why it is stuck" data-stuck={view.stuck.kind ?? ""}>
+        <h2>Stuck</h2>{view.stuck.label ? <p><b>{view.stuck.label}</b></p> : null}{view.stuck.reason ? <p className="task-talk__plain">{view.stuck.reason}</p> : null}</section> : null}
       {view.failure ? <Failure failure={view.failure} actions={actions} /> : null}
       {view.checks ? <MergedChecks checks={view.checks} onReport={actions.reportCheck} /> : null}
       {view.answered && !view.question ? <Answered said={view.answered} actions={actions} /> : null}

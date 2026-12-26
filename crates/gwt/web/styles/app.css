@@ -1774,65 +1774,6 @@ body {
   color: var(--color-text-muted);
 }
 
-/* SPEC-3671 FR-007: the Issue window's read-only agent mirror. It sits above the
- * Issue detail so an auto-launched agent is visible without opening a window. */
-.issue-preview {
-  display: grid;
-  grid-template-rows: auto minmax(160px, 1fr);
-  min-height: 0;
-  border-bottom: 1px solid var(--color-border);
-  background: var(--color-surface);
-}
-
-.issue-preview-header {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--color-border);
-}
-
-.issue-preview-title-wrap {
-  min-width: 0;
-  display: grid;
-  gap: 3px;
-}
-
-.issue-preview-title {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: var(--type-sm);
-  font-weight: 600;
-  color: var(--color-text);
-}
-
-.issue-preview-meta {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: var(--font-mono);
-  font-size: var(--type-xs);
-  letter-spacing: 0;
-  color: var(--color-text-muted);
-}
-
-.issue-preview-terminal {
-  position: relative;
-  min-height: 160px;
-  height: clamp(160px, 32vh, 340px);
-  overflow: hidden;
-}
-
-.issue-preview-terminal .terminal-root {
-  position: absolute;
-  inset: 0;
-}
-
 /* SPEC #3885 Phase 2b (T-018 / T-005 / FR-014): the split view. Each running
  * Issue becomes one pair — its own header above an interactive terminal — and a
  * pair can be grown in place. The list view is unchanged; only this section is
@@ -3996,6 +3937,14 @@ summary.profile-group-title:focus-visible {
 .logs-choice button:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: -2px; }
 .logs-count { font-family: var(--font-mono); font-weight: 400; color: var(--color-text-muted); }
 .logs-process-kind-select { min-width: 0; }
+.logs-project-select { min-width: 0; max-width: 220px; }
+.logs-export { flex: none; padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--color-border); font-size: var(--type-sm); }
+.logs-export p { max-width: 90ch; margin: 0 0 var(--space-2); }
+.logs-export__actions { display: flex; align-items: center; gap: var(--space-3); }
+.logs-export__contents { margin-top: var(--space-2); }
+.logs-export__contents summary { cursor: pointer; color: var(--color-text-muted); }
+.logs-export__contents pre { max-height: 40vh; margin: var(--space-2) 0 0; overflow: auto; }
+.logs-more-toggle { display: none; }
 .logs-search-input {
   flex: 1 1 200px;
   min-width: 0;
@@ -4110,6 +4059,7 @@ summary.profile-group-title:focus-visible {
   .logs-level button { flex: none; }
   /* The search has a row of its own, so neither it nor the process cuts its text. */
   .logs-process-kind-select { flex: 1 1 auto; }
+  .logs-project-select { flex: 1 0 100%; max-width: none; }
   .logs-search-input { order: 1; flex: 1 1 100%; max-width: none; }
   .logs-entry-main { grid-template-columns: auto auto minmax(0, 1fr); padding-inline: var(--space-3); }
   .logs-entry-source { text-align: right; }
@@ -4125,8 +4075,15 @@ summary.profile-group-title:focus-visible {
   .logs-copy-button,
   .logs-open-task,
   .logs-process-kind-select,
+  .logs-project-select,
+  .logs-export :is(.wizard-button, .text-button, summary),
   .logs-search-input { min-width: 44px; min-height: 44px; }
   .logs-entry-main { min-height: 44px; }
+  /* The records come first: source and level stay, the rest opens with "More". */
+  .logs-more-toggle { display: inline-flex; align-items: center; justify-content: center; min-width: 56px; min-height: 44px; }
+  .logs-scope { flex: 1 1 0; }
+  .logs-filter-bar[data-more="false"] .logs-extra { display: none; }
+  .logs-filter-bar[data-more="false"] .logs-tools { display: contents; }
   /* On a short phone the controls would take the whole screen: the messages
      keep room for a few lines, and the screen scrolls to reach them. */
   .logs-root { overflow-y: auto; }
@@ -5858,6 +5815,104 @@ body.route-body {
   color: var(--color-text-strong);
 }
 
+/* What this computer did today and how many tasks it runs at once. */
+.gwt-hub__now {
+  display: grid;
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
+}
+
+.gwt-hub__today,
+.gwt-hub__at-once {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-4);
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--type-caption);
+}
+
+.gwt-hub__at-once {
+  padding: var(--space-2) var(--space-4);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+}
+
+.gwt-hub__at-once .text-button {
+  margin-inline-start: auto;
+}
+
+.gwt-hub__now b {
+  color: var(--color-text-strong);
+  font-size: var(--type-sm);
+  font-weight: 600;
+}
+
+.gwt-hub__places {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+
+.gwt-hub__places i {
+  width: 9px;
+  height: 14px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: 3px;
+}
+
+.gwt-hub__places i[data-on] {
+  border-color: var(--color-accent);
+  background: var(--color-accent);
+}
+
+/* One task in line: its title, and where it stands. */
+.gwt-hub__next {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--color-text-strong);
+  font-size: var(--type-sm);
+  text-decoration: none;
+}
+
+.gwt-hub__next:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
+}
+
+.gwt-hub__next-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gwt-hub__next-place {
+  flex: none;
+  color: var(--color-text-muted);
+  font-size: var(--type-caption);
+}
+
+/* A phone gives the title the whole line. */
+@media (max-width: 600px) {
+  .gwt-hub__next {
+    flex-wrap: wrap;
+    min-height: 44px;
+  }
+
+  .gwt-hub__next-title {
+    flex-basis: 60%;
+  }
+
+  .gwt-hub__next-place {
+    flex-basis: 100%;
+    padding-inline-start: 22px;
+  }
+}
+
 .gwt-hub__section + .gwt-hub__section {
   margin-top: var(--space-6);
 }
@@ -6055,6 +6110,29 @@ a.gwt-hub__project:hover,
 .route-not-found__copy {
   margin: var(--space-3) 0 var(--space-4);
   color: var(--color-text-muted);
+}
+
+.route-not-found__path {
+  margin: 0 0 var(--space-4);
+  color: var(--color-text);
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+.route-not-found__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.route-not-found__actions .wizard-button {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+
+@media (max-width: 860px) {
+  .route-not-found__actions .wizard-button { min-height: 44px; }
 }
 
 .route-not-found__home {
@@ -6262,6 +6340,12 @@ button.project-specs__dependency:hover { border-color: var(--color-accent); colo
 .issue-body-form__note { margin: 0; color: var(--color-text-muted); font-size: var(--type-caption); }
 .issue-body-edit { justify-self: start; margin: var(--space-2) 0; }
 .issue-new-similar:empty { display: none; }
+.issue-new-pm { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-surface-elevated); }
+.issue-new-pm > p { flex: 1 1 16rem; margin: 0; color: var(--color-text-muted); font-size: var(--type-sm); }
+textarea.issue-new-title { width: 100%; box-sizing: border-box; resize: vertical; }
+select.issue-new-title { max-width: 100%; }
+.issue-new-check { font-family: var(--font-body); font-size: var(--type-sm); letter-spacing: normal; }
+.issue-new-error { margin: 0; color: var(--color-state-blocked); font-size: var(--type-sm); }
 .issue-new-similar { display: grid; justify-items: start; gap: var(--space-1); padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-md); }
 .issue-new-similar > p { margin: 0; color: var(--color-text-muted); font-size: var(--type-caption); }
 .issue-new-similar > button { max-width: 100%; text-align: start; overflow-wrap: anywhere; }

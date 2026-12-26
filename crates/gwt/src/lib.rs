@@ -65,6 +65,7 @@ pub mod launch_stage;
 mod launch_trace;
 pub mod launch_wizard;
 mod local_control;
+pub mod log_export;
 pub mod machine_agent_admission;
 pub mod machine_agent_settings;
 pub mod machine_memory_guard;
@@ -139,6 +140,7 @@ pub mod spotlight;
 pub mod standing_instructions;
 pub mod start_work;
 pub mod system_settings;
+pub mod task_registration;
 pub mod terminal_gwtd;
 pub mod themes;
 pub mod update_control;
@@ -287,14 +289,14 @@ pub use protocol::{
     AgentPastContributorView, AgentRosterMemberView, AgentRosterView, AgentWorkFactsView,
     AppStateView, AttachmentProgressPhase, BackendEvent, BranchEntriesPhase, ContentLimits,
     ContinueWorkOutcomeKind, CustomAgentErrorCode, DecisionCountView, FileAttachment,
-    FocusCycleDirection, FrontendEvent, GitHubRepositorySearchResultView, HomeIssueView,
-    HomeProjectConversationView, HomeSessionView, HubProjectView, HubStateView,
-    IndexSearchMatchMode, IndexSearchResult, IndexSearchScope, IndexSearchTarget,
-    LocalAgentActivityAgentView, LocalAgentActivityView, LogMessageView, LogScopeSelection,
-    ManagedHookHealthView, ManagedHookPendingDiscussionView, ManagedHookPendingGoalView,
-    ManagedHookSlowHandlerView, PmAgentOption, ProfileEntryView, ProfileEnvEntryView,
-    ProfileSnapshotView, ProjectAutonomyView, ProjectTabView, RecentProjectView,
-    RunningAgentSummary, SideProjectView, SideTaskState, SideTaskView, TaskDisagreement,
+    FocusCycleDirection, FrontendEvent, GitHubRepositorySearchResultView,
+    HomeProjectConversationView, HubProjectView, HubStateView, IndexSearchMatchMode,
+    IndexSearchResult, IndexSearchScope, IndexSearchTarget, LocalAgentActivityAgentView,
+    LocalAgentActivityView, LogMessageView, LogScopeSelection, ManagedHookHealthView,
+    ManagedHookPendingDiscussionView, ManagedHookPendingGoalView, ManagedHookSlowHandlerView,
+    PmAgentOption, ProfileEntryView, ProfileEnvEntryView, ProfileSnapshotView, ProjectAutonomyView,
+    ProjectFolderState, ProjectFolderView, ProjectTabView, RecentProjectView, RunningAgentSummary,
+    SideNextView, SidePmState, SideProjectView, SideTaskState, SideTaskView, TaskDisagreement,
     UiTraceEntry, UiTracePayload, WorkAgentView, WorkEventView, WorkItemView,
     WorkspaceExecutionContainerView, WorkspaceExecutionDiagnosisView, WorkspaceHistoryAgentView,
     WorkspaceHistoryEventView, WorkspaceHistorySessionView, WorkspaceHistoryView,

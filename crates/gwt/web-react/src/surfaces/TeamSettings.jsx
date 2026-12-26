@@ -104,7 +104,7 @@ function People({ team }) {
 }
 
 function questionsHelp(view) {
-  if (!view.board_shared) return "Questions travel with the Board, and the Board is not shared on GitHub Discussions. gwt's README shows how to turn that on.";
+  if (!view.board_shared) return "The questions travel through GitHub Discussions, and the messages between agents are not shared there.";
   return `The PMs of two people can ask each other. After ${view.reply_limit} answers of agents in a row they stop, until a person comments in the Discussion.`;
 }
 
@@ -160,7 +160,7 @@ function OfferedWork({ view, pending, error, actions }) {
   </Section>;
 }
 
-function View({ view, pending, error, actions }) {
+function View({ view, pending, error, actions, openSharing }) {
   const [title, help] = connection(view);
   const { team, questions } = view;
   const stale = team?.not_fresh ?? [];
@@ -179,7 +179,10 @@ function View({ view, pending, error, actions }) {
     {team ? <OfferedWork view={view} pending={pending} error={error} actions={actions} /> : null}
     <Section title="Questions between PMs" count={questions.length || null}>
       <SettingsRow title="Stop the questions" help={questionsHelp(view)}
-        details={view.questions_stopped ? <Help role="status">Stopped. Nothing is asked or answered in this project until you turn this off, also after a restart.</Help> : null}>
+        details={<>
+          {!view.board_shared && openSharing ? <button type="button" className="text-button" onClick={openSharing}>Choose whether to share them</button> : null}
+          {view.questions_stopped ? <Help role="status">Stopped. Nothing is asked or answered in this project until you turn this off, also after a restart.</Help> : null}
+        </>}>
         <Switch label="Stop the questions" checked={view.questions_stopped} disabled={!!pending} onChange={actions.stopQuestions} />
       </SettingsRow>
       {questions.map(question => <SettingsRow key={question.id} title={question.text} help={questionText(question)} />)}
@@ -188,10 +191,10 @@ function View({ view, pending, error, actions }) {
   </>;
 }
 
-export function TeamSettings({ store, actions }) {
+export function TeamSettings({ store, actions, openSharing }) {
   const { view, error, pending } = useStoreSelector(store, selectState);
   return <div className="team-settings">
     {error ? <Attention>{error}</Attention> : null}
-    {view ? <View view={view} pending={pending} error={error} actions={actions} /> : error ? <Press onClick={actions.refresh}>Try again</Press> : <Help role="status">Asking GitHub…</Help>}
+    {view ? <View view={view} pending={pending} error={error} actions={actions} openSharing={openSharing} /> : error ? <Press onClick={actions.refresh}>Try again</Press> : <Help role="status">Asking GitHub…</Help>}
   </div>;
 }

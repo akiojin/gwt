@@ -800,8 +800,9 @@ pub enum FrontendEvent {
         message_id: String,
         request_id: u64,
     },
-    /// The Issue sessions of every open project, for Home.
-    LoadHomeSessions {
+    /// What the open projects finished today, for the list of projects
+    /// (project-list-screen FR-010).
+    LoadToday {
         request_id: u64,
     },
     /// Issue #7654: read how many decisions every open project's queue has
@@ -856,6 +857,15 @@ pub enum FrontendEvent {
     /// sub-issues) and what was completed today, for the Themes screen.
     LoadThemes {
         request_id: u64,
+    },
+    /// SPEC gui/theme-management FR-025: add a task with what is wanted and
+    /// its theme. `queue` puts it into this terminal's queue as well.
+    AddTask {
+        request_id: u64,
+        #[serde(flatten)]
+        task: crate::task_registration::NewTask,
+        #[serde(default)]
+        queue: bool,
     },
     /// The tasks of this project that finished and how work ended, for the
     /// Tasks screen (issue-window-sole-work-surface FR-065, FR-066).
@@ -1063,6 +1073,19 @@ pub enum FrontendEvent {
         id: String,
         #[serde(default)]
         scope: LogScopeSelection,
+        /// Another open project whose log is read; the page's own without it.
+        #[serde(default)]
+        project_key: Option<String>,
+    },
+    /// The records of one list as a file, with the values that open an account
+    /// or name a person taken out. Answered with [`BackendEvent::LogsExport`].
+    ExportLogs {
+        id: String,
+        request_id: u64,
+        #[serde(default)]
+        scope: LogScopeSelection,
+        #[serde(default)]
+        project_key: Option<String>,
     },
     CheckKnowledgeRevision {
         id: String,
@@ -1207,9 +1230,9 @@ pub enum FrontendEvent {
         discussion: Option<gwt_core::coordination::BoardDiscussionAct>,
     },
     /// Try GitHub again right away, after the user fixed what stopped the
-    /// Board. The result arrives as [`BackendEvent::BoardDiscussionState`].
+    /// Board. [`BackendEvent::ProjectBoardConfig`] follows once GitHub answered.
     RetryBoardSharing {
-        id: String,
+        project_root: String,
     },
     OpenBoardOriginAgent {
         id: String,
@@ -1926,8 +1949,8 @@ pub enum FrontendEvent {
         port: u16,
     },
     /// Turn the canonical Board on GitHub Discussions on or off, or change its
-    /// category. `None` leaves a field unchanged. Replies like
-    /// [`Self::UpdateBoardOauthPort`] and takes effect with the next post.
+    /// category. `None` leaves a field unchanged. Replies with
+    /// [`BackendEvent::ProjectBoardConfig`] and takes effect with the next post.
     UpdateBoardDiscussions {
         #[serde(default)]
         enabled: Option<bool>,
@@ -2228,6 +2251,9 @@ pub struct ProfileEntryView {
     pub is_active: bool,
     #[serde(default)]
     pub assigned_project_count: usize,
+    /// Names of those projects, as far as gwt still lists them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assigned_projects: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -2285,9 +2311,43 @@ pub struct SideProjectView {
     pub mark: Option<String>,
     /// Tasks at work, not agents: several agents can share one task.
     pub running: usize,
+    /// A task of it failed.
     pub error: bool,
+    /// Its own PM could not start or ended with an error.
+    pub pm_error: bool,
     /// Its backend cannot be reached now.
     pub disconnected: bool,
+    /// The first tasks in line, while the project starts tasks by itself.
+    pub next: Vec<SideNextView>,
+}
+
+/// One task in line, for the list of projects (project-list-screen FR-009).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SideNextView {
+    pub issue_number: u64,
+    pub title: String,
+    /// Its place in this project's line, counted from 1.
+    pub position: usize,
+}
+
+/// What the PM of the whole computer is doing, beside its entry in the
+/// navigation (gui-full-refresh FR-009).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SidePmState {
+    Running,
+    Starting,
+    /// It waits until its account can be used again.
+    Limit,
+    Stopped,
+}
+
+/// How many of something today, over the open projects. A project that could
+/// not be read is counted apart, so that nothing unknown reads as zero.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct TodayCount {
+    pub count: usize,
+    pub unread_projects: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -2440,38 +2500,6 @@ pub struct HomePmView {
     pub avatar: crate::agent_names::AgentAvatar,
 }
 
-/// One Issue session on Home, whichever project it belongs to (#8152).
-#[derive(Debug, Clone, Serialize)]
-pub struct HomeSessionView {
-    pub project_key: String,
-    pub project_name: String,
-    pub issue_number: Option<u64>,
-    pub title: String,
-    pub theme: Option<String>,
-    /// The tool it runs on. A session is known by its task, not by a name.
-    pub tool: String,
-    pub state: crate::WindowProcessStatus,
-    pub window_id: Option<String>,
-    pub updated_at: Option<String>,
-}
-
-/// An Issue without a session on Home's work list: what starts next, or what
-/// stopped and waits for the owner.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct HomeIssueView {
-    pub project_key: String,
-    pub project_name: String,
-    pub issue_number: u64,
-    pub title: String,
-    pub theme: Option<String>,
-    /// Its place in this project's queue, counted from 1.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub position: Option<usize>,
-    /// Why it stopped.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-}
-
 impl HomeProjectConversationView {
     pub fn from_queue(
         project_key: String,
@@ -2500,6 +2528,35 @@ impl HomeProjectConversationView {
             error,
         }
     }
+}
+
+/// How the folder of a project was found when the project did not open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectFolderState {
+    /// Moved, renamed or deleted: the place that held it is there without it.
+    Gone,
+    /// The place that held it is not there either, or is empty, as after a
+    /// disk was unplugged.
+    Unreachable,
+    /// The system does not let gwt read it.
+    NoAccess,
+    /// It is there, and the project did not open for another reason.
+    Failed,
+    /// gwt was asked for another project before this one was ready.
+    Superseded,
+}
+
+/// The folder of a closed project whose page was opened. Only the pages at
+/// that project's own address receive it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectFolderView {
+    pub title: String,
+    pub path: String,
+    pub state: ProjectFolderState,
+    /// What went wrong, when the folder itself was there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 /// Lightweight project catalog. No workspace, terminal, or agent payloads.
@@ -2549,6 +2606,9 @@ pub struct AppStateView {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ActiveWorkAgentView {
+    /// What a blocked agent waits for, as its last `blocked` post says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stuck: Option<gwt_core::stuck_reason::StuckReason>,
     pub session_id: String,
     pub window_id: Option<String>,
     pub agent_id: String,
@@ -3653,6 +3713,8 @@ pub enum BackendEvent {
         tasks: Vec<SideTaskView>,
         /// Ids of the tasks that are no longer listed.
         removed: Vec<String>,
+        /// The PM of the whole computer; unset while there is none.
+        pm: Option<SidePmState>,
     },
     /// Whether the mark of a project was saved. The mark itself comes with the
     /// list above, to every page.
@@ -3674,8 +3736,14 @@ pub enum BackendEvent {
     },
     /// Issue #4538 AC-1: a `/p/<hash>` client whose hash resolves to neither
     /// an open Project nor a Recent entry. Carries the hash only, never a path.
+    /// A project gwt knows but could not open also carries its `folder`, and
+    /// one that now has another address says so in `moved_to`.
     ProjectNotFound {
         project_key: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder: Option<ProjectFolderView>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        moved_to: Option<String>,
     },
     /// SPEC-2359 US-66 (T-527): canonical Rust name is Work-based; the wire
     /// `kind` stays `workspace_state` as the legacy adapter spelling so no
@@ -3788,15 +3856,13 @@ pub enum BackendEvent {
         ok: bool,
         error: Option<String>,
     },
-    /// Reply to [`FrontendEvent::LoadHomeSessions`].
-    HomeSessions {
+    /// Reply to [`FrontendEvent::LoadToday`].
+    Today {
         request_id: u64,
-        sessions: Vec<HomeSessionView>,
-        /// Issues whose work stopped without a session to open.
-        stopped: Vec<HomeIssueView>,
-        /// The first Issues in line, across the open projects.
-        next: Vec<HomeIssueView>,
-        unreadable: Vec<crate::overall_pm::home::Unreadable>,
+        /// Tasks whose work landed.
+        finished: TodayCount,
+        /// Pull requests merged into the branch the project works on.
+        landed: TodayCount,
     },
     /// Issue #7654: client-scoped reply to [`FrontendEvent::LoadDecisionCounts`].
     DecisionCounts {
@@ -4056,6 +4122,15 @@ pub enum BackendEvent {
         request_id: u64,
         message: String,
     },
+    /// Client-scoped reply to [`FrontendEvent::AddTask`]: the task, or why
+    /// none was added.
+    TaskAdded {
+        request_id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task: Option<Box<crate::task_registration::AddedTask>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// Client-scoped reply to [`FrontendEvent::LoadFinishedWork`]. `error` says
     /// why nothing could be read.
     FinishedWork {
@@ -4291,8 +4366,22 @@ pub enum BackendEvent {
     /// messages could not be read; the ones already shown stay.
     LogMessages {
         id: String,
+        /// The project they were read from, when it is not the page's own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project_key: Option<String>,
         messages: Vec<LogMessageView>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Client-scoped reply to [`FrontendEvent::ExportLogs`]: what the file
+    /// holds, for the page to show and to save, or why there is none.
+    LogsExport {
+        id: String,
+        request_id: u64,
+        file_name: String,
+        text: String,
+        records: usize,
+        #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
     /// Issue #5016 AC-14: this client's queue dropped one or more
@@ -4531,6 +4620,10 @@ pub enum BackendEvent {
         /// The ones of `entries` that opened a disagreement nobody has ended.
         #[serde(skip_serializing_if = "Vec::is_empty")]
         disagreements: Vec<TaskDisagreement>,
+        /// The ones of `entries` that are not on GitHub, while the Board is
+        /// shared there.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        unsent: Vec<crate::board_discussions::WaitingPost>,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
@@ -4945,6 +5038,9 @@ pub enum BackendEvent {
         /// The GitHub Discussions this local Board is copied to, when it is.
         #[serde(skip_serializing_if = "Option::is_none")]
         discussion: Option<BoardDiscussionView>,
+        /// Sharing the Board of every project on GitHub Discussions, and what
+        /// it means for this one.
+        sharing: crate::board_discussions::BoardSharingSettings,
     },
     /// SPEC-1933 US-4: confirmation that
     /// [`FrontendEvent::UpdateSystemSettings`] persisted successfully.
@@ -5977,7 +6073,7 @@ impl BackendEvent {
             BackendEvent::PmReports { .. } => "pm_reports",
             BackendEvent::HomeConversation { .. } => "home_conversation",
             BackendEvent::HomeMessageResult { .. } => "home_message_result",
-            BackendEvent::HomeSessions { .. } => "home_sessions",
+            BackendEvent::Today { .. } => "today",
             BackendEvent::DecisionCounts { .. } => "decision_counts",
             BackendEvent::PmOverview { .. } => "pm_overview",
             BackendEvent::StandingInstructions { .. } => "standing_instructions",
@@ -6002,6 +6098,7 @@ impl BackendEvent {
             BackendEvent::SchedulerStatus { .. } => "issue_monitor_status",
             BackendEvent::SchedulerProfiles { .. } => "issue_monitor_profiles",
             BackendEvent::Themes { .. } => "themes",
+            BackendEvent::TaskAdded { .. } => "task_added",
             BackendEvent::FinishedWork { .. } => "finished_work",
             BackendEvent::ThemeError { .. } => "theme_error",
             BackendEvent::Repository { .. } => "repository",
@@ -6040,6 +6137,7 @@ impl BackendEvent {
             BackendEvent::LogEntries { .. } => "log_entries",
             BackendEvent::LogEntryAppended { .. } => "log_entry_appended",
             BackendEvent::LogMessages { .. } => "log_messages",
+            BackendEvent::LogsExport { .. } => "logs_export",
             BackendEvent::LogStreamGap {} => "log_stream_gap",
             BackendEvent::KnowledgeEntries { .. } => "knowledge_entries",
             BackendEvent::KnowledgeRevision { .. } => "knowledge_revision",
@@ -7892,6 +7990,7 @@ mod tests {
                     updated_at: "2026-01-01T00:00:00Z".to_string(),
                 }],
                 agents: vec![super::ActiveWorkAgentView {
+                    stuck: None,
                     session_id: "session-1".to_string(),
                     window_id: Some("tab-1::agent-1".to_string()),
                     agent_id: "codex".to_string(),
@@ -9077,6 +9176,7 @@ mod tests {
                     is_default: true,
                     is_active: true,
                     assigned_project_count: 0,
+                    assigned_projects: Vec::new(),
                 }],
                 os_env: vec![ProfileEnvEntryView {
                     key: "PATH".to_string(),
@@ -9199,6 +9299,7 @@ mod tests {
             FrontendEvent::LoadLogs {
                 id,
                 scope: LogScopeSelection::Project,
+                ..
             } if id == "logs-legacy"
         ));
     }
@@ -9217,6 +9318,7 @@ mod tests {
             FrontendEvent::LoadLogs {
                 id,
                 scope: LogScopeSelection::Global,
+                ..
             } if id == "logs-global"
         ));
     }
@@ -9432,9 +9534,11 @@ mod tests {
             signed_in: true,
             message: Some("Saved project Board configuration.".to_string()),
             discussion: None,
+            sharing: crate::board_discussions::BoardSharingSettings::default(),
         };
         let value = serde_json::to_value(&event).expect("serialize");
         assert_eq!(value["kind"], "project_board_config");
+        assert_eq!(value["sharing"]["enabled"], false);
         assert_eq!(value["project_root"], "/repo/a");
         assert_eq!(value["provider"], "slack");
         assert_eq!(value["channel"], "C-A");

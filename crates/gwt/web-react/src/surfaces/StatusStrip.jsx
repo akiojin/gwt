@@ -50,7 +50,19 @@ function Counts({ store }) {
   );
 }
 
-function AutoRun({ store, onOpen }) {
+// How many tasks wait for the PM's decision, and how long the first one has.
+// The label and the title of the button say it in a sentence.
+function DecisionWaits({ waits, view, formatElapsed }) {
+  useClock(view, 60_000);
+  const lasted = formatElapsed(waits.since, new view.Date());
+  return (
+    <span className="op-status-strip__sub" id="op-strip-decision-waits" aria-hidden="true">
+      {[`${waits.count} ${waits.count === 1 ? "waits" : "wait"} for the PM`, lasted].filter(Boolean).join(" · ")}
+    </span>
+  );
+}
+
+function AutoRun({ store, view, formatElapsed, onOpen }) {
   const monitor = useStoreSelector(store, selectMonitor);
   return (
     <button type="button" id="op-strip-issue-monitor" data-state={monitor.state} aria-label={monitor.label} title={monitor.title} onClick={onOpen}
@@ -58,6 +70,7 @@ function AutoRun({ store, onOpen }) {
       <span className="op-status-strip__label">Auto-run</span>
       <span className="op-status-strip__value" id="op-strip-issue-monitor-value" aria-label="Auto-run status">{monitor.value}</span>
       <span className="op-status-strip__sub" id="op-strip-needs-human" hidden={!monitor.needsHuman}>{monitor.needsHuman}</span>
+      {monitor.waits ? <DecisionWaits waits={monitor.waits} view={view} formatElapsed={formatElapsed} /> : null}
     </button>
   );
 }
@@ -182,7 +195,7 @@ function Clock({ view }) {
 }
 
 // The strip at the foot of a project's page.
-export function StatusStrip({ store, view, onOpenAutoRun, onSort, onFocusWindow, onAskRestart, onCancelRestart, onConfirmRestart }) {
+export function StatusStrip({ store, view, formatElapsed, onOpenAutoRun, onSort, onFocusWindow, onAskRestart, onCancelRestart, onConfirmRestart }) {
   const connected = useStoreSelector(store, selectConnected);
   const { body } = view.document;
   return (
@@ -193,7 +206,7 @@ export function StatusStrip({ store, view, onOpenAutoRun, onSort, onFocusWindow,
       </Cell>
       <Owner store={store} body={body} onAsk={onAskRestart} onCancel={onCancelRestart} onConfirm={onConfirmRestart} />
       <Counts store={store} />
-      <AutoRun store={store} onOpen={onOpenAutoRun} />
+      <AutoRun store={store} view={view} formatElapsed={formatElapsed} onOpen={onOpenAutoRun} />
       <Load store={store} body={body} onSort={onSort} onFocus={onFocusWindow} />
       <Cell kinds={["secondary"]} aria-hidden="true"><Clock view={view} /></Cell>
     </div>

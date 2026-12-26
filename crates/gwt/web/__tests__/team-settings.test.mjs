@@ -155,7 +155,7 @@ test("a project without GitHub, an unshared Board and a lost connection say so",
   const { text, answer } = setUp();
   await answer({ repository: null, board_shared: false });
   assert.match(text(), /No GitHub repository/);
-  assert.match(text(), /Board is not shared/);
+  assert.match(text(), /messages between agents are not shared there/);
   assert.match(setUp({ delivery: "unavailable" }).text(), /Not connected to gwt/);
 });
 
