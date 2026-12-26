@@ -480,7 +480,7 @@ function homeConversationView(state, route) {
       status: pending?.reopen ? { [pending.topicId]: COPY.reopening } : {},
       errors: state.failure?.topicId ? { [state.failure.topicId]: state.failure.message } : {},
     }) : null,
-    decisionsUrl: !route.decisions && count > 0 ? HUB_DECISIONS_URL_PATH : null,
+    decisionsUrl: !route.decisions && (count > 0 || toCheck > 0) ? HUB_DECISIONS_URL_PATH : null,
     initialMessage: route.project && route.message ? topicId(route.project, route.message) : null,
     busy: Boolean(pending),
     composer: {
