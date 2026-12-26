@@ -752,6 +752,8 @@ export function createKnowledgeKanbanSurface({
   send,
   parentThemeForIssue = () => undefined,
   loadIssueThemes = () => {},
+  reloadIssueThemes = () => {},
+  taskAddedModel = createUiStateStore({ reply: {} }),
   // The project's themes as `project-themes.js` derived them.
   issueThemes = () => ({ themes: [], truncated: false, completedToday: null }),
   finishedWork = createFinishedWork({ send: () => {} }),
@@ -815,6 +817,7 @@ export function createKnowledgeKanbanSurface({
   openLastingNotice = () => false,
   // FR-050: the ways from an Issue to Home and to its theme.
   openHome = () => {},
+  openPmChat = () => openHome(),
   openDecisions = () => {},
   askProjectManager = () => {},
   openTheme = () => {},
@@ -1369,22 +1372,32 @@ export function createKnowledgeKanbanSurface({
         knowledgeEventRefreshModel.update(model => ({ kind: "monitor", revision: model.revision + 1 }));
       }
 
-      // SPEC #3885 Phase 5 (T-033 / FR-022): "+ Task" registers an Issue from a
-      // dialog. One serves every Issue window; it is made on first use.
-      const newIssueModel = createUiStateStore({ open: false, title: "", similar: [] });
+      // theme-management FR-025: "+ Task" adds a task a person already knows.
+      // One dialog serves every Issue window; it is made on first use. What was
+      // typed stays until the task is added, whatever closes the dialog.
+      const NEW_TASK = Object.freeze({ title: "", body: "", theme: null, queue: true, similar: [], error: "" });
+      const newIssueModel = createUiStateStore({ ...NEW_TASK, open: false, adding: false, themes: [] });
       let newIssueIsland = null;
-      // The title sent and not yet answered, and the one a failure gives back.
-      let registeringTitle = "";
-      let unregisteredTitle = "";
+      let addTaskRequest = 0;
 
-      function applyIssueRegistrationResult({ level, issue_number: number }) {
-        if (!registeringTitle) return;
-        if (number == null && level === "error") unregisteredTitle = registeringTitle;
-        else if (number == null) return;
-        registeringTitle = "";
-        // The refusal can arrive after the form is open again.
-        newIssueModel.update(form => form.open && !form.title ? { ...form, title: unregisteredTitle } : form);
-      }
+      // The answer to the last request. The task exists from here on, so what
+      // went wrong after that is said beside the list and not in the dialog.
+      taskAddedModel.subscribe(({ reply }) => reply, ({ request_id: requestId, task, error }) => {
+        if (requestId !== addTaskRequest || !newIssueModel.read().adding) return;
+        if (!task) {
+          newIssueModel.update(form => ({ ...form, adding: false, error: error || "The task could not be added." }));
+          return;
+        }
+        newIssueModel.update(form => ({ ...form, ...NEW_TASK, open: false, adding: false }));
+        const theme = task.theme ? ` to “${newIssueModel.read().themes.find(item => item.number === task.theme)?.title ?? `theme #${task.theme}`}”` : "";
+        for (const [windowId, state] of knowledgeBridgeStateMap) {
+          if (state.kind !== "issue") continue;
+          state.queueFeedback = [`Added #${task.number}${theme}.`, ...(task.warnings || [])].join(" ");
+          issueWindowViewModel.update(() => ({ windowId }));
+          requestKnowledgeBridge(windowId, "issue");
+        }
+        if (task.theme) reloadIssueThemes();
+      });
 
       // Before a second Issue for the same work is made. Only the Issues this
       // page already holds are compared, so typing reads nothing.
@@ -1401,12 +1414,17 @@ export function createKnowledgeKanbanSurface({
           newIssueIsland = mountIsland("new-issue", container, {
             store: newIssueModel,
             onClose: close,
-            onTitle: title => newIssueModel.update(form => ({ ...form, title, similar: issuesLike(title) })),
-            onRegister(title, launch) {
-              send({ kind: "quick_register_issue", title, launch });
-              registeringTitle = title;
-              unregisteredTitle = "";
+            onChange: change => newIssueModel.update(form => ({ ...form, ...change, error: "", ...("title" in change ? { similar: issuesLike(change.title) } : {}) })),
+            onAdd() {
+              const { title, body, theme, queue } = newIssueModel.read();
+              addTaskRequest += 1;
+              const sent = send({ kind: "add_task", request_id: addTaskRequest, title: title.trim(), body: body.trim(), theme, queue });
+              newIssueModel.update(form => (sent === "unavailable"
+                ? { ...form, error: "Not connected to gwt. Try again once the connection is back." } : { ...form, adding: true, error: "" }));
+            },
+            onAskPm() {
               close();
+              openPmChat();
             },
             onOpenIssue(number) {
               close();
@@ -1415,10 +1433,10 @@ export function createKnowledgeKanbanSurface({
             },
           });
         }
-        newIssueModel.update(() => ({ open: true, title: unregisteredTitle, similar: [] }));
+        // Only a theme that is open takes tasks.
+        const themes = issueThemes().themes.filter(({ status }) => status !== "stopped" && status !== "finished").map(({ number, title }) => ({ number, title }));
+        newIssueModel.update(form => ({ ...form, open: true, themes, theme: themes.some(({ number }) => number === form.theme) ? form.theme : null }));
       }
-
-
 
       // A shortcut chooses the view of the Tasks screen, open or about to open.
       let openingViewMode = "list";
@@ -4055,7 +4073,6 @@ export function createKnowledgeKanbanSurface({
         applyKnowledgeReceiveEvent,
         applyKnowledgeCacheRevision,
         applySchedulerStatus,
-        applyIssueRegistrationResult,
         applyRepositoryLabels,
         applySchedulerInbox,
         applyPmDecisions,

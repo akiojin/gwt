@@ -139,6 +139,7 @@ pub mod spotlight;
 pub mod standing_instructions;
 pub mod start_work;
 pub mod system_settings;
+pub mod task_registration;
 pub mod terminal_gwtd;
 pub mod themes;
 pub mod update_control;

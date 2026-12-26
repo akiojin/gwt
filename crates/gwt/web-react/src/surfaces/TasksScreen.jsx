@@ -26,7 +26,6 @@ const COPY = {
   reload: "Read from GitHub again",
   back: "Tasks",
   theme: "View theme",
-  almostDone: "Almost done",
   clear: "Clear",
   selected: count => `${count} selected`,
   waiting: rest => `${rest} more waiting`,
@@ -161,7 +160,7 @@ function Section({ section, selected, actions }) {
       <div className="task-section__head">
         <button type="button" className="task-section__fold" aria-expanded={!section.folded} onClick={() => actions.fold(section.id, !section.folded)}>
           <Chevron open={!section.folded} /><h2>{section.title}</h2>
-          {section.finished ? <span className="task-pill">{COPY.almostDone}</span> : null}
+          {section.pill ? <span className="task-pill">{section.pill}</span> : null}
         </button>
         {section.progress ? (
           <>

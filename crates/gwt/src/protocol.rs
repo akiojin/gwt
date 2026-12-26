@@ -858,6 +858,15 @@ pub enum FrontendEvent {
     LoadThemes {
         request_id: u64,
     },
+    /// SPEC gui/theme-management FR-025: add a task with what is wanted and
+    /// its theme. `queue` puts it into this terminal's queue as well.
+    AddTask {
+        request_id: u64,
+        #[serde(flatten)]
+        task: crate::task_registration::NewTask,
+        #[serde(default)]
+        queue: bool,
+    },
     /// The tasks of this project that finished and how work ended, for the
     /// Tasks screen (issue-window-sole-work-surface FR-065, FR-066).
     LoadFinishedWork {
@@ -4059,6 +4068,15 @@ pub enum BackendEvent {
         request_id: u64,
         message: String,
     },
+    /// Client-scoped reply to [`FrontendEvent::AddTask`]: the task, or why
+    /// none was added.
+    TaskAdded {
+        request_id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task: Option<Box<crate::task_registration::AddedTask>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// Client-scoped reply to [`FrontendEvent::LoadFinishedWork`]. `error` says
     /// why nothing could be read.
     FinishedWork {
@@ -6005,6 +6023,7 @@ impl BackendEvent {
             BackendEvent::SchedulerStatus { .. } => "issue_monitor_status",
             BackendEvent::SchedulerProfiles { .. } => "issue_monitor_profiles",
             BackendEvent::Themes { .. } => "themes",
+            BackendEvent::TaskAdded { .. } => "task_added",
             BackendEvent::FinishedWork { .. } => "finished_work",
             BackendEvent::ThemeError { .. } => "theme_error",
             BackendEvent::Repository { .. } => "repository",

@@ -986,12 +986,6 @@ test("Tasks show the monitor's state for each issue and open it with one press",
   body.querySelector('[data-action="monitor-settings"]').click();
   assert.equal(settingsSection, "issues");
 
-  // SPEC #3885 T-033: quick register is in the "+ Task" popover.
-  body.querySelector('[data-action="issue-new"]').click();
-  typeInto(document.querySelector('[data-role="issue-new-title"]'), "Investigate flaky release gate");
-  document.querySelector('[data-action="issue-new-register-launch"]').click();
-  assert.deepEqual(sent.at(-1), { kind: "quick_register_issue", title: "Investigate flaky release gate", launch: true });
-
   for (const [state, exclusion_reason] of [["hold_excluded", "hold label: hold"], ["source_excluded", "Excluded by label: hold"]]) {
     surface.applySchedulerInbox([{ issue: { number: 45 }, state, exclusion_reason }]);
     assert.match(reasonOf(row(45)), /This exclusion was reported by an older monitor\. Refresh to confirm queue membership\./);

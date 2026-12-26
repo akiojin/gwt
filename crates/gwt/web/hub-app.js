@@ -693,7 +693,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
       socket.send(JSON.stringify(message));
       return "sent";
     }
-    if (["confirm_close_project", "cancel_close_project", "preview_close_project", "load_home_conversation", "home_pm_send", "home_answer_decision", "home_defer_decision",
+    if (["confirm_close_project", "cancel_close_project", "preview_close_project", "load_home_conversation", "home_pm_send", "home_answer_decision", "home_defer_decision", "home_reopen_decision",
       "load_today", "home_message_move", "home_message_cancel",
       "get_first_run_setup", "save_first_run_setup", "get_setup_checks", "start_first_run_setup", "github_apps"].includes(message.kind)) return "unavailable";
     queued.push(message);
@@ -762,7 +762,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
       }
       picker.connectionLost();
       queued = queued.filter(({ kind }) =>
-        !["open_project_dialog", "select_clone_project_parent", "clone_project_start", "load_home_conversation", "home_pm_send", "home_answer_decision", "home_defer_decision", "load_today", "home_message_move", "home_message_cancel"].includes(kind));
+        !["open_project_dialog", "select_clone_project_parent", "clone_project_start", "load_home_conversation", "home_pm_send", "home_answer_decision", "home_defer_decision", "home_reopen_decision", "load_today", "home_message_move", "home_message_cancel"].includes(kind));
       reconnectTimer = win.setTimeout(connect, 1000);
     });
   }
