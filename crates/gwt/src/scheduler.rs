@@ -34,12 +34,17 @@ pub use launch_reservation::{
     LaunchReservation, LaunchReservationClaim, LaunchReservationStatus,
 };
 pub(crate) use launch_reservation::{LaunchDecision, LaunchInstruction, LaunchReservationFacts};
+mod incident;
 mod person_pause;
 mod person_stop;
 mod schedule;
 mod switch;
 mod switch_checkpoint;
 mod task_stop;
+pub use incident::{
+    change_project_incident, ClosedIncident, IncidentAction, IncidentFollowUp, IncidentSeverity,
+    ProjectIncident, ProjectIncidents,
+};
 pub use person_pause::{PersonPause, PersonPauseReading};
 pub use person_stop::{stop_project_for_person, PersonStops};
 pub use schedule::{
@@ -1222,6 +1227,9 @@ pub struct SchedulerPrefs {
     /// What a person turned off on the screen; only a person turns it on again.
     #[serde(default, skip_serializing_if = "PersonStops::is_empty")]
     pub person_stops: PersonStops,
+    /// What is broken for the project's users, and what was before it.
+    #[serde(default, skip_serializing_if = "ProjectIncidents::is_empty")]
+    pub incidents: ProjectIncidents,
     /// Issue #8950: explicit launch instructions and the Session each opened.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub launch_reservations: Vec<LaunchReservation>,
@@ -1652,6 +1660,7 @@ impl Default for SchedulerPrefs {
             agent_switch_intents: BTreeMap::new(),
             task_stops: BTreeMap::new(),
             person_stops: PersonStops::default(),
+            incidents: ProjectIncidents::default(),
             launch_reservations: Vec::new(),
             schema_version: SCHEDULER_PREFS_SCHEMA_VERSION,
             enabled: false,
@@ -4793,6 +4802,9 @@ pub struct SchedulerStatusView {
     /// What a person turned off, and when.
     #[serde(default, skip_serializing_if = "PersonStops::is_empty")]
     pub person_stops: PersonStops,
+    /// What is broken for the project's users while new starts may wait.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incident: Option<ProjectIncident>,
     /// Distinct Issues requiring a human response in the current observation.
     /// Missing on older publishers and null when coverage is unavailable.
     #[serde(default)]
@@ -5311,6 +5323,8 @@ pub enum SchedulerStallReason {
     MaxActiveSaturated,
     /// Every queued Issue is waiting out its retry backoff.
     RetryBackoff,
+    /// Something of the project is broken, and new starts wait for its end.
+    Incident,
     QueueEmpty,
     /// No live monitor answered, or it predates this field.
     Unknown,
@@ -6186,6 +6200,8 @@ pub struct SchedulerState {
     task_stops: BTreeMap<u64, TaskStopRecord>,
     #[serde(default, skip_serializing_if = "PersonStops::is_empty")]
     person_stops: PersonStops,
+    #[serde(default, skip_serializing_if = "ProjectIncidents::is_empty")]
+    incidents: ProjectIncidents,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     launch_reservations: Vec<LaunchReservation>,
     /// Waiting launches this process already offered to the GUI.
@@ -10081,6 +10097,7 @@ impl SchedulerState {
             agent_switch_intents: BTreeMap::new(),
             task_stops: BTreeMap::new(),
             person_stops: PersonStops::default(),
+            incidents: ProjectIncidents::default(),
             launch_reservations: Vec::new(),
             offered_launch_reservations: BTreeSet::new(),
             agent_schedule_source: None,
@@ -10235,6 +10252,7 @@ impl SchedulerState {
         state.agent_switch_intents = prefs.agent_switch_intents.clone();
         state.task_stops = prefs.task_stops.clone();
         state.person_stops = prefs.person_stops.clone();
+        state.incidents = prefs.incidents.clone();
         state.launch_reservations = prefs.launch_reservations.clone();
         state.max_active_agents_mode = prefs.max_active_agents_mode;
         state.max_active_last_change = prefs.max_active_last_change.clone();
@@ -10426,6 +10444,7 @@ impl SchedulerState {
             agent_switch_intents: self.agent_switch_intents.clone(),
             task_stops: self.kept_task_stops(),
             person_stops: self.person_stops.clone(),
+            incidents: self.incidents.clone(),
             launch_reservations: self.launch_reservations.clone(),
             schema_version: if self.agent_registry_revision.is_some() {
                 2
@@ -14430,6 +14449,7 @@ impl SchedulerState {
         self.agent_switch_intents = disk.agent_switch_intents.clone();
         self.task_stops = disk.task_stops.clone();
         self.person_stops = disk.person_stops.clone();
+        self.incidents = disk.incidents.clone();
         self.launch_reservations = disk.launch_reservations.clone();
         // SPEC #3914 FR-012: the pool has no daemon control of its own for
         // GUI saves, so disk owns it; a stale in-memory copy must not shrink it.
@@ -17800,7 +17820,12 @@ impl SchedulerState {
             return None;
         }
         if candidates.is_empty() {
-            return Some(Reason::QueueEmpty);
+            let held = |number: &u64| self.incident_holding(*number).is_some();
+            return Some(if self.queue.iter().any(held) {
+                Reason::Incident
+            } else {
+                Reason::QueueEmpty
+            });
         }
         if !candidates
             .iter()
@@ -17818,7 +17843,10 @@ impl SchedulerState {
         use SchedulerStallReason as Reason;
         let reason = self.stall_reason_at(now)?;
         let max_active = self.effective_max_active_agents();
-        if matches!(reason, Reason::Disabled | Reason::Unknown)
+        if matches!(
+            reason,
+            Reason::Disabled | Reason::Incident | Reason::Unknown
+        )
             || (reason == Reason::MaxActiveSaturated && max_active > 0)
         {
             return None;
@@ -18177,6 +18205,7 @@ impl SchedulerState {
             drain: self.project_drain(),
             task_stops: self.task_stop_views(),
             person_stops: self.person_stops.clone(),
+            incident: self.incidents.open.clone(),
             needs_human_count,
             decision_waits: self.decision_waits(),
             max_active_agents: self.effective_max_active_agents(),
@@ -18965,6 +18994,7 @@ impl SchedulerState {
         let queued = self
             .queue
             .iter()
+            .filter(|issue_number| self.incident_holding(**issue_number).is_none())
             .filter(|issue_number| !self.open_pr_launch_held(**issue_number))
             .filter(|issue_number| self.scan_dependency_exclusion(**issue_number).is_none())
             .filter(|issue_number| {
@@ -18975,6 +19005,7 @@ impl SchedulerState {
         let held = self
             .failed_issues
             .keys()
+            .filter(|issue_number| self.incident_holding(**issue_number).is_none())
             .filter(|issue_number| !self.open_pr_launch_held(**issue_number))
             .filter(|issue_number| self.scan_dependency_exclusion(**issue_number).is_none())
             .filter(|issue_number| {
@@ -20388,6 +20419,7 @@ impl SchedulerState {
                     || self.delivered_verification_launch_held(*issue_number)
                     || self.open_pr_launch_held(*issue_number)
                     || self.launch_source_exclusion(*issue_number).is_some()
+                    || self.incident_holding(*issue_number).is_some()
                     || self.scan_dependency_exclusion(*issue_number).is_some()
                     || self.agent_schedule_launch_exclusion(*issue_number).is_some()
         )
@@ -21219,6 +21251,9 @@ impl SchedulerState {
         if self.delivered_verification_launch_held(issue_number) {
             return Some(DELIVERED_VERIFICATION_HOLD_REASON.into());
         }
+        if let Some(reason) = self.incident_exclusion(issue_number) {
+            return Some(reason);
+        }
         self.agent_schedule_launch_exclusion(issue_number)
             .map(|reason| format!("schedule admission: {reason}"))
     }
@@ -21239,7 +21274,10 @@ impl SchedulerState {
         {
             return false;
         }
-        if !review_dispatch && self.agent_schedule_launch_exclusion(issue_number).is_some() {
+        if !review_dispatch
+            && (self.incident_holding(issue_number).is_some()
+                || self.agent_schedule_launch_exclusion(issue_number).is_some())
+        {
             return false;
         }
         let max_active = self.effective_max_active_agents();
@@ -24021,6 +24059,9 @@ impl SchedulerState {
                 "merged source is awaiting a passing independent evidence review".to_string(),
             );
         }
+        if let Some(reason) = self.incident_exclusion(issue_number) {
+            reasons.push(reason);
+        }
         if let Some(reason) = self.agent_schedule_launch_exclusion_in(prefs, issue_number) {
             reasons.push(reason);
         }
@@ -24490,6 +24531,7 @@ impl SchedulerState {
         while let Some(request) = self.pending_launches.pop_front() {
             if requests.len() < capacity
                 && self.launch_source_exclusion(request.issue_number).is_none()
+                && self.incident_holding(request.issue_number).is_none()
                 && self
                     .launch_dependency_exclusion(request.issue_number)
                     .is_none()
@@ -25243,6 +25285,7 @@ impl SchedulerState {
                     && !self.launch_admission_is_held_at(now)
                     && self.retry_ready_for_saved_profile(issue_number, now)
                     && self.launch_source_exclusion(issue_number).is_none()
+                    && self.incident_holding(issue_number).is_none()
                     && self.scan_dependency_exclusion(issue_number).is_none()
                     && (self.saved_switch_resume(issue_number).is_none()
                         || self.agent_schedule_launch_exclusion(issue_number).is_none())

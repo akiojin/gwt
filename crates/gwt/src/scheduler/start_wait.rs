@@ -35,6 +35,8 @@ pub enum IssueStartWaitCode {
     Unassigned,
     /// Starting by itself is off for the project.
     AutoStartStopped,
+    /// Something of the project is broken, and new starts wait for its end.
+    Incident,
     /// The project window is not open.
     WindowClosed,
     /// The project has no agent settings.
@@ -486,6 +488,12 @@ impl SchedulerState {
             waits.push(IssueStartWait::new(
                 Code::WindowClosed,
                 "Open the project to start tasks.",
+            ));
+        }
+        if let Some(incident) = self.incident_holding(number) {
+            waits.push(IssueStartWait::new(
+                Code::Incident,
+                incident.start_wait_sentence(),
             ));
         }
         if !self.has_launch_profile() {

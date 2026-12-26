@@ -378,6 +378,10 @@ pub(super) fn run_with_data<E: CliEnv>(
             project_root,
             action,
         } => run_monitor_start_gate(env, project_root.as_deref(), action, out)?,
+        IssueCommand::MonitorIncident {
+            project_root,
+            action,
+        } => run_monitor_incident(env, project_root.as_deref(), action, out)?,
         IssueCommand::MonitorAssignment {
             project_root,
             action,
@@ -1087,6 +1091,9 @@ fn run_monitor_status<E: CliEnv>(
             .map_err(io_as_api_error)?;
     if !prefs.person_stops.is_empty() {
         output["person_stops"] = serde_json::json!(prefs.person_stops);
+    }
+    if let Some(incident) = &prefs.incidents.open {
+        output["incident"] = serde_json::json!(incident);
     }
     output["delivery_limits"] = serde_json::json!(crate::scheduler::DeliveryLimitsView::of(
         &prefs.autonomous_tuning
@@ -1950,6 +1957,29 @@ fn run_monitor_start_gate<E: CliEnv>(
     Ok(0)
 }
 
+fn run_monitor_incident<E: CliEnv>(
+    env: &E,
+    project_root: Option<&Path>,
+    action: crate::scheduler::IncidentAction,
+    out: &mut String,
+) -> Result<i32, SpecOpsError> {
+    let root = scheduler_project_root(env, project_root)?;
+    let changes = action != crate::scheduler::IncidentAction::Read;
+    let incidents =
+        crate::scheduler::change_project_incident(&root, action).map_err(io_as_api_error)?;
+    let mut reply = serde_json::json!({"open": incidents.open, "closed": incidents.closed});
+    if changes {
+        // The next scan takes it from the settings, also when this one is not
+        // delivered.
+        let delivery = scheduler_scan_delivery(request_immediate_monitor_scan(&root));
+        reply["scan_requested"] = delivery.scan_requested.into();
+        reply["scan_error"] = serde_json::json!(delivery.scan_error);
+    }
+    out.push_str(&reply.to_string());
+    out.push('\n');
+    Ok(0)
+}
+
 fn run_monitor_assignment<E: CliEnv>(
     env: &E,
     project_root: Option<&Path>,
@@ -2318,6 +2348,16 @@ fn scheduling_operation(cmd: &IssueCommand) -> Option<(Option<&Path>, &'static s
             }
             StartGateAction::AskAboutOutsideIssue { .. } => {
                 (project_root, "issue.monitor.outside_issue.ask")
+            }
+        },
+        IssueCommand::MonitorIncident {
+            project_root,
+            action,
+        } => match action {
+            crate::scheduler::IncidentAction::Read => return None,
+            crate::scheduler::IncidentAction::Open(_) => (project_root, "scheduler.incident.open"),
+            crate::scheduler::IncidentAction::Close { .. } => {
+                (project_root, "scheduler.incident.close")
             }
         },
         _ => return None,
@@ -14904,6 +14944,25 @@ mod tests {
                     delivery_id: failover.1,
                     window_id: failover.2,
                 },
+                IssueCommand::MonitorIncident {
+                    project_root: None,
+                    action: crate::scheduler::IncidentAction::Open(
+                        serde_json::from_value(serde_json::json!({
+                            "severity": "critical",
+                            "what": "Nobody can sign in.",
+                            "owner": "PM",
+                            "ends_when": "a sign-in works",
+                        }))
+                        .unwrap(),
+                    ),
+                },
+                IssueCommand::MonitorIncident {
+                    project_root: None,
+                    action: crate::scheduler::IncidentAction::Close {
+                        outcome: "The old key was put back.".into(),
+                        follow_up: crate::scheduler::IncidentFollowUp::Issue(7),
+                    },
+                },
                 IssueCommand::MonitorStopAfterSave {
                     project_root: None,
                     number: 42,
@@ -19998,6 +20057,54 @@ command = "my-agent-cli"
             status["person_stops"],
             serde_json::json!({"project": "2026-12-26T00:00:00Z", "automatic": "2026-12-26T00:00:00Z"})
         );
+    }
+
+    /// pm-agent AC-145: an open incident is in the status, and its end leaves
+    /// what comes after it.
+    #[test]
+    fn an_open_incident_is_in_the_status_until_it_is_closed() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tmp = TempDir::new().unwrap();
+        let _home = ScopedGwtHome::set(tmp.path().join("home"));
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let mut env = crate::cli::TestEnv::new(repo);
+        let mut ask = |command: IssueCommand| {
+            let mut out = String::new();
+            assert_eq!(run(&mut env, command, &mut out).unwrap(), 0);
+            serde_json::from_str::<serde_json::Value>(out.trim()).unwrap()
+        };
+        let incident = |action| IssueCommand::MonitorIncident {
+            project_root: None,
+            action,
+        };
+        let opened = ask(incident(crate::scheduler::IncidentAction::Open(
+            serde_json::from_value(serde_json::json!({
+                "severity": "major",
+                "what": "Nobody can sign in.",
+                "owner": "PM",
+                "ends_when": "a sign-in works",
+                "fix_issues": [7],
+            }))
+            .unwrap(),
+        )));
+        assert_eq!(opened["scan_requested"], false, "no scheduler runs here");
+        let status = || IssueCommand::MonitorStatus { project_root: None };
+        assert_eq!(ask(status())["incident"], opened["open"]);
+        let closed = ask(incident(crate::scheduler::IncidentAction::Close {
+            outcome: "The old key was put back.".into(),
+            follow_up: crate::scheduler::IncidentFollowUp::Issue(9),
+        }));
+        assert_eq!(closed["open"], serde_json::Value::Null);
+        assert_eq!(closed["closed"][0]["follow_up"]["issue"], 9);
+        assert_eq!(closed["closed"][0]["what"], "Nobody can sign in.");
+        assert_eq!(
+            ask(incident(crate::scheduler::IncidentAction::Read))["closed"],
+            closed["closed"]
+        );
+        assert!(ask(status()).get("incident").is_none());
     }
 
     /// The agent that parked a question, or any other one, does not settle it.
