@@ -278,6 +278,37 @@ fn deleting_a_server_takes_its_key_along() {
     ));
 }
 
+/// hermes-llm-endpoint-selection AC-6: gwt keeps the servers in a file of its
+/// own, and the settings Hermes has of the person are only read.
+#[test]
+fn a_server_comes_changes_and_goes_without_touching_the_settings_of_hermes() {
+    let home = tempfile::tempdir().expect("home");
+    let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+    let own = home.path().join(".hermes");
+    let text = "# mine\nmodel:\n  provider: custom:desk\ncustom_providers:\n\
+                \x20 - {name: desk, base_url: 'http://127.0.0.1:1/v1'}\n";
+    fs::create_dir_all(&own).unwrap();
+    fs::write(own.join("config.yaml"), text).unwrap();
+    let unchanged = |step: &str| {
+        let now = fs::read_to_string(own.join("config.yaml")).unwrap();
+        assert_eq!(now, text, "{step}");
+        assert_eq!(fs::read_dir(&own).unwrap().count(), 1, "{step}");
+    };
+    let keys = Keys::default();
+    let (address, _) = server(open_server());
+
+    let id = add(&keys, &new(&address, Some(KEY))).expect("add").id;
+    unchanged("add");
+    choose_model(&id, "large").expect("choose");
+    rename(&id, "Desk").expect("rename");
+    set_key(&keys, &id, None).expect("remove the key");
+    refresh(&keys, &id).expect("refresh");
+    unchanged("edit");
+    delete(&keys, &id).expect("delete");
+    assert!(list().expect("list").is_empty());
+    unchanged("delete");
+}
+
 #[test]
 fn each_format_opens_the_tools_that_speak_it() {
     assert_eq!(tools_for(&[]), [""; 0]);

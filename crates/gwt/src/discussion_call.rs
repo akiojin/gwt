@@ -360,4 +360,60 @@ mod tests {
         assert!(look(Some("../elsewhere")).is_none());
         assert!(look(None).is_none());
     }
+
+    /// multi-agent-discussion-mode AC-022.
+    #[test]
+    fn findings_and_instructions_of_a_discussion_call_only_the_agent_they_name() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let worktree = tempfile::tempdir().unwrap();
+        crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        let [named, other] = [41, 42].map(|issue| {
+            let mut session = Session::new(
+                worktree.path(),
+                format!("work/issue-{issue}"),
+                AgentId::ClaudeCode,
+            );
+            session.linked_issue_number = Some(issue);
+            session.save(&sessions).unwrap();
+            session
+        });
+        let post = |kind, parent: Option<&BoardEntry>, names: bool, act| {
+            let mut entry = BoardEntry::new(
+                AuthorKind::Agent,
+                "codex",
+                kind,
+                "The second folder holds it; measure it again.",
+                None,
+                parent.map(|it| it.id.clone()),
+                vec![],
+                vec![],
+            );
+            entry.discussion = act;
+            if names {
+                entry.mentions = vec![format!("session:{}", named.id).parse().unwrap()];
+            }
+            post_entry(worktree.path(), entry.clone()).unwrap();
+            entry
+        };
+        let question = post(
+            BoardEntryKind::Question,
+            None,
+            true,
+            Some(BoardDiscussionAct::AskQuestion),
+        );
+        post(BoardEntryKind::Impact, Some(&question), false, None);
+        let instruction = post(BoardEntryKind::Request, Some(&question), true, None);
+
+        let store = coordination::load_discussion_store(worktree.path()).unwrap();
+        assert_eq!(
+            waiting_for(&store, &named)[0].called_by_entry,
+            instruction.id
+        );
+        assert!(look(Some(&named.id)).is_some());
+        assert!(waiting_for(&store, &other).is_empty());
+        assert_eq!(look(Some(&other.id)), None);
+        assert_eq!(holds_stop(Some(&other.id)), None);
+    }
 }

@@ -1655,6 +1655,87 @@ fn app_runtime_scheduler_auto_launch_prefers_saved_profile() {
     );
 }
 
+/// launch-profile-candidate-pool AC-019, and the tool of AC-011: whichever tool
+/// did the work, its review starts on the other one.
+#[test]
+fn a_review_starts_on_another_tool_than_the_work_it_reviews() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    // Without a list of Codex's own, the models that ship with gwt count.
+    let _codex_home = ScopedEnvOverride::set("CODEX_HOME", temp.path().join("codex-home"));
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).expect("create repo");
+    init_repo_with_initial_commit(&repo);
+    gwt::execution_environments::ensure_accounts(&["codex".into(), "claude".into()]).unwrap();
+
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let (spawner, _never_run) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let mut agent_options = sample_agent_options();
+    agent_options.push(gwt::AgentOption {
+        id: "claude".to_string(),
+        name: "Claude Code".to_string(),
+        available: true,
+        installed_version: Some("latest".to_string()),
+        custom_agent: None,
+    });
+    runtime.launch_wizard_cache =
+        LaunchWizardMemoryCache::load_with_agent_options(&runtime.sessions_dir, agent_options);
+    gwt::agent_names::mutate_project_roster(
+        &repo,
+        &runtime.sessions_dir,
+        gwt::agent_names::AgentRosterAction::Resize { size: 2 },
+        None,
+    )
+    .unwrap();
+    let started = |issue: u64, tool: &str| {
+        serde_json::json!({
+            "issue_number": issue, "at": "2026-12-25T01:00:00Z", "event": "started", "tool": tool,
+        })
+        .to_string()
+    };
+    fs::write(
+        gwt::scheduler_prefs_path_for_repo_path(&repo).with_file_name("work-results.jsonl"),
+        [started(41, "codex"), started(42, "claude")].join("\n"),
+    )
+    .unwrap();
+    let reviewed_sha = git_stdout(&repo, &["rev-parse", "HEAD"]);
+
+    for (issue_number, reviewer) in [(41, "claude"), (42, "codex")] {
+        let events = runtime.auto_dispatch_scheduler_review_events_for_project(
+            &repo,
+            gwt::AutonomousReviewDispatch {
+                issue_number,
+                pr_number: issue_number + 100,
+                reviewed_sha: reviewed_sha.clone(),
+                required_criteria: vec!["AC-1".to_string()],
+                criterion_texts: Vec::new(),
+                diff: "diff --git a/x b/x".to_string(),
+                merged_evidence: None,
+                linked_issue_kind: LinkedIssueKind::Issue,
+                slice: None,
+                design: None,
+            },
+        );
+        let review = runtime.tabs[0]
+            .workspace
+            .persisted()
+            .windows
+            .iter()
+            .find(|window| window.linked_issue_number == Some(issue_number))
+            .unwrap_or_else(|| panic!("the review of #{issue_number} starts: {events:?}"));
+        assert_eq!(
+            review.agent_id.as_deref(),
+            Some(reviewer),
+            "the reviewer of #{issue_number}"
+        );
+    }
+}
+
 #[test]
 fn app_runtime_scheduler_does_not_force_a_held_head() {
     let _env_lock = env_test_lock()

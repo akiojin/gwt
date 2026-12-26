@@ -1243,6 +1243,177 @@ mod tests {
         assert_eq!(stage(), None);
     }
 
+    /// developer-mode AC-002: the same requests, with nothing recorded, with
+    /// the detail stage, and with a capture on top of it.
+    #[test]
+    fn requests_are_answered_and_sent_the_same_whether_it_is_on_or_off() {
+        use gwt_github::{
+            client::{FetchResult, IssueClient},
+            IssueNumber,
+        };
+        let work = |stage: Option<Stage>| {
+            let fixture = Fixture::new();
+            if stage.is_some() {
+                set_enabled(true).unwrap();
+            }
+            if stage == Some(Stage::Capture) {
+                start_capture(CaptureScope::All, 60).unwrap();
+            }
+            assert_eq!(super::stage(), stage);
+            let recorded = status().recorded;
+
+            let repo = fixture.home.path().join("repo");
+            std::fs::create_dir_all(&repo).unwrap();
+            for args in [
+                vec!["init", "--quiet"],
+                vec![
+                    "remote",
+                    "add",
+                    "origin",
+                    "https://github.com/example/repo.git",
+                ],
+            ] {
+                let git = gwt_core::test_support::fixture_git_command(&repo)
+                    .args(args)
+                    .status();
+                assert!(git.unwrap().success());
+            }
+            let mut env = crate::cli::TestEnv::new(repo.clone());
+            let mut ask = |operation: &str, params: serde_json::Value| {
+                env.stdin = serde_json::json!({
+                    "schema_version": 1,
+                    "operation": operation,
+                    "params": params,
+                })
+                .to_string();
+                env.stdout.clear();
+                let code = crate::cli::dispatch(&mut env, &["gwtd".to_string()]);
+                assert_eq!(
+                    code,
+                    0,
+                    "{operation}: {:?}",
+                    String::from_utf8(env.stderr.clone())
+                );
+                // The rest of an answer names the home, and each run has its own.
+                let answer: serde_json::Value = serde_json::from_slice(&env.stdout).unwrap();
+                [answer["output"].clone(), answer["data"].clone()]
+            };
+            let mut answers = Vec::new();
+            for title in ["Login fails", "Logo is old"] {
+                let issue = serde_json::json!({ "title": title, "body": "See above." });
+                answers.push(ask("issue.create", issue));
+            }
+            let edit = serde_json::json!({ "number": 1, "body": "A cookie expired." });
+            answers.push(ask("issue.edit", edit));
+            // Its answer has the time in it; the queue it leaves is compared.
+            let order = serde_json::json!({ "numbers": [2, 1] });
+            ask("scheduler.queue.push", order);
+            let view = serde_json::json!({ "number": 1, "refresh": true });
+            answers.push(ask("issue.view", view));
+
+            let taken = status().recorded - recorded;
+            assert_eq!(taken > 0, stage.is_some(), "{taken} records");
+            let issues = [1, 2].map(|number| {
+                let FetchResult::Updated(issue) =
+                    env.client.fetch(IssueNumber(number), None).unwrap()
+                else {
+                    panic!("a fresh fetch");
+                };
+                (issue.title, issue.body, issue.labels)
+            });
+            let queue: Vec<_> =
+                crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(&repo))
+                    .unwrap()
+                    .terminal_queues[&crate::process::current_hostname()]
+                    .entries
+                    .iter()
+                    .map(|entry| entry.number)
+                    .collect();
+            (answers, queue, env.client.call_log(), issues)
+        };
+        let off = work(None);
+        assert_eq!(off.1.len(), 2, "both wait in the queue");
+        for stage in [Stage::Detail, Stage::Capture] {
+            assert_eq!(work(Some(stage)), off, "{stage:?}");
+        }
+    }
+
+    /// developer-mode AC-011 (FR-013). The whole traffic of a child process
+    /// goes to a proxy of this test, so any connection it opens is seen.
+    #[test]
+    fn nothing_leaves_this_computer_while_records_are_taken_and_saved() {
+        use std::{
+            io::{BufRead, BufReader},
+            net::{TcpListener, TcpStream},
+        };
+        const TEST: &str = "perf::developer::tests::\
+            nothing_leaves_this_computer_while_records_are_taken_and_saved";
+        const CHILD: &str = "GWT_DEVELOPER_MODE_TRAFFIC_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let _fixture = Fixture::new();
+            let ask = |request| {
+                let reply = answer(request);
+                assert_eq!(reply.error, None);
+                reply.document
+            };
+            let scope = CaptureScope::All;
+            ask(Request::SetEnabled { enabled: true });
+            ask(Request::ReserveNextStart { scope: Some(scope) });
+            ask(Request::StartCapture { scope, seconds: 60 });
+            drop(RouteTimer::start(PerfRoute::Search));
+            record_operation("issue.view", Duration::from_secs(1));
+            record_event("Frontend", Duration::ZERO);
+            record_sent(&SentLedger::default(), "status", None, "text", 4);
+            ask(Request::StopCapture);
+            let document = ask(Request::Document).unwrap();
+            assert_eq!(document.lines().count(), 5, "{document}");
+            ask(Request::DiscardCapture);
+            ask(Request::SetEnabled { enabled: false });
+            return;
+        }
+
+        const DONE: &str = "done\n";
+        let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = proxy.local_addr().unwrap();
+        let seen = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            loop {
+                let (stream, _) = proxy.accept().unwrap();
+                let mut request = String::new();
+                let _ = BufReader::new(stream).read_line(&mut request);
+                if request == DONE {
+                    return requests;
+                }
+                requests.push(request);
+            }
+        });
+        let mut child = gwt_core::process::hidden_command(std::env::current_exe().unwrap());
+        child
+            .args(["--exact", TEST, "--nocapture"])
+            .env(CHILD, "1")
+            // `gh` may start: its connection ends at the proxy too.
+            .env("GWT_TEST_GH_SANDBOX", "1")
+            .env_remove("NO_PROXY")
+            .env_remove("no_proxy");
+        for scheme in ["HTTP", "HTTPS", "ALL"] {
+            let name = format!("{scheme}_PROXY");
+            child.env(name.to_lowercase(), format!("http://{address}"));
+            child.env(name, format!("http://{address}"));
+        }
+        let output = child.output().unwrap();
+        TcpStream::connect(address)
+            .unwrap()
+            .write_all(DONE.as_bytes())
+            .unwrap();
+        assert_eq!(seen.join().unwrap(), Vec::<String>::new());
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
     #[test]
     fn no_record_holds_text_that_came_from_outside_the_source() {
         const SECRET: &str = "ghp_developerModeSecret0123456789";
