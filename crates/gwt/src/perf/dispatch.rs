@@ -572,7 +572,7 @@ mod tests {
                 .filter_map(|file| std::fs::read_to_string(file.path()).ok())
                 .flat_map(|text| {
                     text.lines()
-                        .filter_map(|line| serde_json::from_str(line).ok())
+                        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
                         .collect::<Vec<_>>()
                 })
                 .collect();
