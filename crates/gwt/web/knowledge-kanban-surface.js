@@ -3303,20 +3303,6 @@ export function createKnowledgeKanbanSurface({
         syncIssueWindowErrorReport(windowId, state);
       }
 
-      // A failed load is not "no items", so an error says nothing here.
-      function knowledgeLoadingText(state) {
-        if (state.error) return "";
-        if (state.loading) {
-          if (state.loadSlow) return "Loading cache-backed work items (taking longer than usual)";
-          return state.refreshing && state.entries.length > 0
-            ? "Refreshing cached work items" : "Loading cache-backed work items";
-        }
-        if (state.entries.length === 0 && !state.searching) {
-          return state.emptyMessage || "No cached work items";
-        }
-        return "";
-      }
-
       function canonicalQueuedKnowledgeEntries(state) {
         if (Array.isArray(schedulerModel.read().status.terminal_queue)) return schedulerModel.read().status.terminal_queue;
         const source = Array.isArray(state.baseEntries) && state.baseEntries.length > 0
@@ -3607,11 +3593,12 @@ export function createKnowledgeKanbanSurface({
         for (const number of state.queueSelection) if (!movable.has(number)) state.queueSelection.delete(number);
         const queue = canonicalQueuedKnowledgeEntries(state).map(entry => entry.number);
         const themes = issueThemes(), { status, statusObserved } = schedulerModel.read();
+        const unread = state.loading && !tasks.length && knowledgeEntriesAreEmpty(state);
         const split = state.viewMode === "split";
         const loose = looseWork({ windows, filter: state.issueListFilter, query: state.query, toolOf: data => windowRoleBadgeLabel?.(data) || data.agent_id, issueOf: windowIssue });
         const list = tasksView({ tasks, themes: themes.themes, filter: state.issueListFilter, query: state.query, closed: all.length - entries.length,
           picked: state.queueSelection, folds: state.taskFolds, shown: state.tasksShown,
-          ready: !state.loading && !state.error, searchGap: state.semanticGap });
+          ready: !state.loading && !state.error, unread, searchGap: state.semanticGap });
         const left = split || state.query.trim() || !["open", "active"].includes(state.issueListFilter) ? null : notResumedView({ tasks, windows, issueOf: windowIssue,
           left: windowCatalogModel?.read().catalog.appState.tabs.flatMap(tab => tab.workspace?.not_resumed || []),
           busy: isKnowledgeRelatedResumePending, shown: state.tasksShown.left });
@@ -3622,7 +3609,8 @@ export function createKnowledgeKanbanSurface({
           held: heldOffer(state),
           otherNames: statusObserved ? otherNameNotes(status.queued_under_other_names) : [],
           failure: state.error ? "The tasks could not be read · Details" : "",
-          progress: state.loading && state.loadSlow && knowledgeEntriesAreEmpty(state) ? knowledgeLoadingText(state) : "",
+          // Nothing was read yet, so there is nothing to count and nothing is "empty".
+          progress: !unread ? "" : state.loadSlow ? "Reading the tasks is taking longer than usual." : "Reading the tasks…",
           themeNote: themes.truncated && !list.list && list.sections.length ? "This repository has more open issues than one read covers, so some themes may be missing." : "",
           reloaded: state.refreshedAt ? `Last read ${formatRefreshedTime(state.refreshedAt)}` : "",
           reloading: !state.refreshEnabled || (state.loading && !knowledgeEntriesAreEmpty(state)),
@@ -3660,6 +3648,7 @@ export function createKnowledgeKanbanSurface({
           },
           openFailure: () => openNotice(issueWindowErrorKey(windowId),
             () => reportSurfaceError({ key: issueWindowErrorKey(windowId), title: "Tasks", message: state.error })),
+          retry: () => { requestKnowledgeBridge(windowId, state.kind); renderKnowledgeBridge(windowId); },
           reload: () => { requestKnowledgeBridge(windowId, state.kind, true); renderKnowledgeBridge(windowId); },
           search: query => { state.query = query; state.tasksShown = {}; scheduleKnowledgeSearch(windowId, state.kind); },
           loadFinished: finishedWork.load,

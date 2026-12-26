@@ -18350,6 +18350,7 @@ const COPY = {
   resuming: "Resuming…",
   putBack: "Put it back in the queue",
   reload: "Read from GitHub again",
+  again: "Try again",
   back: "Tasks",
   theme: "View theme",
   clear: "Clear",
@@ -18734,7 +18735,11 @@ function List({ view, selected, actions }) {
     ] }, note.name)),
     view.selection ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(SelectionBar, { selection: view.selection, actions: act }) : null,
     view.failure ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "task-link", "data-action": "load-failure", "data-tone": "blocked", "aria-haspopup": "dialog", onClick: actions.openFailure, children: view.failure }) : null,
-    view.progress ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-note", role: "status", children: view.progress }) : null,
+    view.failure ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-note", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "task-link", "data-action": "load-again", onClick: actions.retry, children: COPY.again }) }) : null,
+    view.progress ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-note", role: "status", children: view.progress }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "task-section task-unread", "aria-hidden": "true", children: [70, 52, 63, 45].map((width) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { style: { width: `${width}%` } }, width)) })
+    ] }) : null,
     view.searchNote ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-note issue-search-gap", role: "status", children: view.searchNote }) : null,
     view.themeNote ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-note", children: view.themeNote }) : null,
     view.notResumed ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(NotResumed, { view: view.notResumed, actions }) : null,

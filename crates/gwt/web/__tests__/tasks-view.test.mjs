@@ -121,3 +121,9 @@ test("agents that did not go on are one line for each task, with only the ways o
   assert.equal(view({ left: [] }), null);
   assert.equal(view({ left: left.slice(0, 1) }).title, "1 task did not go on when gwt was opened again");
 });
+
+test("before the tasks were read, nothing is counted and nothing is called empty (FR-079)", () => {
+  const view = tasksView({ tasks: [], themes: [theme(70, [1])], unread: true, ready: false });
+  assert.deepEqual(view.filters.map(({ label, count }) => [label, count]), [["All", "—"], ["Active", "—"], ["Queued", "—"], ["Finished", null]]);
+  assert.deepEqual([view.list, view.sections, view.empty], [null, [], null]);
+});

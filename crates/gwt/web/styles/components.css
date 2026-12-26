@@ -1291,6 +1291,9 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 .task-rows > .knowledge-row { content-visibility: auto; contain-intrinsic-size: auto 46px; }
 .knowledge-row[data-selected] { background: var(--color-accent-soft); }
 
+/* The shape of the rows that are still being read. */
+.task-unread { display: grid; gap: var(--space-6); padding: var(--space-4); }
+.task-unread span { height: 10px; border-radius: var(--radius-sm); background: var(--color-surface-elevated); }
 .task-terminal { flex-wrap: wrap; align-items: center; gap: var(--space-2); min-height: 46px; padding: var(--space-2) var(--space-4); }
 .task-terminal .task-row__text { flex: 1 1 200px; }
 .task-left__ways { display: flex; flex-wrap: wrap; gap: var(--space-2); }

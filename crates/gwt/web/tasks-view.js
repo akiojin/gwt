@@ -95,15 +95,16 @@ function emptyView({ query, filter, total, closed, searchGap }) {
 }
 
 export function tasksView({ tasks, themes = [], filter = "open", query = "", picked = new Set(),
-  folds = {}, shown = {}, closed = 0, ready = true, searchGap = "" }) {
+  folds = {}, shown = {}, closed = 0, ready = true, unread = false, searchGap = "" }) {
   const themeNumbers = new Set(themes.map(theme => theme.number));
   const listed = tasks.filter(task => !themeNumbers.has(task.number)).sort(byRank);
   const count = key => {
     const { groups } = FILTERS.find(item => item.key === key);
-    return groups && listed.filter(task => groups.includes(task.group)).length;
+    return groups && (unread ? "—" : listed.filter(task => groups.includes(task.group)).length);
   };
   const filters = FILTERS.map(({ key, label, optional }) => ({ key, label, count: count(key), current: key === filter, optional }))
     .filter(item => !item.optional || item.count || item.current).map(({ optional, ...item }) => item);
+  if (unread && filter !== "finished") return { filters: filters.filter(item => item.key !== "unqueued" || item.current), list: null, sections: [], searchNote: "", empty: null };
   if (filter === "finished") return { filters, list: null, sections: [], searchNote: "", empty: null };
   const text = query.trim();
   const inFilter = listed.filter(task => FILTERS.find(item => item.key === filter).groups.includes(task.group));

@@ -458,6 +458,21 @@ test("a task opens on GitHub once its Issue was read, wherever the repository is
   assert.equal(page.action("open-on-github").getAttribute("href"), "https://github.com/o/r/issues/1");
 });
 
+test("while the tasks are read the list has their shape, and a read that failed can be tried again there (FR-079)", async t => {
+  const page = await mount();
+  t.after(page.close);
+  const loads = () => page.sent.filter(({ kind }) => kind === "load_knowledge_bridge");
+  assert.ok(page.body.querySelector(".task-unread"));
+  assert.equal(page.body.querySelector('.task-note[role="status"]').textContent, "Reading the tasks…");
+  page.surface.applyKnowledgeReceiveEvent({ kind: "knowledge_error", id: "win-1", knowledge_kind: "issue", request_id: loads()[0].request_id, message: "no" });
+  assert.equal(page.body.querySelector(".task-unread"), null);
+  page.action("load-again").click();
+  assert.equal(loads().length, 2);
+  assert.ok(page.body.querySelector(".task-unread"));
+  page.surface.applyKnowledgeReceiveEvent({ kind: "knowledge_entries", id: "win-1", knowledge_kind: "issue", request_id: loads()[1].request_id, entries: [issue(1)], refresh_enabled: true });
+  assert.deepEqual([page.body.querySelector(".task-unread"), page.action("load-again"), page.rows().length], [null, null, 1]);
+});
+
 test("a project without issues says how work starts and leads to Home", async t => {
   let home = 0;
   const page = await mount({ surface: { openHome: () => { home += 1; } } });

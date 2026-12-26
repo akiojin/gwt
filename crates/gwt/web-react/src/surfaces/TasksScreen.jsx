@@ -28,6 +28,7 @@ const COPY = {
   resuming: "Resuming…",
   putBack: "Put it back in the queue",
   reload: "Read from GitHub again",
+  again: "Try again",
   back: "Tasks",
   theme: "View theme",
   clear: "Clear",
@@ -307,7 +308,9 @@ function List({ view, selected, actions }) {
         <button type="button" className="task-link" data-action="queue-adopt" onClick={() => act.change(note.change)}>{COPY.adopt}</button>{" "}{COPY.adoptHelp}</p>)}
       {view.selection ? <SelectionBar selection={view.selection} actions={act} /> : null}
       {view.failure ? <button type="button" className="task-link" data-action="load-failure" data-tone="blocked" aria-haspopup="dialog" onClick={actions.openFailure}>{view.failure}</button> : null}
-      {view.progress ? <p className="task-note" role="status">{view.progress}</p> : null}
+      {view.failure ? <p className="task-note"><button type="button" className="task-link" data-action="load-again" onClick={actions.retry}>{COPY.again}</button></p> : null}
+      {view.progress ? <><p className="task-note" role="status">{view.progress}</p>
+        <div className="task-section task-unread" aria-hidden="true">{[70, 52, 63, 45].map(width => <span key={width} style={{ width: `${width}%` }} />)}</div></> : null}
       {view.searchNote ? <p className="task-note issue-search-gap" role="status">{view.searchNote}</p> : null}
       {view.themeNote ? <p className="task-note">{view.themeNote}</p> : null}
       {view.notResumed ? <NotResumed view={view.notResumed} actions={actions} /> : null}
