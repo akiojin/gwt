@@ -1122,7 +1122,7 @@ pub(crate) enum RemoteOwnerLaunchOutcome {
         detail: String,
     },
     CompensatedFailure(gwt::project_runtime::events::OwnerCompensatedLaunchFailure),
-    Runtime(RemoteRuntimeSnapshot, Option<gwt_agent::Session>),
+    Runtime(Box<RemoteRuntimeSnapshot>, Option<gwt_agent::Session>),
     Failed {
         failure: gwt::project_runtime::events::OwnerLaunchFailure,
         session: Option<gwt_agent::Session>,
@@ -18014,7 +18014,7 @@ impl AppRuntime {
                     snapshot.session_id.as_deref() == Some(registration.session_id.as_str())
                 }).map(Box::new);
                 let session = read_owner_session(&snapshot, &sessions_dir);
-                Ok(RemoteOwnerLaunchOutcome::Runtime(snapshot, session))
+                Ok(RemoteOwnerLaunchOutcome::Runtime(Box::new(snapshot), session))
                 }.await;
                 if !launch_sent {
                     cancel_ack.lock().await.confirm_unsent_by_worker();
@@ -18427,7 +18427,7 @@ impl AppRuntime {
                     self.record_restore_window_outcome(&window_id, Ok(()));
                     self.restore_launch_windows.remove(&window_id);
                     self.install_remote_owner_projection(
-                        &context, &window_id, client, snapshot, session,
+                        &context, &window_id, client, *snapshot, session,
                     )
                 }
                 Err(error) => {
