@@ -121,7 +121,7 @@ open tabs after upgrading. Launch Wizard asks
 to skip permission prompts. A tool that cannot skip them keeps its own prompts,
 or is refused when a new session starts undelivered work on an Issue.
 gwt picks the model and the reasoning of its own launches. The speed is one
-setting for this computer, in **gwt settings → Work**. gwt offers Ultra Fast
+setting for this computer, in **gwt settings → Tasks**. gwt offers Ultra Fast
 only when Codex's model catalog reports it for the selected model on your account,
 and explains why when it is unavailable or unknown. A saved Ultra Fast setting is
 kept; Codex displays a warning when an unsupported tier is omitted. See [Codex speed requirements](https://learn.chatgpt.com/docs/agent-configuration/speed).
@@ -399,14 +399,14 @@ it keeps its own prompts when you continue a session or start it without an Issu
 ### Settings
 
 **gwt settings** apply to every project on this computer: **General** (theme,
-updates, language, what opens first), **PM**, **Work** (**Tasks at once**,
+updates, language, what opens first), **PM**, **Tasks** (**Tasks at once**,
 **Speed**, folders of finished tasks), **Environment variables**,
-**Notifications & messages**, **Measurement** and **System** (login start, menu
+**Notifications & messages**, **Measurement** and **Phone & system** (login start, menu
 bar icon, logs, my computers, phone connection). **Settings** on a project's page
 apply only to that project: its mark, whether it runs automatically and works
 without asking, its accounts, its variables, and **Team**.
 
-Autostart is **gwt settings → System → Launch GWT at login**. Enabling it
+Autostart is **gwt settings → Phone & system → Launch GWT at login**. Enabling it
 installs an OS-native per-user entry (macOS LaunchAgent / Windows HKCU Run /
 Linux XDG autostart) via the `auto-launch` crate, so `gwt` resumes at the next
 OS login as a tray-resident process. The browser is not opened automatically.
@@ -464,7 +464,7 @@ and gwt runs none for you:
   questions that need you, the tasks and the terminals. Questions that let gwt
   act or publish something are answered on the PC.
 
-It is turned off by default. Turn it on in **gwt settings → System → Phone
+It is turned off by default. Turn it on in **gwt settings → Phone & system → Phone
 connection**, then press **Add a phone**. It has **not been verified on physical
 phones yet**. On Windows, the first connection may bring up a question from the
 Windows firewall.
@@ -1138,14 +1138,14 @@ the agents end by themselves; the `daemon.stop_seats` operation ends all of them
 at once. This is off by default and has no effect on Windows yet.
 
 You do not register agents. When a task starts, gwt picks a tool and an account that has room, in the order of your accounts.
-**gwt settings → Work** holds how many tasks run at once on this computer, for all projects together, and the one speed of the Project Manager and of every task.
+**gwt settings → Tasks** holds how many tasks run at once on this computer, for all projects together, and the one speed of the Project Manager and of every task.
 A continuation prefers the tool and account its session had.
 Docker service, shell and routing settings remain project-specific.
 Launch Agent uses its current form and asks to skip permission prompts when the tool can; Auto uses tier settings. A new session that starts undelivered work on an Issue runs without permission prompts, and is refused with a tool that cannot skip them. Running Sessions and exact resumed conversations retain their recorded settings.
 A new Launch Agent on an Issue is planned in three stages after you choose **Configure and start**: **Issue & tool** (gwt chooses the tool that has room, unless you pick one of the project's tools), **Launch plan** (tool, account, branch, where the session runs, permissions) and **Confirm**. gwt picks the model for the work. Resuming, starting with the last settings, opening an existing branch and **Open a terminal** stay on the first screen. A launch without an Issue keeps the settings form.
 On a computer where agents were registered in an earlier version, Home says once that registration is gone. The names those
 agents had stay in the history, running work goes on, and what was written about how each agent should work can be read and
-copied in **gwt settings → Work**; new work does not get it.
+copied in **gwt settings → Tasks**; new work does not get it.
 
 On Windows Host launches, Launch Agent lets you choose Command Prompt, Windows
 PowerShell, or PowerShell 7. Docker launches continue to use the container
@@ -1201,7 +1201,7 @@ the list, **One-off tasks** and **Open terminals** hold work that belongs to no
 Issue. A current failure also appears in **Notifications**.
 **How work runs**, in **Settings → This project**, holds **Run automatically** and **Work without asking**. The PM decides what runs next.
 Auto-apply updates is in **gwt settings → General**.
-Project settings does not edit how many tasks run at once: that is one number for the computer, in **gwt settings → Work**.
+Project settings does not edit how many tasks run at once: that is one number for the computer, in **gwt settings → Tasks**.
 Machine safety limits still govern new launches, and changing registration does
 not stop existing agents. Only the PM and
 people add Issues to the queue. An empty queue starts no new work; already-running work continues.
@@ -1236,7 +1236,7 @@ Manual is a total worker limit; each project receives the remaining capacity
 after other projects' workers, while PM windows stay separate.
 See [SPEC #3200](https://github.com/akiojin/gwt/issues/3200) for the shared capacity policy. Values above
 the recommendation are allowed, with a warning that verification may not finish and
-timing-dependent test failures may block unrelated PRs. In the app, **gwt settings > Work > Tasks at once** is the number for
+timing-dependent test failures may block unrelated PRs. In the app, **gwt settings > Tasks > Tasks at once** is the number for
 this computer, and **Do less while this computer is busy** lets gwt start fewer while
 CPU, memory or disk space is short. Automation sets the number with
 `scheduler.config.set` and `{"max_active":4}`, a positive value up to 256, and turns the
@@ -1844,7 +1844,7 @@ is already saved keeps its `source_id` and stays one pending request.
 
 Request Tasks can be shared between your own machines. It is off by default.
 Create an empty private repository (any git remote only you can read works) and
-enter the same address on every machine in **gwt settings > System > My computers**.
+enter the same address on every machine in **gwt settings > Phone & system > My computers**.
 The address is saved once it has answered; the section also shows the other
 machines, what went wrong last and how to turn sharing off. What was sent stays
 in the repository. The same setting in `~/.gwt/config.toml`:
@@ -2735,7 +2735,7 @@ an entry removes its copied policy on the next refresh.
 - **View theme** opens a theme: what it is for, the conditions for being finished, and its tasks. A recorded theme shows **Source of this theme**, and **Show in conversation** opens the PM on that message. Stopping a theme takes its waiting tasks out of the queue and brings the running ones to a clean end; everything stays, and you can start it again. **Delete theme** asks for confirmation, then closes the theme's GitHub Issue as not planned. The issues under it are kept, and reopening the Issue on GitHub brings the theme back.
 - To work in an agent's own terminal, open its task and choose **Terminal**, or show several under **Tasks → Other views → Terminals side by side**. Esc and other terminal keys go to the agent.
 - **Switch to next issue** waits for current activity to finish, then asks the agent to save and push a coherent checkpoint before the same agent starts the selected issue. The current task stays open when activity or saved state cannot be confirmed. Use **Cancel switch** before stopping begins; after a launch failure, **Continue saved work** uses the saved task's normal continuation flow. A Host restart discards an unexecuted switch request.
-- **gwt settings → Work** holds **Tasks at once**, one number for this computer that all projects share, and whether fewer start while the computer is busy. It also holds the one **speed** (Normal / Fast / Ultra Fast) of the Project Manager and of every task, on Claude Code and Codex. A speed that is paid on top of the plan is used only after you allow it there.
+- **gwt settings → Tasks** holds **Tasks at once**, one number for this computer that all projects share, and whether fewer start while the computer is busy. It also holds the one **speed** (Normal / Fast / Ultra Fast) of the Project Manager and of every task, on Claude Code and Codex. A speed that is paid on top of the plan is used only after you allow it there.
 - When another model stands in for the requested one, the task and **Agent history** name both, as in `opus (instead of fable)`. gwt never answers a prompt about usage credits: the agent waits until you answer it in the terminal.
 - **Agent history** lists every session in the project, the Project Manager's included, with its issue, account, model, reasoning and result. It names the project and its GitHub repository; when the repository cannot be read, only the project is named. The issue of a session recorded in a different repository, such as before the folder's remote changed, is marked **another repository** and does not open this project's issue of the same number. The **Past** tab does the same. Model and reasoning are those recorded when the session started; **Tool default** means none was chosen. **Planned assignments** lists the issue each agent starts next, as the assignment plan has it.
 - A registered PM can send the `pm.agent.add` JSON operation with `name` and `agent_id` to add one member and receive its ID. Projects that use saved member profiles can select that ID with `scheduler.profiles.set`.

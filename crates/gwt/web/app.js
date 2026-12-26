@@ -100,8 +100,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       import { createProjectAutonomyControl, projectAutonomyOperation } from "/project-autonomy.js";
       import { createPhoneConnection } from "/phone-connection.js";
       import { createGithubApps } from "/github-apps.js";
-      import { createGithubSignIn } from "/github-sign-in.js";
       import { createNoticeStack } from "/toast-host.js";
+      import { createGithubSignIn } from "/github-sign-in.js";
       import { readImage } from "/project-picture.js";
       import { createProjectPageMetadata, projectAgentSummary } from "/project-page-metadata.js";
       import { chooseFiles, focusTerminal, focusWhenShown, focusWithoutScroll, mountIsland, moveTerminal, placeIslandContainer, setPageIcon, writeTerminal } from "/react/islands.js";
@@ -5780,7 +5780,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         onOpen: () => { requestAgentRoster(); projectThemes.loadHierarchy(); },
         onOpenIssue: issue => runIssueWindowHeaderAction("open-issue", { linked_issue_number: issue }),
         onOpenTheme: number => { openSurface("themes"); projectThemes.openTheme(number); },
-        onOpenFact: { Branch: () => openSurface("branches"), "Tool and account": () => openExecutionEnvironments() },
         onOpenTask: issue => openTask({ issue }),
         onReport: context => bugReport.open(context),
         onAskPm: projectChat && (text => projectChat.continueDraft(text)),

@@ -6360,6 +6360,7 @@ mod tests {
             decision_answer_sequence: 0,
             waiting_decisions: Default::default(),
             terminal_close_candidates: HashMap::new(),
+            windows_seen_before_a_stop: HashMap::new(),
             terminal_convergence_scan_in_flight: false,
             idle_seats_checked_at: None,
             update_drain_scan_in_flight: false,
@@ -12220,8 +12221,11 @@ fn main() -> std::io::Result<()> {
                         gwt::machine_agent_settings::settle_worker_count().and_then(|policy| {
                             let count = policy.worker_count.filter(|count| *count != places);
                             if let Some(count) = count {
-                                gwt::agent_names::ensure_places(count)?;
-                                places = count;
+                                // Before the first project there is no list to
+                                // hold them.
+                                if gwt::agent_names::ensure_places(count)? {
+                                    places = count;
+                                }
                             }
                             Ok(())
                         });

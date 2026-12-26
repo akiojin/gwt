@@ -590,13 +590,13 @@ test("a refused request is shown where it was made", async () => {
   assert.equal(document.querySelector('[role="alert"]').textContent, "This tool and account no longer exist here.");
 });
 
-test("sessions can be resumed on the next sign-in", async () => {
+test("a task can go on with the next account", async () => {
   const definitions = { ...withSecond(definition("claude")), active_sessions: [
-    { id: "w1", title: "Fix the parser", is_pm: false, execution_account: { account_id: "claude" }, account_switches: [{ at: "t", from: "claude-2", to: "claude", reason: "rate_limit" }] },
+    { id: "w1", title: "Fix the parser", is_pm: false, execution_account: { account_id: "claude" }, next_account_id: "claude-2", account_switches: [{ at: "t", from: "claude-2", to: "claude", reason: "rate_limit" }] },
   ] };
   const { document, click, button, calls } = await mount({ accounts: [claude()] }, { definitions });
   assert.match(document.querySelector("[data-account-session]").textContent, /Using Claude work@example\.test.*Claude Code 2 → Claude work@example\.test \(rate limit\)/s);
-  await click(button("Resume on the next sign-in"));
+  await click(button("Go on with Claude Code 2"));
   assert.deepEqual(calls.pool, [["resume", "w1"]]);
 });
 

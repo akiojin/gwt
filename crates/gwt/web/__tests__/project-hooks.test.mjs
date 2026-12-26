@@ -119,6 +119,12 @@ test("a script is added, refused with its reason, and removed after one question
   submit();
   assert.equal(sent.at(-1).request_id, 3, "an added script leaves the field empty");
 
+  // One that is turned off stays on the list.
+  rows()[0].querySelector('[data-action="switch-user-hook"]').click();
+  assert.deepEqual(sent.at(-1).change, { action: "switch", timing: "session_start", script: "/project/missing.sh", on: false });
+  reply(scripts([{ timing: "session_start", script: "/project/missing.sh", on: false, state: "ready" }]));
+  assert.equal(rows()[0].querySelector('[data-action="switch-user-hook"]').checked, false);
+
   rows()[0].querySelector("button").click();
   await new Promise(setImmediate);
   assert.match(asked[0], /The file stays\./);

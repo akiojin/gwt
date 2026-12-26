@@ -265,6 +265,27 @@ impl AppRuntime {
         Self::without_internals(detail)
     }
 
+    /// Why an agent could not be started again. When it was not to be started
+    /// anyway, gwt's clean-up is all that failed, so its cause is told too.
+    pub(super) fn restore_failure_detail(error: &str, refusal: Option<&str>) -> String {
+        let detail = Self::user_facing_launch_error_detail(error);
+        let cause = refusal
+            .filter(|code| gwt::project_runtime::installation::is_expected_restore_exclusion(code))
+            .and_then(|_| {
+                CLEANUP_STATES
+                    .iter()
+                    .find_map(|state| error.split_once(state))
+            })
+            .map(|(_, cause)| cause.trim())
+            .filter(|cause| !cause.is_empty());
+        match cause {
+            Some(cause) => {
+                format!("{detail} gwt could not finish cleaning up after it: {cause}")
+            }
+            None => detail,
+        }
+    }
+
     /// The failure without what only a developer reads: the state of gwt's own
     /// clean-up after it, and the stack a tool written in JavaScript prints
     /// when it breaks. The log keeps the whole text.
@@ -451,6 +472,22 @@ mod install_hint_tests {
             assert_eq!(
                 AppRuntime::user_facing_launch_error_detail(&detail),
                 "Claude Code is signed out"
+            );
+        }
+    }
+
+    #[test]
+    fn a_clean_up_that_is_all_that_failed_tells_its_cause() {
+        let error = "The work is finished.; exact owner cleanup remains pending: I/O failure";
+        assert_eq!(
+            AppRuntime::restore_failure_detail(error, Some("closed_work_diagnostic_retained")),
+            "The work is finished. gwt could not finish cleaning up after it: I/O failure"
+        );
+        // The launch itself failed: that is the reason, not the clean-up.
+        for refusal in [None, Some("restore_launch_failed")] {
+            assert_eq!(
+                AppRuntime::restore_failure_detail(error, refusal),
+                "The work is finished."
             );
         }
     }

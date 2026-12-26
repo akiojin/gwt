@@ -228,10 +228,12 @@ fn an_address_with_a_sign_in_is_refused_before_anything_is_made() {
         "https://host.invalid/@owner:team/sample.git",
     ] {
         let parent = tempfile::tempdir().expect("parent tempdir");
-        let error = clone_project_as_nested_bare(url, &parent.path().join("missing"))
-            .expect_err("the parent folder is missing")
+        let file = parent.path().join("file");
+        std::fs::write(&file, "").expect("file in the way of the folder");
+        let error = clone_project_as_nested_bare(url, &file)
+            .expect_err("the parent is a file")
             .to_string();
-        assert!(error.contains("not a directory"), "{url}: {error}");
+        assert!(error.contains("could not be made"), "{url}: {error}");
     }
 }
 

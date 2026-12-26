@@ -2662,6 +2662,9 @@ pub struct AppRuntime {
     pub(crate) scheduler_review_dispatch_windows: HashSet<String>,
     pub(crate) terminal_close_candidates:
         HashMap<String, terminal_convergence::TerminalCloseCandidate>,
+    /// The launch (Session and lifecycle generation) each window had while its
+    /// Issue was not stopped.
+    pub(crate) windows_seen_before_a_stop: HashMap<String, (String, Option<u64>)>,
     /// One background terminal-convergence scan at a time.
     pub(crate) terminal_convergence_scan_in_flight: bool,
     /// When a scan last looked for seats without work.
@@ -5817,6 +5820,7 @@ impl AppRuntime {
             decision_answer_sequence: 0,
             scheduler_review_dispatch_windows: HashSet::new(),
             terminal_close_candidates: HashMap::new(),
+            windows_seen_before_a_stop: HashMap::new(),
             terminal_convergence_scan_in_flight: false,
             idle_seats_checked_at: None,
             update_drain_scan_in_flight: false,
@@ -18618,6 +18622,12 @@ impl AppRuntime {
                     });
                     let genuine_restore_failure = !pure_owner_refusal;
                     let mut notification = if genuine_restore_failure {
+                        let detail = Self::restore_failure_detail(
+                            &error,
+                            restore_refusal
+                                .as_ref()
+                                .map(|refusal| refusal.code.as_str()),
+                        );
                         restore_feedback
                             .as_ref()
                             .and_then(|feedback| {
@@ -18629,7 +18639,7 @@ impl AppRuntime {
                                     source,
                                     feedback.origin,
                                     feedback.placeholder_existed,
-                                    Self::user_facing_launch_error_detail(&error),
+                                    detail,
                                 )
                             })
                             .unwrap_or_default()
@@ -18649,7 +18659,7 @@ impl AppRuntime {
                             code = restore_refusal
                                 .as_ref()
                                 .map_or("launch_error", |refusal| refusal.code.as_str()),
-                            detail = %Self::user_facing_launch_error_detail(&error),
+                            detail = %error,
                             "session restore launch failed"
                         );
                     }

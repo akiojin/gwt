@@ -1405,7 +1405,7 @@ fn hook_center_registers_a_user_hook_into_the_project_audit() {
         }),
     );
     let listed = serde_json::json!([{
-        "timing": "stop", "script": script.to_string_lossy(), "state": "ready"
+        "timing": "stop", "script": script.to_string_lossy(), "on": true, "state": "ready"
     }]);
     assert_eq!(registered["hooks"], listed);
     assert!(registered["change_error"].is_null());
@@ -2185,6 +2185,7 @@ fn sample_runtime_with_events(
         waiting_decisions: Default::default(),
         scheduler_review_dispatch_windows: HashSet::new(),
         terminal_close_candidates: HashMap::new(),
+        windows_seen_before_a_stop: HashMap::new(),
         terminal_convergence_scan_in_flight: false,
         idle_seats_checked_at: None,
         update_drain_scan_in_flight: false,

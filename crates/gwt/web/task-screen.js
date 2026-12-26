@@ -33,7 +33,7 @@ function stateOf(task) {
 // `onGo` opens one of the screens a waiting reason names (`startWaitHelp`).
 // `onReport` opens the report about gwt with the reason of a task's failure.
 // `project` is the page's own key: a decision is answered in its queue.
-export function createTaskScreen({ document, read, project, sources = [], send, openTerminal, terminalActions, onStop, onOpen, onOpenIssue, onOpenTask = onOpenIssue, onOpenTheme, onOpenFact, onAskPm, onGo, onReport, onBack, upload = uploadAttachmentFile }) {
+export function createTaskScreen({ document, read, project, sources = [], send, openTerminal, terminalActions, onStop, onOpen, onOpenIssue, onOpenTask = onOpenIssue, onOpenTheme, onAskPm, onGo, onReport, onBack, upload = uploadAttachmentFile }) {
   const element = createDetachedIslandContainer(document);
   const place = createUiStateStore({ number: null, loneWindow: null, title: "", shown: false });
   const talk = createTaskConversation({
@@ -52,7 +52,7 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
       onReport({ message: `${number ? `Task #${number}` : "An agent"} ${held ? "was given up" : stopped ? "stopped part-way" : "could not start"}: ${reason}` });
     }),
     askPmAbout: onAskPm && (question => onAskPm(`About “${question.question}”${place.read().number ? ` (#${place.read().number})` : ""}: `)),
-    readTokens, openIssue: () => onOpenIssue(place.read().number), openTask: onOpenTask, openTheme: onOpenTheme, openFact: onOpenFact,
+    readTokens, openIssue: () => onOpenIssue(place.read().number), openTask: onOpenTask, openTheme: onOpenTheme,
     moveInQueue, goTo: onGo, askPm: onAskPm && (request => onAskPm(`About issue #${place.read().number} “${talk.store.read()?.title ?? ""}”:\n${request}`)) }, openTerminal, onBack };
   let island = null, drawn = null, wanted = null, onTerminal = false;
   let drafted = null;

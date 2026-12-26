@@ -270,7 +270,7 @@ test("AC-027: putting the offer away holds for the project", async ({ page }, in
   await expect(notice).toHaveCount(0);
   await page.reload();
   await chooseInNavigation(page, '.project-screens [data-surface="chat"]');
-  await expect(page.locator("[role=log]")).toContainText("Look it over");
+  await expect(page.getByRole("log", { name: "Conversation with the Project Manager" })).toContainText("Look it over");
   await expect(notice).toHaveCount(0);
   expect(errors).toEqual([]);
 });

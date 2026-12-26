@@ -245,9 +245,6 @@ function Failure({ failure, actions }) {
       {failure.detail ? <p className="task-talk__quiet">{failure.detail}</p> : null}
       {facts.length ? <dl className="monitor-facts">{facts.map(([label, value]) => (
         <div className="monitor-fact" key={label}><dt>{label}</dt><dd>{value}</dd></div>))}</dl> : null}
-      {failure.tries?.length ? <><h3 id="task-failed-tries">Each try that failed</h3>
-        <ol className="task-talk__tries" aria-labelledby="task-failed-tries">{failure.tries.map(item => (
-          <li key={item.number} value={item.number}><span className="task-talk__quiet">{[item.at, item.name].filter(Boolean).join(" · ")}</span><p>{item.reason}</p></li>))}</ol></> : null}
       <div className="task-talk__failure-acts">{failure.canRetry ? <button type="button" className="wizard-button primary" data-action="retry" disabled={failure.retrying} onClick={actions.retry}>
         {failure.held ? failure.retrying ? "Putting it back…" : "Put it back in the queue" : failure.retrying ? "Starting…" : failure.stopped ? "Continue" : "Try again"}</button> : null}
         {actions.reportFailure && (failure.canRetry || !failure.held) ? <button type="button" className="text-button" data-action="report-bug" title="For a problem of gwt itself, not of this project" onClick={() => actions.reportFailure(failure)}>Report a gwt bug</button> : null}</div>
@@ -273,18 +270,6 @@ function Unwatched({ session, number, actions, askToStop }) {
         <button type="button" className="wizard-button is-compact" data-action="unwatched-terminal" onClick={() => actions.showTerminal(session.id)}>See its terminal</button>
         <button type="button" className="wizard-button is-compact" data-action="unwatched-stop" onClick={() => askToStop(session.id, "queue_front")}>Stop and start again…</button>
       </div>
-    </section>
-  );
-}
-
-// Its tool runs another model than the one gwt asked for.
-function StandIn({ session, number, askToStop }) {
-  const { asked, runs } = session.standsIn;
-  return (
-    <section className="task-talk__waits" role="status" aria-label={`${session.name} runs another model`} data-stands-in="">
-      <h2>{session.name} runs another model</h2>
-      <p>gwt asked for {asked}, and it runs {runs}. The tool changed it by itself and gave no reason.</p>
-      {number ? <div><button type="button" className="wizard-button is-compact" data-action="ask-model-again" onClick={() => askToStop(session.id, "queue_front")}>Start again with {asked}…</button></div> : null}
     </section>
   );
 }
@@ -480,7 +465,6 @@ function Conversation({ view, actions, askToStop }) {
       {view.sessions.map(session => session.launch && !session.launch.failure ? <Launch key={session.id} session={session} /> : null)}
       {view.typing.map(agent => <Typing key={agent.id} agent={agent} />)}
       {view.sessions.map(session => session.unheard ? <Unheard key={session.id} session={session} actions={actions} askToStop={askToStop} /> : null)}
-      {view.sessions.map(session => session.standsIn ? <StandIn key={session.id} session={session} number={view.number} askToStop={askToStop} /> : null)}
       {view.sessions.map(session => session.unwatched && !session.unheard ? <Unwatched key={session.id} session={session} number={view.number} actions={actions} askToStop={askToStop} /> : null)}
       {view.place || view.waits?.length ? <QueuePlace place={view.place} waits={view.waits} actions={actions} /> : null}
       {view.stuck ? <section className="task-talk__waits" role="status" aria-label="Why it is stuck" data-stuck={view.stuck.kind ?? ""}>
@@ -557,13 +541,11 @@ export function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal,
           <b>{session.name}</b>
           <Status session={session} /></button>))}</div> : null}
       {selected?.paused ? <Paused asked={selected.paused} /> : null}
-      {view.together?.length ? <p className="task-talk__quiet" data-together="">One agent does this task together with {view.together.map((other, index) => <span key={other}>{index ? ", " : ""}
-        <button type="button" className="text-button" onClick={() => actions.openTask(other)}>#{other}</button></span>)}.</p> : null}
       <Stalled notes={view.notes} />
       {selected?.reason ? <p className="task-talk__quiet" data-reason="">{selected.reason}</p> : null}
       <div className="task-talk__body">
         {view.tab === "terminal" ? <Terminal view={view} actions={actions} openTerminal={openTerminal} /> : <Conversation key={view.key} view={view} actions={actions} askToStop={(id, next) => { actions.select(id); setStopping(id); setAfterStop(next); }} />}
-        {facts && selected?.facts?.length ? <aside className="task-talk__facts" aria-label="Session details"><SessionFacts facts={selected.facts} open={selected.open} openFact={actions.openFact} />
+        {facts && selected?.facts?.length ? <aside className="task-talk__facts" aria-label="Session details"><SessionFacts facts={selected.facts} open={selected.open} />
           {view.number && view.tokens ? <TaskTokens tokens={view.tokens} /> : null}</aside> : null}
       </div>
       {view.followUp && view.tab === "conversation" ? <FollowUp followUp={view.followUp} actions={actions} /> : null}

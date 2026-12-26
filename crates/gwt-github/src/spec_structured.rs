@@ -277,7 +277,12 @@ fn spec_blocks(existing: &str) -> Vec<SpecBlock> {
                 }
             }
             None => {
-                if let Some(c) = ['`', '~'].into_iter().find(|c| run(*c) >= 3) {
+                // With another backtick on the line it is code inside the text,
+                // which opens nothing.
+                let opens = |c: char| {
+                    run(c) >= 3 && !(c == '`' && marker.trim_start_matches(c).contains(c))
+                };
+                if let Some(c) = ['`', '~'].into_iter().find(|c| opens(*c)) {
                     fence = Some((c, run(c)));
                 } else if let Some(heading) = line.strip_prefix("## ") {
                     blocks.push((Some(heading.trim().to_string()), Vec::new()));
