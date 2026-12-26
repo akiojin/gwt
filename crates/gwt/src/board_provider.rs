@@ -136,7 +136,7 @@ pub fn routing_for(worktree_root: &Path) -> BoardRouting {
     }
 }
 
-/// Update a repo's per-project `board.toml` (`gwtd board.config.set`). For each
+/// Update a repo's per-project `board.toml` from the settings screen. For each
 /// field: `Some(value)` sets it (`Some(None)` clears → inherit global),
 /// `None` leaves it unchanged. Returns the resulting routing.
 pub fn update_project_board_config(
@@ -175,17 +175,13 @@ pub fn update_project_board_config(
 
 fn after_local_operation<T>(root: &Path, result: Result<T>) -> Result<T> {
     if result.is_ok() {
-        // The canonical Board replaces the older per-post mirror while on.
-        if !crate::board_discussions::schedule(root) {
-            crate::board_discussion_sync::schedule(root);
-        }
+        crate::board_discussions::schedule(root);
     }
     result
 }
 
 fn local_post_committed(root: &Path, entry: &BoardEntry) {
     crate::board_discussions::post_committed(root, entry);
-    crate::board_discussion_sync::local_post_committed(root, entry);
 }
 
 // --- Free-function shims (same signatures as `gwt_core::coordination`) -------

@@ -2613,8 +2613,13 @@ button.op-status-strip__cell {
 
 @container status-strip (max-width: 700px) {
   .op-status-strip__sub { display: none; }
-  .op-status-strip__cell--runtime-health { flex-shrink: 1; }
+  .op-status-strip__cell--runtime-health { flex-shrink: 1; min-width: 5.5em; }
   .op-status-strip__cell--runtime-health .op-status-strip__value { min-width: 0; }
+}
+
+/* The label and the numbers stay readable: a connection that works says nothing. */
+@container status-strip (max-width: 560px) {
+  .op-status-strip__cell--connection[data-connected="true"] { display: none; }
 }
 
 /* A phone shows its address itself (mock v4). Whether tasks start and the

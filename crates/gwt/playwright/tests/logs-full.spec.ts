@@ -122,7 +122,7 @@ test("an open record keeps its place while newer ones arrive", async ({ page }) 
 test("the unread button opens an alert that the filters hide", async ({ page }) => {
   await logs(page).locator('[data-log-level="error"]').click();
   await append(page, 200, "warn", "Slot released");
-  await logs(page).getByRole("button", { name: "1 unread alert" }).click();
+  await logs(page).getByRole("button", { name: "Next unread: 1 warning" }).click();
   await expect(row(page, 200)).toBeInViewport();
   await expect(row(page, 200).locator(".logs-entry-main")).toBeFocused();
   await expect(row(page, 200).locator(".logs-entry-more")).toBeVisible();
