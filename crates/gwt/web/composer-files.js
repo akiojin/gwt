@@ -3,7 +3,8 @@
 // is known before the message goes. Once sent, only their place in the agent's
 // work folder travels, at the end of the message.
 //
-// A file here: { id, name, preview, file, state: "adding" | "ready" | "failed", error, uploaded }
+// A file here: { id, name, preview, state: "adding" | "ready" | "failed", error, uploaded }
+// The file itself is no data of a state, so it stays in here under its id.
 const MOST = 16;
 const PREVIEWED = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 const reasonOf = error => error?.status === 413 ? "This file is too large." : "This file could not be added.";
@@ -12,36 +13,42 @@ const reasonOf = error => error?.status === 413 ? "This file is too large." : "T
 // a session that is no longer on the screen.
 export function createComposerFiles({ upload, read, write, urls = globalThis.URL }) {
   let last = 0;
+  const originals = new Map();
   const patch = (sessionId, id, change) => write(sessionId, files => files.map(file => file.id === id ? { ...file, ...change } : file));
-  async function add(sessionId, { id, file }) {
+  async function add(sessionId, id) {
     patch(sessionId, id, { state: "adding", error: "", uploaded: null });
     try {
-      const uploaded = await upload(file);
+      const uploaded = await upload(originals.get(id).file);
       patch(sessionId, id, { state: "ready", uploaded });
     } catch (error) {
       patch(sessionId, id, { state: "failed", error: reasonOf(error) });
     }
   }
-  const forget = files => { for (const { preview } of files) if (preview) urls.revokeObjectURL(preview); };
   return {
     // Answers why nothing was added, or "".
     choose(sessionId, chosen) {
       if (read(sessionId).length + chosen.length > MOST) return `Add up to ${MOST} files to one message.`;
-      const added = chosen.map(file => ({ id: ++last, name: file.name || "file", file, state: "adding", error: "", uploaded: null,
-        preview: PREVIEWED.has(file.type) ? urls.createObjectURL(file) : null }));
+      const added = chosen.map(file => {
+        const id = ++last, preview = PREVIEWED.has(file.type) ? urls.createObjectURL(file) : null;
+        originals.set(id, { file, preview });
+        return { id, name: file.name || "file", state: "adding", error: "", uploaded: null, preview };
+      });
       write(sessionId, files => [...files, ...added]);
-      for (const file of added) void add(sessionId, file);
+      for (const { id } of added) void add(sessionId, id);
       return "";
     },
     retry(sessionId, id) {
-      const file = read(sessionId).find(item => item.id === id);
-      if (file?.state === "failed") void add(sessionId, file);
+      if (read(sessionId).find(item => item.id === id)?.state === "failed") void add(sessionId, id);
     },
-    drop(sessionId, id) {
-      forget(read(sessionId).filter(file => file.id === id));
-      write(sessionId, files => files.filter(file => file.id !== id));
+    drop(sessionId, id) { write(sessionId, files => files.filter(file => file.id !== id)); },
+    // Lets go of every file that no composer holds any more: sent or taken out.
+    sweep(held) {
+      const ids = new Set(held.map(file => file.id));
+      for (const [id, { preview }] of originals) if (!ids.has(id)) {
+        if (preview) urls.revokeObjectURL(preview);
+        originals.delete(id);
+      }
     },
-    clear(sessionId) { forget(read(sessionId)); write(sessionId, () => []); },
   };
 }
 
