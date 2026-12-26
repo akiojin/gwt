@@ -31,6 +31,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use super::user_directive::{self, UserDirective};
 use gwt_core::timestamp::UtcTimestamp;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -89,6 +90,10 @@ pub struct ActionObligation {
 pub struct ActionObligationState {
     pub session_id: String,
     pub obligations: Vec<ActionObligation>,
+    /// When the user asked to pause (managed-hooks-v2 FR-152). What is asked for
+    /// stays open, but holds no Stop until the word to go on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused_at: Option<UtcTimestamp>,
     /// Integrity hash (P9a convention).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub content_hash: String,
@@ -604,6 +609,7 @@ fn mark_locked(
         .unwrap_or_else(|| ActionObligationState {
             session_id: session_id.to_string(),
             obligations: Vec::new(),
+            paused_at: None,
             content_hash: String::new(),
         });
     // Re-submitting the same prompt refreshes the open obligation instead
@@ -654,13 +660,53 @@ fn settle_withdrawn_locked(worktree: &Path, session_id: &str, evidence: &str) ->
     save(worktree, &state)
 }
 
+/// managed-hooks-v2 FR-152: note that the user asked to pause, or lift it. The
+/// caller holds the lease.
+fn set_paused_locked(worktree: &Path, session_id: &str, paused: bool) -> io::Result<()> {
+    let kept = load(worktree)?.filter(|state| state.session_id == session_id);
+    let mut state = match kept {
+        Some(state) if !integrity_ok(&state) => return Ok(()),
+        Some(state) => state,
+        None if paused => ActionObligationState {
+            session_id: session_id.to_string(),
+            obligations: Vec::new(),
+            paused_at: None,
+            content_hash: String::new(),
+        },
+        None => return Ok(()),
+    };
+    if state.paused_at.is_some() == paused {
+        return Ok(());
+    }
+    state.paused_at = paused.then(gwt_core::timestamp::UtcTimestamp::now);
+    save(worktree, &state)
+}
+
+/// Since when this session's work is paused by the user. A record that cannot
+/// be read pauses nothing.
+#[must_use]
+pub fn paused_since(worktree: &Path, session_id: &str) -> Option<UtcTimestamp> {
+    load(worktree)
+        .ok()
+        .flatten()
+        .filter(|state| state.session_id == session_id && integrity_ok(state))?
+        .paused_at
+}
+
 /// UserPromptSubmit entry: arm the gate for producing prompts. Same lease
 /// posture as the intake marker — short bounded wait, unleased fallback,
 /// because a dropped arming fails OPEN (T-149 review convention).
 pub fn mark_from_prompt(worktree: &Path, session_id: &str, prompt: &str) -> io::Result<bool> {
     let withdrawn = withdrawal(prompt);
     let base_kind = classify_prompt(withdrawn.unwrap_or(prompt));
-    if withdrawn.is_none() && base_kind.is_none() {
+    let paused = if user_directive::sent_by_gwt(prompt) {
+        None
+    } else if user_directive::user_directive(prompt) == Some(UserDirective::Pause) {
+        Some(true)
+    } else {
+        (withdrawn.is_some() || user_directive::goes_on(prompt)).then_some(false)
+    };
+    if withdrawn.is_none() && base_kind.is_none() && paused.is_none() {
         return Ok(false);
     }
     let apply = || {
@@ -671,6 +717,12 @@ pub fn mark_from_prompt(worktree: &Path, session_id: &str, prompt: &str) -> io::
                 "cancelled: the user took the request back"
             };
             settle_withdrawn_locked(worktree, session_id, evidence)?;
+        }
+        if let Some(paused) = paused {
+            // A damaged ledger is recovered below, when a request is added.
+            if let Err(error) = set_paused_locked(worktree, session_id, paused) {
+                tracing::warn!(%error, "the pause could not be recorded");
+            }
         }
         let Some(base_kind) = base_kind else {
             return Ok(());
@@ -690,6 +742,20 @@ pub fn mark_from_prompt(worktree: &Path, session_id: &str, prompt: &str) -> io::
         other => other?,
     }
     Ok(base_kind.is_some())
+}
+
+/// managed-hooks-v2 FR-153 (`scope_update_required`): the user changed what the
+/// work on an Issue covers. It is owed that the Issue says so.
+pub fn mark_scope_change(worktree: &Path, session_id: &str, prompt: &str) -> io::Result<()> {
+    let apply = || mark_locked(worktree, session_id, prompt, ObligationKind::IssueUpdate);
+    match crate::cli::trusted_store::with_write_lease_wait(
+        worktree,
+        prompt_write_lease_wait(),
+        apply,
+    ) {
+        Err(err) if err.kind() == ErrorKind::WouldBlock => apply(),
+        other => other,
+    }
 }
 
 fn prompt_write_lease_wait() -> std::time::Duration {
