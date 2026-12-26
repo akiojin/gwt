@@ -2,6 +2,7 @@ import { memo, useEffect, useRef, useState } from "react";
 import { QueueAnyway, withTaskLinks } from "../components/IssueActions.jsx";
 import { TaskMark } from "../components/TaskMark.jsx";
 import { focusElement } from "../hosts/focus.js";
+import { useMenu } from "../hosts/useMenu.js";
 import { FinishedTasks, WorkResults } from "./FinishedWork.jsx";
 import { KeepRunning, ProjectAutonomy } from "./ProjectAutonomy.jsx";
 
@@ -93,32 +94,17 @@ function SearchBox({ query, onQuery, inputRef }) {
 
 function ViewsMenu({ capacity, reloaded, reloading, actions }) {
   const [open, setOpen] = useState(false);
-  const rootRef = useRef(null);
   const buttonRef = useRef(null);
-  useEffect(() => {
-    if (!open) return undefined;
-    const { ownerDocument: document } = rootRef.current;
-    const onClick = event => { if (!rootRef.current?.contains(event.target)) setOpen(false); };
-    const onKeyDown = event => {
-      if (event.key !== "Escape") return;
-      event.stopPropagation();
-      setOpen(false);
-      focusElement(buttonRef.current);
-    };
-    document.addEventListener("click", onClick);
-    document.addEventListener("keydown", onKeyDown, true);
-    return () => {
-      document.removeEventListener("click", onClick);
-      document.removeEventListener("keydown", onKeyDown, true);
-    };
-  }, [open]);
-  const choose = run => () => { setOpen(false); run(); };
+  const menuRef = useRef(null);
+  useMenu({ open, close: () => setOpen(false), button: buttonRef, menu: menuRef });
+  // The menu closes over its focused item: the button it came from takes the focus.
+  const choose = run => () => { focusElement(buttonRef.current); setOpen(false); run(); };
   return (
-    <span className="task-views" ref={rootRef}>
+    <span className="task-views">
       <button type="button" className="wizard-button is-compact" ref={buttonRef} data-action="task-views" aria-haspopup="menu" aria-expanded={open}
         onClick={() => setOpen(!open)}>{COPY.views}<Chevron open /></button>
       {open ? (
-        <div className="task-menu" role="menu" aria-label={COPY.views}>
+        <div className="task-menu" role="menu" aria-label={COPY.views} ref={menuRef}>
           <button type="button" role="menuitem" data-issue-view="split" onClick={choose(() => actions.setView("split"))}>{COPY.split}</button>
           <button type="button" role="menuitem" data-issue-view="results" onClick={choose(() => actions.setView("results"))}>{COPY.results}</button>
           {actions.openShell ? <button type="button" role="menuitem" data-action="open-shell" onClick={choose(actions.openShell)}>{COPY.terminal}</button> : null}

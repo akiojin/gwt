@@ -2940,7 +2940,9 @@ fn embedded_web_modal_frame_primitives_define_shared_contracts() {
             ".modal-header {",
             &["display: flex", "align-items: flex-start"],
         ),
-        (".modal-body {", &["flex: 1", "min-height: 0"]),
+        // operator-design-system FR-086: the middle keeps its height, so the
+        // buttons never lie on a field.
+        (".modal-body {", &["flex: 1 0 auto"]),
         (
             ".modal-footer {",
             &["display: flex", "justify-content: flex-end"],

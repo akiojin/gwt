@@ -478,7 +478,8 @@ body {
   display: inline-flex;
   align-items: stretch;
   /* SPEC-3038 US-4: compact the toggle so the project bar breathes. */
-  height: 22px;
+  flex-wrap: wrap;
+  min-height: 22px;
   padding: 1px;
   border-radius: var(--radius-pill);
   border: 1px solid var(--color-border-strong);
@@ -487,6 +488,7 @@ body {
 }
 
 .op-theme-toggle__option {
+  position: relative;
   appearance: none;
   background: transparent;
   border: 0;
@@ -503,6 +505,13 @@ body {
   gap: var(--space-1);
   transition: color var(--motion-fast) var(--motion-curve),
               background var(--motion-fast) var(--motion-curve);
+}
+
+/* A finger or a shaking hand gets more than the drawn pill. */
+.op-theme-toggle__option::after {
+  content: "";
+  position: absolute;
+  inset: -3px 0;
 }
 
 .op-theme-toggle__option:hover {
@@ -523,12 +532,6 @@ body {
 
 .op-theme-toggle__indicator {
   font-size: 0.85em;
-  color: var(--color-accent);
-}
-
-.op-theme-toggle__option[aria-checked="true"] .op-theme-toggle__indicator {
-  /* Use the same readable foreground as the active option. */
-  color: inherit;
 }
 
 /* ============================================================
@@ -1032,8 +1035,9 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 .need-options .wizard-button { max-width: 100%; height: auto; min-height: 32px; white-space: normal; overflow-wrap: anywhere; }
 .need-options small { color: var(--color-text-muted); font-size: var(--type-xs); font-weight: 400; }
 .need-options span > small { margin-left: var(--space-2); }
-.need-options[data-explained] { display: grid; justify-self: stretch; }
-.need-options[data-explained] .wizard-button { display: grid; gap: var(--space-0-5); padding: var(--space-2) var(--space-3); text-align: left; }
+.need-options[data-explained] { flex-flow: column; justify-self: stretch; }
+.need-options[data-explained] .wizard-button { display: block; padding: var(--space-2) var(--space-3); text-align: left; }
+.need-options[data-explained] .wizard-button > small { display: block; margin-top: var(--space-0-5); }
 
 .need-own { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); justify-self: stretch; }
 
@@ -1138,7 +1142,7 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 
 .task-run__text {
   display: grid;
-  flex: 1 1 240px;
+  flex: 1 1 180px;
   min-width: 0;
   overflow-wrap: anywhere;
 }
@@ -1636,6 +1640,7 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   }
 
   .project-screens {
+    flex-wrap: wrap;
     padding: 0;
   }
 
@@ -1657,8 +1662,7 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 
   .app-tabs {
     grid-area: tabs;
-    display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
+    display: flex;
     flex: none;
     padding-bottom: env(safe-area-inset-bottom);
     border-top: 1px solid var(--color-border);
@@ -1667,6 +1671,8 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 
   .app-tabs .app-head__item {
     position: relative;
+    flex: 1 1 auto;
+    min-width: 0;
     flex-direction: column;
     justify-content: center;
     gap: 3px;
@@ -1677,6 +1683,15 @@ button.need-head:hover { background: var(--color-surface-elevated); }
     color: var(--color-text-muted);
     font-size: var(--type-xs);
     font-weight: 500;
+  }
+
+  /* Five names stay in one row, however large the letters are. */
+  .app-tabs .app-head__label {
+    overflow: hidden;
+    font-size: min(var(--type-xs), 4vw);
+    max-width: 100%;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .app-tabs .app-head__item:is([aria-current="page"], [aria-expanded="true"]) {
@@ -1695,15 +1710,16 @@ button.need-head:hover { background: var(--color-surface-elevated); }
     left: calc(50% + 6px);
   }
 
+  /* The other corner: the two marks never lie on each other. */
   .app-tabs .app-head__error {
-    top: auto;
-    bottom: 22px;
+    right: calc(50% + 6px);
+    left: auto;
   }
 
-  /* Alone, it takes the count's place, where it does not lie on the name. */
+  /* Alone, it takes the count's place. */
   .app-tabs .app-head__count[hidden] + .app-head__error {
-    top: var(--space-1);
-    bottom: auto;
+    right: auto;
+    left: calc(50% + 6px);
   }
 
   .app-tabs .task-mark {
@@ -1732,7 +1748,7 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   .task-bar__actions { width: 100%; margin: 0; }
   .task-bar__actions > :is(button, .task-views) { flex: 1; }
   .task-views > button { justify-content: center; width: 100%; }
-  .task-menu { left: 0; min-width: 0; }
+  .task-menu { max-width: calc(100vw - 2 * var(--space-3)); }
   .tasks-screen :is(.wizard-button, .task-chip, .task-menu button, .task-more, .task-section__fold, .knowledge-search) { min-height: 44px; }
   .task-run__counts { width: 100%; }
   .task-run :is(.task-run__counts, .task-run__note) .task-link { min-height: 44px; }
@@ -1775,6 +1791,12 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   padding: 0 var(--space-4);
   background: var(--color-canvas);
   border-bottom: 1px solid var(--color-border);
+}
+
+/* The header stands beside the navigation, and the link lies over both. */
+.app-head:has(> * > .skip-link:focus, > .skip-link:focus) {
+  position: relative;
+  z-index: var(--z-overlay);
 }
 
 /* Which gwt this is: the machine, and the project with its state. */
@@ -1846,7 +1868,9 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 /* A mark, not an alarm: work of this project is shared through GitHub. */
 .app-head__sharing {
   display: inline-flex;
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
   align-items: center;
   gap: var(--space-1);
   padding: var(--space-1) var(--space-2);
@@ -1999,8 +2023,41 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   letter-spacing: var(--tracking-normal);
 }
 
+/* Out of sight until the first Tab reaches it, then on top of the header. */
+.skip-link {
+  position: absolute;
+  z-index: var(--z-overlay);
+  top: var(--space-2);
+  left: var(--space-2);
+  min-height: 32px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-raised);
+  color: var(--color-text-strong);
+  font-family: var(--font-body);
+  font-size: var(--type-caption);
+  font-weight: 500;
+}
+
+.skip-link:not(:focus) {
+  width: 1px;
+  height: 1px;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+main:focus {
+  outline: none;
+}
+
+/* It scrolls sideways when it must, and the ring of a focused button still fits. */
 .app-head__row {
   display: flex;
+  margin: calc(-1 * var(--space-1));
+  padding: var(--space-1);
   flex: 1 1 auto;
   flex-wrap: nowrap;
   align-items: center;
@@ -2084,15 +2141,15 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 
 .app-head__count {
   box-sizing: border-box;
-  min-width: 18px;
-  height: 18px;
+  min-width: max(18px, 1.5em);
+  height: max(18px, 1.5em);
   padding: 0 5px;
   border-radius: var(--radius-pill);
   background: var(--color-accent);
   color: var(--color-canvas);
   font-variant-numeric: tabular-nums;
   font-weight: 600;
-  line-height: 18px;
+  line-height: max(18px, 1.5em);
   text-align: center;
 }
 
@@ -2155,7 +2212,7 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   display: flex;
   align-items: stretch;
   box-sizing: border-box;
-  height: 32px;
+  height: 2rem;
   min-width: 0;
   overflow: hidden;
   border-top: 1px solid var(--color-border);
@@ -2182,7 +2239,7 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 }
 
 .app-foot :is(.app-version, .app-foot__version, .arrange-button) {
-  height: 22px;
+  min-height: 22px;
   padding: 0 6px;
   border-color: transparent;
   border-radius: var(--radius-sm);
@@ -2207,7 +2264,7 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 /* On a phone the bar keeps the numbers, the load and what is wrong. The version
    and its update are under More > gwt updates. */
 @media (max-width: 860px) {
-  .app-foot { height: 30px; }
+  .app-foot { height: 1.875rem; }
   .app-foot__info { display: none; }
 }
 
@@ -2300,7 +2357,7 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   align-items: center;
   flex: 0 1 auto;
   gap: 2px;
-  min-width: 0;
+  min-width: 28px;
   max-width: 50%;
 }
 
@@ -2352,7 +2409,7 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 .op-status-strip__tasks,
 button.op-status-strip__cell {
   appearance: none;
-  height: 24px;
+  height: 1.5rem;
   margin: 0;
   padding: 0 6px;
   border: 0;
@@ -3010,8 +3067,10 @@ button.op-runtime-health-detail__process {
   background: var(--color-scrim);
   z-index: var(--z-system-modal);
   opacity: 0;
+  /* A Tab never lands on a card that is not there. */
+  visibility: hidden;
   pointer-events: none;
-  transition: opacity var(--motion-fast) var(--motion-curve);
+  transition: opacity var(--motion-fast) var(--motion-curve), visibility 0s linear var(--motion-fast);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -3019,6 +3078,8 @@ button.op-runtime-health-detail__process {
 
 .op-hotkey-overlay[data-open="true"] {
   opacity: 1;
+  visibility: visible;
+  transition: opacity var(--motion-fast) var(--motion-curve);
   pointer-events: auto;
 }
 
@@ -3214,7 +3275,7 @@ kbd.op-kbd {
 
 .op-global-window__title {
   margin: 0;
-  font-size: 14px;
+  font-size: var(--type-sm);
   font-weight: 600;
   color: var(--color-text-strong);
 }
@@ -3291,7 +3352,7 @@ kbd.op-kbd {
 }
 .release-notes-content h2 {
   margin: 0 0 4px 0;
-  font-size: 18px;
+  font-size: 1.125rem;
   display: inline-block;
 }
 .release-notes-version-header {
@@ -3309,7 +3370,7 @@ kbd.op-kbd {
 }
 .release-notes-date {
   color: var(--color-text-muted);
-  font-size: 12px;
+  font-size: var(--type-xs);
 }
 /* SPEC #2780 v2 Amendment (FR-015): per-version update action button.
    Color tokens follow the same conventions as `.update-modal__btn--primary`
@@ -3422,7 +3483,7 @@ kbd.op-kbd {
 }
 .release-notes-content h3 {
   margin: 14px 0 6px 0;
-  font-size: 13px;
+  font-size: var(--type-caption);
   color: var(--color-text-muted);
 }
 .release-notes-content ul {
@@ -5707,7 +5768,7 @@ button.workspace-board-ref:focus-visible {
   margin: 0;
   padding-left: var(--space-5);
   color: var(--color-text-muted);
-  font-size: 12px;
+  font-size: var(--type-xs);
   text-align: left;
 }
 
@@ -5721,13 +5782,13 @@ button.workspace-board-ref:focus-visible {
 }
 
 .connection-overlay__title {
-  font-size: 14px;
+  font-size: var(--type-sm);
   font-weight: 600;
   letter-spacing: 0.04em;
 }
 
 .connection-overlay__detail {
-  font-size: 12px;
+  font-size: var(--type-xs);
   opacity: 0.75;
 }
 

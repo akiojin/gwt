@@ -329,7 +329,8 @@ function Picked({ view, actions }) {
         <div className="repo-screen__picked" data-repo-picked>
           <span className="repo-screen__picked-count">{copy.picked(count)}</span>
           <button type="button" disabled={!count || Boolean(view.checking)} onClick={actions.clearSelection}>{copy.clear}</button>
-          <button type="button" className="repo-screen__primary" data-repo-clean-up disabled={!count || Boolean(view.checking) || view.loading} onClick={actions.check}>
+          <button type="button" className="repo-screen__primary" data-repo-clean-up disabled={!count || view.loading}
+            aria-disabled={Boolean(view.checking) || undefined} onClick={() => { if (!view.checking) actions.check(); }}>
             {view.checking ? copy.checking(view.checking) : copy.cleanUp(count)}
           </button>
           {view.checkError ? <p className="repo-screen__error" role="alert">{view.checkError}</p> : null}

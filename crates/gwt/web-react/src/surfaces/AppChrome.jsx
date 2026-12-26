@@ -5,6 +5,8 @@ import { useStoreSelector } from "../store/useStoreSelector.js";
 import { TaskMark } from "../components/TaskMark.jsx";
 import { Connection, FootCount, ServerUrl } from "../components/FootParts.jsx";
 import { focusElement } from "../hosts/focus.js";
+import { focusMain } from "../hosts/page.js";
+import { useMenu } from "../hosts/useMenu.js";
 import { useSheet } from "../hosts/useSheet.js";
 import { ThemeToggle } from "./ThemeToggle.jsx";
 
@@ -268,24 +270,7 @@ export function ProjectScreens({ store, onChoose }) {
   const rest = model.entries.filter(entry => entry.place === "project-more");
   const current = rest.find(entry => entry.current);
 
-  useEffect(() => {
-    if (!open) return undefined;
-    const document = moreRef.current.ownerDocument;
-    const onClick = event => {
-      if (!moreRef.current.contains(event.target) && !menuRef.current.contains(event.target)) setOpen(false);
-    };
-    const onKeyDown = event => {
-      if (event.key !== "Escape") return;
-      setOpen(false);
-      focusElement(moreRef.current);
-    };
-    document.addEventListener("click", onClick);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("click", onClick);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [open]);
+  useMenu({ open, close: () => setOpen(false), button: moreRef, menu: menuRef });
 
   const choose = entry => {
     // The menu closes over its focused item, so the focus goes to the tab that
@@ -402,6 +387,9 @@ function Sharing({ store, onChoose }) {
   ) : null;
 }
 
+// The first thing a Tab reaches on every page; it shows only then.
+const SkipLink = () => <button type="button" className="skip-link" onClick={event => focusMain(event.currentTarget.ownerDocument)}>Skip to the page</button>;
+
 // What the PM of this project does now. A press opens what can be done with it.
 function OwnPm({ store, onChoose }) {
   const pm = useStoreSelector(store, selectOwnPm);
@@ -417,7 +405,7 @@ function OwnPm({ store, onChoose }) {
 export function AppHeaderContext({ store, side, onChoose, onFollow, onToggleNavigation }) {
   const project = useStoreSelector(store, selectProject);
   const label = useStoreSelector(store, selectSwitchLabel);
-  const show = <ShowNavigation store={store} onToggleNavigation={onToggleNavigation} />;
+  const show = <><SkipLink /><ShowNavigation store={store} onToggleNavigation={onToggleNavigation} /></>;
   return project ? (
     <>
       {show}

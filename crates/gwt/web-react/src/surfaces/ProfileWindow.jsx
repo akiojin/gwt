@@ -76,7 +76,7 @@ function SetList({ state, actions }) {
 
 function Group({ title, help, children }) {
   return <section className="profile-group">
-    <h4 className="profile-group-title">{title}</h4>
+    <h3 className="profile-group-title">{title}</h3>
     {help && <p className="profile-group-help">{help}</p>}
     {children}
   </section>;

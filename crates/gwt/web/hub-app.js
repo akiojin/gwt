@@ -1,7 +1,7 @@
 import { createCloseProjectController } from "./close-project-confirm-modal.js";
 import { createChatNotices, noticeMark } from "./chat-notices.js";
 import { projectAutonomyOperation } from "./project-autonomy.js";
-import { createDetachedIslandContainer, createPageMain, focusTerminal, focusWhenShown, markPageView, mountIsland, placeIslandContainer, replacePage, writeTerminal } from "./react/islands.js";
+import { createDetachedIslandContainer, createPageMain, focusTerminal, focusWhenShown, keepKeyboardOnScreen, markPageView, mountIsland, placeIslandContainer, replacePage, writeTerminal } from "./react/islands.js";
 // The page served at `/` (Issue #4538 AC-3, Issue #7639). It has three views
 // and is never a workspace, dashboard, or tab strip:
 // - Home: the conversation with the Project Manager. It shows no project
@@ -403,7 +403,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   const places = createScreenHistory({ window: win, show: place => showView(place.screen) });
 
   function showView(next) {
-    const before = placed;
+    const before = placed, keepKeyboard = keepKeyboardOnScreen(doc);
     said.update(state => state.needs ? { ...state, needs: "" } : state);
     placed = view = HUB_VIEWS.includes(next) ? next : "home";
     markView();
@@ -419,6 +419,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     if (view === "tasks") tasks.open();
     else tasks.dispose();
     if (view === "open" && before !== view) send({ kind: "get_execution_environments" });
+    if (before && before !== view) keepKeyboard();
     if (view !== "setup") initialSetup.leave();
     if (view === "environments" && before !== view) {
       environments.open("environments");
