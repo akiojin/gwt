@@ -186,12 +186,10 @@ impl EndpointAddress {
     }
 }
 
-/// Looks at the server. It blocks for up to twice the time limit of one
-/// request.
-pub fn look_at_endpoint(
+fn client_for<'a>(
     address: &EndpointAddress,
-    key: Option<&str>,
-) -> Result<EndpointLook, EndpointProblem> {
+    key: Option<&'a str>,
+) -> Result<(Client, Option<&'a str>), EndpointProblem> {
     if address.is_paid_service() {
         return Err(EndpointProblem::PaidService);
     }
@@ -207,15 +205,44 @@ pub fn look_at_endpoint(
         client = client.no_proxy();
     }
     let client = client.build().map_err(|_| EndpointProblem::Unreachable)?;
-    let authorized = |request: RequestBuilder| match key {
+    Ok((client, key))
+}
+
+fn with_key(request: RequestBuilder, key: Option<&str>) -> RequestBuilder {
+    match key {
         Some(key) => request.bearer_auth(key),
         None => request,
-    };
+    }
+}
 
-    let models = read_models(
-        authorized(client.get(address.join("v1/models"))).send(),
-        key.is_some(),
-    )?;
+fn ask_for_models(
+    client: &Client,
+    address: &EndpointAddress,
+    key: Option<&str>,
+) -> Result<Option<Vec<String>>, EndpointProblem> {
+    let request = client.get(address.join("v1/models"));
+    read_models(with_key(request, key).send(), key.is_some())
+}
+
+/// Only which models the server offers now, `None` when it lists none. It
+/// blocks for up to the time limit of one request.
+pub fn listed_models(
+    address: &EndpointAddress,
+    key: Option<&str>,
+) -> Result<Option<Vec<String>>, EndpointProblem> {
+    let (client, key) = client_for(address, key)?;
+    ask_for_models(&client, address, key)
+}
+
+/// Looks at the server. It blocks for up to twice the time limit of one
+/// request.
+pub fn look_at_endpoint(
+    address: &EndpointAddress,
+    key: Option<&str>,
+) -> Result<EndpointLook, EndpointProblem> {
+    let (client, key) = client_for(address, key)?;
+    let authorized = |request: RequestBuilder| with_key(request, key);
+    let models = ask_for_models(&client, address, key)?;
     let ask = |path: &str| {
         let request = authorized(client.post(address.join(path)))
             .header(CONTENT_TYPE, "application/json")
