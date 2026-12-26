@@ -230,8 +230,7 @@ fn is_fast(store: &Store, traits: &crate::agent_names::AgentTraits) -> bool {
         .is_some_and(|speed| speed != TraitSpeed::Normal)
 }
 
-/// What a project uses of this computer's execution environments and sign-ins
-/// (runtime-environment-model FR-015 and FR-020).
+/// What a project uses of this computer's accounts (tools-and-accounts FR-031).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectEnvironmentChoice {
     /// See [`IssueMonitorPrefs::environments_off`].
@@ -243,41 +242,13 @@ pub struct ProjectEnvironmentChoice {
 }
 
 impl ProjectEnvironmentChoice {
-    /// Use the environments of this computer without `off`. An environment
-    /// the project uses from now on is one it knows.
-    pub fn leave_out_environments(&mut self, store: &Store, off: BTreeSet<String>) {
-        if let Some(known) = &mut self.known {
-            known.extend(
-                store
-                    .environments
-                    .iter()
-                    .map(|environment| &environment.id)
-                    .filter(|id| !off.contains(*id))
-                    .cloned(),
-            );
-        }
-        self.off = Some(off);
-    }
-
-    /// Take what is added to this computer later, or not. What the project
-    /// uses now stays the same.
-    pub fn take_later(&mut self, store: &Store, later: bool) {
-        let environments = || store.environments.iter().map(|item| item.id.clone());
-        let accounts = || store.accounts.iter().map(|item| item.id.clone());
-        match (&self.known, later) {
-            (Some(known), true) => {
-                let unknown = |id: &String| !known.contains(id);
-                self.off
-                    .get_or_insert_with(BTreeSet::new)
-                    .extend(environments().filter(unknown));
-                self.sign_ins_off.extend(accounts().filter(unknown));
-                self.known = None;
-            }
-            (None, false) => {
-                self.off.get_or_insert_with(BTreeSet::new);
-                self.known = Some(environments().chain(accounts()).collect());
-            }
-            _ => {}
+    /// Every account of this computer, also ones added later, or only the
+    /// chosen ones.
+    pub fn of_accounts(chosen: Option<BTreeSet<String>>) -> Self {
+        Self {
+            off: Some(BTreeSet::new()),
+            sign_ins_off: BTreeSet::new(),
+            known: chosen,
         }
     }
 }
@@ -328,12 +299,27 @@ impl IssueMonitorPrefs {
             .is_none_or(|known| known.contains(id))
     }
 
-    pub(crate) fn uses_environment(&self, id: &str) -> bool {
-        self.knows(id)
-            && self
-                .environments_off
-                .as_ref()
-                .is_none_or(|off| !off.contains(id))
+    /// Whether the project uses an environment: one that an account it uses
+    /// runs in. Without such an account nothing starts there, not even on the
+    /// tool's own sign-in.
+    pub(crate) fn uses_environment(
+        &self,
+        store: &Store,
+        environment: &execution_environments::ExecutionEnvironment,
+    ) -> bool {
+        let off = self.environments_off.as_ref();
+        if off.is_some_and(|off| off.contains(&environment.id)) {
+            return false;
+        }
+        let mut accounts = store
+            .accounts
+            .iter()
+            .filter(|account| store.runs_in(account, environment))
+            .peekable();
+        match accounts.peek() {
+            Some(_) => accounts.any(|account| self.uses_sign_in(&account.id)),
+            None => self.knows(&environment.id),
+        }
     }
 
     /// Whether the project uses a sign-in of this computer.
@@ -341,15 +327,15 @@ impl IssueMonitorPrefs {
         self.knows(account_id) && !self.sign_ins_off.contains(account_id)
     }
 
-    /// The sign-ins of this computer that the project does not use, also ones
-    /// added since it chose.
-    pub fn sign_ins_left_out(&self, store: &Store) -> BTreeSet<String> {
-        store
-            .accounts
-            .iter()
-            .filter(|account| !self.uses_sign_in(&account.id))
-            .map(|account| account.id.clone())
-            .collect()
+    /// Whether the project uses this computer's accounts as they are, also
+    /// ones added later (tools-and-accounts FR-031).
+    pub fn uses_same_accounts(&self) -> bool {
+        self.takes_later_environments()
+            && self.sign_ins_off.is_empty()
+            && self
+                .environments_off
+                .as_ref()
+                .is_none_or(BTreeSet::is_empty)
     }
 
     /// Whether what is added to this computer later is used here too.
@@ -376,7 +362,7 @@ impl IssueMonitorPrefs {
         let mut list: Vec<_> = store
             .environments
             .iter()
-            .filter(|environment| self.uses_environment(&environment.id))
+            .filter(|environment| self.uses_environment(store, environment))
             .map(|environment| {
                 let kept = self
                     .execution_environments
@@ -990,10 +976,34 @@ impl IssueMonitorState {
     }
 
     /// Replace what the project uses of this computer. Its Docker values stay.
+    /// A tool that waits for its limit goes on once the project uses another
+    /// account of it (tools-and-accounts FR-031).
     pub fn set_environment_choice(&mut self, choice: ProjectEnvironmentChoice) {
+        let store = (!self.provider_quota_holds.is_empty())
+            .then(execution_environments::load)
+            .and_then(Result::ok);
+        let used = |monitor: &Self| {
+            store.as_ref().map_or_else(Vec::new, |store| {
+                store.accounts_of_project(&monitor.prefs())
+            })
+        };
+        let before = used(self);
         self.environments_off = choice.off;
         self.sign_ins_off = choice.sign_ins_off;
         self.environments_known = choice.known;
+        let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_millis();
+        for id in used(self) {
+            let account = store.as_ref().and_then(|store| store.account(&id));
+            let Some(tool) = account
+                .filter(|_| !before.contains(&id))
+                .map(|account| account.tool.clone())
+            else {
+                continue;
+            };
+            if self.provider_quota_holds.contains_key(&tool) {
+                self.clear_provider_quota_hold(&tool, "The project uses another account", &now);
+            }
+        }
     }
 }
 
@@ -1732,12 +1742,15 @@ mod tests {
         assert_eq!(pick(&monitor.prefs(), 42), None, "the work waits");
         turn_claude(true);
 
-        let use_all_but = |monitor: &mut IssueMonitorState, off: BTreeSet<String>| {
-            let mut choice = monitor.prefs().environment_choice();
-            choice.leave_out_environments(&execution_environments::load().unwrap(), off);
-            monitor.set_environment_choice(choice);
+        let ids =
+            |ids: &[&str]| -> BTreeSet<String> { ids.iter().map(|id| id.to_string()).collect() };
+        let use_all_but = |monitor: &mut IssueMonitorState, off: &[&str]| {
+            monitor.set_environment_choice(ProjectEnvironmentChoice {
+                off: Some(ids(off)),
+                ..Default::default()
+            });
         };
-        use_all_but(&mut monitor, BTreeSet::new());
+        use_all_but(&mut monitor, &[]);
         assert_eq!(tools(&monitor), ["codex", "claude"]);
         assert_eq!(pick(&monitor.prefs(), 42).as_deref(), Some("codex"));
         register("grok");
@@ -1750,43 +1763,63 @@ mod tests {
             .clone();
         assert_eq!(docker.as_deref(), Some("app"), "Docker values stay");
 
-        let ids = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect();
-        use_all_but(&mut monitor, ids(&["codex"]));
+        use_all_but(&mut monitor, &["codex"]);
         assert_eq!(tools(&monitor), ["claude", "grok"]);
-        use_all_but(&mut monitor, ids(&["codex", "claude", "grok"]));
+        use_all_but(&mut monitor, &["codex", "claude", "grok"]);
         assert_eq!(pick(&monitor.prefs(), 42), None);
         let saved = serde_json::to_string(&monitor.prefs()).unwrap();
         let restored: IssueMonitorPrefs = serde_json::from_str(&saved).unwrap();
         assert_eq!(restored.environments_off, monitor.prefs().environments_off);
 
-        // FR-015: a project that takes nothing new keeps what it uses now.
-        use_all_but(&mut monitor, ids(&["codex"]));
-        let turn = |monitor: &mut IssueMonitorState, later: bool| {
-            let mut choice = monitor.prefs().environment_choice();
-            choice.take_later(&execution_environments::load().unwrap(), later);
-            monitor.set_environment_choice(choice);
+        // tools-and-accounts FR-031: only the chosen accounts, whatever is
+        // added later, and never the tool's own sign-in instead of them.
+        let second =
+            execution_environments::mutate(|store| Ok(store.add_pool_account("codex")?.id))
+                .unwrap()
+                .1;
+        let choose = |monitor: &mut IssueMonitorState, chosen: Option<&[&str]>| {
+            monitor.set_environment_choice(ProjectEnvironmentChoice::of_accounts(chosen.map(ids)));
         };
-        turn(&mut monitor, false);
-        assert!(!monitor.prefs().takes_later_environments());
+        // A tool that waits for its limit goes on with another account of it.
+        choose(&mut monitor, Some(&["claude", "codex"]));
+        for tool in ["claude", "codex"] {
+            monitor
+                .provider_quota_holds
+                .insert(tool.into(), LATER.into());
+        }
+        choose(&mut monitor, Some(&["codex"]));
+        assert_eq!(monitor.provider_quota_holds.len(), 2);
+        choose(&mut monitor, Some(&["claude", &second]));
+        assert!(monitor.provider_quota_holds.is_empty());
         register("gh");
-        let used = |monitor: &IssueMonitorState| -> Vec<String> {
-            let store = execution_environments::load().unwrap();
-            let list = monitor.prefs().followed_environments(&store).unwrap();
-            list.into_iter().map(|entry| entry.tool).collect()
-        };
-        assert_eq!(used(&monitor), ["claude", "grok"]);
-        assert!(!monitor.prefs().uses_sign_in("gh"));
-        assert!(monitor.prefs().uses_sign_in("claude"));
-        // Turning a new one on by hand is enough to use it.
-        let mut chosen = monitor.clone();
-        use_all_but(&mut chosen, ids(&["codex"]));
-        assert_eq!(used(&chosen), ["claude", "grok", "gh"]);
-        assert!(chosen.prefs().uses_sign_in("gh"));
-        // Taking new ones again does not bring in the ones it missed.
-        turn(&mut monitor, true);
-        assert_eq!(used(&monitor), ["claude", "grok"]);
-        assert!(monitor.prefs().takes_later_environments());
-        assert!(!monitor.prefs().uses_sign_in("gh"));
+        assert_eq!(tools(&monitor), ["codex", "claude"]);
+        let prefs = monitor.prefs();
+        assert!(!prefs.uses_same_accounts() && !prefs.takes_later_environments());
+        assert!(!prefs.uses_sign_in("codex") && prefs.uses_sign_in(&second));
+        let store = execution_environments::load().unwrap();
+        assert_eq!(
+            store.accounts_of_project(&prefs),
+            [second.as_str(), "claude"]
+        );
+        assert!(store.project_leaves_out(&prefs, "grok"));
+        assert!(!store.project_leaves_out(&prefs, "codex"));
+        assert!(
+            !store.project_leaves_out(&prefs, "qwen"),
+            "it has no account here"
+        );
+        // Its last account of the tool is deleted: the tool goes with it.
+        execution_environments::mutate(|store| {
+            store.delete_account(&second);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(tools(&monitor), ["claude"]);
+        choose(&mut monitor, Some(&[&second]));
+        assert_eq!(tools(&monitor), [""; 0]);
+        assert_eq!(pick(&monitor.prefs(), 42), None, "the work waits");
+        choose(&mut monitor, None);
+        assert!(monitor.prefs().uses_same_accounts());
+        assert_eq!(tools(&monitor), ["codex", "claude", "grok"]);
     }
 
     #[test]
