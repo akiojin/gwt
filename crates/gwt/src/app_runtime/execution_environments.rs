@@ -409,6 +409,9 @@ fn account_session_view(
             account_id: account.account_id,
         },
         account_switches: session.account_switches,
+        next_account_id: None,
+        issue_number: session.linked_issue_number.filter(|_| !is_pm),
+        project_key: None,
     })
 }
 
@@ -713,10 +716,26 @@ impl AppRuntime {
                     .filter_map(|(active, root)| {
                         let visible =
                             project_root.is_none_or(|scope| root.as_deref() == Some(scope));
-                        Some((
-                            visible,
-                            account_session_view(sessions_dir, active.clone(), root.as_deref())?,
-                        ))
+                        let mut row =
+                            account_session_view(sessions_dir, active.clone(), root.as_deref())?;
+                        let project = projects
+                            .iter()
+                            .find(|project| root.as_ref() == Some(&project.root));
+                        row.project_key = project.map(|project| project.key.clone());
+                        // What the project may use, in the order it is asked.
+                        let of_project = root
+                            .as_deref()
+                            .and_then(|root| store.clone().for_project(root).ok());
+                        row.next_account_id = of_project
+                            .as_ref()
+                            .unwrap_or(&store)
+                            .account_after_asking(&row.execution_account.account_id, |account| {
+                                sign_ins
+                                    .get(account.id.as_str())
+                                    .is_some_and(Option::is_some)
+                            })
+                            .map(str::to_owned);
+                        Some((visible, row))
                     })
                     .collect();
                 sessions.sort_by(|(_, a), (_, b)| a.title.cmp(&b.title).then(a.id.cmp(&b.id)));
@@ -1709,6 +1728,25 @@ mod tests {
     }
 
     #[test]
+    fn a_person_sees_the_account_a_conversation_goes_on_with() {
+        let mut store = store();
+        let mut add = |id: &str| {
+            let mut account = store.accounts[1].clone();
+            account.id = id.into();
+            store.accounts.push(account);
+        };
+        add("codex-out");
+        add("codex-2");
+        let after = |current: &str| {
+            store.account_after_asking(current, |account| account.id != "codex-out")
+        };
+        assert_eq!(after("codex"), Some("codex-2"));
+        assert_eq!(after("codex-2"), Some("codex"));
+        assert_eq!(after("claude"), None);
+        assert_eq!(after("deleted"), None);
+    }
+
+    #[test]
     fn sessions_of_one_tool_are_told_apart() {
         let root = Some(Path::new("/home/me/Workspace/notes-app"));
         assert_eq!(
@@ -1740,6 +1778,9 @@ mod tests {
                 account_id: "codex".into(),
             },
             account_switches: Vec::new(),
+            next_account_id: None,
+            issue_number: None,
+            project_key: None,
         }];
         let (removed, impact) = account_deletion_impact(&store, &sessions, "codex");
         assert_eq!(removed, ["codex"]);

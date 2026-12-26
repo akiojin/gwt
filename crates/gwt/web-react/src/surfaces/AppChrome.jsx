@@ -360,6 +360,7 @@ function ProjectSwitch({ name, label, side, onChoose, onFollow }) {
   );
 }
 
+const selectOwnPm = state => state.ownPm;
 const selectShowNavigation = state => state.showNavigation;
 
 // Brings back a navigation that was hidden to give the page its width.
@@ -389,6 +390,16 @@ function Sharing({ store, onChoose }) {
 // The first thing a Tab reaches on every page; it shows only then.
 const SkipLink = () => <button type="button" className="skip-link" onClick={event => focusMain(event.currentTarget.ownerDocument)}>Skip to the page</button>;
 
+// What the PM of this project does now. A press opens what can be done with it.
+function OwnPm({ store, onChoose }) {
+  const pm = useStoreSelector(store, selectOwnPm);
+  return pm ? (
+    <button type="button" className="app-head__pm" data-project-pm title={pm.title} aria-label={`${pm.label}. ${pm.title}`} onClick={() => onChoose("pm-settings")}>
+      <span className="app-head__project-state" data-state={pm.tone}>{pm.label}</span>
+    </button>
+  ) : null;
+}
+
 // The project of a project page, with its state as a shape and a word, not
 // colour alone.
 export function AppHeaderContext({ store, side, onChoose, onFollow, onToggleNavigation }) {
@@ -405,6 +416,7 @@ export function AppHeaderContext({ store, side, onChoose, onFollow, onToggleNavi
           <span className="app-head__project-state" data-state={project.state}>{project.label}</span>
         ) : null}
       </span>
+      <OwnPm store={store} onChoose={onChoose} />
       <Sharing store={store} onChoose={onChoose} />
     </>
   ) : show;

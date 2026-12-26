@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { scrollIntoContainer, scrollToTopOf } from "../hosts/scroll.js";
+import { TaskMark } from "../components/TaskMark.jsx";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 
 // The Branches screen of a project: its local branches, those that are only on
@@ -256,7 +257,13 @@ function OnGithub({ view, actions }) {
   );
 }
 
-function WorktreeRow({ worktree, view, actions, onView }) {
+// What the task in an agent's window does now, as the navigation shows it.
+function AgentMark({ side, windowId }) {
+  const task = useStoreSelector(side, ({ tasks, more }) => [...tasks, ...more].find(entry => entry.windowId === windowId) ?? null);
+  return task ? <TaskMark state={task.state} label={task.stateLabel} /> : null;
+}
+
+function WorktreeRow({ worktree, view, side, actions, onView }) {
   const copy = COPY.worktrees;
   const viewing = worktree.path === view.files.worktree;
   const place = <span className="repo-screen__mono repo-screen__name">{worktree.place}</span>;
@@ -276,7 +283,7 @@ function WorktreeRow({ worktree, view, actions, onView }) {
       </span>
       <span className="repo-screen__cell-agents repo-screen__faint">
         {worktree.agents.length ? worktree.agents.map(agent => (
-          <button key={agent.window_id} type="button" className="repo-screen__link" title={COPY.branches.conversation} onClick={() => actions.openConversation(agent.window_id)}>{agent.name}</button>
+          <button key={agent.window_id} type="button" className="repo-screen__link" title={COPY.branches.conversation} onClick={() => actions.openConversation(agent.window_id)}><AgentMark side={side} windowId={agent.window_id} />{agent.name}</button>
         )) : copy.idle}
       </span>
       <span className="repo-screen__cell-state" data-kept={worktree.kept ? true : undefined}>{worktree.kept || copy.merged}</span>
@@ -284,7 +291,7 @@ function WorktreeRow({ worktree, view, actions, onView }) {
   );
 }
 
-function Worktrees({ view, actions, onView }) {
+function Worktrees({ view, side, actions, onView }) {
   const rows = view.view.worktrees;
   const copy = COPY.worktrees;
   const merged = rows.filter(row => row.branch && !row.kept).length;
@@ -301,7 +308,7 @@ function Worktrees({ view, actions, onView }) {
       </div>
       {rows.length ? (
         <ul className="repo-screen__table">{firstRows(rows, view.showAll.worktrees).map(worktree => (
-          <WorktreeRow key={worktree.path} worktree={worktree} view={view} actions={actions} onView={onView} />
+          <WorktreeRow side={side} key={worktree.path} worktree={worktree} view={view} actions={actions} onView={onView} />
         ))}</ul>
       ) : <p className="repo-screen__empty">{copy.empty}</p>}
       <ShowAll rows={rows} open={view.showAll.worktrees} onOpen={() => actions.showAll("worktrees")} />
@@ -486,7 +493,7 @@ function Files({ view, actions, sectionRef, viewerRef }) {
   );
 }
 
-export function RepositoryScreen({ store, actions }) {
+export function RepositoryScreen({ store, side, actions }) {
   const view = useStoreSelector(store, selectView);
   const rootRef = useRef(null);
   const filesRef = useRef(null);
@@ -528,7 +535,7 @@ export function RepositoryScreen({ store, actions }) {
         <>
           <Branches view={view} actions={actions} onView={onView} />
           <OnGithub view={view} actions={actions} />
-          <Worktrees view={view} actions={actions} onView={onView} />
+          <Worktrees side={side} view={view} actions={actions} onView={onView} />
           <Files view={view} actions={actions} sectionRef={filesRef} viewerRef={viewerRef} />
           <Picked view={view} actions={actions} />
         </>

@@ -422,6 +422,7 @@ impl AppRuntime {
                     .count(),
                 error: tasks.iter().any(|task| task.state == SideTaskState::Error),
                 pm_error,
+                pm: self.pm_row(tab).map(|(row, _)| row.state),
                 disconnected: state
                     .and_then(|state| state.project_owner_health.as_ref())
                     .is_some_and(|health| health.state == ProjectOwnerHealthState::Wedged),

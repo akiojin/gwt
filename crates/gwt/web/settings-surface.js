@@ -72,8 +72,15 @@ const agentResourceWire = resource => ({
 const SAVED_SYSTEM_SETTINGS = ["language", "codexTrustManagedHooks", "boardProvider", "agentResource"];
 
 export function createSettingsSurface({
+  document = globalThis.document,
   confirm,
   onOpenTools = () => {},
+  // gwt's own log, which also holds what updates recorded.
+  onOpenLogs = () => {},
+  // What a button does that the page has no command for (`op:command`).
+  commands = {},
+  // A page without a project shows the settings of this computer alone.
+  machineOnly = false,
   // What is left of each plan stands on the accounts.
   onOpenAccounts = () => {},
   onCloseProject = null,
@@ -86,14 +93,14 @@ export function createSettingsSurface({
   focusWindowLocally,
   activeProjectTab,
   focusOrSpawnPreset,
-  mountPmSettings,
+  mountPmSettings = null,
   mountProjectsFolder,
   projectHooks = null,
   projectMemory = null,
-  renderProjectEnvironments,
-  mountEnvironmentSets,
+  renderProjectEnvironments = null,
+  mountEnvironmentSets = null,
   mountNotificationSettings,
-  mountMessageStorage,
+  mountMessageStorage = null,
   // The open projects with their marks (side-list.js).
   sideStore = createUiStateStore({ projects: [] }),
   // Draws a chosen image as the mark of a project.
@@ -106,7 +113,7 @@ export function createSettingsSurface({
   phoneConnection = null,
   signInToGithub,
   mountGithubApps,
-  mountGithubIdentity,
+  mountGithubIdentity = null,
   // SPEC developer-mode: the detailed records, under Measurement.
   developerMode = null,
   teamSettings = null,
@@ -543,7 +550,7 @@ export function createSettingsSurface({
   }
 
   const released = island => island && (() => island.unmount());
-  const command = id => document.dispatchEvent(new document.defaultView.CustomEvent("op:command", { detail: { id } }));
+  const command = id => (commands[id] ? commands[id]() : document.dispatchEvent(new document.defaultView.CustomEvent("op:command", { detail: { id } })));
 
   // What other surfaces put into this window.
   function createMounts(body, windowData, project) {
@@ -551,10 +558,10 @@ export function createSettingsSurface({
     return {
       projectsFolder: host => released(mountProjectsFolder(host)),
       githubApps: host => released(mountGithubApps(host)),
-      projectManager: host => mountPmSettings(host),
-      environmentSets: host => mountEnvironmentSets(windowData, host),
+      projectManager: mountPmSettings && (host => mountPmSettings(host)),
+      environmentSets: mountEnvironmentSets && (host => mountEnvironmentSets(windowData, host)),
       notifications: host => released(mountNotificationSettings(host)),
-      messageStorage: host => released(mountMessageStorage(host)),
+      messageStorage: mountMessageStorage && (host => released(mountMessageStorage(host))),
       developerMode: developerMode && (host => developerMode.mount(host)),
       phone: phoneConnection && (host => phoneConnection.mount(host)),
       ownComputers: ownComputers && (host => ownComputers.mount(host)),
@@ -563,7 +570,7 @@ export function createSettingsSurface({
         const control = createProjectAutonomyControl({
           projectTitle: () => project.name,
           switchLabel: "Run automatically",
-          send: (running, force_stop, automatic) => dispatch({ kind: "set_project_autonomy", running, ...(force_stop && { force_stop }), ...(automatic && { automatic }) }),
+          send: (running, force_stop, automatic, now) => dispatch({ kind: "set_project_autonomy", running, ...(force_stop && { force_stop }), ...(automatic && { automatic }), ...(now && { now }) }),
         });
         placeIslandContainer(control.element, host);
         return {
@@ -604,15 +611,14 @@ export function createSettingsSurface({
       openShortcuts: () => command("open-help"),
       openGuide: () => command("open-guide"),
       reportBug: () => command("report-bug"),
-      openTerminal: () => command("spawn-shell"),
+      openTerminal: machineOnly ? null : () => command("spawn-shell"),
       openChat: onOpenProjectChat,
       closeProject: onCloseProject,
       retryAutostart: checkAutostart,
-      openLogs: () => focusOrSpawnPreset("logs"),
+      openLogs: onOpenLogs,
       manageTools: onOpenTools,
       copyText,
       checkForUpdates: () => send({ kind: "check_for_updates" }),
-      openUpdateLog: path => send({ kind: "open_update_log", ...(path && { log_path: path }) }),
       setAutoApplyUpdates, setUpdateHours, checkSetup: requestSetupChecks, signInToGithub, saveMachine, setAutostart, setAgentResource,
       setLanguage: language => {
         patchSystem({ language, statusMessage: "Saving…", statusKind: "info" });
@@ -679,7 +685,7 @@ export function createSettingsSurface({
     windows.set(body, opened);
     requestSettingsSnapshots();
     opened.island = mountIsland("settings-window", container, {
-      windowId: windowData.id, project, surfaceOwner, section, stores,
+      windowId: windowData.id, project, machineOnly, surfaceOwner, section, stores,
       theme: getThemeManager?.(), setupUrl: SETUP_URL, reportsNote: AUTOMATIC_REPORTS_NOTE,
       actions: createActions(body, windowData, project), mounts: createMounts(body, windowData, project),
     });

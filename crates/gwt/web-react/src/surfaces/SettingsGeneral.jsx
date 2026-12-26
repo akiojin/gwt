@@ -36,8 +36,8 @@ function UpdateState({ store, projectRoot, onOpenLog }) {
     {state.awaiting_os_restart ? <Help data-update-os-restart="true" role="status">{`v${state.awaiting_os_restart} is installed. Restart Windows to start using it.`}</Help> : null}
     {error ? <Help data-update-last-apply-error="true" role="alert">
       {`Last apply error: ${error.stage || "Update"} — ${error.reason || "Unknown reason"} · ${error.at}`}</Help> : null}
-    {error || result?.outcome === "failure" ? <button type="button" className="wizard-button is-compact" data-update-open-log="true"
-      onClick={() => onOpenLog(error?.log_path)}>Open update log</button> : null}
+    {onOpenLog && (error || result?.outcome === "failure") ? <button type="button" className="wizard-button is-compact" data-update-open-log="true"
+      onClick={onOpenLog}>Open update log</button> : null}
     <Help>{drain ? `Update ${drain.version} pending · ${drain.reason || "waiting"}${blocking.length ? "" : " · waiting for quiet observations"}` : "No update pending"}</Help>
     {drain ? <ul className="settings-help" aria-label="Update blockers">
       {blocking.map((blocker, index) => <li key={index}>{updateBlocker(blocker)}</li>)}
@@ -149,7 +149,7 @@ function SetupChecks({ store, actions }) {
       <Help data-setup-part="python" className="settings-help settings-row-attention">Only searching needs it. {python.needs} {python.next}</Help>
       <code className="settings-value" data-setup-part="python-command" hidden={!python.command}>{python.command}</code>
     </>}>
-      <SettingsButton data-setup-part="python-terminal" hidden={!python.command} onClick={actions.openTerminal}>Open a terminal</SettingsButton>
+      <SettingsButton data-setup-part="python-terminal" hidden={!python.command || !actions.openTerminal} onClick={actions.openTerminal}>Open a terminal</SettingsButton>
     </SettingsRow> : null}
     <p className="settings-status settings-card-error" data-setup-part="error" role="alert">{error}</p>
   </div>;
@@ -168,7 +168,7 @@ export function SettingsGeneral({ id, active, project, theme, setupUrl, stores, 
       <SettingsRow title="Auto-apply updates"
         help="Applies across all projects when at least one open project works without asking. Updates wait until agents finish."
         details={<>
-          <div data-update-settings-status role="status"><UpdateState store={stores.update} projectRoot={project.root} onOpenLog={actions.openUpdateLog} /></div>
+          <div data-update-settings-status role="status"><UpdateState store={stores.update} projectRoot={project.root} onOpenLog={actions.openLogs} /></div>
           <UpdateCheck store={stores.updateCheck} />
         </>}>
         <SettingsButton data-action="check-for-updates" onClick={actions.checkForUpdates}>Check for updates</SettingsButton>

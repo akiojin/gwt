@@ -412,6 +412,15 @@ test("AC-026: where projects go is shown with a value in force, and changing it 
   picker("picker_selected", { request_id: 8, path: "/data/code" });
   assert.equal(find("[data-projects-folder-input]").value, "/data/code");
   assert.match(find(".gwt-folder__inside").textContent, /code\/.*my-project\//, "it shows what is made there");
+  // settings-and-profiles FR-036: what to know of it is said before it is saved.
+  assert.deepEqual(sent("look_at_projects_folder"), [{ kind: "look_at_projects_folder", folder: "/data/code" }]);
+  socket.deliver({ kind: "projects_folder_look", folder: "/data/other", error: "this is a file, not a folder" });
+  assert.ok(!find("[data-projects-folder-look]") && !find(".gwt-folder__error"), "an answer for another folder says nothing");
+  socket.deliver({ kind: "projects_folder_look", folder: "/data/code", error: "gwt cannot write there; choose another folder" });
+  assert.match(find(".gwt-folder__error").textContent, /cannot write there/);
+  assert.equal(find("[data-projects-folder-save]").disabled, true);
+  socket.deliver({ kind: "projects_folder_look", folder: "/data/code", note: "This folder is not there yet. gwt makes it with the first project." });
+  assert.match(find("[data-projects-folder-look]").textContent, /not there yet/);
   assert.equal(sent("update_machine_settings").length, 0, "choosing alone changes nothing");
   submit("[data-projects-folder-save]");
   assert.deepEqual(sent("update_machine_settings"), [{ kind: "update_machine_settings", projects_folder: "/data/code" }]);

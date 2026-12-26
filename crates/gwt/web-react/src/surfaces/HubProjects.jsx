@@ -114,8 +114,16 @@ function OpenRow({ project, side, actions }) {
 
 // The runtime finds the key of a closed project later; until then it is shown
 // and leads nowhere, because a link must never carry a path.
-function ClosedRow({ project }) {
-  return project.key ? <div className="gwt-hub__row" data-project-row={project.key}><ProjectLink project={project} /></div>
+function ClosedRow({ project, actions }) {
+  const { gone, opened } = project;
+  return project.key ? <div className="gwt-hub__row" data-project-row={project.key}>
+    <div className="gwt-hub__main">
+      <ProjectLink project={project} />
+      {gone || opened ? <p className="gwt-hub__facts">{gone ? <span className="gwt-hub__fact" data-fact="unknown">Its folder was moved, renamed or deleted</span> : null}
+        {opened ? <span className="gwt-hub__fact" data-fact="at">{opened}</span> : null}</p> : null}
+    </div>
+    {gone ? <span className="gwt-hub__screens"><button type="button" className="text-button" data-find-folder="" aria-label={`Open the folder of ${project.name} from where it is now`} onClick={actions.openFolder}>Open its folder…</button></span> : null}
+  </div>
     : <span className="gwt-hub__project is-pending" aria-disabled="true">{project.name}</span>;
 }
 
@@ -171,7 +179,7 @@ export function HubProjects({ store, side, now, actions }) {
         row={project => <OpenRow project={project} side={side} actions={actions} />} />
       <NextTasks store={side} />
       <Section id="gwt-hub-recent-title" title="Closed projects" list="recent" hidden={!closed.total} items={closed.rows} empty={closed.total ? "No project matches." : "No closed projects"}
-        row={project => <ClosedRow project={project} />} />
+        row={project => <ClosedRow project={project} actions={actions} />} />
     </section>
   );
 }

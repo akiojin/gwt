@@ -1155,7 +1155,7 @@ test.describe("Surface rail", () => {
       // A live warning shows the unread-alerts button, which must be tappable too.
       await page.evaluate(() => (window as any).__surfaceRailSocket().emit({ kind: "log_entry_appended", entry:
         { id: "t005lg-3", severity: "warn", source: "gwt::pm", message: "Slot released", timestamp: "2026-11-14T00:02:00Z", fields: {} } }));
-      await expect(logs.locator(".logs-unread-button")).toHaveText("1 unread alert");
+      await expect(logs.locator(".logs-unread-button")).toHaveText(/^Next unread: 1 (error|warning)$/);
       const controls = ".logs-root:visible :is(.logs-filter-bar :is(button, select, input), .logs-entry-main, .logs-copy-button):visible";
       const sizes = () => page.locator(controls).evaluateAll(nodes => nodes.map(node => {
         const box = node.getBoundingClientRect();

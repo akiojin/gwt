@@ -17,7 +17,18 @@ function Project({ row, own, actions }) {
   </SettingsRow>;
 }
 
-export function PmOverview({ store, projectKey, open }) {
+function Overall({ row, start, startOverall, open }) {
+  const { asked, error } = useStoreSelector(start, selectState);
+  return <SettingsRow title="Overall PM" data-pm-row="overall"
+    help="You talk to it on Home. It passes your words on to the PM of each project and sums up what comes back."
+    details={!row ? <p className="settings-status" data-pm-state="off">Not in use on this computer. Each project has a PM of its own.</p>
+      : <><Condition row={row} />{error ? <Help role="alert">{error}</Help> : null}</>}>
+    {(row?.starts ?? []).map(({ id, label }) => <SettingsButton key={id} data-pm-start={id} disabled={Boolean(asked)} onClick={() => startOverall(id)}>{asked === id ? "Starting…" : label}</SettingsButton>)}
+    {row ? <SettingsButton onClick={() => open.home()}>Open Home</SettingsButton> : null}
+  </SettingsRow>;
+}
+
+export function PmOverview({ store, projectKey, open, start, startOverall }) {
   const { view, error } = useStoreSelector(store, selectState);
   return <div data-pm-overview="">
     <h3 className="settings-card-title">Project Managers</h3>
@@ -25,12 +36,7 @@ export function PmOverview({ store, projectKey, open }) {
       {error ? <Help role="alert">{error}</Help> : null}
       {!view && !error ? <Help role="status">Reading how they are…</Help> : null}
       {view ? <>
-        <SettingsRow title="Overall PM" data-pm-row="overall"
-          help="You talk to it on Home. It passes your words on to the PM of each project and sums up what comes back."
-          details={view.overall ? <Condition row={view.overall} />
-            : <p className="settings-status" data-pm-state="off">Not in use on this computer. Each project has a PM of its own.</p>}>
-          {view.overall ? <SettingsButton onClick={() => open.home()}>Open Home</SettingsButton> : null}
-        </SettingsRow>
+        <Overall row={view.overall} start={start} startOverall={startOverall} open={open} />
         {view.projects.map(row => <Project key={row.project_key} row={row} own={row.project_key === projectKey} actions={open} />)}
       </> : null}
     </div>

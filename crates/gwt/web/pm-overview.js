@@ -5,7 +5,9 @@
 // navigation's list of projects changes while the section is open.
 
 import { createSection } from "./team-settings.js";
+import { overallStarts } from "./pm-notices.js";
 import { formatClockTime } from "./time-format.js";
+import { createUiStateStore } from "./ui-state-store.js";
 
 export function conditionText({ state, detail, next_step: next, returns_at: returns }) {
   switch (state) {
@@ -19,19 +21,39 @@ export function conditionText({ state, detail, next_step: next, returns_at: retu
 }
 const described = row => ({ ...row, text: conditionText(row) });
 
+// The overall PM has no screen of its own to put it right, so its row has the
+// buttons and leaves out the way through a project's settings.
+function describedOverall(row) {
+  const held = ["stopped", "blocked", "waiting"].includes(row.state);
+  return { ...described({ ...row, next_step: undefined }), starts: held ? overallStarts(row.block) : [] };
+}
+
 /** `changes(listener)` calls back when a PM may have changed, and answers what
- * ends that. `open` holds the ways to a PM: home(), chat(key) and fix(key). */
-export function createPmOverview({ send, replies, changes, projectKey, open }) {
+ * ends that. `starts` holds the answer to a start of the overall PM. `open` holds the ways to a PM: home(), chat(key) and fix(key). */
+export function createPmOverview({ send, replies, starts, changes, projectKey, open }) {
   const section = createSection({
     replies, kind: "load_pm_overview", island: "pm-overview",
     send: ({ kind, request_id }) => send({ kind, request_id }),
     // An overall PM that is on without a row is about to get its place.
     keep: ({ overall_on: on, overall, projects }) => ({ projects: projects.map(described),
-      overall: on ? described(overall ?? { state: "starting" }) : null }),
+      overall: on ? describedOverall(overall ?? { state: "starting" }) : null }),
+  });
+  const start = createUiStateStore({ asked: null, error: "" });
+  let request = 0;
+  function startOverall(id) {
+    request += 1;
+    const message = { kind: "start_overall_pm", request_id: request, ...(id === "overall-start-over" ? { new_conversation: true } : {}) };
+    const sent = send(message) !== "unavailable";
+    start.update(() => (sent ? { asked: id, error: "" } : { asked: null, error: "Not connected to gwt. Try again once the connection is back." }));
+  }
+  starts?.subscribe(reply => reply, reply => {
+    if (reply?.request_id !== request) return;
+    start.update(() => ({ asked: null, error: reply.error ?? "" }));
+    section.refresh();
   });
   return Object.freeze({
     mount(container) {
-      const release = section.mount(container, { projectKey, open });
+      const release = section.mount(container, { projectKey, open, start, startOverall });
       const quiet = changes(section.refresh);
       return () => { quiet(); release(); };
     },

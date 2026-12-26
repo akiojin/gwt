@@ -214,9 +214,9 @@ export function SettingsSystem({ id, active, project, stores, actions, mounts })
       <SettingsRow title="Menu bar icon"
         help="gwt stays in the menu bar or system tray while it runs. Its menu opens gwt or one of your projects, shows how many agents run or fail in each, copies the server URL and quits gwt." />
       <Autostart id={`${id}-settings-system-autostart`} store={stores.system} onSwitch={actions.setAutostart} onRetry={actions.retryAutostart} />
-      <SettingsRow title="Logs" help="What gwt, its background process, updates and terminals recorded.">
+      {actions.openLogs ? <SettingsRow title="Logs" help="What gwt, its background process, updates and terminals recorded.">
         <SettingsButton data-action="open-logs" onClick={actions.openLogs}>Open logs</SettingsButton>
-      </SettingsRow>
+      </SettingsRow> : null}
     </div>
     {/* Issue #6476: read only while shown; an open pairing ends with it. */}
     {mounts.phone ? <>
