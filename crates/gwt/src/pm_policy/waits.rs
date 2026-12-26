@@ -15,7 +15,7 @@ use std::{
 use gwt_core::timestamp::UtcTimestamp;
 use serde::{Deserialize, Serialize};
 
-use super::theme_progress::IssueStanding;
+use super::theme_progress::{IssueStanding, PlanThemes};
 use crate::{
     pm_planning::PmPlanningState,
     scheduler::{IssueStartWait, IssueStartWaitCode},
@@ -154,14 +154,21 @@ pub struct WaitingIssue {
 }
 
 /// The queued Issues that something keeps from starting, the longest wait
-/// first. `state` has the Issues of its themes added.
+/// first. `state` has the Issues of `themes` added. `standing` and `bundle`
+/// read the saved Issues: how one stands, and which ones it says it starts
+/// together with.
 pub fn waiting_issues(
     state: &PmPlanningState,
+    themes: &PlanThemes,
     monitor: &SchedulerAgentStatus,
     times: &WaitTimes,
     standing: &dyn Fn(u64) -> Option<IssueStanding>,
+    bundle: &dyn Fn(u64) -> Vec<u64>,
     now: UtcTimestamp,
 ) -> Vec<WaitingIssue> {
+    // GitHub was just asked about the Issues of the themes; the saved ones can
+    // be older, or not there.
+    let standing = |issue| themes.standing(issue).or_else(|| standing(issue));
     let passed = |since: &str| {
         let since = UtcTimestamp::parse_rfc3339(since)?;
         u64::try_from(now.whole_seconds_since(since)).ok()
@@ -197,7 +204,7 @@ pub fn waiting_issues(
                 oldest.since.clone()
             });
             let seconds = since.as_deref().and_then(passed);
-            let (goals, milestones) = concerned(state, issue);
+            let (goals, milestones) = concerned(state, themes, issue);
             WaitingIssue {
                 issue_number: issue,
                 passed_limits: seconds
@@ -208,13 +215,7 @@ pub fn waiting_issues(
                 reasons,
                 goals,
                 milestones,
-                bundle_gaps: row
-                    .dependency
-                    .as_ref()
-                    .map(|dependency| {
-                        bundle_gaps(issue, &dependency.bundle_with, monitor, standing)
-                    })
-                    .unwrap_or_default(),
+                bundle_gaps: bundle_gaps(issue, &declared_bundle(row, bundle), monitor, &standing),
             }
         })
         .collect();
@@ -222,9 +223,40 @@ pub fn waiting_issues(
     rows
 }
 
+/// The Issues that the one in `row` says it starts together with. Once it is
+/// not ready to start, the scheduler lists only those that would go along.
+fn declared_bundle(
+    row: &crate::scheduler::SchedulerInboxSummary,
+    declared: &dyn Fn(u64) -> Vec<u64>,
+) -> BTreeSet<u64> {
+    let mut members: BTreeSet<_> = row
+        .dependency
+        .iter()
+        .flat_map(|dependency| dependency.bundle_with.iter().copied())
+        .collect();
+    // What a member of another bundle says about its own has no effect.
+    let is_member = row
+        .start_waits
+        .iter()
+        .any(|wait| wait.code == IssueStartWaitCode::BundledWith && !wait.blocked_by.is_empty());
+    if !is_member {
+        members.extend(declared(row.issue_number));
+    }
+    members
+}
+
 /// The goals and milestones that `issue` belongs to, by their ids.
-fn concerned(state: &PmPlanningState, issue: u64) -> (Vec<String>, Vec<String>) {
-    let mut goals = BTreeSet::new();
+fn concerned(
+    state: &PmPlanningState,
+    themes: &PlanThemes,
+    issue: u64,
+) -> (Vec<String>, Vec<String>) {
+    let mut goals: BTreeSet<_> = state
+        .goals
+        .iter()
+        .filter(|goal| themes.holds(goal.theme, issue))
+        .map(|goal| goal.id.clone())
+        .collect();
     let mut milestones: BTreeSet<_> = state
         .milestones
         .iter()
@@ -268,7 +300,7 @@ fn passed_limits(state: &PmPlanningState, waited: u64) -> Vec<PassedLimit> {
 
 fn bundle_gaps(
     primary: u64,
-    members: &[u64],
+    members: &BTreeSet<u64>,
     monitor: &SchedulerAgentStatus,
     standing: &dyn Fn(u64) -> Option<IssueStanding>,
 ) -> Vec<BundleGap> {
@@ -376,7 +408,15 @@ mod tests {
             })
         };
         let now = at("2026-12-26T02:00:00Z");
-        let rows = waiting_issues(&state, &monitor, &times, &standing, now);
+        let rows = waiting_issues(
+            &state,
+            &PlanThemes::default(),
+            &monitor,
+            &times,
+            &standing,
+            &|_| Vec::new(),
+            now,
+        );
         assert_eq!(rows.len(), 2, "only what waits has a row");
         let first = &rows[0];
         assert_eq!((first.issue_number, first.seconds), (9, Some(7_200)));
@@ -402,7 +442,69 @@ mod tests {
         assert_eq!(serde_json::to_value(&monitor).unwrap(), before);
 
         state.policies.clear();
-        let rows = waiting_issues(&state, &monitor, &times, &standing, now);
+        let rows = waiting_issues(
+            &state,
+            &PlanThemes::default(),
+            &monitor,
+            &times,
+            &standing,
+            &|_| Vec::new(),
+            now,
+        );
         assert!(rows.iter().all(|row| row.passed_limits.is_empty()));
+    }
+
+    /// pm-agent FR-219: a goal can name a theme without a link, a closed member
+    /// can be missing from the saved Issues or still open there, and an Issue
+    /// that is not ready still says which ones it starts with.
+    #[test]
+    fn the_themes_and_the_issue_itself_fill_what_the_scheduler_leaves_out() {
+        use crate::pm_policy::theme_progress::tests::{client, sub_issue};
+        use gwt_github::IssueState::{Closed, Open};
+        let state: PmPlanningState = serde_json::from_value(json!({
+            "schema_version": 1,
+            "goals": [{"id": "g", "theme": 7}, {"id": "other"}],
+        }))
+        .unwrap();
+        let themes = PlanThemes::read(
+            &state,
+            &client(vec![
+                sub_issue(9, Open, false),
+                sub_issue(10, Closed, false),
+                sub_issue(11, Closed, true),
+            ]),
+        );
+        let mut monitor = SchedulerState::new(Default::default()).agent_status();
+        monitor.inbox = serde_json::from_value(json!([
+            {"issue_number": 8, "state": "queued", "attempts": 0,
+             "start_waits": [{"code": "bundled_with", "message": "Waits.", "blocked_by": [9]}]},
+            {"issue_number": 9, "state": "not_ready", "attempts": 0,
+             "start_waits": [{"code": "not_ready", "message": "Waits."}]},
+        ]))
+        .unwrap();
+        let rows = waiting_issues(
+            &themes.members_added(&state),
+            &themes,
+            &monitor,
+            &WaitTimes::default(),
+            &|issue| (issue == 10).then_some(IssueStanding::Open),
+            &|issue| {
+                if issue == 9 {
+                    vec![10, 11, 12]
+                } else {
+                    vec![10]
+                }
+            },
+            at("2026-12-26T02:00:00Z"),
+        );
+        assert_eq!(rows[1].goals, ["g"]);
+        let gaps = |row: &WaitingIssue| -> Vec<_> {
+            row.bundle_gaps
+                .iter()
+                .map(|gap| (gap.issue_number, gap.reason))
+                .collect()
+        };
+        assert_eq!(gaps(&rows[1]), [(10, "closed"), (11, "closed")]);
+        assert_eq!(gaps(&rows[0]), [], "it goes along with #9");
     }
 }
