@@ -1,3 +1,4 @@
+import { SheetClose } from "../components/SheetClose.jsx";
 import { useLayoutEffect, useRef } from "react";
 import { createFocusTrap } from "../hosts/createFocusTrap.js";
 import { focusWithoutScroll } from "../hosts/focus.js";
@@ -131,7 +132,7 @@ export function UpdateModal(props) {
           onCancelRestart();
         }
       }}>
-      <div className="modal-header"><h2 id="update-modal-title">{title}</h2></div>
+      <div className="modal-header"><h2 id="update-modal-title">{title}</h2>{confirming ? <SheetClose disabled={submitted} onClose={onCancelRestart} /> : null}</div>
       <div className="modal-body">{body}</div>
       <div className="update-modal__actions modal-footer">{actions}</div>
     </div>

@@ -2959,7 +2959,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       function syncSurfaceRail() {
         if (splitSurfaces) {
           selectSurface(splitSurfaces.activeSurface(), workspaceWindowById(splitSurfaces.activeWindowId()) || {});
-          screenHistory.seen(currentPlace());
+          const place = currentPlace();
+          screenHistory.seen(place);
+          appChrome.setOpenTask(place.screen === "task" ? { issue: place.issue, lone: place.lone, title: place.title } : null);
           return;
         }
         const focusedWindow = focusedId

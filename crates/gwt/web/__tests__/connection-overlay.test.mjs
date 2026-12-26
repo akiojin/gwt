@@ -126,6 +126,28 @@ test("reconnect removes a visible overlay", () => {
   assert.equal(fixture.document.querySelector(".connection-overlay"), null);
 });
 
+// gui-full-refresh FR-014: a long outage does not stay at "Reconnecting...".
+test("an outage that lasts says since when and what to do, until it is back", () => {
+  const { document } = createFixture();
+  const timers = createFakeTimers();
+  const lostAt = new Date(2026, 0, 1, 12, 34).getTime();
+  const overlay = createConnectionOverlay({ document, ...timers, now: () => lostAt });
+  const text = () => document.querySelector(".connection-overlay")?.textContent ?? "";
+  overlay.setConnected(false);
+  timers.fireAll();
+  assert.match(text(), /^Reconnecting\.\.\./);
+  assert.equal(timers.lastDelay(), 60_000);
+  timers.fireAll();
+  assert.match(text(), /^gwt is still not connectedReconnecting by itself since .*34.*\. gwt may have stopped\./);
+  assert.match(text(), /quit gwt and open it again/);
+  assert.equal(timers.size(), 0, "nothing goes on counting");
+  overlay.setConnected(true);
+  assert.equal(text(), "");
+  overlay.setConnected(false);
+  timers.fireAll();
+  assert.match(text(), /^Reconnecting\.\.\./, "the next outage starts anew");
+});
+
 test("repeated disconnect notifications do not stack overlays or timers", () => {
   const fixture = createFixture();
   const timers = createFakeTimers();

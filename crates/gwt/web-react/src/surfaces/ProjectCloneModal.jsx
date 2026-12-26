@@ -1,3 +1,4 @@
+import { SheetClose } from "../components/SheetClose.jsx";
 import { useModalDialog } from "../hosts/useModalDialog.js";
 
 function Field({ name, label, value, placeholder, onEdit }) {
@@ -41,7 +42,7 @@ export function ProjectCloneModal({
         <h2 id="clone-project-modal-title">Clone Project</h2>
         <p className="clone-project-subtitle">Create a new gwt project from a GitHub repository.</p>
       </div>
-      <button type="button" className="text-button" onClick={onClose} disabled={s.cloning}>Close</button>
+      <SheetClose onClose={onClose} disabled={s.cloning} />
     </div>
     <div className="modal-body clone-project-body">
       <div className="clone-project-mode-row">

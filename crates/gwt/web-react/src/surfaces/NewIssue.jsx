@@ -1,3 +1,4 @@
+import { SheetClose } from "../components/SheetClose.jsx";
 import { useLayoutEffect, useRef } from "react";
 import { focusElement } from "../hosts/focus.js";
 import { useFocusTrap } from "../hosts/useFocusTrap.js";
@@ -51,7 +52,7 @@ export function NewIssue({ store, onChange, onAdd, onOpenIssue, onAskPm, onClose
       onMouseDown={event => event.stopPropagation()} onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
       <form ref={dialog} className="modal-shell issue-new-dialog" role="dialog" aria-modal="true" aria-labelledby="issue-new-heading" tabIndex={-1}
         onKeyDown={onKeyDown} onSubmit={add}>
-        <header className="modal-header"><h2 id="issue-new-heading">{COPY.title}</h2></header>
+        <header className="modal-header"><h2 id="issue-new-heading">{COPY.title}</h2><SheetClose onClose={onClose} /></header>
         <div className="modal-body issue-new-body">
           <div className="issue-new-pm"><p>{COPY.pm}</p>
             <button type="button" className="wizard-button is-compact" data-action="issue-new-ask" onClick={onAskPm}>{COPY.askPm}</button></div>

@@ -213,7 +213,10 @@ test.describe('T-036 v3 regression (isolated checkout)', () => {
       await expect(project.locator('#op-strip-issue-monitor')).toHaveAttribute('title', /PM decisions 1/, { timeout: 20_000 });
       const bodyFont = await project.locator('body').evaluate(body => getComputedStyle(body).fontFamily);
       await expect(project.locator('.op-status-strip')).toHaveCSS('font-family', bodyFont);
-      const surface = await project.locator('.app-head').evaluate(header => getComputedStyle(header).backgroundColor);
+      // operator-design-system FR-054: the head stands on the page, cards and
+      // buttons on the surface.
+      await expect(project.locator('.app-head')).toHaveCSS('background-color', theme === 'light' ? 'rgb(243, 243, 244)' : 'rgb(13, 14, 16)');
+      const surface = theme === 'light' ? 'rgb(255, 255, 255)' : 'rgb(20, 21, 24)';
       const closeProject = project.getByRole('button', { name: 'Close Project', exact: true });
       await expect(closeProject).toHaveCSS('background-color', surface);
       await expect(closeProject).toHaveCSS('font-family', bodyFont);

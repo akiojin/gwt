@@ -57,11 +57,15 @@ test("the list shows every key at every width, and a key leads where it says", a
   for (const [width, height] of WIDTHS) {
     await page.setViewportSize({ width, height });
     await fits(page, ".op-hotkey-card", width);
+    await expect(list.getByRole("button", { name: "Close" })).toBeInViewport({ ratio: 1 });
     const path = info.outputPath(`shortcuts-${width}.png`);
     await page.screenshot({ path });
     await info.attach(`shortcuts-${width}`, { path, contentType: "image/png" });
   }
   await page.setViewportSize({ width: 1440, height: 900 });
+  await list.getByRole("button", { name: "Close" }).click();
+  await expect(list).toBeHidden();
+  await press(page, "/");
   await press(page, "2");
   await expect(list).toBeHidden();
   await expect(page.locator('.project-screens [data-surface="needs"]')).toHaveAttribute("aria-current", "page");

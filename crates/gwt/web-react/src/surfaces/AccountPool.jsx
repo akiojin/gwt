@@ -1,3 +1,4 @@
+import { SheetClose } from "../components/SheetClose.jsx";
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { createFocusTrap } from "../hosts/createFocusTrap.js";
@@ -30,7 +31,7 @@ function AccountDialog({ title, initialFocus, onDismiss, terminal = false, child
     <div className="modal-backdrop open">
       <div className={terminal ? "modal-shell exec-env__login-dialog" : "modal-shell"}
         ref={root} role="dialog" aria-modal="true" aria-labelledby={titleId}>
-        <div className="modal-header"><h2 id={titleId}>{title}</h2></div>
+        <div className="modal-header"><h2 id={titleId}>{title}</h2><SheetClose onClose={onDismiss} /></div>
         {children}
       </div>
     </div>,
