@@ -391,7 +391,7 @@ fn launch_complete_registers_monitor_runtime_from_worker_snapshot() {
         client
             .comments(IssueNumber(5187))
             .iter()
-            .any(|comment| comment.body.contains("Codex から ")),
+            .any(|comment| comment.body.contains("Handed over from Codex to ")),
         "successful launch must record the prepared session and exact predecessor"
     );
 }
