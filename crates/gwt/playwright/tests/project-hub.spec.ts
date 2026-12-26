@@ -532,7 +532,7 @@ test.describe("Project Hub and routes", () => {
     const view = page.locator("[data-route-not-found]");
     await expect(view).toBeVisible();
     await expect(page).toHaveTitle("gwt — Project not found");
-    await expect(view.locator("a")).toHaveAttribute("href", "/");
+    await expect(view.getByRole("link")).toHaveText(["Go to Projects", "Open a project…", "Go to Home"]);
     await expect(page.locator("#app")).toHaveCount(0);
     expect(await view.textContent()).not.toMatch(/\/fixture|secret|[A-Z]:\\/);
     const sockets = await page.evaluate(() => (window as any).__gwtRouteSockets.map((socket: any) => socket.readyState));
@@ -542,8 +542,11 @@ test.describe("Project Hub and routes", () => {
     expect(await page.evaluate(() => (window as any).__gwtRouteSockets.length)).toBe(sockets.length);
     await expect(page.locator('.connection-overlay')).toHaveCount(0);
     await expect(page.locator('.render-degradation-banner')).toHaveCount(0);
-    await page.screenshot({ path: testInfo.outputPath("project-not-found-state.png") });
-    await view.getByRole('link', { name: 'Go to Hub' }).click();
+    for (const width of [390, 1440]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.screenshot({ path: testInfo.outputPath(`project-not-found-${width}.png`) });
+    }
+    await view.getByRole('link', { name: 'Go to Home' }).click();
     await expect(page.locator('[data-hub]')).toBeVisible();
     await expect(page).toHaveTitle('gwt — Home');
     expect(errors).toEqual([]);
@@ -704,7 +707,7 @@ test.describe("Project Hub and routes", () => {
     const view = page.locator("[data-route-not-found]");
     await expect(view).toBeVisible();
     await expect(page).toHaveTitle("gwt — Project not found");
-    await expect(view.locator("a")).toHaveAttribute("href", "/");
+    await expect(view.getByRole("link", { name: "Go to Home" })).toHaveAttribute("href", "/");
     await expect(page.locator("#app")).toHaveCount(0);
     expect(errors).toEqual([]);
   });

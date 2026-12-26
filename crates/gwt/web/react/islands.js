@@ -15533,12 +15533,16 @@ function ProjectFolder({ folder, projectsHref, openHref, onRetry }) {
     ] })
   ] });
 }
-function RouteNotFound({ homeHref, folder = null, ...ways }) {
+function RouteNotFound({ homeHref, chooseHref, folder = null, ...ways }) {
   if (folder) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ProjectFolder, { folder, ...ways });
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("main", { className: "route-not-found", "data-route-not-found": "", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h1", { className: "route-not-found__title", children: "Project not found" }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "route-not-found__copy", children: "This project URL does not match an open or recent gwt project." }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { className: "wizard-button primary route-not-found__home", href: homeHref, children: "Go to Hub" })
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "route-not-found__copy", children: "This link does not lead to a project that is open here or was open lately. The project may be on another computer." }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "route-not-found__actions", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { className: "wizard-button primary", href: ways.projectsHref, children: "Go to Projects" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { className: "wizard-button", href: chooseHref, children: "Open a project…" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { className: "wizard-button", href: homeHref, children: "Go to Home" })
+    ] })
   ] });
 }
 });
