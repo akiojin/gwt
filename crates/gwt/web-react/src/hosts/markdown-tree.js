@@ -3,6 +3,8 @@
 // allowed nodes to elements. `h(tag, attrs, ...children)` builds an element,
 // so React views and imperative DOM views share it. Text is always passed as
 // a string child, unknown kinds render nothing, and no HTML string is parsed.
+// An `h.text(words)` may draw plain words its own way; the words of a link and
+// of code are never handed to it.
 
 const SAFE_HREF = /^(https?:\/\/|mailto:)/i;
 
@@ -15,7 +17,7 @@ function inlines(nodes, h) {
 function inline(node, h) {
   switch (node?.type) {
     case "text":
-      return node.text ?? "";
+      return h.text ? h.text(node.text ?? "") : node.text ?? "";
     case "code":
       return h("code", null, node.text ?? "");
     case "strong":
@@ -30,7 +32,7 @@ function inline(node, h) {
         ? h(
             "a",
             { href: node.href, target: "_blank", rel: "noopener noreferrer" },
-            ...inlines(node.children, h),
+            ...inlines(node.children, h.text ? (...element) => h(...element) : h),
           )
         : h("span", null, ...inlines(node.children, h));
     case "soft_break":

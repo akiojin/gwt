@@ -32,6 +32,15 @@ const COPY = {
     hint: "You can send now. It is kept until the PM goes on.",
     held: "Kept. The PM reads it once it goes on.",
   },
+  overall: {
+    title: "The overall Project Manager is not running",
+    failed: "The overall Project Manager could not start",
+    text: "What you send is kept, and it reads it once it runs. The PM of each project goes on.",
+    asking: "The overall Project Manager waits for an answer in its terminal",
+    askingText: "Start it again to go on.",
+    noAccount: "The overall Project Manager has no account it can go on with",
+    hint: "You can send now. It is kept until the overall Project Manager runs.",
+  },
   heldNext: "Kept. The PM reads it next.",
   asked: "Starting…",
 };
@@ -42,6 +51,8 @@ const ACTIONS = {
   settings: { id: "pm-settings", label: "Open PM settings" },
   accounts: { id: "pm-accounts", label: "Open accounts" },
   terminal: { id: "pm-terminal", label: "Open its terminal" },
+  startAgain: { id: "overall-start", label: "Start again" },
+  startOver: { id: "overall-start-over", label: "Start a new conversation" },
   project: { id: "open-project", label: "Open the project" },
 };
 
@@ -79,7 +90,29 @@ export function pmState(project, { inProject = false, start = null } = {}) {
   return { sendable: true, hint: "", held: COPY.heldNext, notice: null };
 }
 
-export function overallLimitNotice(limit) {
+/** The ways to start the overall PM, by what stopped its last start. An earlier
+ * conversation that gwt cannot tell is its own is left as it is. */
+export function overallStarts(block) {
+  if (block === "registration_review") return [ACTIONS.startOver];
+  return block === "launch_failed" ? [ACTIONS.startAgain, ACTIONS.startOver] : [ACTIONS.startAgain];
+}
+
+/** Why the overall PM does not answer, or null while it does or is starting. */
+export function overallNotice({ pm_limit: limit, pm_hold: hold }, start = null) {
+  if (limit) return overallLimitNotice(limit);
+  const copy = COPY.overall;
+  const starting = action => (start?.asked === action.id ? { ...action, label: COPY.asked, busy: true } : start?.asked ? { ...action, busy: true } : action);
+  const notice = (tone, title, text, actions) => ({ hint: copy.hint,
+    notice: { id: "pm", tone, title, text: start?.error || text, steps: [], actions: actions.map(starting) } });
+  switch (hold?.why) {
+    case "stopped": return notice("error", hold.block ? copy.failed : copy.title, hold.block?.reason || copy.text, overallStarts(hold.block?.kind));
+    case "asking": return notice("wait", copy.asking, hold.detail ? `${COPY.asking.detail(hold.detail)} ${copy.askingText}` : copy.askingText, [ACTIONS.startAgain]);
+    case "no_account": return notice("error", copy.noAccount, COPY.noAccount.text(hold.detail), [ACTIONS.accounts]);
+    default: return null;
+  }
+}
+
+function overallLimitNotice(limit) {
   const until = whenBack(limit);
   return { notice: { id: "pm", tone: "wait", title: `The overall Project Manager is at its usage limit. It answers ${until}`,
     text: COPY.limit.text, steps: [], actions: [] }, hint: COPY.limit.hint(until) };

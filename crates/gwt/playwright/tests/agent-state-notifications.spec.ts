@@ -424,6 +424,17 @@ test.describe("Shared modal touch targets", () => {
         await page.screenshot({ path: testInfo.outputPath(`modal-${name}-${width}.png`) });
       }
       if (name === "close") {
+        // The sheet: its title and × over a line; from the bottom edge on a phone.
+        const sheet = page.locator(".modal-backdrop.open .modal-shell");
+        await expect(sheet.getByRole("button", { name: "Close", exact: true })).toBeVisible();
+        const low = (await sheet.boundingBox())!;
+        expect(low.x, "the sheet has the width of the phone").toBe(0);
+        expect(low.y + low.height, "the sheet stands on the bottom edge").toBeCloseTo(844, 0);
+        await page.setViewportSize({ width: 1440, height: 900 });
+        const wide = (await sheet.boundingBox())!;
+        expect(wide.width).toBe(720);
+        await page.screenshot({ path: testInfo.outputPath("modal-close-1440.png") });
+        await page.setViewportSize({ width: 390, height: 844 });
         await page.getByRole("button", { name: "Cancel" }).tap();
         await expect(page.locator(".modal-backdrop.open .modal-shell")).toHaveCount(0);
       }

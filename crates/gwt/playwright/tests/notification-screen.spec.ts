@@ -82,7 +82,7 @@ test("AC-034: the screen fits 1440, 1024, 390 and 360 px", async ({ page }, info
   await expect(page.locator(".toast-alerts__item"), "no card covers the list").toHaveCount(0);
   await screen.getByRole("button", { name: "Show details" }).first().click();
   await screen.getByRole("button", { name: "Choose what notifies you" }).click();
-  await expect(screen.getByRole("switch")).toHaveCount(5);
+  await expect(screen.getByRole("switch")).toHaveCount(6);
   // Opening the details read the only failure; a new one marks the bell again.
   await tellNotices(page, { id: "scan-again", issue_number: 8301, ...SCAN_FAILED });
   for (const width of [1440, 1024, 390, 360, 320]) {

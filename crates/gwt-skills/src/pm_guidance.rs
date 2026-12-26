@@ -1664,9 +1664,9 @@ body cannot hold `plan` / `tasks` sections.
   by JSON operations; legacy frontend inputs and saved values are ignored and
   never persisted. `effective_launch_profile` says a switch is
   in force and why: `refused_provider`, `refused_at`, the `refusal` wording,
-  and the candidate launches use instead. Holds never admit timed probes or
-  use usage readings to infer recovery. When all candidates are held and at
-  least one reset is known, wait for the earliest reset and resume automatically.
+  and the candidate launches use instead. Holds never use usage
+  readings to infer recovery. When all candidates are held and at least one
+  reset is known, wait for the earliest reset and resume automatically.
   `provider_usage` is where you confirm it: one row per provider with
   `state`, `windows[*].used_percent`, and `fetched_at`. A row whose `state`
   is `not_observed`, `stale`, `disabled`, `no_data`, or `unavailable` carries
@@ -1674,7 +1674,9 @@ body cannot hold `plan` / `tasks` sections.
   gwt window is open — so never read a missing reading as a healthy account.
   `needs_human_fleet` with kind `launch_candidates_exhausted` means every
   candidate refused and every reset is unknown: report it immediately, like
-  `agent_blackout`, with the providers and resets its `reason` lists.
+  `agent_blackout`, with the providers its `reason` lists. gwt tries one of
+  them again by itself after 30 minutes, then at doubling intervals up to 4
+  hours; `reason` names the next one and its time.
   An element that names only `agent_id` keeps the settings already saved for
   that provider (model / reasoning / version / permissions / Docker / shell),
   so a plain reorder changes nothing else; a provider that is new to the pool
@@ -1770,6 +1772,10 @@ drive them.
   the agent why on the Board as well; a fresh declaration from it
   supersedes the invalidation.
 
+- `board.show` with `params.discussion` set to true and `params.owner` lists
+  what the agents of an Issue concluded together. Only `agreed` was checked
+  by another agent. Report an `alone` one as what one agent says, and a
+  `disputed` one as undecided.
 - `board.show` with `params.all` set to true returns the project-wide
   Board, where agents post their own milestones, blockers, and handoffs.
   Read it before you read scrollback: it is the surface agents write for
@@ -3181,7 +3187,7 @@ They work only from the registered PM session. Read `status` in the reply:
   for the user in their language:
   `pm.theme.delete {number}`, `pm.loop_interval.set {loop_interval_secs}`,
   `project.clone {url, parent_path}`, `project.environment_set.set {name}`,
-  `project.mark.set {mark}`,
+  `project.mark.set {mark}`, `project.base_branch.set {branch}` (`null` = automatic),
   `agent.tool.maintain {agent_id, action}`,
   `agent.tool.auto_update.set {enabled}`, `agent.custom.delete {agent_id}`,
   `agent.backend.delete {agent, id}`,
@@ -3209,6 +3215,7 @@ They work only from the registered PM session. Read `status` in the reply:
 - Read first: `settings.system.read`, `settings.autostart.read`,
   `settings.machine.read`, `settings.notifications.read`,
   `settings.board_auth.read`, `project.environment_set.read`,
+  `project.base_branch.read`,
   `project.container_use.read`,
   `settings.environment_set.list`, `pane.restart.candidates`, `container.list`,
   `agent.tool.list`, `agent.custom.list`, `agent.backend.list {agent}`,

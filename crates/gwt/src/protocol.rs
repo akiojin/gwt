@@ -642,15 +642,25 @@ pub enum FrontendEvent {
     },
     OpenProjectDialog,
     SelectCloneProjectParent,
+    /// An empty `query` asks for the person's own repositories.
     GithubRepositorySearch {
         query: String,
     },
+    /// Folders under Git beside the projects of this computer (first-run-setup
+    /// FR-049). Reads names and dates only. Hub connections only.
+    FindProjectFolders,
     CloneProjectStart {
         url: String,
         parent_path: String,
         /// What the project uses of this computer; saved before it opens.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         accounts: Option<Vec<String>>,
+        /// The branch its work starts from, when the person chose one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base_branch: Option<String>,
+        /// The person left "Moves on by itself" off: it opens stopped.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        stopped: bool,
     },
     ReopenRecentProject {
         path: String,
@@ -659,6 +669,12 @@ pub enum FrontendEvent {
         /// What the project uses of this computer; saved before it opens.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         accounts: Option<Vec<String>>,
+        /// The branch its work starts from, when the person chose one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base_branch: Option<String>,
+        /// The person left "Moves on by itself" off: it opens stopped.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        stopped: bool,
     },
     PreviewCloseProject {
         project_key: String,
@@ -826,6 +842,13 @@ pub enum FrontendEvent {
     /// How every PM of this computer is, for Settings > PM.
     LoadPmOverview {
         request_id: u64,
+    },
+    /// Start the overall PM again, from Home or from Settings > PM.
+    StartOverallPm {
+        request_id: u64,
+        /// Leave its conversation as it is and begin another one.
+        #[serde(default)]
+        new_conversation: bool,
     },
     /// Read the standing instructions for the settings, add one or withdraw one.
     StandingInstructions {
@@ -1359,6 +1382,11 @@ pub enum FrontendEvent {
         request_id: u64,
         issue_number: u64,
     },
+    /// What one task has used in tokens so far, over everyone who worked on it.
+    LoadTaskTokens {
+        request_id: u64,
+        issue_number: u64,
+    },
     /// Answer a thread of [`BackendEvent::TaskNotes`] as the user. The agents
     /// that wrote in it are told.
     ReplyToTaskNote {
@@ -1366,6 +1394,31 @@ pub enum FrontendEvent {
         issue_number: u64,
         /// The post that is answered.
         note_id: String,
+        text: String,
+    },
+    /// What "Start by hand" can offer now; the reply is
+    /// [`BackendEvent::StartByHandChoices`].
+    LoadStartByHand {
+        request_id: u64,
+        /// The task the tools are read for.
+        #[serde(default)]
+        issue_number: Option<u64>,
+    },
+    /// Start what the sheet says, in one go. It reports as a launch does.
+    StartByHand {
+        #[serde(flatten)]
+        ask: crate::start_by_hand::StartByHandAsk,
+    },
+    /// The note the user left for the agent that starts on this task; the
+    /// reply is [`BackendEvent::StartNote`].
+    LoadStartNote {
+        request_id: u64,
+        issue_number: u64,
+    },
+    /// Keep `text` as that note. An empty text takes it back.
+    SaveStartNote {
+        request_id: u64,
+        issue_number: u64,
         text: String,
     },
     /// What delivered tasks still wait for: all of them, or one task's.
@@ -1461,6 +1514,10 @@ pub enum FrontendEvent {
         automatic: bool,
         #[serde(default)]
         force_stop: Option<crate::scheduler::ProjectForceStop>,
+        /// Without `running`: end the work now instead of letting it finish.
+        /// Each task goes back to the front of the queue.
+        #[serde(default)]
+        now: bool,
     },
     /// SPEC #3200 T-047/FR-024: arm/disarm unattended autonomous mode.
     #[serde(rename = "set_issue_monitor_autonomous_mode")]
@@ -1524,6 +1581,14 @@ pub enum FrontendEvent {
         #[serde(default)]
         picture: Option<String>,
     },
+    /// The branch this project's work starts from, and what it could be.
+    /// Answered by [`BackendEvent::ProjectBaseBranch`], like the change below.
+    GetProjectBaseBranch,
+    /// `None` goes back to the branch gwt takes by itself.
+    SetProjectBaseBranch {
+        #[serde(default)]
+        branch: Option<String>,
+    },
     /// The pictures in this project's repository that look like its icon.
     /// Answered by [`BackendEvent::ProjectPictures`].
     ListProjectPictures,
@@ -1570,6 +1635,19 @@ pub enum FrontendEvent {
         repository: Option<String>,
         #[serde(default)]
         path: Option<String>,
+        /// Read it with this branch as the one work starts from.
+        #[serde(default)]
+        base_branch: Option<String>,
+    },
+    /// Put a folder that is not under Git under it, with a private repository
+    /// on GitHub when `github_name` is given (first-run-setup FR-031), then
+    /// inspect it. Response is [`BackendEvent::ProjectInspected`]. Hub
+    /// connections only.
+    PutUnderGit {
+        request_id: String,
+        path: String,
+        #[serde(default)]
+        github_name: Option<String>,
     },
     /// Open the terminal that signs `gh` in to GitHub, or that adds the
     /// permissions a sign-in lacks. It is driven and closed like an account's
@@ -2051,6 +2129,11 @@ pub enum FrontendEvent {
     GetMachineSettings,
     /// Save the given fields only; the reply carries the saved state and, when
     /// the change was refused, the reason.
+    /// What to know about a folder for new projects before it is saved.
+    /// Nothing is written. Answered by [`BackendEvent::ProjectsFolderLook`].
+    LookAtProjectsFolder {
+        folder: String,
+    },
     UpdateMachineSettings {
         #[serde(flatten)]
         change: crate::machine_settings::MachineSettingsChange,
@@ -2274,6 +2357,12 @@ pub struct RecentProjectView {
     pub path: String,
     pub title: String,
     pub kind: ProjectKind,
+    /// When it was opened last, if gwt knows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opened_at: Option<String>,
+    /// Its folder was moved, renamed or deleted.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub folder_gone: bool,
     /// Issue #4538 AC-3: path-free `/p/<key>` link target. `None` until the
     /// runtime has resolved the repository identity off the tao thread.
     #[serde(default)]
@@ -2288,6 +2377,27 @@ pub struct GitHubRepositorySearchResultView {
     pub default_branch: Option<String>,
     pub visibility: Option<String>,
     pub updated_at: Option<String>,
+    /// The project that has it on this computer, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_key: Option<String>,
+    /// That project is open now.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open: bool,
+}
+
+/// A folder under Git that could be opened as a project.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FoundFolderView {
+    pub name: String,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+    /// The project that it already is, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_key: Option<String>,
+    /// That project is open now.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -2374,6 +2484,9 @@ pub struct SideProjectView {
     pub error: bool,
     /// Its own PM could not start or ended with an error.
     pub pm_error: bool,
+    /// What its own PM does now; none where a project has no PM.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pm: Option<PmCondition>,
     /// Its backend cannot be reached now.
     pub disconnected: bool,
     /// The first tasks in line, while the project starts tasks by itself.
@@ -2409,6 +2522,16 @@ pub struct TodayCount {
     pub unread_projects: usize,
 }
 
+/// An answered question of one task, for its conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TaskAnswer {
+    pub id: String,
+    pub question: String,
+    pub answer: String,
+    pub by: gwt_core::decision_queue::AnsweredBy,
+    pub at: gwt_core::timestamp::UtcTimestamp,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PmCondition {
@@ -2435,6 +2558,9 @@ pub struct PmRow {
     /// What the person can do about a start that failed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_step: Option<String>,
+    /// What stopped that start.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub block: Option<crate::pm_registry::PmStartBlockKind>,
     /// When its quota is back, if the provider said so.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub returns_at: Option<gwt_core::timestamp::UtcTimestamp>,
@@ -2683,6 +2809,14 @@ pub struct HubStateView {
     /// The page drops the notice itself once `until` has passed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub github_limit: Option<gwt_core::github_budget::GithubRefusal>,
+    /// Set while the person has to sign in to GitHub again, or lacks a
+    /// permission, for every project (github-api-budget FR-012).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub github_sign_in: Option<gwt_core::github_sign_in::SignInProblem>,
+    /// Set while gwt cannot write with the App of these projects
+    /// (github-identity-separation FR-053).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub github_app_stop: Option<crate::github_apps::StoppedApp>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -2701,6 +2835,9 @@ pub struct ActiveWorkAgentView {
     pub session_id: String,
     pub window_id: Option<String>,
     pub agent_id: String,
+    /// The tool's own color. The page only shows it (SPEC #2133 FR-001).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_color: Option<gwt_agent::AgentColor>,
     pub display_name: String,
     #[serde(default)]
     pub agent_name: Option<String>,
@@ -2767,6 +2904,9 @@ pub struct WorkspaceHistorySessionView {
 pub struct WorkspaceHistoryAgentView {
     pub session_id: String,
     pub agent_id: Option<String>,
+    /// The tool's own color. The page only shows it (SPEC #2133 FR-001).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_color: Option<gwt_agent::AgentColor>,
     pub display_name: Option<String>,
     pub updated_at: String,
     /// Sessions (agent-tool conversation UUIDs) observed under this Work, in
@@ -2984,6 +3124,27 @@ pub struct TaskDisagreement {
     pub stalled: bool,
 }
 
+/// An agent whose implementation is interrupted until it answered
+/// (agent-seat-and-conversation FR-042).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct PausedAgent {
+    pub session_id: String,
+    pub asked_by: String,
+    /// What the thread is about: its title, or how it begins.
+    pub about: String,
+}
+
+/// What an agent concluded about a task (multi-agent-discussion-mode FR-061).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct TaskConclusion {
+    pub entry_id: String,
+    pub state: gwt_core::coordination::ConclusionState,
+    /// Who checked it and agrees, and who found otherwise.
+    pub agreed: Vec<String>,
+    pub differed: Vec<String>,
+    pub open_points: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ActiveWorkItemView {
     /// Complete Issue association, independent of paginated Knowledge results.
@@ -3145,6 +3306,8 @@ pub enum AgentVerificationWaitReason {
     CargoTarget,
     /// Every check slot of this computer is taken.
     HostAdmission,
+    /// The disk has no room for what the check builds.
+    DiskSpace,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -3464,7 +3627,11 @@ pub struct AgentPastContributorView {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentWorkFactsView {
     pub branch: Option<String>,
-    pub ahead_of_develop: Option<usize>,
+    /// Commits the branch has that `base_branch` does not.
+    pub ahead_of_base: Option<usize>,
+    /// The branch this project's work starts from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_branch: Option<String>,
     pub model: Option<String>,
     pub provider: String,
     pub last_action: Option<String>,
@@ -3516,6 +3683,14 @@ pub struct PoolAccountSessionView {
     pub is_pm: bool,
     pub execution_account: PoolExecutionAccountView,
     pub account_switches: Vec<gwt_agent::session::AccountSwitch>,
+    /// The account it goes on with when a person asks for another one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_account_id: Option<String>,
+    /// The task it works on, and the project that has it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub issue_number: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_key: Option<String>,
 }
 
 /// Issue #7841: whether an account's credential home is signed in.
@@ -3869,6 +4044,12 @@ pub enum BackendEvent {
     OrphanDaemonResult {
         message: String,
     },
+    /// Why the project did not start, for the person who pressed Start.
+    ProjectStartRefused {
+        message: String,
+        /// An account has to be added first.
+        needs_account: bool,
+    },
     HubState {
         hub: HubStateView,
     },
@@ -3887,6 +4068,18 @@ pub enum BackendEvent {
     /// Whether the mark of a project was saved. The mark itself comes with the
     /// list above, to every page.
     ProjectMark {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    ProjectBaseBranch {
+        /// The branch work starts from now; unset while nothing says so.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
+        /// What gwt takes without a choice.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        automatic: Option<String>,
+        branches: Vec<String>,
+        /// Why a change was refused; the rest is what holds.
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
@@ -4050,6 +4243,13 @@ pub enum BackendEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         overall: Option<PmRow>,
         projects: Vec<PmRow>,
+    },
+    /// Reply to [`FrontendEvent::StartOverallPm`].
+    OverallPmStart {
+        request_id: u64,
+        /// Why it was not started.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
     },
     /// Reply to [`FrontendEvent::StandingInstructions`].
     StandingInstructions {
@@ -4373,6 +4573,10 @@ pub enum BackendEvent {
         /// The project already has its own choice of execution environments.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         environments_chosen: bool,
+        /// Whether its tasks go on by themselves, for a project that gwt has a
+        /// record of from before.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        runs: Option<bool>,
     },
     /// What the first setup found on this machine. `can_continue` is whether
     /// GitHub, Git and at least one agent tool are ready.
@@ -4716,6 +4920,16 @@ pub enum BackendEvent {
     CloneProjectParentSelected {
         path: String,
     },
+    /// The answer to [`FrontendEvent::FindProjectFolders`].
+    ProjectFolders {
+        folders: Vec<FoundFolderView>,
+    },
+    /// How far reading a project has come, out of the steps of
+    /// [`crate::project_inspection::InspectionStep`].
+    ProjectInspectionStep {
+        request_id: String,
+        step: crate::project_inspection::InspectionStep,
+    },
     GithubRepositorySearchResults {
         query: String,
         repositories: Vec<GitHubRepositorySearchResultView>,
@@ -4793,6 +5007,15 @@ pub enum BackendEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    /// Client-scoped reply to [`FrontendEvent::LoadTaskTokens`].
+    TaskTokens {
+        request_id: u64,
+        issue_number: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        tokens: Option<Box<crate::task_tokens::TaskTokens>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// Client-scoped reply to [`FrontendEvent::LoadTaskNotes`]: the threads
     /// that name the task, oldest first, and the question it waits with.
     TaskNotes {
@@ -4803,9 +5026,18 @@ pub enum BackendEvent {
         /// What waits for the user's answer about this task.
         #[serde(skip_serializing_if = "Option::is_none")]
         question: Option<Box<gwt_core::decision_queue::DecisionItem>>,
+        /// What was asked about this task before and how it was answered.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        answers: Vec<TaskAnswer>,
         /// The ones of `entries` that opened a disagreement nobody has ended.
         #[serde(skip_serializing_if = "Vec::is_empty")]
         disagreements: Vec<TaskDisagreement>,
+        /// The ones of `entries` that state a conclusion.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        conclusions: Vec<TaskConclusion>,
+        /// Agents of the project that answer a discussion before they go on.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        paused: Vec<PausedAgent>,
         /// The ones of `entries` that are not on GitHub, while the Board is
         /// shared there.
         #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -4841,6 +5073,24 @@ pub enum BackendEvent {
     TaskNoteReply {
         request_id: u64,
         issue_number: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Client-scoped reply to [`FrontendEvent::LoadStartByHand`].
+    StartByHandChoices {
+        request_id: u64,
+        #[serde(flatten)]
+        choices: crate::start_by_hand::StartByHandChoices,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Client-scoped reply to [`FrontendEvent::LoadStartNote`] and
+    /// [`FrontendEvent::SaveStartNote`]: the note as it is kept now.
+    StartNote {
+        request_id: u64,
+        issue_number: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        note: Option<crate::start_note::StartNote>,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
@@ -4901,6 +5151,9 @@ pub enum BackendEvent {
     ProjectIndexStatus {
         project_root: String,
         status: Box<crate::ProjectIndexStatusView>,
+        /// Set while the search tools of this computer are still to be installed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        missing_tools: Option<gwt_core::runtime::MissingSearchTools>,
     },
     RuntimeHookEvent {
         event: RuntimeHookEvent,
@@ -5130,6 +5383,15 @@ pub enum BackendEvent {
         /// SPEC #1921 Phase 86 (#3813): authoritative agent resource policy.
         #[serde(skip_serializing_if = "Option::is_none")]
         agent_resource: Option<AgentResourceSettings>,
+    },
+    /// Reply to [`FrontendEvent::LookAtProjectsFolder`], for `folder` as asked.
+    ProjectsFolderLook {
+        folder: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+        /// Why it cannot be used.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
     },
     /// Saved terminal and measurement settings of this computer. `error` holds
     /// the reason of a change that was not saved.
@@ -5417,6 +5679,16 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
     BackendEventPolicy::new(
+        "projects_folder_look",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
+        "overall_pm_start",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
         "standing_instructions",
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
@@ -5570,6 +5842,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
     // worker cannot start, dropping it leaves Retry disabled.
     BackendEventPolicy::new(
         "orphan_daemon_result",
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
+    ),
+    BackendEventPolicy::new(
+        "project_start_refused",
         BackendEventDeliveryClass::Error,
         BackendEventBackpressurePolicy::FailOpenError,
     ),
@@ -5917,6 +6194,16 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
     ),
     // Issue #5016 AC-14: a request reply must survive a lossy flood.
     BackendEventPolicy::new(
+        "project_folders",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
+        "project_inspection_step",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::PreserveOrder,
+    ),
+    BackendEventPolicy::new(
         "github_repository_search_results",
         BackendEventDeliveryClass::Error,
         BackendEventBackpressurePolicy::FailOpenError,
@@ -5973,7 +6260,22 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
     BackendEventPolicy::new(
+        "task_tokens",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
         "task_notes",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
+        "start_by_hand_choices",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
+        "start_note",
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
@@ -6243,6 +6545,7 @@ impl BackendEvent {
             BackendEvent::NativeNotificationPermission { .. } => "native_notification_permission",
             BackendEvent::NotificationSettings { .. } => "notification_settings",
             BackendEvent::OrphanDaemonResult { .. } => "orphan_daemon_result",
+            BackendEvent::ProjectStartRefused { .. } => "project_start_refused",
             BackendEvent::HubState { .. } => "hub_state",
             BackendEvent::SideList { .. } => "side_list",
             BackendEvent::NoticeList { .. } => "notice_list",
@@ -6272,6 +6575,7 @@ impl BackendEvent {
             BackendEvent::Today { .. } => "today",
             BackendEvent::DecisionCounts { .. } => "decision_counts",
             BackendEvent::PmOverview { .. } => "pm_overview",
+            BackendEvent::OverallPmStart { .. } => "overall_pm_start",
             BackendEvent::StandingInstructions { .. } => "standing_instructions",
             BackendEvent::PmRequestTask { .. } => "pm_request_task",
             BackendEvent::DecisionResult { .. } => "decision_result",
@@ -6305,6 +6609,8 @@ impl BackendEvent {
             BackendEvent::ProjectMemory { .. } => "project_memory",
             BackendEvent::FirstRunSetup { .. } => "first_run_setup",
             BackendEvent::ProjectInspected { .. } => "project_inspected",
+            BackendEvent::ProjectInspectionStep { .. } => "project_inspection_step",
+            BackendEvent::ProjectFolders { .. } => "project_folders",
             BackendEvent::SetupChecks { .. } => "setup_checks",
             BackendEvent::GithubApps { .. } => "github_apps",
             BackendEvent::FirstRunSetupError { .. } => "first_run_setup_error",
@@ -6371,9 +6677,12 @@ impl BackendEvent {
             BackendEvent::WorkspaceResumeAgentError { .. } => "workspace_resume_agent_error",
             BackendEvent::SessionHistory { .. } => "session_history",
             BackendEvent::SessionWork { .. } => "session_work",
+            BackendEvent::TaskTokens { .. } => "task_tokens",
             BackendEvent::TaskNotes { .. } => "task_notes",
             BackendEvent::TaskNotesChanged {} => "task_notes_changed",
             BackendEvent::TaskNoteReply { .. } => "task_note_reply",
+            BackendEvent::StartByHandChoices { .. } => "start_by_hand_choices",
+            BackendEvent::StartNote { .. } => "start_note",
             BackendEvent::MergedChecks { .. } => "merged_checks",
             BackendEvent::SessionFiles { .. } => "session_files",
             BackendEvent::FollowUpTaskResult { .. } => "follow_up_task_result",
@@ -6417,8 +6726,10 @@ impl BackendEvent {
             BackendEvent::UpdateRestartImpact { .. } => "update_restart_impact",
             BackendEvent::SystemSettings { .. } => "system_settings",
             BackendEvent::MachineSettings { .. } => "machine_settings",
+            BackendEvent::ProjectsFolderLook { .. } => "projects_folder_look",
             BackendEvent::ProjectMark { .. } => "project_mark",
             BackendEvent::ProjectPictures { .. } => "project_pictures",
+            BackendEvent::ProjectBaseBranch { .. } => "project_base_branch",
             BackendEvent::BoardAuthStatus { .. } => "board_auth_status",
             BackendEvent::ProjectBoardConfig { .. } => "project_board_config",
             BackendEvent::SystemSettingsUpdated { .. } => "system_settings_updated",
@@ -7743,6 +8054,7 @@ mod tests {
             clone_parent: None,
             clone_exists: false,
             environments_chosen: false,
+            runs: None,
         };
         assert_eq!(reply.delivery_policy().kind, "project_inspected");
         assert_eq!(
@@ -8183,6 +8495,7 @@ mod tests {
                     stuck: None,
                     session_id: "session-1".to_string(),
                     window_id: Some("tab-1::agent-1".to_string()),
+                    agent_color: None,
                     agent_id: "codex".to_string(),
                     display_name: "Codex".to_string(),
                     agent_name: None,
@@ -8688,6 +9001,8 @@ mod tests {
                 default_branch: Some("develop".to_string()),
                 visibility: Some("public".to_string()),
                 updated_at: Some("2026-05-13T00:00:00Z".to_string()),
+                project_key: None,
+                open: false,
             }],
         };
         let value = serde_json::to_value(results).expect("serialize search results");

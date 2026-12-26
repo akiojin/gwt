@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { clockTime, issueRecord } from "../monitor-issues.js";
+import { clockTime, issueRecord, startWaitHelp } from "../monitor-issues.js";
 
 const at = new Date(2026, 11, 24, 14, 30).toISOString();
 
@@ -17,4 +17,16 @@ test("a PR returned on GitHub, or still checked by it, says who it waits for", (
   assert.equal(gate("ci: required checks of develop not passed: test (failed); review: changes requested on GitHub"),
     "ci: required checks of develop not passed: test (failed); a reviewer, who asked for changes on GitHub");
   assert.equal(gate("checking: GitHub has not said whether the PR can merge"), "GitHub, which is still checking whether it can be merged");
+});
+
+// SPEC task-conversation-screen FR-069.
+test("a reason that a person can lift names the way to do it, and the others name none", () => {
+  const help = wait => startWaitHelp(wait);
+  assert.deepEqual(help({ code: "dependency", blocked_by: [5] }), { kind: "task", label: "Open #5", number: 5 });
+  assert.equal(help({ code: "dependency", blocked_by: [5, 6] }), null, "each of several can be opened from the sentence");
+  assert.equal(help({ code: "criteria_missing" }).kind, "ask");
+  assert.deepEqual(["auto_start_stopped", "first_order", "tool_sign_in", "github_sign_in", "slots_full"].map(code => help({ code }).to), ["tasks", "needs", "accounts", "github", "limit"]);
+  assert.equal(help({ code: "branch_protection", link: "https://github.com/example/repo/settings/branches" }).href, "https://github.com/example/repo/settings/branches");
+  assert.equal(help({ code: "branch_protection" }), null);
+  for (const code of ["github_limit", "update_pending", "memory_low", "retry_later", "already_working", "something_new", undefined]) assert.equal(help({ code }), null);
 });

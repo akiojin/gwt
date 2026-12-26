@@ -1,13 +1,20 @@
 //! The branch new work starts from and is delivered to.
 //!
-//! workspace-initialization FR-060: `develop` when the remote has it, else the
-//! remote default branch. Launch, delivery checks and cleanup must agree on
-//! this answer, so they all read it here.
+//! workspace-initialization FR-060 and FR-070: the branch a person chose for
+//! this repository, else `develop` when the remote has it, else the remote
+//! default branch. Launch, delivery checks and cleanup must agree on this
+//! answer, so they all read it here.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+use gwt_core::{GwtError, Result};
 
 /// Assumed only while neither `origin/develop` nor `origin/HEAD` is known.
 const FALLBACK_BRANCH: &str = "develop";
+
+/// In the repository's common Git directory, so every worktree reads the same
+/// choice and no Git process is needed to read it.
+const CHOICE_FILE: &str = "gwt-base-branch";
 
 const DEVELOP_REF: &str = "refs/remotes/origin/develop";
 const REMOTE_HEAD_REF: &str = "refs/remotes/origin/HEAD";
@@ -26,6 +33,7 @@ pub const INTEGRATION_BASE_REFS: [&str; 6] = [
 ];
 
 /// [`integration_base_branch`] from the output of [`INTEGRATION_BASE_REFS`].
+/// Ask [`chosen_base_branch`] first: the refs do not know what a person chose.
 pub fn integration_base_from_refs(for_each_ref_stdout: &str) -> String {
     parse_integration_base(for_each_ref_stdout).unwrap_or_else(|| FALLBACK_BRANCH.to_string())
 }
@@ -36,6 +44,93 @@ pub fn integration_base_from_refs(for_each_ref_stdout: &str) -> String {
 /// `repo_path` may be a worktree, a repository, or a workspace home whose
 /// repository is a child directory.
 pub fn known_integration_base_branch(repo_path: &Path) -> Option<String> {
+    chosen_base_branch(repo_path).or_else(|| automatic_base_branch(repo_path))
+}
+
+/// The branch chosen for this repository, also after it has gone from the
+/// remote: work then stops with a reason instead of moving to another branch.
+pub fn chosen_base_branch(repo_path: &Path) -> Option<String> {
+    let choice = std::fs::read_to_string(choice_file(repo_path)?).ok()?;
+    let choice = choice.trim();
+    (!choice.is_empty()).then(|| choice.to_owned())
+}
+
+/// Start this repository's work from `branch`, which `origin` has to have.
+/// `None`, and the branch gwt would take by itself, end an earlier choice.
+pub fn choose_base_branch(repo_path: &Path, branch: Option<&str>) -> Result<()> {
+    let file = choice_file(repo_path)
+        .ok_or_else(|| GwtError::Other("This project has no Git repository.".into()))?;
+    let chosen = match branch.map(str::trim) {
+        Some(branch) => {
+            // gwt deletes these once they are delivered.
+            if !offered_as_base(branch) {
+                return Err(GwtError::Other(format!(
+                    "Work cannot start from {branch}. Choose another branch."
+                )));
+            }
+            let root = crate::worktree::main_worktree_root(repo_path)?;
+            crate::WorktreeManager::new(&root).fetch_base_branch(branch)?;
+            (automatic_base_branch(repo_path).as_deref() != Some(branch)).then_some(branch)
+        }
+        None => None,
+    };
+    let saved = match chosen {
+        Some(branch) => gwt_core::atomic_file::write_atomic(&file, branch.as_bytes()),
+        None => match std::fs::remove_file(&file) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        },
+    };
+    saved.map_err(|error| GwtError::Other(format!("The branch could not be saved: {error}")))
+}
+
+/// Keep the choice of `from` (a common Git directory) when its repository gets
+/// a new one.
+pub(crate) fn carry_choice(from: &Path, to: &Path) -> std::io::Result<()> {
+    match std::fs::copy(from.join(CHOICE_FILE), to.join(CHOICE_FILE)) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+fn choice_file(repo_path: &Path) -> Option<PathBuf> {
+    let root = crate::worktree::main_worktree_root(repo_path).ok()?;
+    Some(gwt_core::repo_hash::repository_common_dir(&root)?.join(CHOICE_FILE))
+}
+
+/// The branches of `origin` work can start from, from the refs on disk. gwt's
+/// own `work/*` branches are not among them.
+pub fn base_branch_choices(repo_path: &Path) -> Vec<String> {
+    let Ok(root) = crate::worktree::main_worktree_root(repo_path) else {
+        return Vec::new();
+    };
+    let Ok(output) = gwt_core::process::run_git_logged(
+        &[
+            "for-each-ref",
+            "--format=%(refname:lstrip=3)",
+            "refs/remotes/origin/",
+        ],
+        Some(&root),
+    ) else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter(|branch| offered_as_base(branch))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Whether a branch of the remote is one that work may start from.
+pub fn offered_as_base(branch: &str) -> bool {
+    !branch.is_empty()
+        && branch != "HEAD"
+        && !branch.starts_with("work/")
+        && branch != "pm/resident"
+}
+
+/// What gwt takes by itself, without a choice.
+pub fn automatic_base_branch(repo_path: &Path) -> Option<String> {
     let root = crate::worktree::main_worktree_root(repo_path).ok()?;
     let output = gwt_core::process::run_git_logged(&INTEGRATION_BASE_REFS, Some(&root)).ok()?;
     if !output.status.success() {
@@ -121,5 +216,78 @@ mod tests {
         assert_eq!(known_integration_base_branch(temp.path()), None);
         assert_eq!(integration_base_ref(temp.path()), "origin/develop");
         assert_eq!(integration_base_from_refs(""), "develop");
+    }
+
+    // workspace-initialization FR-070 and AC-055.
+    #[test]
+    fn a_chosen_branch_is_the_base_until_the_choice_ends() {
+        let temp = tempfile::tempdir().unwrap();
+        let git = |dir: &Path, args: &[&str]| {
+            let output = gwt_core::process::hidden_command("git")
+                .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+                .args(args)
+                .current_dir(dir)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        let (remote, repo) = (temp.path().join("remote"), temp.path().join("repo"));
+        std::fs::create_dir(&remote).unwrap();
+        git(&remote, &["init", "-q", "-b", "main"]);
+        git(&remote, &["commit", "-q", "--allow-empty", "-m", "first"]);
+        for branch in ["develop", "release/next", "work/issue-1"] {
+            git(&remote, &["branch", branch]);
+        }
+        git(
+            temp.path(),
+            &["clone", "-q", remote.to_str().unwrap(), "repo"],
+        );
+        let worktree = temp.path().join("side");
+        git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "side",
+                worktree.to_str().unwrap(),
+            ],
+        );
+        assert_eq!(integration_base_ref(&worktree), "origin/develop");
+        assert_eq!(
+            base_branch_choices(&repo),
+            ["develop", "main", "release/next"]
+        );
+
+        choose_base_branch(&worktree, Some("release/next")).unwrap();
+        for place in [&repo, &worktree] {
+            assert_eq!(integration_base_ref(place), "origin/release/next");
+        }
+        let prepare = || crate::WorktreeManager::new(&repo).prepare_start_work_base();
+        assert_eq!(prepare().unwrap(), "origin/release/next");
+
+        // A name `origin` does not have changes nothing.
+        for name in ["missing", "", "--upload-pack=x", "a..b", "work/issue-1"] {
+            assert!(choose_base_branch(&repo, Some(name)).is_err(), "{name}");
+        }
+        assert_eq!(chosen_base_branch(&repo).as_deref(), Some("release/next"));
+
+        // Gone from the remote: say so, and never move on to another branch.
+        git(&remote, &["branch", "-D", "release/next"]);
+        let refused = prepare().unwrap_err().to_string();
+        assert!(refused.contains("release/next"), "{refused}");
+        assert_eq!(integration_base_ref(&repo), "origin/release/next");
+
+        // The branch gwt takes by itself is no choice of its own.
+        choose_base_branch(&repo, Some("develop")).unwrap();
+        assert_eq!(chosen_base_branch(&repo), None);
+        choose_base_branch(&repo, Some("main")).unwrap();
+        choose_base_branch(&repo, None).unwrap();
+        assert_eq!(integration_base_ref(&repo), "origin/develop");
     }
 }

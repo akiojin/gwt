@@ -1,4 +1,4 @@
-import { createLaunchOperationId } from "./launch-pending-controller.js";
+import { createLaunchOperationId, workClosePendingKey } from "./launch-pending-controller.js";
 import { createDetachedIslandContainer, mountIsland, placeIslandContainer, removeIslandContainer } from "./react/islands.js";
 import { createUiStateStore } from "./ui-state-store.js";
 
@@ -32,7 +32,7 @@ export function createActiveWorkProjectionModel() {
           .map(item => ({ id: item.id, label: compactText(item.work_summary || item.title || item.branch, item.id),
             reason: item.attention.reason })) : null;
       return { projection: { ...derived, attentionSummary: { count: items?.length ?? null, items: items || [],
-        summary: items ? [`Workspaces needing attention ${items.length}`,
+        summary: items ? [`Work needing attention ${items.length}`,
           ...items.map(item => `${item.label}: ${item.reason}`)].join("\n") : "" } } };
     });
   }
@@ -560,19 +560,6 @@ function workspacesInListOrder(workspaces) {
     .map((entry) => entry.workspace);
 }
 
-// Map an agent name onto the established [data-agent-color] identity system
-// (SPEC-2133) so Work groups inherit --current-agent from existing CSS.
-function agentColorKeyword(work) {
-  const name = String(
-    (work && (work.display_name || work.agent_id)) || "",
-  ).toLowerCase();
-  if (name.includes("claude")) return "yellow";
-  if (name.includes("codex")) return "cyan";
-  if (name.includes("opencode")) return "green";
-  if (name.includes("copilot")) return "blue";
-  return "gray";
-}
-
 // SPEC-2359 US-83: launch-facing display abstracts remote/local — show plain
 // branch names ("feature-foo"). The launch payload keeps the raw ref; the
 // backend normalizes origin/ for continue-on-branch.
@@ -882,11 +869,11 @@ function workView(work, remoteOnly, isPending) {
   const id = String(work.id || "").trim(), lifecycle = String(work.lifecycle_state || "active").toLowerCase();
   const over = ["done", "discarded"].includes(lifecycle);
   return {
-    id, color: agentColorKeyword(shown[0]), title: work.work_summary || work.title || shown[0].display_name || "Work",
+    id, color: shown[0].agent_color || "gray", title: work.work_summary || work.title || shown[0].display_name || "Work",
     lifecycle: remoteOnly ? null : lifecycleOf(work.lifecycle_state),
     proceed: id && work.discarded !== true && lifecycle !== "discarded" ? { pending: isPending(`continue:${id}`) } : null,
     close: id && !over && (work.manual_close_allowed || work.close_blocked_reason)
-      ? { blocked: work.manual_close_allowed ? "" : closeBlockedText(work.close_blocked_reason) } : null,
+      ? { blocked: work.manual_close_allowed ? "" : closeBlockedText(work.close_blocked_reason), pending: isPending(workClosePendingKey(id)) } : null,
     // Of each agent only the newest conversation.
     agents: shown.map(agent => {
       const sessions = Array.isArray(agent.sessions) ? agent.sessions : [];
@@ -914,6 +901,7 @@ function detailView(item, isPending) {
     works, moreSessions: Math.max(0, item.session_agent_total - counted),
     linked: { owner: item.owner, pr, prState: pr ? "" : item.pr_state, refs },
     lifecycle: rowsOf([["Stage", formatLifecycleStageLabel(item.lifecycle_stage)], ["Status", statusLabel(item.status_category)], ["Updated", item.updated_at]]),
+    recordsNeedLook: ["blocked", "warning"].includes(item.execution_diagnosis?.settlement_severity) || hookHealthStatus(item.managed_hook_health) === "degraded",
     events: item.events.map(event => ({ title: eventTitle(event), meta: said(event.kind, event.updated_at),
       summary: event.summary && event.summary !== event.title && event.summary !== event.board_entry_id ? event.summary : "" })),
     eventsShown: EVENTS_SHOWN,
@@ -923,11 +911,11 @@ function detailView(item, isPending) {
 function agentView(agent, agentStatusLabel) {
   return { status: String(agent.status_category || "idle").toLowerCase(),
     name: agent.title_summary || agent.current_focus || agent.branch || agent.display_name || "Agent",
-    meta: said(agent.display_name, "No Workspace selected", agent.status_category && agentStatusLabel?.(agent.status_category), agent.branch) };
+    meta: said(agent.display_name, agent.status_category && agentStatusLabel?.(agent.status_category), agent.branch) };
 }
 
-export function createIssueOtherSurface({ activeWorkspace, agentStatusLabel, getActiveWorkProjection, openWorkspaceCleanup, send, windowMap,
-  focusLogMessage, launchPending, continueWork, onChanged }) {
+export function createIssueOtherSurface({ confirm, activeWorkspace, agentStatusLabel, getActiveWorkProjection, openWorkspaceCleanup, send, windowMap,
+  focusLogMessage, launchPending, continueWork, onChanged, startByHand = null }) {
   // One list for each Issues window: what is selected in it, and its island.
   const windows = new Map();
   const isPending = key => Boolean(launchPending?.isPending(key));
@@ -960,14 +948,17 @@ export function createIssueOtherSurface({ activeWorkspace, agentStatusLabel, get
         entry.state.update(state => ({ ...state, selectedId }));
         present(entry);
       },
-      launch(branch) { send({ kind: "open_launch_wizard", id: windowId, branch_name: branch }); },
+      launch(branch) { startByHand?.({ branch }); },
       cleanUp(id) { openWorkspaceCleanup?.(itemOf(id).cleanup_candidate, windowId); },
       cleanUpReady() { openWorkspaceCleanup?.(entry.items.filter(item => item.cleanup_candidate).map(item => item.cleanup_candidate), windowId); },
       focusLogMessage: focusLogMessage ? ref => focusLogMessage(ref) : null,
       proceed(workId) { if (!isPending(`continue:${workId}`) && continueWork?.(workId)) renderWindows(); },
-      close(workId, closeKind) {
+      async close(workId, closeKind) {
+        if (isPending(workClosePendingKey(workId))) return;
         // Discarded work cannot be continued, so a stray press must not decide it.
-        if (closeKind === "discarded" && !window.confirm("Discard this work? It cannot be continued afterwards.")) return;
+        if (closeKind === "discarded" && !await confirm("Discard this work? It cannot be continued afterwards.", { title: "Discard this work", action: "Discard" })) return;
+        // The answer settles it: the work leaves the list, or a notice says why not.
+        launchPending?.begin(workClosePendingKey(workId), "Close work");
         send({ kind: "close_work", work_id: workId, close_kind: closeKind });
       },
       resume(sessionId, conversation) {

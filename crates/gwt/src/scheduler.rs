@@ -34,12 +34,14 @@ pub use launch_reservation::{
     LaunchReservation, LaunchReservationClaim, LaunchReservationStatus,
 };
 pub(crate) use launch_reservation::{LaunchDecision, LaunchInstruction, LaunchReservationFacts};
+mod person_pause;
 mod person_stop;
 mod schedule;
 mod switch;
 mod switch_checkpoint;
 mod task_stop;
-pub use person_stop::PersonStops;
+pub use person_pause::{PersonPause, PersonPauseReading};
+pub use person_stop::{stop_project_for_person, PersonStops};
 pub use schedule::{
     mutate_project_agent_schedule, AgentAssignmentDecider, AgentAssignmentDecision,
     AgentAssignmentWait, AgentAssignmentWaitCause, AgentIssueReservation, AgentIssueSchedule,
@@ -99,7 +101,7 @@ mod stuck;
 mod tiers;
 pub use bundle::{
     append_scheduler_delivery_notes, scheduler_launch_delivery_notes,
-    scheduler_pending_launch_bundle, SchedulerLaunchDeliveryNotes,
+    scheduler_pending_launch_bundle, BundledReview, SchedulerLaunchDeliveryNotes,
 };
 pub use delivery_limits::{DeliveryLimits, DeliveryLimitsChange, DeliveryLimitsView};
 mod start_gate;
@@ -116,7 +118,7 @@ pub(crate) use tiers::record_work_done_landing;
 use tiers::RetiredTiers;
 pub use work_settings::{
     first_level, first_reasoning, IssueWorkSettings, IssueWorkSettingsChange,
-    IssueWorkSettingsRecord, WorkSettingsAuthor,
+    IssueWorkSettingsRecord, IssueWorkView, WorkSettingsAuthor,
 };
 mod environments;
 mod project_crew;
@@ -4004,6 +4006,7 @@ pub struct SchedulerExecutionObservation {
     pub held_holder_session_id: Option<String>,
     /// Exact predecessor whose child exited while its GUI host may still live.
     pub exited_holder_session_id: Option<String>,
+    pub person_pause: PersonPauseReading,
 }
 
 /// Issue #4084 AC-1: one idle window and its classification.
@@ -4645,6 +4648,14 @@ pub struct SchedulerProviderQuotaHoldRelease {
     /// The reset deadline the hold carried when it was released, for audit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub released_reset_at: Option<String>,
+    /// How many times in a row gwt itself ended a hold with no stated reset
+    /// to try the provider again; 0 for an operator's or account's release.
+    #[serde(default, skip_serializing_if = "u32_is_zero")]
+    pub retries: u32,
+}
+
+fn u32_is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 /// Issue #3923 AC-5: why a CLI launch-profile switch was refused.
@@ -6255,6 +6266,8 @@ pub struct SchedulerState {
     /// read from its candidate list; any later single observation removes them.
     #[serde(skip)]
     scan_observed_dependency_facts: BTreeSet<u64>,
+    /// Issues known to be open whose content is being read again.
+    unread_dependencies: BTreeSet<u64>,
     #[serde(skip)]
     dependency_sources: SchedulerDependencySources,
     legacy_git_launch_failure_migration_version: u32,
@@ -7009,6 +7022,13 @@ pub struct AutonomousIssueRecord {
     /// `None` judges the review by `acceptance_snapshot`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_criteria: Option<Vec<String>>,
+    /// FR-091: the bundled Issues the in-flight review also judges, with the
+    /// criteria of each. Their ids are in `review_criteria`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bundle_reviews: Vec<BundledReview>,
+    /// managed-hooks-v2 FR-156: the person paused this task in its terminal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person_pause: Option<PersonPause>,
     /// SPEC #3200 T-043/FR-029: earliest RFC3339 time the issue may relaunch
     /// after a transient retry was scheduled (bounded backoff). `None` ⇒ ready.
     #[serde(default)]
@@ -7627,6 +7647,10 @@ pub struct AutonomousReviewDispatch {
     /// `required_criteria`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub design: Option<crate::design_catalog::DesignBrief>,
+    /// FR-091: the bundled Issues this review also judges. Their criteria are
+    /// among `required_criteria`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bundle: Vec<BundledReview>,
 }
 
 impl AutonomousReviewDispatch {
@@ -7977,6 +8001,8 @@ impl AutonomousIssueRecord {
             acceptance_snapshot: None,
             criteria_change: None,
             review_criteria: None,
+            bundle_reviews: Vec::new(),
+            person_pause: None,
             retry_not_before: None,
             retry_hold_reason: None,
             retry_hold_provider: None,
@@ -8141,21 +8167,28 @@ pub fn scheduler_launch_prompt_with_requeue_reason(
 /// Append an operator's requeue reason to an already composed launch prompt;
 /// see [`scheduler_launch_prompt_with_requeue_reason`].
 pub fn append_scheduler_requeue_reason(prompt: String, requeue_reason: Option<&str>) -> String {
-    let Some(reason) = requeue_reason
-        .map(sanitize_requeue_reason)
-        .filter(|reason| !reason.is_empty())
-    else {
+    let Some(reason) = requeue_reason.and_then(fenced_prompt_text) else {
         return prompt;
     };
-    let longest_backtick_run = reason
+    format!(
+        "{prompt}\n\nPM requeue reason for this relaunch. The PM returned this Issue to the queue with the note below. It explains this relaunch only and is not part of the Issue specification; the Issue body remains the source of requirements.\n\n{reason}"
+    )
+}
+
+/// Words somebody wrote, as a block of a launch prompt that they cannot leave.
+/// `None` when nothing is left of them.
+pub(crate) fn fenced_prompt_text(text: &str) -> Option<String> {
+    let text = sanitize_requeue_reason(text);
+    if text.is_empty() {
+        return None;
+    }
+    let longest_backtick_run = text
         .split(|character| character != '`')
         .map(str::len)
         .max()
         .unwrap_or(0);
     let fence = "`".repeat(longest_backtick_run.max(2) + 1);
-    format!(
-        "{prompt}\n\nPM requeue reason for this relaunch. The PM returned this Issue to the queue with the note below. It explains this relaunch only and is not part of the Issue specification; the Issue body remains the source of requirements.\n\n{fence}text\n{reason}\n{fence}"
-    )
+    Some(format!("{fence}text\n{text}\n{fence}"))
 }
 
 /// Normalize a reason for a launch prompt: line endings become `\n` (a `\r`
@@ -10043,6 +10076,7 @@ impl SchedulerState {
             bundle_declarers: BTreeSet::new(),
             dependency_completions: BTreeMap::new(),
             scan_observed_dependency_facts: BTreeSet::new(),
+            unread_dependencies: BTreeSet::new(),
             dependency_sources: SchedulerDependencySources::default(),
             legacy_git_launch_failure_migration_version:
                 LEGACY_GIT_LAUNCH_FAILURE_MIGRATION_VERSION,
@@ -12159,6 +12193,8 @@ impl SchedulerState {
             // Issue #3844 AC-1/AC-3: a declared wait is not a stall while its
             // cap holds; past the cap the heartbeat rule below applies again.
             .filter(|record| !autonomous_wait_in_force(record, now))
+            // The person knows that a paused agent does nothing.
+            .filter(|record| record.person_pause.is_none())
             // Issue #3944 AC-2: a steering request re-arms the window, so a live
             // but silent agent is flagged once per timeout, not on every scan.
             .filter(|record| {
@@ -12214,7 +12250,7 @@ impl SchedulerState {
                         None => {
                             let count = self.request_autonomous_steering(
                                 issue_number,
-                                "stuck/idle timeout: the agent window is alive but made no progress within stuck_timeout_secs; send it a one-line instruction",
+                                "The agent has not moved on for a while, though its window is open. Write it one line to go on.",
                                 now,
                             );
                             AutonomousFailureOutcome::SteeringRequested { count }
@@ -12223,7 +12259,7 @@ impl SchedulerState {
                 } else {
                     self.record_classified_autonomous_failure(
                         issue_number,
-                        "stuck/idle timeout: no agent window is bound and no progress within stuck_timeout_secs",
+                        "The task has not moved on for a while, and no agent works on it.",
                         SchedulerFailureClass::Unknown,
                         now,
                     )
@@ -15017,6 +15053,7 @@ impl SchedulerState {
                 released_at,
                 reason: reason.to_string(),
                 released_reset_at: released_reset_at.clone(),
+                retries: 0,
             },
         );
         let mut released_issues = Vec::new();
@@ -15047,6 +15084,65 @@ impl SchedulerState {
         SchedulerProviderQuotaHoldClearOutcome::Cleared {
             released_reset_at,
             released_issues,
+        }
+    }
+
+    /// Every provider refused and none said when it is back: the one to try
+    /// again first, when, and how many tries in a row came before.
+    fn unknown_quota_retry(
+        &self,
+        now: gwt_core::timestamp::UtcTimestamp,
+    ) -> Option<(String, gwt_core::timestamp::UtcTimestamp, u32)> {
+        let mut first: Option<(String, gwt_core::timestamp::UtcTimestamp, u32)> = None;
+        for provider in self.saved_launch_providers() {
+            if hold_reset_after(&self.provider_quota_holds, &provider, now)?
+                != PROVIDER_QUOTA_UNKNOWN_RESET_AT
+            {
+                return None;
+            }
+            let evidence = self.provider_quota_hold_evidence.get(&provider);
+            let refused_at = evidence
+                .and_then(|evidence| {
+                    let last = evidence.attempts.last().map(|attempt| attempt.at.as_str());
+                    parse_rfc3339_utc(last.unwrap_or(&evidence.recorded_at))
+                })
+                .unwrap_or(now);
+            let retries = self
+                .provider_quota_hold_releases
+                .get(&provider)
+                .filter(|release| {
+                    // A provider that worked for a while starts over.
+                    parse_rfc3339_utc(&release.released_at).is_some_and(|released_at| {
+                        refused_at - released_at < quota::UNKNOWN_RESET_FIRST_RETRY * 2
+                    })
+                })
+                .map_or(0, |release| release.retries);
+            let due = refused_at + quota::unknown_reset_retry_after(retries);
+            if first
+                .as_ref()
+                .is_none_or(|(_, earliest, _)| due < *earliest)
+            {
+                first = Some((provider, due, retries));
+            }
+        }
+        first
+    }
+
+    /// Scheduler FR-044: with no candidate left and no reset to wait for, let
+    /// one provider be tried again, less and less often.
+    fn retry_unknown_quota_hold(&mut self, now: &str) {
+        if !self.config.enabled {
+            return;
+        }
+        let Some((provider, _, retries)) = parse_rfc3339_utc(now).and_then(|now| {
+            self.unknown_quota_retry(now)
+                .filter(|(_, due, _)| *due <= now)
+        }) else {
+            return;
+        };
+        self.clear_provider_quota_hold(&provider, "no reset was stated; trying again", now);
+        if let Some(release) = self.provider_quota_hold_releases.get_mut(&provider) {
+            release.retries = retries.saturating_add(1);
         }
     }
 
@@ -16881,6 +16977,12 @@ impl SchedulerState {
         self.dependency_sources = SchedulerDependencySources(std::sync::Arc::new(sources));
     }
 
+    /// Not being read yet is not being done: an Issue that waits for one of
+    /// these keeps waiting.
+    pub(crate) fn observe_unread_dependencies(&mut self, unread: &BTreeSet<u64>) {
+        self.unread_dependencies.clone_from(unread);
+    }
+
     fn observe_dependency_candidate(&mut self, issue: &SchedulerIssue) {
         self.scan_observed_dependency_facts.remove(&issue.number);
         self.observe_dependency_facts(issue);
@@ -17143,9 +17245,16 @@ impl SchedulerState {
             {
                 continue;
             }
-            let Some(_) = self.dependency_facts.get(&blocker) else {
-                continue; // Unknown dependencies retain the specified fail-open policy.
-            };
+            if !self.dependency_facts.contains_key(&blocker) {
+                // Unknown dependencies retain the specified fail-open policy;
+                // one known to be open that is being read again does not.
+                if self.unread_dependencies.contains(&blocker) {
+                    status
+                        .blocked_by
+                        .push(SchedulerDependencyBlocker { number: blocker });
+                }
+                continue;
+            }
             if self.dependency_reaches(blocker, number, delivery) {
                 status.cycle = true;
             } else {
@@ -18750,32 +18859,29 @@ impl SchedulerState {
         })
     }
 
-    /// Issue #4908 C: human action is needed only when every candidate is
-    /// held and none has a known reset. B resumes automatically at its reset.
+    /// Issue #4908 C: every candidate is held and none has a known reset. A
+    /// person can bring a tool back sooner than gwt's own next try. B resumes
+    /// automatically at its reset.
     fn fleet_needs_human_at(&self, now: &str) -> Option<SchedulerFleetNeedsHuman> {
         if !self.config.enabled {
             return None;
         }
         let now = parse_rfc3339_utc(now)?;
-        let providers = self.saved_launch_providers();
-        if providers.is_empty() {
-            return None;
-        }
-        let mut refused = Vec::new();
-        for provider in &providers {
-            let reset_at = hold_reset_after(&self.provider_quota_holds, provider, now)?;
-            if reset_at != PROVIDER_QUOTA_UNKNOWN_RESET_AT {
-                return None;
-            }
-            refused.push(format!("{provider} (reset unknown)"));
-        }
+        let (next, due, _) = self.unknown_quota_retry(now)?;
+        let refused: Vec<_> = self
+            .saved_launch_providers()
+            .iter()
+            .map(|provider| format!("{provider} (reset unknown)"))
+            .collect();
         Some(SchedulerFleetNeedsHuman {
             kind: "launch_candidates_exhausted".to_string(),
             reason: format!(
                 "Every launch candidate provider refused its launches, so nothing can start: \
-                 {}. Add a launch candidate with issue.monitor.profiles.set \
-                 or release a hold that is false with issue.monitor.quota_hold.clear.",
-                refused.join(", ")
+                 {}. gwt tries {next} again after {}. To start sooner, add a launch candidate \
+                 with issue.monitor.profiles.set or release a hold that is false with \
+                 issue.monitor.quota_hold.clear.",
+                refused.join(", "),
+                format_rfc3339_utc(due)
             ),
         })
     }
@@ -21723,8 +21829,10 @@ impl SchedulerState {
         self.begin_review(issue_number, pr_number, dispatch.reviewed_sha.clone());
         let record = self.autonomous_record_mut(issue_number);
         record.review_dispatch_hold = None;
-        record.review_criteria = (dispatch.slice.is_some() || dispatch.design.is_some())
-            .then(|| dispatch.required_criteria.clone());
+        record.review_criteria =
+            (dispatch.slice.is_some() || dispatch.design.is_some() || !dispatch.bundle.is_empty())
+                .then(|| dispatch.required_criteria.clone());
+        record.bundle_reviews.clone_from(&dispatch.bundle);
         // Issue #4815 AC-2: the ladder belongs to one SHA; a dispatch for a
         // new head starts clean.
         if record
@@ -22101,29 +22209,41 @@ impl SchedulerState {
         ) else {
             return true;
         };
-        let criteria = record
+        let Some(pr_number) = record.pr_number else {
+            return true;
+        };
+        let own = record
             .acceptance_snapshot
             .iter()
             .flat_map(|snapshot| snapshot.criterion_texts.iter().flatten())
             .filter(|(id, _)| judged.contains(id))
             .cloned()
             .collect::<Vec<_>>();
-        let Some(pr_number) = record.pr_number.filter(|_| !criteria.is_empty()) else {
-            return true;
-        };
-        let kept = crate::scheduler_settlement::record_passed_review(
-            root,
-            issue_number,
-            crate::scheduler_settlement::PassedReview {
-                pr_number,
-                reviewed_sha: reviewed_sha.to_string(),
-                criteria,
-            },
-        );
-        if let Err(error) = &kept {
-            tracing::warn!(issue_number, %error, "the passed independent review was not saved");
+        // FR-091: each bundled Issue is certified by itself, so each keeps the
+        // review of its own criteria.
+        let bundled = record
+            .bundle_reviews
+            .iter()
+            .map(|bundled| (bundled.issue_number, bundled.criteria.clone()));
+        let mut kept = true;
+        for (issue_number, criteria) in std::iter::once((issue_number, own)).chain(bundled) {
+            if criteria.is_empty() {
+                continue;
+            }
+            if let Err(error) = crate::scheduler_settlement::record_passed_review(
+                root,
+                issue_number,
+                crate::scheduler_settlement::PassedReview {
+                    pr_number,
+                    reviewed_sha: reviewed_sha.to_string(),
+                    criteria,
+                },
+            ) {
+                tracing::warn!(issue_number, %error, "the passed independent review was not saved");
+                kept = false;
+            }
         }
-        kept.is_ok()
+        kept
     }
 
     /// Whether the verdict passed, and whether its proof is saved.
@@ -23245,6 +23365,13 @@ impl SchedulerState {
     ) {
         for number in issue_numbers {
             self.task_stops.remove(number);
+            // Somebody wants it to go on. gwt's own return of a lost agent
+            // does not say that.
+            if queued_by != "monitor" {
+                if let Some(record) = self.autonomous_records.get_mut(number) {
+                    record.person_pause = None;
+                }
+            }
             self.terminal_queue_retirements.remove(number);
             // Someone chose it now, whatever its labels are.
             for review in [
@@ -25367,7 +25494,7 @@ impl SchedulerState {
                 if let Some((preferred, selected)) = delivery.environment_switch {
                     self.request_autonomous_steering(
                         issue_number,
-                        format!("Execution environment automatically switched from {preferred} to {selected}"),
+                        format!("gwt switched the tool from {preferred} to {selected}"),
                         confirmed_at.unwrap_or(&delivery.created_at),
                     );
                 }
@@ -31229,7 +31356,9 @@ impl SchedulerState {
                 !idle
                     .issue_number
                     .and_then(|number| self.autonomous_records.get(&number))
-                    .is_some_and(|record| autonomous_wait_in_force(record, now))
+                    .is_some_and(|record| {
+                        record.person_pause.is_some() || autonomous_wait_in_force(record, now)
+                    })
             })
             .collect::<Vec<_>>();
         let count = stuck.len();
@@ -31875,6 +32004,7 @@ pub fn scan_scheduler_candidates(
     // claim planner — the row holds no slot to notice.
     monitor.requeue_stranded_launched_rows(now);
     monitor.reconcile_terminal_queue();
+    monitor.retry_unknown_quota_hold(now);
 
     // Issue #3628 (AC-5): observe the fleet after stranded rows are recovered
     // so the blackout check sees the runnable backlog from this scan.
@@ -33393,6 +33523,28 @@ mod tests {
         );
     }
 
+    /// The Issue in front is open and being read again: the one that waits
+    /// for it does not start in between.
+    #[test]
+    fn an_issue_waits_while_its_dependency_is_being_read_again() {
+        let mut waiting = issue(42);
+        waiting.labels = vec![gwt_github::issue_auto_claim::QUEUED_LABEL.into()];
+        waiting.body = Some("Blocked-by: #41".into());
+        for (unread, state) in [
+            (vec![41], MonitorInboxState::BlockedByDependency),
+            // Nothing is known about #41: the wait is not invented.
+            (vec![], MonitorInboxState::Queued),
+        ] {
+            let mut monitor = test_monitor(SchedulerConfig::default());
+            monitor.terminal_queue_push(&[42], "test", IDLE_NOW);
+            monitor.observe_unread_dependencies(&unread.iter().copied().collect());
+            scan_scheduler_candidates(&mut monitor, std::slice::from_ref(&waiting), IDLE_NOW);
+            let view = monitor.inbox_view_at(IDLE_NOW);
+            let item = view.iter().find(|item| item.issue.number == 42).unwrap();
+            assert_eq!(item.state, state, "{unread:?}");
+        }
+    }
+
     #[test]
     fn a_later_scan_rehashes_only_the_candidates_whose_inputs_changed() {
         let hashes = || DEPENDENCY_SOURCE_HASHES.with(|count| count.replace(0));
@@ -33524,6 +33676,7 @@ mod tests {
                 linked_issue_kind: LinkedIssueKind::Issue,
                 slice: None,
                 design: None,
+                bundle: Vec::new(),
             });
             assert!(
                 monitor.take_pending_review_dispatches().is_empty(),
@@ -35921,6 +36074,8 @@ mod tests {
             acceptance_snapshot: None,
             criteria_change: None,
             review_criteria: None,
+            bundle_reviews: Vec::new(),
+            person_pause: None,
             retry_not_before: None,
             retry_hold_reason: None,
             retry_hold_provider: None,
@@ -36059,6 +36214,8 @@ mod tests {
             acceptance_snapshot: None,
             criteria_change: None,
             review_criteria: None,
+            bundle_reviews: Vec::new(),
+            person_pause: None,
             retry_not_before: None,
             retry_hold_reason: None,
             retry_hold_provider: None,
@@ -36143,6 +36300,8 @@ mod tests {
                 acceptance_snapshot: None,
                 criteria_change: None,
                 review_criteria: None,
+                bundle_reviews: Vec::new(),
+                person_pause: None,
                 retry_not_before: None,
                 retry_hold_reason: None,
                 retry_hold_provider: None,
@@ -36227,6 +36386,8 @@ mod tests {
             acceptance_snapshot: None,
             criteria_change: None,
             review_criteria: None,
+            bundle_reviews: Vec::new(),
+            person_pause: None,
             retry_not_before: None,
             retry_hold_reason: None,
             retry_hold_provider: None,
@@ -36300,6 +36461,8 @@ mod tests {
             acceptance_snapshot: None,
             criteria_change: None,
             review_criteria: None,
+            bundle_reviews: Vec::new(),
+            person_pause: None,
             retry_not_before: None,
             retry_hold_reason: None,
             retry_hold_provider: None,
@@ -36376,6 +36539,7 @@ mod tests {
             linked_issue_kind: LinkedIssueKind::Issue,
             slice: None,
             design: None,
+            bundle: Vec::new(),
         });
         let disk = SchedulerPrefs {
             enabled: true,
@@ -54803,7 +54967,7 @@ mod tests {
             .and_then(|record| record.steering.clone())
             .expect("steering request recorded");
         assert!(
-            steering.reason.contains("stuck/idle timeout"),
+            steering.reason.contains("has not moved on for a while"),
             "{steering:?}"
         );
         assert_eq!(steering.requested_at, "2026-06-29T01:00:00Z");
@@ -58892,6 +59056,31 @@ mod tests {
     }
 
     #[test]
+    fn a_halted_review_whose_checks_failed_restarts_once_they_pass() {
+        // A PR with failed checks is read as one without a hold.
+        let mut monitor = halted_review(true);
+        observe_open_pr(&mut monitor, false, "2099-01-01T00:00:00Z");
+        monitor.set_enabled(true);
+        assert!(monitor
+            .restart_switch_halted_reviews("2099-01-01T00:00:01Z")
+            .is_empty());
+
+        let mut monitor = test_monitor_with_prefs(SchedulerConfig::default(), monitor.prefs());
+        assert_eq!(
+            monitor
+                .monitor_working_set_targets(&crate::process::current_hostname(), &BTreeSet::new())
+                .active,
+            vec![7],
+            "the PR is still read"
+        );
+        observe_open_pr(&mut monitor, true, "2099-01-01T01:00:00Z");
+        assert_eq!(
+            monitor.restart_switch_halted_reviews("2099-01-01T01:00:01Z"),
+            vec![7]
+        );
+    }
+
+    #[test]
     fn a_review_halted_again_and_again_is_left_to_a_person() {
         let mut monitor = halted_review(true);
         for round in 1..=SWITCH_REVIEW_RESTART_LIMIT {
@@ -62566,6 +62755,7 @@ mod tests {
                 released_at: "not-a-timestamp".to_string(),
                 reason: "corrupt".to_string(),
                 released_reset_at: None,
+                retries: 0,
             },
         );
         daemon.rebase_daemon_driver_prefs(&garbage);
@@ -62596,6 +62786,7 @@ mod tests {
                         released_at: "2026-09-02T09:11:00Z".to_string(),
                         reason: "PM ruling".to_string(),
                         released_reset_at: Some("2026-09-07T03:58:00Z".to_string()),
+                        retries: 0,
                     },
                 )]),
                 ..SchedulerPrefs::default()
@@ -63658,6 +63849,7 @@ mod tests {
                     dead_holder_hosts: Default::default(),
                     held_holder_session_id: None,
                     exited_holder_session_id: None,
+                    person_pause: Default::default(),
                 },
             )]);
             for now in [IDLE_NOW, "2026-09-07T04:01:00Z"] {
@@ -63725,6 +63917,7 @@ mod tests {
                         dead_holder_hosts: Default::default(),
                         held_holder_session_id: None,
                         exited_holder_session_id: None,
+                        person_pause: Default::default(),
                     },
                 )
             })
@@ -63887,6 +64080,7 @@ mod tests {
                 dead_holder_hosts: Default::default(),
                 held_holder_session_id: None,
                 exited_holder_session_id: None,
+                person_pause: Default::default(),
             },
         )]);
         monitor.record_window_snapshot(idle_snapshot(IDLE_NOW, Vec::new()));
@@ -66040,6 +66234,7 @@ mod tests {
             linked_issue_kind: LinkedIssueKind::Issue,
             slice: None,
             design: None,
+            bundle: Vec::new(),
         }
     }
 

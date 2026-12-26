@@ -55,7 +55,7 @@ test.describe("Quiet Work UI surfaces (E2E)", () => {
     await page.locator(".issue-other-summary").click();
 
     const linkedWork = page.locator(".workspace-detail-section").filter({
-      has: page.locator(".workspace-detail-section-title", { hasText: "Linked Work" }),
+      has: page.locator(".workspace-detail-section-title", { hasText: "Linked to" }),
     });
     const prLink = linkedWork.getByRole("link", { name: "PR #2856", exact: true });
     await expect(prLink).toBeVisible();
@@ -139,6 +139,11 @@ test.describe("Quiet Work UI surfaces (E2E)", () => {
     const diagnosis = page.locator(
       '[data-section="execution-diagnosis"][data-severity="warning"]',
     );
+    // gwt's own records are folded, and their heading says that one needs a look.
+    const records = page.locator('details[data-section="records"]');
+    await expect(records.locator("> summary")).toHaveText("gwt's records of this work · something needs a look");
+    await expect(diagnosis).toBeHidden();
+    await records.locator("> summary").click();
     await expect(diagnosis).toBeVisible();
     await expect(diagnosis).toHaveAttribute("aria-label", "Execution diagnosis");
     await expect(diagnosis).toContainText("Blocked");
@@ -175,7 +180,7 @@ test.describe("Quiet Work UI surfaces (E2E)", () => {
     const guidance = group.locator(".workspace-detail-session-guidance");
     await expect(guidance).toHaveCount(1);
     await expect(guidance).toHaveText(
-      "No previous session to open. Continue work can start a new one.",
+      "No previous session to open. \"Continue work\" starts a new one.",
     );
   });
 
@@ -216,9 +221,10 @@ test.describe("Quiet Work UI surfaces (E2E)", () => {
     await expect(diagnostics).not.toHaveAttribute("open", "");
     await expect(diagnostics.locator("summary")).toHaveText("Diagnostics (4)");
     const lifecycle = page.locator(".workspace-detail-section").filter({
-      has: page.locator(".workspace-detail-section-title", { hasText: "Lifecycle" }),
+      has: page.locator(".workspace-detail-section-title", { hasText: "History" }),
     });
     await expect(lifecycle).not.toContainText("board-event-raw-4");
+    await page.locator('details[data-section="records"] > summary').click();
     await diagnostics.locator("summary").click();
     await expect(diagnostics).toContainText("board-event-raw-4");
     await diagnostics.locator("summary").click();
@@ -284,7 +290,7 @@ test.describe("Quiet Work UI surfaces (E2E)", () => {
 
     const linkedWork = page.locator(".workspace-detail-section").filter({
       has: page.locator(".workspace-detail-section-title", {
-        hasText: "Linked Work",
+        hasText: "Linked to",
       }),
     });
     await expect(linkedWork).toBeVisible();

@@ -1,11 +1,10 @@
 import { createUiStateStore } from "./ui-state-store.js";
-import { CONNECTION_OVERLAY_GRACE_MS } from "./connection-overlay.js";
+import { CONNECTION_OVERLAY_GRACE_MS, LONG_OUTAGE_MS, stillLost } from "./connection-overlay.js";
 
 // What is wrong with gwt as a whole, told where the person already reads: one
 // small line in the chat, and a mark on Home everywhere else
 // (pm-conversation-home FR-035). It is one line per cause that changes in
 // place; when the cause is gone, a line of the past stays in the chat.
-const LONG_OUTAGE_MS = 60_000;
 
 // provider-rate-limit-reset FR-011. Only a wait of a day or more is worth it,
 // like in what the Project Manager reads (`provider.reset.proposals`).
@@ -21,10 +20,23 @@ const PAST_KEPT = 5;
 
 const COPY = {
   lost: { title: "Connection to gwt was lost", text: "Reconnecting by itself. Until it is back, what you type or press here does not reach gwt. The running tasks go on.", steps: [] },
-  stillLost: since => ({ title: "gwt is still not connected", text: `Reconnecting by itself since ${since}. gwt may have stopped.`,
-    steps: ["If gwt is closed on this computer, open it again.", "If it is open and this does not change, quit gwt and open it again."] }),
   back: "Connected again. This page shows the current state.",
   limit: until => ({ title: `GitHub's request limit is reached. New tasks start from ${until}`, text: "The running tasks go on.", steps: [] }),
+  signedOut: { title: "gwt is signed out of GitHub", steps: [],
+    text: "It cannot start new tasks or merge changes until you sign in again. The running tasks go on.",
+    action: { id: "github-sign-in", label: "Sign in to GitHub" } },
+  permission: missing => ({ title: "GitHub needs one more permission from you", steps: [],
+    text: `Your sign-in lacks: ${missing.join(", ")}. gwt cannot merge every change until you add it. The running tasks go on.`,
+    action: { id: "github-permission", label: "Add permission" } }),
+  install: repository => ({ title: `Install gwt's GitHub App on ${repository}`, steps: [],
+    text: "Until then, gwt's pull requests here carry your own name, and GitHub does not let you approve them.",
+    actions: [{ id: "github-app-install", label: "Install the App" }, { id: "github-app-later", label: "Not now" }] }),
+  installed: name => `gwt writes here as ${name} now. You can approve its pull requests.`,
+  appStopped: (reason, until, check) => ({ title: "gwt cannot write to GitHub", steps: [],
+    text: `${check?.asking ? "Asking GitHub… " : check ? `Asked GitHub again: ${check.error} ` : ""}${reason} gwt does not use your own login instead, so nothing is written there until the App works again. ${until ? `It tries again by itself after ${until}.` : "It tries again by itself with the next thing it writes."} The running tasks go on.`,
+    ...(check?.asking ? {} : { action: { id: "github-app-retry", label: "Try again now" } }) }),
+  appWrites: "gwt can write to GitHub again.",
+  signedIn: "gwt is signed in to GitHub again.",
   limitOver: "GitHub's request limit is over. New tasks can start.",
   accountsFull: (until, hint) => ({ title: "Every chosen account is at its limit", steps: [],
     text: `gwt does not switch to another account. ${until ? `It goes on by itself when the first one has room again at ${until}.` : "It goes on by itself when one of them has room again."}${hint}`,
@@ -44,6 +56,9 @@ export function createChatNotices({ setTimeoutFn, clearTimeoutFn, now = () => Da
   let limitUntil = null;
   let limitTimer = null;
   let accounts = null;
+  let signIn = null;
+  let appStop = null;
+  let stopped = null;
 
   const show = (id, tone, copy) => store.update(state => ({
     ...state, live: [...state.live.filter(notice => notice.id !== id), { id, tone, ...copy }],
@@ -53,6 +68,8 @@ export function createChatNotices({ setTimeoutFn, clearTimeoutFn, now = () => Da
     return { live: state.live.filter(notice => notice.id !== id),
       past: [...state.past, { id: `${id}-${now()}`, at: now(), text }].slice(-PAST_KEPT) };
   });
+  const drop = id => store.update(state => (state.live.some(notice => notice.id === id)
+    ? { ...state, live: state.live.filter(notice => notice.id !== id) } : state));
   const endLimit = () => {
     if (limitTimer !== null) clearTimeoutFn(limitTimer);
     limitTimer = null;
@@ -75,7 +92,7 @@ export function createChatNotices({ setTimeoutFn, clearTimeoutFn, now = () => Da
           show("connection", "wait", COPY.lost);
           lostTimer = setTimeoutFn(() => {
             lostTimer = null;
-            show("connection", "error", COPY.stillLost(clock(lostAt)));
+            show("connection", "error", stillLost(lostAt));
           }, LONG_OUTAGE_MS);
         }, CONNECTION_OVERLAY_GRACE_MS);
       }
@@ -88,6 +105,38 @@ export function createChatNotices({ setTimeoutFn, clearTimeoutFn, now = () => Da
       if (!waiting) settle("accounts", COPY.accountsBack);
       else if (waiting.reason === "limit") show("accounts", "wait", COPY.accountsFull(waiting.until && clock(waiting.until), freeResetHint({ ...waiting, now: now() })));
       else show("accounts", "error", COPY.accountsUnusable);
+    },
+    // What github-apps.js says of this project's repository
+    // (github-identity-separation FR-052).
+    setAppGuide(guide) {
+      if (guide?.repository) show("github-app-install", "wait", COPY.install(guide.repository));
+      else if (guide?.done) settle("github-app-install", COPY.installed(guide.done));
+      else drop("github-app-install");
+    },
+    // `github_sign_in` of every catalog, or what a check just found
+    // (github-api-budget FR-012); the same problem adds nothing.
+    setGithubSignIn(problem) {
+      const next = problem ? [problem.problem, ...(problem.missing ?? [])].join() : null;
+      if (next === signIn) return;
+      signIn = next;
+      if (!problem) settle("github-sign-in", COPY.signedIn);
+      else show("github-sign-in", "error", problem.problem === "signed_out" ? COPY.signedOut : COPY.permission(problem.missing));
+    },
+    // `github_app_stop` of every catalog, when this project writes with that App
+    // (github-identity-separation FR-053). A new time changes the same line.
+    setAppStop(stop) {
+      const next = stop ? `${stop.reason}:${stop.retry_at}` : null;
+      if (next === appStop) return;
+      appStop = next;
+      stopped = stop;
+      if (!stop) settle("github-app-stop", COPY.appWrites);
+      else show("github-app-stop", "error", COPY.appStopped(stop.reason, stop.retry_at * 1000 > now() ? clock(stop.retry_at * 1000) : ""));
+    },
+    // What became of a check the person asked for: `{ asking }` or `{ error }`.
+    setAppCheck(check) {
+      if (!stopped) return;
+      if (!check.asking && !check.error) settle("github-app-stop", COPY.appWrites);
+      else show("github-app-stop", "error", COPY.appStopped(stopped.reason, "", check));
     },
     // `github_limit` of every catalog; the same limit adds nothing.
     setGithubLimit(limit) {
@@ -105,10 +154,11 @@ export function createChatNotices({ setTimeoutFn, clearTimeoutFn, now = () => Da
   };
 }
 
-// The mark on Home: the most pressing notice in a few words. The accounts of a
-// project are told in its own chat.
+// The mark on Home: the most pressing notice in a few words. What concerns one
+// project is told in its own chat.
+const OF_ONE_PROJECT = ["accounts", "github-app-install", "github-app-stop"];
 export function noticeMark(all) {
-  const live = all.filter(({ id }) => id !== "accounts");
+  const live = all.filter(({ id }) => !OF_ONE_PROJECT.includes(id));
   const notice = live.find(({ tone }) => tone === "error") ?? live[0];
   return notice ? { tone: notice.tone, label: notice.title } : null;
 }

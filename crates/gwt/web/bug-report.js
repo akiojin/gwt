@@ -118,6 +118,7 @@ export function createBugReport({
     showHistory: () => { model.update(current => ({ ...current, view: "history", notice: null })); readHistory(); },
     toggle,
     check: id => act("check", id),
+    follow: id => act("follow", id),
     resend: () => {
       const { detail } = model.read();
       if (detail?.text && detail.canSend) act("resend", detail.id, { digest: detail.text.digest });
@@ -192,6 +193,8 @@ function answered(state, purpose, event) {
   if (failed) return purpose.action === "send" ? { ...settled, problem: failed } : { ...settled, notice: { tone: "error", text: failed } };
   if (event.result === "preview") return withPreview(settled, event);
   if (event.result === "report") return { ...settled, detail: { id: purpose.id, text: event.text, canSend: event.can_send, changed: true } };
+  // The row itself says what became of the report.
+  if (purpose.action === "follow") return { ...settled, reports: event.reports };
   const report = event.reports.find(({ id }) => id === event.report_id);
   const written = purpose.action === "send" ? NEW_REPORT : {};
   return { ...settled, ...written, view: "history", detail: null, reports: event.reports, notice: outcome(report, purpose.action) };
@@ -223,6 +226,7 @@ function project(state) {
     sendable: current && !state.busy,
     blocked: !written ? "Write what happened to send it." : state.busy ? "Sending…" : current ? "" : state.problem ? "" : "Preparing the text to send…",
     automatic: state.automatic, note: AUTOMATIC_REPORTS_NOTE, detail: state.detail,
-    reports: state.reports?.map(report => ({ ...report, time: formatObservedTime(report.created_at) })) ?? null,
+    reports: state.reports?.map(report => ({ ...report, time: formatObservedTime(report.created_at),
+      outcome: report.outcome ? { ...report.outcome, time: formatObservedTime(report.outcome.checked_at) } : null })) ?? null,
   };
 }

@@ -6,8 +6,8 @@ import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 // mount it through this host, Settings and the Tasks screen as a switch, so
 // all send the same `set_project_autonomy`.
 export function projectAutonomyOperation({ send, onForceStopResult }) {
-  return (running, forceStop, automatic) => {
-    const result = send(running, forceStop, automatic);
+  return (running, forceStop, automatic, now) => {
+    const result = send(running, forceStop, automatic, now);
     if (forceStop) onForceStopResult?.(result === "unavailable"
       ? "Force stop was not sent. Reconnect and confirm Force stop again." : "");
     return result;

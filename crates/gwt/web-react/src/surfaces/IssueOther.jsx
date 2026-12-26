@@ -56,30 +56,30 @@ function Row({ row, actions }) {
         {row.next ? <span className="workspace-attention-next">{row.next}</span> : null}
       </span>
       <span className="workspace-overview-row-actions">{row.branch ? (
-        <button type="button" className="icon-button workspace-overview-row-action" data-action="launch-workspace-row" title="Launch Agent"
-          aria-label={`Launch Agent on ${row.branch}`} onClick={event => { event.stopPropagation(); actions.launch(row.branch); }}>▶</button>
+        <button type="button" className="icon-button workspace-overview-row-action" data-action="launch-workspace-row" title="Start an agent"
+          aria-label={`Start an agent on ${row.branch}`} onClick={event => { event.stopPropagation(); actions.launch(row.branch); }}>▶</button>
       ) : null}</span>
     </div>
   );
 }
 
 function List({ view, actions }) {
-  if (!view.total) return <Empty>No Workspaces</Empty>;
-  const none = view.ready ? undefined : "No cleanup-ready Workspaces";
+  if (!view.total) return <Empty>No work without a task</Empty>;
+  const none = view.ready ? undefined : "Nothing here can be cleaned up now";
   return <>
     <div className="workspace-overview-bulk-cleanup">
       <button type="button" className="wizard-button is-compact" data-action="cleanup-merged-workspaces" disabled={!view.ready} title={none} aria-label={none}
-        onClick={actions.cleanUpReady}>{`Clean Up Ready (${view.ready})`}</button>
+        onClick={actions.cleanUpReady}>{`Clean up what is finished (${view.ready})`}</button>
     </div>
-    <div className="workspace-overview-list" role="listbox" aria-label="Workspaces">
-      {view.rows.length ? view.rows.map(row => <Row key={row.id} row={row} actions={actions} />) : <Empty>No Workspaces in this filter</Empty>}
+    <div className="workspace-overview-list" role="listbox" aria-label="Work without a task">
+      {view.rows.length ? view.rows.map(row => <Row key={row.id} row={row} actions={actions} />) : <Empty>Nothing in this filter</Empty>}
     </div>
   </>;
 }
 
 const UnassignedAgents = ({ agents }) => (
   <section className="workspace-agent-queue" data-role="unassigned-agents">
-    <div className="workspace-overview-section-label">Unassigned Agents</div>
+    <div className="workspace-overview-section-label">Agents without a task or branch</div>
     {agents.length ? (
       <div className="workspace-overview-agent-list">{agents.map((agent, index) => (
         <article key={index} className="workspace-overview-agent-row" data-status={agent.status}>
@@ -87,7 +87,7 @@ const UnassignedAgents = ({ agents }) => (
           <div className="workspace-overview-agent-meta"><Meta values={agent.meta} /></div>
         </article>
       ))}</div>
-    ) : <Empty>No Unassigned Agents</Empty>}
+    ) : <Empty>None</Empty>}
   </section>
 );
 
@@ -174,7 +174,8 @@ function Work({ work, actions }) {
           ) : null}
           {work.close ? (
             <div className="workspace-detail-work-actions">{[["done", "Done", "close-work-done", ""], ["discarded", "Discard", "close-work-discard", " destructive"]].map(([kind, label, action, tone]) => (
-              <button key={kind} type="button" className={`wizard-button is-compact${tone}`} data-action={action} disabled={Boolean(work.close.blocked)}
+              <button key={kind} type="button" className={`wizard-button is-compact${tone}${work.close.pending ? " is-pending" : ""}`} data-action={action} disabled={Boolean(work.close.blocked)}
+                aria-disabled={work.close.pending || undefined} aria-busy={work.close.pending || undefined}
                 title={work.close.blocked || undefined} aria-label={work.close.blocked ? `${label} unavailable: ${work.close.blocked}` : undefined}
                 onClick={() => actions.close(work.id, kind)}>{label}</button>
             ))}</div>
@@ -185,13 +186,13 @@ function Work({ work, actions }) {
         agent.name ? <div key={`${index}:name`} className="workspace-detail-work-heading">{agent.name}</div> : null,
         agent.session ? <Session key={index} session={agent.session} actions={actions} /> : null,
       ])}
-      {sessions ? null : <Empty className=" workspace-detail-session-guidance">No previous session to open. Continue work can start a new one.</Empty>}
+      {sessions ? null : <Empty className=" workspace-detail-session-guidance">No previous session to open. "Continue work" starts a new one.</Empty>}
     </div>
   );
 }
 
 function Works({ works, more, actions }) {
-  if (!works.length) return <Empty>No Work yet</Empty>;
+  if (!works.length) return <Empty>No agent has worked here yet</Empty>;
   return <>
     <div className="workspace-detail-work-list">{works.map((work, index) => <Work key={work.id || index} work={work} actions={actions} />)}</div>
     {more ? <div className="workspace-detail-more-sessions workspace-overview-empty">{`+${more} more sessions`}</div> : null}
@@ -232,42 +233,46 @@ function Detail({ detail, actions }) {
         <div className="workspace-detail-subtitle"><Meta values={detail.subtitle} /></div>
       </div>
     </header>
-    <Section title="Progress Summary">{detail.progress ? <Text>{detail.progress}</Text> : <Empty>No progress summary yet</Empty>}</Section>
-    {detail.hooks ? <Hooks hooks={detail.hooks} /> : null}
-    <Section title="Current State">
+    <Section title="Work"><Works works={detail.works} more={detail.moreSessions} actions={actions} /></Section>
+    <Section title="Where it stands">
       <Facts rows={state.rows} />
+      <Text>{detail.progress}</Text>
       <Text>{state.latest}</Text>
       <Text className=" is-warning">{state.blocked}</Text>
-      {state.rows.length || state.latest || state.blocked ? null : <Empty>No current state</Empty>}
+      {state.rows.length || detail.progress || state.latest || state.blocked ? null : <Empty>Nothing is told about it yet</Empty>}
     </Section>
-    {detail.execution ? <Execution execution={detail.execution} /> : null}
     <Section title="Branch" name="branch-context">
       {detail.branch ? <>
         <Facts rows={[{ label: "Branch", value: detail.branch }]} />
-        <button type="button" className="wizard-button" data-action="launch-workspace" onClick={() => actions.launch(detail.branch)}>Launch Agent</button>
+        <button type="button" className="wizard-button" data-action="launch-workspace" onClick={() => actions.launch(detail.branch)}>Start an agent</button>
       </> : null}
     </Section>
     {worktree ? (
-      <Section title="Worktree" name="worktree-context">
+      <Section title="Folder" name="worktree-context">
         <Facts rows={worktree.path ? [{ label: "Path", value: worktree.path }] : []} />
         {worktree.cleanup ? (
           <button type="button" className="wizard-button" data-action={worktree.cleanup.blocked ? "cleanup-blocked-workspace" : "cleanup-merged-workspace"}
             disabled={Boolean(worktree.cleanup.blocked)} title={worktree.cleanup.blocked || undefined} aria-label={worktree.cleanup.blocked || undefined}
-            onClick={() => actions.cleanUp(detail.id)}>Clean Up</button>
+            onClick={() => actions.cleanUp(detail.id)}>Clean up</button>
         ) : null}
       </Section>
     ) : null}
-    <Section title="Agents &amp; Sessions"><Works works={detail.works} more={detail.moreSessions} actions={actions} /></Section>
-    <Section title="Linked Work">
-      <Facts rows={linked.owner ? [{ label: "Owner", value: linked.owner }] : []}>
-        {linked.pr ? <><dt>PR</dt><dd><PullRequest pr={linked.pr} /></dd></> : null}
-        {linked.prState ? <><dt>PR state</dt><dd>{linked.prState}</dd></> : null}
-      </Facts>
+    {linked.owner || linked.pr || linked.prState ? (
+      <Section title="Linked to">
+        <Facts rows={linked.owner ? [{ label: "Owner", value: linked.owner }] : []}>
+          {linked.pr ? <><dt>PR</dt><dd><PullRequest pr={linked.pr} /></dd></> : null}
+          {linked.prState ? <><dt>PR state</dt><dd>{linked.prState}</dd></> : null}
+        </Facts>
+      </Section>
+    ) : null}
+    {/* gwt's own records: for finding a fault, never needed to go on, finish or discard. */}
+    <details className="workspace-linked-diagnostics" data-section="records">
+      <summary className="workspace-linked-diagnostics-summary">{detail.recordsNeedLook ? "gwt's records of this work · something needs a look" : "gwt's records of this work"}</summary>
+      {detail.execution ? <Execution execution={detail.execution} /> : null}
+      {detail.hooks ? <Hooks hooks={detail.hooks} /> : null}
+      <Section title="History"><Facts rows={detail.lifecycle} /><Events events={detail.events} limit={detail.eventsShown} /></Section>
       {linked.refs.length ? <BoardRefs refs={linked.refs} focus={actions.focusLogMessage} /> : null}
-      {linked.owner || linked.pr || linked.prState || linked.refs.length ? null : <Empty>No linked work</Empty>}
-    </Section>
-    <Section title="Lifecycle"><Facts rows={detail.lifecycle} /><Events events={detail.events} limit={detail.eventsShown} /></Section>
-    <Section title="Context"><Facts rows={detail.purpose ? [{ label: "Purpose", value: detail.purpose }] : []} /></Section>
+    </details>
   </>;
 }
 
@@ -288,14 +293,14 @@ export function IssueOther({ store, actions }) {
   };
   return (
     <details className="issue-other-group workspace-overview-root" onKeyDown={onKeyDown}>
-      <summary className="issue-other-summary">{`Other (${view.rows.length})`}</summary>
+      <summary className="issue-other-summary">{`Work without a task (${view.rows.length})`}</summary>
       <div className="workspace-overview-shell">
-        <section ref={list} className="workspace-overview-list-pane" aria-label="Other workspaces">
+        <section ref={list} className="workspace-overview-list-pane" aria-label="List of work without a task">
           <List view={view} actions={actions} />
           <UnassignedAgents agents={view.agents} />
         </section>
-        <section className="workspace-overview-detail-pane" aria-label="Other work detail">
-          {view.detail ? <Detail key={view.detail.id} detail={view.detail} actions={actions} /> : <Empty>No Workspace selected</Empty>}
+        <section className="workspace-overview-detail-pane" aria-label="The selected work">
+          {view.detail ? <Detail key={view.detail.id} detail={view.detail} actions={actions} /> : <Empty>Select a piece of work</Empty>}
         </section>
       </div>
     </details>

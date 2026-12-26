@@ -91,7 +91,7 @@ async function makeFixture({ workspaceWindows = [] } = {}) {
     focusWindowLocally() {},
     sendWindowFocus() {},
     focusOrSpawnPreset() {},
-    openIssueLaunchWizard() {},
+    startByHand() {},
     launchPending: {},
     createTerminalRuntime: (id, root, options) => {
       terminalMounts.push({ id, root, options });
@@ -411,11 +411,11 @@ test("Issue #3884: formatAgentElapsed renders compact durations", async () => {
   assert.equal(formatAgentElapsed(26 * 60 * 60 * 1000), "1d 2h");
 });
 
-test("the Issue of a task takes the place of the list, and stands beside the terminals side by side", () => {
+test("the Issue of a task takes the place of the list, and stands beside the terminals side by side while it is open", () => {
   const css = readFileSync(resolve(here, "../styles/app.css"), "utf8");
-  assert.match(css, /\[data-preview-hidden="true"\]\[data-view-mode="list"\] \.knowledge-detail-pane\s*\{\s*display: none/);
+  assert.match(css, /\.issue-bridge-root\[data-preview-hidden="true"\] \.knowledge-detail-pane\s*\{\s*display: none/);
   assert.match(css, /\[data-preview-hidden="false"\]\[data-view-mode="list"\] \.knowledge-list-pane\s*\{\s*visibility: hidden/, "the list keeps its scroll");
-  assert.match(css, /\[data-view-mode="split"\] \.issue-list-shell\s*\{\s*grid-template-columns: minmax\(0, 1fr\) minmax\(320px, 34%\)/);
+  assert.match(css, /\[data-view-mode="split"\]\[data-preview-hidden="false"\] \.issue-list-shell\s*\{\s*grid-template-columns: minmax\(0, 1fr\) minmax\(320px, 34%\)/);
 });
 
 test("a first load that takes long says so in the list", async t => {

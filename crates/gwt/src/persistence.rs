@@ -224,6 +224,9 @@ pub struct RecentProjectEntry {
     /// read. It names the project while the folder is not there to ask.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_key: Option<String>,
+    /// When it was opened last. Absent on entries from before gwt kept it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -417,6 +420,12 @@ pub(crate) fn is_owner_operation_pane_id(id: &str) -> bool {
 }
 
 fn normalize_loaded_workspace_state(state: &mut PersistedWindowRegistry) {
+    for window in &mut state.windows {
+        // Saved by an earlier version.
+        window
+            .purpose_title
+            .take_if(|title| crate::window_registry::names_no_work(title));
+    }
     state
         .windows
         .retain(|window| {
@@ -826,6 +835,7 @@ pub fn migrate_legacy_workspace_state(
                     title,
                     kind: fallback_kind,
                     project_key: None,
+                    opened_at: None,
                 }],
             },
             vec![(fallback_project_root.to_path_buf(), workspace)],
@@ -841,9 +851,10 @@ pub fn migrate_legacy_workspace_state(
         save_workspace_state(&path, &workspace)?;
     }
 
-    save_session_state(session_path, &session_state)?;
-    std::fs::remove_file(legacy_path)?;
-    Ok(())
+    // The old file stays, so an older gwt still finds the state it knows
+    // (SPEC project-data-directory FR-027). It is not read again: a saved
+    // session state ends this migration above.
+    save_session_state(session_path, &session_state)
 }
 
 pub fn project_title_from_path(path: &Path) -> String {
@@ -1042,12 +1053,14 @@ mod tests {
                     title: "demo".to_string(),
                     kind: ProjectKind::Git,
                     project_key: None,
+                    opened_at: None,
                 },
                 RecentProjectEntry {
                     path: dir.path().join("notes"),
                     title: "notes".to_string(),
                     kind: ProjectKind::NonRepo,
                     project_key: None,
+                    opened_at: None,
                 },
             ],
             tabs: vec![
@@ -2279,7 +2292,7 @@ mod tests {
         let workspace_two = load_workspace_state(&workspace_state_path(&project_two)).expect("two");
         assert_eq!(workspace_one.next_z_index, 3);
         assert_eq!(workspace_two.next_z_index, 5);
-        assert!(!legacy_path.exists());
+        assert!(legacy_path.exists(), "an older gwt can still be started");
     }
 
     #[test]
@@ -2318,7 +2331,7 @@ mod tests {
         let workspace =
             load_workspace_state(&workspace_state_path(&project_root)).expect("workspace");
         assert_eq!(workspace.next_z_index, 2);
-        assert!(!legacy_path.exists());
+        assert!(legacy_path.exists(), "an older gwt can still be started");
     }
 
     #[test]
@@ -2376,7 +2389,7 @@ mod tests {
         let workspace =
             load_workspace_state(&workspace_state_path(&project_root)).expect("workspace");
         assert_eq!(workspace, existing);
-        assert!(!legacy_path.exists());
+        assert!(legacy_path.exists(), "an older gwt can still be started");
     }
 
     #[test]

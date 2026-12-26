@@ -111,7 +111,7 @@ impl WindowPreset {
             Self::Spec => "SPEC",
             // SPEC-3671 FR-015: the surface lists Works (launches).
             Self::Work => "Work",
-            Self::Index => "Index",
+            Self::Index => "Search",
             Self::Board => "Board",
             Self::Pr => "PR",
             Self::Console => "Console",
@@ -528,7 +528,7 @@ mod tests {
         assert_eq!(WindowPreset::Spec.title(), "SPEC");
         assert_eq!(WindowPreset::AgentKanban.title(), "Agent Kanban");
         assert_eq!(WindowPreset::Work.title(), "Work");
-        assert_eq!(WindowPreset::Index.title(), "Index");
+        assert_eq!(WindowPreset::Index.title(), "Search");
         assert_eq!(WindowPreset::Pr.title(), "PR");
         assert_eq!(WindowPreset::AgentKanban.id_prefix(), "agent-kanban");
         assert_eq!(WindowPreset::Board.id_prefix(), "board");

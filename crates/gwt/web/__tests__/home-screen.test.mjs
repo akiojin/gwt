@@ -72,7 +72,7 @@ function fixture(search = "") {
     handlers($(".gwt-home__composer")).onSubmit({ preventDefault() {} });
     await settle();
   };
-  const messages = () => [...document.querySelectorAll(".gwt-home__timeline > .gwt-home__msg:not([data-home-greeting])")];
+  const messages = () => [...document.querySelectorAll(".gwt-home__timeline > :is(.gwt-home__msg, .gwt-home__line):not([data-home-greeting])")];
   const draft = () => handlers($(".gwt-home__draft")).value;
   return { document, socket, sent, read, load, $, type, submit, draft, messages, tick: () => ticks.forEach(run => run()) };
 }
@@ -137,8 +137,19 @@ test("AC-022: All sends to the overall PM and answers any project's decision in 
   assert.deepEqual([answer.project_key, answer.decision_id, answer.answer], [BETA, "d-1", "1. Yes"]);
   home.socket.deliver({ kind: "decision_result", request_id: answer.request_id, decision_id: "d-1", ok: true, decisions: { waiting_count: 0, items: [] } });
   await settle();
-  assert.match(home.messages()[0].textContent, /Answered: Yes|Answered: 1\. Yes/);
+  assert.match(home.messages()[0].textContent, /Publish on Friday\?.*Answered: Yes/);
   assert.equal(home.messages()[0].querySelector("[data-home-option]"), null);
+  // The record has the answer too, and it can be taken back from here.
+  const answered = { ...waiting, status: "answered", answer: { text: "1. Yes", by: "user", answered_at: at(0) } };
+  const kept = extra => overall([fromPm("1", 10, "", { decision: { project_key: BETA, name: "Beta", decision: { ...answered, ...extra } } })]);
+  home.read({ projects: [projectView(ALPHA, "Alpha"), projectView(BETA, "Beta")], all: kept() });
+  await settle();
+  await click(home.messages()[0].querySelector("[data-home-take-back]"));
+  const back = home.sent("home_reopen_decision")[0];
+  assert.deepEqual([back.project_key, back.decision_id], [BETA, "d-1"]);
+  home.socket.deliver({ kind: "decision_result", request_id: back.request_id, decision_id: "d-1", ok: false, error: "It was already sent." });
+  await settle();
+  assert.match(home.messages()[0].querySelector('[role="alert"]').textContent, /already sent/);
 
   await home.type("Stop releases until January");
   await home.submit();
@@ -167,7 +178,6 @@ test("AC-023: a message shows where it went and one action moves it", async () =
   await home.load(projects, overall([owner("5", 3, "Use the white photo", { sent_to: [sentTo(ALPHA, "Alpha", "delivered", "Winter page")] })]));
   const target = home.$(".gwt-home__route-target");
   assert.match(target.textContent, /Alpha.*Winter page.*Passed on/);
-  assert.equal(home.$("[data-home-cancel]"), null, "a message already passed on is moved, not cancelled");
   await click(home.$(`[data-home-move="${BETA}"]`));
   const [move] = home.sent("home_message_move");
   assert.deepEqual([move.message_id, move.project_keys], ["5", [BETA]]);
@@ -187,6 +197,30 @@ test("AC-023: an undecided message offers its candidates and can be cancelled", 
   home.socket.deliver({ kind: "home_message_result", request_id: cancel.request_id, message_id: "6", ok: false, error: "late" });
   await settle();
   assert.match(home.$(".gwt-home__status--error").textContent, /was not made/);
+});
+
+// FR-057.
+test("AC-058: a message that was passed on can still be cancelled, once what that does is read", async () => {
+  const home = fixture();
+  const projects = [projectView(ALPHA, "Alpha"), projectView(BETA, "Beta")];
+  const said = extra => overall([owner("5", 3, "Use the white photo", { sent_to: [sentTo(ALPHA, "Alpha"), sentTo(BETA, "Beta", "queued")], ...extra })]);
+  await home.load(projects, said());
+  await click(home.$("[data-home-cancel]"));
+  assert.equal(home.sent("home_message_cancel").length, 0);
+  assert.match(home.$("[data-home-cancel-ask]").textContent, /Alpha already has it\. Its PM is told to stop.*What is done stays done/, "Beta never had it");
+  await click(home.$("[data-home-cancel-ask] button"));
+  assert.equal(home.$("[data-home-cancel-ask]"), null);
+  await click(home.$("[data-home-cancel]"));
+  await click(home.$("[data-home-cancel-confirm]"));
+  const [cancel] = home.sent("home_message_cancel");
+  assert.equal(cancel.message_id, "5");
+  home.socket.deliver({ kind: "home_message_result", request_id: cancel.request_id, message_id: "5", ok: true, error: null });
+  await settle();
+  assert.match(home.messages()[0].textContent, /Use the white photo.*Cancelled\. A PM that already had it is told to stop/);
+  assert.equal(home.$("[data-home-cancel], [data-home-route], [data-home-move]"), null);
+  home.read({ projects, all: said({ cancelled: true }) });
+  await settle();
+  assert.equal(home.$("[data-home-route]"), null, "the record then says passed on for all of them, which is not so");
 });
 
 test("AC-036: an undecided message goes to every project chosen, also one the PM did not name", async () => {
@@ -218,12 +252,55 @@ test("AC-037: a passed message says why it is not read yet", async () => {
   assert.match(rows[0], /Alpha.*usage limit\. It reads this when the limit resets \(\S+ \d\d:\d\d\)/);
   assert.match(rows[1], /Beta.*is not running/);
   assert.match(rows[2], /Gamma.*finishes what it is on/);
-  assert.match(rows[3], /Delta.*Not passed on yet.*project is closed.*Open Projects/);
+  assert.match(rows[3], /Delta.*Not passed on yet.*project is closed.*Open it and pass this on/);
   assert.equal(rows[4], "OmegaPassed on");
   let opened = null;
   home.document.defaultView.location.assign = url => { opened = url; };
   await click(home.$(".gwt-home__route-target"));
   assert.equal(opened, `/p/${ALPHA}?view=chat`);
+  // Its address opens a closed project, and what waits for it goes on (AC-062).
+  await click(home.$("[data-home-open-project]"));
+  assert.equal(opened, `/p/${DELTA}?view=chat`);
+});
+
+// FR-062 (AC-063).
+test("who speaks stands above the balloon, once while they go on, and a project's own chat does not repeat its name", async () => {
+  const home = fixture();
+  await home.load([projectView(ALPHA, "Alpha"), projectView(BETA, "Beta")], overall([owner("1", 60, "Check it"), owner("2", 59, "And the footer"),
+    fromPm("3", 50, "Both pass."), fromPm("4", 49, "Merged."), fromPm("5", 20, "Alpha is done.")]));
+  const names = home.messages().map(node => node.querySelector(".gwt-home__meta-name")?.textContent ?? null);
+  assert.deepEqual(names, ["You", null, "Project Manager", null, "Project Manager"], "after a while the name and the time stand there again");
+  assert.deepEqual(home.messages().map(node => node.querySelector(".gwt-home__words").textContent), ["Check it", "And the footer", "Both pass.", "Merged.", "Alpha is done."]);
+  assert.equal(home.messages()[1].getAttribute("aria-label"), "You");
+  assert.ok(home.messages()[3].querySelector("[data-home-reply]"), "each can be answered");
+  assert.equal(home.$("[data-home-to]").textContent, "To Project Manager");
+  assert.equal(home.$("[data-home-send]").getAttribute("aria-label"), "Send");
+});
+
+test("while the first read is under way the chat shows the shape of words", async () => {
+  const home = fixture();
+  assert.equal(home.$("[data-home-greeting] [role=status]").getAttribute("aria-label"), "Checking what needs you…");
+  await home.load([projectView(ALPHA, "Alpha")], undefined);
+  assert.equal(home.$(".gwt-home__loading"), null);
+});
+
+// FR-061 (AC-062).
+test("a task's number in the PM's words opens that task, and no other number does", async () => {
+  const home = fixture();
+  const tree = [{ type: "paragraph", children: [{ type: "text", text: "Merged #42 and PR #43, see " }, { type: "code", text: "#44" },
+    { type: "link", href: "https://example.com", children: [{ type: "text", text: "#45" }] }, { type: "text", text: " and #4a." }] }];
+  const said = (id, role, extra) => ({ id, role, text: "Merged #42", timestamp: at(5), ...extra });
+  await home.load([projectView(ALPHA, "Alpha", [], [said("m1", "assistant", { text_tree: tree }), said("m2", "user"), said("m3", "assistant")])], undefined);
+  assert.deepEqual([...home.document.querySelectorAll("[data-task-number]")].map(node => node.dataset.taskNumber), ["42", "42"]);
+  assert.match(home.messages()[0].textContent, /Merged #42 and PR #43, see #44#45 and #4a\./);
+  let opened = null;
+  home.document.defaultView.location.assign = url => { opened = url; };
+  await click(home.$('[data-task-number="42"]'));
+  assert.equal(opened, `/p/${ALPHA}?issue=42`);
+
+  const all = fixture();
+  await all.load([projectView(ALPHA, "Alpha"), projectView(BETA, "Beta")], overall([fromPm("7", 3, "Finished #42.", { source: { project_key: BETA } }), fromPm("8", 2, "Nothing on #42.")]));
+  assert.equal(all.document.querySelectorAll("[data-task-number]").length, 1, "whose number it is must be known");
 });
 
 test("AC-038: a decision in the chat says what each answer changes and opens its task", async () => {
@@ -250,6 +327,30 @@ test("AC-038: in All, an answer in one's own words goes to the decision's projec
   const [answer] = home.sent("home_answer_decision");
   assert.deepEqual([answer.project_key, answer.decision_id, answer.answer], [BETA, "d-1", "Only the first page"]);
   assert.equal(home.sent("home_pm_send").length, 0);
+});
+
+// FR-058 (AC-059).
+test("what the PM changed first is no plain question, and the PM can be asked about it", async () => {
+  const home = fixture();
+  const changed = decision("d-9", "Run five tasks at once?", { target: "pm-operation:1", options: ["Keep", "Put it back"] });
+  const allowed = decision("d-8", "Delete the old branch?", { confirms: { operation: "x" } });
+  await home.load([projectView(ALPHA, "Alpha"), projectView(BETA, "Beta", [changed, allowed])], overall([]));
+  assert.deepEqual(home.messages().map(node => node.querySelector(".gwt-home__chip").textContent).sort(), ["Approval waiting", "Changed first"]);
+  await click(home.$('[data-asks="changed"] [data-home-ask]'));
+  assert.equal(home.draft(), "About “Run five tasks at once?” (Beta): ");
+  assert.equal(home.sent("home_pm_send").length, 0);
+
+  // decision-queue FR-033: in words, never the raw record.
+  const told = fixture();
+  await told.load([projectView(ALPHA, "Alpha"), projectView(BETA, "Beta", [{ ...changed, question: "The PM changed whether gwt updates itself. Keep or undo it?", materials: '- t: {"auto_apply_updates":true} (attempt a)',
+    changed: { place: "gwt on this computer", older: 1, changes: [{ at: "2026-12-26T06:00:00Z", attempt_id: "a", reason: "A fix waits", rows: [{ label: "Update gwt by itself", before: "Off", after: "On" }] }] } }])], overall([]));
+  const words = told.$('[data-asks="changed"]').textContent;
+  assert.match(words, /Update gwt by itself: Off → On.*Why: A fix waits.*Changed 2 times\. Needs you shows each change\./s);
+  assert.doesNotMatch(words, /auto_apply_updates|attempt/);
+
+  const several = fixture();
+  await several.load([projectView(ALPHA, "Alpha"), projectView(BETA, "Beta", [allowed])], undefined);
+  assert.equal(several.$("[data-home-ask]"), null, "which PM would be asked is not known");
 });
 
 test("AC-025: a channel tells the overall PM's hand-over from what was written there", async () => {
@@ -354,6 +455,46 @@ test("AC-039: the overall PM tells its own limit in All", async () => {
   await home.load([projectView(ALPHA, "Alpha")], overall([], { pm_limit: { returns_at: null } }));
   assert.match(pmNotice(home).textContent, /overall Project Manager is at its usage limit\. It answers when the limit resets/);
   assert.match(hint(home), /You can send now/);
+});
+
+// FR-054, AC-054.
+test("AC-054: Home says why the overall PM could not start, and starts it again", async () => {
+  const home = fixture();
+  const held = pm_hold => overall([], { pm_state: "stopped", pm_hold });
+  const block = kind => ({ why: "stopped", block: { kind, reason: "claude ended at once.", required_operation: "x", restart_clears_it: true } });
+  const buttons = () => [...pmNotice(home).querySelectorAll("button")].map(button => button.textContent);
+  await home.load([projectView(ALPHA, "Alpha")], held(block("launch_failed")));
+  assert.match(pmNotice(home).textContent, /overall Project Manager could not start.*claude ended at once\./);
+  assert.ok(!home.$("[data-home-pm-note]"), "it is said once");
+  assert.deepEqual(buttons(), ["Start again", "Start a new conversation"]);
+  await click(pmNotice(home).querySelector("button"));
+  const [asked] = home.sent("start_overall_pm");
+  assert.equal(asked.new_conversation, undefined);
+  assert.deepEqual(buttons(), ["Starting…", "Start a new conversation"]);
+  assert.ok([...pmNotice(home).querySelectorAll("button")].every(button => button.disabled));
+  home.socket.deliver({ kind: "overall_pm_start", request_id: asked.request_id, error: "The Project Manager is already starting." });
+  await settle();
+  assert.match(pmNotice(home).textContent, /already starting/);
+  assert.deepEqual(buttons(), ["Start again", "Start a new conversation"]);
+  // Its earlier conversation may be another one's, so only a new one is offered.
+  home.tick();
+  home.read({ projects: [projectView(ALPHA, "Alpha")], all: held(block("registration_review")) });
+  await settle();
+  assert.match(pmNotice(home).textContent, /claude ended at once/, "the refusal went with the state it was for");
+  assert.deepEqual(buttons(), ["Start a new conversation"]);
+  await click(pmNotice(home).querySelector("button"));
+  assert.equal(home.sent("start_overall_pm")[1].new_conversation, true);
+  home.tick();
+  home.read({ projects: [projectView(ALPHA, "Alpha")], all: overall([], { pm_state: "starting", pm_hold: { why: "starting" } }) });
+  await settle();
+  assert.ok(!pmNotice(home));
+  assert.match(home.$("[data-home-pm-note]").textContent, /is starting/);
+  home.tick();
+  home.read({ projects: [projectView(ALPHA, "Alpha")], all: held({ why: "asking", detail: "Approval needed" }) });
+  await settle();
+  assert.match(pmNotice(home).textContent, /waits for an answer in its terminal.*Approval needed/);
+  await home.type("Hello");
+  assert.equal(home.$("[data-home-send]").disabled, false, "what is sent is kept");
 });
 
 test("AC-041: Home says why a project's PM does not answer and leads to the project", async () => {

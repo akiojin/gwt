@@ -125,6 +125,10 @@ test("disconnected terminal typing is discarded with a persistent retype notice"
   await expect(overlay).toBeVisible();
   await expect(overlay).toHaveRole("alert");
   await expect(overlay).toContainText("Reconnecting...");
+  // An outage that lasts says since when and what to look at.
+  await page.clock.runFor(60_000);
+  await expect(overlay).toContainText("gwt is still not connected");
+  await page.screenshot({ path: test.info().outputPath("still-not-connected.png") });
   await page.evaluate(() => window.__disconnectFixture.reconnect());
   await page.clock.runFor(100);
   await expect(page.locator(".connection-overlay")).toHaveCount(0);
