@@ -151,21 +151,23 @@ fn cache_key(repo: &Path) -> PathBuf {
 
 /// No Git process is started until the metadata that failed has changed.
 pub fn cached_metadata_failure(repo: &Path) -> Option<String> {
-    let mut observed = metadata(repo);
-    let mut cache = failures()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let failures = || {
+        failures()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
     let key = cache_key(repo);
-    if let Some(failure) = cache.entries.get(&key) {
-        observed.extend(
-            failure
-                .extra_files
-                .iter()
-                .map(|path| (path.clone(), read_metadata(path))),
-        );
-        observed.sort_by(|a, b| a.0.cmp(&b.0));
-        observed.dedup_by(|a, b| a.0 == b.0);
-    }
+    let extra_files = failures().entries.get(&key)?.extra_files.clone();
+    // Read without the lock: the folder may not answer, and other projects
+    // ask too.
+    let mut observed = metadata(repo);
+    observed.extend(extra_files.into_iter().map(|path| {
+        let contents = read_metadata(&path);
+        (path, contents)
+    }));
+    observed.sort_by(|a, b| a.0.cmp(&b.0));
+    observed.dedup_by(|a, b| a.0 == b.0);
+    let mut cache = failures();
     if cache
         .entries
         .get(&key)
@@ -281,11 +283,12 @@ pub fn record_metadata_failure(repo: &Path, command: &str, stderr: &str) -> Opti
     {
         return Some(diagnosis);
     }
+    let key = cache_key(repo);
     let mut cache = failures()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     cache.insert(
-        cache_key(repo),
+        key,
         Failure {
             metadata: observed,
             extra_files,

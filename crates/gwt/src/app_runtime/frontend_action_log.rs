@@ -970,11 +970,6 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
                 .mode(if *queue { "queue" } else { "register" })
                 .count(task.title.len())
         }
-        FrontendEvent::QuickRegisterIssue { title, launch, .. } => {
-            FrontendUserActionLog::new("quick_register_issue", "issue_monitor")
-                .mode(if *launch { "launch" } else { "register" })
-                .count(title.len())
-        }
         FrontendEvent::SchedulerLaunchNow { issue_number, .. } => {
             FrontendUserActionLog::new("issue_monitor_launch_now", "issue_monitor")
                 .target(issue_number.to_string())
