@@ -71,6 +71,7 @@ function fixture({ routeProjectKey = null } = {}) {
       context.send({ kind: "get_system_settings" });
     },
     projectHooks: { connected() {} },
+    projectMemory: { connected() {} },
     applyPmWindowReceiveEvent: createPmWindowModel().applyPmWindowReceiveEvent,
     appState: { tabs: [], active_tab_id: null }, hubCatalog: null,
     routeProjectKey, routeProjectMissing: false, routeWebSocketUrl, projectUrlPath,

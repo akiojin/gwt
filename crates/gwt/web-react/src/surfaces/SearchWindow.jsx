@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { focusElement } from "../hosts/focus.js";
 import { scrollToNearest } from "../hosts/scroll.js";
 import { IndexSettings } from "./IndexSettings.jsx";
+import { withoutMarks } from "./plain-text.js";
 
 // The search window of one project (specs/gui/search-window.md). The host
 // project-index-search-surface.js derives `view` from what the backend sent;
@@ -42,9 +43,8 @@ function Marked({ text, words }) {
     .map((part, index) => index % 2 ? <mark key={index}>{part}</mark> : part);
 }
 
-// The words of a Markdown source, without its marks. Source code stays as is.
-const plainText = result => ["files", "files-docs"].includes(result.scope) ? result.text
-  : result.text.replace(/^#+\s+/gm, "").replace(/^(\s*)[-*]\s+/gm, "$1• ").replace(/\*\*|`/g, "");
+// Source code stays as is.
+const plainText = result => ["files", "files-docs"].includes(result.scope) ? result.text : withoutMarks(result.text);
 
 // One line around the first searched word.
 function excerptLine(text, words) {

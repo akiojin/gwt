@@ -1,4 +1,6 @@
-import { clockTime, issueRecord } from "./monitor-issues.js";
+import { clockTime, givenUp, issueRecord, startWaitLabel, startWaitsOf, waitsForAnswer } from "./monitor-issues.js";
+import { cardOf } from "./needs-you.js";
+import { decisionItemFromQueue } from "./pm-chat.js";
 
 // One task as its screen needs it, from what the page already holds: the
 // windows and agents of the project, the roster's records and the issue's own
@@ -50,9 +52,27 @@ const QUIET_HOOKS = new Set(["", "ready", "self_healed", "waiting_for_first_hook
 const plain = value => starting(String(value || "").replaceAll("_", " ").trim());
 
 // What an agent's record still lacks: why its work is not finished.
-function openOf(sessionId, works, automatic) {
+// The place an agent works in, and its own work there.
+function workOf(sessionId, works) {
   const owns = work => work.agents?.some(agent => agent.session_id === sessionId);
-  const row = works.find(work => owns(work) || work.works?.some(owns)), child = row?.works?.find(owns);
+  const row = works.find(work => owns(work) || work.works?.some(owns));
+  return { row, child: row?.works?.find(owns) };
+}
+// How far the agent says it is, and what it does next.
+function progressOf(sessionId, works) {
+  const { row } = workOf(sessionId, works);
+  return [["Now", text(row?.progress_summary)], ["Next", text(row?.next_action)]].filter(([, value]) => value);
+}
+// What can be done about it, in the order gwt offers it. An operation without
+// words here says nothing to a person.
+const RECOVERIES = {
+  "gwt-execute": "The agent goes on with the task", "execution.continue": "The agent goes on with the task", "execution.reopen": "The agent goes on with the task",
+  "execution.adopt": "The agent that works here now takes the task over",
+  "execution.repair": "gwt repairs the record of this work", "execution.rebind": "gwt repairs the record of this work",
+  "verify.plan": "The agent runs the checks again", "verify.run": "The agent runs the checks again", relaunch: "Start the task again",
+};
+function openOf(sessionId, works, automatic) {
+  const { row, child } = workOf(sessionId, works);
   const diagnosis = child?.execution_diagnosis || {}, hooks = row?.managed_hook_health;
   const broken = ["stale", "host_unreachable", "corrupt"].includes(diagnosis.binding_state);
   return [["Blocked by", diagnosis.blocked_reason], ["Missing check", diagnosis.missing_verification],
@@ -62,10 +82,37 @@ function openOf(sessionId, works, automatic) {
     ["Repair", diagnosis.repair?.outcome && plain(diagnosis.repair.outcome)],
     ["Still open", (diagnosis.open_obligations || []).map(plain).join(", ")],
     ["Hooks", !QUIET_HOOKS.has(String(hooks?.status || "")) && [plain(hooks.status), ...(hooks.issues || [])].filter(Boolean).join(": ")],
+    ["What fixes it", diagnosis.blocked_reason || diagnosis.missing_verification || broken
+      ? [...new Set((diagnosis.available_recoveries || []).map(name => RECOVERIES[name]).filter(Boolean))].join(". ") : ""],
     ["Tries", automatic?.attempts > 1 && `${automatic.attempts} automatic tries`]].filter(([, value]) => value);
 }
 
-export function taskOf(number, { projectKey, title = "", catalog, activity, roster, telemetry, inbox, works = [], status }) {
+// How far a stop of this task is, or who stopped it, when and why
+// (issue-monitor-autonomous-mode FR-175, FR-176).
+function stopOf(status, number) {
+  const stop = (status?.task_stops || []).find(item => item?.issue_number === number);
+  if (!stop) return null;
+  const at = clockTime(stop.at), reason = text(stop.reason), detail = text(stop.detail);
+  if (stop.state === "saving") return { state: "saving", line: "It saves its work first, then it stops.", detail };
+  if (stop.state === "not_saved") return { state: "not_saved", line: "It did not save its work, so it still runs.", detail };
+  const by = { person: "You stopped this task", project_manager: "The Project Manager stopped this task" }[stop.by] ?? "This task was stopped";
+  return { state: "stopped", line: `${by}${at ? ` at ${at}` : ""}.${reason ? ` “${reason}”` : ""}`,
+    detail: `${stop.saved_commit ? `Its work is saved in ${stop.saved_commit.slice(0, 10)}. ` : ""}It does not start again by itself.` };
+}
+
+// A task gwt does not start again by itself: why, after how many tries, and
+// whether putting it back is what it needs (scheduler FR-014, FR-068).
+function heldOf(status, number, item, begun) {
+  const { tries, reason } = givenUp(item.error_message), canRetry = !waitsForAnswer(status, number);
+  return { held: true, stopped: begun, reason: reason || "gwt recorded no reason.",
+    detail: [tries > 0 && `gwt tried it ${tries === 1 ? "once" : `${tries} times`} and does not try again by itself.`,
+      canRetry ? "Putting it back starts the count of tries again." : "It goes on once its question is answered."].filter(Boolean).join(" "),
+    automatic: false, canRetry };
+}
+
+// An agent that was started by hand belongs to no issue; `loneWindow` names its
+// window, and that agent is the whole task.
+export function taskOf(number, { projectKey, title = "", loneWindow = null, catalog, activity, roster, telemetry, inbox, works = [], themeOf = () => null, finishedOf = () => false, status }) {
   const automatic = issueRecord(status, number);
   const windows = (catalog.appState.tabs || []).filter(tab => tab.project_key === projectKey);
   const launches = new Map(windows.flatMap(tab => tab.workspace?.launches || []).map(launch => [launch.window_id, launch]));
@@ -81,7 +128,8 @@ export function taskOf(number, { projectKey, title = "", catalog, activity, rost
   };
   const open = windows.flatMap(tab => tab.workspace?.windows || []).flatMap(window => {
     const agent = live.find(item => item.window_id === window.id && (!window.session_id || item.session_id === window.session_id));
-    if (window.is_pm || window.preset === "shell" || (agent?.issue_number ?? window.linked_issue_number) !== number) return [];
+    if (window.is_pm || window.preset === "shell") return [];
+    if (loneWindow ? window.id !== loneWindow : (agent?.issue_number ?? window.linked_issue_number) !== number) return [];
     const status = catalog.runtimeStates?.[window.id] ?? window.status, running = RUNNING.has(status), sessionId = window.session_id ?? agent?.session_id;
     const { member, record } = recordOf(sessionId), launch = launches.get(window.id) ?? null;
     const review = agent ? Boolean(agent.review_dispatch) : record?.role === "review";
@@ -90,21 +138,20 @@ export function taskOf(number, { projectKey, title = "", catalog, activity, rost
       reason: text((status === "waiting" ? catalog.waitingDetails : catalog.haltDetails)?.[window.id]),
       launch: launch && { stage: launch.stage, failure: launch.failure ?? null },
       facts: factsOf({ measured: telemetry?.by_window?.[window.id], record, member, branch: window.branch, sessionId }),
-      open: openOf(sessionId, works, review ? null : automatic),
+      open: openOf(sessionId, works, review ? null : automatic), progress: progressOf(sessionId, works),
     } }];
   });
   let sessions = open.map(item => item.session).filter(Boolean);
   if (sessions.some(session => session.running)) sessions = sessions.filter(session => session.running);
+  // Everyone who worked on it before, the last one first.
+  let earlier = members.flatMap(member => (member.history || []).filter(record => !loneWindow && record.issue_number === number).map(record => ({ member, record })))
+    .sort((left, right) => (Date.parse(right.record.started_at) || 0) - (Date.parse(left.record.started_at) || 0))
+    .map(({ member, record }) => ({ id: record.session_id, windowId: null, ...toolOf(record.provider, record.role === "review"), running: false, state: "stopped", stateLabel: "Stopped",
+      reason: "", launch: null, facts: factsOf({ record, member, sessionId: record.session_id, startedAt: record.started_at }) }))
+    .filter(({ id }, index, all) => all.findIndex(session => session.id === id) === index);
   // With nobody at work, the last one who was: its conversation can go on.
-  if (!sessions.length) {
-    const past = members.flatMap(member => (member.history || []).filter(record => record.issue_number === number).map(record => ({ member, record })))
-      .sort((left, right) => (Date.parse(right.record.started_at) || 0) - (Date.parse(left.record.started_at) || 0))[0];
-    if (past) {
-      const { member, record } = past;
-      sessions = [{ id: record.session_id, windowId: null, ...toolOf(record.provider, record.role === "review"), running: false, state: "stopped", stateLabel: "Stopped", reason: "", launch: null,
-        facts: factsOf({ record, member, sessionId: record.session_id, startedAt: record.started_at }) }];
-    }
-  }
+  if (!sessions.length) sessions = earlier.slice(0, 1);
+  earlier = earlier.filter(({ id }) => !sessions.some(session => session.id === id));
   const item = inbox?.[number], refused = open.find(entry => entry.launch?.failure);
   const failed = FAILED.has(item?.state) && item.issue?.state !== "closed";
   const failure = failed || refused ? {
@@ -113,19 +160,29 @@ export function taskOf(number, { projectKey, title = "", catalog, activity, rost
     // It waits outside the queue until it is put back.
     automatic: false, canRetry: failed,
   } : null;
-  return { key: `${projectKey}:${number}`, number, title: text(title) || text(item?.issue?.title) || `Issue #${number}`, sessions, failure, question: null, notes: [] };
+  // gwt gave it up, and only a person or the Project Manager starts it again.
+  const stop = stopOf(status, number), unclosed = item?.issue?.state !== "closed";
+  const held = !failure && item?.state === "needs_human" && unclosed && stop?.state !== "stopped" ? heldOf(status, number, item, sessions.length > 0) : null;
+  // Nobody works on it yet, and this is what it waits for.
+  const waits = unclosed && !sessions.some(session => session.running) ? startWaitsOf(item).map(startWaitLabel) : [];
+  if (loneWindow) return { key: `${projectKey}:${loneWindow}`, number: null, title: text(title) || "One-off task", sessions, earlier, failure, theme: null, question: null, notes: [] };
+  return { key: `${projectKey}:${number}`, number, title: text(title) || text(item?.issue?.title) || `Issue #${number}`, sessions, earlier, failure: failure ?? held, waits,
+    theme: themeOf(number) ?? null, finished: ["merged", "released"].includes(item?.state) || item?.issue?.state === "closed" || finishedOf(number), stop,
+    question: null, notes: [] };
 }
 
 // What agents and the Project Manager put on record about this task, one line
 // each with its replies. Reports of ordinary progress stay out: the agents'
 // own words already say it.
 // The decision that waits for the person, in the words the queue has for it.
-export const questionFrom = item => ({ id: String(item.id), text: item.question || "Decision needed", options: item.options || [],
-  recommended: (item.options || []).indexOf(item.recommendation), status: null, error: null });
+export const questionFrom = queued => {
+  const item = decisionItemFromQueue(queued);
+  return { ...cardOf({ id: item.id, issue: null, item, status: null, error: null }), busy: false };
+};
 
 const NOTED = { decision: "decision", handoff: "handover", question: "question", blocked: "blocked", impact: "finding" };
 
-export function notesOf(number, entries) {
+export function notesOf(number, entries, disagreements = []) {
   const owned = entry => (entry.related_owners || []).some(owner => String(owner).trim().replace(/^#/, "") === String(number));
   const byId = new Map(entries.map(entry => [entry.id, entry]));
   const rootOf = entry => {
@@ -136,9 +193,12 @@ export function notesOf(number, entries) {
   // A thread in which any post names the task is shown whole.
   const about = new Set(entries.filter(owned).map(entry => rootOf(entry).id));
   const threads = new Map();
+  // Agents that disagree: still open, or open and with nothing new to say.
+  const opened = new Map(entries.filter(entry => entry.discussion?.type === "open_disagreement").map(entry => [rootOf(entry).id, "settled"]));
+  for (const { entry_id: id, stalled } of disagreements) if (byId.has(id)) opened.set(rootOf(byId.get(id)).id, stalled ? "stalled" : "disagreement");
   for (const entry of entries) {
     const root = rootOf(entry);
-    if (NOTED[root.kind] && about.has(root.id)) threads.set(root.id, [...(threads.get(root.id) || []), entry]);
+    if ((NOTED[root.kind] || opened.has(root.id)) && about.has(root.id)) threads.set(root.id, [...(threads.get(root.id) || []), entry]);
   }
   // Closing a question is a post of its own, on the thread or beside it, and
   // says how it ended: resolved, escalated or withdrawn.
@@ -149,6 +209,6 @@ export function notesOf(number, entries) {
     const replies = posts.filter(entry => entry.id !== id);
     if (end && !replies.includes(end)) replies.push(end);
     replies.sort((left, right) => Date.parse(left.created_at) - Date.parse(right.created_at));
-    return { id, kind: end ? end.discussion.ending : NOTED[root.kind], title: text(root.title), ...said(root), replies: replies.map(said) };
+    return { id, kind: opened.get(id) ?? (end ? end.discussion.ending : NOTED[root.kind]), title: text(root.title), ...said(root), replies: replies.map(said) };
   });
 }

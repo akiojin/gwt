@@ -526,7 +526,7 @@ export function createExecutionEnvironments({
     const projects = (definitions?.project_accounts || []).map(project => ({
       id: project.project_key, title: project.title, same: project.same, accounts: project.accounts,
       later: project.takes_later, signInsOnly: Boolean(project.sign_ins_only),
-      url: projectUrl ? `${projectUrl(project.project_key)}?view=settings` : null,
+      url: projectUrl ? `${projectUrl(project.project_key)}?view=project-settings` : null,
     }));
     return {
       loaded: definitions != null,
