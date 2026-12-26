@@ -3491,7 +3491,18 @@ fn monitor_launch_admission_hold(
                 // An unreadable fence matters only to a project with a drain.
                 Err(_) => None,
             };
-            let candidate_prefs = crate::load_scheduler_prefs(&path).map_err(io_as_api_error)?;
+            let candidate_prefs = match crate::load_scheduler_prefs(&path) {
+                Ok(prefs) => prefs,
+                Err(error) if gwt_core::operation_deadline::is_deadline_expired(&error) => {
+                    return Err(io_as_api_error(error))
+                }
+                // One project's broken settings must not stop the others.
+                Err(error) => {
+                    tracing::warn!(path = %path.display(), %error,
+                        "launch admission skipped a project whose settings cannot be read");
+                    continue;
+                }
+            };
             let Some(candidate) = candidate_prefs.effective_update_drain().cloned() else {
                 continue;
             };
@@ -13427,6 +13438,61 @@ mod tests {
                 .unwrap()
                 .is_some(),
             "a manual Update click retains its hold"
+        );
+    }
+
+    /// Another project whose settings cannot be read holds nothing here, with
+    /// or without an update waiting.
+    #[test]
+    fn a_project_with_broken_settings_does_not_hold_the_others() {
+        use crate::project_runtime::installation::prepare_host_update_drain_launch_hold;
+        let tmp = TempDir::new().unwrap();
+        let _home = ScopedGwtHome::set(tmp.path().join("home"));
+        let (broken, drained) = (tmp.path().join("broken"), tmp.path().join("drained"));
+        let mut leases = Vec::new();
+        for repo in [&broken, &drained] {
+            std::fs::create_dir(repo).unwrap();
+            let path = crate::scheduler_prefs_path_for_repo_path(repo);
+            leases.push(
+                crate::establish_scheduler_authority_fence(
+                    &path,
+                    &crate::SchedulerAuthorityFence::current_process(),
+                    |_| true,
+                )
+                .unwrap(),
+            );
+            let prefs = crate::SchedulerPrefs {
+                enabled: true,
+                autonomous_mode: true,
+                update_drain: Some(crate::SchedulerUpdateDrain {
+                    version: "99.0.0".into(),
+                    since: "2026-11-08T18:38:00Z".into(),
+                    reason: crate::SchedulerUpdateDrainReason::Auto,
+                    automatic: Some(true),
+                    blocking: Vec::new(),
+                }),
+                ..Default::default()
+            };
+            crate::save_scheduler_prefs(&path, &prefs).unwrap();
+        }
+        // A directory in place of the file: no fallback generation helps.
+        let path = crate::scheduler_prefs_path_for_repo_path(&broken);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(crate::load_scheduler_prefs(&path).is_err());
+
+        let hold = |roots: &[std::path::PathBuf]| prepare_host_update_drain_launch_hold(roots);
+        assert_eq!(hold(std::slice::from_ref(&broken)), Ok(None));
+        issue_6899_stage_update(tmp.path());
+        assert_eq!(hold(std::slice::from_ref(&broken)), Ok(None));
+        assert!(
+            hold(&[broken, drained]).unwrap().is_some(),
+            "the drain of a readable project still holds"
+        );
+        assert!(
+            monitor_launch_admission_hold(None, &crate::SchedulerPrefs::default())
+                .unwrap()
+                .is_some()
         );
     }
 

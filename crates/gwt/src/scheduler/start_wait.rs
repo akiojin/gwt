@@ -122,6 +122,9 @@ pub fn grouping_issue_refusal(issue: &SchedulerIssue, open_children: &[u64]) -> 
     ))
 }
 
+/// Prefix of the exclusion reason of a queued Issue that GitHub says is gone.
+pub const ISSUE_ABSENT: &str = "issue_absent";
+
 /// Prefix of the exclusion reason of an Issue that only groups others.
 pub const GROUPS_ISSUES: &str = "groups_issues";
 
@@ -219,6 +222,14 @@ impl SchedulerState {
                     IssueStartWait::new(
                         Code::GroupsIssues,
                         "This issue only groups other issues, so it does not start.",
+                    )
+                } else if reason
+                    .as_deref()
+                    .is_some_and(|reason| reason.starts_with(ISSUE_ABSENT))
+                {
+                    IssueStartWait::new(
+                        Code::NotReady,
+                        "This issue is no longer on GitHub. Take it out of the queue.",
                     )
                 } else if item.issue.is_spec() && !item.issue.readiness.is_launch_ready() {
                     IssueStartWait::new(Code::NotReady, "Waiting for a plan and tasks.")

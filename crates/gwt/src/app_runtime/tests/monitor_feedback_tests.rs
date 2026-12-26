@@ -154,6 +154,7 @@ fn issue6842_persisted_pane_without_runtime_does_not_swallow_launch() {
                 rejection: Box::new(gwt::project_runtime::events::OwnerMonitorLaunchRejection {
                     operation_id: uuid::Uuid::new_v4().to_string(),
                     preparation_exhausted: true,
+                    refusal: None,
                     expected_delivery: prefs
                         .pending_launch_deliveries
                         .first()
