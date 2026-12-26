@@ -91,7 +91,7 @@ test("work is offered, taken back and refused from the screen", async () => {
   labelled("GitHub account").value = "@mio";
   press();
   assert.deepEqual(sent.at(-1), { kind: "team", request_id: asked + 1, action: "change", issue: 12, change: { kind: "hand_over", to: "mio" } });
-  labelled("Branch to go on from").value = "work/issue-12";
+  labelled("Branch to continue").value = "work/issue-12";
   await answer({ team: TEAM, error: "#12 did not change: mio works on the Issue." });
   assert.equal(labelled("Issue number").value, "#12", "what was typed stays with the reason");
   press();

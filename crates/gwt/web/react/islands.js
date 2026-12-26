@@ -17708,7 +17708,7 @@ function OfferForm({ view, pending, error, actions }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", { ref: form, className: "team-offer", onSubmit: offer, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { ...field, name: "issue", "aria-label": "Issue number", placeholder: "Issue, like 123", required: true, pattern: "\\s*#?[0-9]+\\s*" }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { ...field, name: "to", "aria-label": "GitHub account", placeholder: "GitHub account", required: true }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { ...field, name: "branch", "aria-label": "Branch to go on from", placeholder: "Branch (optional)" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { ...field, name: "branch", "aria-label": "Branch to continue", placeholder: "Branch (optional)" }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "submit", className: "wizard-button", disabled: !!pending, children: pending === "change" ? "Asking GitHub…" : "Offer" }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: `The offer is a comment on the Issue, which ${readers}.` })
   ] }, round);

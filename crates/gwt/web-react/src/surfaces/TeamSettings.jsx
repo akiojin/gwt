@@ -141,7 +141,7 @@ function OfferForm({ view, pending, error, actions }) {
   return <form key={round} ref={form} className="team-offer" onSubmit={offer}>
     <input {...field} name="issue" aria-label="Issue number" placeholder="Issue, like 123" required pattern="\s*#?[0-9]+\s*" />
     <input {...field} name="to" aria-label="GitHub account" placeholder="GitHub account" required />
-    <input {...field} name="branch" aria-label="Branch to go on from" placeholder="Branch (optional)" />
+    <input {...field} name="branch" aria-label="Branch to continue" placeholder="Branch (optional)" />
     <button type="submit" className="wizard-button" disabled={!!pending}>{pending === "change" ? "Asking GitHub…" : "Offer"}</button>
     <Help>{`The offer is a comment on the Issue, which ${readers}.`}</Help>
   </form>;
