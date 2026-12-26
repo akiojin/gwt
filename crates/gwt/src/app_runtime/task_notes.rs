@@ -7,8 +7,8 @@ use std::collections::{HashMap, HashSet};
 
 use gwt_core::{
     coordination::{
-        AuthorKind, BoardDiscussionAct, BoardDiscussionStore, BoardEntry, BoardEntryDraft,
-        BoardEntryKind, BoardMention, BoardMentionTargetKind,
+        AuthorKind, BoardConclusion, BoardDiscussionAct, BoardDiscussionStore, BoardEntry,
+        BoardEntryDraft, BoardEntryKind, BoardMention, BoardMentionTargetKind, ConclusionCheck,
     },
     timestamp::UtcTimestamp,
 };
@@ -25,23 +25,32 @@ impl AppRuntime {
         request_id: u64,
         issue_number: u64,
     ) -> Vec<OutboundEvent> {
-        let reply = move |entries, question, disagreements, unsent, error| {
-            OutboundEvent::reply(
-                &client_id,
-                BackendEvent::TaskNotes {
-                    request_id,
-                    issue_number,
-                    entries,
-                    question,
-                    disagreements,
-                    unsent,
-                    error,
-                },
-            )
-        };
+        let reply =
+            move |entries, question, (disagreements, conclusions, paused), unsent, error| {
+                OutboundEvent::reply(
+                    &client_id,
+                    BackendEvent::TaskNotes {
+                        request_id,
+                        issue_number,
+                        entries,
+                        question,
+                        disagreements,
+                        conclusions,
+                        paused,
+                        unsent,
+                        error,
+                    },
+                )
+            };
         let worker_reply = reply.clone();
         let project_root = context.project_root.clone();
         let proxy = self.proxy.for_project(context.clone());
+        let sessions: Vec<String> = self
+            .active_agent_sessions
+            .values()
+            .filter(|session| session.tab_id == context.tab_id)
+            .map(|session| session.session_id.clone())
+            .collect();
         let spawn = self.blocking_tasks.try_spawn(move || {
             // Each is shown as far as it can be read; `error` says that what is
             // missing is not known to be gone.
@@ -61,20 +70,20 @@ impl AppRuntime {
                     None
                 }
             };
-            let disagreements = match gwt_core::coordination::load_discussion_store(&project_root) {
-                Ok(store) => open_disagreements(&store, &entries),
+            let settled = match gwt_core::coordination::load_discussion_store(&project_root) {
+                Ok(store) => (
+                    open_disagreements(&store, &entries),
+                    conclusions(&store, &entries),
+                    gwt::discussion_call::paused(&project_root, &sessions),
+                ),
                 Err(failed) => {
                     error.get_or_insert_with(|| failed.to_string());
-                    Vec::new()
+                    Default::default()
                 }
             };
             let unsent = gwt::board_discussions::unsent(&project_root, &entries);
             proxy.send(UserEvent::Dispatch(vec![worker_reply(
-                entries,
-                question,
-                disagreements,
-                unsent,
-                error,
+                entries, question, settled, unsent, error,
             )]));
         });
         match spawn {
@@ -82,7 +91,7 @@ impl AppRuntime {
             Err(error) => vec![reply(
                 Vec::new(),
                 None,
-                Vec::new(),
+                Default::default(),
                 Vec::new(),
                 Some(error.to_string()),
             )],
@@ -236,6 +245,27 @@ fn open_disagreements(
         .collect()
 }
 
+/// What an agent concluded about the task, and who confirmed it
+/// (multi-agent-discussion-mode FR-061). One that was replaced is history.
+fn conclusions(store: &BoardDiscussionStore, entries: &[BoardEntry]) -> Vec<gwt::TaskConclusion> {
+    let by = |item: &BoardConclusion, result| -> Vec<String> {
+        let checks = item.checks.iter().filter(|check| check.result == result);
+        checks.map(|check| check.author.clone()).collect()
+    };
+    store
+        .conclusions
+        .iter()
+        .filter(|item| entries.iter().any(|entry| entry.id == item.entry_id))
+        .map(|item| gwt::TaskConclusion {
+            entry_id: item.entry_id.clone(),
+            state: store.state_of(item),
+            agreed: by(item, ConclusionCheck::Agrees),
+            differed: by(item, ConclusionCheck::Differs),
+            open_points: item.open_points.clone(),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -334,5 +364,45 @@ mod tests {
         found.sort();
         assert_eq!(found, [("fresh".into(), false), ("stuck".into(), true)]);
         assert!(open_disagreements(&store, &[]).is_empty());
+    }
+
+    #[test]
+    fn a_task_says_which_conclusions_another_agent_confirmed() {
+        use gwt_core::coordination::{BoardConclusionAct, ConclusionState};
+        let said = |id: &str, author: &str, act| {
+            let mut entry = post(id, Some("#7"), None);
+            entry.author = author.into();
+            entry.conclusion = Some(act);
+            entry
+        };
+        let states = |id: &str| BoardConclusionAct::Propose {
+            evidence: vec!["a.rs:1".into()],
+            open_points: vec![format!("{id} on Windows")],
+            replaces: None,
+        };
+        let check = |id: &str, result| BoardConclusionAct::Check {
+            conclusion_id: id.into(),
+            result,
+            evidence: vec!["b.rs:2".into()],
+        };
+        let entries = [
+            said("alone", "codex", states("alone")),
+            said("own", "codex", check("alone", ConclusionCheck::Agrees)),
+            said("both", "codex", states("both")),
+            said("yes", "claude", check("both", ConclusionCheck::Agrees)),
+        ];
+        let store = BoardDiscussionStore::from_entries(&entries);
+        let found = conclusions(&store, &entries);
+        let states: Vec<_> = found.iter().map(|it| (&*it.entry_id, it.state)).collect();
+        assert_eq!(
+            states,
+            [
+                ("alone", ConclusionState::Alone),
+                ("both", ConclusionState::Agreed)
+            ]
+        );
+        assert_eq!(found[1].agreed, ["claude"]);
+        assert_eq!(found[1].open_points, ["both on Windows"]);
+        assert!(conclusions(&store, &[]).is_empty());
     }
 }

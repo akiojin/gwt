@@ -5349,6 +5349,7 @@ mod tests {
                 crate::ProjectIndexStatusState::Skipped,
                 message,
             )),
+            missing_tools: None,
         }
     }
 

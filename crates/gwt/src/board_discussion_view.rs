@@ -5,8 +5,8 @@ use std::path::Path;
 
 use gwt_core::{
     coordination::{
-        self, BoardDisagreement, BoardDiscussionAct, BoardDiscussionStore, BoardEntryDraft,
-        BoardQuestion,
+        self, BoardConclusion, BoardConclusionAct, BoardDisagreement, BoardDiscussionAct,
+        BoardDiscussionStore, BoardEntryDraft, BoardQuestion, ConclusionState,
     },
     Result,
 };
@@ -24,10 +24,21 @@ pub struct DisagreementView {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ConclusionView {
+    /// Only `agreed` was confirmed by somebody else (FR-018, FR-019).
+    pub state: ConclusionState,
+    #[serde(flatten)]
+    pub item: BoardConclusion,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct BoardDiscussionState {
     /// Open ones and those closed within the last 30 days, oldest first.
     pub questions: Vec<BoardQuestion>,
     pub disagreements: Vec<DisagreementView>,
+    /// What an agent concluded, and whether another one confirmed it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub conclusions: Vec<ConclusionView>,
     /// `None` while the Board is not shared on GitHub Discussions.
     pub sharing: Option<BoardSharing>,
 }
@@ -43,6 +54,15 @@ pub fn load(root: &Path, owner: Option<&str>) -> Result<BoardDiscussionState> {
                 .any(|candidate| candidate.trim().trim_start_matches('#') == owner)
         })
     };
+    let conclusions = store
+        .conclusions
+        .iter()
+        .filter(|item| concerns(&item.owners))
+        .map(|item| ConclusionView {
+            state: store.state_of(item),
+            item: item.clone(),
+        })
+        .collect();
     let BoardDiscussionStore {
         questions,
         disagreements,
@@ -61,6 +81,7 @@ pub fn load(root: &Path, owner: Option<&str>) -> Result<BoardDiscussionState> {
                 item,
             })
             .collect(),
+        conclusions,
         sharing: board_discussions::sharing(root),
     })
 }
@@ -72,6 +93,7 @@ pub fn load_for_screen(root: &Path) -> Option<BoardDiscussionState> {
         Ok(state)
             if state.questions.is_empty()
                 && state.disagreements.is_empty()
+                && state.conclusions.is_empty()
                 && state.sharing.is_none() =>
         {
             None
@@ -82,6 +104,33 @@ pub fn load_for_screen(root: &Path) -> Option<BoardDiscussionState> {
             None
         }
     }
+}
+
+/// As [`attach`], for a conclusion. `speaker` is the session that posts, or the
+/// author when there is none.
+pub fn attach_conclusion(
+    root: &Path,
+    draft: &mut BoardEntryDraft,
+    act: BoardConclusionAct,
+    speaker: &str,
+) -> std::result::Result<(), String> {
+    let act = act.normalized()?;
+    let store = coordination::load_discussion_store(root).map_err(|error| error.to_string())?;
+    store.check_conclusion(&act, speaker)?;
+    let subject = match &act {
+        BoardConclusionAct::Propose { replaces, .. } => replaces.as_deref(),
+        BoardConclusionAct::Check { conclusion_id, .. } => Some(conclusion_id.as_str()),
+    };
+    if let Some(conclusion) = subject.and_then(|id| store.conclusion(id)) {
+        if draft.parent_id.is_none() {
+            draft.parent_id = Some(conclusion.entry_id.clone());
+        }
+        if draft.related_owners.is_empty() {
+            draft.related_owners = conclusion.owners.clone();
+        }
+    }
+    draft.conclusion = Some(act);
+    Ok(())
 }
 
 /// Check `act` against the record and place the post in the thread and Issue

@@ -1373,6 +1373,18 @@ pub enum FrontendEvent {
         note_id: String,
         text: String,
     },
+    /// The note the user left for the agent that starts on this task; the
+    /// reply is [`BackendEvent::StartNote`].
+    LoadStartNote {
+        request_id: u64,
+        issue_number: u64,
+    },
+    /// Keep `text` as that note. An empty text takes it back.
+    SaveStartNote {
+        request_id: u64,
+        issue_number: u64,
+        text: String,
+    },
     /// What delivered tasks still wait for: all of them, or one task's.
     LoadMergedChecks {
         request_id: u64,
@@ -2984,6 +2996,27 @@ pub struct TaskDisagreement {
     pub entry_id: String,
     /// Two round trips without new evidence (FR-060).
     pub stalled: bool,
+}
+
+/// An agent whose implementation is interrupted until it answered
+/// (agent-seat-and-conversation FR-042).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct PausedAgent {
+    pub session_id: String,
+    pub asked_by: String,
+    /// What the thread is about: its title, or how it begins.
+    pub about: String,
+}
+
+/// What an agent concluded about a task (multi-agent-discussion-mode FR-061).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct TaskConclusion {
+    pub entry_id: String,
+    pub state: gwt_core::coordination::ConclusionState,
+    /// Who checked it and agrees, and who found otherwise.
+    pub agreed: Vec<String>,
+    pub differed: Vec<String>,
+    pub open_points: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -4817,6 +4850,12 @@ pub enum BackendEvent {
         /// The ones of `entries` that opened a disagreement nobody has ended.
         #[serde(skip_serializing_if = "Vec::is_empty")]
         disagreements: Vec<TaskDisagreement>,
+        /// The ones of `entries` that state a conclusion.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        conclusions: Vec<TaskConclusion>,
+        /// Agents of the project that answer a discussion before they go on.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        paused: Vec<PausedAgent>,
         /// The ones of `entries` that are not on GitHub, while the Board is
         /// shared there.
         #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -4852,6 +4891,16 @@ pub enum BackendEvent {
     TaskNoteReply {
         request_id: u64,
         issue_number: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Client-scoped reply to [`FrontendEvent::LoadStartNote`] and
+    /// [`FrontendEvent::SaveStartNote`]: the note as it is kept now.
+    StartNote {
+        request_id: u64,
+        issue_number: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        note: Option<crate::start_note::StartNote>,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
@@ -4912,6 +4961,9 @@ pub enum BackendEvent {
     ProjectIndexStatus {
         project_root: String,
         status: Box<crate::ProjectIndexStatusView>,
+        /// Set while the search tools of this computer are still to be installed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        missing_tools: Option<gwt_core::runtime::MissingSearchTools>,
     },
     RuntimeHookEvent {
         event: RuntimeHookEvent,
@@ -5996,6 +6048,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
     BackendEventPolicy::new(
+        "start_note",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
         "merged_checks",
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
@@ -6389,6 +6446,7 @@ impl BackendEvent {
             BackendEvent::TaskNotes { .. } => "task_notes",
             BackendEvent::TaskNotesChanged {} => "task_notes_changed",
             BackendEvent::TaskNoteReply { .. } => "task_note_reply",
+            BackendEvent::StartNote { .. } => "start_note",
             BackendEvent::MergedChecks { .. } => "merged_checks",
             BackendEvent::SessionFiles { .. } => "session_files",
             BackendEvent::FollowUpTaskResult { .. } => "follow_up_task_result",

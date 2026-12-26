@@ -254,11 +254,14 @@ pub(crate) fn retire_same_session_restore_placeholders(
     launched_session_id: &str,
     is_live: impl Fn(&str) -> bool,
 ) -> Result<(), String> {
-    if restore.source.id != launched_session_id {
-        return Ok(());
-    }
+    let same_session = restore.source.id == launched_session_id;
     let project_key = gwt_core::paths::project_scope_hash(root).to_string();
-    for row in &restore.placeholders {
+    for row in restore
+        .placeholders
+        .iter()
+        // The row of a released seat only stood in for this conversation.
+        .filter(|row| same_session || row.released)
+    {
         let canonical_id = format!("{project_key}::{}", row.id);
         if is_live(&canonical_id) {
             continue;
@@ -3575,15 +3578,21 @@ pub(crate) fn prepare_owner_agent_admission(
     let fresh_member_prefs = selected_agent_member_id
         .as_deref()
         .filter(|_| {
-            !review_dispatch && !input.is_continue_work && input.restore_source.is_none()
+            !review_dispatch
+                && !input.is_continue_work
+                && input.restore_source.is_none()
                 && config.session_mode == gwt_agent::SessionMode::Normal
         })
         .map(|member_id| {
-            let prefs = crate::load_scheduler_prefs(
-                &crate::scheduler_prefs_path_for_repo_path(input.project_root),
-            ).map_err(|error| error.to_string())?;
+            let prefs = crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(
+                input.project_root,
+            ))
+            .map_err(|error| error.to_string())?;
             if !prefs.environment_allows_tool(config.agent_id.command()) {
-                return Err("The execution environment is no longer available for the selected Agent. Reload and try again.".into());
+                return Err(
+                    "The tool is no longer available for the selected agent. Reload and try again."
+                        .into(),
+                );
             }
             Ok::<_, String>((member_id, prefs))
         })

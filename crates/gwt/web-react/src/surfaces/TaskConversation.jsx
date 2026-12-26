@@ -25,6 +25,7 @@ const MARKS = { starting: "running", running: "running", waiting: "waiting", err
 const TABS = { conversation: "Conversation", terminal: "Terminal" };
 const NOTES = { decision: "Decided", handover: "Handed over", question: "Checking", resolved: "Answered", escalated: "Passed on for a decision", withdrawn: "Withdrawn",
   disagreement: "Agents disagree", stalled: "Stuck", settled: "Settled",
+  agreed: "Agreed", one_agent: "Said by one agent", disputed: "Agents disagree", replaced: "Replaced",
   finding: "Found", blocked: "Blocked", notice: "Notice" };
 const STEP_KINDS = { shell: "Command", read: "Read", edit: "Change", search: "Search", web: "Web", agent: "Agent", other: "Step" };
 const STEP_STATES = { open: "Running", failed: "Failed", done: "" };
@@ -161,6 +162,7 @@ function Note({ note, actions }) {
         <div className="task-talk__reply" key={index}>
           <p className="task-talk__who"><b>{part.author}</b><Time iso={part.at} />{part.unsent ? <span data-unsent="">{part.unsent}</span> : null}</p>
           <Words message={part} />
+          {index === 0 && note.checks?.length ? <ul className="task-talk__checks" data-checks="">{note.checks.map(line => <li key={line}>{line}</li>)}</ul> : null}
         </div>
       ))}
       {actions.replyTo ? <NoteReply state={reply} onChange={text => setReply(current => ({ ...current, text, error: "" }))} onSend={send} /> : null}
@@ -282,6 +284,12 @@ function Stalled({ notes }) {
   const stuck = notes.filter(note => note.kind === "stalled");
   return stuck.length ? <p className="task-talk__stalled" role="status">Agents disagree about “{stuck[0].title || said(stuck[0].text)}”{stuck.length > 1 ? ` and ${stuck.length - 1} more` : ""}.
     <small>Nothing new was said in two rounds, so it waits for a decision.</small></p> : null;
+}
+
+// Another agent asked it something; its own work waits for the answer.
+function Paused({ asked }) {
+  return <p className="task-talk__paused" role="status" data-paused="">Paused to answer {asked.asked_by || "another agent"}{asked.about ? <>: “{asked.about}”</> : "."}
+    <small>It goes on with this task once it has answered.</small></p>;
 }
 
 // How far the stop is, or who stopped it, and what can be done from there.
@@ -487,6 +495,7 @@ export function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal,
         <button type="button" key={session.id} data-session={session.id} aria-pressed={session.id === selected.id} onClick={() => actions.select(session.id)}>
           <b>{session.name}</b>
           <Status session={session} /></button>))}</div> : null}
+      {selected?.paused ? <Paused asked={selected.paused} /> : null}
       <Stalled notes={view.notes} />
       {selected?.reason ? <p className="task-talk__quiet" data-reason="">{selected.reason}</p> : null}
       <div className="task-talk__body">

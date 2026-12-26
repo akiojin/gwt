@@ -181,13 +181,19 @@ impl LaunchWizardState {
             builder = builder.linked_issue_number(n);
         }
 
-        let long_initial_prompt = self.initial_prompt.chars().count() > 4_096;
-        let initial_prompt = if long_initial_prompt {
-            self.initial_prompt.as_str()
-        } else {
-            self.initial_prompt.trim()
-        };
         let agent = agent_id_from_key(self.effective_agent_id());
+        // The note must not keep a tool from starting that takes no words.
+        let entered = if self.start_note.is_empty() || !agent.accepts_initial_prompt() {
+            std::borrow::Cow::from(&self.initial_prompt)
+        } else {
+            format!("{}{}", self.initial_prompt.trim(), self.start_note).into()
+        };
+        let long_initial_prompt = entered.chars().count() > 4_096;
+        let initial_prompt = if long_initial_prompt {
+            entered.as_ref()
+        } else {
+            entered.trim()
+        };
         if !initial_prompt.is_empty() && !agent.accepts_initial_prompt() {
             return Err(format!(
                 "{agent} cannot start with a task already entered. Clear the task, launch, and type it in the session."
@@ -1404,6 +1410,41 @@ mod tests {
         let error = state.build_launch_config().unwrap_err();
         assert!(error.contains("ZCode cannot start with a task"), "{error}");
         state.initial_prompt.clear();
+        assert!(state.build_launch_config().unwrap().args.is_empty());
+    }
+
+    /// issue-window-sole-work-surface FR-072: the note of the task follows what
+    /// was typed, and a tool that takes no words still starts.
+    #[test]
+    fn the_start_note_of_the_task_goes_with_what_was_typed() {
+        let mut options = sample_agent_options();
+        options.push(AgentOption {
+            id: "zcode".to_string(),
+            name: "ZCode".to_string(),
+            available: true,
+            installed_version: None,
+            custom_agent: None,
+        });
+        let mut state = LaunchWizardState::open_with(
+            context(branch("work/issue-7"), "work/issue-7"),
+            options,
+            Vec::new(),
+        );
+        state.start_note = "\n\nThe note.".to_string();
+        let last = |state: &LaunchWizardState| {
+            state
+                .build_launch_config()
+                .unwrap()
+                .args
+                .last()
+                .cloned()
+                .unwrap()
+        };
+        assert_eq!(last(&state), "The note.");
+        state.initial_prompt = " Start here. ".to_string();
+        assert_eq!(last(&state), "Start here.\n\nThe note.");
+        state.initial_prompt.clear();
+        state.set_agent_id("zcode");
         assert!(state.build_launch_config().unwrap().args.is_empty());
     }
 

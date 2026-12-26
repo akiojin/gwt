@@ -16,9 +16,11 @@
 
 mod discussion;
 pub use discussion::{
-    BoardDisagreement, BoardDiscussionAct, BoardDiscussionStore, BoardQuestion, Closing,
-    DisagreementEnding, PersonQuestion, PersonThread, QuestionEnding, DISCUSSION_INDEX_FILE_NAME,
-    DISCUSSION_STORE_VERSION, PERSON_QUESTION_REPLIES, STALLED_ROUND_TRIPS,
+    BoardConclusion, BoardConclusionAct, BoardDisagreement, BoardDiscussionAct,
+    BoardDiscussionStore, BoardQuestion, CheckedConclusion, Closing, ConclusionCheck,
+    ConclusionState, DisagreementEnding, DiscussionCall, PersonQuestion, PersonThread,
+    QuestionEnding, DISCUSSION_INDEX_FILE_NAME, DISCUSSION_STORE_VERSION, PERSON_QUESTION_REPLIES,
+    STALLED_ROUND_TRIPS,
 };
 
 use std::{
@@ -503,6 +505,9 @@ pub struct BoardEntry {
     /// What this post does to its Issue's open questions and disagreements.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub discussion: Option<BoardDiscussionAct>,
+    /// What this post does to a conclusion of its Issue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conclusion: Option<BoardConclusionAct>,
     /// The question to another person this post asks, answers or closes. Such
     /// posts travel to that person while the question is still open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -652,6 +657,7 @@ impl BoardEntry {
             mentions: Vec::new(),
             audience: Vec::new(),
             discussion: None,
+            conclusion: None,
             person_question: None,
             body_html: None,
         }
@@ -697,6 +703,8 @@ pub fn board_entry_payload_digest(entry: &BoardEntry) -> Result<String> {
         // Keep existing v1 digests unchanged for posts without an act.
         #[serde(skip_serializing_if = "Option::is_none")]
         discussion: &'a Option<BoardDiscussionAct>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        conclusion: &'a Option<BoardConclusionAct>,
     }
 
     let origin_recovery_id = entry
@@ -727,6 +735,7 @@ pub fn board_entry_payload_digest(entry: &BoardEntry) -> Result<String> {
         mentions: &entry.mentions,
         audience: normalize_board_audience(entry.audience.clone()),
         discussion: &entry.discussion,
+        conclusion: &entry.conclusion,
     };
     let canonical_bytes = serde_json::to_vec(&payload).map_err(json_error)?;
     Ok(format!(
@@ -832,6 +841,8 @@ pub struct BoardEntryDraft {
     pub audience: Vec<String>,
     /// Act on the Issue's discussion. A question opens one by itself.
     pub discussion: Option<BoardDiscussionAct>,
+    /// Act on a conclusion of the Issue.
+    pub conclusion: Option<BoardConclusionAct>,
     pub origin: BoardOrigin,
 }
 
@@ -857,6 +868,7 @@ impl BoardEntryDraft {
             mentions: Vec::new(),
             audience: Vec::new(),
             discussion: None,
+            conclusion: None,
             origin: BoardOrigin::default(),
         }
     }
@@ -902,6 +914,11 @@ impl BoardEntryDraft {
             None if entry.kind == BoardEntryKind::Question => Some(BoardDiscussionAct::AskQuestion),
             None => None,
         };
+        entry.conclusion = self
+            .conclusion
+            .map(BoardConclusionAct::normalized)
+            .transpose()
+            .map_err(BoardEntryDraftError::InvalidDiscussion)?;
         entry.origin_branch = blank_to_none(&self.origin.branch);
         entry.origin_session_id = blank_to_none(&self.origin.session_id);
         entry.origin_agent_id = blank_to_none(&self.origin.agent_id);
@@ -1870,6 +1887,7 @@ fn same_board_payload(left: &BoardEntry, right: &BoardEntry) -> bool {
         mentions,
         audience,
         discussion,
+        conclusion,
         person_question,
     } = left;
 
@@ -1894,6 +1912,7 @@ fn same_board_payload(left: &BoardEntry, right: &BoardEntry) -> bool {
         && mentions == &right.mentions
         && audience == &right.audience
         && discussion == &right.discussion
+        && conclusion == &right.conclusion
         && person_question == &right.person_question
 }
 
@@ -1985,7 +2004,7 @@ fn update_discussion_store_after_commit(worktree_root: &Path, event: &Coordinati
             Some(store) => store,
             // Nothing took part yet: no act was ever posted here, so an
             // ordinary reply does not need the history folded.
-            None if entry.discussion.is_none() => return Ok(()),
+            None if entry.discussion.is_none() && entry.conclusion.is_none() => return Ok(()),
             None => rebuild_discussion_store(worktree_root)?,
         };
         let applied = store.apply_entry(entry);

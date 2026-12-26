@@ -30,6 +30,7 @@ node_check crates/gwt/web/task-sessions.js
 node_check crates/gwt/web/task-answers.js
 node_check crates/gwt/web/composer-files.js
 node_check crates/gwt/web/side-list.js
+node_check crates/gwt/web/screen-history.js
 node_check crates/gwt/web/project-list-now.js
 node_check crates/gwt/web/all-notices.js
 node_check crates/gwt/web/notice-list.js

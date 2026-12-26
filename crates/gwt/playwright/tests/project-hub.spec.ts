@@ -272,7 +272,7 @@ test.describe("Project Hub and routes", () => {
     await expect(notice).toBeHidden();
     await expect(error).toBeHidden();
     await expect(page.locator("[data-open-project]")).toBeVisible();
-    await page.goBack();
+    await page.locator('[data-destination="projects"]').click();
     await expect(control).toBeVisible();
     await expect(page.locator(".gwt-hub img")).toHaveCount(0);
     expect(await page.evaluate(() => (window as any).__hubRootExecuted)).toBeUndefined();

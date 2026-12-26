@@ -8086,21 +8086,28 @@ pub fn scheduler_launch_prompt_with_requeue_reason(
 /// Append an operator's requeue reason to an already composed launch prompt;
 /// see [`scheduler_launch_prompt_with_requeue_reason`].
 pub fn append_scheduler_requeue_reason(prompt: String, requeue_reason: Option<&str>) -> String {
-    let Some(reason) = requeue_reason
-        .map(sanitize_requeue_reason)
-        .filter(|reason| !reason.is_empty())
-    else {
+    let Some(reason) = requeue_reason.and_then(fenced_prompt_text) else {
         return prompt;
     };
-    let longest_backtick_run = reason
+    format!(
+        "{prompt}\n\nPM requeue reason for this relaunch. The PM returned this Issue to the queue with the note below. It explains this relaunch only and is not part of the Issue specification; the Issue body remains the source of requirements.\n\n{reason}"
+    )
+}
+
+/// Words somebody wrote, as a block of a launch prompt that they cannot leave.
+/// `None` when nothing is left of them.
+pub(crate) fn fenced_prompt_text(text: &str) -> Option<String> {
+    let text = sanitize_requeue_reason(text);
+    if text.is_empty() {
+        return None;
+    }
+    let longest_backtick_run = text
         .split(|character| character != '`')
         .map(str::len)
         .max()
         .unwrap_or(0);
     let fence = "`".repeat(longest_backtick_run.max(2) + 1);
-    format!(
-        "{prompt}\n\nPM requeue reason for this relaunch. The PM returned this Issue to the queue with the note below. It explains this relaunch only and is not part of the Issue specification; the Issue body remains the source of requirements.\n\n{fence}text\n{reason}\n{fence}"
-    )
+    Some(format!("{fence}text\n{text}\n{fence}"))
 }
 
 /// Normalize a reason for a launch prompt: line endings become `\n` (a `\r`
@@ -21946,12 +21953,24 @@ impl SchedulerState {
         // one review.
         if record.review_passed.is_none() {
             if let Some(root) = self.wait_project_root() {
-                if let Err(error) = crate::design_catalog::results::record(
-                    root,
-                    &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
-                    passed,
-                    verdict_raw,
-                ) {
+                let at = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
+                let counted =
+                    crate::design_catalog::results::record(root, &at, passed, verdict_raw)
+                        .map_err(|error| error.to_string())
+                        .and_then(|()| {
+                            if !passed {
+                                return Ok(());
+                            }
+                            let items = crate::design_catalog::defect_items(root, issue_number)?;
+                            crate::design_catalog::results::record_defect(
+                                root,
+                                &at,
+                                issue_number,
+                                items,
+                            )
+                            .map_err(|error| error.to_string())
+                        });
+                if let Err(error) = counted {
                     tracing::warn!(issue_number, %error, "the review was not counted");
                 }
             }
@@ -25126,7 +25145,7 @@ impl SchedulerState {
                 if let Some((preferred, selected)) = delivery.environment_switch {
                     self.request_autonomous_steering(
                         issue_number,
-                        format!("Execution environment automatically switched from {preferred} to {selected}"),
+                        format!("gwt switched the tool from {preferred} to {selected}"),
                         confirmed_at.unwrap_or(&delivery.created_at),
                     );
                 }

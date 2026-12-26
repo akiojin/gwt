@@ -9,8 +9,9 @@ use gwt_core::{
         BoardEscalationStore,
     },
     coordination::{
-        normalize_board_mentions, AuthorKind, BoardAudienceScope, BoardDiscussionAct, BoardEntry,
-        BoardEntryDraft, BoardMention, BoardOrigin, BoardPostOutcome,
+        normalize_board_mentions, AuthorKind, BoardAudienceScope, BoardConclusionAct,
+        BoardDiscussionAct, BoardEntry, BoardEntryDraft, BoardMention, BoardOrigin,
+        BoardPostOutcome,
     },
     paths::gwt_sessions_dir,
 };
@@ -83,6 +84,8 @@ pub struct BoardPostCommand {
     pub resolves: Vec<String>,
     /// What this post does to an open question or disagreement.
     pub discussion: Option<BoardDiscussionAct>,
+    /// What this post does to a conclusion.
+    pub conclusion: Option<BoardConclusionAct>,
     pub broadcast: bool,
 }
 
@@ -322,6 +325,7 @@ pub(super) fn run<E: CliEnv>(
                 mentions,
                 resolves,
                 discussion,
+                conclusion,
                 broadcast,
             } = *command;
             let body = match (body, file) {
@@ -408,6 +412,13 @@ pub(super) fn run<E: CliEnv>(
                 crate::board_discussion_view::attach(env.repo_path(), &mut draft, act)
                     .map_err(|error| io_as_spec_ops_error(io::Error::other(error)))?;
             }
+            if let Some(act) = conclusion {
+                let speaker = current_session.as_ref().map(|session| session.id.as_str());
+                let speaker = speaker.unwrap_or(&draft.author).to_string();
+                let root = env.repo_path();
+                crate::board_discussion_view::attach_conclusion(root, &mut draft, act, &speaker)
+                    .map_err(|error| io_as_spec_ops_error(io::Error::other(error)))?;
+            }
             if let Some(session) = current_session.as_ref() {
                 // SPEC-1974 FR-063: record which *form* of worktree the post
                 // came from, so a branchless ephemeral session stays
@@ -481,9 +492,10 @@ pub(super) fn run<E: CliEnv>(
                 mentions,
                 resolves,
                 discussion,
+                conclusion,
                 broadcast,
             } = *command;
-            if !resolves.is_empty() || discussion.is_some() {
+            if !resolves.is_empty() || discussion.is_some() || conclusion.is_some() {
                 return Err(io_as_spec_ops_error(io::Error::other(
                     "recovery posts do not support escalation resolution or discussion acts",
                 )));
@@ -662,6 +674,23 @@ pub(super) fn auto_file_declared_block<E: CliEnv>(
     env: &mut E,
     block: &super::json_envelope::DeclaredBlock,
 ) {
+    if let Some(items) = &block.design_items {
+        let issue = current_session_from_env()
+            .ok()
+            .flatten()
+            .as_ref()
+            .and_then(super::hook::coordination_event::linked_issue_number);
+        if let Some(issue) = issue {
+            if let Err(error) = crate::design_catalog::results::record_stop(
+                env.repo_path(),
+                &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+                issue,
+                items.iter().cloned(),
+            ) {
+                tracing::warn!(issue, %error, "the stop because of the design was not counted");
+            }
+        }
+    }
     file_escalation(
         env,
         "execution.blocked",
@@ -1119,6 +1148,7 @@ fn parse_post_args(args: &[&String]) -> Result<BoardCommand, CliParseError> {
         mentions,
         resolves,
         discussion: None,
+        conclusion: None,
         broadcast,
     });
     Ok(match intent_id {
@@ -2439,6 +2469,7 @@ mod tests {
                 mentions: vec![],
                 resolves: Vec::new(),
                 discussion: None,
+                conclusion: None,
                 broadcast: false,
             }))
         );
@@ -2473,6 +2504,7 @@ mod tests {
                 mentions: vec![],
                 resolves: Vec::new(),
                 discussion: None,
+                conclusion: None,
                 broadcast: false,
             }))
         );
@@ -2508,6 +2540,7 @@ mod tests {
                 mentions: vec!["user:akiojin".into(), "agent:codex".into()],
                 resolves: Vec::new(),
                 discussion: None,
+                conclusion: None,
                 broadcast: false,
             }))
         );
@@ -2574,6 +2607,7 @@ mod tests {
                 ],
                 resolves: Vec::new(),
                 discussion: None,
+                conclusion: None,
                 broadcast: true,
             }))
         );
@@ -2609,6 +2643,7 @@ mod tests {
                 mentions: vec![],
                 resolves: Vec::new(),
                 discussion: None,
+                conclusion: None,
                 broadcast: false,
             }))
         );
@@ -2642,6 +2677,7 @@ mod tests {
                 mentions: vec![],
                 resolves: Vec::new(),
                 discussion: None,
+                conclusion: None,
                 broadcast: false,
             }))
         );
@@ -2688,6 +2724,7 @@ mod tests {
                 mentions: vec![],
                 resolves: Vec::new(),
                 discussion: None,
+                conclusion: None,
                 broadcast: false,
             })),
             &mut out,
@@ -2732,6 +2769,7 @@ mod tests {
                 mentions: vec!["user:akiojin".into(), "agent:codex".into()],
                 resolves: Vec::new(),
                 discussion: None,
+                conclusion: None,
                 broadcast: false,
             })),
             &mut out,
@@ -2789,6 +2827,7 @@ mod tests {
                 ],
                 resolves: Vec::new(),
                 discussion: None,
+                conclusion: None,
                 broadcast: true,
             }))
         );
@@ -2820,6 +2859,7 @@ mod tests {
                 ],
                 resolves: Vec::new(),
                 discussion: None,
+                conclusion: None,
                 broadcast: false,
             })),
             &mut out,
@@ -2865,6 +2905,7 @@ mod tests {
                 mentions: vec![],
                 resolves: Vec::new(),
                 discussion: None,
+                conclusion: None,
                 broadcast: true,
             })),
             &mut out,
@@ -2910,6 +2951,7 @@ mod tests {
                 mentions: vec![],
                 resolves: Vec::new(),
                 discussion: None,
+                conclusion: None,
                 broadcast: false,
             })),
             &mut out,
@@ -2974,6 +3016,7 @@ mod tests {
                 mentions: vec![],
                 resolves: Vec::new(),
                 discussion: None,
+                conclusion: None,
                 broadcast: false,
             })),
             &mut out,
@@ -3026,6 +3069,7 @@ mod tests {
                 mentions: vec![],
                 resolves: Vec::new(),
                 discussion: None,
+                conclusion: None,
                 broadcast: false,
             })),
             &mut String::new(),
@@ -3055,6 +3099,7 @@ mod tests {
                 mentions: vec![],
                 resolves: Vec::new(),
                 discussion: None,
+                conclusion: None,
                 broadcast: true,
             })),
             &mut String::new(),
@@ -3106,6 +3151,7 @@ mod tests {
                 mentions: vec![],
                 resolves: Vec::new(),
                 discussion: None,
+                conclusion: None,
                 broadcast: false,
             })),
             &mut out,
@@ -3177,6 +3223,7 @@ mod tests {
                 mentions: vec![],
                 resolves: Vec::new(),
                 discussion: None,
+                conclusion: None,
                 broadcast: true,
             })),
             &mut String::new(),
@@ -3263,6 +3310,7 @@ mod tests {
                 ],
                 resolves: Vec::new(),
                 discussion: None,
+                conclusion: None,
                 broadcast: false,
             })),
             &mut String::new(),
@@ -3327,6 +3375,7 @@ mod tests {
                 mentions: vec![],
                 resolves: Vec::new(),
                 discussion: None,
+                conclusion: None,
                 broadcast: false,
             })),
             &mut out,
@@ -3377,6 +3426,7 @@ mod tests {
                 mentions: vec![],
                 resolves: Vec::new(),
                 discussion: None,
+                conclusion: None,
                 broadcast: false,
             })),
             &mut out,
