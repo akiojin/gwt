@@ -3596,15 +3596,12 @@ export function createKnowledgeKanbanSurface({
             mounted = true;
           }
           const pendingIndexTarget = pendingIndexOpenTargetsByPreset.get(windowData.preset);
-          if (
-            pendingIndexTarget
-            && pendingIndexTarget.knowledgeKind === knowledgeKind
-          ) {
-            state.selectedNumber = pendingIndexTarget.number;
-            state.previewHidden = false;
-            pendingIndexOpenTargetsByPreset.delete(windowData.preset);
-          }
           mountIssueWindow(windowData.id, state, body);
+          if (pendingIndexTarget?.knowledgeKind === knowledgeKind) {
+            pendingIndexOpenTargetsByPreset.delete(windowData.preset);
+            // The list carries no detail, and need not hold the task.
+            requestKnowledgeDetail(windowData.id, knowledgeKind, pendingIndexTarget.number);
+          }
           send({ kind: "list_issue_monitor" });
           if (!state.loading && (!state.detail || knowledgeEntriesAreEmpty(state))) {
             requestKnowledgeBridge(

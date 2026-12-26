@@ -495,6 +495,20 @@ test("AC-050: the description is edited as GitHub holds it, and a refused save k
   assert.equal(page.sent.filter(message => message.kind === "edit_issue").length, 2);
 });
 
+test("a task opened before the Tasks screen was ever shown is read and shown", async t => {
+  const targets = new Map([["issue", { knowledgeKind: "issue", number: 900 }]]);
+  const page = await mount({ surface: { pendingIndexOpenTargetsByPreset: targets } });
+  t.after(page.close);
+  // The list need not hold the task, such as one that was closed.
+  page.show([issue(6)]);
+  const request = page.sent.find(message => message.kind === "select_knowledge_bridge_entry");
+  assert.equal(request?.number, 900);
+  page.surface.applyKnowledgeReceiveEvent({ kind: "knowledge_detail", id: "win-1", knowledge_kind: "issue", request_id: request.request_id,
+    detail: { number: 900, title: "Old task", state: "closed", labels: [], sections: [], related_works: [] } });
+  assert.equal(page.body.querySelector(".issue-detail-title").textContent, "Old task");
+  assert.equal(targets.size, 0);
+});
+
 test("AC-051: a similar open issue is offered before a second one is registered", async t => {
   const page = await edited(t);
   page.show([issue(6), { ...issue(7), title: "Export the board as Markdown" },
