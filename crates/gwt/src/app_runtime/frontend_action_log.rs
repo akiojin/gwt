@@ -1046,6 +1046,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         | FrontendEvent::LoadSessionHistory { .. }
         | FrontendEvent::LoadSessionWork { .. }
         | FrontendEvent::LoadTaskNotes { .. }
+        | FrontendEvent::LoadTaskTokens { .. }
         | FrontendEvent::LoadMergedChecks { .. }
         | FrontendEvent::LoadDecisionCounts { .. }
         | FrontendEvent::LoadPmOverview { .. }

@@ -117,6 +117,9 @@
 .task-talk__list > * { flex: none; }
 .task-talk__list > .text-button { align-self: center; }
 .task-talk__facts { flex: none; width: 18rem; padding: var(--space-4); border-inline-start: 1px solid var(--color-border); overflow-y: auto; }
+.task-talk__used { margin-top: var(--space-4); }
+.task-talk__used h2 { margin: 0 0 var(--space-1); color: var(--color-text-strong); font-size: var(--type-sm); font-weight: 600; }
+.task-talk__used p { margin: 0; color: var(--color-text-muted); font-size: var(--type-caption); }
 
 .task-talk__message { display: flex; gap: var(--space-2); }
 .task-talk__mark {

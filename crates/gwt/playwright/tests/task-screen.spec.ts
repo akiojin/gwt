@@ -224,6 +224,16 @@ for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 
       const facts = screen.locator(".task-talk__facts");
       await expect(facts).toContainText("Waiting for its turn since");
       await expect(facts).toContainText("every check slot of this computer is taken. It waits up to 5 minutes.");
+      const [asked] = (await sent(page)).filter(message => message.kind === "load_task_tokens");
+      expect(asked.issue_number).toBe(8231);
+      await page.evaluate(request_id => (window as any).__taskScreenEmit({ kind: "task_tokens", request_id, issue_number: 8231,
+        tokens: { input: 240_000, cached: 3_100_000, output: 52_000, conversations: 4, unknown: 1, restarts: 2, read_again: 62_000, agents: {} } }), asked.request_id);
+      const used = facts.getByRole("region", { name: "The whole task" });
+      await used.scrollIntoViewIfNeeded();
+      await expect(used).toContainText("240K in · 3.1M cached · 52K out");
+      await expect(used).toContainText("1 of 4 conversations used more than gwt can read.");
+      await photo(page, info, "task-tokens");
+      await facts.evaluate(node => { node.scrollTop = 0; });
       expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
       await photo(page, info, "task-check-waits");
       await page.evaluate(() => (window as any).__taskScreenAgent({ status: "stopped" }, [{ session_id: "session-mika", reason: "place_missing",
