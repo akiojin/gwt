@@ -215,6 +215,7 @@ test.describe("Themes", () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await issues.nth(0).scrollIntoViewIfNeeded();
     await page.screenshot({ path: info.outputPath("theme-tasks-390.png") });
+    await page.screenshot({ path: info.outputPath("theme-detail-390.png"), fullPage: true });
     await page.setViewportSize({ width: 1280, height: 720 });
 
     // A completed issue opens the same way as an open one.
