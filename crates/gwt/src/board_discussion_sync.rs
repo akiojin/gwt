@@ -244,29 +244,31 @@ fn save_state(root: &Path, state: &SyncState) -> Result<(), String> {
 }
 
 /// The copy of a post that may leave this machine. The hidden payload repeats
-/// the text, so it is masked together with what a reader sees.
-fn shared_copy(root: &Path, entry: &BoardEntry) -> BoardEntry {
-    let mask = |text: &str| gwt_core::feedback::mask_shared_text(text, root);
+/// the text, so every value of it is masked, not only what a reader sees.
+fn shared_copy(root: &Path, entry: &BoardEntry) -> Result<BoardEntry, String> {
+    fn mask(value: &mut serde_json::Value, root: &Path) {
+        match value {
+            serde_json::Value::String(text) => {
+                *text = gwt_core::feedback::mask_shared_text(text, root);
+            }
+            serde_json::Value::Array(items) => {
+                items.iter_mut().for_each(|item| mask(item, root));
+            }
+            serde_json::Value::Object(fields) => {
+                fields.values_mut().for_each(|field| mask(field, root));
+            }
+            _ => {}
+        }
+    }
     let mut entry = entry.clone();
     entry.body_html = None;
-    entry.body = mask(&entry.body);
-    entry.author = mask(&entry.author);
-    for text in [
-        &mut entry.title,
-        &mut entry.title_summary,
-        &mut entry.state,
-        &mut entry.origin_agent_name,
-    ]
-    .into_iter()
-    .flatten()
-    {
-        *text = mask(text);
-    }
-    entry
+    let mut value = serde_json::to_value(entry).map_err(|e| e.to_string())?;
+    mask(&mut value, root);
+    serde_json::from_value(value).map_err(|e| e.to_string())
 }
 
 fn encode_entry(root: &Path, entry: &BoardEntry) -> Result<String, String> {
-    let entry = shared_copy(root, entry);
+    let entry = shared_copy(root, entry)?;
     let json = serde_json::to_string(&entry).map_err(|e| e.to_string())?;
     let body = format!(
         "### {} — {}\n\n{}\n\n{MARKER}{json}\n-->",
@@ -298,8 +300,8 @@ fn decode_entry(body: &str) -> Option<BoardEntry> {
     Some(entry)
 }
 
-fn topic_title(root: &Path, entry: &BoardEntry) -> String {
-    let entry = shared_copy(root, entry);
+fn topic_title(root: &Path, entry: &BoardEntry) -> Result<String, String> {
+    let entry = shared_copy(root, entry)?;
     let owners = entry
         .related_owners
         .iter()
@@ -319,7 +321,7 @@ fn topic_title(root: &Path, entry: &BoardEntry) -> String {
     } else {
         format!("{owners}: {summary}")
     };
-    title.chars().take(100).collect()
+    Ok(title.chars().take(100).collect())
 }
 
 fn encode_root(
@@ -394,7 +396,7 @@ struct SharedReply {
 }
 
 fn encode_reply(root: &Path, entry: &BoardEntry, root_id: &str) -> Result<String, String> {
-    let entry = shared_copy(root, entry);
+    let entry = shared_copy(root, entry)?;
     let reply = SharedReply {
         root_id: root_id.into(),
         entry,
@@ -598,15 +600,17 @@ fn synchronize(
             caught_up = false;
             break;
         }
-        let body = match encode_root(root, entry, &state.binding) {
-            Ok(body) => body,
+        let encoded = topic_title(root, entry)
+            .and_then(|title| Ok((title, encode_root(root, entry, &state.binding)?)));
+        let (title, body) = match encoded {
+            Ok(encoded) => encoded,
             Err(error) => {
                 state.last_error = Some(error);
                 continue;
             }
         };
         let discussion = remote
-            .create(&state.binding.category, &topic_title(root, entry), &body)
+            .create(&state.binding.category, &title, &body)
             .map_err(|e| e.to_string())?;
         state.topics.insert(
             entry.id.clone(),
@@ -1062,6 +1066,42 @@ mod tests {
         synchronize(root.path(), &mut again, &remote).unwrap();
         assert_eq!(remote.topics.borrow()[0].comments.len(), 1);
         assert_eq!(again.received, 0);
+    }
+
+    #[test]
+    fn no_field_of_a_post_takes_a_private_value_along() {
+        let root = tempfile::tempdir().unwrap();
+        let secret = format!("ghp_{}", "c3".repeat(18));
+        let private = || secret.clone();
+        let mut entry = post(root.path(), BoardEntryKind::Decision, "body");
+        entry.parent_id = Some(private());
+        entry.resolves_entry_ids = vec![private()];
+        entry.related_topics = vec![private()];
+        entry.related_owners = vec![private(), "4833".into()];
+        entry.target_owners = vec![private()];
+        entry.audience = vec![private()];
+        entry.origin_branch = Some(private());
+        entry.mentions = vec![coordination::BoardMention::new(
+            coordination::BoardMentionTargetKind::Agent,
+            private(),
+        )];
+        let mut before = entry.clone();
+        let reply = encode_reply(root.path(), &entry, "root").unwrap();
+        assert!(!reply.contains(&secret), "{reply}");
+        entry.parent_id = None;
+        let topic = encode_root(root.path(), &entry, &state().binding).unwrap();
+        assert!(!topic.contains(&secret), "{topic}");
+
+        // What is not private arrives as it was.
+        let sent = shared_copy(root.path(), &before).unwrap();
+        assert_eq!(sent.id, before.id);
+        assert_eq!(sent.created_at, before.created_at);
+        assert_eq!(sent.related_owners[1], "4833");
+        before.related_owners.remove(0);
+        assert_eq!(
+            topic_title(root.path(), &before).unwrap(),
+            "Issue #4833: body"
+        );
     }
 
     #[test]

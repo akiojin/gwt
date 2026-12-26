@@ -1,4 +1,6 @@
 //! docker-devcontainer-ui FR-030 to FR-032: from the page's request to its reply.
+//! The `docker` of these tests is a shell script.
+#![cfg(unix)]
 
 use super::*;
 
@@ -39,7 +41,6 @@ fn ask(
 
 /// Only agents that work in a container of this project count, and the service
 /// is read from their record.
-#[cfg(unix)]
 #[test]
 fn a_stop_names_the_agent_that_works_in_the_container() {
     use std::os::unix::fs::PermissionsExt;
