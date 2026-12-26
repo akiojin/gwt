@@ -129,7 +129,7 @@ pub enum MobileProjectRequest {
         project: ProjectKey,
         reply: mpsc::Sender<MobileProjectView>,
     },
-    Ask(MobileAskRequest),
+    Ask(Box<MobileAskRequest>),
 }
 
 impl std::fmt::Debug for MobileProjectRequest {

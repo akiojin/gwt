@@ -880,7 +880,7 @@ pub enum MobileInbound {
     /// Send the Project's talk, questions and tasks from now on.
     ProjectOpen,
     /// Hand to the runtime, which repeats the authorization check.
-    ProjectAsk(MobileAskRequest),
+    ProjectAsk(Box<MobileAskRequest>),
     /// Queue for the Host input path. Its sequence is consumed only by the
     /// final dispatch, which repeats every authorization check.
     TerminalInput(MobileInputRequest),
@@ -926,7 +926,7 @@ pub fn admit_command(
                 MobileCommand::SnapshotResync => Some(MobileInbound::SnapshotResync),
                 MobileCommand::ProjectOpen => Some(MobileInbound::ProjectOpen),
                 MobileCommand::ProjectAsk { id, ask } => {
-                    Some(MobileInbound::ProjectAsk(MobileAskRequest {
+                    Some(MobileInbound::ProjectAsk(Box::new(MobileAskRequest {
                         access: MobileAccess {
                             connection: connection.clone(),
                             peer: binding.clone(),
@@ -935,7 +935,7 @@ pub fn admit_command(
                         client_id: client_id.to_owned(),
                         id,
                         ask,
-                    }))
+                    })))
                 }
                 MobileCommand::AuthProof {
                     challenge_id,
@@ -1035,6 +1035,7 @@ pub struct MobileResync {
 /// admitted ask, and every few seconds for the Project's talk, questions and
 /// tasks once the phone asked for them. On return the client is unregistered
 /// and the peer closed.
+#[allow(clippy::too_many_arguments)]
 pub async fn drive_peer(
     session: MobileSession,
     hub: ClientHub,

@@ -54,7 +54,7 @@ impl AppRuntime {
                     client_id,
                     id,
                     ask,
-                } = request;
+                } = *request;
                 let authority = self.mobile_host.authorization().clone();
                 let project = access.project().clone();
                 self.carry_out_ask(&project, client_id, id, ask, move || {
