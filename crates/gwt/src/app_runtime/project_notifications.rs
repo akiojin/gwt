@@ -4,8 +4,10 @@ use std::path::Path;
 use std::sync::{atomic::AtomicBool, Arc};
 use std::time::Instant;
 
+use gwt::notices::{NoticeAction, NoticeAgent, NoticeSignal};
 use gwt::project_notifications::{NotificationCategory, NotificationDelivery, NotificationIntent};
 use gwt_config::{NotificationsConfig, Settings};
+use gwt_core::timestamp::UtcTimestamp;
 
 use super::{
     AppRuntime, BackendEvent, ClientHub, DispatchTarget, OutboundEvent, WindowProcessStatus,
@@ -176,6 +178,8 @@ impl AppRuntime {
         self.retain_notification_projects();
         let mut events = self.refresh_project_aggregates();
         events.extend(self.side_list_change());
+        self.observe_notices(clients.take_notice_signals());
+        events.extend(self.notice_change());
         let mut native = Vec::new();
         let mut settings = None;
         for intent in self.notification_coordinator.drain_intents() {
@@ -234,6 +238,59 @@ impl AppRuntime {
             }
         }
         (events, native)
+    }
+
+    fn observe_notices(&mut self, signals: Vec<NoticeSignal>) {
+        if signals.is_empty() {
+            return;
+        }
+        let now = UtcTimestamp::now();
+        let mut notices = std::mem::take(&mut self.notices);
+        for signal in signals {
+            notices.observe(signal, now, |window_id| {
+                let window = self
+                    .window_lookup
+                    .get(window_id)
+                    .and_then(|address| self.addressed_window(address))
+                    .filter(|window| window.preset.is_agent_terminal())?;
+                Some(NoticeAgent {
+                    name: window.purpose_title.as_deref().unwrap_or(&window.title),
+                    issue_number: window.linked_issue_number,
+                })
+            });
+        }
+        self.notices = notices;
+    }
+
+    fn listed_project_keys(&self) -> Vec<String> {
+        self.listed_tabs()
+            .filter_map(|tab| self.project_key_for_tab(&tab.id))
+            .map(ToString::to_string)
+            .collect()
+    }
+
+    /// The change since the last one, for every page: each has a Hub
+    /// connection of its own. Runs with the aggregates' paced refresh.
+    fn notice_change(&mut self) -> Option<OutboundEvent> {
+        let projects = self.listed_project_keys();
+        let change = self.notices.change(projects)?;
+        Some(OutboundEvent::hub(change.into()))
+    }
+
+    pub(super) fn notice_list_reply(&mut self, client_id: &str) -> OutboundEvent {
+        let projects = self.listed_project_keys();
+        let list = self.notices.whole_for_new_page(|| projects);
+        OutboundEvent::reply(client_id, list.into())
+    }
+
+    /// A person read or dismissed rows; every page hears it at once.
+    pub(crate) fn mark_notices(
+        &mut self,
+        ids: &[String],
+        action: NoticeAction,
+    ) -> Vec<OutboundEvent> {
+        self.notices.apply(ids, action);
+        self.notice_change().into_iter().collect()
     }
 
     /// Answers a page's question about this computer's own permission, asking

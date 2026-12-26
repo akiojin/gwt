@@ -206,7 +206,7 @@ fn git_command_root(repo_path: &Path) -> std::io::Result<std::path::PathBuf> {
         .map_err(|error| std::io::Error::other(error.to_string()))
 }
 
-fn adapt_branch_inventory(branches: Vec<gwt_git::Branch>) -> Vec<BranchListEntry> {
+pub(crate) fn adapt_branch_inventory(branches: Vec<gwt_git::Branch>) -> Vec<BranchListEntry> {
     let remote_base_branch_ranks = remote_base_branch_ranks(&branches);
     let mut entries: Vec<BranchListEntry> = branches
         .into_iter()
@@ -662,6 +662,7 @@ mod tests {
             ahead: 0,
             behind: 0,
             last_commit_date: last_commit_date.map(ToString::to_string),
+            last_commit_author: None,
         }
     }
 

@@ -28,7 +28,7 @@ test("Settings opens on General with the machine tabs first, then tools and the 
     ["Custom Agents", "Agent Backends", "Usage & Limits"],
     ["This project", "Team"],
   ]);
-  assert.match(body.querySelector('[data-settings-scope="project"]').textContent, /Project settings · Project A/);
+  assert.deepEqual([...body.querySelectorAll(".settings-tab-group[hidden]")].map(group => group.dataset.settingsScope), ["project"]);
   const shown = () => [...body.querySelectorAll('[role="tabpanel"]')]
     .filter(section => !section.classList.contains("hidden")).map(section => section.dataset.settingsPanel);
   const selected = () => [...body.querySelectorAll('[role="tab"][aria-selected="true"]')].map(tab => tab.dataset.settingsTab);
@@ -45,10 +45,10 @@ test("every machine setting has one place", () => {
   surface.applySystemSettingsEvent({ kind: "system_settings", agent_resource: { preset: "custom" } });
   show(body);
   const titles = id => rowTitles(panel(body, id));
-  assert.deepEqual(titles("general"), ["Theme", "Output Language", "Terminal shell", "Settings folder",
-    "Auto-apply updates", "Keyboard shortcuts", "Review first-run setup", "GitHub", "Git", "Agent tools"]);
+  assert.deepEqual(titles("general"), ["Theme", "Output Language", "When gwt opens", "Terminal shell", "Settings folder",
+    "Auto-apply updates", "Keyboard shortcuts", "How to use gwt", "Report a gwt bug", "Review first-run setup", "GitHub", "Git", "Agent tools"]);
   assert.deepEqual(titles("pm"), []);
-  assert.deepEqual(titles("work"), ["Tasks at once", "Do less while this computer is busy", "Speed", "Use speeds that cost extra", "Isolate agent process trees", "Resource preset", "Agent process priority",
+  assert.deepEqual(titles("work"), ["Tasks at once", "Do less while this computer is busy", "Speed", "Use speeds that cost extra", "Folders of finished tasks", "Isolate agent process trees", "Resource preset", "Agent process priority",
     "CPU limit per agent (%, Windows)", "Build parallelism per agent (jobs)", "Trust gwt-managed Codex hooks"]);
   assert.deepEqual(titles("board"), ["Stored in"]);
   assert.deepEqual(titles("metrics"), ["Always-on measurement", "Keep measurements for"]);
@@ -315,6 +315,32 @@ test("one speed for this computer, and paying for one is asked apart", () => {
 });
 
 // core/work-slots FR-004 and FR-005: one number and one switch for this computer.
+// worktree-cleanup FR-022.
+test("cleaning up by itself is asked first, and the other choices are saved at once", async () => {
+  const { surface, body, show, sent } = createSettings();
+  show(body);
+  const select = machine(body, "cleanup"), ask = () => machine(body, "cleanup-ask");
+  const button = name => [...ask().querySelectorAll("button")].find(item => item.textContent === name);
+  assert.equal(select.disabled, true);
+  surface.applyMachineSettings(MACHINE);
+  assert.deepEqual([select.disabled, chosen(select), ask()], [false, "off", null]);
+  const saved = () => sent.filter(message => message.kind === "update_machine_settings");
+  choose(select, "auto");
+  await settle();
+  assert.match(ask().textContent, /already finished are left alone/);
+  button("Cancel").click();
+  await settle();
+  assert.deepEqual([saved(), chosen(select), ask()], [[], "off", null]);
+  choose(select, "auto");
+  await settle();
+  button("Turn on").click();
+  await settle();
+  assert.deepEqual([saved(), chosen(select), ask()], [[{ kind: "update_machine_settings", worktree_cleanup: "auto" }], "auto", null]);
+  surface.applyMachineSettings({ ...MACHINE, worktree_cleanup: "auto" });
+  choose(select, "propose");
+  assert.deepEqual(saved().at(-1), { kind: "update_machine_settings", worktree_cleanup: "propose" });
+});
+
 test("how many tasks run at once is one number and one switch", async () => {
   const { surface, show, body, window, sent } = createSettings();
   show(body);
@@ -563,4 +589,18 @@ test("app.js consumes #about hash by opening the About GWT version surface", () 
     /releaseNotesWindow\.openAbout\(versionState\.current\s*\|\|\s*null\)/,
     "expected #about to open the About GWT version surface",
   );
+});
+
+test("what gwt shows when it opens is Home until the last screen is chosen", () => {
+  const { surface, show, body, sent, flush } = createSettings();
+  show(body);
+  assert.equal(machine(body, "open-screen").disabled, true, "not known yet");
+  surface.applyMachineSettings(MACHINE);
+  flush();
+  assert.equal(chosen(machine(body, "open-screen")), "home");
+  choose(machine(body, "open-screen"), "last");
+  assert.deepEqual(sent.at(-1), { kind: "update_machine_settings", open_screen: "last" });
+  surface.applyMachineSettings({ ...MACHINE, open_screen: "last" });
+  flush();
+  assert.equal(chosen(machine(body, "open-screen")), "last");
 });

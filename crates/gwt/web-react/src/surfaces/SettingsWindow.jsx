@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef } from "react";
+import { SettingsLink } from "../components/SettingsControls.jsx";
 import { Help } from "../components/SettingsRow.jsx";
 import { MountPoint } from "../hosts/MountPoint.jsx";
 import { revealSection, revealTab } from "../hosts/settings-section.js";
@@ -11,27 +12,34 @@ import { AgentBackends, CustomAgents } from "./SettingsTools.jsx";
 
 const selectState = state => state;
 
-// SPEC settings-and-profiles FR-024: the tabs of Settings, in this order. The
-// first group is this computer; the others stay reachable here until their own
-// screens replace them.
+// SPEC settings-and-profiles FR-024: the tabs of the two screens, in this
+// order. The agents' tools stay with this computer until their own screens
+// replace them.
 const GROUPS = [
-  { scope: "machine", sections: [
+  { scope: "machine", screen: "machine", sections: [
     ["general", "General", SettingsGeneral],
-    ["pm", "PM", ({ mounts }) => <MountPoint mount={mounts.projectManager} />],
+    ["pm", "PM", ({ active, mounts }) => <>
+      <MountPoint mount={mounts.pmOverview} active={active} />
+      <MountPoint mount={mounts.projectManager} />
+      <MountPoint mount={mounts.standingEverywhere} active={active} />
+    </>],
     ["work", "Work", SettingsWork],
     // Nothing of an environment variable is read before the tab opens.
-    ["environment", "Environment variables", ({ active, mounts }) => <MountPoint className="react-island" mount={mounts.environmentSets} active={active} keep />],
+    ["environment", "Environment variables", ({ active, project, actions, mounts }) => <>
+      {project.root ? <Help>Which set a project passes to its tasks is chosen in <SettingsLink section="issues" actions={actions}>Project settings</SettingsLink>.</Help> : null}
+      <MountPoint className="react-island" mount={mounts.environmentSets} active={active} keep />
+    </>],
     ["board", "Notifications & messages", SettingsBoard],
     ["metrics", "Measurement", SettingsMeasurement],
     ["system", "System", SettingsSystem],
   ] },
-  { scope: "tools", label: "Agents and tools", sections: [
+  { scope: "tools", screen: "machine", label: "Agents and tools", sections: [
     // Built-in backend profiles stay apart from External CLI agents (FR-099).
     ["custom-agents", "Custom Agents", CustomAgents],
     ["agent-backends", "Agent Backends", AgentBackends],
     ["usage", "Usage & Limits", ({ mounts }) => <MountPoint className="react-island" mount={mounts.usage} />],
   ] },
-  { scope: "project", sections: [
+  { scope: "project", screen: "project", sections: [
     ["issues", "This project", SettingsProject],
     ["team", "Team", ({ active, project, mounts }) => (project.root
       ? <MountPoint className="react-island" mount={mounts.team} active={active} /> : <Help>Open a project first.</Help>)],
@@ -43,22 +51,33 @@ function SaveStatus({ store }) {
   return <p className="settings-status settings-save-status" data-role="system-settings-status" role="status" data-kind={statusKind || undefined}>{statusMessage || ""}</p>;
 }
 
-// The settings of this computer, of the agents' tools and of the open project.
-// Every panel is there from the start; the section that is open shows.
-export function SettingsWindow({ windowId, title, project, surfaceOwner, section: sections, stores, actions, ...shared }) {
-  const { target, focus } = useStoreSelector(sections, selectState);
+// FR-038: what the screen applies to, and the way to the other one.
+function Heading({ screen, project, actions }) {
+  const other = text => <button type="button" className="text-button" data-settings-switch="" onClick={() => actions.openScreen(screen === "project" ? "machine" : "project")}>{text}</button>;
+  return <header className="settings-toolbar">
+    <h2 className="settings-heading">{screen === "project" ? "Project settings" : "gwt settings"}</h2>
+    {screen === "project"
+      ? <p className="settings-scope">These apply only to <b>{project.name}</b>. {other("gwt settings")}</p>
+      : <p className="settings-scope">These apply to every project on this computer. {project.root ? other("Project settings") : null}</p>}
+  </header>;
+}
+
+// The settings of this computer, or those of the open project. Every panel is
+// there from the start; the section that is open shows.
+export function SettingsWindow({ windowId, project, surfaceOwner, section: sections, stores, actions, ...shared }) {
+  const { target, screen, focus } = useStoreSelector(sections, selectState);
   const root = useRef(null), scroller = useRef(null), panel = useRef(null), tab = useRef(null);
   useControlExplanations(root, `settings-control-explanation-${windowId}`);
   useLayoutEffect(() => revealTab(tab.current), [target, focus]);
   useLayoutEffect(() => { if (focus) revealSection(panel.current, surfaceOwner === "pm" ? scroller.current : null); }, [focus]);
   const tabId = id => `settings-${windowId}-tab-${id}`, panelId = id => `settings-${windowId}-panel-${id}`;
   return (
-    <div ref={root} className="settings-root" data-settings-section={target} onMouseDown={actions.pressed}>
-      <header className="settings-toolbar"><h2 className="settings-heading">{title}</h2></header>
+    <div ref={root} className="settings-root" data-settings-section={target} data-settings-screen={screen} onMouseDown={actions.pressed}>
+      <Heading screen={screen} project={project} actions={actions} />
       <div className="settings-layout">
         <nav className="settings-tabs" role="tablist" aria-label="Settings sections">
-          {GROUPS.map(({ scope, label = scope === "project" ? `Project settings · ${project.name}` : null, sections: entries }) => (
-            <div key={scope} className="settings-tab-group" role="presentation" data-settings-scope={scope}>
+          {GROUPS.map(({ scope, screen: place, label, sections: entries }) => (
+            <div key={scope} className="settings-tab-group" role="presentation" data-settings-scope={scope} hidden={place !== screen}>
               {label ? <span className="settings-label">{label}</span> : null}
               {entries.map(([id, text]) => (
                 <button key={id} ref={id === target ? tab : undefined} type="button" role="tab" id={tabId(id)} className={`settings-tab${id === target ? " active" : ""}`}

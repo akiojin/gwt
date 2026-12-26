@@ -27,11 +27,15 @@ node_check crates/gwt/web/project-chat.js
 node_check crates/gwt/web/task-conversation.js
 node_check crates/gwt/web/task-screen.js
 node_check crates/gwt/web/task-sessions.js
+node_check crates/gwt/web/task-answers.js
+node_check crates/gwt/web/composer-files.js
 node_check crates/gwt/web/side-list.js
+node_check crates/gwt/web/all-notices.js
 node_check crates/gwt/web/tasks-view.js
 node_check crates/gwt/web/finished-work.js
 node_check crates/gwt/web/needs-you.js
 node_check crates/gwt/web/chat-notices.js
+node_check crates/gwt/web/pm-notices.js
 node_check crates/gwt/web/first-run-setup.js
 node_check crates/gwt/web/project-specs.js
 node_check crates/gwt/web/project-themes.js
@@ -45,6 +49,7 @@ node_check crates/gwt/web/issue-other-surface.js
 node_check crates/gwt/web/theme-manager.js
 node_check crates/gwt/web/theme-toggle.js
 node_check crates/gwt/web/hotkey.js
+node_check crates/gwt/web/shortcuts.js
 node_check crates/gwt/web/operator-shell.js
 node_check crates/gwt/web/focus-trap.js
 node_check crates/gwt/web/update-cta.js
@@ -60,8 +65,10 @@ node_check crates/gwt/web/ui-trace-wiring.js
 node_check crates/gwt/web/close-project-confirm-modal.js
 node_check crates/gwt/web/release-notes-window.js
 node_check crates/gwt/web/bug-report.js
+node_check crates/gwt/web/guide.js
 node_check crates/gwt/web/developer-mode.js
 node_check crates/gwt/web/team-settings.js
+node_check crates/gwt/web/pm-overview.js
 node_check crates/gwt/web/provider-usage-surface.js
 node_check crates/gwt/web/terminal-attachments.js
 node_check crates/gwt/web/project-index-search-surface.js
