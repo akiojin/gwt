@@ -137,7 +137,7 @@ function SetupChecks({ store, actions }) {
       <code className="settings-value" data-setup-part="github-command" hidden={!github.command}>{github.command || ""}</code>
     </>}>
       <SettingsButton data-setup-part="github-terminal" hidden={!github.command} onClick={actions.openTerminal}>Open a terminal</SettingsButton>
-      <SettingsButton data-setup-part="check" aria-label="Check what gwt uses again" disabled={pending} onClick={() => actions.checkSetup()}>
+      <SettingsButton data-setup-part="check" aria-label={`${pending ? "Checking…" : "Check again"} What gwt uses`} disabled={pending} onClick={() => actions.checkSetup()}>
         {pending ? "Checking…" : "Check again"}</SettingsButton>
     </SettingsRow>
     <GitIdentity git={find("git")} found={read(find("git"))} pending={pending} error={error} onSave={actions.checkSetup} />

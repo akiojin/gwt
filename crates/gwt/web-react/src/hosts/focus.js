@@ -34,7 +34,7 @@ export function focusWhenShown(document, selector, { tries = 40, wait = run => s
     const field = document.querySelector(selector);
     if (field && (field.checkVisibility?.() ?? true)) { field.focus(); return; }
     const now = document.activeElement;
-    if (left && (now === before || !now || now === document.body)) wait(() => attempt(left - 1));
+    if (left && (now === before || !now || now === document.body || now.localName === "main")) wait(() => attempt(left - 1));
   };
   attempt(tries);
 }

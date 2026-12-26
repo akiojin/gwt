@@ -9,7 +9,7 @@ import { SessionFacts } from "../components/SessionFacts.jsx";
 import { AttachButton, ComposerFiles, SentFiles } from "../components/ComposerFiles.jsx";
 import { MergedChecks } from "../components/MergedChecks.jsx";
 import { NoteReply } from "../components/NoteReply.jsx";
-import { focusAtEnd } from "../hosts/focus.js";
+import { focusAtEnd, focusElement } from "../hosts/focus.js";
 import { sendsOnEnter } from "../hosts/keys.js";
 import { Answer } from "./NeedsYou.jsx";
 import { localTimeLabel, relativeTimeLabel } from "./time-labels.js";
@@ -259,7 +259,8 @@ function Stop({ session, number, actions, onClose }) {
     actions.stop({ how, next, ...(next === "hold" && reason.trim() ? { reason: reason.trim() } : {}) });
   };
   return (
-    <form className="task-talk__stop" aria-label={number ? `Stop task #${number}?` : `Stop ${session.name}?`} onSubmit={confirm}>
+    <form className="task-talk__stop" aria-label={number ? `Stop task #${number}?` : `Stop ${session.name}?`} onSubmit={confirm}
+      onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); onClose(); } }}>
       <p>{number ? `Stop task #${number}?` : `Stop ${session.name}?`} The conversation stays, so it can go on later.</p>
       {number ? <>
         <Choices legend="How" name="stop-how" options={HOW} value={how} onChange={setHow} />
@@ -469,6 +470,7 @@ export function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal,
   const [facts, setFacts] = useState(false);
   const [stopping, setStopping] = useState(null);
   const root = useRef(null);
+  const stopButton = useRef(null);
   // A text that was begun in the terminal goes on in the box.
   useEffect(() => { if (view?.writing) focusAtEnd(root.current?.querySelector(".task-talk__composer textarea")); }, [view?.key, view?.writing]);
   useEffect(() => { if (facts && view?.number) actions.readTokens?.(); }, [facts, view?.key]);
@@ -485,13 +487,13 @@ export function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal,
           {view.number && actions.openIssue ? <button type="button" data-action="open-issue" aria-pressed={false} title={`Description, progress and comments of #${view.number}`} onClick={actions.openIssue}>Issue</button> : null}
         </div> : null}
         {selected?.facts?.length ? <button type="button" className="text-button" data-action="facts" aria-expanded={facts} onClick={() => setFacts(!facts)}>Session</button> : null}
-        {selected?.running && selected.windowId && !["saving", "not_saved"].includes(view.stop?.state) ? <button type="button" className="text-button" data-action="stop" aria-expanded={stopping === selected.id}
+        {selected?.running && selected.windowId && !["saving", "not_saved"].includes(view.stop?.state) ? <button type="button" className="text-button" data-action="stop" ref={stopButton} aria-expanded={stopping === selected.id}
           onClick={() => setStopping(selected.id)}>Stop…</button> : null}
       </header>
       <Glance view={view} actions={actions} />
       {view.followUp ? null : <Progress session={selected} />}
       {view.stop && (view.stop.line || view.stop.busy || view.stop.error) ? <StopState stop={view.stop} actions={actions} /> : null}
-      {selected?.running && stopping === selected.id ? <Stop key={selected.id} session={selected} number={view.number} actions={actions} onClose={() => setStopping(null)} /> : null}
+      {selected?.running && stopping === selected.id ? <Stop key={selected.id} session={selected} number={view.number} actions={actions} onClose={() => { focusElement(stopButton.current); setStopping(null); }} /> : null}
       {view.sessions.length > 1 ? <div className="task-talk__agents" role="group" aria-label="Agents on this task">{view.sessions.map(session => (
         <button type="button" key={session.id} data-session={session.id} aria-pressed={session.id === selected.id} onClick={() => actions.select(session.id)}>
           <b>{session.name}</b>

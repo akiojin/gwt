@@ -1,3 +1,5 @@
+import { focusWithoutScroll } from "./focus.js";
+
 // What a page shows outside its body: the colors on the root element and the
 // icon on the browser tab. Neither belongs to a surface.
 export function setDocumentTheme(document, theme) {
@@ -31,6 +33,38 @@ export function setPageIcon(document, href, data = {}) {
   Object.assign(icon.dataset, data);
   if (href.startsWith("data:image/svg+xml")) icon.type = "image/svg+xml";
   icon.setAttribute("href", href);
+}
+
+// The part of a page that its screens change in (index.html, createPageMain).
+const mainOf = document => document.querySelector("main");
+
+// Past the header and the navigation, for somebody who goes through a page by keys.
+export function focusMain(document) {
+  const main = mainOf(document);
+  if (!main) return;
+  main.tabIndex = -1;
+  focusWithoutScroll(main);
+}
+
+// Which screen it holds now, for a reader that lands on it.
+export function nameMain(document, name) {
+  mainOf(document)?.setAttribute("aria-label", name);
+}
+
+// Another screen has come. What was pressed often went with the old one, and
+// the next Tab would start over at the top of the page: the new screen takes
+// the keyboard then. Whatever took it already keeps it.
+export function keepKeyboardOnScreen(document, wait = run => setTimeout(run, 60)) {
+  wait(() => {
+    const { activeElement: now, body } = document;
+    if (now && now !== body && (now.checkVisibility?.() ?? true)) return;
+    focusMain(document);
+  });
+}
+
+// What stands under a cover cannot be reached by keys either.
+export function setCovered(element, covered) {
+  element?.toggleAttribute("inert", covered);
 }
 
 // The main part of a page whose views come and go inside it.

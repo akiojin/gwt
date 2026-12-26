@@ -29,7 +29,7 @@ export { restoreScrollAnchor, scrollIntoCenter, scrollToEnd, setScrollTop } from
 export { chooseFiles } from "../hosts/file-input.js";
 export { focusTerminal, moveTerminal, setPaneHidden, writeTerminal } from "../hosts/terminal.js";
 export { copyThroughSelection } from "../hosts/clipboard.js";
-export { createCanvas, createDialogShell, createPageMain, focusPage, loadPageModule, markPageRoute, markPageView, replacePage, setDocumentTheme, setNavigationHidden, setPageIcon } from "../hosts/page.js";
+export { createCanvas, createDialogShell, createPageMain, focusPage, keepKeyboardOnScreen, loadPageModule, markPageRoute, markPageView, nameMain, replacePage, setCovered, setDocumentTheme, setNavigationHidden, setPageIcon } from "../hosts/page.js";
 import { BugReport } from "../surfaces/BugReport.jsx";
 import { ReleaseNotesWindow } from "../surfaces/ReleaseNotesWindow.jsx";
 import { WorkspaceWindow } from "../surfaces/WorkspaceWindow.jsx";

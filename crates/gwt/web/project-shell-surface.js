@@ -3,7 +3,7 @@
 import { renderMigrationModal as renderMigrationModalView } from "/migration-modal.js";
 import { createFolderPickerController } from "/folder-picker.js";
 import { createUiStateStore } from "/ui-state-store.js";
-import { mountIsland } from "/react/islands.js";
+import { mountIsland, setCovered } from "/react/islands.js";
 
 function shouldTriggerOpenFolderHotkey(event, { modalOpen = false } = {}) {
   const target = event?.target;
@@ -218,6 +218,8 @@ export function createProjectShellSurface({
       // SPEC-2013 Phase 8: the standalone Open Project split-button was retired.
       // Projects are added on the Hub's own screen (HUB_OPEN_URL_PATH).
       let entryIsland = null;
+      const unsubscribeEntry = entryModel.subscribe(state => Boolean(state.shown || state.setup),
+        covered => setCovered(document.getElementById("split-surfaces"), covered));
       function installProjectShellChrome() {
         entryIsland = mountIsland("project-entry", document.getElementById("project-entry"), {
           store: entryModel, onAdd: onAddProject,
@@ -243,7 +245,7 @@ export function createProjectShellSurface({
         if (state !== renderedMigrationSnapshot) renderMigrationModal();
       });
       return {
-        dispose() { unsubscribeMigration(); unsubscribeMigrationFrame(); folderPicker.dispose(); entryIsland?.unmount(); entryModel.dispose(); },
+        dispose() { unsubscribeEntry(); unsubscribeMigration(); unsubscribeMigrationFrame(); folderPicker.dispose(); entryIsland?.unmount(); entryModel.dispose(); },
         renderProjectPicker,
         renderProjectOnboarding,
         applyPickerReceiveEvent,

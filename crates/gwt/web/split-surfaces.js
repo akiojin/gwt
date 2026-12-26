@@ -1,4 +1,4 @@
-import { mountIsland, parkLiveView, showLiveView } from "./react/islands.js";
+import { keepKeyboardOnScreen, mountIsland, nameMain, parkLiveView, showLiveView } from "./react/islands.js";
 import { surfaceForWindow } from "./surface-rail.js";
 
 const SURFACES = { chat: "PM", needs: "Needs you", themes: "Themes", task: "Task", issues: "Tasks", agent: "Agent", agents: "Agent history", specs: "Specs", settings: "Settings", environments: "Environments", branches: "Branches", updates: "gwt updates", notifications: "Notifications" };
@@ -75,6 +75,7 @@ export function createSplitSurfaces({
     const missing = !HOSTED.includes(active) && !data;
     // The agent on screen has gone, and none can be opened in its place.
     if (missing && active === "agent" && isRead(catalog)) return void show("issues");
+    nameMain(document, SURFACES[active]);
     draw({
       surface: active, catalogVersion: catalog.version,
       message: !missing ? "" : active === "pm" ? "PM is not running. Open PM from App tools." : `Opening ${SURFACES[active]}…`,
@@ -106,9 +107,11 @@ export function createSplitSurfaces({
 
   function show(surface) {
     if (!SURFACES[surface]) return false;
+    const before = active;
     active = surface;
     activeWindowId = null;
     sync();
+    if (before && before !== surface) keepKeyboardOnScreen(document);
     return true;
   }
 
@@ -116,9 +119,11 @@ export function createSplitSurfaces({
     const data = getWindows(windowCatalogModel.read().catalog).find(data => data.id === id);
     const surface = surfaceForWindow(data);
     if (!surface) return false;
+    const before = active;
     active = surface;
     activeWindowId = HOSTED.includes(surface) ? null : id;
     sync();
+    if (before && before !== surface) keepKeyboardOnScreen(document);
     return true;
   }
 

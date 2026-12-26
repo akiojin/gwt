@@ -842,7 +842,7 @@ function IssueAction({ action, onRun, menuItem = false }) {
 function IssueMenu({ number, actions, onRun }) {
   if (!actions.length) return null;
   const more = `More actions for task #${number}`;
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("details", { className: "knowledge-row-menu", children: [
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("details", { className: "knowledge-row-menu", onToggle: import_disclosure.enterDisclosureMenu, onKeyDown: import_disclosure.disclosureMenuKey, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("summary", { className: "icon-button knowledge-row-menu-trigger", "aria-label": more, title: more, children: "⋯" }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "knowledge-row-menu-list", role: "menu", children: actions.map((action) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(IssueAction, { action, onRun, menuItem: true }, action.id)) })
   ] });
@@ -2059,12 +2059,31 @@ function createFocusTrap(container, options = {}) {
 define("src/hosts/disclosure.js", (module, require) => {
 var disclosure_exports = {};
 __export(disclosure_exports, {
-  closeDisclosure: () => closeDisclosure
+  closeDisclosure: () => closeDisclosure,
+  disclosureMenuKey: () => disclosureMenuKey,
+  enterDisclosureMenu: () => enterDisclosureMenu
 });
 module.exports = __toCommonJS(disclosure_exports);
+var import_useMenu = require("src/hosts/useMenu.js");
+const summaryOf = (details) => details.querySelector(":scope > summary");
 function closeDisclosure(inside) {
   const details = inside?.closest("details");
-  if (details) details.open = false;
+  if (!details) return;
+  if (details.contains(details.ownerDocument.activeElement)) summaryOf(details)?.focus();
+  details.open = false;
+}
+function enterDisclosureMenu({ currentTarget: details }) {
+  if (details.open && details.ownerDocument.activeElement === summaryOf(details)) (0, import_useMenu.firstMenuItem)(details)?.focus();
+}
+function disclosureMenuKey(event) {
+  const details = event.currentTarget;
+  if (!details.open) return;
+  if (event.key !== "Escape" && event.key !== "Tab") {
+    (0, import_useMenu.moveInMenu)(event, details);
+    return;
+  }
+  if (event.key === "Escape") event.stopPropagation();
+  closeDisclosure(details.querySelector('[role="menu"]'));
 }
 });
 
@@ -2134,7 +2153,7 @@ function focusWhenShown(document, selector, { tries = 40, wait = (run) => setTim
       return;
     }
     const now = document.activeElement;
-    if (left && (now === before || !now || now === document.body)) wait(() => attempt(left - 1));
+    if (left && (now === before || !now || now === document.body || now.localName === "main")) wait(() => attempt(left - 1));
   };
   attempt(tries);
 }
@@ -2439,16 +2458,21 @@ __export(page_exports, {
   createCanvas: () => createCanvas,
   createDialogShell: () => createDialogShell,
   createPageMain: () => createPageMain,
+  focusMain: () => focusMain,
   focusPage: () => focusPage,
+  keepKeyboardOnScreen: () => keepKeyboardOnScreen,
   loadPageModule: () => loadPageModule,
   markPageRoute: () => markPageRoute,
   markPageView: () => markPageView,
+  nameMain: () => nameMain,
   replacePage: () => replacePage,
+  setCovered: () => setCovered,
   setDocumentTheme: () => setDocumentTheme,
   setNavigationHidden: () => setNavigationHidden,
   setPageIcon: () => setPageIcon
 });
 module.exports = __toCommonJS(page_exports);
+var import_focus = require("src/hosts/focus.js");
 function setDocumentTheme(document, theme) {
   document.documentElement.setAttribute("data-theme", theme);
 }
@@ -2473,6 +2497,26 @@ function setPageIcon(document, href, data = {}) {
   Object.assign(icon.dataset, data);
   if (href.startsWith("data:image/svg+xml")) icon.type = "image/svg+xml";
   icon.setAttribute("href", href);
+}
+const mainOf = (document) => document.querySelector("main");
+function focusMain(document) {
+  const main = mainOf(document);
+  if (!main) return;
+  main.tabIndex = -1;
+  (0, import_focus.focusWithoutScroll)(main);
+}
+function nameMain(document, name) {
+  mainOf(document)?.setAttribute("aria-label", name);
+}
+function keepKeyboardOnScreen(document, wait = (run) => setTimeout(run, 60)) {
+  wait(() => {
+    const { activeElement: now, body } = document;
+    if (now && now !== body && (now.checkVisibility?.() ?? true)) return;
+    focusMain(document);
+  });
+}
+function setCovered(element, covered) {
+  element?.toggleAttribute("inert", covered);
 }
 function createPageMain(document, className) {
   const main = document.createElement("main");
@@ -2773,12 +2817,16 @@ __export(useFocusTrap_exports, {
 module.exports = __toCommonJS(useFocusTrap_exports);
 var import_react = require("react");
 var import_createFocusTrap = require("src/hosts/createFocusTrap.js");
+var import_page = require("src/hosts/page.js");
 function useFocusTrap(active, container = null, { focusDialog = Boolean(container) } = {}) {
   const ref = (0, import_react.useRef)(null);
   const previous = (0, import_react.useRef)(null);
   const giveBack = () => {
-    previous.current?.focus?.();
+    const opener = previous.current;
     previous.current = null;
+    if (!opener) return;
+    opener.focus?.();
+    (0, import_page.keepKeyboardOnScreen)(opener.ownerDocument);
   };
   (0, import_react.useLayoutEffect)(() => {
     const dialog = container ?? ref.current;
@@ -2839,6 +2887,58 @@ function useHoverDetail() {
     anchorProps: { ref: anchor, onMouseEnter: show, onFocus: show, onClick: show, onMouseLeave: hide, onBlur: hide },
     detailProps: { onMouseEnter: keep, onFocus: keep, onMouseLeave: hide, onBlur: hide }
   };
+}
+});
+
+define("src/hosts/useMenu.js", (module, require) => {
+var useMenu_exports = {};
+__export(useMenu_exports, {
+  firstMenuItem: () => firstMenuItem,
+  moveInMenu: () => moveInMenu,
+  useMenu: () => useMenu
+});
+module.exports = __toCommonJS(useMenu_exports);
+var import_react = require("react");
+const itemsOf = (menu) => [...menu.querySelectorAll('[role="menuitem"]')].filter((item) => !item.disabled);
+const firstMenuItem = (menu) => itemsOf(menu)[0];
+function moveInMenu(event, menu) {
+  const items = itemsOf(menu);
+  if (!items.length) return;
+  const at = items.indexOf(menu.ownerDocument.activeElement);
+  const to = { ArrowDown: at + 1, ArrowUp: at < 0 ? items.length - 1 : at - 1, Home: 0, End: items.length - 1 }[event.key];
+  if (to === void 0) return;
+  event.preventDefault();
+  items[(to + items.length) % items.length].focus();
+}
+function useMenu({ open, close, button, menu }) {
+  (0, import_react.useEffect)(() => {
+    if (!open) return void 0;
+    const opener = button.current;
+    const list = menu.current;
+    const { ownerDocument: document } = opener;
+    const outside = (event) => {
+      if (!opener.contains(event.target) && !list.contains(event.target)) close();
+    };
+    const onKeyDown = (event) => {
+      if (event.key === "Escape") {
+        event.stopPropagation();
+        close();
+        opener.focus();
+      } else if (event.key === "Tab" && list.contains(event.target)) {
+        opener.focus();
+        close();
+      } else if (opener.contains(event.target) || list.contains(event.target)) moveInMenu(event, list);
+    };
+    firstMenuItem(list)?.focus();
+    document.addEventListener("click", outside);
+    document.addEventListener("focusin", outside);
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("click", outside);
+      document.removeEventListener("focusin", outside);
+      document.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [open]);
 }
 });
 
@@ -3111,11 +3211,13 @@ __export(islands_exports, {
   focusTerminal: () => import_terminal.focusTerminal,
   focusWhenShown: () => import_focus.focusWhenShown,
   focusWithoutScroll: () => import_focus.focusWithoutScroll,
+  keepKeyboardOnScreen: () => import_page.keepKeyboardOnScreen,
   loadPageModule: () => import_page.loadPageModule,
   markPageRoute: () => import_page.markPageRoute,
   markPageView: () => import_page.markPageView,
   mountIsland: () => mountIsland,
   moveTerminal: () => import_terminal.moveTerminal,
+  nameMain: () => import_page.nameMain,
   parkLiveView: () => import_live_view.parkLiveView,
   placeIslandContainer: () => import_island_container.placeIslandContainer,
   projectAutonomyState: () => import_ProjectAutonomy2.projectAutonomyState,
@@ -3128,6 +3230,7 @@ __export(islands_exports, {
   scrollIntoCenter: () => import_scroll.scrollIntoCenter,
   scrollToEnd: () => import_scroll.scrollToEnd,
   setControlExplanation: () => import_controlExplanations.setControlExplanation,
+  setCovered: () => import_page.setCovered,
   setDocumentTheme: () => import_page.setDocumentTheme,
   setNavigationHidden: () => import_page.setNavigationHidden,
   setPageIcon: () => import_page.setPageIcon,
@@ -4493,6 +4596,8 @@ var import_useStoreSelector = require("src/store/useStoreSelector.js");
 var import_TaskMark = require("src/components/TaskMark.jsx");
 var import_FootParts = require("src/components/FootParts.jsx");
 var import_focus = require("src/hosts/focus.js");
+var import_page = require("src/hosts/page.js");
+var import_useMenu = require("src/hosts/useMenu.js");
 var import_useSheet = require("src/hosts/useSheet.js");
 var import_ThemeToggle = require("src/surfaces/ThemeToggle.jsx");
 const selectModel = (state) => state;
@@ -4710,24 +4815,7 @@ function ProjectScreens({ store, onChoose }) {
   const moreRef = (0, import_react.useRef)(null);
   const rest = model.entries.filter((entry) => entry.place === "project-more");
   const current = rest.find((entry) => entry.current);
-  (0, import_react.useEffect)(() => {
-    if (!open) return void 0;
-    const document = moreRef.current.ownerDocument;
-    const onClick = (event) => {
-      if (!moreRef.current.contains(event.target) && !menuRef.current.contains(event.target)) setOpen(false);
-    };
-    const onKeyDown = (event) => {
-      if (event.key !== "Escape") return;
-      setOpen(false);
-      (0, import_focus.focusElement)(moreRef.current);
-    };
-    document.addEventListener("click", onClick);
-    document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("click", onClick);
-      document.removeEventListener("keydown", onKeyDown);
-    };
-  }, [open]);
+  (0, import_useMenu.useMenu)({ open, close: () => setOpen(false), button: moreRef, menu: menuRef });
   const choose = (entry) => {
     if (open) (0, import_focus.focusElement)(moreRef.current);
     setOpen(false);
@@ -4884,10 +4972,14 @@ function Sharing({ store, onChoose }) {
     }
   ) : null;
 }
+const SkipLink = () => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "skip-link", onClick: (event) => (0, import_page.focusMain)(event.currentTarget.ownerDocument), children: "Skip to the page" });
 function AppHeaderContext({ store, side, onChoose, onFollow, onToggleNavigation }) {
   const project = (0, import_useStoreSelector.useStoreSelector)(store, selectProject);
   const label = (0, import_useStoreSelector.useStoreSelector)(store, selectSwitchLabel);
-  const show = /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ShowNavigation, { store, onToggleNavigation });
+  const show = /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(SkipLink, {}),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ShowNavigation, { store, onToggleNavigation })
+  ] });
   return project ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     show,
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ProjectSwitch, { name: project.name, label, side, onChoose, onFollow }),
@@ -12529,7 +12621,7 @@ function SetList({ state, actions }) {
 }
 function Group({ title, help, children }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "profile-group", children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h4", { className: "profile-group-title", children: title }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { className: "profile-group-title", children: title }),
     help && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "profile-group-help", children: help }),
     children
   ] });
@@ -15243,7 +15335,20 @@ function Picked({ view, actions }) {
     count || view.checkError ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "repo-screen__picked", "data-repo-picked": true, children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "repo-screen__picked-count", children: copy.picked(count) }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", disabled: !count || Boolean(view.checking), onClick: actions.clearSelection, children: copy.clear }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "repo-screen__primary", "data-repo-clean-up": true, disabled: !count || Boolean(view.checking) || view.loading, onClick: actions.check, children: view.checking ? copy.checking(view.checking) : copy.cleanUp(count) }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+        "button",
+        {
+          type: "button",
+          className: "repo-screen__primary",
+          "data-repo-clean-up": true,
+          disabled: !count || view.loading,
+          "aria-disabled": Boolean(view.checking) || void 0,
+          onClick: () => {
+            if (!view.checking) actions.check();
+          },
+          children: view.checking ? copy.checking(view.checking) : copy.cleanUp(count)
+        }
+      ),
       view.checkError ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "repo-screen__error", role: "alert", children: view.checkError }) : null
     ] }) : null
   ] });
@@ -16121,7 +16226,7 @@ function SetupChecks({ store, actions }) {
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { className: "settings-value", "data-setup-part": "github-command", hidden: !github.command, children: github.command || "" })
     ] }), children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsButton, { "data-setup-part": "github-terminal", hidden: !github.command, onClick: actions.openTerminal, children: "Open a terminal" }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsButton, { "data-setup-part": "check", "aria-label": "Check what gwt uses again", disabled: pending, onClick: () => actions.checkSetup(), children: pending ? "Checking…" : "Check again" })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsButton, { "data-setup-part": "check", "aria-label": `${pending ? "Checking…" : "Check again"} What gwt uses`, disabled: pending, onClick: () => actions.checkSetup(), children: pending ? "Checking…" : "Check again" })
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(GitIdentity, { git: find("git"), found: read(find("git")), pending, error, onSave: actions.checkSetup }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Agent tools", details: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { "data-setup-part": "tools", children: tools.length ? tools.map((check) => (0, import_settings_texts.setupCheckText)(check).text).join(" · ") : read(null).text }), children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsButton, { "data-action": "manage-agent-tools", onClick: actions.manageTools, children: "Manage tools" }) }),
@@ -17857,19 +17962,33 @@ function Stop({ session, number, actions, onClose }) {
     onClose();
     actions.stop({ how, next, ...next === "hold" && reason.trim() ? { reason: reason.trim() } : {} });
   };
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", { className: "task-talk__stop", "aria-label": number ? `Stop task #${number}?` : `Stop ${session.name}?`, onSubmit: confirm, children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { children: [
-      number ? `Stop task #${number}?` : `Stop ${session.name}?`,
-      " The conversation stays, so it can go on later."
-    ] }),
-    number ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Choices, { legend: "How", name: "stop-how", options: HOW, value: how, onChange: setHow }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Choices, { legend: "After that", name: "stop-next", options: NEXT, value: next, onChange: setNext }),
-      next === "hold" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { type: "text", className: "task-talk__reason", value: reason, maxLength: 300, "aria-label": "Reason", placeholder: "Reason (optional)", onInput: (event) => setReason(event.currentTarget.value) }) : null
-    ] }) : null,
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", "data-action": "stop-cancel", autoFocus: true, onClick: onClose, children: "Keep running" }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "submit", className: "wizard-button destructive", "data-action": "stop-confirm", children: number ? "Stop task" : "Stop agent" })
-  ] });
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
+    "form",
+    {
+      className: "task-talk__stop",
+      "aria-label": number ? `Stop task #${number}?` : `Stop ${session.name}?`,
+      onSubmit: confirm,
+      onKeyDown: (event) => {
+        if (event.key === "Escape") {
+          event.stopPropagation();
+          onClose();
+        }
+      },
+      children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { children: [
+          number ? `Stop task #${number}?` : `Stop ${session.name}?`,
+          " The conversation stays, so it can go on later."
+        ] }),
+        number ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Choices, { legend: "How", name: "stop-how", options: HOW, value: how, onChange: setHow }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Choices, { legend: "After that", name: "stop-next", options: NEXT, value: next, onChange: setNext }),
+          next === "hold" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { type: "text", className: "task-talk__reason", value: reason, maxLength: 300, "aria-label": "Reason", placeholder: "Reason (optional)", onInput: (event) => setReason(event.currentTarget.value) }) : null
+        ] }) : null,
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", "data-action": "stop-cancel", autoFocus: true, onClick: onClose, children: "Keep running" }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "submit", className: "wizard-button destructive", "data-action": "stop-confirm", children: number ? "Stop task" : "Stop agent" })
+      ]
+    }
+  );
 }
 function Progress({ session }) {
   if (!session?.progress?.length) return null;
@@ -18135,6 +18254,7 @@ function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal, onBack
   const [facts, setFacts] = (0, import_react.useState)(false);
   const [stopping, setStopping] = (0, import_react.useState)(null);
   const root = (0, import_react.useRef)(null);
+  const stopButton = (0, import_react.useRef)(null);
   (0, import_react.useEffect)(() => {
     if (view?.writing) (0, import_focus.focusAtEnd)(root.current?.querySelector(".task-talk__composer textarea"));
   }, [view?.key, view?.writing]);
@@ -18165,6 +18285,7 @@ function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal, onBack
           type: "button",
           className: "text-button",
           "data-action": "stop",
+          ref: stopButton,
           "aria-expanded": stopping === selected.id,
           onClick: () => setStopping(selected.id),
           children: "Stop…"
@@ -18174,7 +18295,10 @@ function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal, onBack
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Glance, { view, actions }),
     view.followUp ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Progress, { session: selected }),
     view.stop && (view.stop.line || view.stop.busy || view.stop.error) ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(StopState, { stop: view.stop, actions }) : null,
-    selected?.running && stopping === selected.id ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Stop, { session: selected, number: view.number, actions, onClose: () => setStopping(null) }, selected.id) : null,
+    selected?.running && stopping === selected.id ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Stop, { session: selected, number: view.number, actions, onClose: () => {
+      (0, import_focus.focusElement)(stopButton.current);
+      setStopping(null);
+    } }, selected.id) : null,
     view.sessions.length > 1 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "task-talk__agents", role: "group", "aria-label": "Agents on this task", children: view.sessions.map((session) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", "data-session": session.id, "aria-pressed": session.id === selected.id, onClick: () => actions.select(session.id), children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: session.name }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Status, { session })
@@ -18208,6 +18332,7 @@ var import_jsx_runtime = require("react/jsx-runtime");
 var import_react = require("react");
 var import_TaskMark = require("src/components/TaskMark.jsx");
 var import_focus = require("src/hosts/focus.js");
+var import_useMenu = require("src/hosts/useMenu.js");
 var import_FinishedWork = require("src/surfaces/FinishedWork.jsx");
 var import_ProjectAutonomy = require("src/surfaces/ProjectAutonomy.jsx");
 const COPY = {
@@ -18321,32 +18446,15 @@ function SearchBox({ query, onQuery, inputRef }) {
 }
 function ViewsMenu({ capacity, reloaded, reloading, actions }) {
   const [open, setOpen] = (0, import_react.useState)(false);
-  const rootRef = (0, import_react.useRef)(null);
   const buttonRef = (0, import_react.useRef)(null);
-  (0, import_react.useEffect)(() => {
-    if (!open) return void 0;
-    const { ownerDocument: document } = rootRef.current;
-    const onClick = (event) => {
-      if (!rootRef.current?.contains(event.target)) setOpen(false);
-    };
-    const onKeyDown = (event) => {
-      if (event.key !== "Escape") return;
-      event.stopPropagation();
-      setOpen(false);
-      (0, import_focus.focusElement)(buttonRef.current);
-    };
-    document.addEventListener("click", onClick);
-    document.addEventListener("keydown", onKeyDown, true);
-    return () => {
-      document.removeEventListener("click", onClick);
-      document.removeEventListener("keydown", onKeyDown, true);
-    };
-  }, [open]);
+  const menuRef = (0, import_react.useRef)(null);
+  (0, import_useMenu.useMenu)({ open, close: () => setOpen(false), button: buttonRef, menu: menuRef });
   const choose = (run) => () => {
+    (0, import_focus.focusElement)(buttonRef.current);
     setOpen(false);
     run();
   };
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "task-views", ref: rootRef, children: [
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "task-views", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
       "button",
       {
@@ -18363,7 +18471,7 @@ function ViewsMenu({ capacity, reloaded, reloading, actions }) {
         ]
       }
     ),
-    open ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-menu", role: "menu", "aria-label": COPY.views, children: [
+    open ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-menu", role: "menu", "aria-label": COPY.views, ref: menuRef, children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", role: "menuitem", "data-issue-view": "split", onClick: choose(() => actions.setView("split")), children: COPY.split }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", role: "menuitem", "data-issue-view": "results", onClick: choose(() => actions.setView("results")), children: COPY.results }),
       actions.openShell ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", role: "menuitem", "data-action": "open-shell", onClick: choose(actions.openShell), children: COPY.terminal }) : null,
@@ -19633,11 +19741,13 @@ export const {
   focusTerminal,
   focusWhenShown,
   focusWithoutScroll,
+  keepKeyboardOnScreen,
   loadPageModule,
   markPageRoute,
   markPageView,
   mountIsland,
   moveTerminal,
+  nameMain,
   parkLiveView,
   placeIslandContainer,
   projectAutonomyState,
@@ -19650,6 +19760,7 @@ export const {
   scrollIntoCenter,
   scrollToEnd,
   setControlExplanation,
+  setCovered,
   setDocumentTheme,
   setNavigationHidden,
   setPageIcon,

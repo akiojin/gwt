@@ -2,7 +2,6 @@
 id: gui-full-refresh
 title: GUI 全画面刷新 — ホーム（PM との会話）を中心に、テーマと課題で進める UI へ
 area: gui
-version: 14
 version: 15
 revision: 1
 status: current
