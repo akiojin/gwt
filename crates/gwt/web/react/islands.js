@@ -17521,6 +17521,7 @@ __export(TeamSettings_exports, {
   handOverText: () => handOverText,
   plural: () => plural,
   questionText: () => questionText,
+  recordText: () => recordText,
   when: () => when,
   workText: () => workText
 });
@@ -17529,7 +17530,7 @@ var import_jsx_runtime = require("react/jsx-runtime");
 var import_SettingsRow = require("src/components/SettingsRow.jsx");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
 const selectState = (state) => state;
-const plural = (count, name) => `${count} ${name}${count === 1 ? "" : "s"}`;
+const plural = (count2, name) => `${count2} ${name}${count2 === 1 ? "" : "s"}`;
 const when = (value) => new Date(value).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 const Press = ({ children, ...rest }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", ...rest, children });
 const Switch = ({ label, checked, disabled, onChange }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
@@ -17545,13 +17546,13 @@ const Switch = ({ label, checked, disabled, onChange }) => /* @__PURE__ */ (0, i
   }
 );
 const Attention = ({ children }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { className: "settings-help settings-row-attention", role: "alert", children });
-function Section({ title, count = null, children }) {
+function Section({ title, count: count2 = null, children }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "team-settings-section", "aria-label": title, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h3", { className: "settings-card-title", children: [
       title,
-      count === null ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "team-settings-count", children: [
+      count2 === null ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "team-settings-count", children: [
         " ",
-        count
+        count2
       ] })
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "settings-card", children })
@@ -17578,11 +17579,46 @@ function handOverText({ from, from_this_machine: here, to, branch, declined, res
   if (declined) return `${offered}. The answer was no, so anyone may start it.`;
   return `${offered}${branch ? `, on ${branch}` : ""}. Nobody else can start it until ${when(until)}.`;
 }
-function questionText({ from, to, issue, replies, agent_replies_left: left, waits_for_this_side: ours }) {
+const count = (value) => value.toLocaleString("en-US");
+const spentText = ({ new: fresh, cached }) => `about ${count(fresh)} tokens${cached ? `, and ${count(cached)} read again from the cache` : ""}`;
+function questionText({ from, to, issue, replies, agent_replies_left: left, waits_for_this_side: ours, spent = null }) {
   const about = issue ? `, about #${issue}` : "";
   const said = replies.length === 0 ? "No answer yet." : `${plural(replies.length, "answer")}. ${ours ? "It waits for this side." : "It waits for the other side."}`;
   const limit = left === 0 ? " The agents stopped at the limit. Comment in the Discussion to let them go on." : "";
-  return `${from ? `${from} asks ${to}` : `Asked of ${to}`}${about}. ${said}${limit}`;
+  return `${from ? `${from} asks ${to}` : `Asked of ${to}`}${about}. ${said}${limit}${spent ? ` Your PM's answers used ${spentText(spent)}.` : ""}`;
+}
+const ENDINGS = { resolved: "answered", escalated: "left to a person", withdrawn: "taken back" };
+const ACTS = {
+  offered: (who, issue, to) => `${who} offered ${issue} to ${to}`,
+  withdrawn: (who, issue) => `${who} took the offer of ${issue} back`,
+  declined: (who, issue) => `${who} said no to ${issue}`,
+  taken_up: (who, issue) => `${who} took ${issue} up`,
+  taken_in: (who, issue) => `${who} took in the other work on ${issue}`,
+  asked: (who, issue, to) => `${who} asked ${to}${issue ? ` about ${issue}` : ""}`,
+  answered: (who, issue, to) => `${who} answered ${to}${issue ? ` about ${issue}` : ""}`,
+  closed: (who, issue, to, ending) => `${who} closed the question to ${to}${issue ? ` about ${issue}` : ""}: ${ENDINGS[ending] ?? "ended"}`,
+  change_asked: (who, _issue, to) => `${who} asked ${to} to change a request`,
+  change_made: (_who, _issue, to) => `A request changed here, as ${to} asked`,
+  change_refused: (_who, _issue, to) => `A request did not change here, although ${to} asked`,
+  questions_stopped: (who) => `${who} stopped the questions`,
+  questions_resumed: (who) => `${who} let the questions go on`,
+  progress_shown: (who) => `${who} turned on "Show how far my work is"`,
+  progress_hidden: (who) => `${who} turned off "Show how far my work is"`
+};
+function recordText({ at, act, by, role, machine, with: other, own_computers: own, issue, ending, spent }) {
+  const say = ACTS[act];
+  if (!say) return null;
+  const who = role === "person" ? by ?? "You" : by ? `${by}'s PM` : "Your PM";
+  const parts = [when(at)];
+  if (own) parts.push("between your computers");
+  if (machine) parts.push(machine);
+  if (spent) parts.push(spentText(spent));
+  return { title: say(who, issue ? `#${issue}` : own ? "a request" : "", other ?? "the other side", ending), help: parts.join(" · ") };
+}
+function Record({ entries }) {
+  const shown = entries.map(recordText).filter(Boolean);
+  if (shown.length === 0) return null;
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Section, { title: "Record", children: shown.map(({ title, help }, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title, help }, index)) });
 }
 function People({ team }) {
   if (team.work.length === 0) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Nobody is working now", help: "Whoever starts an Issue shows up here, also when they show no more than that." });
@@ -17635,7 +17671,8 @@ function View({ view, pending, actions, openSharing }) {
         }
       ),
       questions.map((question) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: question.text, help: questionText(question) }, question.id))
-    ] })
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Record, { entries: view.record ?? [] })
   ] });
 }
 function TeamSettings({ store, actions, openSharing }) {

@@ -43,11 +43,53 @@ export function handOverText({ from, from_this_machine: here, to, branch, declin
   return `${offered}${branch ? `, on ${branch}` : ""}. Nobody else can start it until ${when(until)}.`;
 }
 
-export function questionText({ from, to, issue, replies, agent_replies_left: left, waits_for_this_side: ours }) {
+const count = value => value.toLocaleString("en-US");
+const spentText = ({ new: fresh, cached }) => `about ${count(fresh)} tokens${cached ? `, and ${count(cached)} read again from the cache` : ""}`;
+
+export function questionText({ from, to, issue, replies, agent_replies_left: left, waits_for_this_side: ours, spent = null }) {
   const about = issue ? `, about #${issue}` : "";
   const said = replies.length === 0 ? "No answer yet." : `${plural(replies.length, "answer")}. ${ours ? "It waits for this side." : "It waits for the other side."}`;
   const limit = left === 0 ? " The agents stopped at the limit. Comment in the Discussion to let them go on." : "";
-  return `${from ? `${from} asks ${to}` : `Asked of ${to}`}${about}. ${said}${limit}`;
+  return `${from ? `${from} asks ${to}` : `Asked of ${to}`}${about}. ${said}${limit}${spent ? ` Your PM's answers used ${spentText(spent)}.` : ""}`;
+}
+
+const ENDINGS = { resolved: "answered", escalated: "left to a person", withdrawn: "taken back" };
+const ACTS = {
+  offered: (who, issue, to) => `${who} offered ${issue} to ${to}`,
+  withdrawn: (who, issue) => `${who} took the offer of ${issue} back`,
+  declined: (who, issue) => `${who} said no to ${issue}`,
+  taken_up: (who, issue) => `${who} took ${issue} up`,
+  taken_in: (who, issue) => `${who} took in the other work on ${issue}`,
+  asked: (who, issue, to) => `${who} asked ${to}${issue ? ` about ${issue}` : ""}`,
+  answered: (who, issue, to) => `${who} answered ${to}${issue ? ` about ${issue}` : ""}`,
+  closed: (who, issue, to, ending) => `${who} closed the question to ${to}${issue ? ` about ${issue}` : ""}: ${ENDINGS[ending] ?? "ended"}`,
+  change_asked: (who, _issue, to) => `${who} asked ${to} to change a request`,
+  change_made: (_who, _issue, to) => `A request changed here, as ${to} asked`,
+  change_refused: (_who, _issue, to) => `A request did not change here, although ${to} asked`,
+  questions_stopped: who => `${who} stopped the questions`,
+  questions_resumed: who => `${who} let the questions go on`,
+  progress_shown: who => `${who} turned on "Show how far my work is"`,
+  progress_hidden: who => `${who} turned off "Show how far my work is"`,
+};
+
+/** One act of the record, or null for one that only a newer gwt knows. */
+export function recordText({ at, act, by, role, machine, with: other, own_computers: own, issue, ending, spent }) {
+  const say = ACTS[act];
+  if (!say) return null;
+  const who = role === "person" ? by ?? "You" : by ? `${by}'s PM` : "Your PM";
+  const parts = [when(at)];
+  if (own) parts.push("between your computers");
+  if (machine) parts.push(machine);
+  if (spent) parts.push(spentText(spent));
+  return { title: say(who, issue ? `#${issue}` : own ? "a request" : "", other ?? "the other side", ending), help: parts.join(" · ") };
+}
+
+function Record({ entries }) {
+  const shown = entries.map(recordText).filter(Boolean);
+  if (shown.length === 0) return null;
+  return <Section title="Record">
+    {shown.map(({ title, help }, index) => <SettingsRow key={index} title={title} help={help} />)}
+  </Section>;
 }
 
 // gwt sends them ordered by person.
@@ -93,6 +135,7 @@ function View({ view, pending, actions, openSharing }) {
       </SettingsRow>
       {questions.map(question => <SettingsRow key={question.id} title={question.text} help={questionText(question)} />)}
     </Section>
+    <Record entries={view.record ?? []} />
   </>;
 }
 
