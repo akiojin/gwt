@@ -10585,7 +10585,15 @@ fn app_runtime_issue_monitor_auto_launch_uses_last_settings_runtime_target() {
         "services:\n  app:\n    image: alpine:3.20\n",
     )
     .expect("compose");
-    run_git(&repo, &["add", "docker-compose.yml"]);
+    // design-phase-agent AC-015: the agent starts with the design rules of the
+    // project.
+    fs::create_dir_all(repo.join("docs")).unwrap();
+    fs::write(
+        repo.join(gwt::design_catalog::CATALOG_PATH),
+        "### UI-1: One state model\n\nA screen draws from one model.\n",
+    )
+    .expect("design catalog");
+    run_git(&repo, &["add", "docker-compose.yml", "docs"]);
     run_git(&repo, &["commit", "-qm", "compose"]);
     run_git(&repo, &["push", "origin", "develop"]);
 
@@ -10736,6 +10744,10 @@ fn app_runtime_issue_monitor_auto_launch_uses_last_settings_runtime_target() {
         prompt.matches("$gwt-execute #3165").count(),
         1,
         "Issues auto launch must pass the generated prompt to the agent exactly once: {prompt}"
+    );
+    assert!(
+        prompt.contains("- UI-1 One state model: A screen draws from one model."),
+        "{prompt}"
     );
 }
 /// Issue #3706: the native initial argv survives CLI startup and produces a

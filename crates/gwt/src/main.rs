@@ -4382,6 +4382,7 @@ mod tests {
             merged_evidence: None,
             linked_issue_kind: gwt::LinkedIssueKind::Issue,
             slice: None,
+            design: None,
         };
         let review_payload = gwt::runtime_daemon_events::issue_monitor_payload(
             "review_dispatch",

@@ -4785,7 +4785,7 @@ fn advance_one_autonomous_issue(
                     } else {
                         None
                     };
-                    let (required_criteria, criterion_texts) = match &slice {
+                    let (mut required_criteria, mut criterion_texts) = match &slice {
                         Some(scope) => (vec![scope.slice_id.clone()], Vec::new()),
                         None => {
                             // Issue #8912 AC-4: a review of no criteria can only
@@ -4803,6 +4803,32 @@ fn advance_one_autonomous_issue(
                             )
                         }
                     };
+                    // design-phase-agent FR-013: a project with a design catalog
+                    // has every review judge the change by it.
+                    let design = match gwt_git::known_integration_base_branch(repo_path) {
+                        Some(base) => crate::design_catalog::brief_for_issues(
+                            repo_path,
+                            &base,
+                            &crate::issue_cache::issue_cache_root_for_repo_path_or_detached(
+                                repo_path,
+                            ),
+                            &[issue_number],
+                        )
+                        .map_err(|error| {
+                            IssueMonitorScanFailure::new(
+                                IssueMonitorScanStage::CandidateLoad,
+                                error,
+                            )
+                        })?,
+                        None => None,
+                    };
+                    if design.is_some() {
+                        required_criteria.push(crate::design_catalog::REVIEW_CRITERION.into());
+                        criterion_texts.push((
+                            crate::design_catalog::REVIEW_CRITERION.into(),
+                            crate::design_catalog::review_criterion_text(),
+                        ));
+                    }
                     // Issue #4117: `dispatch_review` binds the PR (`begin_review`),
                     // enters the review window into its own ledger, and queues
                     // the GUI spawn — or refuses and records why.
@@ -4817,6 +4843,7 @@ fn advance_one_autonomous_issue(
                             merged_evidence: None,
                             linked_issue_kind,
                             slice,
+                            design,
                         },
                         now,
                     ) {
@@ -11628,6 +11655,39 @@ exit 1
     /// a bare repository (`HEAD` + `objects/` + `refs/` sit directly in the
     /// cwd). A container root holds none of those, so this is exactly the
     /// failure Issue #3348 observed in production.
+    /// Put a design catalog on `origin/develop` of `bare_repo`.
+    fn publish_design_catalog(temp: &Path, bare_repo: &Path) {
+        let source = temp.join("catalog-source");
+        std::fs::create_dir_all(source.join("docs")).unwrap();
+        std::fs::write(
+            source.join(crate::design_catalog::CATALOG_PATH),
+            "### UI-1: One state model\n\nA screen draws from one model.\n",
+        )
+        .unwrap();
+        let bare = bare_repo.display().to_string();
+        for args in [
+            &["init", "-q"][..],
+            &["add", "."],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "commit",
+                "-qm",
+                "rules",
+            ],
+            &["push", "-q", &bare, "HEAD:refs/remotes/origin/develop"],
+        ] {
+            assert!(gwt_core::process::hidden_command("git")
+                .args(args)
+                .current_dir(&source)
+                .status()
+                .unwrap()
+                .success());
+        }
+    }
+
     fn write_bare_repo_bound_fake_gh(bin_dir: &Path, call_log: &Path) -> PathBuf {
         std::fs::create_dir_all(bin_dir).expect("create fake gh bin dir");
         let pulls_response = bin_dir.join("open-pulls.txt");
@@ -12055,7 +12115,10 @@ exit 0
             ..issue(42)
         };
         let snapshot = crate::issue_monitor_gate::classify_acceptance_criteria(body).snapshot();
-        for recorded in [true, false] {
+        for (recorded, designed) in [(true, false), (false, false), (true, true)] {
+            if designed {
+                publish_design_catalog(tmp.path(), &bare_repo);
+            }
             let _ = std::fs::remove_file(&view);
             let mut monitor = test_monitor_with_prefs(
                 IssueMonitorConfig::default(),
@@ -12132,12 +12195,41 @@ exit 0
                 .take_pending_review_dispatches()
                 .pop()
                 .expect("review dispatched");
-            assert_eq!(dispatch.required_criteria, ["AC-1", "AC-2"]);
-            assert_eq!(
-                dispatch.criterion_texts,
-                snapshot.criterion_texts.clone().unwrap()
-            );
             assert_eq!(dispatch.slice, None);
+            // design-phase-agent FR-013: only a project with a design catalog
+            // has the review judge by it, and the verdict must cover it.
+            assert_eq!(dispatch.design.is_some(), designed);
+            let mut required = vec!["AC-1", "AC-2"];
+            let mut texts = snapshot.criterion_texts.clone().unwrap();
+            if designed {
+                required.push(crate::design_catalog::REVIEW_CRITERION);
+                texts.push((
+                    crate::design_catalog::REVIEW_CRITERION.into(),
+                    crate::design_catalog::review_criterion_text(),
+                ));
+                let verdict = |design: &str| {
+                    format!(
+                        "{{\"schema\":\"gwt-autonomous-review/v1\",\"overall\":\"pass\",\"criteria\":[\
+                         {{\"id\":\"AC-1\",\"verdict\":\"pass\"}},{{\"id\":\"AC-2\",\"verdict\":\"pass\"}}{design}]}}"
+                    )
+                };
+                for (verdict, passed) in [
+                    (verdict(""), false),
+                    (
+                        verdict(",{\"id\":\"design-catalog\",\"verdict\":\"pass\"}"),
+                        true,
+                    ),
+                ] {
+                    let mut judged = monitor.clone();
+                    judged.apply_review_verdict(42, &dispatch.reviewed_sha, &verdict);
+                    assert_eq!(
+                        judged.autonomous_record(42).unwrap().review_passed,
+                        Some(passed)
+                    );
+                }
+            }
+            assert_eq!(dispatch.required_criteria, required);
+            assert_eq!(dispatch.criterion_texts, texts);
             assert_eq!(
                 monitor
                     .autonomous_record(42)

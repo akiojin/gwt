@@ -40,6 +40,7 @@ gwtd の bootstrap（初回実行前、checkout root で実施する）:
 
 - 変更は外科的に、影響範囲を最小にする。場当たり的な修正（ワークアラウンド）を禁止し、根本原因を特定してから直す。
 - 非自明な変更では、実装前に 2〜3 のアプローチを比較して最もシンプルで保守しやすい解を選び、採用理由を 1 行で明示する。
+- 設計の決まりは [docs/design-catalog.md](docs/design-catalog.md) に従う。外れる時は、Issue の「設計判断」に番号と理由を先に書く。
 - 完了報告には、実行した検証コマンドと結果（成功 / 失敗、未実施項目と理由）を必ず含める。
 - 学んだ再発防止策は `memory.add` で work-notes memory に記録し、同種の作業の前に確認する。
 
@@ -140,6 +141,7 @@ Commands can be invoked as `/gwt:<command-name>`.
 | gwt-verify | `/gwt:gwt-verify` | Environment-aware verification. Classifies changed surfaces and runs the correct matrix (cargo for Rust crates, Bun/Node helpers for frontend JS, Playwright only for WebView/browser UI, release scripts only for release-system changes). Called from `gwt-execute` verify phase (`--mode full`) and `gwt-manage-pr` before PR create/update (`--mode pre-pr`). |
 | gwt-manage-pr | `/gwt:gwt-manage-pr` | Create, inspect, update, or unblock a PR through one visible PR lifecycle entrypoint. |
 | gwt-arch-review | `/gwt:gwt-arch-review` | Scan codebase architecture: domain boundaries (DDD), module depth (Ousterhout), testability, and agent-friendliness. Generates prioritized improvement report. Closes the feedback loop back to gwt-discussion. |
+| gwt-techniques | — | Choose and apply design techniques by `docs/design-catalog.md`: state model, ports and adapters, persistence boundary, state machine, idempotent commands, bounded buffers, event resync. |
 
 ### Search & Agent Management
 

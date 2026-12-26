@@ -1094,6 +1094,7 @@ mod tests {
                         merged_evidence: None,
                         linked_issue_kind: Default::default(),
                         slice: None,
+                        design: None,
                     });
             },
             |state, issue| {

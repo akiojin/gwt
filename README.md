@@ -2318,9 +2318,19 @@ entrypoints are:
 - `gwt-execute` — TDD-oriented implementation from `#N` or an approved task
 - `gwt-manage-pr` — PR create/check/fix lifecycle
 - `gwt-arch-review` — architecture review and improvement routing
+- `gwt-techniques` — choose and apply design techniques (state model, dependency
+  injection, state machine and others) by the design rules of the project
 - `gwt-search` — unified semantic search
 - `gwt-agent` — running agent-pane inspection and control
 - `gwt-feedback` — report a gwt problem from any project
+
+A project can keep its design rules in `docs/design-catalog.md`: one heading
+with an id per rule, such as `### DC-1: One state model per screen`. Once the
+file is on the integration branch, gwt gives the rules and the design decisions
+of the Issue to every implementation it starts, and the independent review fails
+a pull request that breaks a rule without a recorded reason. The result is
+written on the pull request. Ask the Project Manager to write a first one, or
+start from `design.catalog.starter`. A project without the file works as before.
 
 With **Autonomous ON** in Project Settings, `feedback.create` returns immediately
 and a hidden worker sends safe structured feedback to `akiojin/gwt` without

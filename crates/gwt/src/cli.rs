@@ -33,6 +33,7 @@ mod fleet_disposition;
 mod github_budget;
 pub mod governance;
 pub mod gwtd_resolver;
+mod design;
 mod handover;
 pub mod hook;
 pub mod host_contract;
@@ -120,6 +121,7 @@ pub(crate) use env::ClientRef;
 pub use env::{dispatch, CliEnv, DefaultCliEnv, TargetIssueCreateCall, TestEnv};
 use error_mapping::{io_as_api_error, serde_as_api_error};
 use gwt_github::SpecOpsError;
+pub use design::DesignCommand;
 pub use handover::HandoverCommand;
 pub use index::{IndexCommand, IndexScope};
 pub use memory::MemoryCommand;
@@ -159,6 +161,8 @@ pub enum CliCommand {
     /// SPEC-3248 P7A: `intake.outcome.record` JSON operation (FR-012).
     Intake(intake_outcome::IntakeCommand),
     Diagnostics(DiagnosticsCommand),
+    /// The design rules of the project (`design.*`).
+    Design(DesignCommand),
     Handover(HandoverCommand),
     Memory(MemoryCommand),
     /// Issue #7742: the gwtd decision queue (`decision.*`).
@@ -637,6 +641,7 @@ pub(crate) fn run_collect<E: CliEnv>(
         CliCommand::Worktree(inner) => worktree_gc::run(env, inner, &mut out)?,
         CliCommand::Index(inner) => index::run(env, inner, &mut out)?,
         CliCommand::Intake(inner) => intake_outcome::run(env, inner, &mut out)?,
+        CliCommand::Design(inner) => design::run(env, inner, &mut out)?,
         CliCommand::Memory(inner) => memory::run(env, inner, &mut out)?,
         CliCommand::Decision(inner) => decision::run(env, inner, &mut out)?,
         CliCommand::Concern(inner) => concern::run(env, *inner, &mut out)?,

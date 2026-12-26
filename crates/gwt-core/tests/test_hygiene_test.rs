@@ -115,6 +115,9 @@ struct WorkspaceScan {
     /// `<file>:<line>: <snippet>` of HOME reads past the seam.
     production_home_reads: Vec<String>,
     test_home_reads: Vec<String>,
+    /// Files of the domain crates that read the process env, with the number
+    /// of reads.
+    domain_env_reads: BTreeMap<String, usize>,
     /// Declared process-env exceptions, `<file>:<line> <issue and reason>`.
     process_env_exceptions: Vec<String>,
 }
@@ -140,6 +143,17 @@ fn scan_workspace() -> WorkspaceScan {
         if source.kind == SourceKind::CfgTestBlocksOnly && file != HOME_SEAM {
             scan.production_home_reads
                 .extend(located(hygiene::production_home_reads(&lexed)));
+        }
+        if source.kind == SourceKind::CfgTestBlocksOnly
+            && DOMAIN_CRATES.iter().any(|domain| file.starts_with(domain))
+            && !["tests.rs", "test_support.rs"]
+                .iter()
+                .any(|support| file.ends_with(support))
+        {
+            let reads = hygiene::production_env_reads(&lexed);
+            if reads > 0 {
+                scan.domain_env_reads.insert(file.to_string(), reads);
+            }
         }
         if file != THIS_FILE {
             scan.test_home_reads
@@ -961,6 +975,82 @@ fn bare(key: &str) -> Option<OsString> {
     );
 }
 
+// ---------------------------------------------------------------------------
+// design-phase-agent FR-013: docs/design-catalog.md DC-2. The domain crates
+// read the environment through `gwt_core::env`, which a test can pin.
+// ---------------------------------------------------------------------------
+
+const DOMAIN_CRATES: [&str; 4] = [
+    "crates/gwt-core/src/",
+    "crates/gwt-decisions/src/",
+    "crates/gwt-lanes/src/",
+    "crates/gwt-records/src/",
+];
+
+/// `Ok` when the reads are exactly the ones `domain_env_baseline.txt` lists.
+/// The list only shrinks: a file reads no more than it did, and a line whose
+/// reads are gone is removed.
+fn check_domain_env_reads(
+    baseline: &str,
+    reads: &BTreeMap<String, usize>,
+) -> Result<(), Vec<String>> {
+    let listed: BTreeMap<String, usize> = baseline
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(|line| {
+            let (file, count) = line.split_once('|').expect("<file>|<number of reads>");
+            (file.to_string(), count.parse().expect("number of reads"))
+        })
+        .collect();
+    let mut problems = Vec::new();
+    for (file, &count) in reads {
+        let allowed = listed.get(file).copied().unwrap_or_default();
+        if count > allowed {
+            problems.push(format!(
+                "{file} reads the process env {count} times, {allowed} allowed. Read \
+                 `gwt_core::env`, or take the value as an argument"
+            ));
+        }
+    }
+    for (file, &allowed) in &listed {
+        let count = reads.get(file).copied().unwrap_or_default();
+        if count < allowed {
+            problems.push(format!(
+                "{file} reads the process env {count} times and {allowed} are listed: \
+                 lower the number, or remove the line"
+            ));
+        }
+    }
+    problems.is_empty().then_some(()).ok_or(problems)
+}
+
+#[test]
+fn a_domain_env_read_is_counted_and_its_list_only_shrinks() {
+    let reads = hygiene::production_env_reads(&Lexed::new(
+        r#"
+fn direct() { let _ = std::env::var("A"); std::env::vars().count(); }
+fn as_a_value() { ["A"].into_iter().filter_map(std::env::var_os); }
+// std::env::var in a comment
+fn seam() { let _ = gwt_config::env::var("A"); let _ = std::env::temp_dir(); }
+#[cfg(test)]
+mod tests { fn t() { let _ = std::env::var("A"); } }
+"#,
+    ));
+    assert_eq!(reads, 3);
+    let found = |count| BTreeMap::from([("a.rs".to_string(), count)]);
+    assert_eq!(check_domain_env_reads("# why\na.rs|2\n", &found(2)), Ok(()));
+    for (baseline, count) in [("a.rs|2", 3), ("a.rs|2", 1), ("", 1), ("a.rs|1\nb.rs|1", 1)] {
+        assert_eq!(
+            check_domain_env_reads(baseline, &found(count))
+                .unwrap_err()
+                .len(),
+            1,
+            "{baseline} with {count}"
+        );
+    }
+}
+
 /// Issue #8954: a fixture that builds its path from the process HOME writes into
 /// the developer's real home, even while the test pins another one.
 fn test_home_read_failure(scan: &WorkspaceScan) -> Option<String> {
@@ -1074,6 +1164,16 @@ fn workspace_sources_pass_every_hygiene_gate() {
     failures.extend(time_dependency_failure(&scan));
     failures.extend(production_home_read_failure(&scan));
     failures.extend(test_home_read_failure(&scan));
+    failures.extend(
+        check_domain_env_reads(include_str!("domain_env_baseline.txt"), &scan.domain_env_reads)
+            .err()
+            .map(|problems| {
+                format!(
+                    "domain crates past the env boundary (docs/design-catalog.md DC-2):\n{}",
+                    problems.join("\n")
+                )
+            }),
+    );
 
     assert!(
         failures.is_empty(),
@@ -2547,6 +2647,19 @@ mod hygiene {
             .filter(|(index, _)| !home_seam_allowed(raw, *index))
             .map(|(index, _)| (index + 1, raw[index].trim().to_string()))
             .collect()
+    }
+
+    /// How often production code reads the process env itself.
+    pub fn production_env_reads(source: &Lexed) -> usize {
+        static RE: OnceLock<Regex> = OnceLock::new();
+        let read = RE.get_or_init(|| {
+            Regex::new(r"\bstd::env::vars?(?:_os)?\b").expect("valid regex")
+        });
+        let tests = scannable_lines(&source.code, &source.depths, SourceKind::CfgTestBlocksOnly);
+        (0..source.raw.len())
+            .filter(|index| !tests[*index])
+            .map(|index| read.find_iter(source.uncommented(index)).count())
+            .sum()
     }
 
     /// Lines (1-based) of test code, outside comments, that read HOME or
