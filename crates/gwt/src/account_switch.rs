@@ -144,7 +144,7 @@ fn account_for_launch(
     if switching && config.execution_account_id.is_none() {
         return Err("An account switch requires an exact target account.".into());
     }
-    if let Some(launch) = model_server_for_launch(config, predecessor, keys)? {
+    if let Some(launch) = model_server_for_launch(config, project_root, predecessor, keys)? {
         return Ok(Some(launch));
     }
     if config.runtime_target != gwt_agent::LaunchRuntimeTarget::Host {
@@ -352,6 +352,7 @@ fn account_for_launch(
 /// anywhere else: the user may have chosen it to keep the work there.
 fn model_server_for_launch(
     config: &mut LaunchConfig,
+    project_root: Option<&Path>,
     predecessor: Option<&Session>,
     keys: &dyn SecretStore,
 ) -> Result<Option<PoolAccountLaunch>, String> {
@@ -372,6 +373,7 @@ fn model_server_for_launch(
         .iter()
         .find(|server| server.id == id)
         .ok_or("The account this work runs on is no longer registered.")?;
+    model_servers::allowed(server, project_root)?;
     if config.resume_session_id.is_some() && before != Some(id) {
         return Err("A conversation of another account cannot go on with this account.".into());
     }
@@ -654,7 +656,7 @@ mod tests {
             })
         };
         let start = |config: &mut LaunchConfig, from: Option<&Session>| {
-            model_server_for_launch(config, from, &OneKey)
+            model_server_for_launch(config, None, from, &OneKey)
         };
         let new = |agent, id: Option<&str>| {
             let mut config = gwt_agent::AgentLaunchBuilder::new(agent).build();
@@ -695,6 +697,51 @@ mod tests {
         assert!(!serde_json::to_string(&config)
             .unwrap()
             .contains("sk-of-the-server"));
+
+        // tools-and-accounts FR-021: turned off, an account starts nothing and
+        // continues nothing.
+        let mut earlier = Session::new(home.path(), "develop", AgentId::ClaudeCode);
+        earlier.execution_account = Some(zai.account);
+        let turn = |on: bool| {
+            execution_environments::mutate(|store| {
+                store
+                    .set_account_used("model-server-zai", on, &["model-server-zai".into()])
+                    .map_err(|refusal| std::io::Error::other(refusal.to_string()))
+            })
+            .unwrap();
+        };
+        turn(false);
+        let on_zai = || new(AgentId::ClaudeCode, Some("model-server-zai"));
+        assert!(start(&mut on_zai(), None).is_err());
+        let mut going_on = crate::session_launch::launch_config_from_persisted_session(&earlier);
+        assert!(start(&mut going_on, Some(&earlier)).is_err());
+        turn(true);
+        assert!(start(&mut going_on, Some(&earlier)).is_ok());
+
+        // FR-034: a project of chosen accounts sends nothing to another
+        // company. A local model stays a choice there.
+        let project = tempfile::tempdir().unwrap();
+        let start_in_project = |id: &str| {
+            let mut config = new(AgentId::ClaudeCode, Some(id));
+            model_server_for_launch(&mut config, Some(project.path()), None, &OneKey)
+        };
+        let offered = || {
+            let accounts = model_servers::launch_accounts(project.path()).unwrap();
+            accounts
+                .into_iter()
+                .map(|account| account.id)
+                .collect::<Vec<_>>()
+        };
+        assert!(start_in_project("model-server-zai").is_ok());
+        assert_eq!(offered(), ["model-server-work", "model-server-zai"]);
+        crate::mutate_scheduler_prefs(
+            &crate::scheduler_prefs_path_for_repo_path(project.path()),
+            |prefs| prefs.environments_known = Some(["claude".to_owned()].into()),
+        )
+        .unwrap();
+        assert!(start_in_project("model-server-zai").is_err());
+        assert!(start_in_project("model-server-work").is_ok());
+        assert_eq!(offered(), ["model-server-work"]);
 
         // Work that names none is left to the accounts of the makers.
         for id in [None, Some("claude")] {

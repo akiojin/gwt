@@ -8,7 +8,10 @@
 //! key. The key itself is only in the credential store of the OS, and no
 //! value this module returns or logs carries it.
 
-use std::{fs, io, path::PathBuf};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
 
 use gwt_agent::{
     model_connection::{self, form_for, ApiForm, LaunchSecret, ModelService, OtherCompany},
@@ -306,14 +309,42 @@ pub fn list() -> Result<Vec<ModelServer>> {
     Ok(load()?.servers)
 }
 
-/// What a person can choose when starting work by hand: every one that is
-/// ready and not turned off on this computer.
-pub fn launch_accounts() -> io::Result<Vec<crate::launch_wizard::LaunchWizardAccount>> {
-    let off = super::load()?.accounts_off;
+/// Whether work of `project` may run on `server` now. An account that is
+/// turned off starts nothing, also no earlier work. A project that uses only
+/// the accounts chosen for it sends nothing to another company
+/// (tools-and-accounts FR-021, FR-031, FR-034).
+pub(crate) fn allowed(
+    server: &ModelServer,
+    project: Option<&Path>,
+) -> std::result::Result<(), String> {
+    let store =
+        super::load().map_err(|error| format!("Could not read which accounts are on: {error}"))?;
+    if store.accounts_off.contains(&server.id) {
+        return Err("This account is turned off. Turn it on in gwt's settings to use it.".into());
+    }
+    let (Some(_), Some(root)) = (&server.company, project) else {
+        return Ok(());
+    };
+    let prefs = crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(root))
+        .map_err(|error| format!("Could not read which accounts this project uses: {error}"))?;
+    if prefs.uses_same_accounts() {
+        return Ok(());
+    }
+    Err(
+        "This project uses only the accounts chosen in its settings, and this is not one of them."
+            .into(),
+    )
+}
+
+/// What a person can choose when starting work of `project` by hand: every
+/// one that is ready and may be used there.
+pub fn launch_accounts(
+    project: &Path,
+) -> io::Result<Vec<crate::launch_wizard::LaunchWizardAccount>> {
     let servers = list().map_err(|error| io::Error::other(error.to_string()))?;
     Ok(servers
         .into_iter()
-        .filter(|server| server.not_ready().is_none() && !off.contains(&server.id))
+        .filter(|server| server.not_ready().is_none() && allowed(server, Some(project)).is_ok())
         .map(|server| crate::launch_wizard::LaunchWizardAccount {
             tools: server.tools(),
             name: match server.company {

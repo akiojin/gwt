@@ -1640,12 +1640,13 @@ impl AppRuntime {
     fn apply_agent_configuration_state(wizard: &mut gwt::LaunchWizardState) {
         wizard.set_hermes_launch_choices(gwt_skills::hermes_launch_choices_global());
         // Accounts that cannot be read leave the choice out: gwt picks then.
-        wizard.set_accounts(
-            gwt::execution_environments::model_servers::launch_accounts().unwrap_or_else(|error| {
-                tracing::warn!(%error, "the accounts to choose at a launch could not be read");
-                Vec::new()
-            }),
+        let accounts = gwt::execution_environments::model_servers::launch_accounts(
+            &wizard.context.quick_start_root,
         );
+        wizard.set_accounts(accounts.unwrap_or_else(|error| {
+            tracing::warn!(%error, "the accounts to choose at a launch could not be read");
+            Vec::new()
+        }));
         wizard.set_agent_needs_configuration("hermes", !gwt_skills::hermes_is_configured_global());
         wizard.set_agent_needs_configuration(
             "opencode",
