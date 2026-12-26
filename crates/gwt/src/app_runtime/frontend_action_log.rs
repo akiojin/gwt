@@ -900,6 +900,19 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
             FrontendUserActionLog::new("set_issue_monitor_autonomous_mode", "issue_monitor")
                 .mode(if *enabled { "on" } else { "off" })
         }
+        FrontendEvent::SetUpdateHours { hours } => {
+            FrontendUserActionLog::new("set_update_hours", "update").mode(match hours {
+                gwt::update_settings::UpdateHours::Any => "any",
+                gwt::update_settings::UpdateHours::Night => "night",
+            })
+        }
+        FrontendEvent::SetProjectMark { mark } => {
+            FrontendUserActionLog::new("set_project_mark", "project").mode(if mark.is_some() {
+                "own"
+            } else {
+                "automatic"
+            })
+        }
         FrontendEvent::SetAutoApplyUpdates { enabled } => {
             FrontendUserActionLog::new("set_auto_apply_updates", "update").mode(if *enabled {
                 "on"

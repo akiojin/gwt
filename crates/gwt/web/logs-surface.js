@@ -8,6 +8,7 @@
 // - focusOrSpawnPreset(preset): show the Logs window, opening it when needed.
 // - projectWindowContextById(windowId): owning project for per-window Logs.
 // - openIssue(number): show one issue's detail.
+// - reportBug(): open the report about gwt itself.
 // - copyText(text): put text on the clipboard; resolves to whether it did.
 import { createUiStateStore, defaultScheduleFrame } from "/ui-state-store.js";
 import { focusWithoutScroll, mountIsland, restoreScrollAnchor, scrollIntoCenter } from "/react/islands.js";
@@ -28,6 +29,7 @@ export function createLogsSurface({
   focusOrSpawnPreset,
   projectWindowContextById,
   openIssue,
+  reportBug,
   copyText,
   scheduleFrame = defaultScheduleFrame,
 }) {
@@ -506,6 +508,7 @@ export function createLogsSurface({
             renderLogs(id);
           }),
           onOpenIssue: openIssue,
+          onReportBug: reportBug,
           onSelect(entry) {
             state.selectedEntryId = state.selectedEntryId === entry.id ? null : entry.id;
             if (logSeverityRank(entry.severity) >= logSeverityRank("warn")) {

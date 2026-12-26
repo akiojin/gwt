@@ -109,6 +109,7 @@ const ROOT_MODULES = new Set([
   "focus-trap.js",
   "startup-metrics.js",
   "hotkey.js",
+  "shortcuts.js",
   "index-settings-panel.js",
   // SPEC-3431 FR-026 — PM settings panel.
   "pm-settings-panel.js",
@@ -146,6 +147,7 @@ const ROOT_MODULES = new Set([
   // SPEC #2780 — Release Notes window opened from #app-version label.
   "release-notes-window.js",
   "bug-report.js",
+  "guide.js",
   "developer-mode.js",
   "team-settings.js",
   "pm-overview.js",

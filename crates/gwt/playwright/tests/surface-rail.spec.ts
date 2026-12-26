@@ -715,7 +715,7 @@ test.describe("Surface rail", () => {
       await expect(entry(surface)).toHaveAttribute("title", /\S/);
     }
     await expect(page.locator("#op-notifications-button")).toHaveAttribute("title", /\S/);
-    await expect(entry("issues")).toHaveAttribute("title", /⌘G/);
+    await expect(entry("issues")).toHaveAttribute("title", /⌘3/);
 
     // The retired picker/list/kill-switch do not leave hidden controls behind.
     await expect(page.locator('#window-list-button, #window-list-panel, #op-rail, #add-button, #preset-modal, [data-cmd="stop-all-windows"]')).toHaveCount(0);

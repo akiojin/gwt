@@ -594,6 +594,11 @@ fn publish_update_download(
         };
         if let Some((label, stage, error)) = failure {
             gwt_core::update::log_update_event("fail", &[("stage", stage), ("reason", &error)]);
+            if let Some(gwt_core::update::UpdateState::Available { latest, .. }) =
+                &app.pending_update
+            {
+                gwt_core::update::record_update_download_failure(latest, &error);
+            }
             events.push(update_download_failure(
                 label,
                 error,
@@ -6041,6 +6046,8 @@ mod tests {
             terminal_close_candidates: HashMap::new(),
             terminal_convergence_scan_in_flight: false,
             update_drain_scan_in_flight: false,
+            update_hours: Default::default(),
+            project_marks: Default::default(),
             update_drain_host_blockers: None,
             github_limit: Default::default(),
             terminal_close_grace: std::time::Duration::from_secs(60),
@@ -13549,7 +13556,11 @@ fn main() -> std::io::Result<()> {
                 use gwt::cli::tray::menu::MenuAction;
                 match MenuAction::from_id(event.id.as_ref()) {
                     Some(action @ (MenuAction::Open | MenuAction::OpenProject | MenuAction::Clone)) => {
-                        let target_url = action.browser_url(&browser_url).expect("browser-opening menu action");
+                        let target_url = if action == MenuAction::Open {
+                            gwt::machine_settings::open_url(&gwt_core::paths::gwt_config_path(), &browser_url)
+                        } else {
+                            action.browser_url(&browser_url).expect("browser-opening menu action")
+                        };
                         // Best-effort browser open. Failure is logged
                         // but does not interrupt the tray loop —
                         // `gwt open` from the CLI is a fallback.

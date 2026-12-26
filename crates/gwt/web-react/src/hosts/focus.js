@@ -19,6 +19,19 @@ export function focusWithoutScroll(element) {
   }
 }
 
+// Focuses a field of a screen that is only just opening. It gives up when the
+// person moves on to another field, or the screen does not come.
+export function focusWhenShown(document, selector, { tries = 40, wait = run => setTimeout(run, 50) } = {}) {
+  const before = document.activeElement;
+  const attempt = left => {
+    const field = document.querySelector(selector);
+    if (field && (field.checkVisibility?.() ?? true)) { field.focus(); return; }
+    const now = document.activeElement;
+    if (left && (now === before || !now || now === document.body)) wait(() => attempt(left - 1));
+  };
+  attempt(tries);
+}
+
 // Bring a block into view without moving the keyboard focus.
 export function revealBlock(element) {
   element?.scrollIntoView?.({ block: "nearest" });

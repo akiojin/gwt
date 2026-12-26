@@ -23,6 +23,7 @@ function makeFixture({
   sendReceipt,
   current = null,
   latest = null,
+  ctaOptions = {},
 } = {}) {
   const { document } = parseHTML("<!doctype html><html><body><div id=\"area\"></div></body></html>");
   globalThis.window = document.defaultView;
@@ -44,6 +45,7 @@ function makeFixture({
     },
     openReleaseNotes: (version) => controller.open(version),
     onStagedChange: () => controller.refreshStaged(),
+    ...ctaOptions,
   });
   const downloadingCalls = [];
   controller = createReleaseNotesWindow({
@@ -63,7 +65,7 @@ function makeFixture({
   document.getElementById("area").appendChild(controller.element);
   const q = (selector) => document.querySelector(selector);
   return {
-    document, controller, cta, sent, entries, downloadingCalls, q,
+    document, controller, cta, sent, entries, downloadingCalls, q, qa: (selector) => [...document.querySelectorAll(selector)],
     shown: () => shown,
     advance: (ms) => { clock += ms; },
     kinds: (kind) => sent.filter((message) => message.kind === kind),
@@ -429,13 +431,30 @@ test("a scheduled update counts down with the CTA and is skipped once", (t) => {
   assert.equal(kinds("cancel_update_auto_apply").length, 1);
 });
 
-test("a waiting update names what it waits for and can stop waiting", () => {
-  const { load, available, cta, kinds, q } = makeFixture();
+test("a waiting update lists what it waits for, opens a task and can stop waiting", () => {
+  const opened = [];
+  const { load, available, cta, kinds, q, qa } = makeFixture({ ctaOptions: {
+    findTask: id => (id === "tab-2::agent-1" ? { windowId: id, issue: 42, title: "#42 Tidy the list", project: "Beta", projectKey: "beta", url: "/p/beta" } : null),
+    openTask: task => opened.push(task),
+  } });
   load({ current_version: "9.37.0" });
   available();
-  cta.handleSchedulerStatus({ update_drain: { version: "9.38.0", reason: "auto", since: "2026-12-25T00:00:00Z",
-    blocking: [{ kind: "active_pane", label: "Builder", state: "running" }] } });
-  assert.match(q(".gwt-updates__notice").textContent, /Waiting for: Builder \(running\)\. New launches are held until then\./);
+  const drain = blocking => cta.handleSchedulerStatus({ update_drain: { version: "9.38.0", reason: "auto", since: "2026-12-25T00:00:00Z", blocking } });
+  drain([
+    { kind: "active_pane", window_id: "tab-2::agent-1", label: "Beta: Tidy", state: "running" },
+    { kind: "active_pane", window_id: "tab-9::agent-1", label: "Gone: Builder", state: "starting" },
+    { kind: "pending_acquire_claim", issue_number: 7 },
+  ]);
+  assert.match(q("[data-updates-waiting]").textContent, /^Waiting for 3 tasks to finish\. gwt starts no new tasks/);
+  assert.deepEqual(qa(".gwt-updates__waiting-row").map(row => [row.tagName, row.textContent]),
+    [["BUTTON", "Beta#42 Tidy the listRunning"], ["DIV", "Gone: BuilderStarting"], ["BUTTON", "Task #7Starting"]]);
+  for (const row of qa("[data-updates-waiting-task]")) row.click();
+  assert.deepEqual(opened, [{ windowId: "tab-2::agent-1", issue: 42, projectKey: "beta", url: "/p/beta" }, { issue: 7 }]);
+  drain([{ kind: "held_verification_lease", lease_id: "lease-1" }]);
+  assert.match(q("[data-updates-waiting]").textContent, /^Waiting for 1 step to finish/);
+  assert.equal(qa("[data-updates-waiting-task]").length, 0);
+  drain([]);
+  assert.match(q("[data-updates-waiting]").textContent, /Everything has finished/);
   q("[data-updates-stop-waiting]").click();
   assert.equal(kinds("cancel_update_auto_apply").length, 1);
 });
@@ -618,4 +637,50 @@ test("does not interpret HTML-like text inside items", () => {
   const li = content.querySelector("li");
   assert.equal(li.querySelectorAll("script").length, 0);
   assert.ok(li.textContent.includes("<script>"));
+});
+
+// FR-036, FR-037.
+test("the history lists every update, and goes back from the one in use", () => {
+  const { q, qa, cta, load, kinds } = makeFixture();
+  load({ current_version: "9.37.0" });
+  assert.equal(q(".gwt-updates__history"), null, "nothing was updated yet");
+  const result = (outcome, from_version, to_version, recorded_at, extra = {}) => ({
+    outcome, from_version, to_version, observed_version: to_version, attempt: 1, recorded_at, ...extra });
+  const answer = (history, auto) => cta.handleUpdateSettings({ auto_apply_updates_effective: auto, history });
+  answer([
+    result("success", "9.36.0", "9.37.0", "2026-12-24T01:00:00Z"),
+    result("failure", "9.36.0", "9.37.0", "2026-12-23T01:00:00Z", { attempt: 3, message: "The connection was lost." }),
+    result("success", "9.37.0", "9.36.0", "2026-12-22T01:00:00Z"),
+  ], true);
+  const rows = qa(".gwt-updates__history-row");
+  assert.deepEqual(rows.map((row) => row.querySelector("strong").textContent),
+    ["Updated to 9.37.0", "Could not update to 9.37.0", "Went back to 9.36.0"]);
+  assert.match(rows[1].textContent, /tried 3 times · The connection was lost\./);
+  assert.equal(qa("[data-updates-go-back]").length, 1, "only the update in use can be undone");
+
+  q("[data-updates-go-back]").click();
+  assert.deepEqual(kinds("apply_update_to_version"), [], "it asks first");
+  assert.match(q("[data-downgrade-stops-automatic]").textContent, /Automatic updates turn off/);
+  q(".release-notes-downgrade-confirm__confirm").click();
+  assert.deepEqual(kinds("set_auto_apply_updates"), [{ kind: "set_auto_apply_updates", enabled: false }]);
+  assert.deepEqual(kinds("apply_update_to_version"), [{ kind: "apply_update_to_version", version: "9.36.0" }]);
+});
+
+test("a gwt that was replaced by hand offers no way back", () => {
+  const { qa, cta, load } = makeFixture();
+  load({ current_version: "9.37.0" });
+  cta.handleUpdateSettings({ auto_apply_updates_effective: false, history: [
+    { outcome: "success", from_version: "9.35.0", to_version: "9.36.0", recorded_at: "2026-12-24T01:00:00Z", attempt: 1 }] });
+  assert.equal(qa(".gwt-updates__history-row").length, 1);
+  assert.equal(qa("[data-updates-go-back]").length, 0);
+});
+
+// installer-and-update FR-RC6.
+test("the screen says when automatic updates keep to the night", () => {
+  const { q, cta, load } = makeFixture();
+  load({ current_version: "9.37.0" });
+  cta.handleUpdateSettings({ auto_apply_updates_effective: true, update_hours: "night" });
+  assert.match(q(".gwt-updates__facts").textContent, /by itself between 23:00 and 6:00/);
+  cta.handleUpdateSettings({ auto_apply_updates_effective: true, update_hours: "any" });
+  assert.doesNotMatch(q(".gwt-updates__facts").textContent, /23:00/);
 });
