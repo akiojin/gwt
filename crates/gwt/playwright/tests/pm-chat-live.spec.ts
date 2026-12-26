@@ -50,8 +50,8 @@ test('typed model content selects the renderer across surfaces', async ({ page }
     // No renderer is injected, and no natural backend traffic or load is claimed.
     const evidence = await page.evaluate(async () => {
       const load = (path: string) => import(new URL(path, location.href).href);
-      const [boardModule, knowledgeModule, releaseModule] = await Promise.all([
-        load('/board-logs-surface.js'), load('/knowledge-kanban-surface.js'), load('/release-notes-window.js'),
+      const [knowledgeModule, releaseModule] = await Promise.all([
+        load('/knowledge-kanban-surface.js'), load('/release-notes-window.js'),
       ]);
       const host = document.createElement('main');
       host.id = 'typed-content-host';
@@ -78,23 +78,6 @@ test('typed model content selects the renderer across surfaces', async ({ page }
         body_tree: [{ type: 'paragraph', children: [{ type: 'strong', children: [{ type: 'text', text: 'Shared Markdown' }] }] }] };
       const fallback = { body: literal };
       const noop = () => {};
-
-      const boardRoot = mount('board', 'Board');
-      const boardBody = createNode('div', 'window-body');
-      boardRoot.append(boardBody);
-      const boardWindow = { id: 'typed-board', preset: 'board' };
-      const board = boardModule.createBoardLogsSurface({ send: noop, createNode,
-        windowMap: new Map([[boardWindow.id, boardRoot]]), focusWindowLocally: noop, sendWindowFocus: noop,
-        pushAlertToast: noop, focusOrSpawnPreset: noop, activeWorkspace: () => ({ windows: [boardWindow] }),
-        activeProjectTab: () => null, projectWindowContextById: () => null,
-        visibleBounds: () => ({ x: 0, y: 0, width: 1400, height: 420 }), getActiveWorkProjection: () => null });
-      cleanup.push(() => { board.boardStateMap.clear(); board.logStateMap.clear(); });
-      board.mountBoardWindow(boardWindow, boardBody);
-      for (const [kind, prefix, date] of [['board_entries', 'current', '21'], ['board_history_page', 'history', '20']]) {
-        board.applyBoardLogsReceiveEvent({ kind, id: boardWindow.id, has_more_before: false,
-          entries: [markdown, fallback].map((body, index) => ({ ...body, id: `${prefix}-${index}`,
-            author_kind: 'user', author: 'Fixture', created_at: `2026-10-${date}T00:00:00Z` })) });
-      }
 
       const knowledgeRoot = mount('knowledge', 'Knowledge');
       const knowledgeWindow = { id: 'typed-knowledge', preset: 'issue' };
@@ -128,19 +111,18 @@ test('typed model content selects the renderer across surfaces', async ({ page }
       release.setVisible(true);
       releaseRoot.append(release.element);
       return { literal,
-        types: [board.boardStateMap.get(boardWindow.id).entries.map((row: any) => row.content.type),
-          knowledge.knowledgeBridgeStateMap.get(knowledgeWindow.id).detail.sections.map((section: any) => section.content.type)] };
+        types: [knowledge.knowledgeBridgeStateMap.get(knowledgeWindow.id).detail.sections.map((section: any) => section.content.type)] };
     });
-    expect(evidence.types).toEqual([Array(4).fill('markdown_tree'), Array(2).fill('markdown_tree')]);
+    expect(evidence.types).toEqual([Array(2).fill('markdown_tree')]);
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
     const host = page.locator('#typed-content-host');
     await host.locator('[data-surface="knowledge"] details.knowledge-section').last().locator('summary').click();
-    for (const surface of ['board', 'knowledge', 'release']) {
+    for (const surface of ['knowledge', 'release']) {
       const panel = host.locator(`:scope > [data-surface="${surface}"]`);
-      await expect(panel.locator('.knowledge-markdown-body strong')).toHaveCount(surface === 'board' ? 2 : 1);
+      await expect(panel.locator('.knowledge-markdown-body strong')).toHaveCount(1);
       await expect(panel.locator('.knowledge-markdown-body strong').first()).toBeVisible();
       const plaintext = surface === 'release' ? panel.locator('.gwt-updates__detail > section > ul > li') : panel.locator('.knowledge-markdown-body.is-plaintext');
-      await expect(plaintext).toHaveCount(surface === 'board' ? 2 : 1);
+      await expect(plaintext).toHaveCount(1);
       for (const body of await plaintext.all()) await expect(body).toHaveText(evidence.literal);
       await expect(plaintext.first()).toBeVisible();
       await expect(panel.locator('script')).toHaveCount(0);

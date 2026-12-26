@@ -110,7 +110,6 @@ body {
 :root[data-theme] .workspace-overview-row,
 :root[data-theme] .workspace-detail-agent,
 :root[data-theme] .workspace-detail-event,
-:root[data-theme] .board-panel,
 :root[data-theme] .logs-panel,
 :root[data-theme] .knowledge-panel {
   min-width: 0;
@@ -560,9 +559,6 @@ body {
   display: flex;
   position: absolute;
   inset: 0;
-}
-.split-surfaces[hidden] {
-  display: none !important;
 }
 .split-pane {
   flex: 1 1 0;
@@ -1260,6 +1256,9 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 .task-rows > .knowledge-row { content-visibility: auto; contain-intrinsic-size: auto 46px; }
 .knowledge-row[data-selected] { background: var(--color-accent-soft); }
 
+.task-terminal { flex-wrap: wrap; align-items: center; gap: var(--space-2); min-height: 46px; padding: var(--space-2) var(--space-4); }
+.task-terminal .task-row__text { flex: 1 1 200px; }
+
 .task-pick {
   display: grid;
   flex: none;
@@ -1670,7 +1669,6 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   .knowledge-row-select { padding: var(--space-3); gap: var(--space-0-5) var(--space-2); }
 }
 
-
 /* ============================================================
    Shared app header and footer (Issue 7740, SPEC 7007 slice F-1)
 
@@ -1850,18 +1848,6 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 .app-head__item[aria-disabled="true"]:hover {
   background: transparent;
   color: var(--color-text-disabled);
-}
-
-.app-head__avatar {
-  display: grid;
-  place-items: center;
-  width: var(--space-5);
-  height: var(--space-5);
-  border: 1px solid var(--color-accent);
-  border-radius: var(--radius-pill);
-  color: var(--color-accent);
-  line-height: 1;
-  overflow: hidden;
 }
 
 /* Issue 7636: an uploaded avatar fills its round frame wherever it is drawn. */
@@ -5887,15 +5873,6 @@ button.workspace-board-ref:focus-visible {
     max-height: min(25vh, 4lh);
     overflow-y: auto;
   }
-}
-.terminal-text-preview { margin: 0; padding: var(--space-2); overflow: auto; height: 100%; white-space: pre; font-family: var(--font-mono); color: var(--color-text); background: var(--color-surface); }
-
-.issue-split-terminal .terminal-text-preview::before {
-  content: "Read-only preview";
-  display: block;
-  color: var(--color-text-muted);
-  font-family: var(--font-body);
-  font-size: var(--type-xs);
 }
 
 /* Themes on Home */

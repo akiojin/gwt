@@ -42,7 +42,7 @@ criteria:
   AC-011:
     verify:
       - crates/gwt/src/usage_poller.rs
-      - crates/gwt/web/__tests__/works-surface.test.mjs
+      - crates/gwt/web/__tests__/task-sessions.test.mjs
   AC-012:
     verify:
       - crates/gwt-terminal/src/pane.rs

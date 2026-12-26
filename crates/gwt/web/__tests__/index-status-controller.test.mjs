@@ -47,7 +47,7 @@ async function indexHealthFixture(t, scheduleFrame, saved = {}) {
   const flush = () => { for (const callback of [...frames]) { frames.delete(callback); callback(); } };
   const controller = createProjectIndexSearchSurface({
     focusOrSpawnPreset: preset => { opened.push(preset); return 'issue-1'; },
-    focusBoardEntry: id => opened.push(`board:${id}`),
+    focusLogMessage: id => opened.push(`board:${id}`),
     openSpec: id => opened.push(`spec-screen:${id}`),
     showFile: ({ worktree, branch, path }) => opened.push(`${worktree}|${branch}|${path}`),
     knowledgeKindForPreset: preset => preset === 'spec' ? 'issue' : preset,
@@ -533,7 +533,7 @@ test("Index result Open uses target numbers for Issue and SPEC hits", () => {
     indexSurfaceSource.indexOf("// --- What a person does in one window"),
   );
   const kind = appSource.slice(appSource.indexOf("function knowledgeKindForPreset(preset)"), appSource.indexOf("function send(message)"));
-  const header = appSource.slice(appSource.indexOf("function runIssueWindowHeaderAction(action, windowData)"), appSource.indexOf("function syncIssueWindowHeader(windowData, element)"));
+  const header = appSource.slice(appSource.indexOf("function runIssueWindowHeaderAction(action, windowData)"), appSource.indexOf("function issueWindowHeaderRenderKey(windowData)"));
   const pending = new Map(), selected = [], opened = [];
   let host = null;
   const routes = new Function("focusOrSpawnPreset", "requestKnowledgeDetail", "pendingIndexOpenTargetsByPreset",

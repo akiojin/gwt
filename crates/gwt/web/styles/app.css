@@ -309,7 +309,6 @@ body {
 }
 
 .workspace-window.surface-agent-kanban,
-.workspace-window.surface-board,
 .workspace-window.surface-logs,
 .workspace-window.surface-mock,
 .workspace-window.surface-work,
@@ -342,7 +341,6 @@ body {
 }
 
 .surface-agent-kanban .titlebar,
-.surface-board .titlebar,
 .surface-logs .titlebar,
 .surface-mock .titlebar,
 .surface-knowledge .titlebar,
@@ -454,7 +452,6 @@ body {
 }
 
 .surface-agent-kanban .status-chip,
-.surface-board .status-chip,
 .surface-logs .status-chip,
 .surface-knowledge .status-chip,
 .surface-settings .status-chip,
@@ -518,7 +515,6 @@ body {
 }
 
 .surface-agent-kanban .icon-button,
-.surface-board .icon-button,
 .surface-logs .icon-button,
 .surface-knowledge .icon-button,
 .surface-settings .icon-button,
@@ -541,6 +537,32 @@ body {
   bottom: 0;
 }
 
+/* Why an agent stopped, between the title and what the window shows. */
+.window-reason {
+  flex: none;
+  max-height: 25%;
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  overflow: auto;
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.workspace-window:not([hidden]):has(> .window-reason) {
+  display: flex;
+  flex-direction: column;
+}
+.workspace-window:has(> .window-reason) > .window-body {
+  position: relative;
+  top: auto;
+  bottom: auto;
+  flex: 1;
+  min-height: 0;
+}
+
 /* SPEC-2356 FR-013 (revised): the terminal surface body must stay
    continuous with the mock v3 terminal background. If
    Light theme leaks var(--color-canvas) here, the xterm region picks
@@ -552,7 +574,6 @@ body {
 }
 
 .surface-agent-kanban .window-body,
-.surface-board .window-body,
 .surface-logs .window-body,
 .surface-knowledge .window-body,
 .surface-settings .window-body,
@@ -843,14 +864,12 @@ body {
   }
 }
 
-.board-root,
 .logs-root,
 .knowledge-root,
 .index-search-root,
 .profile-root,
 .workspace-kanban-root,
-.workspace-overview-root,
-.mock-root {
+.workspace-overview-root {
   position: absolute;
   inset: 0;
   display: flex;
@@ -1200,47 +1219,6 @@ body {
   font-family: var(--font-mono);
 }
 
-/* Where this project's Board is kept. It only says so; nothing here is set. */
-.board-destination-chip {
-  margin: 0 auto 0 0;
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 3px 9px 3px 8px;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-pill);
-  color: var(--color-text);
-  font-size: var(--type-xs);
-  line-height: 1.6;
-  white-space: nowrap;
-}
-
-.board-destination-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  flex: 0 0 auto;
-  background: var(--color-text-disabled);
-}
-
-.board-destination-chip[data-provider="slack"] .board-destination-dot {
-  background: var(--color-accent);
-}
-.board-destination-chip[data-provider="teams"] .board-destination-dot {
-  background: var(--color-state-remote);
-}
-.board-destination-chip[data-provider="local"] .board-destination-dot {
-  background: var(--color-text-disabled);
-}
-.board-destination-chip[data-signed-in="false"] .board-destination-dot {
-  background: var(--color-warning);
-}
-
-.board-destination-text {
-  font-weight: 600;
-  letter-spacing: 0.01em;
-}
-
 .workspace-tab-group {
   display: inline-flex;
   align-items: center;
@@ -1288,8 +1266,7 @@ body {
   background: var(--color-surface-elevated);
 }
 
-.knowledge-heading,
-.mock-heading {
+.knowledge-heading {
   min-width: 0;
   font-family: var(--font-display);
   font-size: var(--type-xs);
@@ -1300,9 +1277,6 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-
-/* `.mock-scroll` is now layered on top of `.workspace-scroll` via an additive
-   class name. */
 
 .knowledge-search {
   width: min(320px, 100%);
@@ -3095,387 +3069,6 @@ summary.profile-group-title:focus-visible {
   }
 }
 
-/* SPEC board-window FR-038..FR-045: threads in one timeline, the Works beside
-   it, and one composer below. A narrow Board has no room for the side list, so
-   the same pane becomes a row under the filters. */
-.board-root { container-type: inline-size; background: var(--color-surface); }
-
-.board-layout {
-  flex: 1;
-  min-height: 0;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) clamp(220px, 28%, 320px);
-}
-
-.board-chat-shell {
-  min-width: 0;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-.board-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0 var(--space-2);
-  padding: 0 var(--space-4) 0 calc(var(--space-6) - 10px);
-  border-bottom: 1px solid var(--color-border);
-}
-
-.board-toolbar .icon-button { flex: none; background: transparent; }
-
-.board-tabs {
-  flex: 1 1 0;
-  min-width: 0;
-  display: flex;
-  gap: var(--space-0-5);
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.board-tab {
-  flex: none;
-  height: 40px;
-  padding: 0 10px;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  background: transparent;
-  color: var(--color-text-muted);
-  font-family: var(--font-body);
-  font-size: var(--type-caption);
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.board-tab:hover { color: var(--color-text); }
-.board-tab.active { border-bottom-color: var(--color-text); color: var(--color-text); }
-.board-tab:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: -4px; }
-.board-tab-count { font-family: var(--font-mono); font-size: var(--type-xs); color: var(--color-text-muted); }
-
-.board-status { font-size: var(--type-xs); color: var(--color-text-muted); }
-.board-status:empty { display: none; }
-.board-status.error {
-  order: 3;
-  flex: 1 0 100%;
-  margin-bottom: var(--space-2);
-  padding: var(--space-2) var(--space-3);
-  border-left: 3px solid var(--color-state-blocked);
-  background: var(--color-danger-soft);
-  color: var(--color-state-blocked);
-  overflow-wrap: anywhere;
-}
-
-.board-timeline-scroll {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-  padding: 0 var(--space-6) var(--space-5);
-}
-
-.board-timeline { max-width: 756px; }
-
-.board-load-older {
-  width: 100%;
-  padding: var(--space-3) 0;
-  border: 0;
-  border-bottom: 1px dashed var(--color-border-strong);
-  background: transparent;
-  color: var(--color-text-muted);
-  font-family: var(--font-body);
-  font-size: var(--type-xs);
-  text-align: left;
-  cursor: pointer;
-}
-
-.board-load-older:hover:not(:disabled) { color: var(--color-text); }
-.board-load-older:disabled { cursor: default; }
-
-.board-new-posts {
-  position: sticky;
-  bottom: var(--space-2);
-  display: block;
-  margin: var(--space-2) auto 0;
-  padding: 6px 14px;
-  border: 1px solid var(--color-accent);
-  border-radius: var(--radius-pill);
-  background: var(--color-surface);
-  color: var(--color-accent);
-  box-shadow: var(--shadow-2);
-  font-family: var(--font-body);
-  font-size: var(--type-xs);
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.board-empty { display: grid; justify-items: start; gap: var(--space-2); max-width: 440px; padding: var(--space-10) 0; }
-.board-empty :is(h3, p) { margin: 0; }
-.board-empty h3 { color: var(--color-text); font-size: var(--type-sm); font-weight: 600; }
-.board-empty p { color: var(--color-text-muted); font-size: var(--type-sm); }
-
-.board-message { padding: var(--space-4) 0; border-bottom: 1px solid var(--color-border); }
-.board-message.is-reply { padding: 0; border: 0; }
-.board-message.focus-target {
-  outline: 2px solid var(--color-focus-ring);
-  outline-offset: 2px;
-  border-radius: var(--radius-sm);
-}
-
-.board-message-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px var(--space-2);
-  margin-bottom: 6px;
-  color: var(--color-text-muted);
-  font-size: var(--type-xs);
-}
-
-.board-message-meta .agent-dot { margin-right: calc(-1 * var(--space-1)); }
-
-.board-avatar {
-  flex: none;
-  display: inline-grid;
-  place-items: center;
-  width: 22px;
-  height: 22px;
-  overflow: hidden;
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-sm);
-  background: var(--color-surface-elevated);
-  color: var(--color-text);
-  font-size: var(--type-xs);
-  font-weight: 600;
-  line-height: 1;
-}
-
-.board-message.user > .board-message-meta .board-avatar { border-color: var(--color-text); background: var(--color-text); color: var(--color-surface); }
-.board-message.is-reply .board-avatar { width: 18px; height: 18px; }
-.board-avatar img { width: 100%; height: 100%; object-fit: cover; }
-.board-message-author { color: var(--color-text); font-size: var(--type-caption); font-weight: 500; overflow-wrap: anywhere; }
-.board-message.is-reply .board-message-author { font-size: var(--type-xs); }
-
-.board-type-badge,
-.board-audience-badge {
-  padding: 1px 6px;
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-sm);
-  color: var(--color-text-muted);
-  font-weight: 500;
-  overflow-wrap: anywhere;
-}
-
-.board-audience-badge { border-color: var(--color-border); font-weight: 400; }
-.board-audience-badge.for-you {
-  border-color: var(--color-state-needs-input);
-  background: var(--color-warning-soft);
-  color: var(--color-state-needs-input);
-  font-weight: 500;
-}
-
-.board-message-work {
-  min-width: 0;
-  max-width: 28ch;
-  overflow: hidden;
-  font-family: var(--font-mono);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.board-message-time { margin-left: auto; font-family: var(--font-mono); white-space: nowrap; }
-.board-message.is-reply .board-message-time { margin-left: 0; }
-.board-unread-dot {
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  margin-right: 6px;
-  border-radius: 50%;
-  background: var(--color-accent);
-  vertical-align: 2px;
-}
-
-.board-message-title { margin: 0 0 2px; color: var(--color-text); font-size: var(--type-sm); font-weight: 600; overflow-wrap: anywhere; }
-.board-message-body { color: var(--color-text); font-family: var(--font-body); font-size: var(--type-sm); line-height: 1.7; overflow-wrap: anywhere; }
-.board-message.is-reply .board-message-body { font-size: var(--type-caption); line-height: 1.65; }
-/* SPEC-2963: Markdown is rendered to HTML; only the plaintext fallback needs
-   pre-wrap to preserve authored line breaks. */
-.board-message-body.is-plaintext { white-space: pre-wrap; }
-.board-message-body pre { max-width: 100%; overflow-x: auto; }
-
-.board-reply-quote {
-  display: block;
-  margin-bottom: 6px;
-  padding: 2px 0 2px 10px;
-  border: 0;
-  border-left: 2px solid var(--color-border-strong);
-  background: transparent;
-  color: var(--color-link);
-  font-family: var(--font-body);
-  font-size: var(--type-xs);
-  text-align: left;
-  cursor: pointer;
-}
-
-.board-replies {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  margin: 10px 0 0 30px;
-  padding-left: 14px;
-  border-left: 1px solid var(--color-border-strong);
-}
-
-.board-message-actions { display: flex; flex-wrap: wrap; gap: var(--space-1); margin: 6px 0 0 -8px; }
-.board-message-actions button {
-  min-height: 26px;
-  padding: 4px 8px;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--color-text-muted);
-  font-family: var(--font-body);
-  font-size: var(--type-xs);
-  cursor: pointer;
-}
-
-.board-message-actions button:hover { background: var(--color-surface-elevated); color: var(--color-text); }
-.board-message-actions button:focus-visible { outline: 2px solid var(--color-focus-ring); }
-.board-message.is-reply .board-message-actions { margin-top: 0; }
-
-.board-reply-box { display: grid; gap: var(--space-2); margin: 10px 0 0 30px; }
-.board-reply-box-actions { display: flex; gap: var(--space-2); }
-
-:is(.board-title-input, .board-textarea, .board-reply-textarea) {
-  width: 100%;
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-md);
-  background: var(--color-canvas);
-  color: var(--color-text);
-  font: inherit;
-  font-family: var(--font-body);
-  font-size: var(--type-sm);
-}
-
-:is(.board-textarea, .board-reply-textarea) { min-height: 56px; resize: vertical; }
-:is(.board-title-input, .board-textarea, .board-reply-textarea):focus { outline: none; border-color: var(--color-focus-ring); }
-:is(.board-title-input, .board-textarea, .board-reply-textarea)::placeholder { color: var(--color-text-muted); }
-
-.board-composer-bar { flex: none; padding: var(--space-3) var(--space-6); border-top: 1px solid var(--color-border); }
-.board-composer-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); max-width: 756px; }
-.board-composer-form .board-title-input { padding-block: 5px; }
-.board-composer-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
-.board-composer-row.is-body { flex-wrap: nowrap; align-items: flex-end; }
-.board-composer-row.is-body .board-textarea { flex: 1; min-width: 0; }
-.board-composer-row .wizard-button { flex: none; }
-:root[data-theme] :is(.board-composer-form, .board-reply-box) .wizard-button:disabled { border-color: var(--color-border); background: var(--color-surface-elevated); color: var(--color-text-disabled); cursor: default; }
-:is(.board-composer-to-select, .board-works-select) { overflow: hidden; text-overflow: ellipsis; }
-.board-composer-to-select { flex: 0 1 260px; min-width: 0; }
-
-.board-type-choice { display: flex; border: 1px solid var(--color-border-strong); border-radius: var(--radius-md); overflow: hidden; }
-.board-type-choice button {
-  padding: 6px 12px;
-  border: 0;
-  background: transparent;
-  color: var(--color-text-muted);
-  font-family: var(--font-body);
-  font-size: var(--type-xs);
-  cursor: pointer;
-}
-
-.board-type-choice button[aria-pressed="true"] { background: var(--color-surface-elevated); color: var(--color-text); font-weight: 600; }
-.board-type-choice button:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: -2px; }
-
-.board-works {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-5);
-  overflow: auto;
-  padding: var(--space-4);
-  border-left: 1px solid var(--color-border);
-  background: var(--color-canvas);
-}
-
-.board-works h2 { margin: 0 0 var(--space-2); color: var(--color-text-muted); font-size: var(--type-xs); font-weight: 600; }
-.board-works-select { display: none; min-width: 0; }
-.board-work {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 0 var(--space-2);
-  width: calc(100% + 2 * var(--space-2));
-  margin: 0 calc(-1 * var(--space-2)) 2px;
-  padding: 7px var(--space-2);
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--color-text);
-  font-family: var(--font-body);
-  font-size: var(--type-xs);
-  text-align: left;
-  cursor: pointer;
-}
-
-.board-work:hover { background: var(--color-surface-elevated); }
-.board-work[aria-pressed="true"] { background: var(--color-surface-elevated); box-shadow: inset 0 0 0 1px var(--color-border-strong); }
-.board-work:focus-visible { outline: 2px solid var(--color-focus-ring); }
-.board-work.done { color: var(--color-text-muted); }
-.board-work :is(.board-work-name, .board-work-branch) { grid-column: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.board-work-name b { color: var(--color-text-muted); font-weight: 500; }
-.board-work-branch { color: var(--color-text-muted); font-family: var(--font-mono); }
-.board-work-count { grid-area: 1 / 2 / 3 / 3; align-self: center; color: var(--color-text-muted); font-family: var(--font-mono); }
-.board-work-unread { color: var(--color-accent); }
-.board-source .board-destination-chip { max-width: 100%; }
-.board-source-copy { display: grid; gap: var(--space-1); margin-top: var(--space-2); color: var(--color-text-muted); font-size: var(--type-xs); line-height: 1.5; }
-.board-source-copy p { margin: 0; overflow-wrap: anywhere; }
-.board-source-copy b { color: var(--color-text); font-weight: 500; }
-.board-source-repository { font-family: var(--font-mono); }
-.board-source-copy .board-source-problem { padding-left: var(--space-2); border-left: 2px solid var(--color-state-blocked); color: var(--color-state-blocked); }
-.board-source .board-destination-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-@container (max-width: 700px) {
-  .board-layout { grid-template: auto auto minmax(0, 1fr) auto / minmax(0, 1fr); }
-  .board-chat-shell { display: contents; }
-  .board-toolbar { grid-row: 1; padding: 0 var(--space-2); }
-  .board-works {
-    grid-row: 2;
-    flex-flow: row wrap;
-    align-items: center;
-    gap: 0 var(--space-2);
-    padding: 6px var(--space-3);
-    border: 0;
-    border-bottom: 1px solid var(--color-border);
-  }
-  .board-works-list, .board-source h2 { display: none; }
-  .board-works-select { display: block; flex: 1 1 0; }
-  .board-source { display: contents; }
-  .board-source .board-destination-chip { max-width: 45%; margin: 0; }
-  .board-source-copy { flex: 1 0 100%; margin-top: var(--space-1); }
-  .board-source-about { display: none; }
-  .board-timeline-scroll { grid-row: 3; padding: 0 var(--space-3) var(--space-4); }
-  .board-composer-bar { grid-row: 4; padding: var(--space-2) var(--space-3); }
-  .board-composer-form { gap: 6px; }
-  .board-composer-form:not(:focus-within) .board-title-input:placeholder-shown { display: none; }
-  .board-composer-to-select { flex: 1 1 0; }
-  .board-status.info { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  .board-replies { margin-left: 0; }
-  .board-reply-box { margin-left: 0; }
-}
-
-/* SPEC 6476 T-005b2: 44px tap targets below 601px. */
-@media (max-width: 600px) {
-  .board-tab { height: 44px; }
-  .board-toolbar .icon-button { width: 44px; height: 44px; }
-  .board-works :is(select, button),
-  .board-composer-bar :is(button, input, select),
-  .board-load-older,
-  .board-new-posts,
-  .board-reply-box button { min-height: 44px; }
-  .board-message-actions button { min-height: 44px; }
-  /* A smaller font makes iOS zoom the page when the field takes focus. */
-  :is(.board-title-input, .board-textarea, .board-reply-textarea) { font-size: var(--type-md); }
-}
-
 /* SPEC-2041 Phase 23 / Issue #3291 — the single bottom-right layout owner for
    transient alerts and the persistent update CTA. It deliberately has no
    live-region semantics; each child surface retains its own ARIA contract. */
@@ -3508,7 +3101,6 @@ summary.profile-group-title:focus-visible {
    one: they never cover what sends a message. */
 @supports (anchor-name: --notice-foot) {
   .app-foot { anchor-name: --notice-foot; }
-  :is(.board-composer-bar, .gwt-home__composer) { anchor-name: --notice-composer; }
   .operator-notice-stack {
     bottom: calc(anchor(--notice-composer top, anchor(--notice-foot top, 0px)) + var(--space-4));
   }
@@ -3555,9 +3147,6 @@ summary.profile-group-title:focus-visible {
     opacity var(--motion-medium) var(--motion-curve),
     margin-top var(--motion-medium) var(--motion-curve);
 }
-.toast-alerts__item[data-agent="true"] {
-  grid-template-columns: auto minmax(0, 1fr) auto;
-}
 .toast-alerts__item[role="button"] {
   cursor: pointer;
 }
@@ -3580,18 +3169,6 @@ summary.profile-group-title:focus-visible {
   opacity: 0;
   pointer-events: none;
 }
-.toast-alerts__avatar {
-  grid-row: 1 / span 3;
-  display: grid;
-  place-items: center;
-  width: var(--space-6);
-  height: var(--space-6);
-  overflow: hidden;
-  border-radius: var(--radius-sm);
-  color: var(--color-text-strong);
-  background: var(--color-surface);
-  font-weight: 600;
-}
 .toast-alerts__title {
   font-size: var(--type-xs);
   font-weight: 600;
@@ -3600,10 +3177,6 @@ summary.profile-group-title:focus-visible {
 .toast-alerts__message,
 .toast-alerts__source {
   grid-column: 1 / -1;
-}
-.toast-alerts__item[data-agent="true"] .toast-alerts__message,
-.toast-alerts__item[data-agent="true"] .toast-alerts__source {
-  grid-column: 2 / -1;
 }
 .toast-alerts__source {
   color: var(--color-text-muted);
@@ -4745,41 +4318,6 @@ summary.profile-group-title:focus-visible {
 }
 
 /* Empty states share `.workspace-empty-state` through additive class names. */
-
-.mock-section {
-  padding: 12px;
-  border-bottom: 1px solid var(--color-border);
-}
-
-.mock-label {
-  margin-bottom: 8px;
-  font-family: var(--font-display);
-  font-size: var(--type-xs);
-  font-weight: 600;
-  letter-spacing: var(--tracking-normal);
-  color: var(--color-text-muted);
-}
-
-.mock-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  min-height: 32px;
-  font-family: var(--font-body);
-  font-size: var(--type-sm);
-  color: var(--color-text);
-}
-
-.mock-chip {
-  padding: 4px 8px;
-  border-radius: var(--radius-pill);
-  background: color-mix(in oklab, var(--agent-codex) 18%, transparent);
-  color: var(--agent-codex);
-  font-family: var(--font-mono);
-  font-size: var(--type-xs);
-  letter-spacing: var(--tracking-mono);
-}
 
 /* SPEC-2008 FR-035: shared modal frame primitives. Surface modals
    (preset, branch-cleanup, launch wizard) compose `.modal-backdrop` +
@@ -6388,19 +5926,6 @@ a.gwt-hub__project:hover,
   text-decoration: none;
 }
 .issue-bridge-root .issue-list-shell { grid-template-columns: minmax(0, 1fr) minmax(240px, 28%); }
-.issue-agent-avatar {
-  display: inline-grid;
-  place-items: center;
-  width: 20px;
-  height: 20px;
-  overflow: hidden;
-  border-radius: var(--radius-pill);
-  background: var(--color-surface-elevated);
-  color: var(--color-text);
-  font-size: var(--type-xs);
-  line-height: 1;
-}
-.issue-agent-avatar img { width: 100%; height: 100%; object-fit: cover; }
 
 /* SPEC #6476: keep phone tabs tappable and toolbar rows clear of each other. */
 @media (max-width: 600px) {
@@ -6468,13 +5993,13 @@ a.gwt-hub__project:hover,
 .issue-detail-failure dd { margin: 0; max-height: 9em; overflow: auto; overflow-wrap: anywhere; }
 .issue-detail-home, .issue-detail-theme { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
 .issue-detail-agent-list { display: grid; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
-.issue-detail-agent { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: var(--space-2); }
+.issue-detail-agent { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: var(--space-2); }
 .issue-detail-agent-copy { display: grid; min-width: 0; }
 .issue-detail-agent-name { color: var(--color-text-strong); font-size: var(--type-sm); overflow-wrap: anywhere; }
 .issue-detail-agent-tool, .issue-detail-agent-activity { overflow: hidden; color: var(--color-text-muted); font-size: var(--type-xs); text-overflow: ellipsis; white-space: nowrap; }
 @container (max-width: 600px) {
-  .issue-detail-agent { grid-template-columns: auto minmax(0, 1fr) auto; }
-  .issue-detail-agent > button { grid-column: 2 / -1; justify-self: start; }
+  .issue-detail-agent { grid-template-columns: minmax(0, 1fr) auto; }
+  .issue-detail-agent > button { grid-column: 1 / -1; justify-self: start; }
 }
 .issue-pull-request dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--space-1) var(--space-3); margin: 0; font-size: var(--type-sm); }
 .issue-pull-request dt { color: var(--color-text-muted); }

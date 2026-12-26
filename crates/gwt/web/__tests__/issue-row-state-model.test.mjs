@@ -739,7 +739,7 @@ test("Issue #4804 focuses its existing window across repeated actions and permit
 
   assert.ok(!fixture.body.querySelector('[data-action="windowize-issue-preview"]'),
     "Kanban and the output preview offer focus while this project already has a window");
-  assert.match(fixture.body.querySelector(".issue-preview-empty").textContent, /Shown in Monitor/);
+  assert.match(fixture.body.querySelector(".issue-preview-empty").textContent, /Shown in its own window/);
   const focus = fixture.body.querySelector('[data-action="focus-surface-window"]');
   focus.click();
   focus.click();

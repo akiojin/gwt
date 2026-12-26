@@ -6,9 +6,8 @@ import { dirname, resolve } from "node:path";
 import { parseHTML } from "linkedom";
 import { createUiStateStore } from "../ui-state-store.js";
 import { mapAgentTelemetryState } from "../window-runtime-state.js";
-import { projectPm } from "../app-chrome.js";
 import { shownPage } from "./operator-page.mjs";
-import { createWindowHeader } from "../window-header.js";
+import { createWorkspaceWindow } from "../workspace-window.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const indexPath = resolve(here, "../index.html");
@@ -34,9 +33,9 @@ const branchesCleanupSource = readFileSync(
   "utf8",
 );
 // SPEC-3064 Phase 3 (E6c): the Board & Logs window surface moved from
-// app.js to board-logs-surface.js.
+// app.js to logs-surface.js.
 const boardLogsSurfaceSource = readFileSync(
-  resolve(here, "../board-logs-surface.js"),
+  resolve(here, "../logs-surface.js"),
   "utf8",
 );
 // SPEC-3064 Phase 3 (E6d): the Knowledge Bridge (Kanban) window surface
@@ -566,7 +565,7 @@ test("workspace windows expose semantic worktree badges separately from agent co
   );
   assert.match(
     appSource,
-    /Object\.assign\(element\.dataset, windowWorktreeData\(windowData\)\)/,
+    /view\.set\(\{\s*\.\.\.windowWorktreeData\(windowData\)/,
     "window root must carry data-worktree-form",
   );
   assert.match(
@@ -727,35 +726,6 @@ test("fixed surfaces replace the canvas DOM and interaction styles (Issue #5595)
   assert.doesNotMatch(frontendStyle, /\.resize-handle|\.dock-target|\.titlebar(?:\:active)?\s*\{[^}]*cursor:\s*(?:grab|grabbing)\b/);
   assert.match(frontendStyle, /\.surface-area\s*\{[^}]*grid-area:\s*surface/);
 });
-test("Board deep-linking survives the Active Works sidebar retirement (SPEC-2359 W-12 FR-351)", () => {
-  // The sidebar Active Works command-center is removed; Board deep-linking and
-  // the addressable Board timeline entries it relied on remain so the Work
-  // surface and Board can still cross-reference coordination entries.
-  // SPEC-3064 Phase 3 (E6c): the Board renderers moved into the board &
-  // logs surface module.
-  assert.match(
-    boardLogsSurfaceSource,
-    /function\s+focusBoardEntry\(/,
-    "expected Board actions to deep-link to the referenced coordination entry",
-  );
-  assert.match(
-    boardLogsSurfaceSource,
-    /data-board-entry-id/,
-    "expected Board timeline entries to be addressable from Workspace links",
-  );
-  // The retired sidebar copy and per-agent card helpers must be gone.
-  assert.doesNotMatch(
-    appSource,
-    /Add Agent to This Work/,
-    "sidebar Active Works launch copy must be removed",
-  );
-  assert.doesNotMatch(
-    appSource,
-    /function\s+renderActiveWorkAgentCard\b/,
-    "sidebar per-agent card renderer must be removed",
-  );
-});
-
 test("Active Work sidebar title + visibility helpers are retired (SPEC-2359 W-12 FR-351)", () => {
   // Slice 3 removes the sidebar-only Active Works render path. The display
   // title, section-visibility, and focus helpers it owned must be gone; the
@@ -850,7 +820,7 @@ test("Workspace Overview uses the Quiet Work list filter + Detail layout", () =>
 
 test("Workspace Overview root participates in full-window layout", () => {
   const fullWindowRootRule = inlineStyle.match(
-    /\.board-root,[\s\S]*?\.mock-root\s*\{[^}]+\}/,
+    /\.logs-root,[\s\S]*?\.workspace-overview-root\s*\{[^}]+\}/,
   );
   assert.ok(fullWindowRootRule, "expected shared full-window root layout rule");
   assert.match(
@@ -914,20 +884,18 @@ test("Agent window chrome resolves dynamic purpose titles before legacy titles",
   );
 });
 
-test("Agent window title starts with assigned identity before its current purpose", () => {
-  const rosterModel = { read: () => ({ project_key: "p1", revision: "1", members: [] }) };
-  const displayTitle = (windowData, isAgentWindowPreset, title) => new Function("windowData", "isAgentWindowPreset", "PM_WINDOW_TITLE", "projectPm", "rosterModel",
-    extractFunctionBody(appSource, "windowDisplayTitle"))(windowData, isAgentWindowPreset, title, projectPm, rosterModel);
-  const agentPreset = preset => ["agent", "claude", "codex"].includes(preset);
+test("An agent window is titled by its current purpose, whoever works in it", () => {
+  const displayTitle = windowData => new Function("windowData", "PM_WINDOW_TITLE",
+    extractFunctionBody(appSource, "windowDisplayTitle"))(windowData, "Project Manager");
   const data = { preset: "agent", agent_id: "codex", title: "Codex", purpose_title: "Initial task", dynamic_title: "Fix cache" };
-  assert.equal(displayTitle({ ...data, agent_name: "Lumen" }, agentPreset, "Project Manager"), "Lumen — Fix cache");
-  assert.equal(displayTitle(data, agentPreset, "Project Manager"), "Fix cache");
-  assert.equal(displayTitle({ ...data, dynamic_title: null }, agentPreset, "Project Manager"), "Initial task");
-  assert.equal(displayTitle({ preset: "agent", title: "Restore cache" }, agentPreset, "Project Manager"), "Restore cache");
-  assert.equal(displayTitle({ preset: "agent", branch: "work/task" }, agentPreset, "Project Manager"), "work/task");
-  assert.equal(displayTitle({ ...data, is_pm: true }, agentPreset, "Project Manager"), "Project Manager — Starting");
-  assert.equal(displayTitle({ ...data, agent_name: "Yuu", is_pm: true }, agentPreset, "Project Manager"), "Project Manager · Yuu — Starting");
-  assert.equal(displayTitle({ preset: "shell", title: "Shell" }, agentPreset, "Project Manager"), "Shell");
+  assert.equal(displayTitle({ ...data, agent_name: "Lumen" }), "Fix cache");
+  assert.equal(displayTitle(data), "Fix cache");
+  assert.equal(displayTitle({ ...data, dynamic_title: null }), "Initial task");
+  assert.equal(displayTitle({ preset: "agent", title: "Restore cache" }), "Restore cache");
+  assert.equal(displayTitle({ preset: "agent", branch: "work/task" }), "work/task");
+  assert.equal(displayTitle({ ...data, is_pm: true }), "Project Manager — Starting");
+  assert.equal(displayTitle({ ...data, agent_name: "Yuu", is_pm: true }), "Project Manager — Starting");
+  assert.equal(displayTitle({ preset: "shell", title: "Shell" }), "Shell");
 });
 
 test("Branches preset is removed — branch browsing is part of the Work surface", () => {
@@ -940,11 +908,11 @@ test("Branches preset is removed — branch browsing is part of the Work surface
   );
 });
 
-test("hotkey overlay lists ⌘B/⌘G/⌘L/⌘?/Esc (sidebar toggle hotkey is removed in Phase 9)", () => {
+test("hotkey overlay lists ⌘G/⌘L/⌘?/Esc (sidebar toggle hotkey is removed in Phase 9)", () => {
   const overlay = document.getElementById("op-hotkey-overlay");
   assert.ok(overlay, "hotkey overlay missing");
   const text = overlay.textContent.replace(/\s+/g, " ");
-  for (const phrase of ["⌘ B", "⌘ G", "⌘ L", "⌘ ?", "Esc"]) {
+  for (const phrase of ["⌘ G", "⌘ L", "⌘ ?", "Esc"]) {
     assert.ok(text.includes(phrase), `expected ${phrase} in hotkey overlay`);
   }
   // #7879: ⌘K / ⌘P opened the retired command palette.
@@ -1094,9 +1062,8 @@ test("Status Strip labels the WebSocket connection state as Connected/Disconnect
   assert.match(appSource, /statusStrip\.setConnected\(connected\)/);
 });
 
-test("Issues, Board and Logs keep their shortcuts (#4777)", () => {
+test("Issues and Logs keep their shortcuts (#4777)", () => {
   assert.match(operatorShellSource, /hotkey\.register\("cmd\+g"/);
-  assert.match(operatorShellSource, /hotkey\.register\("cmd\+b"/);
   assert.match(operatorShellSource, /hotkey\.register\("cmd\+l"/);
 });
 
@@ -1255,7 +1222,7 @@ test("surface changes preserve mounted terminal bodies without tab chrome", () =
   assert.doesNotMatch(appSource, /data-action="ungroup"/);
   const ensureWindowBody = extractFunctionBody(appSource, "ensureWindow");
   const mountCalls =
-    ensureWindowBody.match(/mountWindowBody\(windowData,\s*element\)/g) || [];
+    ensureWindowBody.match(/mountWindowBody\(windowData\)/g) || [];
   assert.equal(
     mountCalls.length,
     2,
@@ -1263,10 +1230,10 @@ test("surface changes preserve mounted terminal bodies without tab chrome", () =
   );
   assert.match(
     ensureWindowBody,
-    /surface\s*===\s*"agent-kanban"[\s\S]*mountWindowBody\(windowData,\s*element\)/,
+    /surface\s*===\s*"agent-kanban"[\s\S]*mountWindowBody\(windowData\)/,
     "Agent Kanban is the only dynamic body remount path",
   );
-  const mountIndex = ensureWindowBody.indexOf("mountWindowBody(windowData, element);");
+  const mountIndex = ensureWindowBody.indexOf("mountWindowBody(windowData);");
   const renderKeyIndex = ensureWindowBody.indexOf(
     "const nextWindowElementKey = windowElementRenderKey(windowData);",
   );
@@ -1740,7 +1707,7 @@ test("Drawer modals close on Escape — keyboard parity with backdrop click", ()
   );
   assert.match(
     appSource,
-    /branchCleanupModal\.classList\.contains\("open"\)[\s\S]*closeBranchCleanupModal/,
+    /branchCleanupModal\.matches\("\.open"\)[\s\S]*closeBranchCleanupModal/,
     "expected Esc to call closeBranchCleanupModal when that modal is open",
   );
   // SPEC-1934 US-7 / FR-032: the confirmation modal is Accept-only. Esc no
@@ -1929,9 +1896,9 @@ test("FR-044 (安心) / SPEC #3885 FR-015: fixed surface controls retain agent R
     appSource,
     /stopButton\.addEventListener\("click"[\s\S]{0,200}kind:\s*"stop_window"/,
   );
-  assert.match(appSource, /kind:\s*"restart_window",\s*id:\s*windowData\.id/);
+  assert.match(appSource, /kind:\s*"restart_window",\s*id\s*\}/);
   // The render path toggles the controls based on runtime state.
-  assert.match(appSource, /\.\.\.windowKillSwitchControls\(windowData, runtimeState\)/);
+  assert.match(appSource, /restart: windowCanRestart\(windowData, runtimeState\)/);
 });
 
 test("#7882: retired palette-only operations leave no internal route behind", () => {
@@ -2143,10 +2110,6 @@ test("terminal transcript host paints every xterm layer as an opaque dark body (
 
 test("agent-state telemetry never makes readable workspace windows translucent (SPEC-2356 FR-033)", () => {
   const css = readFileSync(resolve(here, "../styles/components.css"), "utf8");
-  const worksCss = readFileSync(resolve(here, "../styles/works-agents.css"), "utf8");
-  for (const [state, token] of [["stopped", "--color-state-idle"], ["interrupted", "--color-state-blocked"]]) {
-    assert.ok(cssBlockContaining(worksCss, `.work-row[data-state="${state}"] .work-state`).includes(`var(${token})`));
-  }
   assert.doesNotMatch(css, /\[data-agent-state="done"\]/);
   assert.match(cssBlockContaining(css, '.workspace-overview-lifecycle[data-lifecycle="done"]'), /var\(--color-state-done\)/);
   for (const state of ["idle", "not_started", "stopped", "interrupted"]) {
@@ -2183,33 +2146,8 @@ test("non-terminal surface bodies still follow the overall theme (FR-013 boundar
   );
 });
 
-test("mountWindowBody clears every known surface class before applying the active surface", () => {
-  const mountBody = appSource.match(
-    /function\s+mountWindowBody\(windowData,\s*element\)\s*\{[\s\S]*?if\s*\(surface\s*===\s*"terminal"\)/,
-  );
-  assert.ok(mountBody, "expected mountWindowBody implementation");
-  for (const surfaceClass of [
-    "surface-terminal",
-    "surface-agent-kanban",
-    "surface-board",
-    "surface-logs",
-    "surface-knowledge",
-    "surface-index",
-    "surface-work",
-    "surface-profile",
-    "surface-mock",
-  ]) {
-    assert.match(
-      mountBody[0],
-      new RegExp(`"${surfaceClass}"`),
-      `mountWindowBody must remove stale ${surfaceClass} classes before adding the active surface`,
-    );
-  }
-});
-
 test("every readable non-terminal surface participates in the opaque window chrome grammar", () => {
   for (const surface of [
-    "board",
     "logs",
     "knowledge",
     "index",
@@ -2357,99 +2295,6 @@ test("Agent Kanban Launch Agent action opens pending Launch Agent wizard with la
     "backend wizard state must clear Kanban placement targets now owned by the launch session",
   );
 });
-
-test("Board workspace id sync avoids stringify and reuses active Work id cache", () => {
-  // SPEC-3064 Phase 3 (E6c): the Work-id tracking moved into the board &
-  // logs surface; app.js keeps the renderAppState / receive() call sites.
-  const renderAppStateBody = extractFunctionBody(appSource, "renderAppState");
-  assert.match(
-    boardLogsSurfaceSource,
-    /let\s+currentProjectWorkspaceKey\s*=/,
-    "the board surface must track a stable key for the current Board workspace id set",
-  );
-  assert.match(
-    boardLogsSurfaceSource,
-    /let\s+activeWorkProjectionWorkspaceIds\s*=/,
-    "the board surface must cache active Work projection workspace ids",
-  );
-  assert.match(
-    boardLogsSurfaceSource,
-    /function\s+syncCurrentProjectWorkspaceIds\s*\(/,
-    "the board surface must centralize Board workspace id synchronization",
-  );
-  assert.doesNotMatch(
-    renderAppStateBody,
-    /JSON\.stringify\s*\(/,
-    "workspace_state renderAppState must not serialize workspace id arrays for Board sync",
-  );
-  assert.match(
-    renderAppStateBody,
-    /syncCurrentProjectWorkspaceIds\s*\(\s*deriveCurrentProjectWorkspaceIds\s*\(\s*tab\?\.workspace\s*\|\|\s*\{\}\s*\)\s*,?\s*\)/,
-    "renderAppState must route Board workspace id updates through the shared sync helper",
-  );
-
-  const deriveBody = extractFunctionBody(
-    boardLogsSurfaceSource,
-    "deriveCurrentProjectWorkspaceIds",
-  );
-  const cachedProjectionIndex = deriveBody.indexOf("activeWorkProjectionWorkspaceIds");
-  const workspaceAgentsIndex = deriveBody.indexOf("workspaceState?.workspace?.agents");
-  assert.ok(
-    cachedProjectionIndex >= 0,
-    "deriveCurrentProjectWorkspaceIds must read cached active Work projection ids",
-  );
-  assert.ok(
-    workspaceAgentsIndex >= 0,
-    "deriveCurrentProjectWorkspaceIds must keep the workspace-agent fallback",
-  );
-  assert.ok(
-    cachedProjectionIndex < workspaceAgentsIndex,
-    "cached active Work projection ids must be used before walking workspace agents",
-  );
-  assert.doesNotMatch(
-    deriveBody,
-    /activeWorkProjection\.active_works\.map/,
-    "workspace_state id derivation must not remap active_work_projection on every render",
-  );
-
-  const projectionRender = extractFunctionBody(appSource, "renderActiveWorkProjection");
-  assert.match(appSource, /activeWorkProjectionModel\.subscribe\(state => state, renderActiveWorkProjection\)/);
-  const cacheIndex = projectionRender.indexOf(
-    "cacheActiveWorkProjectionWorkspaceIds(activeWorkProjection)",
-  );
-  const syncIndex = projectionRender.indexOf("syncCurrentProjectWorkspaceIds(");
-  assert.ok(
-    cacheIndex >= 0,
-    "active_work_projection must update the cached active Work id set",
-  );
-  assert.ok(
-    syncIndex > cacheIndex,
-    "active_work_projection must sync Board ids after refreshing the cache",
-  );
-  assert.doesNotMatch(
-    projectionRender,
-    /currentProjectWorkspaceId\s*=\s*deriveCurrentProjectWorkspaceIds/,
-    "active_work_projection must not bypass the shared sync helper",
-  );
-
-  const syncBody = extractFunctionBody(
-    boardLogsSurfaceSource,
-    "syncCurrentProjectWorkspaceIds",
-  );
-  assert.match(
-    syncBody,
-    /workIdsKey\s*\(/,
-    "sync helper must compare stable Board workspace id keys",
-  );
-  assert.match(
-    syncBody,
-    /refreshBoardCurrentWorkspaceId\s*\(\s*\)/,
-    "sync helper must still refresh Board states when the id set changes",
-  );
-});
-
-
-
 
 
 test("unchanged workspace_state skips window reconciliation without applying a camera", () => {
@@ -2622,29 +2467,10 @@ test("Workspace Windows render key avoids JSON stringify allocation", () => {
   );
 });
 
-test("Static project chrome renderers guard unchanged DOM writes", () => {
-  assert.match(
-    appSource,
-    /let\s+renderedAppVersionLabel\s*=/,
-    "app.js must track the last rendered app version label",
-  );
-  const renderAppVersionBody = extractFunctionBody(appSource, "renderAppVersion");
-  const versionGuardIndex = renderAppVersionBody.indexOf(
-    "if (renderedAppVersionLabel === label)",
-  );
-  const versionHiddenIndex = renderAppVersionBody.indexOf("appVersionLabel.hidden");
-  assert.ok(
-    versionGuardIndex !== -1 && versionGuardIndex < versionHiddenIndex,
-    "renderAppVersion must return before unchanged label DOM writes",
-  );
-});
-
 test("App version label opens latest release notes when an update is available", () => {
-  assert.match(
-    appSource,
-    /const\s+openReleaseNotesFromLabel\s*=\s*\(\)\s*=>\s*{\s*releaseNotesWindow\.open\(versionState\.latest\s*\|\|\s*versionState\.current\s*\|\|\s*null\);\s*};/s,
-    "#app-version should focus the latest available release notes before falling back to the running version",
-  );
+  assert.match(appSource,
+    /createFooterInfo\(\{ document,\s*onVersion: \(\) => releaseNotesWindow\.open\(versionState\.latest \|\| versionState\.current \|\| null\)/,
+    "#app-version should focus the latest available release notes before falling back to the running version");
 });
 
 test("Static project chrome reuses the renderAppState active tab lookup", () => {
@@ -2677,7 +2503,7 @@ test("Per-window renderer guards unchanged DOM writes after mount and preset syn
   );
 
   const ensureWindowBody = extractFunctionBody(appSource, "ensureWindow");
-  const mountIndex = ensureWindowBody.indexOf("mountWindowBody(windowData, element);");
+  const mountIndex = ensureWindowBody.indexOf("mountWindowBody(windowData);");
   const keyIndex = ensureWindowBody.indexOf(
     "const nextWindowElementKey = windowElementRenderKey(windowData);",
   );
@@ -2788,7 +2614,7 @@ test("Per-window render key covers DOM shell fields and removal cleanup", () => 
 
   const renderWorkspaceBody = extractFunctionBody(appSource, "renderWorkspace");
   const cleanupIndex = renderWorkspaceBody.indexOf("renderedWindowElementKeys.delete(windowId);");
-  const removeIndex = renderWorkspaceBody.indexOf("element.remove();");
+  const removeIndex = renderWorkspaceBody.indexOf("view.dispose();");
   assert.notEqual(cleanupIndex, -1, "window removal must clear per-window render key");
   assert.ok(
     cleanupIndex < removeIndex,
@@ -2837,8 +2663,8 @@ test("Per-window render key avoids JSON stringify and mapped tab allocation", ()
 
 test("Issue #8704 PM return controls precede the title and keep Home", () => {
   const source = extractFunctionBody(appSource, "ensureWindow");
-  const { document } = parseHTML('<html><body><div class="workspace-window"><div class="window-body"></div></div></body></html>');
-  createWindowHeader({ element: document.querySelector(".workspace-window") });
+  const { document } = parseHTML('<html><body></body></html>');
+  document.body.append(createWorkspaceWindow({ document, id: "pm" }).element);
   const bar = document.querySelector(".titlebar");
   assert.deepEqual([...bar.children].map(child => child.dataset.action || child.className),
     ["pm-home", "title", "window-actions"]);
@@ -2864,64 +2690,14 @@ test("body and terminal single click focus the window without moving the camera"
     /bounds/,
     "focusWindowRemotely must never attach bounds",
   );
-  // The non-terminal body click and terminal-root click both focus
-  // only (no center → no camera move). Pinned as source patterns since these
-  // listeners live inside the window mount closures.
-  assert.match(
-    appSource,
-    /mountIsland\("terminal-host", container, \{\s*id,\s*onPress: \(\) => focusWindowRemotely\(id\),/,
-    "terminal click must focus only (no camera move)",
-  );
-  assert.match(
-    appSource,
-    /body\.addEventListener\("mousedown",\s*\(\)\s*=>\s*\{\s*focusWindowRemotely\(windowData\.id\);\s*\}\)/,
-    "non-terminal body click must focus only (no camera move)",
-  );
+  // A press on the terminal or the title only focuses (window-worktree-form.test.mjs presses both).
+  assert.match(extractFunctionBody(appSource, "ensureWindow"), /onPress: \(\) => focusWindowRemotely\(id\)/);
 });
 
-test("Focus class updates skip unchanged focus and avoid all-window scans", () => {
+test("focusing a window that already has the focus changes nothing", () => {
   const focusBody = extractFunctionBody(appSource, "focusWindowLocally");
-  assert.match(
-    focusBody,
-    /const\s+targetElement\s*=\s*windowMap\.get\s*\(\s*windowId\s*\)/,
-    "focusWindowLocally must resolve the requested window directly",
-  );
-  assert.match(
-    focusBody,
-    /focusedId\s*===\s*windowId[\s\S]+targetElement\?\.classList\.contains\s*\(\s*"focused"\s*\)[\s\S]+return\s*;/,
-    "focusWindowLocally must return when focus is unchanged and the class is already applied",
-  );
-  assert.doesNotMatch(
-    focusBody,
-    /windowMap\.entries\s*\(/,
-    "focusWindowLocally must not scan every mounted window",
-  );
-});
-
-test("Focus class updates touch only previous and current elements", () => {
-  const focusBody = extractFunctionBody(appSource, "focusWindowLocally");
-  assert.match(
-    focusBody,
-    /const\s+previousFocusedId\s*=\s*focusedId/,
-    "focusWindowLocally must remember the previous focused window",
-  );
-  assert.match(
-    focusBody,
-    /focusedId\s*=\s*windowId/,
-    "focusWindowLocally must update focusedId to the requested window",
-  );
-  assert.match(
-    focusBody,
-    /previousFocusedId\s*!==\s*windowId[\s\S]+previousElement\?\.classList\.remove\s*\(\s*"focused"\s*\)/,
-    "focusWindowLocally must remove focus from the previous element only",
-  );
-  assert.match(
-    focusBody,
-    /targetElement\.classList\.add\s*\(\s*"focused"\s*\)/,
-    "focusWindowLocally must add focus to the requested element",
-  );
-
-
+  assert.match(focusBody, /if \(focusedId !== windowId\) \{[^}]*\}\)[^}]*\}\);\s*focusedId = windowId;\s*publishWindowCatalogFocus\(\);\s*\}/);
+  assert.doesNotMatch(focusBody, /windowMap/, "focus never walks the windows");
 });
 
 test("Workspace visibility classification reuses direct id sets", () => {
@@ -2974,7 +2750,7 @@ test("Runtime status updates skip unchanged DOM and dependent surface writes", (
   const guardIndex = statusBody.indexOf(
     "renderedRuntimeStatusKeys.get(windowId) === nextRuntimeStatusKey",
   );
-  const chipIndex = statusBody.indexOf("windowHeaders.get(windowId)?.set(");
+  const chipIndex = statusBody.indexOf("windowViews.get(windowId)?.set(");
   const telemetryIndex = statusBody.indexOf("recomputeOperatorTelemetry");
 
   assert.notEqual(keyIndex, -1, "applyStatus must compute a runtime status key");
@@ -3052,7 +2828,7 @@ test("Runtime status key covers state detail preset visibility and cleanup", () 
 
   const renderWorkspaceBody = extractFunctionBody(appSource, "renderWorkspace");
   const cleanupIndex = renderWorkspaceBody.indexOf("renderedRuntimeStatusKeys.delete(windowId);");
-  const removeIndex = renderWorkspaceBody.indexOf("element.remove();");
+  const removeIndex = renderWorkspaceBody.indexOf("view.dispose();");
   assert.notEqual(cleanupIndex, -1, "window removal must clear runtime status render key");
   assert.ok(
     cleanupIndex < removeIndex,
@@ -3098,15 +2874,15 @@ test("Terminal output decode is deferred out of the receive path", () => {
   );
 });
 
-test("Hidden window output is gated while PM and Agents retain their VT buffers", () => {
+test("Hidden window output is gated while the PM retains its VT buffer", () => {
   const batcherConfig = appSource.match(
     /const\s+terminalOutputBatcher\s*=\s*createTerminalOutputBatcher\(\{([\s\S]*?)\n\s{6}\}\);/,
   );
   assert.ok(batcherConfig, "app.js must configure the terminal output batcher");
   assert.match(
     batcherConfig[1],
-    /canWrite:\s*\(windowId\)\s*=>\s*\{\s*const runtime = terminalMap\.get\(windowId\);\s*return runtime\?\.isReady === true\s*&& runtime\.snapshotWriteCoordinator\?\.shouldDeferOutput\(\) !== true\s*&& \(workspaceWindowById\(windowId\)\?\.is_pm\s*\|\|\s*worksSurface\?\.contains\(windowId\)\s*\|\|\s*canRefreshTerminalViewport\(windowId\)\)/,
-    "ready PM and retained Works must consume output without a visible host while missing/unfit/barrier and other hidden windows retain output gating",
+    /canWrite:\s*\(windowId\)\s*=>\s*\{\s*const runtime = terminalMap\.get\(windowId\);\s*return runtime\?\.isReady === true\s*&& runtime\.snapshotWriteCoordinator\?\.shouldDeferOutput\(\) !== true\s*&& \(workspaceWindowById\(windowId\)\?\.is_pm\s*\|\|\s*canRefreshTerminalViewport\(windowId\)\)/,
+    "the ready PM must consume output without a visible host while missing/unfit/barrier and other hidden windows retain output gating",
   );
 
   const renderWorkspaceBody = extractFunctionBody(appSource, "renderWorkspace");
@@ -3342,7 +3118,7 @@ test("SPEC #3206: the --z-* ladder keeps the transient notice stack above the ra
 test("window navigation publishes the selected pane without changing layout", () => {
   const body = extractFunctionBody(appSource, "frameWindow");
   assert.match(body, /navigation:\s*\{/);
-  assert.match(body, /windowId, notifyFocus, serial:/);
+  assert.match(body, /windowId, notifyFocus, terminal, serial:/);
   assert.doesNotMatch(body, /activate_window_tab|splitSurfaces\.close|pendingFrameWindowId/);
 });
 

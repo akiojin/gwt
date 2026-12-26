@@ -4,7 +4,6 @@ import { parseHTML } from "linkedom";
 import { readFileSync } from "node:fs";
 import { createUiStateStore } from "../ui-state-store.js";
 import { createAgentsSurface } from "../agents-surface.js";
-import { projectPm } from "../app-chrome.js";
 import { createAgentRosterModel } from "../agent-activity-model.js";
 
 // Times follow the reader's clock.
@@ -44,27 +43,6 @@ async function fixture({ onOpenWork = () => {}, onContinueSavedWork = () => {}, 
   const flush = () => { for (const fn of [...frames]) { frames.delete(fn); fn(); } };
   return { surface, document, window, frames, flush, rosterModel, rosterController, activityModel, windowCatalogModel, scheduleModel, opened, reassigned, refreshed, switchModel, switched, saved, continued };
 }
-
-test("Project window titles follow current member names only for an exact assigned Session", () => {
-  const app = readFileSync(new URL("../app.js", import.meta.url), "utf8");
-  const definition = app.match(/      function windowDisplayTitle\(windowData\) \{[\s\S]*?\n      \}/)[0];
-  const member = { member_id: "m1", name: "Maple", assignment: { session_id: "s1" } };
-  const rosterModel = { read: () => ({ project_key: "p1", revision: "1", members: [member] }) };
-  const title = new Function("rosterModel", "isAgentWindowPreset", "PM_WINDOW_TITLE", "projectPm", `${definition}; return windowDisplayTitle;`)(rosterModel, preset => preset === "agent", "Project Manager", projectPm);
-  const data = { preset: "agent", session_id: "s1", agent_name: "Historical name", dynamic_title: "Current issue" };
-  assert.equal(title(data), "Maple — Current issue");
-  assert.equal(title({ ...data, session_id: "s2", agent_member_id: "m1" }), "Historical name — Current issue");
-  assert.equal(title({ ...data, is_pm: true }), "Project Manager · Historical name — Starting");
-  assert.equal(data.agent_name, "Historical name", "current display never mutates Session or window history");
-  const renderKeyFunctions = ["appendRenderKeyPart", "appendWindowPlacementRenderKey", "workspaceWindowsRenderKey"]
-    .map(name => app.match(new RegExp(`      function ${name}\\([^]*?\\n      \\}`))[0]).join("\n");
-  const renderKey = new Function("windowDisplayTitle", "worksHost", "appState", "allProjectWindowIds", "windowWorktreeForm",
-    `${renderKeyFunctions}; return workspaceWindowsRenderKey;`)(title, null, { active_tab_id: "p" }, () => ["w"], () => "");
-  const workspace = { windows: [{ ...data, id: "w" }] }, previousKey = renderKey(workspace);
-  member.name = "Birch";
-  assert.notEqual(renderKey(workspace), previousKey, "roster rename invalidates the existing title render key without mutating a window");
-  assert.match(app, /applyAgentRosterSnapshot\(event\.roster, event\.request_id\)/);
-});
 
 test("Agents replaces the old terminal surface with the approved roster contract", () => {
   assert.match(source, /rosterModel/);
@@ -229,7 +207,7 @@ test("disposing Agents releases active review rows and their controls", async ()
   const list = f.surface.element.querySelector(".roster-reviews");
   assert.ok(list.querySelector(".roster-review button"));
   f.surface.dispose();
-  assert.equal(list.querySelectorAll(".roster-review, button").length, 0);
+  assert.equal(f.surface.element.querySelectorAll(".roster-review, button").length, 0);
 });
 
 test("Issue #7035 Agents lists slot-occupying review windows with name, target and state, and counts them as busy", async () => {
@@ -418,7 +396,7 @@ test("Agents keeps a selected plan control and keyboard focus across unrelated c
   assert.ok(f.surface.element.querySelector(".roster-plans select") === select, "switch progress preserves Reassign controls");
   assert.ok(f.document.activeElement === select); assert.equal(select.value, "m2");
   f.surface.dispose();
-  assert.equal(section.querySelectorAll("button, select").length, 0, "disposing unmounts plans and switch controls");
+  assert.equal(f.surface.element.querySelectorAll("button, select").length, 0, "disposing unmounts plans and switch controls");
   assert.equal(section.isConnected, false);
 });
 
@@ -447,7 +425,8 @@ test("Past keeps a contributor row across updates and releases the panel content
   assert.ok(panel.querySelectorAll("tbody tr")[1] === row, "the same session retains its row");
   assert.equal(row.lastElementChild.textContent, "5");
   f.surface.dispose();
-  assert.equal(panel.childElementCount, 0);
+  assert.equal(panel.isConnected, false);
+  assert.equal(f.surface.element.childElementCount, 0);
 });
 
 test("Agents batches shared updates, keeps stable member selection, and releases its resources", async () => {
@@ -470,25 +449,19 @@ test("Agents batches shared updates, keeps stable member selection, and releases
   assert.equal(original.textContent, "Activity unavailable");
   f.surface.sync();
   const retained = notice() === original;
-  f.surface.dispose(); assert.equal(f.frames.size, 0);
+  f.surface.dispose(); assert.equal(f.frames.size, 0); assert.equal(f.surface.element.childElementCount, 0);
   assert.deepEqual({ retained, remaining: !!notice() }, { retained: true, remaining: false });
 });
 
 
 test("legacy roster entries are waiting once work ends and retain their identity across readback", async () => {
-  let workSurface;
-  const f = await fixture({ onOpenWork: assignment => workSurface.openWork(assignment) });
+  const f = await fixture();
   f.surface.selectMember("m2");
   f.rosterModel.update(state => ({ ...state, capacity: 1, members: [
     ...state.members.map(member => member.member_id === "m1" ? { ...member, enabled: false } : member),
     { member_id: "rested-idle", name: "Rested idle", enabled: false, assignment: null, history: [] },
   ] })); f.flush();
-  const { createWorksSurface } = await import("../works-surface.js");
-  workSurface = createWorksSurface({ document: f.document, windowCatalogModel: f.windowCatalogModel, activityModel: f.activityModel, rosterModel: f.rosterModel,
-    windowDisplayTitle: data => data.dynamic_title || data.title || "Agent", mountTerminal() {}, mountPreview() { return () => {}; },
-    onSelectMember: id => f.surface.selectMember(id) });
-  f.document.querySelector("main").append(workSurface.element); workSurface.sync();
-  workSurface.element.querySelector(".work-member").click();
+  f.surface.selectMember("m1");
   assert.equal(f.surface.element.querySelector('.roster-row[data-member-id="m1"]')?.getAttribute("aria-selected"), "true");
   assert.match(f.surface.element.querySelector('.roster-row[data-member-id="m1"]').textContent, /Working/);
   const rested = f.surface.element.querySelector('.roster-row[data-member-id="rested-idle"]');
@@ -497,7 +470,7 @@ test("legacy roster entries are waiting once work ends and retain their identity
   assert.match(rested.querySelector(".roster-purpose").textContent, /Waiting for the next issue/);
   assert.deepEqual([...f.surface.element.querySelectorAll(".roster-row")].map(row => row.dataset.memberId), ["m1", "m2", "rested-idle"]);
   f.surface.element.querySelector(".roster-now button").click();
-  assert.deepEqual(f.opened, [current]); assert.equal(workSurface.isVisible("one"), true);
+  assert.deepEqual(f.opened, [current]);
   f.activityModel.update(() => ({ agents: [], count: 0 })); f.flush();
   assert.equal(f.surface.element.querySelector('.roster-row[data-member-id="m1"] .roster-state').textContent, "Waiting");
   assert.equal(f.surface.element.querySelector('.roster-row[data-member-id="m1"]').getAttribute("aria-selected"), "true");
@@ -509,7 +482,7 @@ test("legacy roster entries are waiting once work ends and retain their identity
     members: saved.members.map(member => ({ ...member, agent_member_id: member.member_id })) }); f.flush();
   assert.equal(f.surface.element.querySelector('.roster-row[data-member-id="rested-idle"]'), rested);
   assert.equal(rested.getAttribute("aria-selected"), "true");
-  workSurface.dispose(); f.surface.dispose();
+  f.surface.dispose();
 });
 
 
@@ -575,7 +548,7 @@ test("a row shows this project's assignments only, and opens the exact one", asy
   row.querySelector('[data-assignment-project="project"]').click();
   assert.deepEqual(f.opened, [current], "it still requires the exact current census");
   f.surface.dispose();
-  assert.equal(row.querySelectorAll("[data-assignment-project]").length, 0);
+  assert.equal(f.surface.element.querySelectorAll("[data-assignment-project]").length, 0);
 });
 
 
@@ -667,8 +640,8 @@ test("Agents announces switch stages, cancels before stop, and offers saved Work
   assert.match(f.surface.element.querySelector(".roster-switch-status").textContent, /Launching next/);
   progress({ ...intent, stage: "failed", reason: "Launch failed; saved work is retained" });
   const recovery = f.surface.element.querySelector('[data-action="open-saved-work"]');
-  assert.equal(recovery?.textContent, "Open saved work in Monitor"); recovery.click();
-  assert.deepEqual(f.opened, [current], "a pre-stop failure focuses the exact still-live source in Monitor");
+  assert.equal(recovery?.textContent, "Open Tasks"); recovery.click();
+  assert.deepEqual(f.opened, [current], "a pre-stop failure focuses the exact still-live source");
   assert.deepEqual(f.saved, []);
   f.activityModel.update(state => ({ ...state, snapshot: { host_id: "next" } }));
   recovery.click();
@@ -692,7 +665,7 @@ test("Project app routes switch receipts and reads switches with Agents refresh 
   assert.match(app, /case "agent_switch_error":\s*applyAgentSwitchError\(event\)/);
   assert.match(app, /send\(\{ kind: "agent_switch", action \}\)/);
   assert.match(app, /onRefreshSchedule:.*requestAgentSwitch\(\)/);
-  assert.match(app, /if \(host && changed\).*requestAgentSwitch\(\)/);
+  assert.match(app, /setRosterHost = hostedScreen\([\s\S]{0,200}requestAgentSwitch\(\)/);
   assert.match(app, /clearAgentSwitch\(\)/);
 });
 
@@ -772,14 +745,14 @@ const historyAndPlans = surface => ({
   plans: surface.element.querySelector(".roster-plans"),
   current: surface.element.querySelector(".roster-current-work"),
   history: surface.element.querySelector(".roster-history:not(.roster-current-work)"),
-  project: surface.element.querySelector(".agent-history-plans-host"),
+  project: surface.element.querySelector(".agent-history-plans"),
 });
 
 test("AC-1/AC-2: the project's agents screen lists every member's history and the assignment plan", async () => {
   const f = await fixture({ schedule: planned() });
   assert.equal(f.surface.element.querySelector("h2").textContent, "Agent history");
   for (const [name, node] of Object.entries(historyAndPlans(f.surface))) assert.equal(node.hidden, name === "past", `${name} is shown on Agent history`);
-  const host = f.surface.element.querySelector(".agent-history-plans-host");
+  const host = f.surface.element.querySelector(".agent-history-plans");
   assert.equal(host.closest(".roster-team") !== null, true);
   const rows = [...host.querySelectorAll('table[aria-label="Agent history"] tbody tr')].map(row => row.dataset.sessionId);
   assert.deepEqual(rows, ["s2", "s0"]);

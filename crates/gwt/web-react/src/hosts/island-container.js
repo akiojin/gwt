@@ -22,6 +22,10 @@ export function placeIslandContainer(container, host, parking) {
   container.hidden = !host;
 }
 
+export function emptyContainer(container) {
+  container.replaceChildren();
+}
+
 export function removeIslandContainer(container) {
   container.remove();
 }

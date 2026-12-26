@@ -329,7 +329,7 @@ test("AC34 launch-failed and queued stale windows never advertise a live pane", 
     await expect(row(page, number).locator('[data-key="who"]')).toHaveCount(0);
     await expect(inGroup(page, "active", number)).toHaveCount(0);
     await row(page, number).locator(".knowledge-row-select").click();
-    await expect(page.locator(".knowledge-detail-pane")).not.toContainText("Shown in Monitor");
+    await expect(page.locator(".knowledge-detail-pane")).not.toContainText("Shown in its own window");
     await expect(page.locator('.knowledge-detail-pane [data-action="open-window"]')).toHaveCount(0);
   }
   await expect(row(page, 4777).locator('[data-key="who"]')).toHaveCount(1);

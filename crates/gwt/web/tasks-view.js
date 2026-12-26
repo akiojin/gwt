@@ -2,6 +2,8 @@
 // shows, from the rows the Issues surface already derived and the project's
 // themes. Nothing here reads or draws anything.
 
+import { AGENT_STATES } from "./task-sessions.js";
+
 // `rank` puts what needs a person first. A queued task adds its position.
 export const TASK_GROUPS = Object.freeze({
   needs: { label: "Needs you", mark: "waiting", rank: 0,
@@ -139,4 +141,22 @@ export function runNote({ state, agents = 0, queued = 0, held = "" }) {
   if (state === "partial") return "Only a part of it runs. Turn it on to start the rest.";
   if (state === "stopped") return queued ? "Stopped. Turn it on, and the queue goes on from the top." : "Stopped. Nothing starts by itself.";
   return held || (queued ? "Tasks start in the PM's order as places open." : "Tasks start in the PM's order. Nothing is queued now.");
+}
+
+const ONE_OFF_MARKS = { starting: "running", running: "running", waiting: "waiting", error: "error", idle: "idle", ready: "idle" };
+
+// Work that belongs to no issue: agents started by hand, and terminals. They
+// have no other place, so they stand under the whole list (FR-067).
+export function looseWork({ windows, filter = "open", query = "", issueOf, toolOf }) {
+  if (query.trim() || !["open", "active"].includes(filter)) return { agents: [], terminals: [] };
+  const titleOf = data => data.purpose_title || data.title || "";
+  const agents = windows.filter(data => ["agent", "claude", "codex"].includes(data.preset) && !data.is_pm && !issueOf(data)).map(data => {
+    const tool = toolOf(data) || "Agent";
+    return { id: data.id, mark: ONE_OFF_MARKS[data.status] ?? "stopped", state: AGENT_STATES[data.status] ?? "Unknown", title: titleOf(data) || tool, meta: [tool, data.branch].filter(Boolean) };
+  });
+  return {
+    agents: filter === "active" ? agents.filter(agent => !["idle", "stopped"].includes(agent.mark)) : agents,
+    terminals: filter === "active" ? [] : windows.filter(data => data.preset === "shell")
+      .map(data => ({ id: data.id, title: titleOf(data) || "Terminal", meta: data.branch || "" })),
+  };
 }

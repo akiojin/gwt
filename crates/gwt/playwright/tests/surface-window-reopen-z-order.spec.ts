@@ -3,6 +3,7 @@ import {
   APP_URL,
   installEmbeddedRoutes,
 } from "./_helpers/embedded-frontend";
+import { chooseInNavigation } from "./_helpers/navigation";
 
 test.describe("surface reopen", () => {
   test.use({ viewport: { width: 1440, height: 900 } });
@@ -14,31 +15,23 @@ test.describe("surface reopen", () => {
     await installWorkspaceFixture(page);
     await page.goto(APP_URL);
 
-    const board = page.locator('.workspace-window[data-preset="board"]');
+    const logs = page.locator('.workspace-window[data-preset="logs"]');
     const index = page.locator('.workspace-window[data-preset="index"]');
     await expect(page.locator("#split-surfaces")).toBeVisible();
     await expect(page.locator("#canvas, #canvas-stage, #fleet-minimap")).toHaveCount(0);
 
-    // #7879: the command palette is retired; ⌘B dispatches the same
-    // open-board command. Headed Chromium may reserve the physical chord, so
-    // dispatch the trusted-shape DOM event the hotkey registry listens for.
-    await page.locator("body").dispatchEvent("keydown", {
-      key: "b",
-      code: "KeyB",
-      metaKey: true,
-      bubbles: true,
-    });
+    await chooseInNavigation(page, '.project-screens [data-surface="logs"]');
 
-    await expect(board).toHaveClass(/focused/);
-    await expect(page.getByRole("region", { name: "Main pane", exact: true })).toHaveAttribute("data-surface", "board");
-    await expect(board).toBeVisible();
+    await expect(logs).toHaveClass(/focused/);
+    await expect(page.getByRole("region", { name: "Main pane", exact: true })).toHaveAttribute("data-surface", "settings");
+    await expect(logs).toBeVisible();
     await expect(index).toBeHidden();
 
     await expect
       .poll(async () => {
         return page.evaluate(() => (window as any).__focusRequests ?? []);
       })
-      .toEqual(["tab-1::board-1"]);
+      .toEqual(["tab-1::logs-1"]);
   });
 });
 
@@ -58,9 +51,9 @@ async function installWorkspaceFixture(page: any): Promise<void> {
               viewport: { x: 0, y: 0, zoom: 1 },
               windows: [
                 {
-                  id: "tab-1::board-1",
-                  title: "Board",
-                  preset: "board",
+                  id: "tab-1::logs-1",
+                  title: "Logs",
+                  preset: "logs",
                   status: "running",
                   geometry: { x: 160, y: 120, width: 720, height: 420 },
                   z_index: 1,

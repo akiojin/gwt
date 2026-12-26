@@ -29,8 +29,8 @@ function Pair({ pair, current, actions }) {
       <div className="issue-split-output" title={output}>{output}</div>
       {/* One place takes input. An agent with a window of its own shows only its state here. */}
       {terminal
-        ? <div className="issue-split-terminal"><BorrowedTerminal key={terminal.key} id={pair.windowId} here={terminal.here} open={actions.openTerminal} /></div>
-        : <div className="issue-split-placeholder">Shown in Monitor. Input goes to the Monitor terminal.</div>}
+        ? <div className="issue-split-terminal"><BorrowedTerminal key={terminal.key} id={pair.windowId} open={actions.openTerminal} /></div>
+        : <div className="issue-split-placeholder">Shown in its own window. Input goes there.</div>}
     </div>
   );
 }

@@ -81,7 +81,7 @@ test.describe("External feedback intake (isolated live backend)", () => {
           .filter((pane: any) => ["agent", "codex", "claude", "shell"].includes(pane.preset));
       });
       expect(launchedWindows, "disabled intake creates no agent or Shell window").toEqual([]);
-      await expect(page.locator('.work-row, .workspace-window[data-preset="shell"]')).toHaveCount(0);
+      await expect(page.locator('.workspace-window[data-preset="shell"]')).toHaveCount(0);
       const screenshot = info.outputPath(`feedback-intake-${theme}.png`);
       await page.screenshot({ path: screenshot, fullPage: true });
       await info.attach(`feedback-intake-${theme}`, { path: screenshot, contentType: "image/png" });

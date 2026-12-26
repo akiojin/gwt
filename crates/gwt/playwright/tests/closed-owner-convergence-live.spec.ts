@@ -156,12 +156,11 @@ test.describe("Issue #3590 closed owner terminal convergence", () => {
         ecr_status: "completed", settlement_severity: "warning", settlement_obligation_open: true,
         work_event_receipt_matches_current_generation: true,
       });
-      // Works membership arrives separately from the window catalog and Issues
-      // census. Prove its real activity projection converged before capture.
-      const currentWorks = page.getByRole("list", { name: "Current agent works" });
-      await expect(currentWorks.locator(".work-row")).toHaveCount(1, { timeout: 30_000 });
-      await expect(currentWorks.locator('.work-row[data-window-id="' + sourceId + '"]')).toHaveCount(0);
-      await expect(currentWorks.locator('.work-row[data-window-id="' + companionId + '"]')).toBeVisible();
+      // Agent activity arrives separately from the window catalog and Issues
+      // census. Prove its real projection converged before capture.
+      await expect.poll(() => page.evaluate(() => (window as any).__gwtPlaywrightMessages
+        .map((entry: any) => entry.payload.projection?.local_agent_activity ?? entry.payload.activity).filter(Boolean)
+        .at(-1)?.agents.map((agent: any) => agent.window_id)), { timeout: 30_000 }).toEqual([companionId]);
       await info.attach("closed-owner-convergence-" + theme, {
         body: await page.screenshot(), contentType: "image/png",
       });
@@ -189,10 +188,7 @@ test.describe("Issue #3590 closed owner terminal convergence", () => {
           return {
             projections: Object.fromEntries(kinds.map(kind => [kind,
               messages.filter((entry: any) => entry.payload.kind === kind).slice(-40)])),
-            rows: Array.from(document.querySelectorAll(".work-row"), row => ({
-              windowId: row.getAttribute("data-window-id"), text: row.textContent,
-            })),
-            running: document.querySelector('.works-counts [data-count="running"]')?.textContent,
+            running: document.querySelector("#op-strip-running")?.textContent,
           };
         });
         await info.attach("closed-owner-projection-events-" + theme, {

@@ -78,8 +78,8 @@ const ROOT_MODULES = new Set([
   "notification-settings.js",
   "notification-storage.js",
   // SPEC-3064 Phase 3 (E6c) — Board & Logs window surface.
-  "board-logs-surface.js",
-  "board-surface.js",
+  "logs-surface.js",
+  "message-storage.js",
   "branch-cleanup-modal.js",
   // SPEC-2009 Phase 7 (FR-064..FR-067): Branches detail-check reconnect
   // self-heal / last-known retention / stale-load guard.
@@ -103,8 +103,6 @@ const ROOT_MODULES = new Set([
   "split-surfaces.js",
   "agents-surface.js",
   "agent-avatar.js",
-  "works-surface.js",
-  "terminal-text-preview.js",
   "focus-trap.js",
   "startup-metrics.js",
   "hotkey.js",
@@ -138,7 +136,8 @@ const ROOT_MODULES = new Set([
   // state helpers.
   "protocol-enums.js",
   // SPEC-3245 — shared semantic worktree form presentation helpers.
-  "window-header.js",
+  "workspace-window.js",
+  "footer-info.js",
   "window-worktree-form.js",
   "window-runtime-state.js",
   // SPEC #2780 — Release Notes window opened from #app-version label.

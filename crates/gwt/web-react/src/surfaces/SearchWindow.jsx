@@ -15,7 +15,7 @@ const isNarrow = element => {
 };
 
 const KIND = {
-  issues: "Issue", specs: "SPEC", board: "Board post", discussions: "Discussion", works: "Work",
+  issues: "Issue", specs: "SPEC", board: "Message", discussions: "Discussion", works: "Work",
   reports: "Report", memory: "Memory", files: "File", "files-docs": "Doc",
 };
 

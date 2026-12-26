@@ -19,6 +19,10 @@ const COPY = {
   split: "Terminals side by side",
   results: "Results",
   terminal: "Open a terminal",
+  oneOff: "One-off tasks",
+  terminals: "Open terminals",
+  open: "Open",
+  close: "Close",
   reload: "Read from GitHub again",
   back: "Tasks",
   theme: "View theme",
@@ -177,6 +181,49 @@ function Section({ section, selected, actions }) {
   );
 }
 
+function LooseWork({ loose, actions }) {
+  return (
+    <>
+      {loose.agents.length ? (
+        <section className="task-section" data-task-section="one-off" aria-label={COPY.oneOff}>
+          <div className="task-section__head"><h2>{COPY.oneOff}</h2></div>
+          <div className="task-rows" role="list" aria-label={COPY.oneOff}>
+            {loose.agents.map(agent => (
+              <div key={agent.id} className="knowledge-row" role="listitem" data-window-id={agent.id}>
+                <button type="button" className="knowledge-row-select" onClick={() => actions.openWindow(agent.id)}>
+                  <TaskMark state={agent.mark} />
+                  <span className="task-row__text">
+                    <span className="task-row__title">{agent.title}</span>
+                    <small>{agent.meta.map(part => <span key={part}>{part}</span>)}</small>
+                  </span>
+                  <span className="task-row__state">{agent.state}</span>
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
+      ) : null}
+      {loose.terminals.length ? (
+        <section className="task-section" data-task-section="terminals" aria-label={COPY.terminals}>
+          <div className="task-section__head"><h2>{COPY.terminals}</h2><span className="task-tally">{loose.terminals.length}</span></div>
+          <div className="task-rows" role="list" aria-label={COPY.terminals}>
+            {loose.terminals.map(terminal => (
+              <div key={terminal.id} className="knowledge-row task-terminal" role="listitem" data-window-id={terminal.id}>
+                <span className="task-row__text"><span className="task-row__title">{terminal.title}</span>
+                  {terminal.meta ? <small><span>{terminal.meta}</span></small> : null}</span>
+                <button type="button" className="wizard-button is-compact" data-action="open-terminal" aria-label={`${COPY.open} ${terminal.title}`}
+                  onClick={() => actions.openWindow(terminal.id)}>{COPY.open}</button>
+                <button type="button" className="wizard-button is-compact" data-action="close-terminal" aria-label={`${COPY.close} ${terminal.title}`}
+                  onClick={() => actions.closeWindow(terminal.id)}>{COPY.close}</button>
+              </div>
+            ))}
+          </div>
+        </section>
+      ) : null}
+    </>
+  );
+}
+
 function SelectionBar({ selection, actions }) {
   return (
     <div className="issue-bulk-bar" role="toolbar" aria-label="Selected tasks">
@@ -240,6 +287,7 @@ function List({ view, selected, actions }) {
       {view.finished ? <FinishedTasks view={view.finished} selected={selected} onOpen={actions.open}
         onReload={actions.loadFinished} onClearSearch={() => { actions.leaveEmpty("search"); focusElement(inputRef.current); }} /> : null}
       {view.sections.map(section => <Section key={section.id} section={section} selected={selected} actions={actions} />)}
+      <LooseWork loose={view.loose} actions={actions} />
       {view.reportNote ? <p className="task-note">{view.reportNote}{" "}
         <button type="button" className="task-link" data-action="report-details" onClick={actions.openReports}>What is sent</button></p> : null}
     </>

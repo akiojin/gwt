@@ -356,7 +356,7 @@ test.describe("Machine settings", () => {
       .toEqual({ enabled: true, start: "22:00", end: "07:00" });
     expect(await sent(page, "native_notification_permission"), "opening the tab never asks")
       .toEqual([{ kind: "native_notification_permission", ask: false }]);
-    await expect(panel.getByText("Posts are kept on this computer.", { exact: true })).toBeVisible();
+    await expect(panel.getByText("The messages are kept on this computer.", { exact: true })).toBeVisible();
   });
 
   test("tools-and-accounts FR-031: this project uses the same accounts, or chooses its own", async ({ page }, info) => {

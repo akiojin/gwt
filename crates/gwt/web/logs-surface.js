@@ -1,0 +1,563 @@
+// The Logs window: gwt's own records, and what the agents wrote to each other,
+// in one list by time.
+//
+// deps:
+// - send(message): forward a frontend event over the WebSocket bridge.
+// - windowMap: workspace window element map owned by app.js.
+// - focusWindowLocally(windowId) / sendWindowFocus(windowId): focus paths.
+// - focusOrSpawnPreset(preset): show the Logs window, opening it when needed.
+// - projectWindowContextById(windowId): owning project for per-window Logs.
+// - openIssue(number): show one issue's detail.
+// - copyText(text): put text on the clipboard; resolves to whether it did.
+import { createUiStateStore, defaultScheduleFrame } from "/ui-state-store.js";
+import { focusWithoutScroll, mountIsland, restoreScrollAnchor, scrollIntoCenter } from "/react/islands.js";
+
+// What an agent said to another: the kinds a message is stored with read as three.
+function messageType(message) {
+  const kind = String(message?.kind || "").toLowerCase();
+  if (kind === "question" || kind === "request") return "Question";
+  if (kind === "impact" || kind === "decision") return "Finding";
+  return "Report";
+}
+
+export function createLogsSurface({
+  send,
+  windowMap,
+  focusWindowLocally,
+  sendWindowFocus,
+  focusOrSpawnPreset,
+  projectWindowContextById,
+  openIssue,
+  copyText,
+  scheduleFrame = defaultScheduleFrame,
+}) {
+      const logStateMap = new Map();
+      const maxLogEntries = 1000;
+      const maxLogMessages = 200;
+      // Retain only the latest plain-data receipt. Request settlement stays
+      // synchronous, including stale-scope reloads and equal-valued errors.
+      const logResponseModel = createUiStateStore(null);
+      logResponseModel.subscribe(response => response, response => {
+        if (!response) return;
+        if (response.kind === "log_messages") {
+          applyLogMessages(response);
+          return;
+        }
+        if (response.kind === "log_entry_appended") {
+          appendLiveLogEntry(response.entry);
+          return;
+        }
+        if (response.kind === "log_stream_gap") {
+          // Issue #5016 AC-14: live appends were dropped in transit. Re-read
+          // every open Logs slice. An in-flight read may predate the hole, so
+          // it is followed by one more read instead of being replaced.
+          for (const windowId of logStateMap.keys()) recoverLogGap(windowId);
+          return;
+        }
+        const state = ensureLogState(response.windowId);
+        if (!finishLogRequest(response.windowId)) return;
+        if (response.kind === "log_error") {
+          state.error = response.message;
+          state.readsAlerts = false;
+        } else {
+          // Live appends still own a mutable local array; the receipt stays
+          // immutable and detached from the caller's nested entry data.
+          const entries = [...response.entries];
+          const recovered = recordSnapshotAlerts(state, entries);
+          state.unreadAlerts = state.readsAlerts ? 0 : state.unreadAlerts + recovered;
+          state.readsAlerts = false;
+          state.loaded = true;
+          const open = state.entries.find((entry) => entry.id === state.selectedEntryId);
+          state.entries = entries;
+          state.error = "";
+          // Snapshot ids differ from live ids; the jump falls back to the
+          // latest alert.
+          state.unreadEntryId = null;
+          state.selectedEntryId = (open && (entries.find((entry) => entry.id === open.id)
+            || entries.find((entry) => entry.timestamp === open.timestamp && entry.message === open.message)))?.id ?? null;
+        }
+        if (state.gapPending) recoverLogGap(response.windowId);
+        renderLogs(response.windowId);
+      });
+      function ensureLogState(windowId) {
+        if (!logStateMap.has(windowId)) {
+          logStateMap.set(windowId, {
+            entries: [],
+            // What the agents wrote to each other (FR-025), by message.
+            messages: new Map(),
+            messagesError: "",
+            loading: false,
+            pendingScope: null,
+            gapPending: false,
+            // A read the user caused marks alerts as read when it settles.
+            readsAlerts: false,
+            // The entries hold a snapshot of the current scope.
+            loaded: false,
+            // Every alert this window has received in the current scope.
+            seenAlerts: new Set(),
+            error: "",
+            scope: "project",
+            projectScope: projectWindowContextById(windowId)?.tab.project_scope || "",
+            severity: "debug",
+            query: "",
+            // SPEC-2019 Amendment 2026-05-20 (Process facet) — AND-filter
+            // by ProcessKind on top of severity + query. "" means "all".
+            // Matches LogEvent.fields.kind injected by `spawn_logged`
+            // summary events (target = "gwt.process.summary").
+            processKind: "",
+            selectedEntryId: null,
+            copyResult: null,
+            unreadAlerts: 0,
+            unreadEntryId: null,
+          });
+        }
+        return logStateMap.get(windowId);
+      }
+
+      function normalizeLogSeverity(severity) {
+        switch (String(severity || "").toLowerCase()) {
+          case "error":
+          case "warn":
+          case "info":
+          case "debug":
+            return String(severity).toLowerCase();
+          default:
+            return "info";
+        }
+      }
+
+      function logSeverityRank(severity) {
+        switch (normalizeLogSeverity(severity)) {
+          case "error":
+            return 3;
+          case "warn":
+            return 2;
+          case "info":
+            return 1;
+          default:
+            return 0;
+        }
+      }
+
+      function resyncLogs(windowIds) {
+        for (const windowId of windowIds) {
+          const logs = logStateMap.get(windowId);
+          if (!logs) continue;
+          logs.loading = false;
+          logs.pendingScope = null;
+          requestLogs(windowId);
+        }
+      }
+
+      function recoverLogGap(windowId) {
+        const state = ensureLogState(windowId);
+        if (state.loading) {
+          state.gapPending = true;
+          return;
+        }
+        requestLogs(windowId, true);
+      }
+
+      // An alert can reach the window twice, live and in a snapshot, in either
+      // order. The copies have unrelated ids but share the timestamp that the
+      // backend gave the event.
+      const maxSeenAlerts = 10 * maxLogEntries;
+      const logReaderSource = "gwt_core::logging::reader";
+
+      function isLogAlert(entry) {
+        return logSeverityRank(entry.severity) >= logSeverityRank("warn");
+      }
+
+      // Another scope shares neither rows nor read state with the previous one.
+      function resetLogSlice(state) {
+        state.entries = [];
+        state.messages.clear();
+        state.messagesError = "";
+        state.loaded = false;
+        state.seenAlerts.clear();
+        state.selectedEntryId = null;
+        state.unreadAlerts = 0;
+        state.unreadEntryId = null;
+      }
+
+      // Returns whether the alert is new to this window. The reader repeats its
+      // notice after every read, with a new timestamp each time.
+      function recordAlert(state, entry) {
+        const key = entry.source === logReaderSource
+          ? `${logReaderSource}|${entry.message}` : entry.timestamp;
+        if (state.seenAlerts.has(key)) return false;
+        state.seenAlerts.add(key);
+        if (state.seenAlerts.size > maxSeenAlerts) {
+          state.seenAlerts.delete(state.seenAlerts.values().next().value);
+        }
+        return true;
+      }
+
+      // Returns how many alerts of a snapshot are news. Without an earlier
+      // snapshot, alerts older than the live entries are history, not news.
+      function recordSnapshotAlerts(state, entries) {
+        const time = (entry) => Date.parse(entry.timestamp) || 0;
+        const since = state.loaded ? -Infinity
+          : state.entries.length ? time(state.entries[0]) : Infinity;
+        if (state.readsAlerts) {
+          // A read the user asked for makes the reader's notice news again.
+          for (const key of state.seenAlerts) {
+            if (key?.startsWith(logReaderSource)) state.seenAlerts.delete(key);
+          }
+        }
+        return entries.filter((entry) => isLogAlert(entry) && logMatchesScope(entry, state) &&
+          recordAlert(state, entry) && time(entry) >= since).length;
+      }
+
+      // A window that is in no tab right now has not moved to another project.
+      function currentLogProjectScope(windowId, state) {
+        return projectWindowContextById(windowId)?.tab.project_scope || state.projectScope;
+      }
+
+      function requestLogs(windowId, recoversGap = false) {
+        const state = ensureLogState(windowId);
+        // Also applies to a read already in flight: it answers this request.
+        if (!recoversGap) state.readsAlerts = true;
+        if (state.scope === "project") {
+          const projectScope = currentLogProjectScope(windowId, state);
+          if (projectScope !== state.projectScope) resetLogSlice(state);
+          state.projectScope = projectScope;
+        }
+        if (state.loading) {
+          return;
+        }
+        state.loading = true;
+        state.gapPending = false;
+        state.pendingScope = { scope: state.scope, projectScope: state.projectScope };
+        state.error = "";
+        send({
+          kind: "load_logs",
+          id: windowId,
+          scope: state.scope,
+        });
+      }
+
+      // FR-025: a message between agents as a record of the list.
+      function messageRecord(message, projectScope) {
+        const title = String(message.title || "").trim();
+        const body = String(message.body || "").trim();
+        const line = [title && (/[.!?。]$/.test(title) ? title : `${title}.`), body].filter(Boolean).join(" ").replace(/\s+/g, " ");
+        return {
+          id: `message-${message.id}`, severity: "info", source: message.author, timestamp: message.created_at,
+          message: `${messageType(message)}: ${line}`, detail: body.includes("\n") || body.length > 120 ? body : "",
+          project_scope: projectScope, fields: { kind: "messages" }, issue: message.issue ?? null,
+        };
+      }
+
+      function applyLogMessages({ windowId, messages, error }) {
+        const state = logStateMap.get(windowId);
+        if (!state) return;
+        state.messagesError = error;
+        for (const message of messages) {
+          state.messages.set(message.id, messageRecord(message, state.projectScope));
+        }
+        if (messages.length > 0) showWantedMessage(windowId);
+        while (state.messages.size > maxLogMessages) state.messages.delete(state.messages.keys().next().value);
+        scheduleLiveLogRender(windowId);
+      }
+
+      // A search result or an old link points at one message. The window holds
+      // the newest of them: an older one opens the list without a selection.
+      let wantedMessageId = null;
+      function focusLogMessage(messageId) {
+        wantedMessageId = messageId || null;
+        for (const windowId of logStateMap.keys()) showWantedMessage(windowId);
+        focusOrSpawnPreset("logs");
+      }
+
+      function showWantedMessage(windowId) {
+        const state = logStateMap.get(windowId);
+        if (!wantedMessageId) return;
+        // The other list has no messages: this one is read again and comes back here.
+        if (state.scope !== "project") {
+          state.controls?.onScope("project");
+          return;
+        }
+        if (!state.messages.size) return;
+        const message = state.messages.get(wantedMessageId);
+        wantedMessageId = null;
+        if (!message) return;
+        clearLogFilters(state);
+        state.selectedEntryId = message.id;
+        state.revealSelected = true;
+        scheduleLiveLogRender(windowId);
+      }
+
+      function finishLogRequest(windowId) {
+        const state = ensureLogState(windowId);
+        const pending = state.pendingScope;
+        state.loading = false;
+        state.pendingScope = null;
+        // Scope changes coalesce behind the one in-flight request. Resolve
+        // the owner again because another project can now be the active tab.
+        const projectScope = currentLogProjectScope(windowId, state);
+        if (pending && (pending.scope !== state.scope ||
+          (state.scope === "project" && pending.projectScope !== projectScope))) {
+          requestLogs(windowId);
+          renderLogs(windowId);
+          return false;
+        }
+        return true;
+      }
+
+
+      function logMatchesQuery(entry, query) {
+        if (!query) {
+          return true;
+        }
+        const haystacks = [
+          entry.message,
+          entry.source,
+          entry.detail,
+          JSON.stringify(entry.fields || {}),
+        ];
+        return haystacks.some((value) =>
+          String(value || "").toLowerCase().includes(query),
+        );
+      }
+
+      // The records with the messages in their place in time. A message is no
+      // log record: it is never unread and is not part of gwt's own logs.
+      function listedLogEntries(state) {
+        if (state.scope === "global" || !state.messages.size) return state.entries || [];
+        const time = (entry) => Date.parse(entry.timestamp) || 0;
+        return [...state.entries, ...state.messages.values()].sort((left, right) => time(left) - time(right));
+      }
+
+      // Everything but the level, which also counts what each level would show.
+      function matchingLogEntries(state) {
+        const query = String(state.query || "").trim().toLowerCase();
+        const processKind = String(state.processKind || "");
+        return listedLogEntries(state)
+          .filter(
+            (entry) =>
+              logMatchesScope(entry, state) &&
+              logMatchesQuery(entry, query) &&
+              logMatchesProcessKind(entry, processKind),
+          )
+          .slice()
+          .reverse();
+      }
+
+      function logMatchesScope(entry, state) {
+        const entryScope = String(entry?.project_scope || "");
+        if (state.scope === "global") {
+          return !entryScope;
+        }
+        return Boolean(state.projectScope) && entryScope === state.projectScope;
+      }
+
+      // SPEC-2019 Amendment 2026-05-20 — AND-combine the Process kind chip
+      // with severity / keyword filters. When `processKind` is empty the
+      // entry passes through; otherwise the entry must carry the matching
+      // `kind` field in its `fields` map. `spawn_logged` summary events
+      // emit the kind there (target = "gwt.process.summary").
+      function logMatchesProcessKind(entry, processKind) {
+        if (!processKind) {
+          return true;
+        }
+        const fields = entry.fields || {};
+        return String(fields.kind || "") === processKind;
+      }
+
+      function appendLiveLogEntry(entry) {
+        for (const [windowId, state] of logStateMap.entries()) {
+          if (!logMatchesScope(entry, state)) {
+            continue;
+          }
+          state.entries.push(entry);
+          if (state.entries.length > maxLogEntries) {
+            state.entries = state.entries.slice(-maxLogEntries);
+          }
+          if (isLogAlert(entry) && recordAlert(state, entry)) {
+            state.unreadAlerts += 1;
+            state.unreadEntryId = entry.id;
+          }
+          scheduleLiveLogRender(windowId);
+        }
+      }
+
+      // Issue #8121: a startup burst of live entries rebuilt the whole timeline
+      // once per event and blocked the page for seconds. One frame renders it.
+      const pendingLiveLogRenders = new Set();
+      function scheduleLiveLogRender(windowId) {
+        const scheduled = pendingLiveLogRenders.size > 0;
+        pendingLiveLogRenders.add(windowId);
+        if (scheduled) return;
+        scheduleFrame(() => {
+          const windowIds = [...pendingLiveLogRenders];
+          pendingLiveLogRenders.clear();
+          for (const id of windowIds) renderLogs(id);
+        });
+      }
+
+      function clearLogFilters(state) {
+        Object.assign(state, { severity: "debug", processKind: "", query: "" });
+      }
+
+      function jumpToUnreadLogs(windowId) {
+        const state = ensureLogState(windowId);
+        const unreadEntry =
+          (state.unreadEntryId &&
+            state.entries.find((entry) => entry.id === state.unreadEntryId)) ||
+          [...state.entries]
+            .reverse()
+            .find((entry) => logSeverityRank(entry.severity) >= logSeverityRank("warn"));
+        if (unreadEntry) {
+          state.selectedEntryId = unreadEntry.id;
+          state.revealSelected = true;
+          if (!matchingLogEntries(state).includes(unreadEntry)
+            || logSeverityRank(unreadEntry.severity) < logSeverityRank(state.severity)) clearLogFilters(state);
+        }
+        state.unreadAlerts = 0;
+        state.unreadEntryId = null;
+        renderLogs(windowId);
+      }
+
+      function renderLogs(windowId, mountBody) {
+        const state = logStateMap.get(windowId);
+        if (!state || (!state.logsIsland && !mountBody)) return;
+        const matchingEntries = matchingLogEntries(state);
+        const entries = matchingEntries.filter(
+          (entry) => logSeverityRank(entry.severity) >= logSeverityRank(state.severity));
+        // FR-015: the open record stays where it is while newer ones arrive.
+        const openRow = () => windowMap.get(windowId)?.querySelector(".logs-entry.selected");
+        const openTop = state.logsIsland && openRow()?.getBoundingClientRect().top;
+
+        const props = {
+          ...state.controls,
+          total: listedLogEntries(state).length,
+          error: state.error,
+          messagesError: state.scope === "project" ? state.messagesError : "",
+          unreadAlerts: state.unreadAlerts,
+          scope: state.scope,
+          severity: state.severity,
+          levelCounts: Object.fromEntries(["debug", "info", "warn", "error"].map((level) => [level,
+            matchingEntries.filter((entry) => logSeverityRank(entry.severity) >= logSeverityRank(level)).length])),
+          processKind: state.processKind,
+          query: state.query,
+          entries,
+          selectedEntryId: state.selectedEntryId,
+          copyResult: state.copyResult,
+          loading: state.loading,
+          normalizeSeverity: normalizeLogSeverity,
+        };
+        if (state.logsIsland) state.logsIsland.update(props);
+        else state.logsIsland = mountIsland("logs-window", mountBody, props);
+        const row = openRow();
+        if (row && state.revealSelected) {
+          scrollIntoCenter(row);
+          focusWithoutScroll(row.querySelector(".logs-entry-main"));
+        } else if (row && openTop != null) {
+          restoreScrollAnchor(row.closest(".logs-timeline"), row, openTop);
+        }
+        state.revealSelected = false;
+      }
+
+      function mountLogsWindow({ id }, body) {
+        const state = ensureLogState(id);
+        state.logsIsland?.unmount();
+        state.logsIsland = null;
+        state.controls = {
+          onFocusWindow() {
+            focusWindowLocally(id);
+            sendWindowFocus(id);
+          },
+          onRefresh(event) {
+            event.stopPropagation();
+            state.error = "";
+            requestLogs(id);
+            renderLogs(id);
+          },
+          onUnread(event) {
+            event.stopPropagation();
+            jumpToUnreadLogs(id);
+          },
+          onScope(scope) {
+            state.scope = scope;
+            resetLogSlice(state);
+            state.error = "";
+            requestLogs(id);
+            renderLogs(id);
+          },
+          onSeverity(severity) {
+            state.severity = severity;
+            renderLogs(id);
+          },
+          onProcessKind(processKind) {
+            state.processKind = processKind;
+            renderLogs(id);
+          },
+          onQuery(query) {
+            state.query = query;
+            renderLogs(id);
+          },
+          onClearFilters() {
+            clearLogFilters(state);
+            renderLogs(id);
+          },
+          onCopy: copyText && (async (entry, text) => {
+            state.copyResult = { id: entry.id, done: await copyText(text) };
+            renderLogs(id);
+          }),
+          onOpenIssue: openIssue,
+          onSelect(entry) {
+            state.selectedEntryId = state.selectedEntryId === entry.id ? null : entry.id;
+            if (logSeverityRank(entry.severity) >= logSeverityRank("warn")) {
+              state.unreadAlerts = 0;
+              state.unreadEntryId = null;
+            }
+            renderLogs(id);
+          },
+        };
+        if (state.entries.length === 0 && !state.loading && !state.error) {
+          requestLogs(id);
+        }
+        renderLogs(id, body);
+      }
+
+      function applyLogsReceiveEvent(event) {
+        switch (event.kind) {
+          case "log_messages": {
+            logResponseModel.update(() => ({ kind: event.kind, windowId: event.id,
+              messages: event.messages || [], error: event.error || "" }));
+            break;
+          }
+          case "log_entries": {
+            logResponseModel.update(() => ({ kind: event.kind, windowId: event.id,
+              entries: (event.entries || []).slice(-maxLogEntries) }));
+            break;
+          }
+          case "log_entry_appended":
+            logResponseModel.update(() => ({ kind: event.kind, entry: event.entry }));
+            break;
+          case "log_stream_gap":
+            logResponseModel.update(() => ({ kind: event.kind }));
+            break;
+          case "log_error": {
+            logResponseModel.update(() => ({ kind: event.kind, windowId: event.id, message: event.message }));
+            break;
+          }
+          default:
+            break;
+        }
+      }
+
+      return {
+        logStateMap,
+        ensureLogState,
+        requestLogs,
+        renderLogs,
+        resyncLogs,
+        focusLogMessage,
+        appendLiveLogEntry,
+        jumpToUnreadLogs,
+        mountLogsWindow,
+        applyLogsReceiveEvent,
+      };
+}

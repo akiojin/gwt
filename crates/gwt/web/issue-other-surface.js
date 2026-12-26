@@ -915,12 +915,12 @@ function detailView(item, isPending) {
 
 function agentView(agent, agentStatusLabel) {
   return { status: String(agent.status_category || "idle").toLowerCase(),
-    name: agent.agent_name || agent.title_summary || agent.current_focus || agent.branch || agent.display_name || "Agent",
+    name: agent.title_summary || agent.current_focus || agent.branch || agent.display_name || "Agent",
     meta: said(agent.display_name, "No Workspace selected", agent.status_category && agentStatusLabel?.(agent.status_category), agent.branch) };
 }
 
 export function createIssueOtherSurface({ activeWorkspace, agentStatusLabel, getActiveWorkProjection, openWorkspaceCleanup, send, windowMap,
-  focusBoardEntry, launchPending, continueWork, onChanged }) {
+  focusLogMessage, launchPending, continueWork, onChanged }) {
   // One list for each Issues window: what is selected in it, and its island.
   const windows = new Map();
   const isPending = key => Boolean(launchPending?.isPending(key));
@@ -956,7 +956,7 @@ export function createIssueOtherSurface({ activeWorkspace, agentStatusLabel, get
       launch(branch) { send({ kind: "open_launch_wizard", id: windowId, branch_name: branch }); },
       cleanUp(id) { openWorkspaceCleanup?.(itemOf(id).cleanup_candidate, windowId); },
       cleanUpReady() { openWorkspaceCleanup?.(entry.items.filter(item => item.cleanup_candidate).map(item => item.cleanup_candidate), windowId); },
-      focusBoardEntry: focusBoardEntry ? ref => focusBoardEntry(ref) : null,
+      focusLogMessage: focusLogMessage ? ref => focusLogMessage(ref) : null,
       proceed(workId) { if (!isPending(`continue:${workId}`) && continueWork?.(workId)) renderWindows(); },
       close(workId, closeKind) {
         // Discarded work cannot be continued, so a stray press must not decide it.

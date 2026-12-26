@@ -1,48 +1,41 @@
+import { mountIsland, parkLiveView, showLiveView } from "./react/islands.js";
 import { surfaceForWindow } from "./surface-rail.js";
 
-const SURFACES = { chat: "PM", needs: "Needs you", themes: "Themes", task: "Task", issues: "Issues", works: "Monitor", agents: "Agent history", board: "Board", specs: "Specs", settings: "Settings", environments: "Environments", branches: "Branches", updates: "gwt updates", notifications: "Notifications" };
-const PRESETS = { issues: "issue", board: "board", settings: "settings" };
+const SURFACES = { chat: "PM", needs: "Needs you", themes: "Themes", task: "Task", issues: "Issues", agent: "Agent", agents: "Agent history", specs: "Specs", settings: "Settings", environments: "Environments", branches: "Branches", updates: "gwt updates", notifications: "Notifications" };
+const PRESETS = { issues: "issue", settings: "settings" };
 // Surfaces the app hosts itself instead of a backend window.
-const HOSTED = ["chat", "needs", "task", "agents", "works", "environments", "themes", "specs", "branches", "updates", "notifications"];
+const HOSTED = ["chat", "needs", "task", "agents", "environments", "themes", "specs", "branches", "updates", "notifications"];
 
 // A client-local layout: one pane shows one surface (#7007 dropped the second
 // pane). It moves live views, never clones terminals or persists geometry;
 // inactive live views stay connected in an inert cache so view lifecycle
 // checks keep their state alive.
 export function createSplitSurfaces({
-  document, windowCatalogModel, getWindows, getElement, openSurface, onChange, onLayout,
-  onAgentsHost = () => {}, onWorksHost = () => {}, onEnvironmentsHost = () => {}, onThemesHost = () => {}, onSpecsHost = () => {}, onUpdatesHost = () => {},
+  document, windowCatalogModel, getWindows, getElement, openSurface, onChange, onLayout, sendKey = () => {},
+  onAgentsHost = () => {}, onEnvironmentsHost = () => {}, onThemesHost = () => {}, onSpecsHost = () => {}, onUpdatesHost = () => {},
   onBranchesHost = () => {}, onNotificationsHost = () => {}, onChatHost = () => {}, onTaskHost = () => {},
 }) {
-  const host = document.getElementById("split-surfaces");
-  const hosts = { chat: host => onChatHost("chat", host), needs: host => onChatHost("needs", host), task: onTaskHost, agents: onAgentsHost, works: onWorksHost, environments: onEnvironmentsHost, themes: onThemesHost, specs: onSpecsHost, branches: onBranchesHost, updates: onUpdatesHost, notifications: onNotificationsHost };
+  const hosts = { chat: host => onChatHost("chat", host), needs: host => onChatHost("needs", host), task: onTaskHost, agents: onAgentsHost, environments: onEnvironmentsHost, themes: onThemesHost, specs: onSpecsHost, branches: onBranchesHost, updates: onUpdatesHost, notifications: onNotificationsHost };
   let active = null;
   let activeWindowId = null;
   let renderedCatalog = null;
-  const parking = document.createElement("section");
-  parking.className = "surface-cache";
-  parking.hidden = true;
-  parking.setAttribute("inert", "");
-  parking.setAttribute("aria-hidden", "true");
   const requested = new Map();
   let mounted = null;
-  const pane = document.createElement("section");
-  pane.className = "split-pane";
-  pane.setAttribute("aria-label", "Main pane");
-  pane.innerHTML = `
-    <div class="split-pane__body"></div>
-    <p class="split-pane__empty" hidden></p>`;
-  const body = pane.querySelector(".split-pane__body");
-  const empty = pane.querySelector(".split-pane__empty");
+  let places = null;
   const changed = () => { if (active) onChange(active); };
-  pane.addEventListener("pointerdown", changed);
-  pane.addEventListener("focusin", changed);
-  host.append(parking, pane);
-  host.hidden = false;
-  host.parentElement.classList.add("has-surface-layout");
+  let view = {
+    surface: null, message: "", catalogVersion: undefined,
+    onPlaces: found => { places = found; }, onTouched: changed,
+    onKey: data => { if (mounted) sendKey(mounted.id, data); },
+  };
+  const island = mountIsland("split-surfaces", document.getElementById("split-surfaces"), view);
+  function draw(change) {
+    view = { ...view, ...change };
+    island.update(view);
+  }
 
   function park(element) {
-    parking.appendChild(element);
+    parkLiveView(element, places.parking);
   }
 
   function settleRequested(windows) {
@@ -70,26 +63,27 @@ export function createSplitSurfaces({
     const catalog = windowCatalogModel.read().catalog;
     renderedCatalog = catalog;
     const windows = getWindows(catalog);
-    host.dataset.catalogVersion = String(catalog.version);
     settleRequested(windows);
-    if (!active) return;
+    if (!active) return draw({ catalogVersion: catalog.version });
     if (activeWindowId) {
       const data = windows.find(data => data.id === activeWindowId);
       if (!data) activeWindowId = null;
       else if (surfaceForWindow(data)) active = surfaceForWindow(data);
     }
     if (active === "pm" && !activeWindowId) activeWindowId = windows.find(data => data.is_pm)?.id || null;
-    pane.dataset.surface = active;
     const data = selectedWindow(windows);
-    empty.hidden = HOSTED.includes(active) || Boolean(data);
-    empty.textContent = active === "pm" ? "PM is not running. Open PM from App tools." : `Opening ${SURFACES[active]}…`;
-    if (!empty.hidden && active !== "pm" && !requested.has(active)) {
+    const missing = !HOSTED.includes(active) && !data;
+    draw({
+      surface: active, catalogVersion: catalog.version,
+      message: !missing ? "" : active === "pm" ? "PM is not running. Open PM from App tools." : `Opening ${SURFACES[active]}…`,
+    });
+    if (missing && active !== "pm" && !requested.has(active)) {
       requested.set(active, new Set(windows.filter(data => matchesSurface(data, active)).map(data => data.id)));
       openSurface(active);
     }
     // The surface that leaves gives its place back before the next one takes it.
     for (const [surface, onHost] of Object.entries(hosts)) if (surface !== active) onHost(null);
-    hosts[active]?.(body);
+    hosts[active]?.(places.body);
     const element = data && getElement(data.id);
     if (element) activeWindowId = data.id;
     const moved = [];
@@ -100,11 +94,7 @@ export function createSplitSurfaces({
       mounted = null;
     }
     if (element) {
-      if (element.parentElement !== body) {
-        body.appendChild(element);
-        moved.push(data.id);
-      }
-      element.hidden = false;
+      if (showLiveView(element, places.body)) moved.push(data.id);
       mounted = { id: data.id, element };
     }
     changed();
@@ -137,8 +127,7 @@ export function createSplitSurfaces({
     activeWindowId = null;
     requested.clear();
     for (const onHost of Object.values(hosts)) onHost(null);
-    delete pane.dataset.surface;
-    empty.hidden = true;
+    draw({ surface: null, message: "" });
     onLayout(ids);
     onChange(null);
   }
@@ -151,7 +140,7 @@ export function createSplitSurfaces({
     if (windowCatalogModel.read().catalog !== renderedCatalog) sync();
   });
   return {
-    dispose() { unsubscribeRequests(); unsubscribe(); },
+    dispose() { unsubscribeRequests(); unsubscribe(); island.unmount(); },
     show, showWindow, close, sync, park,
     activeSurface: () => active,
     activeWindowId: () => activeWindowId,

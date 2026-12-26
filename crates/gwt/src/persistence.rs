@@ -1628,7 +1628,7 @@ mod tests {
                 .iter()
                 .map(|window| window.id.as_str())
                 .collect::<Vec<_>>(),
-            ["board", "logs", "shell"]
+            ["logs", "shell"]
         );
         assert_eq!(loaded.next_z_index, 7);
     }
@@ -1651,9 +1651,9 @@ mod tests {
       "persist": true
     },
     {
-      "id": "board-1",
-      "title": "Board",
-      "preset": "board",
+      "id": "logs-1",
+      "title": "Logs",
+      "preset": "logs",
       "geometry": { "x": 40.0, "y": 60.0, "width": 520.0, "height": 480.0 },
       "z_index": 2,
       "status": "running",
@@ -1667,9 +1667,37 @@ mod tests {
 
         let loaded = load_workspace_state(&path).expect("legacy memo load should not fail");
         assert_eq!(loaded.windows.len(), 1);
-        assert_eq!(loaded.windows[0].id, "board-1");
-        assert_eq!(loaded.windows[0].preset, WindowPreset::Board);
+        assert_eq!(loaded.windows[0].id, "logs-1");
+        assert_eq!(loaded.windows[0].preset, WindowPreset::Logs);
         assert_eq!(loaded.next_z_index, 3);
+    }
+
+    // The Board screen went on 2026-12-25; what it showed is read in the Logs.
+    #[test]
+    fn load_workspace_state_drops_board_windows() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("workspace.json");
+        std::fs::write(
+            &path,
+            r#"{
+  "windows": [
+    {
+      "id": "board-1",
+      "title": "Board",
+      "preset": "board",
+      "geometry": { "x": 40.0, "y": 60.0, "width": 520.0, "height": 480.0 },
+      "z_index": 1,
+      "status": "running",
+      "persist": true
+    }
+  ],
+  "next_z_index": 2
+}"#,
+        )
+        .expect("workspace write");
+
+        let loaded = load_workspace_state(&path).expect("a saved Board must not fail the restore");
+        assert!(loaded.windows.is_empty());
     }
 
     // Issue #3164: the Improvement Inbox preset was retired outright rather
@@ -1695,9 +1723,9 @@ mod tests {
       "persist": true
     },
     {
-      "id": "board-1",
-      "title": "Board",
-      "preset": "board",
+      "id": "logs-1",
+      "title": "Logs",
+      "preset": "logs",
       "geometry": { "x": 40.0, "y": 60.0, "width": 520.0, "height": 480.0 },
       "z_index": 2,
       "status": "running",
@@ -1711,8 +1739,8 @@ mod tests {
 
         let loaded = load_workspace_state(&path).expect("unknown preset must not fail the restore");
         assert_eq!(loaded.windows.len(), 1);
-        assert_eq!(loaded.windows[0].id, "board-1");
-        assert_eq!(loaded.windows[0].preset, WindowPreset::Board);
+        assert_eq!(loaded.windows[0].id, "logs-1");
+        assert_eq!(loaded.windows[0].preset, WindowPreset::Logs);
         assert_eq!(loaded.next_z_index, 3);
     }
 
@@ -2025,7 +2053,7 @@ mod tests {
                 PersistedWindowState {
                     id: "board-1".to_string(),
                     title: "Files".to_string(),
-                    preset: WindowPreset::Board,
+                    preset: WindowPreset::Logs,
                     z_index: 2,
                     status: WindowState::Running,
                     placement: WindowPlacement::Surface,

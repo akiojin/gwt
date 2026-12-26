@@ -13,7 +13,7 @@ import { dirname, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parseHTML } from "linkedom";
-import { mountIsland } from "../react/islands.js";
+import { createWorkspaceWindow } from "../workspace-window.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const appCss = readFileSync(resolve(here, "../styles/app.css"), "utf8");
@@ -133,9 +133,10 @@ test("the rendered header carries one badge and at most two actions", async () =
     windowData: canvasAgentWindow(),
     entry: knowledgeEntry(3885, { title: "Issue window as the only work surface" }),
   });
-  const host = document.body.appendChild(document.createElement("div"));
-  mountIsland("issue-window-header", host, { view: model, onAction: action => actions.push(action) });
-  const header = host.firstElementChild;
+  const view = createWorkspaceWindow({ document, id: "agent-1", onIssueAction: action => actions.push(action) });
+  document.body.append(view.element);
+  view.set({ surface: "terminal", preset: "agent", issue: model });
+  const header = view.body().firstElementChild;
 
   assert.equal(header.className, "issue-window-header");
   assert.equal(header.getAttribute("data-issue-number"), "3885");
@@ -175,8 +176,8 @@ test("app.js mounts the Issue header without the retired minimize action", () =>
     "the canvas terminal body asks the Issue surface for its header",
   );
   assert.ok(
-    /mountIsland\("issue-window-header"/.test(appJs),
-    "the canvas terminal body renders the shared header",
+    /view\.set\(\{ issue: issueWindowHeaderModelFor\(windowData\) \}\)/.test(appJs),
+    "the window shows the shared header above its terminal",
   );
   assert.ok(
     !/kind:\s*"dock_agent_window_to_issue"/.test(appJs),

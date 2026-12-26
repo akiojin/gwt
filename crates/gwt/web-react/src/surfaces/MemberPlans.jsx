@@ -42,7 +42,7 @@ function SwitchProgress({ progress, operationId, cancellable, pending, onCancel,
       {cancellable && <button key={operationId} type="button" data-action="cancel-switch" data-operation-id={operationId}
         disabled={pending} onClick={onCancel}>Cancel switch</button>}
       {failed && <button key={operationId} type="button" data-action="open-saved-work" data-operation-id={operationId}
-        onClick={onRecover}>Open saved work in Monitor</button>}
+        onClick={onRecover}>Open Tasks</button>}
       {savedWorkId && <button key={JSON.stringify([operationId, savedWorkId])} type="button" data-action="continue-saved-work"
         data-operation-id={operationId} data-work-id={savedWorkId} disabled={disconnected || continuing}
         onClick={onContinue}>{continuing ? "Continuing saved work…" : "Continue saved work"}</button>}

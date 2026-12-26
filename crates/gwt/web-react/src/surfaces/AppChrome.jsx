@@ -14,7 +14,6 @@ import { ThemeToggle } from "./ThemeToggle.jsx";
 const selectModel = state => state;
 const selectProjects = state => state.projects;
 const selectFooterVersion = state => state.footer.version;
-const selectFooterPm = state => state.footer.pm;
 
 // One line icon for each screen, drawn with the text's colour.
 const ICONS = {
@@ -32,7 +31,7 @@ const ICONS = {
 
 function Entry({ entry, onActivate }) {
   const expanded = entry.expanded;
-  const icon = entry.avatar ? null : ICONS[entry.icon];
+  const icon = ICONS[entry.icon];
   return (
     <button
       type="button"
@@ -50,11 +49,6 @@ function Entry({ entry, onActivate }) {
       aria-expanded={expanded === undefined ? undefined : String(expanded)}
       onClick={event => onActivate(entry, event.currentTarget)}
     >
-      {entry.avatar ? (
-        <span className="app-head__avatar" aria-hidden="true">
-          {entry.avatarImage ? <img className="agent-avatar-image" src={entry.avatarImage} alt="" /> : entry.avatar}
-        </span>
-      ) : null}
       {icon ? (
         <svg className="app-head__icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
           {icon.map(path => <path key={path} d={path} />)}
@@ -353,10 +347,6 @@ export function AppHeader({ store, onChoose }) {
   );
 }
 
-export function AppFooterPm({ store }) {
-  return <span className="app-foot__pm">{useStoreSelector(store, selectFooterPm)}</span>;
-}
-
 // Hub and not-found pages have no project telemetry.
 export function AppFooter({ store }) {
   const version = useStoreSelector(store, selectFooterVersion);
@@ -366,10 +356,7 @@ export function AppFooter({ store }) {
       <div className="op-status-strip" role="status" aria-label="Operator status strip">
         <span className="op-status-strip__label">{connection}</span>
       </div>
-      <div className="app-foot__info">
-        {version ? <span className="app-foot__version">{version}</span> : null}
-        <AppFooterPm store={store} />
-      </div>
+      <div className="app-foot__info">{version ? <span className="app-foot__version">{version}</span> : null}</div>
     </footer>
   );
 }

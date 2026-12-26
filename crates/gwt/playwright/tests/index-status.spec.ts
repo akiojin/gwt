@@ -411,7 +411,7 @@ test.describe("Project Index status surface", () => {
     // Issue #7729 AC-3 (SPEC #7007 item 15): the search offers the nine scopes
     // the health summary counts, files and docs outside the default selection.
     const chips = panel.locator(".index-scope-button");
-    await expect(chips).toHaveText(["Issues", /^SPECs/, "Board", "Discussions", "Work", "Reports", "Memory", /^Files/, "Docs"]);
+    await expect(chips).toHaveText(["Issues", /^SPECs/, "Messages", "Discussions", "Work", "Reports", "Memory", /^Files/, "Docs"]);
     await expect(chips.locator("input:checked")).toHaveCount(7);
     await expect(panel.locator('.index-scope-button[data-scope="files"] input')).not.toBeChecked();
     await expect(panel.locator('.index-scope-button[data-scope="files-docs"] input')).not.toBeChecked();
@@ -598,7 +598,7 @@ test.describe("Project Index status surface", () => {
     expect(lastRebuild).not.toHaveProperty("worktree_hash");
   });
 
-  test("Index window Health shows Work and Reports status and Search opens Board", async ({ page }, testInfo) => {
+  test("Index window Health shows Work and Reports status and Search opens the message in Logs", async ({ page }, testInfo) => {
     const configuredUrl = process.env.GWT_PLAYWRIGHT_BASE_URL;
     const errors: string[] = [];
     page.on("console", (message) => {
@@ -614,7 +614,7 @@ test.describe("Project Index status surface", () => {
         works: { healthy: true, repair_required: false, document_count: 7, reason: "ready" },
         reports: { healthy: true, repair_required: false, document_count: 3, reason: "ready" },
       },
-    }, { includeBoard: true });
+    }, { includeLogs: true });
 
     const url = configuredUrl
       ? new URL(new URL(APP_URL).pathname, configuredUrl).toString()
@@ -660,9 +660,9 @@ test.describe("Project Index status surface", () => {
     await expect(root.locator(".index-detail-preview")).toContainText("Can we release?");
     await expect(root.locator(".index-detail-preview")).toContainText("Required checks pass.");
     await root.locator("[data-action='open-index-result']").click();
-    const board = page.locator(".workspace-window[data-id='board-fixture']");
-    await expect(board).toBeVisible();
-    await expect(page.getByRole("region", { name: "Main pane", exact: true })).toHaveAttribute("data-surface", "board");
+    const logs = page.locator(".workspace-window[data-id='logs-fixture']");
+    await expect(logs).toBeVisible();
+    await expect(page.getByRole("region", { name: "Main pane", exact: true })).toHaveAttribute("data-surface", "settings");
     expect(errors, "zero console/page errors").toEqual([]);
   });
 
@@ -1135,7 +1135,7 @@ async function openIndexHealthPanel(page, createWindow = true, live = false) {
   });
 
   const root = page.locator(live
-    ? ".workspace-window.surface-index.focused .index-search-root"
+    ? ".split-pane .workspace-window.surface-index .index-search-root"
     : ".index-search-root").first();
   await expect(root).toBeVisible({ timeout: 10_000 });
   await showIndexHealth(root);
@@ -1190,8 +1190,8 @@ async function installIndexStatusBackend(page, indexStatus, options = {}) {
       kind: "git",
       workspace: {
         viewport: { x: 0, y: 0, zoom: 1 },
-        windows: optionsPayload.includeBoard ? [{
-          id: "board-fixture", title: "Board", preset: "board",
+        windows: optionsPayload.includeLogs ? [{
+          id: "logs-fixture", title: "Logs", preset: "logs",
           status: "running", persist: true, z_index: 1,
           geometry: { x: 20, y: 20, width: 760, height: 620 },
         }, {

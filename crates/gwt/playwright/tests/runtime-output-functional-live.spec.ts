@@ -4,7 +4,7 @@ import { readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { clearLiveLaunchWizard, gotoLiveGwt, sendLiveGwtEvent, withLiveGwtBackendLock } from "./_helpers/live-gwt";
-import { openWorks } from "./_helpers/works-entry";
+import { openAgent } from "./_helpers/agent-entry";
 
 const BASE = process.env.GWT_PLAYWRIGHT_BASE_URL || "";
 const HOME = process.env.GWT_PLAYWRIGHT_CHECK_HOME || "";
@@ -37,13 +37,7 @@ test("one Agent delivers fixed output and restores its screen", async ({ page },
       const id = pane.id;
       await expect.poll(async () => (await receipts()).some(receipt => receipt.session === pane!.session_id),
         { timeout: 60_000 }).toBe(true);
-      await openWorks(page);
-      if (await page.locator(".works-surface .works-full:not([hidden])").isVisible())
-        await page.locator('.works-surface [data-action="back"]').click();
-      const row = page.locator('.work-row[data-window-id="' + id + '"]');
-      await expect(row.locator(".terminal-text-preview")).toBeVisible();
-      await row.getByRole("button", { name: "Open terminal", exact: true }).click();
-      const tile = page.locator('.works-full .works-terminal[data-window-id="' + id + '"]');
+      const tile = await openAgent(page, id);
       await expect(tile.locator(".xterm-rows")).toBeVisible();
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       await expect.poll(() => buffer(page, id), { timeout: 30_000 }).toContain("GWT5379_READY 0");
@@ -72,10 +66,7 @@ test("one Agent delivers fixed output and restores its screen", async ({ page },
 
       // A new WebSocket must receive a fresh authoritative PTY snapshot, not the old browser buffer.
       await page.reload();
-      await openWorks(page);
-      if (await page.locator(".works-surface .works-full:not([hidden])").isVisible())
-        await page.locator('.works-surface [data-action="back"]').click();
-      await row.getByRole("button", { name: "Open terminal", exact: true }).click();
+      await openAgent(page, id);
       await expect(tile.locator(".xterm-rows")).toBeVisible();
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       await expect.poll(() => page.evaluate(id => (window as any).__gwtPlaywrightMessages.some((entry: any) =>
@@ -93,7 +84,7 @@ test("one Agent delivers fixed output and restores its screen", async ({ page },
       await rm(barrier, { force: true });
       if (pane) {
         await sendLiveGwtEvent(page, { kind: "close_window", id: pane.id });
-        await expect(page.locator('.work-row[data-window-id="' + pane.id + '"]'))
+        await expect(page.locator('.workspace-window[data-id="' + pane.id + '"]'))
           .toHaveCount(0, { timeout: 60_000 });
       }
     }

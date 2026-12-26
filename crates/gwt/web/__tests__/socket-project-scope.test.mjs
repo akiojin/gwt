@@ -12,9 +12,9 @@ import { createReleaseNotesWindow } from "../release-notes-window.js";
 import { loadProfileWindowSurface } from "./profile-window-fixture.mjs";
 
 const source = readFileSync(new URL("../app.js", import.meta.url), "utf8");
-const boardSource = readFileSync(new URL("../board-logs-surface.js", import.meta.url), "utf8")
+const logsSource = readFileSync(new URL("../logs-surface.js", import.meta.url), "utf8")
   .replace(/from "\/([^"]+)"/g, (_, path) => `from "${new URL(`../${path}`, import.meta.url).href}"`);
-const { createBoardLogsSurface } = await import(`data:text/javascript;base64,${Buffer.from(boardSource).toString("base64")}`);
+const { createLogsSurface } = await import(`data:text/javascript;base64,${Buffer.from(logsSource).toString("base64")}`);
 const { createProfileWindowSurface } = await loadProfileWindowSurface();
 const indexSource = readFileSync(new URL("../project-index-search-surface.js", import.meta.url), "utf8")
   .replace(/from "\/([^"]+)"/g, (_, path) => `from "${new URL(`../${path}`, import.meta.url).href}"`);
@@ -55,10 +55,10 @@ function fixture({ routeProjectKey = null } = {}) {
     closeProjectController: { connectionLost() { context.closeResetCount += 1; }, reconnect() {} },
     projectViewReadiness: { connectionLost() {} }, projectExecutionPolicy: { connectionLost() {}, applyStatus() {} }, projectAgents: { connectionLost() {} }, githubApps: { connectionLost() {}, reconnected() {} },
     projectPageMetadata: { resetConnection() {}, reportAttention() { context.attentionReportCount += 1; } },
-    requestVisiblePmReports() {}, requestSupportedAgentRefresh() {}, pmChatViews: new Map(), rosterHost: null,
+    requestVisiblePmReports() {}, requestSupportedAgentRefresh() {}, pmChatViews: new Map(), rosterShown: false,
     activeWorkspace: () => ({ windows: [{ id: "pane-a" }] }),
     resyncCalls: [],
-    resyncBoardLogs: (ids) => context.resyncCalls.push(["board-logs", ...ids]),
+    resyncLogs: (ids) => context.resyncCalls.push(["logs", ...ids]),
     REPOSITORY_SCREEN_ID: "repository-screen",
     updateRepositoryConnection() {},
     // Without ids it re-syncs every running cleanup, on each connection.
@@ -170,7 +170,7 @@ test("Project hub reconnect passes the flushed search to its recovery owner", ()
 test("project reconnect refreshes the open Agents registration catalogs without replaying registration", () => {
   const { context, sockets } = fixture({ routeProjectKey: '0123456789abcdef' });
   context.connectSocket(); const first = sockets.at(-1); first.open();
-  context.rosterHost = {};
+  context.rosterShown = true;
   context.send({ kind: 'list_supported_agents' });
   context.send({ kind: 'list_custom_agents' });
   context.send({ kind: 'agent_roster', action: { kind: 'add', agent_id: 'codex', name: 'Maple' }, expected_revision: 3 });
@@ -181,7 +181,7 @@ test("project reconnect refreshes the open Agents registration catalogs without 
   assert.equal(second.sent.some(message => message.kind === 'agent_roster' && message.action.kind !== 'read'), false);
   context.connectSocket(true); const third = sockets.at(-1); third.open();
   assert.deepEqual(catalogs(third), ['list_supported_agents', 'list_custom_agents']);
-  context.rosterHost = null;
+  context.rosterShown = false;
   third.close(); context.reconnectCallbacks.shift()(); const fourth = sockets.at(-1); fourth.open();
   assert.deepEqual(catalogs(fourth), [], 'a closed Agents surface adds no catalog reads');
 });
@@ -372,15 +372,14 @@ test("route-bound Project tab reconnects to the same Project only", t => {
   globalThis.document = document;
   t.after(() => { Object.assign(globalThis, previous); });
   const { context, sockets } = fixture({ routeProjectKey: projectA.project_key });
-  context.activeWorkspace = () => ({ windows: [{ id: "board" }, { id: "logs" }, { id: "profile" }, { id: "index" }] });
-  const surface = createBoardLogsSurface({
+  context.activeWorkspace = () => ({ windows: [{ id: "logs" }, { id: "profile" }, { id: "index" }] });
+  const surface = createLogsSurface({
     send: event => context.send(event), windowMap: new Map(),
-    activeWorkspace: context.activeWorkspace, activeProjectTab: () => null,
-    projectWindowContextById: () => null, getActiveWorkProjection: () => null,
+    projectWindowContextById: () => null,
   });
-  context.resyncBoardLogs = ids => {
-    context.resyncCalls.push(["board-logs", ...ids]);
-    surface.resyncBoardLogs(ids);
+  context.resyncLogs = ids => {
+    context.resyncCalls.push(["logs", ...ids]);
+    surface.resyncLogs(ids);
   };
   const profile = createProfileWindowSurface({ send: event => context.send(event) });
   context.resyncProfile = ids => {
@@ -411,15 +410,11 @@ test("route-bound Project tab reconnects to the same Project only", t => {
   const oldSearch = sockets[1].sent.findLast(message => message.kind === "search_project_index");
   assert.equal(oldSearch.match_mode, "all_terms");
   assert.deepEqual(oldSearch.scopes, ["memory"]);
-  const board = surface.ensureBoardState("board");
-  board.composerBody = "Unsent draft";
-  board.pendingSubmit = { body: "Submitted draft", parentId: null, existingEntryIds: new Set() };
   const logs = surface.ensureLogState("logs");
   logs.scope = "global";
   logs.query = "retained filter";
-  const foreign = surface.ensureBoardState("foreign-project");
+  const foreign = surface.ensureLogState("foreign-project");
   foreign.loading = true;
-  surface.requestBoard("board");
   surface.requestLogs("logs");
   profile.requestProfile("profile");
   profile.requestProfile("foreign-profile");
@@ -445,19 +440,18 @@ test("route-bound Project tab reconnects to the same Project only", t => {
   assert.equal(document.querySelector(".index-result-list").getAttribute("aria-busy"), "false");
   assert.deepEqual(sockets.at(-1).sent.filter(message => message.kind !== "search_project_index"), [
     { kind: "frontend_ready" }, { kind: "get_system_settings" },
-    { kind: "load_board", id: "board", all: true },
     { kind: "load_logs", id: "logs", scope: "global" },
     { kind: "load_profile", id: "profile" },
     { kind: "open_release_notes", id: "release-2", focus_version: "9.38.0" },
-  ], "ordinary reconnect recovers interrupted reads without replaying the pending post");
+  ], "ordinary reconnect recovers interrupted reads");
   context.releaseNotesWindow.handlePayload({ id: "release-2", focus_version: "9.38.0",
     entries: [{ version: "9.38.0", sections: [] }] });
   assert.equal(context.releaseNotesWindow.element.querySelector(".gwt-updates__release-version")?.textContent, "9.38.0");
   assert.deepEqual(context.resyncCalls, [
     ["settings"],
-    ["board-logs", "board", "logs", "profile", "index"], ["profile", "board", "logs", "profile", "index"], ["index", "board", "logs", "profile", "index"],
+    ["logs", "logs", "profile", "index"], ["profile", "logs", "profile", "index"], ["index", "logs", "profile", "index"],
     ["settings"],
-    ["board-logs", "board", "logs", "profile", "index"], ["profile", "board", "logs", "profile", "index"], ["index", "board", "logs", "profile", "index"],
+    ["logs", "logs", "profile", "index"], ["profile", "logs", "profile", "index"], ["index", "logs", "profile", "index"],
   ],
     "ordinary reconnect must recover Settings reads as well as window snapshots");
   const count = sockets.at(-1).sent.length;
@@ -468,15 +462,9 @@ test("route-bound Project tab reconnects to the same Project only", t => {
   profile.requestProfile("profile");
   assert.equal(sockets.at(-1).sent.length, count + 1, "snapshot clears the lost Profile loading state");
   assert.deepEqual(sockets.at(-1).sent.at(-1), { kind: "load_profile", id: "profile" });
-  assert.equal(board.resetToLatest, true);
-  assert.equal(board.composerBody, "Unsent draft");
-  assert.equal(board.pendingSubmit.body, "Submitted draft");
-  assert.equal(board.pendingSubmit.recovering, true);
   assert.equal(logs.query, "retained filter");
   assert.equal(foreign.loading, true, "another project's interrupted read stays fenced");
-  surface.applyBoardLogsReceiveEvent({ kind: "board_entries", id: "board", entries: [], has_more_before: false });
-  surface.applyBoardLogsReceiveEvent({ kind: "log_entries", id: "logs", entries: [], scope: "global" });
-  assert.equal(board.loading, false);
+  surface.applyLogsReceiveEvent({ kind: "log_entries", id: "logs", entries: [], scope: "global" });
   assert.equal(logs.loading, false);
   assert.equal(context.attentionReportCount, 2);
 });
@@ -511,7 +499,7 @@ test("ordinary socket reconnect recovers only Knowledge reads sent before discon
       // The actual handlers run in the VM, but the store belongs to this realm.
       update: change => executionEnvironmentsModel.update(state => structuredClone(change(state))),
     },
-    rosterHost: {},
+    rosterShown: true,
   });
   context.connectionOverlay.setConnected = () => {};
   context.document.getElementById = () => null;
@@ -633,7 +621,7 @@ test("receive recovery requests pane and open surface snapshots only on the owni
     { kind: "open_release_notes", id: "release-2", focus_version: "9.38.0" }]);
   context.releaseNotesWindow.handlePayload({ id: "release-2", entries: [] });
   assert.deepEqual(context.resyncCalls, [
-    ["board-logs", "pane-a"], ["branches", "pane-a", "repository-screen"], ["knowledge", "pane-a"],
+    ["logs", "pane-a"], ["branches", "pane-a", "repository-screen"], ["knowledge", "pane-a"],
     ["profile", "pane-a"],
     ["index", "pane-a"], ["settings"],
   ]);
@@ -763,7 +751,7 @@ test("foreground recovery replaces the native backlog without replaying mutation
   assert.equal(context.droppedInputs, 0);
   assert.deepEqual(replacement.sent, [{ kind: "frontend_ready" }, { kind: "get_system_settings" }], "one full sync and no mutation replay");
   assert.deepEqual(context.resyncCalls, [
-    ["board-logs", "pane-a"], ["branches", "pane-a", "repository-screen"], ["knowledge", "pane-a"],
+    ["logs", "pane-a"], ["branches", "pane-a", "repository-screen"], ["knowledge", "pane-a"],
     ["profile", "pane-a"], ["index", "pane-a"], ["settings"],
   ]);
   oldDispatcher.onResync("visible");

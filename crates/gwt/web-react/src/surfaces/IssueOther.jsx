@@ -263,7 +263,7 @@ function Detail({ detail, actions }) {
         {linked.pr ? <><dt>PR</dt><dd><PullRequest pr={linked.pr} /></dd></> : null}
         {linked.prState ? <><dt>PR state</dt><dd>{linked.prState}</dd></> : null}
       </Facts>
-      {linked.refs.length ? <BoardRefs refs={linked.refs} focus={actions.focusBoardEntry} /> : null}
+      {linked.refs.length ? <BoardRefs refs={linked.refs} focus={actions.focusLogMessage} /> : null}
       {linked.owner || linked.pr || linked.prState || linked.refs.length ? null : <Empty>No linked work</Empty>}
     </Section>
     <Section title="Lifecycle"><Facts rows={detail.lifecycle} /><Events events={detail.events} limit={detail.eventsShown} /></Section>

@@ -11,6 +11,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import { parseHTML } from "linkedom";
+import { createFooterInfo } from "../footer-info.js";
 import {
   createUpdateCtaController,
   UPDATE_APPLY_FAILURE_STAGES,
@@ -32,6 +33,7 @@ const backendUpdateSources = ["../../src/main.rs", "../../src/app_runtime/settin
 function createManualCheckFixture() {
   const fixture = createFixture();
   const { document } = parseHTML(indexHtml);
+  createFooterInfo({ document });
   assert.equal(document.getElementById("update-check").childElementCount, 0);
   assert.equal(document.getElementById("update-check-detail").childElementCount, 0);
   globalThis.window = document.defaultView;

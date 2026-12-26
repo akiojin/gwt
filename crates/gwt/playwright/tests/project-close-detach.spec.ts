@@ -7,7 +7,7 @@ import {
   focusLiveWindow, gotoLiveGwt, liveGwtProjectUrl,
   readLiveHubCatalog, sendLiveGwtEvent, withLiveGwtBackendLock,
 } from "./_helpers/live-gwt";
-import { openWorks } from "./_helpers/works-entry";
+import { agentTerminal, openAgent } from "./_helpers/agent-entry";
 import { chooseInNavigation } from "./_helpers/navigation";
 
 useManagedBrowserSource(test);
@@ -90,20 +90,13 @@ async function shell(page: Page) {
 async function revealTerminal(page: Page, id: string) {
   await page.bringToFront();
   if (await page.locator(`.workspace-window[data-id="${id}"]`).isVisible()
-    || await page.locator(`.works-full .works-terminal[data-window-id="${id}"]`).isVisible()) return;
-  await openWorks(page);
-  if (await page.locator('.works-surface .works-full:not([hidden])').isVisible()) {
-    await page.locator('.works-surface [data-action="back"]').click();
-  }
+    || await agentTerminal(page, id).isVisible()) return;
   const preset = await page.waitForFunction(id => {
     const state = (window as any).__gwtPlaywrightMessages?.findLast((entry: any) => entry.payload.kind === 'workspace_state');
     return state?.payload.workspace.tabs.flatMap((tab: any) => tab.workspace.windows).find((pane: any) => pane.id === id)?.preset;
   }, id).then(handle => handle.jsonValue());
-  const work = page.locator(`.work-row[data-window-id="${id}"]`);
   if (preset === 'agent') {
-    await expect(work).toBeVisible();
-    await work.getByRole('button', { name: 'Open terminal', exact: true }).click();
-    await expect(page.locator(`.works-full .works-terminal[data-window-id="${id}"] .xterm-helper-textarea`)).toBeVisible();
+    await openAgent(page, id);
   } else {
     await focusLiveWindow(page, id);
   }

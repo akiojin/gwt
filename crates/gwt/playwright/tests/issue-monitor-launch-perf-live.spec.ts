@@ -4,7 +4,7 @@ import { execFile } from 'node:child_process';
 import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
 import { gotoLiveGwt, sendLiveGwtEvent } from './_helpers/live-gwt';
-import { openWorks } from './_helpers/works-entry';
+import { openTasks } from './_helpers/agent-entry';
 
 const BASE = process.env.GWT_PLAYWRIGHT_BASE_URL || '';
 const HOME = process.env.GWT5596_HOME || '';
@@ -39,10 +39,7 @@ test(LAUNCH_ACCEPTANCE ? 'Issue #7016: six retained panes, ten single launches a
     await page.bringToFront();
     await gotoLiveGwt(page, BASE, { enableTestBridge: true, projectKey: fixture.project_key });
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
-    if (fixture.launch_acceptance) {
-      await openWorks(page);
-      await expect(page.locator('.works-surface')).toBeVisible();
-    }
+    if (fixture.launch_acceptance) await openTasks(page);
     if (fixture.cargo_load) cargoLoadPeriod.activated = await setCargoLoad(fixture, true);
     if (fixture.sequential) await sequentialLaunches(page, fixture);
     // Issue #6393 times window materialization under load. Provider/hook
@@ -156,8 +153,8 @@ test(LAUNCH_ACCEPTANCE ? 'Issue #7016: six retained panes, ten single launches a
             windows: (reply?.payload.windows || []).map((entry: any) => ({
               id: entry.id, session_id: entry.session_id, linked_issue_number: entry.linked_issue_number, status: entry.status,
               terminal_metrics: (window as any).__gwtTerminalTestApi?.metrics(entry.id) ?? null,
-            })), work_row_ids: [...document.querySelectorAll('.works-surface .work-row')]
-              .map(row => row.getAttribute('data-window-id')) };
+            })), task_rows: [...document.querySelectorAll('.tasks-screen .task-row')]
+              .map(row => row.getAttribute('data-issue-number')) };
         }, cursor);
         const screenshot = await page.screenshot({ path: join(fixture.evidence_directory, `launch-diagnostics-${theme}.png`), animations: 'disabled' });
         await info.attach(`launch-diagnostics-${theme}`, { body: screenshot, contentType: 'image/png' });
@@ -289,8 +286,8 @@ async function sequentialLaunches(page: any, fixture: any): Promise<void> {
                 terminal: terminal ?? null,
                 windows: (reply?.payload.windows || []).map((entry: any) => ({ id: entry.id, session_id: entry.session_id,
                   linked_issue_number: entry.linked_issue_number, status: entry.status })),
-                work_row_ids: [...document.querySelectorAll('.works-surface .work-row')]
-                  .map(row => row.getAttribute('data-window-id')) };
+                task_rows: [...document.querySelectorAll('.tasks-screen .task-row')]
+                  .map(row => row.getAttribute('data-issue-number')) };
             }, { id: ack.window_id, session: fixture.launch_acceptance ? provider[0].session_id : undefined,
               issue: expected.issue_number, cursor });
             if (!bound.candidate || !bound.terminal?.hasRuntime) return pending(bound.candidate ? 'native_terminal_runtime_missing' : 'gui_window_missing_or_not_running', {

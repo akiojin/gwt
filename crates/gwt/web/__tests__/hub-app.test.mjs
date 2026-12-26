@@ -307,18 +307,6 @@ test("a disconnected force stop is reported and never replayed on reconnect", as
   assert.doesNotMatch(document.querySelector(".gwt-hub__error").textContent, /Force stop was not sent/);
 });
 
-// Issue #8079 AC-4: the footer's PM is the real name on the Projects view too.
-test("Issue #8079: the Projects view shows the PM by name", () => {
-  const { app, document, sockets } = fixture();
-  app.showView("projects");
-  sockets[0].open();
-  sockets[0].deliver({ kind: "home_conversation", request_id: 1, pm: { name: "小澤 日乃" }, projects: [] });
-  assert.equal(document.querySelector("[data-hub]").dataset.hubView, "projects");
-  const foot = document.querySelector(".app-foot").textContent;
-  assert.match(foot, /PM: 小澤 日乃/);
-  assert.doesNotMatch(foot, /PM: [—ー-]/);
-});
-
 test("Open Folder asks the runtime and then offers the new Project as a link", () => {
   const { document, sockets } = fixture();
   sockets[0].open();
