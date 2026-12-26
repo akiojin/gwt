@@ -15043,10 +15043,9 @@ const selectState = (state) => state;
 function RenderDegradationBanner({ store, reload }) {
   const { count, visible } = (0, import_useStoreSelector.useStoreSelector)(store, selectState);
   if (!visible) return null;
-  const plural = count === 1 ? "update" : "updates";
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "render-degradation-banner", role: "alert", children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "render-degradation-banner__title", children: "Live view degraded" }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "render-degradation-banner__detail", children: `${count} ${plural} failed to render — displays may be stale. Reload to recover.` }),
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "render-degradation-banner", role: "alert", title: `${count} ${count === 1 ? "update" : "updates"} did not show`, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "render-degradation-banner__title", children: "Part of this page did not update." }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "render-degradation-banner__detail", children: "Reload to see the latest." }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "render-degradation-banner__reload", onClick: reload, children: "Reload" }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "render-degradation-banner__dismiss", "aria-label": "Dismiss", onClick: () => store.update((state) => ({ ...state, visible: false })), children: "×" })
   ] });
