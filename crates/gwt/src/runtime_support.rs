@@ -280,10 +280,11 @@ pub fn resolve_project_target(path: &Path) -> Result<ProjectOpenTarget, String> 
     };
 
     Ok(ProjectOpenTarget {
+        // gwt made the overall PM's place itself, and works in it as it is.
+        needs_migration: needs_migration && !gwt::overall_pm::is_home(&project_root),
         title,
         project_root,
         kind,
-        needs_migration,
     })
 }
 
