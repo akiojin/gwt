@@ -11458,8 +11458,10 @@ function Pairing({ pairing, page, qr, now, actions }) {
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: "The phone will see this project’s terminals and can type into them." }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "phone-actions", children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { onClick: () => actions.refuse(pairing.request_id), children: "Decline" }),
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { primary: true, onClick: () => actions.approve(pairing.request_id), children: "Allow" })
-        ] })
+          !pairing.asking && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { primary: true, onClick: () => actions.approve(pairing.request_id), children: "Allow" })
+        ] }),
+        pairing.asking && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "phone-left", role: "status", children: "Answer in the window gwt opened on this computer." }),
+        pairing.problem && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "phone-problem", role: "alert", children: pairing.problem })
       ] });
     case "failed":
       return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
@@ -11471,23 +11473,15 @@ function Pairing({ pairing, page, qr, now, actions }) {
       return null;
   }
 }
-function Connections({ view, qr, now, actions }) {
-  const { link, pairing } = view;
-  const devices = view.devices.filter((device) => !device.revoked);
-  const idle = pairing.stage === "none" || pairing.stage === "paired";
+function Phones({ devices, link, actions }) {
+  const allowed = devices.filter((device) => !device.revoked);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-    link.github_problem && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "phone-problem", role: "status", children: [
-      link.github_problem,
-      ". New connections wait until this is solved; phones already connected keep working."
-    ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Add a phone", help: "Show a code here, scan it with the phone, and allow the phone here. You do this once per phone.", children: idle && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { primary: true, onClick: () => actions.pair(), children: "Show QR code" }) }),
-    !idle && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "phone-pairing", role: "group", "aria-label": "Add a phone", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Pairing, { pairing, page: view.page, qr, now, actions }) }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h4", { children: [
       "Allowed phones (",
-      devices.length,
+      allowed.length,
       ")"
     ] }),
-    devices.map((device) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+    allowed.map((device) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
       Guarded,
       {
         title: device.name,
@@ -11499,8 +11493,21 @@ function Connections({ view, qr, now, actions }) {
       },
       device.device_id
     )),
-    devices.length === 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: "None yet." }),
-    link.revocations_left > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: "A phone’s access has ended here. gwt is still withdrawing its key at GitHub and tries again by itself." }),
+    allowed.length === 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: "None yet." }),
+    link.revocations_left > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: "A phone’s access has ended here. gwt is still withdrawing its key at GitHub and tries again by itself, also each time you open this." })
+  ] });
+}
+function Connections({ view, qr, now, actions }) {
+  const { link, pairing } = view;
+  const idle = pairing.stage === "none" || pairing.stage === "paired";
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+    link.github_problem && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "phone-problem", role: "status", children: [
+      link.github_problem,
+      ". New connections wait until this is solved; phones already connected keep working."
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Add a phone", help: "Show a code here, scan it with the phone, and allow the phone here. You do this once per phone.", children: idle && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { primary: true, onClick: () => actions.pair(), children: "Show QR code" }) }),
+    !idle && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "phone-pairing", role: "group", "aria-label": "Add a phone", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Pairing, { pairing, page: view.page, qr, now, actions }) }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Phones, { devices: view.devices, link, actions }),
     link.last_failure && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_SettingsRow.Help, { children: [
       "Last connection that did not work: ",
       link.last_failure,
@@ -11524,7 +11531,10 @@ function PhoneConnection({ store, actions }) {
   const { view, qr, error, now } = (0, import_useStoreSelector.useStoreSelector)(store, selectState);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "phone-connection", children: [
     error && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "phone-problem", role: "alert", children: error }),
-    !view ? !error && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: "Loading…" }) : !view.available ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Connect from your phone", help: "Not available in this version of gwt yet." }) : !view.enabled ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Connect from your phone", help: "Off. Your phone connects directly to this computer, also from outside your home. GitHub is not asked until you turn this on.", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { primary: true, onClick: actions.turnOn, children: "Turn on" }) }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Connections, { view, qr, now, actions })
+    !view ? !error && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: "Loading…" }) : !view.available ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Connect from your phone", help: "Not available in this version of gwt yet." }) : !view.enabled ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Connect from your phone", help: "Off. Your phone connects directly to this computer, also from outside your home. GitHub is not asked until you turn this on.", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { primary: true, onClick: actions.turnOn, children: "Turn on" }) }),
+      view.devices.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Phones, { devices: view.devices, link: view.link, actions })
+    ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Connections, { view, qr, now, actions })
   ] });
 }
 });

@@ -3690,6 +3690,38 @@ fn resume_workspace_agent_replies_started_ack_to_requesting_client() {
     }
 }
 
+/// A Claude Code conversation resumes only under the account its saved Session
+/// recorded, and the launch reads that account from the Session it continues.
+#[test]
+fn saved_session_resume_names_the_session_its_conversation_came_from() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).expect("create repo");
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let mut session =
+        gwt_agent::Session::new(&repo, "feature/resume", gwt_agent::AgentId::ClaudeCode);
+    session.agent_session_id = Some("saved-conversation".into());
+
+    let config = runtime
+        .saved_session_resume_config(&session, true, None)
+        .expect("resume configuration");
+
+    assert_eq!(config.session_mode, gwt_agent::SessionMode::Resume);
+    assert_eq!(
+        config.resume_session_id.as_deref(),
+        Some("saved-conversation")
+    );
+    assert_eq!(
+        config.predecessor_session_id.as_deref(),
+        Some(session.id.as_str())
+    );
+}
+
 /// Close-latency root fix (2026-06-12): stopping an agent window records the
 /// Paused Work marker (FR-350) on a background thread — the works.json
 /// load+save must not run on the UI event loop (it reaches megabytes and the
