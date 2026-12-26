@@ -2,7 +2,7 @@
 id: pm-self-completion-operations
 title: PM が自律的に完結できない操作の棚卸しと実装 — 人間に投げている作業を機能に落とす
 area: pm
-version: 6
+version: 7
 revision: 1
 status: current
 depends_on: []
@@ -64,7 +64,7 @@ supersedes_issues:
 - **FR-001**: Issue の state 変更 operation を追加する。`issue.close`（`params.number`, `params.reason?`, `params.comment?`）と `issue.reopen`（`params.number`, `params.comment?`）を `issue.*` 系列に追加する。`gwt-spec` Issue と plain Issue の双方で動く。閉じた Issue の Monitor inbox 行は次スキャンで消え、開いた Issue は readiness 判定へ戻る。既存 Issue #3539 が同趣旨で起票されたが未実装のまま CLOSED になっている。本仕様が後継。
 - **FR-002**: 稼働世代を報告する operation を追加する。`release.status`（または `daemon.status`）の出力に、稼働中バイナリの build commit / build 時刻 / 既定 branch head / 両者の差（behind commits）を含める。乖離しているとき `stale_runtime: true` と、更新に必要なオーナー操作を 1 行で返す。これが無いと PM は「マージ済み」を「稼働中」と誤って報告する。
 - **FR-003**: PM 権限の自己記述を返す operation を追加する。`pm.capabilities`（仮称）が、PM surface から実行可能な operation と、実行不能なものについて `reason`（`permission` / `missing_operation`）および `owner_action`（オーナーが行う具体操作）を返す。PM はこの出力からのみ「オーナー操作待ち」を生成する。
-- **FR-004**: `issue.monitor.status` に「なぜ進まないか」を 1 フィールドで載せる。`enabled` / `autonomous_mode` / `max_active` / quota hold / trust 未登録 のどれがキューを止めているかを `stall_reason` として返し、GUI 専用操作が必要な場合はその操作名を添える。`autonomous_mode` の ON 方向が GUI 専用である設計はそのまま維持する（誤って全件を通す方向へは働かせない）。可視化だけを足す。
+- **FR-004**: `issue.monitor.status` に「なぜ進まないか」を 1 フィールドで載せる。`enabled` / `autonomous_mode` / `max_active` / quota hold / trust 未登録 のどれがキューを止めているかを `stall_reason` として返し、GUI 専用操作が必要な場合はその操作名を添える。`autonomous_mode` の ON 方向が GUI 専用である設計はそのまま維持する（誤って全件を通す方向へは働かせない）。可視化だけを足す。（2026-12-26 追記、#9043）待ち行列が空の時は、準備の足りない開いた課題の件数（`not_ready_count`）も載せる。テーマは数えない。`spec`、`plan`、`tasks` の節のどれかが無いか空の SPEC は、自律駆動に関係なく準備不足とし、足りない節の名前を理由に出す。
 - **FR-005**: 「オーナー操作待ち」を宣言する前のチェックを PM 契約に固定する。`gwt-pm` skill に、(a) 同等 operation の不在を実測で確認したか、(b) 自分の権限内でないかを `pm.capabilities` で確認したか、の 2 点を通過しなければオーナーへ投げないという規定を追加する。併せて、operation 不足を見つけた時点で PM が Issue を起票することを規定する。
 - **FR-006**: （2026-09-11 追記）GitHub Actions の workflow_dispatch を JSON operation から実行できるようにする。`actions.dispatch`（`params.workflow`, `params.ref`, `params.inputs`）を追加する。許可するワークフローを設定で絞れること（既定は拒否、明示的に許可したものだけ実行可）。`prepare-release.yml` を許可対象の第一候補とする。背景: 正規の経路は workflow_dispatch で、ワークフロー本体が「no local develop checkout, no raw gh from an agent」と明記しており、agent / PM から起動する手段が意図的に存在しなかったため、オーナーの承認が GitHub UI のクリック待ちに変わっていた。
 - **FR-007**: （2026-09-11 追記）`release.status` の version 検出を修正する。Cargo.toml が `9.94.1` のとき `v9.79.0` を返す誤検出のため `ensure_release_pr` が「既にタグ済み」と判断してリリース PR を作らない。
@@ -194,6 +194,7 @@ B1 FR-005 / FR-B1-002 recovery clarification の第 2 段落（原典）: The tw
 ## 変更履歴
 
 - v6 r1（2026-12-26、#4249）：意味変更。レビューに合格した PR を PM が取り込むこと（FR-017、AC-029）を足した。本物の gwt と代わりの相手で通した時に、取り込む仕組みの無いリポジトリでは、合格した PR が誰にも取り込まれず、タスクが終わらなかったため。
+- v7 r1（2026-12-26、#9043）：意味変更。FR-004 に、空の待ち行列の裏にある準備不足の件数と、`spec` の節の無い SPEC の扱いを足した。
 - v5 r1（2026-12-25、#9168）：意味変更。操作の一覧を 1 つにし、区分、範囲、必須の引数を持たせる FR-016・AC-028 を足した。
 - v4 r1（2026-12-25、#8617）：意味変更。FR-014 に、いまの値を読めなかったときに GitHub の理由を返すことを足した。
 - v3 r1（2026-12-24、#8617）：オーナー裁定 57〜63（2026-12-14）と裁定 63 の追記（2026-12-15）を反映し、PM に任せるリポジトリの管理の変更の範囲を狭めた。FR-011〜FR-015、AC-024〜AC-027 を追加し、FR-7311-1・FR-7311-2・AC-015・AC-018 に置き換えの注記を付けた。管理権限を隔離する身元がまだ無いので、いまは 3 つの操作をすべて断り、利用者が GitHub で行う。あわせて、AC-018 の承認の段を、実行して後で確かめるいまの動き（#8083）に合わせた。

@@ -159,6 +159,17 @@ impl SchedulerPrefs {
             .collect()
     }
 
+    /// When this computer put the Issue in its queue. An Issue stays there
+    /// while it is worked on.
+    pub(crate) fn queued_here_at(&self, issue_number: u64) -> Option<String> {
+        self.terminal_queues
+            .get(&crate::process::current_hostname())?
+            .entries
+            .iter()
+            .find(|entry| entry.number == issue_number)
+            .map(|entry| entry.queued_at.clone())
+    }
+
     pub fn issue_work_settings(&self, issue_number: u64) -> IssueWorkSettings {
         let record = self.work_settings.get(&issue_number);
         let kind = record.and_then(|record| record.kind);

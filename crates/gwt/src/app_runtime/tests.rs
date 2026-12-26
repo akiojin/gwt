@@ -2878,6 +2878,7 @@ fn scheduler_autonomous_record(
         review_attempts: None,
         merged_evidence_reviews: Vec::new(),
         gate_hold: None,
+        tries: Vec::new(),
         switch_halt: None,
         cancelled_claim_phase: None,
     }
