@@ -1039,6 +1039,9 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 .need-facts > div { display: grid; grid-template-columns: 9rem minmax(0, 1fr); gap: var(--space-3); }
 .need-facts dt { color: var(--color-text-muted); font-size: var(--type-xs); line-height: 1.8; }
 .need-facts dd { line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.need-change + .need-change { padding-top: var(--space-3); border-top: 1px solid var(--color-border); }
+.need-change s { color: var(--color-text-muted); }
+.need-change b { font-weight: 600; }
 .need-section { display: grid; gap: var(--space-2); }
 .need-section > h2 { display: flex; align-items: baseline; gap: var(--space-2); font-family: inherit; font-size: var(--type-sm); font-weight: 600; }
 .need-section > h2 span { color: var(--color-text-muted); font-size: var(--type-xs); font-weight: 400; font-variant-numeric: tabular-nums; }

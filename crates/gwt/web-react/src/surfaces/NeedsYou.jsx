@@ -41,9 +41,16 @@ const COPY = {
   takeBack: "Take back the answer",
   takeBackHint: "The question waits for you again, and whoever went on with your answer is told to wait.",
   decide: "Decide this myself",
+  times: count => `Changed ${count} times, the newest first. Your answer counts for all of them.`,
+  why: "Why",
+  where: "Where",
+  when: "When",
   decideHint: "The question waits for you again, and whoever went on without it is told to wait.",
   openTask: number => `Open task #${number}`,
 };
+
+// More runs of one operation than this wait behind Details.
+const SHOWN_CHANGES = 3;
 
 // A short list needs no search.
 const FIND_FROM = 5;
@@ -58,6 +65,19 @@ function Time({ iso }) {
 }
 
 const Facts = ({ facts }) => <dl className="need-facts">{facts.map(({ label, value }) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>;
+
+// What the PM changed, or asks to change: the value before, then the one after.
+function Changes({ changes: { list, place }, all }) {
+  const shown = all ? list : list.slice(0, SHOWN_CHANGES);
+  return shown.map(({ id, at, reason, rows }) => (
+    <dl className="need-facts need-change" data-need-change key={id}>
+      {rows.map(({ label, before, after }, index) => <div key={index}><dt>{label}</dt><dd>{before === null ? null : <><s>{before}</s>{" → "}</>}<b>{after}</b></dd></div>)}
+      {reason ? <div><dt>{COPY.why}</dt><dd>{reason}</dd></div> : null}
+      {place ? <div><dt>{COPY.where}</dt><dd>{place}</dd></div> : null}
+      {at ? <div><dt>{COPY.when}</dt><dd><time dateTime={at}>{localTimeLabel(at)}</time></dd></div> : null}
+    </dl>
+  ));
+}
 
 // The line a card or a closed row starts with. It opens the task while there is one.
 function Head({ row, mark, note, actions }) {
@@ -87,6 +107,8 @@ export function Answer({ card, busy, onAsk, actions }) {
     <div className="need-card__body">
       {card.deferred && !card.status ? <span className="need-pill">{COPY.deferred}</span> : null}
       {card.lead ? <p className="need-card__lead">{card.lead}</p> : null}
+      {card.changes?.times > 1 ? <p className="need-card__lead">{COPY.times(card.changes.times)}</p> : null}
+      {card.changes ? <Changes changes={card.changes} all={open} /> : null}
       {card.balance.length ? <Facts facts={card.balance} /> : null}
       <DecisionOptions options={card.options} busy={busy} onAnswer={index => actions.answer(card.id, index)} />
       {writing ? (

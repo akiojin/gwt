@@ -11056,9 +11056,14 @@ const COPY = {
   takeBack: "Take back the answer",
   takeBackHint: "The question waits for you again, and whoever went on with your answer is told to wait.",
   decide: "Decide this myself",
+  times: (count) => `Changed ${count} times, the newest first. Your answer counts for all of them.`,
+  why: "Why",
+  where: "Where",
+  when: "When",
   decideHint: "The question waits for you again, and whoever went on without it is told to wait.",
   openTask: (number) => `Open task #${number}`
 };
+const SHOWN_CHANGES = 3;
 const FIND_FROM = 5;
 const Chevron = ({ open = null }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("svg", { className: "task-chevron", viewBox: "0 0 16 16", "aria-hidden": "true", focusable: "false", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: open === null ? "M6 4l4 4-4 4" : open ? "M4 10l4-4 4 4" : "M4 6l4 4 4-4" }) });
 function Time({ iso }) {
@@ -11069,6 +11074,33 @@ const Facts = ({ facts }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dl", {
   /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: label }),
   /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dd", { children: value })
 ] }, label)) });
+function Changes({ changes: { list, place }, all }) {
+  const shown = all ? list : list.slice(0, SHOWN_CHANGES);
+  return shown.map(({ id, at, reason, rows }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("dl", { className: "need-facts need-change", "data-need-change": true, children: [
+    rows.map(({ label, before, after }, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: label }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("dd", { children: [
+        before === null ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("s", { children: before }),
+          " → "
+        ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: after })
+      ] })
+    ] }, index)),
+    reason ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: COPY.why }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dd", { children: reason })
+    ] }) : null,
+    place ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: COPY.where }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dd", { children: place })
+    ] }) : null,
+    at ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: COPY.when }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dd", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("time", { dateTime: at, children: (0, import_time_labels.localTimeLabel)(at) }) })
+    ] }) : null
+  ] }, id));
+}
 function Head({ row, mark, note, actions }) {
   const inside = /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     mark,
@@ -11099,6 +11131,8 @@ function Answer({ card, busy, onAsk, actions }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "need-card__body", children: [
     card.deferred && !card.status ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "need-pill", children: COPY.deferred }) : null,
     card.lead ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "need-card__lead", children: card.lead }) : null,
+    card.changes?.times > 1 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "need-card__lead", children: COPY.times(card.changes.times) }) : null,
+    card.changes ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Changes, { changes: card.changes, all: open }) : null,
     card.balance.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Facts, { facts: card.balance }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_DecisionOptions.DecisionOptions, { options: card.options, busy, onAnswer: (index) => actions.answer(card.id, index) }),
     writing ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", { className: "need-own", onSubmit: send, children: [

@@ -306,8 +306,9 @@ for (const width of [1440, 390]) {
     const errors = collectBrowserErrors(page);
     await page.setViewportSize({ width, height: 900 });
     const [waiting] = twoProjects.conversation[1].decisions as any[];
-    const changed = { ...waiting, id: "d-changed", target: "pm-operation:1", question: "I run five tasks at once now. Keep it?", materials: "The checks waited for each other.",
-      options: ["Keep — five at once", "Put it back — six at once"], recommendation: null, reason: null, impact: null };
+    const changed = { ...waiting, id: "d-changed", target: "pm-operation:update.settings.set", question: "The PM changed whether gwt updates itself. Keep or undo it?", materials: '- t1: {"auto_apply_updates":true} (attempt run-1)',
+      changed: { place: "gwt on this computer", changes: [{ at: minutesAgo(20), attempt_id: "run-1", rows: [{ label: "Update gwt by itself", before: "Off", after: "On" }] }] },
+      options: ["Keep — ratify what the PM did", "Undo — the PM rolls the change back"], recommendation: null, reason: null, impact: null };
     const answered = { ...waiting, id: "d-old", question: "Use the new export format?", status: "answered", answer: { text: "1. Use it", by: "user", answered_at: minutesAgo(30) } };
     await openHome(page, themeOf(info.project.name), { ...twoProjects,
       conversation: [{ ...twoProjects.conversation[0], decisions: [] }, { ...twoProjects.conversation[1], decisions: [changed, { ...waiting, deferred_seq: 1 }] }],
@@ -323,6 +324,8 @@ for (const width of [1440, 390]) {
     const shot = (name: string) => page.screenshot({ path: info.outputPath(`home-balloons-${name}-${width}.png`) });
     await expect(timeline.locator("[data-home-answered]")).toContainText("Answered: Use it");
     await expect(timeline.locator('[data-asks="changed"] .gwt-home__chip')).toHaveText("Changed first");
+    await expect(timeline.locator('[data-asks="changed"]')).toContainText("Update gwt by itself: Off → On");
+    await expect(timeline.locator('[data-asks="changed"]')).not.toContainText("auto_apply_updates");
     await expect(timeline.locator("[data-put-off]")).toContainText("Fix the mapping and continue the import?");
     await expect(timeline.getByRole("button", { name: "Open task #42" })).toBeVisible();
     await expect(timeline.getByRole("button", { name: "Open it and pass this on" })).toBeVisible();
