@@ -266,7 +266,7 @@ test("a read from before an answer was taken back does not hide the question aga
   assert.ok(card("a"), "the older read is dropped");
 });
 
-// pm-conversation-home FR-059 (AC-059).
+// pm-conversation-home FR-059 (AC-060).
 test("an answered question stays in the chat, also after a reload, and can be taken back there", async () => {
   const { chat, last, deliver, host, document, press } = await page({ decisions: [] });
   chat.setHost("needs", null);

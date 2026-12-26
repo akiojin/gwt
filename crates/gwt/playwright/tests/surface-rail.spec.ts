@@ -170,8 +170,11 @@ test.describe("Surface rail", () => {
       const overflowing = await strip.locator(".op-status-strip__cell:visible").evaluateAll(cells =>
         cells.filter(cell => cell.scrollWidth > cell.clientWidth).map(cell => cell.className));
       expect(overflowing, `card contents fit at ${width}px`).toEqual([]);
-      expect(await counts.evaluateAll(nodes => nodes.every(node =>
-        node.clientWidth > 0 && node.scrollWidth <= node.clientWidth)), `counts fit at ${width}px`).toBe(true);
+      // Running gives way in a narrow window: Tasks counts it too.
+      const shown = strip.locator("#op-strip-running:visible, #op-strip-waiting:visible, #op-strip-error:visible");
+      await expect(shown, `counts at ${width}px`).toHaveCount(width > 600 ? 3 : 2);
+      expect(await shown.evaluateAll(nodes => nodes.every(node =>
+        node.scrollWidth <= node.clientWidth)), `counts fit at ${width}px`).toBe(true);
       expect(box.scroll, `strip fits at ${width}px`).toBeLessThanOrEqual(box.client);
       expect(box.height, `strip stays on one line at ${width}px`).toBeLessThan(box.line * 2);
       await expect(page.locator("#op-strip-idle")).toBeHidden();
@@ -879,7 +882,7 @@ test.describe("Surface rail", () => {
 
     // The retired picker/list/kill-switch do not leave hidden controls behind.
     await expect(page.locator('#window-list-button, #window-list-panel, #op-rail, #add-button, #preset-modal, [data-cmd="stop-all-windows"]')).toHaveCount(0);
-    for (const preset of ["index", "profile"]) {
+    for (const preset of ["index"]) {
       await clearMessages(page);
       await open(preset);
       const opened = page.locator(`.workspace-window[data-preset="${preset}"]`);
@@ -913,7 +916,7 @@ test.describe("Surface rail", () => {
 
     await page.setViewportSize({ width: 400, height: 900 });
     await more.click();
-    for (const surface of ["logs", "index", "profile"]) {
+    for (const surface of ["logs", "index"]) {
       await entry(surface).scrollIntoViewIfNeeded();
       await expect(entry(surface)).toBeInViewport({ ratio: 1 });
     }

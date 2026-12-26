@@ -534,7 +534,7 @@ test("what was under way when the connection went is kept, and read again", () =
   page.close();
 });
 
-// pm-conversation-home FR-054 (AC-054).
+// pm-conversation-home FR-054 (AC-055).
 test("a file dropped anywhere on the task's conversation goes to its message, and not while its terminal shows", async () => {
   const page = screen(task([agent("a")]), { upload: async () => ({ upload_id: "u-1" }) });
   page.history("a", [words("m1", "assistant", "Half done.", 1)]);

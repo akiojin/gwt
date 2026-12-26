@@ -10,6 +10,7 @@ import { readFileSync } from "node:fs";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { withNativeHiddenPage } from "./_helpers/native-chromium";
 import { chooseInNavigation } from "./_helpers/navigation";
+import { expectTraceNotice } from "./_helpers/notices";
 import { chooseInViewsMenu, chooseTaskAction, openTaskIssue, showTaskList } from "./_helpers/tasks-screen";
 import { openSettingsTab } from "./_helpers/settings";
 
@@ -1471,20 +1472,17 @@ test.describe("Issue Related Work Resume", () => {
     )).toBe(1);
 
     const emitOutcome = async (kind: string, operationId: string, message = "Duplicate Resume failure must stay invisible") => {
-      const processed = page.waitForEvent("dialog");
       await page.evaluate(({ kind, operationId, message }) => {
         window.__issueBridgeFixtureSocket.emit({
           kind, operation_id: operationId, session_id: "related-gwt-session", message,
         });
         // Both kinds retain FIFO order through the socket dispatcher. Seeing
-        // this later dialog proves the outcome ran before negative assertions.
+        // this later notice proves the outcome ran before negative assertions.
         window.__issueBridgeFixtureSocket.emit({
           kind: "ui_trace_error", message: "Resume outcome processed",
         });
       }, { kind, operationId, message });
-      const dialog = await processed;
-      expect(dialog.message()).toBe("UI trace error: Resume outcome processed");
-      await dialog.dismiss();
+      await expectTraceNotice(page, "Resume outcome processed");
     };
     await emitOutcome("workspace_resume_agent_error", `${first.operation_id}-stale`,
       "Stale Resume failure must stay invisible");

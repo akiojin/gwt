@@ -200,7 +200,7 @@ test("AC-023: an undecided message offers its candidates and can be cancelled", 
 });
 
 // FR-057.
-test("AC-057: a message that was passed on can still be cancelled, once what that does is read", async () => {
+test("AC-058: a message that was passed on can still be cancelled, once what that does is read", async () => {
   const home = fixture();
   const projects = [projectView(ALPHA, "Alpha"), projectView(BETA, "Beta")];
   const said = extra => overall([owner("5", 3, "Use the white photo", { sent_to: [sentTo(ALPHA, "Alpha"), sentTo(BETA, "Beta", "queued")], ...extra })]);
@@ -258,12 +258,12 @@ test("AC-037: a passed message says why it is not read yet", async () => {
   home.document.defaultView.location.assign = url => { opened = url; };
   await click(home.$(".gwt-home__route-target"));
   assert.equal(opened, `/p/${ALPHA}?view=chat`);
-  // Its address opens a closed project, and what waits for it goes on (AC-061).
+  // Its address opens a closed project, and what waits for it goes on (AC-062).
   await click(home.$("[data-home-open-project]"));
   assert.equal(opened, `/p/${DELTA}?view=chat`);
 });
 
-// FR-062 (AC-062).
+// FR-062 (AC-063).
 test("who speaks stands above the balloon, once while they go on, and a project's own chat does not repeat its name", async () => {
   const home = fixture();
   await home.load([projectView(ALPHA, "Alpha"), projectView(BETA, "Beta")], overall([owner("1", 60, "Check it"), owner("2", 59, "And the footer"),
@@ -284,7 +284,7 @@ test("while the first read is under way the chat shows the shape of words", asyn
   assert.equal(home.$(".gwt-home__loading"), null);
 });
 
-// FR-061 (AC-061).
+// FR-061 (AC-062).
 test("a task's number in the PM's words opens that task, and no other number does", async () => {
   const home = fixture();
   const tree = [{ type: "paragraph", children: [{ type: "text", text: "Merged #42 and PR #43, see " }, { type: "code", text: "#44" },
@@ -329,7 +329,7 @@ test("AC-038: in All, an answer in one's own words goes to the decision's projec
   assert.equal(home.sent("home_pm_send").length, 0);
 });
 
-// FR-058 (AC-058).
+// FR-058 (AC-059).
 test("what the PM changed first is no plain question, and the PM can be asked about it", async () => {
   const home = fixture();
   const changed = decision("d-9", "Run five tasks at once?", { target: "pm-operation:1", options: ["Keep", "Put it back"] });

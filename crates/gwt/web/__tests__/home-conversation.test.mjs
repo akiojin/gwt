@@ -720,7 +720,7 @@ test("a decision can be answered in words while the project's PM is stopped", as
   assert.equal(home().querySelector("[data-home-send]").disabled, false);
 });
 
-// pm-conversation-home FR-055 (AC-055).
+// pm-conversation-home FR-055 (AC-056).
 test("each file says how it goes, and only what failed is tried again", async () => {
   const { home, load, sends, socket } = fixture();
   load([alpha], [project(alpha, [])]);
@@ -778,7 +778,7 @@ const dragged = (window, kind, files) => {
   return event;
 };
 
-// pm-conversation-home FR-054 (AC-054).
+// pm-conversation-home FR-054 (AC-055).
 test("a file dropped anywhere on the conversation is attached, and beside it the browser opens nothing", async () => {
   const { document, home, load } = fixture();
   load([alpha], [project(alpha, [dOld])]);
@@ -800,7 +800,7 @@ test("a file dropped anywhere on the conversation is attached, and beside it the
   assert.doesNotMatch(home().textContent, /other\.txt/);
 });
 
-// pm-conversation-home FR-056 (AC-056).
+// pm-conversation-home FR-056 (AC-057).
 test("where a person types by touch, Enter is a new line and the button sends", async () => {
   const { home, load, sends } = fixture();
   load([alpha], [project(alpha, [])]);
@@ -822,7 +822,7 @@ test("where a person types by touch, Enter is a new line and the button sends", 
   assert.equal(enter({ keyCode: 229 }), false, "the end of a conversion is no Enter");
 });
 
-// pm-conversation-home FR-060 (AC-060).
+// pm-conversation-home FR-060 (AC-061).
 test("while gwt cannot be reached, what is written stays and cannot be sent", async () => {
   const { app, home, load, sockets, timers } = fixture();
   load([alpha], [project(alpha, [])]);
@@ -843,7 +843,7 @@ test("while gwt cannot be reached, what is written stays and cannot be sent", as
   assert.deepEqual([send().disabled, said(), handlers(home().querySelector(".gwt-home__draft")).value], [false, "", "Look at the footer"]);
 });
 
-// pm-conversation-home FR-063 (AC-063).
+// pm-conversation-home FR-063 (AC-064).
 test("a sent picture is seen large when it is pressed, one after the other, and Escape goes back", async () => {
   const { document, home, load, sends, socket } = fixture();
   load([alpha], [project(alpha, [])]);

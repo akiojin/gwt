@@ -72,6 +72,40 @@ test("GitHub's limit is told once, and ends by itself at its time", () => {
   assert.match(store.read().past[0].text, /limit is over/);
 });
 
+test("AC-054: a GitHub sign-in that ended is told once, with the way back, until it works again", () => {
+  const { store, setGithubSignIn } = createChatNotices(clock().options);
+  setGithubSignIn(undefined);
+  assert.deepEqual(store.read().live, []);
+  setGithubSignIn({ problem: "signed_out" });
+  const first = store.read();
+  setGithubSignIn({ problem: "signed_out" });
+  assert.equal(store.read(), first, "the same problem draws nothing");
+  assert.equal(first.live[0].action.label, "Sign in to GitHub");
+  assert.deepEqual(noticeMark(first.live), { tone: "error", label: "gwt is signed out of GitHub" });
+  setGithubSignIn({ problem: "permission_missing", missing: ["workflow"] });
+  assert.equal(store.read().live.length, 1);
+  assert.match(store.read().live[0].text, /lacks: workflow\./);
+  assert.deepEqual(store.read().live[0].action, { id: "github-permission", label: "Add permission" });
+  setGithubSignIn(null);
+  assert.deepEqual(store.read().live, []);
+  assert.match(store.read().past[0].text, /signed in to GitHub again/);
+});
+
+test("github-identity-separation AC-027: the App's install is offered in the project alone, and put away without a trace", () => {
+  const { store, setAppGuide } = createChatNotices(clock().options);
+  setAppGuide(null);
+  setAppGuide({ done: "gwt-octo[bot]" });
+  assert.deepEqual(store.read(), { live: [], past: [] }, "an App in use was never offered");
+  setAppGuide({ repository: "octo/tool" });
+  assert.match(store.read().live[0].title, /octo\/tool$/);
+  assert.equal(noticeMark(store.read().live), null);
+  setAppGuide(null);
+  assert.deepEqual(store.read(), { live: [], past: [] });
+  setAppGuide({ repository: "octo/tool" });
+  setAppGuide({ done: "gwt-octo[bot]" });
+  assert.match(store.read().past[0].text, /gwt writes here as gwt-octo\[bot\] now/);
+});
+
 test("the chat holds the notice at its end, then the past one where it happened, and nothing to press", async () => {
   const { document, window } = parseHTML('<!doctype html><html><body><div id="chat"></div></body></html>');
   Object.assign(window, { location: new URL("http://localhost/p/aaaaaaaaaaaaaaaa"), setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {} });

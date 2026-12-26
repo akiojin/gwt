@@ -134,9 +134,9 @@ function SetupChecks({ store, actions }) {
   return <div className="settings-card" data-setup-checks>
     <SettingsRow title="GitHub" details={<>
       <Help data-setup-part="github" className={`settings-help${github.attention ? " settings-row-attention" : ""}`}>{github.text}</Help>
-      <code className="settings-value" data-setup-part="github-command" hidden={!github.command}>{github.command || ""}</code>
     </>}>
-      <SettingsButton data-setup-part="github-terminal" hidden={!github.command} onClick={actions.openTerminal}>Open a terminal</SettingsButton>
+      <SettingsButton data-setup-part="github-sign-in" hidden={!github.signIn} onClick={() => actions.signInToGithub(github.signIn === "permission")}>
+        {github.signIn === "permission" ? "Add permission" : "Sign in to GitHub"}</SettingsButton>
       <SettingsButton data-setup-part="check" aria-label="Check what gwt uses again" disabled={pending} onClick={() => actions.checkSetup()}>
         {pending ? "Checking…" : "Check again"}</SettingsButton>
     </SettingsRow>

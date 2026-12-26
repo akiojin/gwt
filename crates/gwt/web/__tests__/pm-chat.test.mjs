@@ -436,7 +436,7 @@ test('a terminal on its task\'s screen owns browser and native file drops and th
   }
 });
 
-// pm-conversation-home FR-054 (AC-054).
+// pm-conversation-home FR-054 (AC-055).
 test('a conversation keeps what is dropped on it, and a terminal shown in one stays the terminal\'s', async () => {
   await attachmentLifecycleFixture(async ({ flush, sent, uploads, notices }) => {
     const { document, window } = globalThis;
