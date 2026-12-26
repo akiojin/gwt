@@ -537,7 +537,7 @@ body {
   bottom: 0;
 }
 
-/* Why an agent stopped or waits, between the title and what the window shows. */
+/* Why an agent stopped, between the title and what the window shows. */
 .window-reason {
   flex: none;
   max-height: 25%;
