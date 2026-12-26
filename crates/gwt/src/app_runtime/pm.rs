@@ -332,6 +332,15 @@ fn pm_wake_signals(inbox: &[gwt::SchedulerInboxItem]) -> std::collections::BTree
         if waits_for_assignment(item) {
             signals.insert(format!("assign:{}", item.issue.number));
         }
+        // managed-hooks-v2 FR-065: each change is news of its own.
+        if let Some(change) = &item.criteria_change {
+            signals.insert(format!(
+                "criteria_changed:{} at {} ({})",
+                item.issue.number,
+                change.noticed_at,
+                change.describe()
+            ));
+        }
     }
     signals
 }
