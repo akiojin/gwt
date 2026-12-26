@@ -15059,10 +15059,9 @@ impl AppRuntime {
         message: String,
     ) -> Vec<OutboundEvent> {
         let project_root = context.project_root.as_path();
-        let prefs = gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(
-            project_root,
-        ))
-        .unwrap_or_else(|_| gwt::SchedulerPrefs::recovery_default());
+        let prefs =
+            gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(project_root))
+                .unwrap_or_else(|_| gwt::SchedulerPrefs::recovery_default());
         let mut monitor = gwt::SchedulerState::with_prefs(gwt::SchedulerConfig::default(), prefs);
         gwt::scheduler_worker::bind_scheduler_source_repository(&mut monitor, project_root);
         let mut status = monitor.status_view();

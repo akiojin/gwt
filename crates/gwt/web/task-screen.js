@@ -147,7 +147,7 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
     if (session) talk.actions.select(session.id, onTerminal ? "terminal" : "conversation");
     else if (onTerminal) talk.actions.openTab("terminal");
     onTerminal = false;
-    if (drafted !== null) talk.actions.write(drafted);
+    if (drafted !== null) talk.actions.continueDraft(drafted);
     drafted = null;
   };
   const stops = [place.subscribe(state => state, draw), place.subscribe(({ number, shown }) => shown ? number : null, readNotes), ...sources.map(source => source.subscribeFrame(state => state, draw))];

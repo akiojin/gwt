@@ -2677,7 +2677,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         if (!isAgentWindowPreset(windowData?.preset) || !HALTED_RUNTIME_STATES.has(runtimeStateForWindow(windowData))) return false;
         const draft = typedText(data);
         if (draft === null) return true;
-        if (windowData.is_pm) projectChat?.write(draft);
+        if (windowData.is_pm) projectChat?.continueDraft(draft);
         else {
           const issue = issueOfWindow(windowId) ?? null;
           if (!taskScreen?.has(issue, windowId)) return false;

@@ -383,7 +383,7 @@ export function createTaskConversation({ send, onRetry = () => "unavailable", on
     select(id, tab) { look(tab ? { selected: id, tab } : { selected: id }); },
     showTerminal(sessionId) { look({ selected: sessionId, tab: "terminal" }); },
     // A text that was begun elsewhere goes on in the box, after what stands there.
-    write(text) {
+    continueDraft(text) {
       const { followUp, composer } = store.read() ?? {}, joined = before => [before, text].filter(Boolean).join(before && !/\s$/.test(before) ? "\n" : "");
       state.update(current => ({ ...current, writing: current.writing + 1, ...(followUp ? { followUp: { ...current.followUp, draft: joined(current.followUp.draft), error: "" } } : {}) }));
       if (composer) change(composer.sessionId, session => ({ ...session, draft: joined(session.draft), sendError: "" }));
