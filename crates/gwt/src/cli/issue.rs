@@ -16953,6 +16953,11 @@ mod tests {
                 "stall_reason": "unknown",
                 "project_root": dunce::canonicalize(&repo).expect("canonical project"),
                 "active_launches_incomplete": true,
+                "delivery_limits": {
+                    "merge_wait_minutes": 60,
+                    "fix_rounds": 5,
+                    "defaults": {"merge_wait_minutes": 60, "fix_rounds": 5},
+                },
                 "queue": [2, 1],
                 "urgent_queue": {
                     "entries": [
