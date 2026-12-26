@@ -13,6 +13,7 @@
 //! storage; loading it likewise grants no registration or device authority.
 
 pub mod admin;
+pub mod consent;
 pub mod credential;
 pub mod github;
 pub mod handshake;
@@ -204,9 +205,28 @@ impl MobileHost {
         Ok(())
     }
 
+    /// The person's answer in this PC's own window for one waiting phone.
+    /// Without an answer the phone keeps waiting.
+    pub fn answer_phone(&self, request_id: &str, answer: Result<bool, String>, now: u64) {
+        let Some(link) = &self.link else { return };
+        let problem = match answer {
+            Ok(true) => match self.approve_phone(request_id, now) {
+                Ok(_) => return,
+                Err(error) => error.to_string(),
+            },
+            Ok(false) => {
+                link.desk().refuse(request_id);
+                return;
+            }
+            Err(problem) => problem,
+        };
+        link.desk().ask_again(request_id, problem.clone());
+        link.note_failure(problem);
+    }
+
     /// Trusted PC only: approve the waiting phone. Success means that the
     /// device is saved; only then does the phone learn of it.
-    pub fn approve_phone(&self, request_id: &str, now: u64) -> Result<String, link::LinkError> {
+    fn approve_phone(&self, request_id: &str, now: u64) -> Result<String, link::LinkError> {
         let link = self.link.as_ref().ok_or(link::LinkError::NotEnabled)?;
         let store = self
             .device_store
