@@ -16,6 +16,8 @@ import { createUiStateStore } from "./ui-state-store.js";
 //     sessions: [{ id, name, tool, windowId, running, state, stateLabel, reason, facts, launch }],
 //     earlier: the same for those who worked on it before, the last one first,
 //     theme: { number, title } | null,
+//     stop: { state, line, detail, busy, error } | null,
+//     answered: { id, question, answer, busy, error } | null, the last answer
 //     failure: { stopped, reason, detail, nextAt, automatic, others, kept, canRetry } | null,
 //     question: a card of `needs-you.js` with `busy` | null,
 //     notes: [{ id, kind, title, text, at, author, replies }] }
@@ -196,7 +198,7 @@ function taskConversationView(state) {
     sessions: task.sessions, selected,
     unreadable: Boolean(selected && unsupported(own)),
     items,
-    loading: reads.slice(0, task.sessions.length).some(unread), theme: task.theme ?? null,
+    loading: reads.slice(0, task.sessions.length).some(unread), theme: task.theme ?? null, stop: task.stop ?? null, answered: task.answered ?? null,
     errors: [...new Set(reads.map(read => read.error).filter(Boolean))],
     details: [...new Set(reads.filter(read => read.loaded && !["ready", "unsupported"].includes(read.conversation?.availability))
       .map(read => read.conversation?.detail).filter(Boolean))],
@@ -215,7 +217,7 @@ function taskConversationView(state) {
   };
 }
 
-export function createTaskConversation({ send, onRetry = () => "unavailable", onStop = () => {}, onAnswer = () => {}, makeId = () => createLaunchOperationId("message"), requestsAfter = 0, scheduleFrame } = {}) {
+export function createTaskConversation({ send, onRetry = () => "unavailable", onStop = () => {}, onPutBack = () => {}, onAnswer = () => {}, onTakeBack = () => {}, makeId = () => createLaunchOperationId("message"), requestsAfter = 0, scheduleFrame } = {}) {
   const state = createUiStateStore(EMPTY, { scheduleFrame });
   const store = createUiStateStore(null, { scheduleFrame });
   // Requests this screen is still waiting for. A reply nobody waits for, such
@@ -348,10 +350,13 @@ export function createTaskConversation({ send, onRetry = () => "unavailable", on
       const details = sessionOf(sessionId).opened[workId];
       if (details?.steps.length && !details.loading) readWork(sessionId, workId, true);
     },
-    stop(sessionId, hold) {
-      const { task } = state.read(), session = task?.sessions.find(({ id }) => id === sessionId);
-      if (session?.windowId) onStop(session.windowId, { holdIssue: hold ? task.number : null });
+    // A task is stopped as a whole; an agent without an issue, by its window.
+    stop(options) {
+      const { task, selected } = state.read(), session = task?.sessions.find(({ id }) => id === selected);
+      if (task?.number || session?.windowId) onStop(task, session, options);
     },
+    putBack() { const { task } = state.read(); if (task?.stop?.state === "stopped") onPutBack(task); },
+    takeBack() { const { task } = state.read(); if (task?.answered) onTakeBack(task.answered); },
     retry() {
       const { task, retrying } = state.read();
       if (!task?.failure || retrying) return;

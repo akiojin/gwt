@@ -38,6 +38,8 @@ async function openProject(page: Page, path = "") {
         const workspace = () => this.emit({ kind: "workspace_state", workspace: { app_version: "playwright", active_tab_id: "tab-1", recent_projects: [], tabs: [{
           id: "tab-1", title: "Output tabs", project_key: key, project_root: "/fixture", kind: "git",
           workspace: { viewport: { x: 0, y: 0, zoom: 1 }, windows: [{ ...agent }] } }] } });
+        (window as any).__taskScreenStop = (stop: object) => this.emit({ kind: "issue_monitor_status", status: { enabled: true, state: "active", queue_len: 0, active_count: 1, max_active_agents: 2,
+          task_stops: [{ issue_number: 8231, ...stop }] } });
         (window as any).__taskScreenAgent = (change: object) => { Object.assign(agent, change); workspace(); };
         setTimeout(() => {
           this.readyState = 1;
@@ -62,8 +64,11 @@ async function openProject(page: Page, path = "") {
           : message.kind === "defer_decision" ? { kind: "decision_result", id: message.id, decision_id: message.decision_id, action: "defer", ok: true }
           : message.kind === "agent_roster" ? { kind: "agent_roster", roster: { project_key: key, revision: 1, revision_decimal: "1", members: (window as any).__taskScreenMembers ?? [],
             past_complete: true, past_contributors: [], error: null, by_session: { "session-mika": { model: "sonnet-5", provider: "Claude" } } } }
+          : message.kind === "stop_task" ? { kind: "stop_task_result", issue_number: message.issue_number }
           : message.kind === "answer_decision" ? { kind: "decision_result", id: message.id, decision_id: message.decision_id, action: "answer", ok: true }
           : message.kind === "load_task_notes" ? { kind: "task_notes", issue_number: message.issue_number, ...(window as any).__taskScreenNotes ?? { entries: [] } } : null;
+        if (message.kind === "stop_task") (window as any).__taskScreenStop(message.how === "after_save" ? { state: "saving" }
+          : { state: "stopped", by: "person", at: new Date().toISOString(), reason: "The other task comes first", saved_commit: "0123456789abcdef" });
         if (message.kind === "defer_decision") (window as any).__taskScreenNotes.question.deferred_seq = 1;
         if (message.kind === "answer_decision") delete (window as any).__taskScreenNotes.question;
         if (reply) this.emit({ ...reply, session_id: message.session_id, request_id: message.request_id });
@@ -112,8 +117,33 @@ for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 
       await expect(question.locator(".need-pill")).toHaveText("Decide later");
       await question.getByRole("button", { name: "Keep it until it is closed" }).click();
       await expect(question).toHaveCount(0);
+      await expect(screen.locator("[data-answered=d1]")).toContainText("Your answer: Keep it until it is closed");
+      await expect(screen.getByRole("button", { name: "Take back the answer" })).toBeInViewport();
+      await photo(page, info, "task-answered");
       expect((await sent(page)).filter(message => message.kind === "answer_decision")).toMatchObject([
         { id: APP_PROJECT_KEY, decision_id: "d1", answer: "1. Keep it until it is closed" }]);
+    });
+
+    test("is stopped after its work is saved, or now, and says who stopped it", async ({ page }, info) => {
+      const screen = await openProject(page);
+      await chooseInNavigation(page, '[data-side-task="t1"]');
+      await screen.locator('[data-action="stop"]').click();
+      const ask = screen.getByRole("form", { name: "Stop task #8231?" });
+      await expect(ask.getByRole("radio", { name: /^Stop after it saves its work/ })).toBeChecked();
+      await expect(ask.getByRole("radio", { name: /^Keep it stopped/ })).toBeChecked();
+      await ask.getByRole("textbox", { name: "Reason" }).fill("The other task comes first");
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+      await photo(page, info, "task-stop");
+      await ask.getByRole("button", { name: "Stop task" }).click();
+      const state = screen.locator("[data-stop]");
+      await expect(state).toContainText("It saves its work first, then it stops.");
+      await photo(page, info, "task-stop-saving");
+      await state.getByRole("button", { name: "Stop now" }).click();
+      await expect(state).toContainText("You stopped this task");
+      await expect(state.getByRole("button", { name: "Put it back in the queue" })).toBeEnabled();
+      await photo(page, info, "task-stopped");
+      expect((await sent(page)).filter(message => message.kind === "stop_task")).toMatchObject([
+        { issue_number: 8231, how: "after_save", next: "hold", reason: "The other task comes first" }, { issue_number: 8231, how: "now" }]);
     });
 
     test("goes on into the conversation of the agent who worked on it before", async ({ page }, info) => {

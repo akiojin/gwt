@@ -318,9 +318,10 @@ test("a state change reads the agent once more, and lines that did not change ke
   page.close();
 });
 
-test("stopping an agent asks once, and keeps its task out of the queue unless told otherwise", async () => {
+test("stopping a task asks once, for how it ends and what follows", async () => {
   const stopped = [];
-  const page = screen(task([agent("a")]), { onStop: (...call) => stopped.push(call) });
+  const page = screen(task([agent("a")]), { onStop: (of, session, options) => stopped.push([of.number, session.windowId, options]) });
+  const submit = () => page.container.querySelector("form.task-talk__stop").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
   const drawn = () => new Promise(resolve => setTimeout(resolve));
   page.click("[data-action=stop]");
   await drawn();
@@ -329,10 +330,26 @@ test("stopping an agent asks once, and keeps its task out of the queue unless to
   assert.equal(page.container.querySelector("[data-action=stop-confirm]"), null);
   page.click("[data-action=stop]");
   await drawn();
-  page.click("[data-action=stop-confirm]");
-  assert.deepEqual(stopped, [["w-a", { holdIssue: 7 }]]);
+  assert.deepEqual([...page.container.querySelectorAll('.task-talk__stop input[type="radio"]')].filter(node => node.checked).map(node => node.value), ["after_save", "hold"]);
+  submit();
+  assert.deepEqual(stopped, [[7, "w-a", { how: "after_save", next: "hold" }]]);
   page.model.show(task([agent("a", { running: false, state: "stopped" })]));
   assert.equal(page.container.querySelector("[data-action=stop]"), null);
+  page.close();
+});
+
+test("a stop on its way can be taken back or hurried, and a stopped task put back into the queue", () => {
+  const stopped = [], back = [];
+  const page = screen(task([agent("a")], { stop: { state: "saving", line: "It saves its work first, then it stops.", detail: "" } }),
+    { onStop: (_task, _session, options) => stopped.push(options), onPutBack: of => back.push(of.number) });
+  assert.equal(page.container.querySelectorAll("[data-action=stop]").length, 0);
+  page.click("[data-action=stop-keep]");
+  page.click("[data-action=stop-now]");
+  assert.deepEqual(stopped, [{ how: "keep" }, { how: "now" }]);
+  page.model.show(task([agent("a", { running: false })], { stop: { state: "stopped", line: "You stopped this task at 14:05.", detail: "It does not start again by itself.", error: "Not now." } }));
+  assert.match(page.text("[data-stop=stopped]")[0], /You stopped this task at 14:05\..*Not now\./);
+  page.click("[data-action=put-back]");
+  assert.deepEqual(back, [7]);
   page.close();
 });
 

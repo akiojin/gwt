@@ -19,7 +19,7 @@ function page({ windows = [agentWindow("w1")], inbox = {}, answer = "sent" } = {
   const screen = createTaskScreen({
     document, project: "p",
     read: () => ({ projectKey: "p", catalog: { appState: { tabs: [{ project_key: "p", workspace: { windows: model.read().windows } }] } },
-      activity: { agents: [] }, roster: { members: [] }, telemetry: {}, inbox: model.read().inbox }),
+      activity: { agents: [] }, roster: { members: [] }, telemetry: {}, inbox: model.read().inbox, status: model.read().status }),
     sources: [model],
     send: message => { sent.push(message); return answer; },
     openTerminal: request => { terminals.push(request); return () => calls.push(`back ${request.id}`); },
@@ -142,6 +142,17 @@ test("the question a task waits with is answered under its conversation", () => 
   assert.equal(box(), null);
   notes({ question });
   assert.equal(box(), null, "a reply from before the answer does not ask again");
+  assert.match(at.host.querySelector("[data-answered]").textContent, /Which tab comes first\?Your answer: Issue/);
+  at.click('[data-action="take-back"]');
+  const undo = at.asked("reopen_decision")[0];
+  assert.deepEqual(undo, { kind: "reopen_decision", id: "p", request_id: undo.request_id, decision_id: "d1" });
+  const undone = extra => at.screen.receive({ kind: "decision_result", id: "p", request_id: at.asked("reopen_decision").at(-1).request_id, decision_id: "d1", action: "reopen", ...extra });
+  assert.equal(undone({ ok: false, error: "A newer question asks this now." }), true);
+  assert.match(at.host.querySelector("[data-answered]").textContent, /A newer question asks this now\./);
+  at.click('[data-action="take-back"]');
+  undone({ ok: true });
+  notes({ question });
+  assert.ok(box(), "the question waits again");
   at.close();
 });
 
@@ -226,5 +237,24 @@ test("an agent that was started by hand has the same screen without an issue", (
   assert.match(at.host.querySelector("[data-message]").textContent, /Done\./, "what was said stays when the window is closed");
   at.screen.open(7);
   assert.equal(at.host.querySelector("h1").textContent, "Issue #7");
+  at.close();
+});
+
+test("a task is stopped as a whole and follows what the scheduler says about it", () => {
+  const at = page(), asked = () => at.asked("stop_task"), stops = task_stops => { at.model.update(state => ({ ...state, status: { task_stops } })); at.flush(); };
+  at.screen.open(7);
+  at.screen.setHost(at.host);
+  stops([{ issue_number: 7, state: "not_saved", detail: "The turn ended without a commit." }]);
+  assert.match(at.host.querySelector("[data-stop=not_saved]").textContent, /did not save its work.*without a commit/);
+  at.click("[data-action=stop-now]");
+  assert.deepEqual(asked()[0], { kind: "stop_task", request_id: asked()[0].request_id, issue_number: 7, how: "now" });
+  assert.equal(at.host.querySelector("[data-action=stop-now]").disabled, true);
+  assert.equal(at.screen.receive({ kind: "stop_task_result", request_id: -1, issue_number: 7 }), false);
+  at.screen.receive({ kind: "stop_task_result", request_id: asked()[0].request_id, issue_number: 7, error: "No agent works on this task any more." });
+  assert.match(at.host.querySelector('[data-stop] [role="alert"]').textContent, /No agent works/);
+  stops([{ issue_number: 7, state: "stopped", by: "project_manager", at: "2026-12-25T01:00:00Z", reason: "Wrong order", saved_commit: "0123456789abcdef" }, { issue_number: 8, state: "saving" }]);
+  assert.match(at.host.querySelector("[data-stop=stopped]").textContent, /The Project Manager stopped this task at .* “Wrong order”Its work is saved in 0123456789\./);
+  at.click("[data-action=put-back]");
+  assert.deepEqual(at.asked("issue_monitor_queue_push"), [{ kind: "issue_monitor_queue_push", issue_numbers: [7] }]);
   at.close();
 });

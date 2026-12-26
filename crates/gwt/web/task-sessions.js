@@ -67,6 +67,19 @@ function openOf(sessionId, works, automatic) {
     ["Tries", automatic?.attempts > 1 && `${automatic.attempts} automatic tries`]].filter(([, value]) => value);
 }
 
+// How far a stop of this task is, or who stopped it, when and why
+// (issue-monitor-autonomous-mode FR-175, FR-176).
+function stopOf(status, number) {
+  const stop = (status?.task_stops || []).find(item => item?.issue_number === number);
+  if (!stop) return null;
+  const at = clockTime(stop.at), reason = text(stop.reason), detail = text(stop.detail);
+  if (stop.state === "saving") return { state: "saving", line: "It saves its work first, then it stops.", detail };
+  if (stop.state === "not_saved") return { state: "not_saved", line: "It did not save its work, so it still runs.", detail };
+  const by = { person: "You stopped this task", project_manager: "The Project Manager stopped this task" }[stop.by] ?? "This task was stopped";
+  return { state: "stopped", line: `${by}${at ? ` at ${at}` : ""}.${reason ? ` “${reason}”` : ""}`,
+    detail: `${stop.saved_commit ? `Its work is saved in ${stop.saved_commit.slice(0, 10)}. ` : ""}It does not start again by itself.` };
+}
+
 // An agent that was started by hand belongs to no issue; `loneWindow` names its
 // window, and that agent is the whole task.
 export function taskOf(number, { projectKey, title = "", loneWindow = null, catalog, activity, roster, telemetry, inbox, works = [], themeOf = () => null, status }) {
@@ -119,7 +132,7 @@ export function taskOf(number, { projectKey, title = "", loneWindow = null, cata
   } : null;
   if (loneWindow) return { key: `${projectKey}:${loneWindow}`, number: null, title: text(title) || "One-off task", sessions, earlier, failure, theme: null, question: null, notes: [] };
   return { key: `${projectKey}:${number}`, number, title: text(title) || text(item?.issue?.title) || `Issue #${number}`, sessions, earlier, failure,
-    theme: themeOf(number) ?? null,
+    theme: themeOf(number) ?? null, stop: stopOf(status, number),
     question: null, notes: [] };
 }
 
