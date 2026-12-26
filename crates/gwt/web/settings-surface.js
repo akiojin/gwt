@@ -530,6 +530,7 @@ export function createSettingsSurface({
       const base = projectBaseModel.read();
       if (base.pending) requestBaseBranch(base.root);
     }
+    for (const section of [teamSettings, ownComputers, pmOverview, standingInstructions, projectContainers, developerMode]) section?.connected();
   }
 
   const released = island => island && (() => island.unmount());
