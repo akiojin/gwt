@@ -57,7 +57,6 @@ fn embedded_web_status_strip_has_no_runtime_completion_indicator() {
     }
     assert!(!app_js().contains("counts.done"));
     assert!(!app_js().contains("counts?.done"));
-    assert!(status_strip_jsx().contains("id=\"op-strip-branches\""));
     assert!(static_asset_text("/styles/tokens.css").contains("--color-state-done"));
 }
 
@@ -70,10 +69,6 @@ fn embedded_web_status_strip_and_tab_title_use_plain_words() {
     assert!(strip.contains("connected ? \"Connected\" : \"Disconnected\""));
     for label in [
         "Project",
-        "Running",
-        "Idle",
-        "Blocked",
-        "Work",
         "Run automatically",
         "Load",
     ] {
@@ -84,8 +79,14 @@ fn embedded_web_status_strip_and_tab_title_use_plain_words() {
             "status strip must label `{label}` in plain words"
         );
     }
+    // The numbers carry their words for a screen reader (gui-full-refresh FR-009).
     // Issue #8516: the error cell counts agents, distinct from error notifications.
-    assert!(strip.contains(">Agent errors</span>"));
+    for label in ["Running", "Blocked", "Agent errors", "Idle"] {
+        assert!(
+            strip.contains(&format!("label=\"{label}\"")),
+            "status strip must name `{label}` in plain words"
+        );
+    }
     for abbreviation in [
         ">ONLINE<",
         ">PROJECT<",
@@ -2944,7 +2945,7 @@ fn embedded_web_modal_frame_primitives_define_shared_contracts() {
                 "max-height: calc(100vh - 48px)",
                 "overflow: auto",
                 "border-radius: var(--radius-lg)",
-                "background: var(--color-surface-elevated)",
+                "background: var(--color-raised)",
                 "border: 1px solid",
             ],
         ),
