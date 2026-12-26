@@ -147,11 +147,22 @@ fn account_for_launch(
     if let Some(launch) = model_server_for_launch(config, predecessor, keys)? {
         return Ok(Some(launch));
     }
-    if config.runtime_target != gwt_agent::LaunchRuntimeTarget::Host {
-        return Ok(None);
-    }
     let tool = config.agent_id.command();
-    let Some(env_key) = account_homes::home_env_key(tool) else {
+    let env_key = account_homes::home_env_key(tool)
+        .filter(|_| config.runtime_target == gwt_agent::LaunchRuntimeTarget::Host);
+    let Some(env_key) = env_key else {
+        // gwt hands over no sign-in here, but what is turned off starts nothing
+        // with the tool's own either (tools-and-accounts FR-021, FR-031).
+        if let Ok(store) = execution_environments::load() {
+            if store.tool_is_off(tool) {
+                return Err(turned_off_refusal(config));
+            }
+            if let Some(root) = project_root {
+                if store.project_leaves_out(&project_prefs(root)?, tool) {
+                    return Err(left_out_refusal(config));
+                }
+            }
+        }
         return Ok(None);
     };
     let previous = predecessor.and_then(|session| session.execution_account.as_ref());
@@ -226,10 +237,7 @@ fn account_for_launch(
         ));
     }
     if store.tool_is_off(tool) {
-        return Err(format!(
-            "Every {} account is turned off. Turn one on in gwt's settings.",
-            name()
-        ));
+        return Err(turned_off_refusal(config));
     }
     let mut store = store.without_accounts_off();
     if let Some(root) = project_root {
@@ -455,6 +463,13 @@ fn project_prefs(root: &Path) -> Result<crate::SchedulerPrefs, String> {
         .map_err(|error| format!("Could not read which accounts this project uses: {error}"))
 }
 
+fn turned_off_refusal(config: &LaunchConfig) -> String {
+    format!(
+        "Every {} account is turned off. Turn one on in gwt's settings.",
+        config.agent_id.display_name()
+    )
+}
+
 fn left_out_refusal(config: &LaunchConfig) -> String {
     format!(
         "This project uses none of the {} accounts. Choose one in the project's settings.",
@@ -553,6 +568,42 @@ mod tests {
         fn delete(&self, _: &str) -> Result<(), String> {
             unreachable!("a launch only reads")
         }
+    }
+
+    /// tools-and-accounts FR-021 and FR-031 hold where gwt hands over no
+    /// sign-in: in a container, and for a tool that keeps one of its own.
+    #[test]
+    fn what_is_turned_off_does_not_start_in_a_container_either() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        execution_environments::mutate(|store| {
+            store.register_account("claude");
+            store.register_account("codex");
+            Ok(())
+        })
+        .unwrap();
+        let root = home.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let start = |agent: AgentId, root: Option<&Path>| {
+            let mut config = gwt_agent::AgentLaunchBuilder::new(agent).build();
+            config.runtime_target = gwt_agent::LaunchRuntimeTarget::Docker;
+            account_for_launch(&mut config, root, None, home.path(), &Keys(None), |_| {})
+                .map(|launch| assert!(launch.is_none()))
+        };
+        assert_eq!(start(AgentId::ClaudeCode, Some(&root)), Ok(()));
+
+        crate::mutate_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(&root), |prefs| {
+            prefs.environments_off = Some(Default::default());
+            prefs.environments_known = Some(["codex".to_string()].into());
+        })
+        .unwrap();
+        let refused = start(AgentId::ClaudeCode, Some(&root)).unwrap_err();
+        assert!(refused.contains("uses none of"), "{refused}");
+        assert_eq!(start(AgentId::Codex, Some(&root)), Ok(()));
+
+        execution_environments::set_account_used("claude", false).unwrap();
+        let refused = start(AgentId::ClaudeCode, None).unwrap_err();
+        assert!(refused.contains("is turned off"), "{refused}");
     }
 
     #[test]
