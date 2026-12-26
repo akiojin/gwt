@@ -1340,6 +1340,21 @@ function SettingsRow({ title, help = null, details = null, labelFor, stacked = f
 }
 });
 
+define("src/components/SignInTerminal.jsx", (module, require) => {
+var SignInTerminal_exports = {};
+__export(SignInTerminal_exports, {
+  SignInTerminal: () => SignInTerminal
+});
+module.exports = __toCommonJS(SignInTerminal_exports);
+var import_jsx_runtime = require("react/jsx-runtime");
+var import_react = require("react");
+function SignInTerminal({ id, onMount }) {
+  const element = (0, import_react.useRef)(null);
+  (0, import_react.useEffect)(() => onMount(element.current, id), [id, onMount]);
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "gwt-initial__terminal", "data-setup-terminal": true, ref: element });
+}
+});
+
 define("src/components/StateIcon.jsx", (module, require) => {
 var StateIcon_exports = {};
 __export(StateIcon_exports, {
@@ -3079,6 +3094,7 @@ var import_WorkspaceWindow = require("src/surfaces/WorkspaceWindow.jsx");
 var import_BranchCleanupModal = require("src/surfaces/BranchCleanupModal.jsx");
 var import_MigrationModal = require("src/surfaces/MigrationModal.jsx");
 var import_LaunchWizard = require("src/surfaces/LaunchWizard.jsx");
+var import_GithubSignIn = require("src/surfaces/GithubSignIn.jsx");
 var import_PageRoot = require("src/islands/PageRoot.jsx");
 var import_window_element = require("src/hosts/window-element.js");
 var import_live_view = require("src/hosts/live-view.js");
@@ -3200,6 +3216,7 @@ const islands = Object.freeze({
   "branch-cleanup-modal": import_BranchCleanupModal.BranchCleanupModal,
   "migration-modal": import_MigrationModal.MigrationModal,
   "launch-wizard": import_LaunchWizard.LaunchWizard,
+  "github-sign-in": import_GithubSignIn.GithubSignIn,
   "close-project-modal": import_CloseProjectModal.CloseProjectModal,
   "confirm-sheet": import_ConfirmSheet.ConfirmSheet,
   "start-by-hand": import_StartByHand.StartByHand
@@ -6360,6 +6377,7 @@ function FooterInfo({ store, onVersion }) {
 define("src/surfaces/GithubApps.jsx", (module, require) => {
 var GithubApps_exports = {};
 __export(GithubApps_exports, {
+  Dialog: () => Dialog,
   GithubAppDialogs: () => GithubAppDialogs,
   GithubAppSetup: () => GithubAppSetup,
   GithubApps: () => GithubApps,
@@ -6474,7 +6492,7 @@ function Sheet({ view, actions }) {
           ] }) : null,
           start ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: copy.why }) : row.needsKey ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: copy.giveKey.lead }) : ready ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "gwt-ghapp__done", children: [
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_StateIcon.StateIcon, { name: "done" }),
-            copy.approve
+            sheet.done
           ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-ghapp__state", children: [
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Status, { row }),
             row.detail ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: row.detail }) : null,
@@ -6597,7 +6615,7 @@ function AppRow({ row, copy, actions }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "settings-row", "data-github-app": row.key, "data-status": row.status, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "settings-row-text", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "settings-row-title", children: row.title }),
-      row.status === "not_created" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "settings-help", children: copy.approve }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "settings-help", children: [
+      row.status === "not_created" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "settings-help", children: copy.offer }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "settings-help", children: [
         row.bot ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { children: row.bot }) : null,
         " ",
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Status, { row }),
@@ -6696,6 +6714,41 @@ function GithubAppSetup({ store, actions }) {
     ] }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Problem, { text: setup.error })
   ] });
+}
+});
+
+define("src/surfaces/GithubSignIn.jsx", (module, require) => {
+var GithubSignIn_exports = {};
+__export(GithubSignIn_exports, {
+  GithubSignIn: () => GithubSignIn
+});
+module.exports = __toCommonJS(GithubSignIn_exports);
+var import_jsx_runtime = require("react/jsx-runtime");
+var import_SignInTerminal = require("src/components/SignInTerminal.jsx");
+var import_useStoreSelector = require("src/store/useStoreSelector.js");
+var import_GithubApps = require("src/surfaces/GithubApps.jsx");
+const all = (state) => state;
+function GithubSignIn({ store, actions }) {
+  const view = (0, import_useStoreSelector.useStoreSelector)(store, all);
+  if (!view) return null;
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
+    import_GithubApps.Dialog,
+    {
+      title: view.title,
+      onClose: actions.close,
+      "data-github-sign-in": true,
+      actions: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", "data-github-sign-in-close": true, onClick: actions.close, children: view.close }),
+        view.again ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button primary", "data-github-sign-in-again": true, onClick: actions.again, children: view.again }) : null
+      ] }),
+      children: [
+        view.lead ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: view.lead }) : null,
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-ghapp__note", role: "status", children: view.status }),
+        view.login ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SignInTerminal.SignInTerminal, { id: view.login, onMount: actions.mountTerminal }) : null,
+        view.error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-ghapp__problem", role: "alert", children: view.error }) : null
+      ]
+    }
+  );
 }
 });
 
@@ -8148,14 +8201,10 @@ __export(InitialSetup_exports, {
 module.exports = __toCommonJS(InitialSetup_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
 var import_react = require("react");
+var import_SignInTerminal = require("src/components/SignInTerminal.jsx");
 var import_ProjectsFolder = require("src/surfaces/ProjectsFolder.jsx");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
 const selectModel = (state) => state;
-function Terminal({ id, onMount }) {
-  const element = (0, import_react.useRef)(null);
-  (0, import_react.useEffect)(() => onMount(element.current, id), [id, onMount]);
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "gwt-initial__terminal", "data-setup-terminal": true, ref: element });
-}
 function Identity({ identity, actions }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", { className: "gwt-initial__identity", onSubmit: (event) => {
     event.preventDefault();
@@ -8220,7 +8269,7 @@ function CheckRow({ row, identity, copyLabel, actions }) {
       row.ways ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Ways, { id: row.id, ways: row.ways, onPick: actions.row }) : null,
       row.key ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ApiKey, { tool: row.id, form: row.key, onSave: actions.saveKey }) : null,
       row.identity ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Identity, { identity, actions }) : null,
-      row.login ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Terminal, { id: row.login, onMount: actions.mountTerminal }) : null
+      row.login ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SignInTerminal.SignInTerminal, { id: row.login, onMount: actions.mountTerminal }) : null
     ] }) : null
   ] });
 }
@@ -15836,11 +15885,8 @@ function SetupChecks({ store, actions }) {
   const tools = checks?.filter((check) => !["github", "git", "python"].includes(check.id)) || [];
   const python = find("python") && (0, import_setup_python.pythonText)(find("python"));
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "settings-card", "data-setup-checks": true, children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_SettingsRow.SettingsRow, { title: "GitHub", details: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { "data-setup-part": "github", className: `settings-help${github.attention ? " settings-row-attention" : ""}`, children: github.text }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { className: "settings-value", "data-setup-part": "github-command", hidden: !github.command, children: github.command || "" })
-    ] }), children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsButton, { "data-setup-part": "github-terminal", hidden: !github.command, onClick: actions.openTerminal, children: "Open a terminal" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_SettingsRow.SettingsRow, { title: "GitHub", details: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_jsx_runtime.Fragment, { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { "data-setup-part": "github", className: `settings-help${github.attention ? " settings-row-attention" : ""}`, children: github.text }) }), children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsButton, { "data-setup-part": "github-sign-in", hidden: !github.signIn, onClick: () => actions.signInToGithub(github.signIn === "permission"), children: github.signIn === "permission" ? "Add permission" : "Sign in to GitHub" }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsButton, { "data-setup-part": "check", "aria-label": "Check what gwt uses again", disabled: pending, onClick: () => actions.checkSetup(), children: pending ? "Checking…" : "Check again" })
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(GitIdentity, { git: find("git"), found: read(find("git")), pending, error, onSave: actions.checkSetup }),
@@ -19174,15 +19220,14 @@ function setupCheckText(check) {
     offline: "Could not check: this computer is offline.",
     timed_out: "Could not check: it took too long."
   }[check.reason] || "Could not check.";
-  const signIn = "gh auth login --hostname github.com --git-protocol https --web --scopes workflow";
   if (check.id === "github") {
     if (check.state === "ready") return { text: check.account ? `Signed in as ${check.account}.` : "Signed in." };
     if (check.reason === "not_installed") return { text: "The GitHub CLI (gh) is not installed. Install it, then check again.", attention: true };
-    if (check.reason === "not_signed_in") return { text: "Not signed in. Run this in a terminal, then check again.", command: signIn, attention: true };
+    if (check.reason === "not_signed_in") return { text: "Not signed in. gwt cannot read tasks or merge changes until you are.", signIn: "account", attention: true };
     if (check.reason === "permission_needed") {
       return {
-        text: `Signed in${check.account ? ` as ${check.account}` : ""} without a permission gwt needs: ${check.missing.join(", ")}. Run this in a terminal, then check again.`,
-        command: "gh auth refresh --hostname github.com --scopes workflow",
+        text: `Signed in${check.account ? ` as ${check.account}` : ""} without a permission gwt needs: ${check.missing.join(", ")}.`,
+        signIn: "permission",
         attention: true
       };
     }

@@ -38,23 +38,22 @@ export function tasksAtOnceNote({ loaded, workerCount, lowerWhenBusy }, capacity
 
 const SETUP_TOOL_NAMES = { claude: "Claude Code", codex: "Codex" };
 
-// What one check of first-run-setup FR-015 found, and the command that fixes a
-// GitHub sign-in. A check that could not run never reads as something missing.
+// What one check of first-run-setup FR-015 found, and which GitHub sign-in puts
+// it right. A check that could not run never reads as something missing.
 export function setupCheckText(check) {
   if (!check) return { text: "Not checked yet." };
   const unknown = {
     offline: "Could not check: this computer is offline.",
     timed_out: "Could not check: it took too long.",
   }[check.reason] || "Could not check.";
-  const signIn = "gh auth login --hostname github.com --git-protocol https --web --scopes workflow";
   if (check.id === "github") {
     if (check.state === "ready") return { text: check.account ? `Signed in as ${check.account}.` : "Signed in." };
     if (check.reason === "not_installed") return { text: "The GitHub CLI (gh) is not installed. Install it, then check again.", attention: true };
-    if (check.reason === "not_signed_in") return { text: "Not signed in. Run this in a terminal, then check again.", command: signIn, attention: true };
+    if (check.reason === "not_signed_in") return { text: "Not signed in. gwt cannot read tasks or merge changes until you are.", signIn: "account", attention: true };
     if (check.reason === "permission_needed") {
       return {
-        text: `Signed in${check.account ? ` as ${check.account}` : ""} without a permission gwt needs: ${check.missing.join(", ")}. Run this in a terminal, then check again.`,
-        command: "gh auth refresh --hostname github.com --scopes workflow", attention: true,
+        text: `Signed in${check.account ? ` as ${check.account}` : ""} without a permission gwt needs: ${check.missing.join(", ")}.`,
+        signIn: "permission", attention: true,
       };
     }
     return { text: unknown };

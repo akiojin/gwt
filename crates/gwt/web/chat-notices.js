@@ -25,6 +25,17 @@ const COPY = {
     steps: ["If gwt is closed on this computer, open it again.", "If it is open and this does not change, quit gwt and open it again."] }),
   back: "Connected again. This page shows the current state.",
   limit: until => ({ title: `GitHub's request limit is reached. New tasks start from ${until}`, text: "The running tasks go on.", steps: [] }),
+  signedOut: { title: "gwt is signed out of GitHub", steps: [],
+    text: "It cannot start new tasks or merge changes until you sign in again. The running tasks go on.",
+    action: { id: "github-sign-in", label: "Sign in to GitHub" } },
+  permission: missing => ({ title: "GitHub needs one more permission from you", steps: [],
+    text: `Your sign-in lacks: ${missing.join(", ")}. gwt cannot merge every change until you add it. The running tasks go on.`,
+    action: { id: "github-permission", label: "Add permission" } }),
+  install: repository => ({ title: `Install gwt's GitHub App on ${repository}`, steps: [],
+    text: "Until then, gwt's pull requests here carry your own name, and GitHub does not let you approve them.",
+    actions: [{ id: "github-app-install", label: "Install the App" }, { id: "github-app-later", label: "Not now" }] }),
+  installed: name => `gwt writes here as ${name} now. You can approve its pull requests.`,
+  signedIn: "gwt is signed in to GitHub again.",
   limitOver: "GitHub's request limit is over. New tasks can start.",
   accountsFull: (until, hint) => ({ title: "Every chosen account is at its limit", steps: [],
     text: `gwt does not switch to another account. ${until ? `It goes on by itself when the first one has room again at ${until}.` : "It goes on by itself when one of them has room again."}${hint}`,
@@ -44,6 +55,7 @@ export function createChatNotices({ setTimeoutFn, clearTimeoutFn, now = () => Da
   let limitUntil = null;
   let limitTimer = null;
   let accounts = null;
+  let signIn = null;
 
   const show = (id, tone, copy) => store.update(state => ({
     ...state, live: [...state.live.filter(notice => notice.id !== id), { id, tone, ...copy }],
@@ -53,6 +65,8 @@ export function createChatNotices({ setTimeoutFn, clearTimeoutFn, now = () => Da
     return { live: state.live.filter(notice => notice.id !== id),
       past: [...state.past, { id: `${id}-${now()}`, at: now(), text }].slice(-PAST_KEPT) };
   });
+  const drop = id => store.update(state => (state.live.some(notice => notice.id === id)
+    ? { ...state, live: state.live.filter(notice => notice.id !== id) } : state));
   const endLimit = () => {
     if (limitTimer !== null) clearTimeoutFn(limitTimer);
     limitTimer = null;
@@ -89,6 +103,22 @@ export function createChatNotices({ setTimeoutFn, clearTimeoutFn, now = () => Da
       else if (waiting.reason === "limit") show("accounts", "wait", COPY.accountsFull(waiting.until && clock(waiting.until), freeResetHint({ ...waiting, now: now() })));
       else show("accounts", "error", COPY.accountsUnusable);
     },
+    // What github-apps.js says of this project's repository
+    // (github-identity-separation FR-052).
+    setAppGuide(guide) {
+      if (guide?.repository) show("github-app-install", "wait", COPY.install(guide.repository));
+      else if (guide?.done) settle("github-app-install", COPY.installed(guide.done));
+      else drop("github-app-install");
+    },
+    // `github_sign_in` of every catalog, or what a check just found
+    // (github-api-budget FR-012); the same problem adds nothing.
+    setGithubSignIn(problem) {
+      const next = problem ? [problem.problem, ...(problem.missing ?? [])].join() : null;
+      if (next === signIn) return;
+      signIn = next;
+      if (!problem) settle("github-sign-in", COPY.signedIn);
+      else show("github-sign-in", "error", problem.problem === "signed_out" ? COPY.signedOut : COPY.permission(problem.missing));
+    },
     // `github_limit` of every catalog; the same limit adds nothing.
     setGithubLimit(limit) {
       const until = Date.parse(limit?.until);
@@ -105,10 +135,11 @@ export function createChatNotices({ setTimeoutFn, clearTimeoutFn, now = () => Da
   };
 }
 
-// The mark on Home: the most pressing notice in a few words. The accounts of a
-// project are told in its own chat.
+// The mark on Home: the most pressing notice in a few words. What concerns one
+// project is told in its own chat.
+const OF_ONE_PROJECT = ["accounts", "github-app-install"];
 export function noticeMark(all) {
-  const live = all.filter(({ id }) => id !== "accounts");
+  const live = all.filter(({ id }) => !OF_ONE_PROJECT.includes(id));
   const notice = live.find(({ tone }) => tone === "error") ?? live[0];
   return notice ? { tone: notice.tone, label: notice.title } : null;
 }

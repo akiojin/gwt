@@ -2658,6 +2658,8 @@ pub struct AppRuntime {
     pub(crate) update_drain_host_blockers: Option<Vec<gwt::update_drain::UpdateBlocker>>,
     /// The GitHub limit the pages were last told about.
     pub(crate) github_limit: std::cell::RefCell<Option<gwt_core::github_budget::GithubRefusal>>,
+    /// What the pages were last told of the person's GitHub sign-in.
+    pub(crate) github_sign_in: std::cell::RefCell<Option<gwt_core::github_sign_in::SignInProblem>>,
     /// Grace applied to terminal close candidates; refreshed from Agent
     /// settings by every observer scan.
     pub(crate) terminal_close_grace: std::time::Duration,
@@ -5802,6 +5804,7 @@ impl AppRuntime {
             project_marks: Default::default(),
             update_drain_host_blockers: None,
             github_limit: Default::default(),
+            github_sign_in: Default::default(),
             terminal_close_grace: std::time::Duration::from_secs(
                 gwt_config::agent_config::DEFAULT_TERMINAL_CLOSE_GRACE_SECS,
             ),
@@ -10360,6 +10363,17 @@ impl AppRuntime {
         self.github_limit.replace(refusal.clone()) != refusal
     }
 
+    /// Tell the pages when the person's GitHub sign-in ended or works again.
+    /// It reads one small record that gwt's own calls leave; GitHub is not asked.
+    fn github_sign_in_events(&self) -> Vec<OutboundEvent> {
+        let now =
+            gwt_core::github_sign_in::problem(&gwt_core::github_budget::BudgetLedger::global());
+        if *self.github_sign_in.borrow() == now {
+            return Vec::new();
+        }
+        vec![self.hub_state_broadcast()]
+    }
+
     /// Whether a daemon's status tells of a GitHub limit the pages do not know,
     /// or of the end of one. The ledger is read only then: it settles statuses
     /// that several projects took at different moments.
@@ -10456,13 +10470,14 @@ impl AppRuntime {
         &mut self,
         project_root: &Path,
     ) -> Vec<OutboundEvent> {
+        let mut events = self.github_sign_in_events();
         let Some(inbox) = self
             .project_state_for_root(project_root)
             .and_then(|state| state.scheduler_inbox_cache.take())
         else {
-            return Vec::new();
+            return events;
         };
-        let events = self.pm_wake_events(project_root, &inbox);
+        events.extend(self.pm_wake_events(project_root, &inbox));
         if let Some(state) = self.project_state_for_root(project_root) {
             state
                 .scheduler_inbox_cache
@@ -13049,8 +13064,12 @@ impl AppRuntime {
             | FrontendEvent::InspectProject { .. }
             | FrontendEvent::PutUnderGit { .. }
             | FrontendEvent::StartFirstRunSetup { .. }
-            | FrontendEvent::StartToolSignIn { .. }
-            | FrontendEvent::StartGithubSignIn { .. } => Vec::new(),
+            | FrontendEvent::StartToolSignIn { .. } => Vec::new(),
+            // A project's page signs in to GitHub where it says that it has to
+            // (pm-conversation-home FR-035), and from its settings.
+            FrontendEvent::StartGithubSignIn { add_permission } => {
+                self.start_github_sign_in_events(&client_id, add_permission)
+            }
             // Settings shows the same checks (settings-and-profiles FR-032).
             FrontendEvent::GetSetupChecks => self.setup_check_events(client_id, None),
             FrontendEvent::SaveGitIdentity { name, email } => {
@@ -15472,6 +15491,9 @@ impl AppRuntime {
                 .borrow()
                 .clone()
                 .filter(|limit| limit.until > gwt_core::timestamp::UtcTimestamp::now()),
+            github_sign_in: gwt_core::github_sign_in::problem(
+                &gwt_core::github_budget::BudgetLedger::global(),
+            ),
         }
     }
 
@@ -15490,6 +15512,7 @@ impl AppRuntime {
 
     pub(crate) fn hub_state_broadcast(&self) -> OutboundEvent {
         let hub = self.hub_state_view();
+        self.github_sign_in.replace(hub.github_sign_in.clone());
         for project in &hub.projects {
             if let Some(state) = self.project_state_for_tab(&project.id) {
                 state.last_hub_autonomy.replace(project.autonomy.clone());
