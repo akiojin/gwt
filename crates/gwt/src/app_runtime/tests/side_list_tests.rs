@@ -91,13 +91,17 @@ fn a_task_is_one_issue_and_shows_its_most_pressing_agent() {
     persisted.windows.extend([second, pm]);
     tab.workspace = WindowRegistry::from_persisted(persisted);
     let root = tab.project_root.clone();
-    let inbox = [
+    let mut inbox = [
         (42, gwt::MonitorInboxState::AgentFailed),
         (43, gwt::MonitorInboxState::NeedsHuman),
         (44, gwt::MonitorInboxState::LaunchFailed),
         (45, gwt::MonitorInboxState::Queued),
+        (46, gwt::MonitorInboxState::AwaitingVerification),
+        (47, gwt::MonitorInboxState::AwaitingVerification),
     ]
     .map(|(number, state)| pm_wake_inbox_item(number, state));
+    // issue-completion-settlement FR-034: only the person can check it.
+    inbox[4].own_checks = 1;
     runtime.replace_knowledge_monitor_snapshot(&root, &inbox);
 
     let list = change(&mut runtime).unwrap();
@@ -121,6 +125,7 @@ fn a_task_is_one_issue_and_shows_its_most_pressing_agent() {
         [
             (42, "Issue 42", "waiting", Some("a::second")),
             (43, "Issue 43", "waiting", None),
+            (46, "Issue 46", "waiting", None),
             (44, "Issue 44", "error", None),
         ]
     );

@@ -30,8 +30,9 @@ fn state_of(status: WindowProcessStatus) -> SideTaskState {
 }
 
 /// What an Issue without an agent waits for, when it needs a look.
-fn held_state(state: MonitorInboxState) -> Option<SideTaskState> {
-    match state {
+fn held_state(item: &gwt::SchedulerInboxItem) -> Option<SideTaskState> {
+    match item.state {
+        _ if item.own_checks > 0 => Some(SideTaskState::Waiting),
         MonitorInboxState::NeedsHuman => Some(SideTaskState::Waiting),
         MonitorInboxState::LaunchFailed | MonitorInboxState::AgentFailed => {
             Some(SideTaskState::Error)
@@ -259,7 +260,7 @@ impl AppRuntime {
             }
             let at_work = list.tasks.len();
             for item in inbox {
-                let Some(state) = held_state(item.state) else {
+                let Some(state) = held_state(item) else {
                     continue;
                 };
                 let number = Some(item.issue.number);

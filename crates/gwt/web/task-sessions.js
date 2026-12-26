@@ -203,7 +203,7 @@ export function taskOf(number, { projectKey, title = "", loneWindow = null, cata
   const busy = sessions.some(session => BUSY.has(session.state)), said = busy || failure ? null : agentStuck(sessions, works);
   if (loneWindow) return { key: `${projectKey}:${loneWindow}`, number: null, title: text(title) || "One-off task", sessions, earlier, failure, stuck: said, theme: null, question: null, notes: [] };
   // A stop, a failure and a task that was given up say so themselves.
-  const stuck = busy || !unclosed || failure || held || stop ? null : (sessions.some(session => session.running) ? null : stuckView(item?.stuck)) ?? said;
+  const stuck = busy || !unclosed || failure || held || stop || item?.own_checks > 0 ? null : (sessions.some(session => session.running) ? null : stuckView(item?.stuck)) ?? said;
   return { key: `${projectKey}:${number}`, number, title: text(title) || text(item?.issue?.title) || `Issue #${number}`, sessions, earlier, failure: failure ?? held, waits, stuck,
     theme: themeOf(number) ?? null, finished: ["merged", "released"].includes(item?.state) || item?.issue?.state === "closed" || finishedOf(number), stop,
     question: null, notes: [] };

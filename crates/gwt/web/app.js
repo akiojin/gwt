@@ -5485,14 +5485,16 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         if (!Number.isSafeInteger(event.request_id) || event.request_id <= current.applied) return current;
         const projects = event.projects || [];
         const known = projects.filter(project => Number.isSafeInteger(project.waiting_count) && project.waiting_count >= 0);
+        // A merged task with a check that only the person makes waits as well.
+        const waitingIn = project => project.waiting_count + (project.checks_count || 0);
         const own = known.find(project => project.project_key === routeProjectKey);
-        const atLeast = known.reduce((sum, project) => sum + project.waiting_count, 0);
+        const atLeast = known.reduce((sum, project) => sum + waitingIn(project), 0);
         return {
           applied: event.request_id,
           total: known.length && known.length === projects.length ? atLeast : null,
           atLeast,
           own: own ? own.waiting_count : null,
-          byProject: Object.fromEntries(projects.map(project => [project.project_key, project.waiting_count ?? null])),
+          byProject: Object.fromEntries(projects.map(project => [project.project_key, known.includes(project) ? waitingIn(project) : null])),
         };
       }
 

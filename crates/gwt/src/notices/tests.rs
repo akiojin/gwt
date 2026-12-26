@@ -376,3 +376,35 @@ fn tasks_that_are_not_ready_are_told_as_that_and_not_as_an_account() {
     assert_eq!((&row.message, &row.details), (&text, &None));
     assert_eq!(row.state, Some(NoticeState::NoAgent));
 }
+
+/// issue-completion-settlement FR-034.
+#[test]
+fn a_task_to_check_after_the_merge_is_told_once_until_it_is_checked() {
+    let mut list = NoticeList::default();
+    let signal = |tasks: &[(u64, &str)]| NoticeSignal::Checks {
+        project_key: PROJECT.into(),
+        tasks: tasks
+            .iter()
+            .map(|(number, title)| (*number, title.to_string()))
+            .collect(),
+    };
+    observe(&mut list, signal(&[]), 1);
+    assert!(list.rows().is_empty());
+    observe(&mut list, signal(&[(7, "Tidy the panel")]), 2);
+    observe(&mut list, signal(&[(7, "Tidy the panel")]), 3);
+    let row = list.rows()[0].clone();
+    assert_eq!((list.rows().len(), row.count, row.unread), (1, 1, true));
+    assert_eq!(row.category, NotificationCategory::Decision);
+    assert_eq!(row.issue_number, Some(7));
+    list.apply(&[row.id], NoticeAction::Dismiss);
+    observe(&mut list, signal(&[(7, "Tidy the panel")]), 4);
+    assert!(list.rows().is_empty(), "one that was dismissed stays away");
+    observe(
+        &mut list,
+        signal(&[(7, "Tidy the panel"), (8, "Export")]),
+        5,
+    );
+    assert_eq!(list.rows()[0].issue_number, Some(8));
+    observe(&mut list, signal(&[]), 6);
+    assert!(list.rows().iter().all(|row| row.resolved && !row.unread));
+}

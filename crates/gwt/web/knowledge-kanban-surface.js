@@ -272,7 +272,7 @@ function issueListGroup(entry, work = null, localLive = false, agentStatuses = [
   }
   if (column !== "backlog") return column;
   if (issueStopReason(entry) !== null) return "stopped";
-  if (entry?.monitor_state === "needs_human") return "needs";
+  if (entry?.monitor_state === "needs_human" || entry?.own_checks > 0) return "needs";
   if (["launch_failed", "agent_failed"].includes(entry?.monitor_state)) return "error";
   return ISSUE_STOPPED_MONITOR_STATES.has(entry?.monitor_state) || work?.status_category === "blocked"
     ? "stopped" : "backlog";
@@ -282,7 +282,7 @@ function issueListGroup(entry, work = null, localLive = false, agentStatuses = [
 const agentStuck = work => work?.status_category !== "blocked" ? null
   : [work, ...(work.works || [])].flatMap(item => item.agents || []).find(agent => agent.stuck)?.stuck ?? null;
 // What a stuck task waits for: its own state says it, or its agent did.
-const stuckOn = (group, entry, work) => group === "stopped" ? stuckView(entry.stuck ?? agentStuck(work)) : null;
+const stuckOn = (group, entry, work) => group === "stopped" || entry.own_checks > 0 ? stuckView(entry.stuck ?? agentStuck(work)) : null;
 
 function issueRowPrimaryView({ entry, attention, inlineWindow, surfaceWindow, localLive = null }) {
   if (issueStopReason(entry) !== null) return { key: "monitor:held", label: "Held", tone: "idle" };
@@ -294,6 +294,7 @@ function issueRowPrimaryView({ entry, attention, inlineWindow, surfaceWindow, lo
     }
   }
   const monitor = monitorStateView(entry?.monitor_state);
+  if (entry?.own_checks > 0) return { key: "monitor:own_checks", label: "Ready to check", tone: "needs-input" };
   if (monitor) {
     return { key: `monitor:${monitor.state}`, label: monitor.label, tone: monitor.tone };
   }
@@ -940,6 +941,7 @@ export function createKnowledgeKanbanSurface({
           "monitor:queued": "This issue is queued for the monitor to launch when capacity is available.",
           "monitor:awaiting_measurement": "Only measurement evidence remains after the merged work. Update the acceptance criteria when observations finish, or return the issue to the queue if implementation work remains.",
           "monitor:awaiting_verification": "Only release, main or another host verification remains after the merged work. Update the acceptance criteria after verification, or explicitly return the issue to the queue when verification can run.",
+          "monitor:own_checks": "The change is merged. Open the task and say whether it works as it should.",
           "monitor:not_ready": "This issue does not yet meet the monitor's launch requirements, such as a usable plan and tasks.",
           "monitor:source_excluded": "This issue requires source trust triage before automatic launches.",
           "monitor:launching": "The monitor is starting an agent for this issue.",
@@ -2585,7 +2587,7 @@ export function createKnowledgeKanbanSurface({
           steering_attention: schedulerModel.read().steeringAttention.byIssue[entry.number] ?? null,
           waits_for_answer: waitsForAnswer(schedulerModel.read().status, entry.number),
           state: live.issue.state ?? entry.state, monitor_state: live.state,
-          exclusion_reason: live.exclusion_reason ?? null, start_waits: live.start_waits ?? [], dependency: live.dependency ?? null, blocked_by_owner: live.blocked_by_owner ?? null, stuck: live.stuck ?? null };
+          exclusion_reason: live.exclusion_reason ?? null, start_waits: live.start_waits ?? [], dependency: live.dependency ?? null, blocked_by_owner: live.blocked_by_owner ?? null, stuck: live.stuck ?? null, own_checks: live.own_checks ?? 0 };
         const diagnosis = live?.error_message;
         entry = { ...entry, error_message: typeof diagnosis === "string" ? diagnosis : null,
           readiness_diagnosis: typeof diagnosis === "string" &&

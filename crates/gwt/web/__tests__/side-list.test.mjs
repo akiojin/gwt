@@ -72,7 +72,7 @@ test("a project shows its waiting decisions, but not an unknown count or one it 
   side.receive(whole([project(A, "gwt"), project(B, "bt", { disconnected: true })], []));
   side.setWaiting({ [A]: 2, [B]: 1 });
   assert.deepEqual(side.store.read().projects.map(row => row.needs), [2, 0]);
-  assert.equal(side.store.read().projects[0].needsLabel, "2 decisions waiting");
+  assert.equal(side.store.read().projects[0].needsLabel, "2 waiting for you");
   assert.equal(side.store.read().projects[1].note, "Not connected");
   side.setWaiting({ [A]: null });
   assert.equal(side.store.read().projects[0].needs, 0, "unknown is not a number");

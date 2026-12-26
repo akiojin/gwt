@@ -84,7 +84,7 @@ function projectRow(project, waiting, current, icon) {
   return {
     key: project.project_key, name, icon, wideIcon: letters(icon).length > 1, ownIcon: Boolean(project.mark),
     url: `${projectUrlPath(project.project_key)}?view=chat`,
-    mark, note, running: project.running, needs, needsLabel: needs ? `${plural(needs, "decision")} waiting` : "",
+    mark, note, running: project.running, needs, needsLabel: needs ? `${needs} waiting for you` : "",
     current: project.project_key === current,
   };
 }

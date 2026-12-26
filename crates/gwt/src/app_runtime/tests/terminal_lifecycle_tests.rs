@@ -504,6 +504,7 @@ fn attach_registry_sessions_caps_total_agents_on_the_wire() {
     let agents: Vec<gwt::ActiveWorkAgentView> = (0..12)
         .map(|index| gwt::ActiveWorkAgentView {
             stuck: None,
+            own_checks: 0,
             session_id: format!("rec-{index:02}"),
             window_id: None,
             agent_id: format!("custom-agent-{index:02}"),
@@ -591,6 +592,7 @@ fn attach_registry_sessions_keeps_latest_entry_per_agent_identity() {
     ) -> gwt::ActiveWorkAgentView {
         gwt::ActiveWorkAgentView {
             stuck: None,
+            own_checks: 0,
             session_id: session_id.to_string(),
             window_id: None,
             agent_id: String::new(),
@@ -1112,6 +1114,7 @@ fn attach_registry_sessions_recomputes_agent_counters_after_identity_collapse() 
     ) -> gwt::ActiveWorkAgentView {
         gwt::ActiveWorkAgentView {
             stuck: None,
+            own_checks: 0,
             session_id: session_id.to_string(),
             window_id: None,
             agent_id: String::new(),
@@ -1216,6 +1219,7 @@ fn attach_registry_sessions_drops_ghost_agents_without_identity_or_sessions() {
     fn bare_agent(session_id: &str, display_name: &str) -> gwt::ActiveWorkAgentView {
         gwt::ActiveWorkAgentView {
             stuck: None,
+            own_checks: 0,
             session_id: session_id.to_string(),
             window_id: None,
             agent_id: String::new(),
@@ -1343,6 +1347,7 @@ fn attach_registry_sessions_dedupes_agents_sharing_a_conversation() {
         };
         gwt::ActiveWorkAgentView {
             stuck: None,
+            own_checks: 0,
             session_id: session_id.to_string(),
             window_id: None,
             agent_id: agent_id.to_string(),
@@ -1455,6 +1460,7 @@ fn attach_registry_sessions_filters_agents_from_other_workspace_rows() {
     ) -> gwt::ActiveWorkAgentView {
         gwt::ActiveWorkAgentView {
             stuck: None,
+            own_checks: 0,
             session_id: session_id.to_string(),
             window_id: None,
             agent_id: display_name.to_ascii_lowercase().replace(' ', "-"),
@@ -1804,6 +1810,7 @@ fn active_works_are_sorted_by_latest_update_descending() {
     // it must outrank the 06-10 09:00 row.
     works[2].agents.push(gwt::ActiveWorkAgentView {
         stuck: None,
+        own_checks: 0,
         session_id: "sess-fresh".to_string(),
         window_id: None,
         agent_id: "claude".to_string(),

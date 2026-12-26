@@ -135,6 +135,11 @@ pub enum NoticeSignal {
         last_error: Option<String>,
         blackout: Option<String>,
     },
+    /// The merged tasks of a project that wait for the person's own checks.
+    Checks {
+        project_key: String,
+        tasks: Vec<(u64, String)>,
+    },
     Window {
         project_key: String,
         window_id: String,
@@ -187,6 +192,14 @@ impl NoticeSignal {
                 project_key: project_key?,
                 last_error: status.last_error.clone(),
                 blackout: status.agent_blackout.clone(),
+            }),
+            BackendEvent::SchedulerInbox { items } => Some(Self::Checks {
+                project_key: project_key?,
+                tasks: items
+                    .iter()
+                    .filter(|item| item.own_checks > 0)
+                    .map(|item| (item.issue.number, item.issue.title.clone()))
+                    .collect(),
             }),
             BackendEvent::WindowState { window_id, state } => Some(Self::Window {
                 project_key: project_key?,
@@ -276,6 +289,8 @@ pub struct NoticeList {
     windows: HashMap<String, (WindowProcessStatus, Option<String>)>,
     /// What each project's Issues said last, with the row it made.
     standing: HashMap<String, Standing>,
+    /// The merged tasks each project had for the person to check.
+    checks: HashMap<String, Vec<u64>>,
     sent: Option<Sent>,
     saver: Option<Saver>,
 }
@@ -439,6 +454,9 @@ impl NoticeList {
                 last_error,
                 blackout,
             } => self.observe_standing(project_key, last_error, blackout, now),
+            NoticeSignal::Checks { project_key, tasks } => {
+                self.observe_checks(&project_key, &tasks, now)
+            }
             NoticeSignal::Window {
                 project_key,
                 window_id,
@@ -500,6 +518,47 @@ impl NoticeList {
                 .any(|kept| kept.id == row.id && !kept.unread && !kept.resolved);
         }
         self.record(row);
+    }
+
+    /// One row for each merged task with a check that only the person makes. It
+    /// is read when nothing is left to check. The list arrives often.
+    fn observe_checks(&mut self, project_key: &str, tasks: &[(u64, String)], now: UtcTimestamp) {
+        let id_of = |number: u64| row_id(Some(project_key), &["checks", &number.to_string()]);
+        let over: Vec<_> = self
+            .rows
+            .iter()
+            .filter(|row| row.project_key.as_deref() == Some(project_key) && !row.resolved)
+            .filter(|row| {
+                row.issue_number.is_some_and(|number| {
+                    row.id == id_of(number) && !tasks.iter().any(|(task, _)| *task == number)
+                })
+            })
+            .map(|row| row.id.clone())
+            .collect();
+        for id in over {
+            self.resolve(&id);
+        }
+        let now_open = tasks.iter().map(|(number, _)| *number).collect();
+        let told = self.checks.insert(project_key.to_owned(), now_open);
+        for (number, title) in tasks {
+            let id = id_of(*number);
+            // One that was dismissed stays away, and one kept over a restart
+            // is not told again.
+            if self.is_open(&id) || told.as_ref().is_some_and(|told| told.contains(number)) {
+                continue;
+            }
+            let mut row = Notice::new(
+                id,
+                Some(project_key.to_owned()),
+                NotificationCategory::Decision,
+                "info",
+                format!("“{title}” is merged. Open it to check what only you can check."),
+                now,
+            );
+            row.title = Some("Ready for you to check".to_owned());
+            row.issue_number = Some(*number);
+            self.record(row);
+        }
     }
 
     /// A state that lasts: it makes one row when it begins, and reads it when
