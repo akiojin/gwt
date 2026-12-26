@@ -85,6 +85,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `CloseFleetPane` | 対応 | `fleet.disposition` | fleet の正確なペインと session を指定して閉じる。 |
 | `RecoverRestoredWindow` | 対応 | `pane.recover` | 復元された対象を特定し、agent transport 上で復旧操作を行う。 |
 | `StopWindow` | 後回し | — | GUI にウィンドウと出力を残したまま実行だけ停止する。 |
+| `StopTask` | 一部対応 | `scheduler.stop` | タスクの担当を、保存を待って、または今すぐ止める。`scheduler.stop` は `wait_for_save` と理由で同じ停止を頼める。順番の先頭へ戻すこと、手で始めた担当を止めること、保存を待つ停止の取り消しは GUI の経路だけである。 |
 | `RestartWindow` | 後回し | — | 現在のウィンドウと出力履歴を保って保存済みペインを再開する。 |
 | `TerminalInput` | 一部対応 | `pane.send` | 自分のペインに一行を送信できる。GUI の対話的な端末入力はキー入力や改行をそのまま扱う。 |
 | `LoadPmConversation` | 読み取り | — | 正規 PM ペインに結び付く会話の履歴を表示用に読む。 |
@@ -111,6 +112,8 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `LoadToday` | 読み取り | — | 開いている全プロジェクトの、今日終わったタスクと今日取り込んだPRの件数を、プロジェクトの一覧へ返す。 |
 | `HomeAnswerDecision` | 対応 | `decision.answer` | ホームからプロジェクトを指定して、そのプロジェクトの判断キューの判断へ回答する。PM が動いていなくても記録され、gwtd が待機セッションへ配送する。 |
 | `HomeDeferDecision` | 対応 | `decision.defer` | ホームから、判断を判断待ちのままキューの末尾へ回す。件数は変わらない。 |
+| `ReopenDecision` | 人だけ | — | プロジェクトの画面から同じことをする。 |
+| `HomeReopenDecision` | 人だけ | — | 自分の答えを取り消すか、PM が取り下げた問いを自分で決め直す。問いは同じ番号のまま判断待ちに戻り、待っていたセッションへ知らせる。 |
 | `AnswerDecision` | 対応 | `decision.answer` | 判断キューの判断へ回答する。GUI は操作者として、envelope は正規 PM または利用者の直接呼び出しとして記録し、どちらも gwtd が待機セッションへ配送する。 |
 | `DeferDecision` | 対応 | `decision.defer` | 判断を判断待ちのままキューの末尾へ回す。件数は変わらない。 |
 | `PaneSendInput` | 対応 | `pane.send` | agent transport で呼び出し元自身のペインに入力を送る。 |

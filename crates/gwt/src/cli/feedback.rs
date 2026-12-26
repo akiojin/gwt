@@ -36,7 +36,7 @@ const WITHHELD_REFILE: &str = "Re-file it with Autonomous mode off to review the
 const WITHHELD_DISCARD: &str = "Discard it";
 
 fn feedback_target(id: &str) -> String {
-    format!("feedback:{id}")
+    format!("{}{id}", gwt_core::decision_queue::FEEDBACK_TARGET_PREFIX)
 }
 
 /// The complete masked preview — exactly what Send files — kept beside the
