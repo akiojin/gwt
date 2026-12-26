@@ -1296,6 +1296,7 @@ fn windows_regression_slices_build_each_harness_once_and_gate_all_filters() {
         "gwt test hook_contracts hook_health_test::codex_repair_migrates_only_the_legacy_dispatcher_in_a_shared_event -- --exact --test-threads=1 --nocapture",
         "gwt test hook_contracts hook_health_test::codex_hook_audit_and_repair_cover_worktree_local_and_workspace_home_copies -- --exact --test-threads=1",
         "gwt bin gwt dispatch_watchdog::tests:: -- --test-threads=1",
+        "gwt bin gwt attachment -- --test-threads=1",
         "gwt-core test process_priority_roundtrip -- --nocapture",
         "gwt-core test windows_process_resolver",
         "gwt-core test process_adapter_parity",
@@ -1366,7 +1367,7 @@ fn windows_regression_slices_build_each_harness_once_and_gate_all_filters() {
         "gwt test cli_contracts memory_cli_test::memory_add_writes_to_machine_local_work_notes -- --exact --test-threads=1 --nocapture",
         "gwt test cli_contracts gwtd_cli_test::auto_feedback_real_worker_has_no_consent_auth_process_or_raw_sinks -- --exact --test-threads=1 --nocapture",
     ];
-    assert_eq!(expected_filters.len(), 76);
+    assert_eq!(expected_filters.len(), 77);
     expected_filters.sort_unstable();
     actual_filters.sort_unstable();
     assert_eq!(actual_filters, expected_filters);

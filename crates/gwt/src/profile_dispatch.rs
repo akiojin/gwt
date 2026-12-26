@@ -135,6 +135,53 @@ pub fn load_snapshot_at(
     snapshot_from_settings(&mut settings, selected_profile, std::env::vars())
 }
 
+/// The sets by name, without any variable of theirs or of this machine.
+pub fn environment_set_names_at(path: &Path) -> Result<ProfileSnapshotView, ProfileServiceError> {
+    let mut settings = load_settings_or_default(path)?;
+    let mut snapshot = snapshot_from_settings(&mut settings, None, std::iter::empty())?;
+    snapshot.merged_preview.clear();
+    for profile in &mut snapshot.profiles {
+        profile.env_vars.clear();
+        profile.disabled_env.clear();
+    }
+    Ok(snapshot)
+}
+
+/// Whether the machine's default can become `name`, or `name` can be deleted.
+pub fn check_change(name: &str, delete: bool) -> Result<(), ProfileServiceError> {
+    let settings = load_settings_or_default(&config_path()?)?;
+    if delete {
+        deletable(&settings, name)
+    } else {
+        known(&settings, name)
+    }
+}
+
+fn known(settings: &Settings, name: &str) -> Result<(), ProfileServiceError> {
+    if name == "default" || settings.profiles.get(name).is_some() {
+        Ok(())
+    } else {
+        Err(ProfileServiceError::NotFound(name.to_string()))
+    }
+}
+
+fn deletable(settings: &Settings, name: &str) -> Result<(), ProfileServiceError> {
+    if name == "default" {
+        return Err(ProfileServiceError::InvalidInput(
+            "default profile cannot be deleted".to_string(),
+        ));
+    }
+    if settings.profiles.project_environments.is_some()
+        && settings.profiles.active.as_deref() == Some(name)
+    {
+        return Err(ProfileServiceError::InvalidInput(
+            "Choose another device default before deleting this environment variable set."
+                .to_string(),
+        ));
+    }
+    known(settings, name)
+}
+
 pub fn create_profile(name: &str) -> Result<(), ProfileServiceError> {
     let path = config_path()?;
     create_profile_at(&path, name)
@@ -267,27 +314,7 @@ pub fn delete_profile(name: &str) -> Result<(), ProfileServiceError> {
 pub fn delete_profile_at(path: &Path, name: &str) -> Result<(), ProfileServiceError> {
     Settings::try_update_at_path(path, |settings| {
         let name = require_non_empty("profile name", name)?;
-        if name == "default" {
-            return Err(ProfileServiceError::InvalidInput(
-                "default profile cannot be deleted".to_string(),
-            ));
-        }
-        if settings.profiles.project_environments.is_some()
-            && settings.profiles.active.as_deref() == Some(name)
-        {
-            return Err(ProfileServiceError::InvalidInput(
-                "Choose another device default before deleting this environment variable set."
-                    .to_string(),
-            ));
-        }
-        if settings
-            .profiles
-            .profiles
-            .iter()
-            .all(|profile| profile.name != name)
-        {
-            return Err(ProfileServiceError::NotFound(name.to_string()));
-        }
+        deletable(settings, name)?;
         settings
             .profiles
             .delete_profile(name)

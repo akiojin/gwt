@@ -320,6 +320,8 @@ the tray menu:
 - **Open in browser** — launches the OS default browser at
   `http://127.0.0.1:<port>/`. The same URL can be opened in any other
   browser too.
+- **Needs you** — opens the decisions that wait for you in every open project.
+  Their number is in the menu and on the tray icon (beside it on macOS).
 - **Copy URL** — copies the running tray process URL to the OS clipboard.
 - **Projects** — opens a project URL from the open projects followed by Recent,
   with running and error counts. The tray icon shows an error badge while an

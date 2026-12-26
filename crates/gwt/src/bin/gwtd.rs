@@ -685,7 +685,9 @@ fn format_board_help() -> String {
         "Kinds: request, status, next, claim, impact, question, blocked, handoff, decision",
         "",
         "A `blocked` post is an unblock request to the PM and must state 事象 / 原因 /",
-        "依頼 / 再開条件 (or Symptom / Cause / Request / Resume), one per line. It is",
+        "依頼 / 再開条件 / 待ちの種類 (or Symptom / Cause / Request / Resume /",
+        "Waiting for), one per line. 待ちの種類 is one of dependency, decision,",
+        "information, environment, conflict or external. The post is",
         "mirrored onto the owning Issue and lands that Issue in scheduler.status",
         "needs_human until a later post names its entry id in params.resolves.",
         "",
@@ -1810,6 +1812,7 @@ mod tests {
             "原因",
             "依頼",
             "再開条件",
+            "待ちの種類",
             "needs_human",
         ] {
             assert!(
