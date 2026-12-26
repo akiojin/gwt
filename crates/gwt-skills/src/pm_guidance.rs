@@ -1472,6 +1472,9 @@ body cannot hold `plan` / `tasks` sections.
 - `active_launch_details` supplies the tool and the Session of each running Issue
   alongside its window. Use it directly rather than joining `pane.list` or
   retaining a predecessor's Session after another one took over.
+- `interrupted_for` on an inbox row means its agent was called into the named
+  Board threads and answers them before it goes on. The Issue keeps its seat:
+  do not requeue or replace it for that.
 - Read the queue with `scheduler.status`. One snapshot carries the
   ordered queue, the active launches, the issues sitting at
   `needs_human`, the completed stops in `released`, the inbox rows
