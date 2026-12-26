@@ -156,7 +156,7 @@ test("AC-049: an issue in the queue says why it does not start, and says nothing
   const page = await mount({ surface: { projectAutonomy: () => ({ autonomy: { monitor_enabled: started, pm_paused: !started, active_agents: 0 } }), formatResume: value => ({ text: `today ${value.slice(11, 16)}`, title: value }) } });
   t.after(page.close);
   const waiting = issue(5, "queued", { queue_position: 1 });
-  const status = change => page.surface.applyIssueMonitorStatus({ enabled: true, state: "active", active_count: 0, max_active_agents: 2,
+  const status = change => page.surface.applySchedulerStatus({ enabled: true, state: "active", active_count: 0, max_active_agents: 2,
     terminal_queue: [{ number: 5 }], ...change });
   page.show([waiting]);
   const note = () => page.body.querySelector('[data-role="run-note"]').textContent;
@@ -203,7 +203,7 @@ test("a project without issues says how work starts and leads to Home", async t 
 test("AC-041: selected issues move together in one message and nothing moves before the server says so", async t => {
   const page = await mount();
   t.after(page.close);
-  page.surface.applyIssueMonitorStatus({ enabled: true, terminal_queue: [{ number: 1 }, { number: 2 }, { number: 3 }] });
+  page.surface.applySchedulerStatus({ enabled: true, terminal_queue: [{ number: 1 }, { number: 2 }, { number: 3 }] });
   page.show([issue(1, "queued"), issue(2, "queued"), issue(3, "queued"), issue(4), issue(5)]);
   const pick = number => page.body.querySelector(`[data-issue-number="${number}"] [data-action="queue-select"]`).click();
   assert.ok(!page.body.querySelector(".task-pick"), "the list by theme has no boxes to tick");
@@ -234,7 +234,7 @@ test("AC-042: a failed issue says what happened, its impact and the next step wi
   const page = await mount();
   t.after(page.close);
   const failed = issue(2, "launch_failed", { error_message: "cannot launch successor: work-2 has invalid lineage" });
-  page.surface.applyIssueMonitorInbox([{ issue: { number: 2, title: "Issue 2", state: "open" }, state: "launch_failed", error_message: failed.error_message }]);
+  page.surface.applySchedulerInbox([{ issue: { number: 2, title: "Issue 2", state: "open" }, state: "launch_failed", error_message: failed.error_message }]);
   page.show([failed]);
   const failure = page.openDetail(failed).querySelector(".issue-detail-failure");
   assert.deepEqual([...failure.querySelectorAll("dt")].map(node => node.textContent), ["What happened", "Impact", "Next"]);
@@ -412,7 +412,7 @@ test("AC-047: the pull request says which checks, review and merge conditions ar
   const facts = () => [...page.body.querySelectorAll(".issue-pull-request dt")]
     .map(node => [node.textContent, node.nextElementSibling.textContent]);
   const status = record => {
-    page.surface.applyIssueMonitorStatus({ autonomous_issues: [{ issue_number: 6, attempts: 1, ...record }] });
+    page.surface.applySchedulerStatus({ autonomous_issues: [{ issue_number: 6, attempts: 1, ...record }] });
     page.surface.renderKnowledgeBridge("win-1");
   };
   assert.deepEqual(facts(), [["State", "Open"]]);

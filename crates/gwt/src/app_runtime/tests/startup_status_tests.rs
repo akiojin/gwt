@@ -57,8 +57,8 @@ fn policy_owner_fixture(
     init_repo_with_initial_commit(&project);
     seed_owner_fixture_roster(&project, 8);
     configure_owner_fixture_tools(&project, &[provider.command()]);
-    gwt::mutate_issue_monitor_prefs(
-        &gwt::issue_monitor_prefs_path_for_repo_path(&project),
+    gwt::mutate_scheduler_prefs(
+        &gwt::scheduler_prefs_path_for_repo_path(&project),
         |prefs| {
             prefs.enabled = true;
             prefs.autonomous_mode = true;
@@ -519,7 +519,7 @@ fn the_window_snapshot_carries_the_api_error_state_and_reason() {
 
     let observed = |runtime: &AppRuntime| {
         runtime
-            .issue_monitor_window_snapshot_for_tab("tab-1", "2026-09-22T01:13:00Z")
+            .scheduler_window_snapshot_for_tab("tab-1", "2026-09-22T01:13:00Z")
             .expect("snapshot")
             .windows
             .into_iter()
@@ -1019,7 +1019,7 @@ fn a_real_pty_rendering_the_notice_puts_its_pane_into_waiting() {
         .policy
         .quota_hold
         .expect("the owner recorded its hold");
-    let gwt::IssueMonitorFailure::ProviderUsageLimit {
+    let gwt::SchedulerFailure::ProviderUsageLimit {
         provider,
         resets_at,
         ..
@@ -2675,7 +2675,7 @@ fn app_runtime_bootstrap_queues_startup_auto_resume_until_surface_ready() {
 
     runtime.bootstrap();
     assert!(
-        !runtime.issue_monitor_materializer_ready(),
+        !runtime.scheduler_materializer_ready(),
         "bootstrap must not advertise a ready materializer before the canvas drain"
     );
 
@@ -2691,21 +2691,21 @@ fn app_runtime_bootstrap_queues_startup_auto_resume_until_surface_ready() {
     assert_eq!(runtime.pending_startup_auto_resume_sessions.len(), 1);
 
     let delivery_id = "launch:startup-canvas-gate";
-    runtime.issue_monitor_launch_deliveries.insert(
+    runtime.scheduler_launch_deliveries.insert(
         delivery_id.to_string(),
-        super::super::IssueMonitorLaunchDeliveryState::LaunchFailed {
+        super::super::SchedulerLaunchDeliveryState::LaunchFailed {
             fresh_execution: None,
             retryable: true,
             message: "seeded so the replay settles without a launch".to_string(),
             session_mode: gwt_agent::SessionMode::Normal,
         },
     );
-    runtime.auto_launch_issue_monitor_delivery_events_for_project(
+    runtime.auto_launch_scheduler_delivery_events_for_project(
         &worktree,
         4804,
         gwt::LinkedIssueKind::Issue,
         Some(delivery_id.to_string()),
-        gwt::IssueMonitorLaunchSessionStrategy::FreshRequired,
+        gwt::SchedulerLaunchSessionStrategy::FreshRequired,
     );
     // Only queued bootstrap work is run here. The restore's initial worker
     // uses sample_runtime's fixture runner, and no LaunchComplete is applied.
@@ -2721,15 +2721,12 @@ fn app_runtime_bootstrap_queues_startup_auto_resume_until_surface_ready() {
     }
     runtime.handle_startup_generation_reaper_completed();
     assert_eq!(
-        runtime
-            .deferred_issue_monitor_launches
-            .as_ref()
-            .map(Vec::len),
+        runtime.deferred_scheduler_launches.as_ref().map(Vec::len),
         Some(1),
         "reaper completion alone must retain the delivery until restore panes are registered"
     );
-    assert!(!runtime.issue_monitor_materializer_ready());
-    assert!(runtime.issue_monitor_launch_preparations.is_empty());
+    assert!(!runtime.scheduler_materializer_ready());
+    assert!(runtime.scheduler_launch_preparations.is_empty());
 
     handle_startup_auto_resume_ready(&mut runtime, "client-1");
     let deadline = runtime
@@ -2739,7 +2736,7 @@ fn app_runtime_bootstrap_queues_startup_auto_resume_until_surface_ready() {
         .unwrap();
     assert!(runtime.pending_auto_resume_sources.is_empty());
     assert_eq!(
-        runtime.issue_monitor_launch_queue.len(),
+        runtime.scheduler_launch_queue.len(),
         1,
         "a replay must not overtake the waiting restore"
     );
@@ -2756,19 +2753,19 @@ fn app_runtime_bootstrap_queues_startup_auto_resume_until_surface_ready() {
         .count();
     assert_eq!(agent_windows, 1);
     assert_eq!(runtime.pending_auto_resume_sources.len(), 1);
-    assert!(runtime.deferred_issue_monitor_launches.is_none());
-    assert!(runtime.issue_monitor_materializer_ready());
+    assert!(runtime.deferred_scheduler_launches.is_none());
+    assert!(runtime.scheduler_materializer_ready());
     assert_eq!(
-        runtime.issue_monitor_launch_queue.len(),
+        runtime.scheduler_launch_queue.len(),
         1,
         "both startup conditions release the sentinel delivery to the FIFO exactly once"
     );
-    assert!(runtime.issue_monitor_launch_preparations.is_empty());
+    assert!(runtime.scheduler_launch_preparations.is_empty());
     assert!(runtime.pending_launch_delivery_acks.is_empty());
     assert!(runtime.runtimes.is_empty());
     assert!(runtime.active_agent_sessions.is_empty());
     let snapshot = runtime
-        .issue_monitor_window_snapshot_for_tab_cached("tab-auto", "2026-10-21T00:00:00Z")
+        .scheduler_window_snapshot_for_tab_cached("tab-auto", "2026-10-21T00:00:00Z")
         .expect("restored canvas snapshot");
     assert_eq!(snapshot.windows.len(), 1);
     assert_eq!(
@@ -2820,7 +2817,7 @@ fn app_runtime_bootstrap_queues_startup_auto_resume_until_surface_ready() {
         gwt_agent::LaunchRoute::Autonomous
     );
     assert!(actual.pty.try_wait().unwrap().is_none());
-    assert_eq!(runtime.issue_monitor_launch_queue.len(), 1);
+    assert_eq!(runtime.scheduler_launch_queue.len(), 1);
     close_test_owner_runtime(&mut runtime, &window_id);
     assert!(actual.pty.tree_exit_confirmed());
     owner_fixture_block_on(owner.shutdown());
@@ -3361,22 +3358,22 @@ fn startup_reaper_reaps_stale_owner_but_preserves_selected_restore_holder() {
         gwt::cli::execution_state::ExecutionControlStatus::Blocked
     );
     let observations =
-        gwt::issue_monitor_worker::read_execution_observations(&repo, &[terminal_owner.number]);
+        gwt::scheduler_worker::read_execution_observations(&repo, &[terminal_owner.number]);
     assert_eq!(
         observations[&terminal_owner.number].settlement,
-        gwt::IssueMonitorExecutionSettlement::Interrupted,
+        gwt::SchedulerExecutionSettlement::Interrupted,
         "unfinished delivery must reach the existing Monitor fresh-launch recovery"
     );
     let mut monitor = test_monitor(Default::default());
-    monitor.record_candidate(gwt::IssueMonitorIssue {
+    monitor.record_candidate(gwt::SchedulerIssue {
         author_login: None,
         number: terminal_owner.number,
         title: "Interrupted update delivery".into(),
         labels: Vec::new(),
-        state: gwt::IssueMonitorIssueState::Open,
+        state: gwt::SchedulerIssueState::Open,
         body: None,
         url: None,
-        readiness: gwt::IssueMonitorReadiness::Ready,
+        readiness: gwt::SchedulerReadiness::Ready,
         updated_at: None,
     });
     monitor.complete_active_launch_at(
@@ -3386,7 +3383,7 @@ fn startup_reaper_reaps_stale_owner_but_preserves_selected_restore_holder() {
     );
     let now = "2026-10-15T00:05:00Z";
     let snapshot = runtime
-        .issue_monitor_window_snapshot_for_tab("tab-repo", now)
+        .scheduler_window_snapshot_for_tab("tab-repo", now)
         .unwrap();
     assert_eq!(
         snapshot.windows[0].issue_number,
@@ -3404,18 +3401,18 @@ fn startup_reaper_reaps_stale_owner_but_preserves_selected_restore_holder() {
 
     // The periodic reaper must preserve the same restore provenance across
     // queue drain and launch preparation, even before any PTY sidecar exists.
-    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
-    gwt::save_issue_monitor_prefs(
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
+    gwt::save_scheduler_prefs(
         &prefs_path,
-        &gwt::IssueMonitorPrefs {
+        &gwt::SchedulerPrefs {
             enabled: true,
             ..Default::default()
         },
     )
     .unwrap();
-    let daemon = gwt::IssueMonitorAuthorityFence::current_process();
+    let daemon = gwt::SchedulerAuthorityFence::current_process();
     let (_, _daemon_lease) =
-        gwt::establish_issue_monitor_authority_fence(&prefs_path, &daemon, |_| false).unwrap();
+        gwt::establish_scheduler_authority_fence(&prefs_path, &daemon, |_| false).unwrap();
     let (spawner, tasks) = BlockingTaskSpawner::queued();
     runtime.blocking_tasks = spawner;
     for phase in ["queued", "inflight", "released"] {
@@ -3436,14 +3433,7 @@ fn startup_reaper_reaps_stale_owner_but_preserves_selected_restore_holder() {
             .unwrap()
             .remove(&prefs_path);
         runtime
-            .enqueue_issue_monitor_scan_worker(
-                &repo,
-                &prefs_path,
-                "tab-repo",
-                now,
-                Vec::new(),
-                None,
-            )
+            .enqueue_scheduler_scan_worker(&repo, &prefs_path, "tab-repo", now, Vec::new(), None)
             .unwrap();
         let (root, prefs, at, outcome) = run_scheduled_scan_to_completion(&tasks, &recorded);
         super::super::wait_scan_generation_reaper(&prefs);
@@ -3738,7 +3728,7 @@ fn bootstrap_runs_the_generation_reaper_off_the_startup_path() {
     runtime.bootstrap();
 
     assert!(
-        !runtime.issue_monitor_materializer_ready(),
+        !runtime.scheduler_materializer_ready(),
         "the bootstrap reaper and canvas drain both precede materializer readiness"
     );
     assert_eq!(
@@ -3747,31 +3737,28 @@ fn bootstrap_runs_the_generation_reaper_off_the_startup_path() {
         "the reaper must not run synchronously inside bootstrap"
     );
     let delivery_id = "launch:startup-reaper-gate";
-    runtime.issue_monitor_launch_deliveries.insert(
+    runtime.scheduler_launch_deliveries.insert(
         delivery_id.to_string(),
-        super::super::IssueMonitorLaunchDeliveryState::LaunchFailed {
+        super::super::SchedulerLaunchDeliveryState::LaunchFailed {
             fresh_execution: None,
             retryable: true,
             message: "seeded so the replay settles without a launch".to_string(),
             session_mode: gwt_agent::SessionMode::Normal,
         },
     );
-    let early = runtime.auto_launch_issue_monitor_delivery_events_for_project(
+    let early = runtime.auto_launch_scheduler_delivery_events_for_project(
         &repo,
         owner.number,
         gwt::LinkedIssueKind::Issue,
         Some(delivery_id.to_string()),
-        gwt::IssueMonitorLaunchSessionStrategy::FreshRequired,
+        gwt::SchedulerLaunchSessionStrategy::FreshRequired,
     );
     assert!(
         early.is_empty(),
         "a launch delivery must wait for the startup reaper"
     );
     assert_eq!(
-        runtime
-            .deferred_issue_monitor_launches
-            .as_ref()
-            .map(Vec::len),
+        runtime.deferred_scheduler_launches.as_ref().map(Vec::len),
         Some(1)
     );
 
@@ -3782,15 +3769,12 @@ fn bootstrap_runs_the_generation_reaper_off_the_startup_path() {
     );
     runtime.startup_auto_resume_ready_events();
     assert_eq!(
-        runtime
-            .deferred_issue_monitor_launches
-            .as_ref()
-            .map(Vec::len),
+        runtime.deferred_scheduler_launches.as_ref().map(Vec::len),
         Some(1),
         "canvas-ready alone must retain the delivery while the reaper is pending"
     );
-    assert!(!runtime.issue_monitor_materializer_ready());
-    assert!(runtime.issue_monitor_launch_preparations.is_empty());
+    assert!(!runtime.scheduler_materializer_ready());
+    assert!(runtime.scheduler_launch_preparations.is_empty());
     // Keep any canvas-ready blocking work queued; only the bootstrap reaper
     // captured before the canvas event runs in this test.
     for task in queued {
@@ -3812,17 +3796,17 @@ fn bootstrap_runs_the_generation_reaper_off_the_startup_path() {
         )));
     let released = runtime.handle_startup_generation_reaper_completed();
     assert!(
-        runtime.deferred_issue_monitor_launches.is_none(),
+        runtime.deferred_scheduler_launches.is_none(),
         "reaper completion releases deliveries after canvas registration"
     );
-    assert!(runtime.issue_monitor_materializer_ready());
+    assert!(runtime.scheduler_materializer_ready());
     assert_eq!(released.iter().filter(|event| matches!(&event.event,
-        BackendEvent::IssueMonitorToast { issue_number: Some(issue), message, .. }
+        BackendEvent::SchedulerToast { issue_number: Some(issue), message, .. }
             if *issue == owner.number && message == "seeded so the replay settles without a launch"
     )).count(), 1, "both startup conditions release the seeded delivery exactly once");
-    assert!(runtime.issue_monitor_launch_queue.is_empty());
+    assert!(runtime.scheduler_launch_queue.is_empty());
     assert!(
-        runtime.issue_monitor_launch_preparations.is_empty(),
+        runtime.scheduler_launch_preparations.is_empty(),
         "the settled delivery reports its existing failure without starting another launch"
     );
 }
@@ -3845,12 +3829,10 @@ fn app_runtime_scheduled_monitor_waits_for_canvas() {
     let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
     let (spawner, tasks) = BlockingTaskSpawner::queued();
     runtime.blocking_tasks = spawner;
-    runtime.deferred_issue_monitor_launches = Some(Vec::new());
+    runtime.deferred_scheduler_launches = Some(Vec::new());
     let now = "2026-10-23T00:00:00Z";
 
-    assert!(runtime
-        .issue_monitor_scheduled_tick_events_at(now)
-        .is_empty());
+    assert!(runtime.scheduler_scheduled_tick_events_at(now).is_empty());
     assert!(
         tasks.lock().unwrap().is_empty(),
         "an unready canvas must not start a scan that can claim or expire launches"
@@ -3858,10 +3840,10 @@ fn app_runtime_scheduled_monitor_waits_for_canvas() {
     assert!(runtime
         .project_states
         .values()
-        .all(|state| state.issue_monitor_scheduled_scans_in_flight.is_empty()));
+        .all(|state| state.scheduler_scheduled_scans_in_flight.is_empty()));
 
-    runtime.deferred_issue_monitor_launches = None;
-    runtime.issue_monitor_scheduled_tick_events_at(now);
+    runtime.deferred_scheduler_launches = None;
+    runtime.scheduler_scheduled_tick_events_at(now);
     assert_eq!(
         tasks.lock().unwrap().len(),
         1,

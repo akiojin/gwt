@@ -2,7 +2,7 @@
 //! retired paths. Keep the committed/pending transaction IDs intact, including
 //! an interrupted prior roster write; never select a generation by timestamp.
 use super::*;
-use crate::issue_monitor::durable_atomic_write as write;
+use crate::scheduler::durable_atomic_write as write;
 use serde_json::{json, Map, Value};
 
 const UPDATE: &str = "Agent storage requires migration. Start the updated gwt or daemon first.";

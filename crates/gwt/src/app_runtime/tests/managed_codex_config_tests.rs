@@ -1308,7 +1308,7 @@ fn codex_project_trust_launch_registers_the_process_stable_host_worktree() {
         gwt_agent::SessionMode::Normal,
         gwt_agent::SessionMode::Resume,
     ] {
-        let candidate = super::super::IssueMonitorTrustCandidate {
+        let candidate = super::super::SchedulerTrustCandidate {
             issue_number: 42,
             project_root: home.path().to_path_buf(),
             session_mode: mode,
@@ -1320,7 +1320,7 @@ fn codex_project_trust_launch_registers_the_process_stable_host_worktree() {
             .linked_issue_number(42)
             .session_mode(mode)
             .build();
-        managed = super::super::validate_issue_monitor_managed_codex_worktree(
+        managed = super::super::validate_scheduler_managed_codex_worktree(
             Some(&candidate),
             home.path(),
             &config,
@@ -1513,7 +1513,7 @@ fn managed_project_trust_skips_worktree_relative_codex_home() {
     fs::create_dir_all(&project).expect("create project");
     fs::create_dir_all(&worktree).expect("create worktree");
     let profile_config_path = project.join(".gwt/config.toml");
-    let candidate = super::super::IssueMonitorTrustCandidate {
+    let candidate = super::super::SchedulerTrustCandidate {
         issue_number: 42,
         project_root: project.clone(),
         session_mode: gwt_agent::SessionMode::Normal,
@@ -1535,7 +1535,7 @@ fn managed_project_trust_skips_worktree_relative_codex_home() {
         .env_vars
         .insert("CODEX_HOME".to_string(), "relative/codex-home".to_string());
     fs::create_dir_all(worktree.join("relative/codex-home")).expect("create relative CODEX_HOME");
-    let managed = super::super::validate_issue_monitor_managed_codex_worktree(
+    let managed = super::super::validate_scheduler_managed_codex_worktree(
         Some(&candidate),
         &project,
         &config,
@@ -1572,7 +1572,7 @@ fn managed_project_trust_skips_absolute_process_codex_home_inside_worktree() {
     fs::create_dir_all(&project).expect("create project");
     fs::create_dir_all(&nested_codex_home).expect("create nested Codex home");
     let profile_config_path = project.join(".gwt/config.toml");
-    let candidate = super::super::IssueMonitorTrustCandidate {
+    let candidate = super::super::SchedulerTrustCandidate {
         issue_number: 42,
         project_root: project.clone(),
         session_mode: gwt_agent::SessionMode::Normal,
@@ -1594,7 +1594,7 @@ fn managed_project_trust_skips_absolute_process_codex_home_inside_worktree() {
         "CODEX_HOME".to_string(),
         nested_codex_home.display().to_string(),
     );
-    let managed = super::super::validate_issue_monitor_managed_codex_worktree(
+    let managed = super::super::validate_scheduler_managed_codex_worktree(
         Some(&candidate),
         &project,
         &config,
@@ -1634,7 +1634,7 @@ fn managed_project_trust_skips_profile_supplied_arbitrary_codex_home() {
     fs::create_dir_all(&default_home).expect("create default home");
     fs::create_dir_all(&profile_codex_home).expect("create profile Codex home");
     let profile_config_path = project.join(".gwt/config.toml");
-    let candidate = super::super::IssueMonitorTrustCandidate {
+    let candidate = super::super::SchedulerTrustCandidate {
         issue_number: 42,
         project_root: project.clone(),
         session_mode: gwt_agent::SessionMode::Normal,
@@ -1656,7 +1656,7 @@ fn managed_project_trust_skips_profile_supplied_arbitrary_codex_home() {
         "CODEX_HOME".to_string(),
         profile_codex_home.display().to_string(),
     );
-    let managed = super::super::validate_issue_monitor_managed_codex_worktree(
+    let managed = super::super::validate_scheduler_managed_codex_worktree(
         Some(&candidate),
         &project,
         &config,
@@ -1694,7 +1694,7 @@ fn codex_project_trust_launch_is_codex_only_and_fail_closed() {
     let profile_config_path = home.path().join(".gwt/config.toml");
     let worktree = tempdir().expect("worktree tempdir");
 
-    let candidate = super::super::IssueMonitorTrustCandidate {
+    let candidate = super::super::SchedulerTrustCandidate {
         issue_number: 42,
         project_root: home.path().to_path_buf(),
         session_mode: gwt_agent::SessionMode::Normal,
@@ -1711,7 +1711,7 @@ fn codex_project_trust_launch_is_codex_only_and_fail_closed() {
         .branch("work/issue-42")
         .linked_issue_number(42)
         .build();
-    let claude = super::super::validate_issue_monitor_managed_codex_worktree(
+    let claude = super::super::validate_scheduler_managed_codex_worktree(
         Some(&candidate),
         home.path(),
         &claude_config,
@@ -1732,7 +1732,7 @@ fn codex_project_trust_launch_is_codex_only_and_fail_closed() {
     ] {
         let mut unowned_config = codex_config.clone();
         unowned_config.session_mode = session_mode;
-        let unowned = super::super::validate_issue_monitor_managed_codex_worktree(
+        let unowned = super::super::validate_scheduler_managed_codex_worktree(
             None,
             home.path(),
             &unowned_config,
@@ -1744,7 +1744,7 @@ fn codex_project_trust_launch_is_codex_only_and_fail_closed() {
             "manual, Quick Start, and generic Continue launches must never mint managed trust proof ({session_mode:?})"
         );
     }
-    let managed = super::super::validate_issue_monitor_managed_codex_worktree(
+    let managed = super::super::validate_scheduler_managed_codex_worktree(
         Some(&candidate),
         home.path(),
         &codex_config,
@@ -1797,11 +1797,11 @@ fn codex_project_trust_scope_accepts_only_exact_isolated_monitor_review() {
     let worktrees = gwt_git::WorktreeManager::new(&project)
         .list()
         .expect("read authoritative repository worktrees");
-    let mut feedback = issue_monitor_feedback(42);
-    feedback.issue_monitor_project_root = Some(project.clone());
-    feedback.issue_monitor_session_mode = Some(gwt_agent::SessionMode::Normal);
-    feedback.issue_monitor_review_dispatch = true;
-    let candidate = super::super::issue_monitor_trust_candidate_from_feedback(
+    let mut feedback = scheduler_feedback(42);
+    feedback.scheduler_project_root = Some(project.clone());
+    feedback.scheduler_session_mode = Some(gwt_agent::SessionMode::Normal);
+    feedback.scheduler_review_dispatch = true;
+    let candidate = super::super::scheduler_trust_candidate_from_feedback(
         &gwt_agent::AgentId::Codex,
         Some(&feedback),
     )
@@ -1809,7 +1809,7 @@ fn codex_project_trust_scope_accepts_only_exact_isolated_monitor_review() {
     .unwrap();
     let validate =
         |candidate, config: &gwt_agent::LaunchConfig, worktrees: &[gwt_git::WorktreeInfo]| {
-            super::super::validate_issue_monitor_managed_codex_worktree(
+            super::super::validate_scheduler_managed_codex_worktree(
                 candidate, &project, config, worktrees,
             )
         };
@@ -1820,8 +1820,8 @@ fn codex_project_trust_scope_accepts_only_exact_isolated_monitor_review() {
     assert!(validate(None, &config, &worktrees).unwrap().is_none());
     assert!(validate(Some(&candidate), &config, &[]).is_err());
     let mut ordinary_feedback = feedback;
-    ordinary_feedback.issue_monitor_review_dispatch = false;
-    let ordinary_candidate = super::super::issue_monitor_trust_candidate_from_feedback(
+    ordinary_feedback.scheduler_review_dispatch = false;
+    let ordinary_candidate = super::super::scheduler_trust_candidate_from_feedback(
         &gwt_agent::AgentId::Codex,
         Some(&ordinary_feedback),
     )
@@ -1857,23 +1857,23 @@ fn codex_project_trust_scope_accepts_only_exact_isolated_monitor_review() {
 }
 
 #[test]
-fn issue_monitor_project_trust_candidate_requires_complete_feedback_provenance() {
+fn scheduler_project_trust_candidate_requires_complete_feedback_provenance() {
     let project = tempdir().expect("project tempdir");
     let _gwt_home = ScopedGwtHome::set(project.path());
     let complete = LaunchFeedbackContext {
         client_id: "client-1".to_string(),
         title: "Issues".to_string(),
-        issue_monitor_issue_number: Some(42),
-        issue_monitor_delivery_id: Some("delivery-42".to_string()),
-        issue_monitor_project_root: Some(project.path().to_path_buf()),
-        issue_monitor_session_mode: Some(gwt_agent::SessionMode::Normal),
-        issue_monitor_autonomous_handoff: None,
-        issue_monitor_autonomous_submit_started: false,
-        issue_monitor_review_dispatch: false,
+        scheduler_issue_number: Some(42),
+        scheduler_delivery_id: Some("delivery-42".to_string()),
+        scheduler_project_root: Some(project.path().to_path_buf()),
+        scheduler_session_mode: Some(gwt_agent::SessionMode::Normal),
+        scheduler_autonomous_handoff: None,
+        scheduler_autonomous_submit_started: false,
+        scheduler_review_dispatch: false,
         pending_review_dispatch: None,
     };
 
-    let candidate = super::super::issue_monitor_trust_candidate_from_feedback(
+    let candidate = super::super::scheduler_trust_candidate_from_feedback(
         &gwt_agent::AgentId::Codex,
         Some(&complete),
     )
@@ -1884,10 +1884,10 @@ fn issue_monitor_project_trust_candidate_requires_complete_feedback_provenance()
     assert_eq!(candidate.session_mode, gwt_agent::SessionMode::Normal);
 
     let generic_continue = LaunchFeedbackContext {
-        issue_monitor_session_mode: Some(gwt_agent::SessionMode::Continue),
+        scheduler_session_mode: Some(gwt_agent::SessionMode::Continue),
         ..complete.clone()
     };
-    let error = super::super::issue_monitor_trust_candidate_from_feedback(
+    let error = super::super::scheduler_trust_candidate_from_feedback(
         &gwt_agent::AgentId::Codex,
         Some(&generic_continue),
     )
@@ -1895,10 +1895,10 @@ fn issue_monitor_project_trust_candidate_requires_complete_feedback_provenance()
     assert!(error.contains("Normal or Resume"), "{error}");
 
     let missing_mode = LaunchFeedbackContext {
-        issue_monitor_session_mode: None,
+        scheduler_session_mode: None,
         ..complete.clone()
     };
-    let error = super::super::issue_monitor_trust_candidate_from_feedback(
+    let error = super::super::scheduler_trust_candidate_from_feedback(
         &gwt_agent::AgentId::Codex,
         Some(&missing_mode),
     )
@@ -1906,16 +1906,16 @@ fn issue_monitor_project_trust_candidate_requires_complete_feedback_provenance()
     assert!(error.contains("session mode provenance"), "{error}");
 
     let incomplete = LaunchFeedbackContext {
-        issue_monitor_project_root: None,
+        scheduler_project_root: None,
         ..complete
     };
-    let error = super::super::issue_monitor_trust_candidate_from_feedback(
+    let error = super::super::scheduler_trust_candidate_from_feedback(
         &gwt_agent::AgentId::Codex,
         Some(&incomplete),
     )
     .expect_err("Issues ownership without project root must fail closed");
     assert!(error.contains("no project root provenance"), "{error}");
-    assert!(super::super::issue_monitor_trust_candidate_from_feedback(
+    assert!(super::super::scheduler_trust_candidate_from_feedback(
         &gwt_agent::AgentId::ClaudeCode,
         Some(&incomplete),
     )
@@ -1924,7 +1924,7 @@ fn issue_monitor_project_trust_candidate_requires_complete_feedback_provenance()
 }
 
 #[test]
-fn issue_monitor_codex_trust_preflight_failure_keeps_actual_delivery_provenance() {
+fn scheduler_codex_trust_preflight_failure_keeps_actual_delivery_provenance() {
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let project = temp.path().join("project");
@@ -1937,16 +1937,16 @@ fn issue_monitor_codex_trust_preflight_failure_keeps_actual_delivery_provenance(
     let feedback = LaunchFeedbackContext {
         client_id: "__issue_monitor__".to_string(),
         title: "Issues".to_string(),
-        issue_monitor_issue_number: Some(42),
-        issue_monitor_delivery_id: Some(delivery_id.clone()),
-        issue_monitor_project_root: Some(project.clone()),
-        issue_monitor_session_mode: Some(gwt_agent::SessionMode::Resume),
-        issue_monitor_autonomous_handoff: None,
-        issue_monitor_autonomous_submit_started: false,
-        issue_monitor_review_dispatch: false,
+        scheduler_issue_number: Some(42),
+        scheduler_delivery_id: Some(delivery_id.clone()),
+        scheduler_project_root: Some(project.clone()),
+        scheduler_session_mode: Some(gwt_agent::SessionMode::Resume),
+        scheduler_autonomous_handoff: None,
+        scheduler_autonomous_submit_started: false,
+        scheduler_review_dispatch: false,
         pending_review_dispatch: None,
     };
-    let candidate = super::super::issue_monitor_trust_candidate_from_feedback(
+    let candidate = super::super::scheduler_trust_candidate_from_feedback(
         &gwt_agent::AgentId::Codex,
         Some(&feedback),
     )
@@ -1964,7 +1964,7 @@ fn issue_monitor_codex_trust_preflight_failure_keeps_actual_delivery_provenance(
         "CODEX_HOME".to_string(),
         invalid_codex_home.display().to_string(),
     );
-    let managed = super::super::validate_issue_monitor_managed_codex_worktree(
+    let managed = super::super::validate_scheduler_managed_codex_worktree(
         Some(&candidate),
         &project,
         &config,
@@ -1999,20 +1999,20 @@ fn issue_monitor_codex_trust_preflight_failure_keeps_actual_delivery_provenance(
         )],
         Some("tab-1"),
     );
-    let mut monitor = test_monitor(gwt::IssueMonitorConfig {
+    let mut monitor = test_monitor(gwt::SchedulerConfig {
         enabled: true,
-        ..gwt::IssueMonitorConfig::default()
+        ..gwt::SchedulerConfig::default()
     });
     monitor.terminal_queue_push(&[42], "operator", "2026-07-28T00:00:00Z");
-    monitor.record_candidate(gwt::IssueMonitorIssue {
+    monitor.record_candidate(gwt::SchedulerIssue {
         author_login: None,
         number: 42,
         title: "Codex trust preflight failure".to_string(),
         labels: Vec::new(),
-        state: gwt::IssueMonitorIssueState::Open,
+        state: gwt::SchedulerIssueState::Open,
         body: None,
         url: None,
-        readiness: gwt::IssueMonitorReadiness::NotApplicable,
+        readiness: gwt::SchedulerReadiness::NotApplicable,
         updated_at: None,
     });
     assert!(monitor.apply_confirmed_claim(
@@ -2025,27 +2025,27 @@ fn issue_monitor_codex_trust_preflight_failure_keeps_actual_delivery_provenance(
     assert!(monitor.claim_launch_delivery(
         42,
         &delivery_id,
-        &runtime.issue_monitor_materializer_id,
+        &runtime.scheduler_materializer_id,
         std::process::id(),
         "tab-1::agent-1",
         |_| false,
     ));
-    gwt::save_issue_monitor_prefs(
-        &gwt::issue_monitor_prefs_path_for_repo_path(&project),
+    gwt::save_scheduler_prefs(
+        &gwt::scheduler_prefs_path_for_repo_path(&project),
         &monitor.prefs(),
     )
     .expect("seed durable delivery");
-    let events = runtime.issue_monitor_launch_failed_delivery_events_with_mode(
+    let events = runtime.scheduler_launch_failed_delivery_events_with_mode(
         Some(&project),
         42,
         &error,
-        feedback.issue_monitor_delivery_id.as_deref(),
-        feedback.issue_monitor_session_mode.unwrap(),
+        feedback.scheduler_delivery_id.as_deref(),
+        feedback.scheduler_session_mode.unwrap(),
     );
 
     assert!(matches!(
-        runtime.issue_monitor_launch_deliveries.get(&delivery_id),
-        Some(super::super::IssueMonitorLaunchDeliveryState::LaunchFailed {
+        runtime.scheduler_launch_deliveries.get(&delivery_id),
+        Some(super::super::SchedulerLaunchDeliveryState::LaunchFailed {
             fresh_execution: None,
             retryable: true,
             message,
@@ -2054,14 +2054,13 @@ fn issue_monitor_codex_trust_preflight_failure_keeps_actual_delivery_provenance(
     ));
     assert!(events.iter().any(|event| matches!(
         &event.event,
-        BackendEvent::IssueMonitorLaunchFailed {
+        BackendEvent::SchedulerLaunchFailed {
             issue_number: 42,
             message,
         } if message == &error
     )));
-    let persisted =
-        gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(&project))
-            .expect("reload trust-preflight failure");
+    let persisted = gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&project))
+        .expect("reload trust-preflight failure");
     assert!(persisted.launching_issues.is_empty());
     assert!(persisted.launched_issues.is_empty());
     assert!(persisted.pending_launch_deliveries.is_empty());
@@ -2069,7 +2068,7 @@ fn issue_monitor_codex_trust_preflight_failure_keeps_actual_delivery_provenance(
         .failed_issues
         .iter()
         .any(|failure| failure.issue_number == 42 && failure.message == error));
-    let restored = test_monitor_with_prefs(gwt::IssueMonitorConfig::default(), persisted);
+    let restored = test_monitor_with_prefs(gwt::SchedulerConfig::default(), persisted);
     assert_eq!(
         restored.active_count(),
         0,
@@ -2078,14 +2077,14 @@ fn issue_monitor_codex_trust_preflight_failure_keeps_actual_delivery_provenance(
 }
 
 #[test]
-fn issue_monitor_codex_project_trust_precedes_runner_probe_and_session_creation() {
+fn scheduler_codex_project_trust_precedes_runner_probe_and_session_creation() {
     let source = include_str!("../../project_runtime/launch.rs");
     let worker = source
         .split("fn prepare_agent_launch")
         .nth(1)
         .expect("launch worker source");
     let validate = worker
-        .find("validate_issue_monitor_managed_codex_worktree")
+        .find("validate_scheduler_managed_codex_worktree")
         .expect("managed provenance validation");
     let docker_prepare = worker
         .find("prepare_docker_runtime_for_launch")
@@ -2141,7 +2140,7 @@ fn codex_project_trust_scope_refuses_arbitrary_working_dir_even_with_issue_metad
     let _gwt_home = ScopedGwtHome::set(project.path());
     let managed_worktree = tempdir().expect("managed worktree tempdir");
     let arbitrary = tempdir().expect("arbitrary worktree tempdir");
-    let candidate = super::super::IssueMonitorTrustCandidate {
+    let candidate = super::super::SchedulerTrustCandidate {
         issue_number: 42,
         project_root: project.path().to_path_buf(),
         session_mode: gwt_agent::SessionMode::Normal,
@@ -2159,7 +2158,7 @@ fn codex_project_trust_scope_refuses_arbitrary_working_dir_even_with_issue_metad
         prunable: false,
     }];
 
-    let error = super::super::validate_issue_monitor_managed_codex_worktree(
+    let error = super::super::validate_scheduler_managed_codex_worktree(
         Some(&candidate),
         project.path(),
         &config,
@@ -2171,7 +2170,7 @@ fn codex_project_trust_scope_refuses_arbitrary_working_dir_even_with_issue_metad
 }
 
 #[test]
-fn codex_project_trust_scope_rejects_mismatched_issue_monitor_provenance() {
+fn codex_project_trust_scope_rejects_mismatched_scheduler_provenance() {
     let project = tempdir().expect("project tempdir");
     let _gwt_home = ScopedGwtHome::set(project.path());
     let other_project = tempdir().expect("other project tempdir");
@@ -2183,7 +2182,7 @@ fn codex_project_trust_scope_rejects_mismatched_issue_monitor_provenance() {
             .linked_issue_number(42)
             .build()
     };
-    let valid_candidate = super::super::IssueMonitorTrustCandidate {
+    let valid_candidate = super::super::SchedulerTrustCandidate {
         issue_number: 42,
         project_root: project.path().to_path_buf(),
         session_mode: gwt_agent::SessionMode::Normal,
@@ -2198,7 +2197,7 @@ fn codex_project_trust_scope_rejects_mismatched_issue_monitor_provenance() {
 
     let cases = [
         (
-            super::super::IssueMonitorTrustCandidate {
+            super::super::SchedulerTrustCandidate {
                 issue_number: 42,
                 project_root: other_project.path().to_path_buf(),
                 session_mode: gwt_agent::SessionMode::Normal,
@@ -2219,7 +2218,7 @@ fn codex_project_trust_scope_rejects_mismatched_issue_monitor_provenance() {
             "linked Issue",
         ),
         (
-            super::super::IssueMonitorTrustCandidate {
+            super::super::SchedulerTrustCandidate {
                 session_mode: gwt_agent::SessionMode::Resume,
                 ..valid_candidate.clone()
             },
@@ -2249,7 +2248,7 @@ fn codex_project_trust_scope_rejects_mismatched_issue_monitor_provenance() {
     ];
 
     for (candidate, config, entry, expected) in cases {
-        let error = super::super::validate_issue_monitor_managed_codex_worktree(
+        let error = super::super::validate_scheduler_managed_codex_worktree(
             Some(&candidate),
             project.path(),
             &config,

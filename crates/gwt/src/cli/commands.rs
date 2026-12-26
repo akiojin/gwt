@@ -1,5 +1,5 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum IssueMonitorPriorityPosition {
+pub enum SchedulerPriorityPosition {
     Head,
     Index(usize),
 }
@@ -260,7 +260,7 @@ pub enum IssueCommand {
         expected_priority_order: Option<Vec<u64>>,
         reason: Option<String>,
         number: u64,
-        position: IssueMonitorPriorityPosition,
+        position: SchedulerPriorityPosition,
     },
     MonitorPrioritySet {
         project_root: Option<std::path::PathBuf>,
@@ -278,7 +278,7 @@ pub enum IssueCommand {
     },
     MonitorSchedule {
         project_root: Option<std::path::PathBuf>,
-        action: crate::issue_monitor::AgentScheduleAction,
+        action: crate::scheduler::AgentScheduleAction,
     },
     /// What waits for the user's own answer before an Issue may start.
     MonitorStartGate {
@@ -292,14 +292,14 @@ pub enum IssueCommand {
     },
     MonitorSwitch {
         project_root: Option<std::path::PathBuf>,
-        action: crate::issue_monitor::AgentSwitchAction,
+        action: crate::scheduler::AgentSwitchAction,
     },
     MonitorSwitchAck {
         operation_id: String,
         head: String,
         work_id: String,
         board_entry_id: String,
-        resume_condition: Option<crate::issue_monitor::AgentSwitchResumeCondition>,
+        resume_condition: Option<crate::scheduler::AgentSwitchResumeCondition>,
     },
     MonitorQueuePush {
         project_root: Option<std::path::PathBuf>,
@@ -307,7 +307,7 @@ pub enum IssueCommand {
         position: Option<usize>,
         force: bool,
         agent_member_id: Option<String>,
-        settings: crate::issue_monitor::IssueWorkSettingsChange,
+        settings: crate::scheduler::IssueWorkSettingsChange,
     },
     MonitorQueueRemove {
         project_root: Option<std::path::PathBuf>,
@@ -341,7 +341,7 @@ pub enum IssueCommand {
         launch_agent: Option<String>,
         /// Issue #4037 AC-5: raise (`true`, recorded as a manual drain) or
         /// clear (`false`) the non-destructive update drain.
-        update_drain: Option<crate::IssueMonitorUpdateDrainControl>,
+        update_drain: Option<crate::SchedulerUpdateDrainControl>,
     },
     /// SPEC #3914 FR-011: read the launch candidate pool and provider holds.
     MonitorProfiles {
@@ -353,7 +353,7 @@ pub enum IssueCommand {
         expected_profiles_token: Option<String>,
         /// Issue #4079 AC-3: sparse elements, so an omitted field inherits the
         /// saved candidate's value instead of resetting to `Default`.
-        profiles: Vec<crate::IssueMonitorLaunchProfilePatch>,
+        profiles: Vec<crate::SchedulerLaunchProfilePatch>,
         usage_threshold_percent: Option<u8>,
     },
     /// SPEC-3431 FR-006: the PM's launch instruction — move the issue to the
