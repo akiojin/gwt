@@ -222,6 +222,8 @@ root_js_modules! {
     "task-conversation.js" => "createTaskConversation",
     "task-screen.js" => "createTaskScreen",
     "task-sessions.js" => "taskOf",
+    "task-answers.js" => "createTaskAnswers",
+    "composer-files.js" => "createComposerFiles",
     "project-chat.js" => "createProjectChat",
     "side-list.js" => "createSideList",
     "needs-you.js" => "needsYou",

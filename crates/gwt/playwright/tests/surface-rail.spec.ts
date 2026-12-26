@@ -181,8 +181,13 @@ test.describe("Surface rail", () => {
     await expect(main.locator('[data-id="shell-window"]')).toBeVisible();
     await openTasks(page);
     await main.getByRole("list", { name: "One-off tasks", exact: true }).locator('[data-window-id="agent-one"] button').click();
-    await expect(main.locator('[data-id="agent-one"]')).toBeVisible();
-    await openTasks(page);
+    // It opens as every task does, without an Issue.
+    const task = page.locator(".split-pane .task-talk");
+    await expect(task.getByRole("group", { name: "View" })).toHaveText("ConversationTerminal");
+    await task.locator('[data-view="terminal"]').click();
+    await expect(task.locator('.terminal-root[data-window-id="agent-one"]')).toBeVisible();
+    await page.screenshot({ path: test.info().outputPath("one-off-task.png") });
+    await task.locator('[data-action="back"]').click();
     await terminals.getByRole("button", { name: /^Close / }).click();
     await expect.poll(async () => (await sentMessages(page)).filter(message => message.kind === "close_window")).toEqual([{ kind: "close_window", id: "shell-window" }]);
     expect(errors).toEqual([]);

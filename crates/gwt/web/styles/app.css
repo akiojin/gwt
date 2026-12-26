@@ -1328,41 +1328,6 @@ body {
   overflow-anchor: none;
 }
 
-.knowledge-state-filter {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  background: var(--color-surface-elevated);
-}
-
-.knowledge-state-filter button {
-  min-width: 64px;
-  min-height: 28px;
-  padding: 4px 10px;
-  border: 0;
-  border-radius: calc(var(--radius-sm) - 2px);
-  background: transparent;
-  color: var(--color-text-muted);
-  font-family: var(--font-body);
-  font-size: var(--type-xs);
-  letter-spacing: var(--tracking-normal);
-  cursor: pointer;
-}
-
-.knowledge-state-filter button:hover,
-.knowledge-state-filter button:focus-visible {
-  color: var(--color-text-strong);
-  background: color-mix(in oklab, var(--color-accent) 8%, transparent);
-}
-
-.knowledge-state-filter button.is-active {
-  color: var(--color-accent);
-  background: color-mix(in oklab, var(--color-accent) 16%, transparent);
-}
-
 /* Issue #5284: linked status only; diagnostics live in notifications. */
 .knowledge-notification-badge {
   max-width: 100%;
@@ -1469,14 +1434,42 @@ body {
   overflow: hidden;
 }
 
-.issue-detail-wait {
-  margin: 0;
-  padding: var(--space-2) var(--space-3);
+/* Where a task that did not begin stands. */
+.issue-place {
+  display: grid;
+  flex: none;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
   border-bottom: 1px solid var(--color-border);
-  background: var(--color-surface-elevated);
   color: var(--color-text);
   font-size: var(--type-sm);
 }
+.issue-place :is(h4, p, ol) { margin: 0; }
+.issue-detail-wait { display: grid; gap: var(--space-1); }
+.issue-place h4 { color: var(--color-text-strong); font: inherit; font-weight: 600; }
+.issue-place .text-button { font-size: inherit; }
+.issue-place ol { display: grid; padding: 0; list-style: none; }
+.issue-place li button {
+  display: flex;
+  gap: var(--space-3);
+  width: 100%;
+  min-height: 32px;
+  align-items: center;
+  padding: 0 var(--space-2);
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--color-text);
+  background: none;
+  font: inherit;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.issue-place li button:hover:not(:disabled) { background: var(--color-surface-elevated); }
+.issue-place li button[aria-current="true"] { color: var(--color-text-strong); background: var(--color-surface-elevated); font-weight: 600; cursor: default; }
+.issue-place li span { min-width: 1.5rem; color: var(--color-text-muted); font-variant-numeric: tabular-nums; }
 
 .issue-detail-state {
   color: var(--color-text-strong);
@@ -6024,11 +6017,11 @@ a.gwt-hub__project:hover,
   align-items: center;
   text-decoration: none;
 }
-.issue-bridge-root .issue-list-shell { grid-template-columns: minmax(0, 1fr) minmax(240px, 28%); }
 
 /* SPEC #6476: keep phone tabs tappable and toolbar rows clear of each other. */
 @media (max-width: 600px) {
-  .issue-bridge-root .knowledge-state-filter button,
+  .issue-detail-tabs :is(.text-button, .task-talk__tabs button),
+  .issue-place li button,
   .issue-bridge-root .knowledge-row-actions button,
   .issue-bridge-root .knowledge-row-menu-item { min-height: 44px; }
   .issue-bridge-root .knowledge-row-menu > summary {
@@ -6039,26 +6032,30 @@ a.gwt-hub__project:hover,
   }
 }
 
-/* Side by side keeps the detail beside the agents, open or not. */
-.issue-bridge-root[data-preview-hidden="true"]:not([data-view-mode="split"]) .knowledge-detail-pane { display: none; }
 /* Issue #5321: selection preview. */
+/* The Issue of a task takes the place of the list, which keeps its scroll.
+   Side by side, it stands beside the terminals, open or not. */
 .issue-bridge-root { container-type: inline-size; }
 .issue-bridge-root .settings-issues-options:not([open]) { display: none; }
-.issue-bridge-root .issue-list-shell { grid-template-columns: minmax(0, 1fr) minmax(320px, 34%); }
-.issue-bridge-root[data-preview-hidden="true"]:not([data-view-mode="split"]) .issue-list-shell { grid-template-columns: minmax(0, 1fr); }
+.issue-bridge-root .issue-list-shell { grid-template-columns: minmax(0, 1fr); }
+.issue-bridge-root[data-view-mode="split"] .issue-list-shell { grid-template-columns: minmax(0, 1fr) minmax(320px, 34%); }
+.issue-bridge-root[data-preview-hidden="true"][data-view-mode="list"] .knowledge-detail-pane { display: none; }
+.issue-bridge-root[data-preview-hidden="false"][data-view-mode="list"] .knowledge-list-pane { visibility: hidden; }
 .issue-bridge-root .knowledge-list-pane { grid-area: 1 / 1; }
 .issue-bridge-root .modal-shell.issue-preview-shell {
-  grid-area: 1 / 2;
+  grid-area: 1 / 1;
   width: auto;
   max-height: none;
   padding: 0;
   gap: 0;
   overflow: hidden;
+  border: 0;
   border-radius: 0;
   box-shadow: none;
 }
-.issue-bridge-root .modal-header.issue-detail-tabs { align-items: center; }
-.issue-preview-close { margin-left: auto; }
+.issue-bridge-root[data-view-mode="split"] .modal-shell.issue-preview-shell { grid-area: 1 / 2; border-left: 1px solid var(--color-border); }
+.issue-bridge-root[data-view-mode="list"] .issue-preview-shell > :not(.issue-detail-tabs) { box-sizing: border-box; width: 100%; max-width: 980px; margin-inline: auto; }
+.issue-detail-tabs { justify-content: space-between; }
 .issue-preview-shell .knowledge-detail-title {
   display: block;
   -webkit-line-clamp: unset;
@@ -6067,22 +6064,17 @@ a.gwt-hub__project:hover,
   overflow-wrap: anywhere;
   white-space: normal;
 }
-@container (max-width: 1100px) {
-  .issue-bridge-root[data-view-mode="list"] .issue-list-shell { grid-template-columns: minmax(0, 1fr); }
-  .issue-bridge-root[data-view-mode="list"] .modal-shell.issue-preview-shell {
-    grid-area: 1 / 1;
-    justify-self: end;
-    width: min(460px, 85%);
-    z-index: 1;
-    box-shadow: var(--shadow-2);
-  }
-}
-/* On a phone the detail takes the whole list area; its close button leads back. */
+/* On a phone the detail takes the whole area side by side as well. */
 @container (max-width: 600px) {
-  .issue-bridge-root .issue-list-shell { grid-template-columns: minmax(0, 1fr); }
-  .issue-bridge-root .modal-shell.issue-preview-shell { grid-area: 1 / 1; width: 100%; z-index: 1; }
+  .issue-bridge-root[data-view-mode="split"] .issue-list-shell { grid-template-columns: minmax(0, 1fr); }
+  .issue-bridge-root .modal-shell.issue-preview-shell { grid-area: 1 / 1; z-index: 1; }
   .issue-bridge-root[data-preview-hidden="true"] .knowledge-detail-pane { display: none; }
-  .issue-bridge-root[data-view-mode="list"] .modal-shell.issue-preview-shell { width: 100%; }
+  /* The title, the buttons and the criteria take most of a phone, so the whole
+     Issue scrolls under its tabs, not the body alone. */
+  .issue-bridge-root .issue-preview-shell:has(> .issue-detail-body) { overflow: hidden auto; }
+  .issue-preview-shell:has(> .issue-detail-body) > * { flex: none; }
+  .issue-preview-shell > .issue-detail-tabs { position: sticky; top: 0; z-index: 1; background: inherit; }
+  .issue-preview-shell > .issue-detail-body { overflow: visible; }
 }
 /* /Issue #5321 */
 /* FR-049 / FR-050: failure, agents and ways out of one Issue's detail. */
@@ -6232,7 +6224,6 @@ button.project-specs__dependency:hover { border-color: var(--color-accent); colo
 .issue-edit-error { flex-basis: 100%; margin: 0; color: var(--color-state-blocked); font-size: var(--type-sm); overflow-wrap: anywhere; }
 .issue-close-confirm { display: grid; gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-md); font-size: var(--type-sm); }
 .issue-close-confirm > ul { margin: 0; padding-left: var(--space-4); color: var(--color-text); }
-.issue-detail-tabs { flex-shrink: 0; padding: var(--space-2); }
 .issue-detail-provenance { color: var(--color-text-muted); font-size: var(--type-xs); }
 
 /* Issue #7729 (SPEC #7007 N-2): priority, autonomous target and sessions of one Issue. */
