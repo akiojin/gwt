@@ -2,7 +2,7 @@
 id: pr-lifecycle-monitoring
 title: PR ライフサイクル監視 — 作成からマージまでの状態を PM が一元的に把握する
 area: core
-version: 5
+version: 6
 revision: 1
 status: current
 depends_on: []
@@ -64,7 +64,7 @@ Issue #3781 で PR ライフサイクル監視を PM の定型業務にしたが
 - **FR-003**: CI 状態は summary だけでなく individual state の集計（SUCCESS / FAILURE / SKIPPED / IN_PROGRESS の件数）を返す。同じ workflow の同じ名前の検査に、より新しい実行があるとき、古い CANCELLED は数えない。一覧・詳細・完了の確かめ・自動の配達の関門で同じ扱いにする。関門は、同じ名前の必須の検査が複数あるとき、1 つでも失敗か未完了なら通さない。
 - **FR-004**: `mergeable` が CONFLICTING の PR について、衝突ファイル一覧と base からの遅れコミット数を返す。
 - **FR-005**: `lifecycle` の `READY_TO_PROMOTE` は CI とレビュー等の条件を満たした Draft の分類とする。分類だけでマージ停止は解除されない。
-- **FR-006**: PM は停止目的の Draft を自動 Ready 化の対象から除外し、停止解除の明示指示を待つ。停止中でない `READY_TO_PROMOTE` の PR は、PM が `pr.ready` を実行する。
+- **FR-006**: PM は停止目的の Draft を自動 Ready 化の対象から除外し、停止解除の明示指示を待つ。停止中でない `READY_TO_PROMOTE` の PR は、PM が `pr.ready` を実行する。停止目的の Draft は、一度 Draft に戻され、その後に Ready へ戻っていない PR とする（GitHub の PR の履歴で、最後の切り替えが Draft への変更であること）。`pr.list` はその PR を `READY_TO_PROMOTE` にせず、`ready_to_promote_blocker` に `held_as_draft` を返す。まだ読めていないときは `draft_hold_unknown` とし、停止していないとは見なさない。解除は、人が GitHub で Ready にするか、PM にそう頼むことである。最初から Draft で作られた PR でも、本文、コメント、オーナーの言葉に止める意図があれば、PM は同じに扱う。
 - **FR-007**: conflict 解消と PR の close は PM の自動処置に含めない。分類と根拠を添えた提案までとし、実行はユーザー裁定後とする。
 - **FR-008**: 提案フォーマットを定める。最低限「PR 番号 / owner Issue / 停滞日数 / 衝突ファイル数 / 遅れコミット数 / 推奨」を含める。
 - **FR-5735**: （Issue #5735: PR inventory freshness）Live inventory uses the current open PR set and excludes rows explicitly marked MERGED/CLOSED. Cached rows lacking a state remain compatible. A budget-throttled snapshot is visibly stale on every row, cannot recommend an executable owner relaunch or PR mutation, and cannot establish that a branch has no open PR. Stale reads do not advance lifecycle history. TTL reuse and existing GitHub budget limits remain unchanged.
@@ -77,7 +77,7 @@ Issue #3781 で PR ライフサイクル監視を PM の定型業務にしたが
 - **AC-004**: `mergeable` が CONFLICTING の PR について、衝突ファイル一覧と base からの遅れコミット数を返す（検証方法：原典 AC-4）。
 - **AC-005**: 衝突計測は CONFLICTING の PR にのみ実行され、GitHub API リクエストを消費しない（検証方法：原典 AC-5）。
 - **AC-006**: `lifecycle` に `READY_TO_PROMOTE`（Draft かつ FAILURE 0 かつ IN_PROGRESS 0 かつ CodeRabbit 完了 かつ unresolved thread 0）が追加される（検証方法：原典 AC-6）。
-- **AC-007**: 同じ全緑の Draft でも、停止中は PM が `pr.ready` を実行せず、明示解除後は最新の head が AC-006・AC-012 を満たす場合にのみ実行する（検証方法：`pm_guidance.rs` と parity テストで停止中、解除後の成功、解除後のチェック失敗を比較する）。
+- **AC-007**: 同じ全緑の Draft でも、停止中は PM が `pr.ready` を実行せず、明示解除後は最新の head が AC-006・AC-012 を満たす場合にのみ実行する（検証方法：`pm_guidance.rs` と parity テストで停止中、解除後の成功、解除後のチェック失敗を比較する）。停止中の PR の行は、`default_action_operation` を持たない。Ready にする条件が 1 つでも残る Draft の行も同じである（検証方法：`pr_status.rs` の自動テスト）。
 - **AC-008**: PM 契約に PR を close する operation を追加しない（検証方法：原典 AC-8）。
 - **AC-009**: 提案フォーマット（PR 番号 / owner Issue / 停滞日数 / 衝突ファイル数 / 遅れコミット数 / 推奨）が定義され parity テストで固定される（検証方法：原典 AC-9）。
 - **AC-010**: `pr.list` の毎周回リクエスト数が本修正の前後で増えていない（検証方法：原典 AC-10）。
@@ -127,3 +127,4 @@ Issue #3781 で PR ライフサイクル監視を PM の定型業務にしたが
 - v3 r1（2026-12-17）：akiojin 名義の PR 作成時に auto-merge を有効化し、停止目的の Draft は明示解除まで自動 Ready 化から除外する（FR-005・FR-006、AC-007・AC-012・AC-013）。
 - v4 r1（2026-12-25、#3835）：意味変更。FR-003 に、取り消された古い検査と、同じ名前の検査が複数あるときの扱いを加えた。場所ごとに扱いが違い、置き換えられた古い実行だけで CI の失敗と見ていたためである。
 - v5 r1（2026-12-26、#3835）：意味変更。PR の作成時に agent が auto-merge を有効化する決まりを外した。マージを各リポジトリの CI と保護規則に委ねる決まり（issue-monitor-autonomous-mode の FR-018）と逆だったためである。
+- v6 r1（2026-12-27、#3835）：意味変更。FR-006・AC-007 に、停止目的の Draft の見分け方と、`pr.list` の返し方を書いた。実装には見分ける手段が無く、人がマージを止めるために Draft へ戻した PR も、検査が通ると PM が Ready にしていた。条件が残る Draft の既定の動きが `pr.ready` だった所も直した。

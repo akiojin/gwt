@@ -2,7 +2,7 @@
 id: docker-devcontainer-ui
 title: Docker/DevContainer UI — 検出・進捗・サービス選択・ポート競合解決
 area: workspace
-version: 5
+version: 6
 revision: 1
 status: current
 depends_on: []
@@ -117,7 +117,7 @@ gwt は Docker / DevContainer を備えたプロジェクトで、コンテナ�
 - **FR-015**: Docker runtime launch が失敗した場合、Docker Progress overlay は自動で閉じ、Error overlay のみを primary error surface とする。
 - **FR-016**: Docker runtime launch の `docker compose up -d <service>` は stdout/stderr を行単位で capture し、build/start 中に `~/.gwt/logs/gwt.log.*` と Logs タブへ逐次出力する。各行は toast / error overlay へ昇格させない。
 - **FR-017**: Launch Agent Wizard は Docker runtime を選択したとき、Docker status が未解決なら `Connect or start then launch` を提示し、Launch preparation で service state を解決して `Connect` / `Start` を正規化する。明示 refresh 等で Compose service の current state (`running` / `stopped-exited` / `not-found`) が既知の場合のみ、`DockerLifecycle` step は state ごとに有効な選択肢だけを提示する。
-- **FR-018**: Docker lifecycle intent は launch 1 回分の一時状態として扱い、`Connect` / `Start` / `Restart` / `Recreate` / `CreateAndStart` を launch 前処理へ渡すが、quick start と session metadata には保存しない。
+- **FR-018**: Docker lifecycle intent は launch 1 回分の一時状態として扱い、`Connect` / `Start` / `Restart` / `Recreate` / `CreateAndStart` を launch 前処理へ渡すが、quick start と session metadata には保存しない。（v6 で明記、2026-12-27：残さないのは、その 1 回だけの `Restart` と `Recreate` である。会話の続き、元に戻す起動、手で始める画面の初期値では `Connect` として扱い、動いている service にはそのままつなぎ、止まっている service は始める。同じコンテナで動くほかの担当を、知らせずに止めないためである。前の gwt が `Restart` / `Recreate` を書いた session も、読むときに同じに扱う。プロジェクトの設定で人が決めた、いつもの始め方（#4777）は、1 回だけの指示ではないので対象外とする）
 - **FR-019**: `Recreate then launch` は `docker compose up -d --force-recreate <service>` を意味し、named volume を削除せず、`down` や `--build` を暗黙実行しない。
 - **FR-020**: Docker runtime session の終了時に gwt は Compose service を自動停止しない。running service は project/service scoped に再利用され、次回 launch で `Connect only` を選べる。
 - **FR-021**: Branch Detail の Docker controls は raw container ID ではなく Compose service を操作対象とし、state-aware な `Start` / `Stop` / `Restart` / `Recreate` を実行できる。（読み替え、2026-12-25：「Branch Detail」は旧い端末画面の名前である。操作の対象を Compose service とする定めは、いまの画面にも当てはまる）
@@ -154,7 +154,7 @@ gwt は Docker / DevContainer を備えたプロジェクトで、コンテナ�
 - **AC-010**: Docker runtime launch failure 後は Docker Progress overlay が閉じ、`Docker Status: Failed` が残り続けない（原典 SC-010）。
 - **AC-011**: stopped な Compose service への Docker runtime launch 中に `docker compose up -d <service>` が build/start 出力を返した場合、その行が Logs タブと `~/.gwt/logs/gwt.log.*` に逐次現れ、`BuildingImage` 停止中でも実際の進行内容を確認できる（原典 SC-011）。
 - **AC-012**: Docker runtime の Launch Agent Wizard は初期表示で Docker CLI / daemon / `docker compose ps` を待たず、service state が unknown の場合は `Connect or start then launch` を提示する。service state が既知の場合は `running` では `Connect/Restart/Recreate`、`stopped-exited` では `Start/Recreate`、`not-found` では `Create and start` のみを提示する（原典 SC-012）。
-- **AC-013**: Docker lifecycle choice は quick start / session metadata に残らず、resume 後に危険な `Restart` / `Recreate` が自動再適用されない（原典 SC-013）。
+- **AC-013**: Docker lifecycle choice は quick start / session metadata に残らず、resume 後に危険な `Restart` / `Recreate` が自動再適用されない（原典 SC-013）。（v6 で確かめ方を明記：`Restart` と `Recreate` で始めた session と、それを書いた前の gwt の記録の両方から続けて、`Connect` になり、Docker と service の選びは残ることを自動テストで見る）
 - **AC-014**: running な Compose service への Docker runtime launch で `Restart` / `Recreate` を選ぶと、それぞれ restart / force-recreate の後に `docker compose exec` が実行される（原典 SC-014）。
 - **AC-015**: Docker runtime session を閉じても Compose service は継続稼働し、次回 launch で `Connect only` を選べる（原典 SC-015）。
 - **AC-016**: Branch Detail の Docker controls は Compose service 単位で `Start` / `Stop` / `Restart` / `Recreate` を実行し、状態表示と選択ヒントが service model に揃っている（原典 SC-016）。
@@ -204,3 +204,4 @@ gwt は Docker / DevContainer を備えたプロジェクトで、コンテナ�
 - v2 r1（2026-12-08、#8149）：原典（Issue #1936 のコメント 4223944154）と箇条単位で照合し、仕様に無かった Issue #4236 節・Issue #3920 節の成功基準 2 件を AC-028・AC-029 として足し、対象外から落ちていた 3 項目（heal_loop descriptor race、profraw 破損、既存 runtime-kind fixture の独立 ready flake）を補った。差し替え 0 件。
 - v3 r1（2026-12-25、#8149）：意味変更。ポートの付け替えを、画面での選択から起動のときの自動の割り当てへ改めた（FR-029・AC-030。冒頭の差異注記の「production から呼ばれていない」は当時の記録で、いまは Issue #3032 の修正で使われている）。FR-004・FR-021 に旧い端末画面の読み替えを、FR-028・AC-027 に担当ごとの指定の廃止を明記した。
 - v4 r1（2026-12-25、#1936）：意味変更。シェルの起動が、running のコンテナに届かない上書きファイルを書かないことを FR-008 に加えた。以前は、先にシェルを開くと上書きファイルだけができ、次のエージェントの起動が「変わっていない」と見て、gwtd の無いコンテナで始まっていた。
+- v6 r1（2026-12-27、#1936）：意味変更。FR-018・AC-013 に、`Restart` と `Recreate` を次の起動へ残さないことと、前の gwt の記録の扱いを明記した。実装は選びを session に保存し、続きの起動でそのまま繰り返していた。
