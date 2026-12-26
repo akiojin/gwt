@@ -3786,6 +3786,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         openHome: () => window.location.assign(HUB_URL_PATH),
         openChat: () => openSurface("chat"),
         openDecisions: () => openSurface("needs"),
+        openAccounts: () => openExecutionEnvironments(),
         askProjectManager: issue => projectChat?.ask(issue),
         openTheme: number => {
           // The screen first: a heading on a hidden one cannot take the focus.

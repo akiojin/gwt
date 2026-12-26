@@ -8543,6 +8543,7 @@ var import_explained = require("src/components/explained.js");
 var import_MarkdownTree = require("src/hosts/MarkdownTree.jsx");
 var import_focus = require("src/hosts/focus.js");
 var import_useDraft = require("src/hosts/useDraft.js");
+var import_ProjectAutonomy = require("src/surfaces/ProjectAutonomy.jsx");
 var import_TaskConversation = require("src/surfaces/TaskConversation.jsx");
 function CompactButton({ action, primary = false, children, ...rest }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: `wizard-button is-compact${primary ? " primary" : ""}`, "data-action": action, ...rest, children });
@@ -8983,11 +8984,20 @@ function Body({ view, actions }) {
   ] });
 }
 const withIssueLinks = (text, open) => text.split(/(#\d+)/).map((part, index) => index % 2 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", onClick: () => open(Number(part.slice(1))), children: part }, index) : part);
+function WayOut({ help, autonomy, actions }) {
+  if (help.kind === "run") return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "issue-place__run", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_ProjectAutonomy.ProjectAutonomy, { ...autonomy, switchLabel: "Run automatically" }),
+    "Run automatically"
+  ] });
+  if (help.kind === "link") return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { className: "wizard-button is-compact", "data-action": "open-branch-settings", href: help.href, target: "_blank", rel: "noopener noreferrer", children: help.label });
+  return help.kind === "ask" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CompactButton, { action: "ask-for-criteria", onClick: actions.askForCriteria, children: help.label }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CompactButton, { action: `way-out-${help.go}`, onClick: () => actions.helpWith(help), children: help.label });
+}
 function Place({ place, actions }) {
+  const helps = place.waits.map((wait) => wait.help).filter((help, index, all) => help && all.findIndex((item) => item?.label === help.label && item?.kind === help.kind) === index);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "issue-place", "aria-label": "Where this task stands", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h4", { children: place.title }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "issue-detail-wait", role: "status", children: place.waits.map((wait) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: withIssueLinks(wait, actions.openIssue) }, wait)) }),
-    place.help && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "issue-place__help", children: place.help.kind === "ask" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CompactButton, { action: "ask-for-criteria", onClick: actions.askForCriteria, children: place.help.label }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { className: "wizard-button is-compact", "data-action": "open-branch-settings", href: place.help.href, target: "_blank", rel: "noopener noreferrer", children: place.help.label }) }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "issue-detail-wait", role: "status", children: place.waits.map((wait) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: withIssueLinks(wait.text, actions.openIssue) }, wait.text)) }),
+    helps.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "issue-place__help", children: helps.map((help) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(WayOut, { help, autonomy: place.autonomy, actions }, help.kind ?? help.go)) }),
     place.near.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ol", { children: place.near.map(({ number, title, position, current }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", "data-near-task": number, "aria-current": current ? "true" : void 0, disabled: current, onClick: () => actions.openIssue(number), children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: position }),
       `#${number} ${title}`

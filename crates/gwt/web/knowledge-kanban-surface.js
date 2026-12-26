@@ -5,7 +5,7 @@ import { cleanupBlockedTitle, closeBlockedText } from "./issue-other-surface.js"
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, createIslandContainer, focusElement, mountIsland, placeIslandContainer, projectAutonomyState } from "./react/islands.js";
 import { createFinishedWork, finishedView, resultsView } from "./finished-work.js";
-import { givenUp, startWaitLabel, startWaitsOf, stuckView, unheardView, waitsForAnswer } from "./monitor-issues.js";
+import { givenUp, startWaitHelp, startWaitLabel, startWaitsOf, stuckView, unheardView, waitsForAnswer } from "./monitor-issues.js";
 import { decisionWaitsView } from "./project-page-metadata.js";
 import { createStartNotes } from "./start-notes.js";
 import { createIssueTalk } from "./issue-talk.js";
@@ -236,10 +236,11 @@ export function issueQueueColumn(entry, work = null, localLive = false) {
 function issueWaitReason({ entry, state, status, counts, at = value => value }) {
   const github = Object.values(status?.github_budget || {}).filter(resource => resource?.throttled === true)
     .map(resource => resource.backoff_until).filter(Boolean).sort().at(-1);
-  const project = text => ({ scope: "project", text });
+  // `code` is the scheduler's name of the same reason, where it has one.
+  const project = (text, code = "") => ({ scope: "project", text, code });
   if (status?.drain) return project("The project is stopping. Agents finish their work, and nothing new starts.");
-  if (state === "disabled" && status?.enabled !== true) return project("The project is stopped. Start it, and the queue goes on from the top.");
-  if (state === "auth_required") return project("An AI tool needs you to sign in again. The queue goes on after that.");
+  if (state === "disabled" && status?.enabled !== true) return project("The project is stopped. Start it, and the queue goes on from the top.", "auto_start_stopped");
+  if (state === "auth_required") return project("An AI tool needs you to sign in again. The queue goes on after that.", "tool_sign_in");
   if (state === "update_drain") return project("gwt is getting ready to update. The queue goes on after the update.");
   if (state === "github_budget_hold") {
     return project(github ? `GitHub's request limit is reached. The queue goes on ${at(github)}.`
@@ -247,16 +248,16 @@ function issueWaitReason({ entry, state, status, counts, at = value => value }) 
   }
   if (state === "quota_hold") {
     const { provider, reset_at: until } = status?.quota_hold ?? {};
-    return project(`The AI tool's limit is reached. The queue goes on ${until ? at(until) : "when it resets"}.${freeResetHint({ provider, until })}`);
+    return project(`The AI tool's limit is reached. The queue goes on ${until ? at(until) : "when it resets"}.${freeResetHint({ provider, until })}`, "usage_limit");
   }
-  if (state === "settings_required") return project("No account on this computer can work on tasks yet. Add one in Tools and accounts, then turn this off and on again.");
+  if (state === "settings_required") return project("No account on this computer can work on tasks yet. Add one in Tools and accounts, then turn this off and on again.", "settings_missing");
   if (state === "error") return project("The last check of the queue failed. gwt tries again by itself.");
   if (entry?.monitor_state === "not_ready") {
     return { scope: "issue", text: startWaitLabel(startWaitsOf(entry)[0]) || String(entry.exclusion_reason || entry.error_message || "").trim()
       || "The issue has no acceptance criteria or plan yet. It starts once they are written." };
   }
   if (counts?.maxActive > 0 && counts.active >= counts.maxActive) {
-    return project(`All ${counts.maxActive} places are in use. The next issue starts when one of them finishes.`);
+    return project(`All ${counts.maxActive} places are in use. The next issue starts when one of them finishes.`, "slots_full");
   }
   return null;
 }
@@ -834,6 +835,8 @@ export function createKnowledgeKanbanSurface({
   openHome = () => {},
   openChat = () => openHome(),
   openDecisions = () => {},
+  // Tools and accounts, where the accounts that work on tasks are kept.
+  openAccounts = () => {},
   askProjectManager = () => {},
   openTheme = () => {},
   // Opens the task of an issue; false when nobody worked on it yet, which is
@@ -3049,20 +3052,24 @@ export function createKnowledgeKanbanSurface({
       }
 
       // Everything that holds a queued task, or what comes next when nothing
-      // does (scheduler FR-072). Gates the row has no code for come first.
+      // does (scheduler FR-072), each with its way out. Gates the row has no
+      // code for come first.
       function issuePlaceWaits(entry, next) {
-        const waits = startWaitsOf(entry), held = queuedIssueWaitReason(entry)?.text;
-        if (!waits.length) return [held || next];
-        const drain = schedulerModel.read().status?.drain ? held : "";
-        return [...new Set([drain, ...waits.map(wait => wait.code === "not_ready" && wait.detail
-          ? `${startWaitLabel(wait)} ${wait.detail}` : startWaitLabel(wait))])].filter(Boolean);
+        const waits = startWaitsOf(entry), held = queuedIssueWaitReason(entry);
+        if (!waits.length) return [{ text: held?.text || next, help: startWaitHelp({ code: held?.code }) }];
+        const drain = schedulerModel.read().status?.drain && held ? [{ text: held.text, help: null }] : [];
+        return [...drain, ...waits.map(wait => ({ help: startWaitHelp(wait),
+          text: wait.code === "not_ready" && wait.detail ? `${startWaitLabel(wait)} ${wait.detail}` : startWaitLabel(wait) }))]
+          .filter(({ text }, index, all) => text && all.findIndex(item => item.text === text) === index);
       }
 
-      // What a person can do about a reason that does not lift by itself.
-      function issuePlaceHelp(entry) {
-        const waits = startWaitsOf(entry), protection = waits.find(wait => wait.code === "branch_protection" && wait.link);
-        if (waits.some(wait => wait.code === "criteria_missing")) return { kind: "ask", label: "Ask the PM to write it" };
-        return protection ? { kind: "link", label: "Open the branch settings on GitHub", href: protection.link } : null;
+      function helpWithWait(windowId, state, number, { go, message }) {
+        const settings = section => document.dispatchEvent(new document.defaultView.CustomEvent("settings:open", { detail: { section } }));
+        if (go === "queue") changeQueueOfTask(windowId, state, number, message);
+        else if (go === "limits") settings("issues");
+        else if (go === "github") settings("general");
+        else if (go === "accounts") openAccounts();
+        else if (go === "decisions") openDecisions();
       }
 
       // Where a task that did not begin stands: its turn, why it waits, and the
@@ -3073,12 +3080,12 @@ export function createKnowledgeKanbanSurface({
         if (group === "active") return null;
         if (!queue) {
           return group === "backlog"
-            ? { title: "Not in the queue yet", waits: ["The PM decides when it joins the queue. If it is urgent, add it here."], near: [] } : null;
+            ? { title: "Not in the queue yet", waits: [{ text: "The PM decides when it joins the queue. If it is urgent, add it here.", help: null }], near: [] } : null;
         }
         const queued = canonicalQueuedKnowledgeEntries(state), first = queue.index === 0;
         const from = Math.max(0, Math.min(queue.index - 1, queued.length - 3));
         return {
-          help: issuePlaceHelp(entry),
+          autonomy: projectAutonomy(),
           title: first ? "Next to start" : `${queue.index + 1} in line to start`,
           waits: issuePlaceWaits(entry, first ? "It starts as soon as a place is free."
             : "It starts once the tasks before it have started and a place is free."),
@@ -3149,6 +3156,7 @@ export function createKnowledgeKanbanSurface({
           askPm: () => askProjectManager({ number: number(), title: drawing.context.entry.title }),
           askForCriteria: () => askProjectManager({ number: number(), title: drawing.context.entry.title,
             request: "Please write what counts as done for this task." }),
+          helpWith: help => helpWithWait(windowId, state(), number(), help),
           openTheme: theme => openTheme(theme),
           openIssue: issue => openTask(issue) || requestKnowledgeDetail(windowId, "issue", issue),
           openTask: tab => openTask(number(), { terminal: tab === "terminal" }),

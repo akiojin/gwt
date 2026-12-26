@@ -5,6 +5,7 @@ import { explainedProps } from "../components/explained.js";
 import { MarkdownTree } from "../hosts/MarkdownTree.jsx";
 import { goToSection } from "../hosts/focus.js";
 import { useDraft } from "../hosts/useDraft.js";
+import { ProjectAutonomy } from "./ProjectAutonomy.jsx";
 import { Answered, Item, Question, Stop, StopState } from "./TaskConversation.jsx";
 
 // The Issue of one task, in the place of the list: one issue, and what can be done with it. The
@@ -389,13 +390,21 @@ function Body({ view, actions }) {
 const withIssueLinks = (text, open) => text.split(/(#\d+)/).map((part, index) => index % 2
   ? <button key={index} type="button" className="text-button" onClick={() => open(Number(part.slice(1)))}>{part}</button> : part);
 
+// The switch of the Tasks list, with the same question before it starts.
+function WayOut({ help, autonomy, actions }) {
+  if (help.kind === "run") return <span className="issue-place__run"><ProjectAutonomy {...autonomy} switchLabel="Run automatically" />Run automatically</span>;
+  if (help.kind === "link") return <a className="wizard-button is-compact" data-action="open-branch-settings" href={help.href} target="_blank" rel="noopener noreferrer">{help.label}</a>;
+  return help.kind === "ask" ? <CompactButton action="ask-for-criteria" onClick={actions.askForCriteria}>{help.label}</CompactButton>
+    : <CompactButton action={`way-out-${help.go}`} onClick={() => actions.helpWith(help)}>{help.label}</CompactButton>;
+}
+
 function Place({ place, actions }) {
+  // Two reasons can lead to the same place.
+  const helps = place.waits.map(wait => wait.help).filter((help, index, all) => help && all.findIndex(item => item?.label === help.label && item?.kind === help.kind) === index);
   return <section className="issue-place" aria-label="Where this task stands">
     <h4>{place.title}</h4>
-    <div className="issue-detail-wait" role="status">{place.waits.map(wait => <p key={wait}>{withIssueLinks(wait, actions.openIssue)}</p>)}</div>
-    {place.help && <div className="issue-place__help">{place.help.kind === "ask"
-      ? <CompactButton action="ask-for-criteria" onClick={actions.askForCriteria}>{place.help.label}</CompactButton>
-      : <a className="wizard-button is-compact" data-action="open-branch-settings" href={place.help.href} target="_blank" rel="noopener noreferrer">{place.help.label}</a>}</div>}
+    <div className="issue-detail-wait" role="status">{place.waits.map(wait => <p key={wait.text}>{withIssueLinks(wait.text, actions.openIssue)}</p>)}</div>
+    {helps.length > 0 && <div className="issue-place__help">{helps.map(help => <WayOut key={help.kind ?? help.go} help={help} autonomy={place.autonomy} actions={actions} />)}</div>}
     {place.near.length > 0 && <ol>{place.near.map(({ number, title, position, current }) => <li key={number}>
       <button type="button" data-near-task={number} aria-current={current ? "true" : undefined} disabled={current} onClick={() => actions.openIssue(number)}>
         <span>{position}</span>{`#${number} ${title}`}</button></li>)}</ol>}

@@ -421,6 +421,33 @@ test("after gwt was opened again, the list begins with the tasks that did not go
   assert.equal(box(), null);
 });
 
+test("each reason a task waits has its way out beside it, where gwt has one (FR-077)", async t => {
+  const went = [], running = [];
+  const page = await mount({ surface: { openAccounts: () => went.push("accounts"), openDecisions: () => went.push("needs"),
+    projectAutonomy: () => ({ autonomy: { monitor_enabled: false, pm_paused: true, active_agents: 0 }, onSetRunning: value => running.push(value) }) } });
+  t.after(page.close);
+  document.addEventListener("settings:open", event => went.push(event.detail.section));
+  page.surface.applySchedulerStatus({ enabled: true, state: "active", active_count: 0, max_active_agents: 2, terminal_queue: [{ number: 1 }] });
+  const show = (...codes) => {
+    const entry = { ...issue(1, "queued"), start_waits: codes.map(code => ({ code, message: `Because of ${code}.`, detail: code === "queued_under_other_name" ? "old-mac" : undefined })) };
+    page.show([entry]);
+    page.openDetail(entry);
+    return [...page.body.querySelectorAll(".issue-place__help button")];
+  };
+  assert.deepEqual(show("retry_later", "github_limit", "memory_low"), [], "what lifts by itself has no button");
+  assert.deepEqual(show("tool_sign_in", "settings_missing", "slots_full").map(button => button.textContent), ["Open Tools and accounts", "Change how many work at once"]);
+  for (const code of ["usage_limit", "first_order", "github_sign_in", "slots_full"]) show(code)[0].click();
+  assert.deepEqual(went, ["accounts", "needs", "general", "issues"]);
+  show("queued_under_other_name")[0].click();
+  assert.deepEqual(page.sent.findLast(message => message.kind.startsWith("issue_monitor_queue")), { kind: "issue_monitor_queue_adopt", terminal: "old-mac" });
+  page.surface.applySchedulerQueueResult({ operation: "adopt", issue_numbers: [] });
+  assert.match(page.body.querySelector(".knowledge-detail-pane .issue-queue-feedback").textContent, /in this computer's queue now/);
+  const [button] = show("auto_start_stopped");
+  assert.equal(button.getAttribute("aria-label"), "Run automatically");
+  button.click();
+  assert.deepEqual(running, [true]);
+});
+
 test("a project without issues says how work starts and leads to Home", async t => {
   let home = 0;
   const page = await mount({ surface: { openHome: () => { home += 1; } } });

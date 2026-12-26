@@ -1450,7 +1450,8 @@ body {
 .issue-start-note__form { margin-top: var(--space-2); }
 .issue-record { display: grid; flex: none; gap: var(--space-2); padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--color-border); font-size: var(--type-sm); }
 .issue-record h4 { margin: 0; color: var(--color-text-strong); font: inherit; font-weight: 600; }
-.issue-place__help { justify-self: start; }
+.issue-place__help { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
+.issue-place__run { display: inline-flex; align-items: center; gap: var(--space-2); }
 .issue-detail-wait { display: grid; gap: var(--space-1); }
 .issue-place h4 { color: var(--color-text-strong); font: inherit; font-weight: 600; }
 .issue-place .text-button { font-size: inherit; }
