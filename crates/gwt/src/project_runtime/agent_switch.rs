@@ -120,6 +120,7 @@ fn ask_seats_of_a_stopping_project(root: &Path, sessions: &Path) -> io::Result<(
             project_deadline_ms: prefs.stop_deadline_ms,
             by: None,
             next: gwt::scheduler::TaskStopNext::Hold,
+            renews: false,
         };
         if let Err(error) =
             gwt::scheduler::request_save_before_stop(root, sessions, issue_number, stop)
@@ -259,6 +260,11 @@ fn checkpoint_prompt(intent: &AgentSwitchIntent) -> String {
     let operation = &intent.request.operation_id;
     let source = intent.source.assignment.issue_number.unwrap_or_default();
     let (purpose, resume, next_issue) = match intent.request.target_issue_number {
+        _ if intent.stop.as_ref().is_some_and(|stop| stop.renews) => (
+            "before gwt goes on with it in a new conversation, because this one is nearly full. Begin no other piece of work".into(),
+            " Pass no resume_condition. Before you save, run handover.save once with params.decisions, params.disputes, params.state and params.unfinished for the next conversation, unless you did so and nothing changed since.",
+            "another Issue".into(),
+        ),
         _ if intent.stop.is_some() => (
             "before this seat ends. Finish the piece of work you are on now and begin no other; the Issue itself goes on later".into(),
             " Pass no resume_condition.",

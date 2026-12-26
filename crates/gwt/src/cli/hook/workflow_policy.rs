@@ -506,6 +506,7 @@ const TRUSTED_STATE_FILE_NAMES: &[&str] = &[
     "intake-outcome.json",
     "action-obligations.json",
     "action-obligation-revival.json",
+    "obligation-suspension.json",
 ];
 
 fn evaluate_trusted_state_write_guard(event: &HookEvent) -> Result<HookOutput, HookError> {
@@ -1823,6 +1824,7 @@ mod tests {
             ".gwt/skill-state/intake-outcome.json",
             ".gwt/skill-state/action-obligations.json",
             ".gwt/skill-state/action-obligation-revival.json",
+            ".gwt/skill-state/obligation-suspension.json",
         ] {
             let event = HookEvent {
                 tool_name: Some("Edit".to_string()),

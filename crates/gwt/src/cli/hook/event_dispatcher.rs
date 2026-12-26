@@ -143,6 +143,16 @@ fn handle_with_observation(
         });
         append_boundary_advisory(output, event, advisory)
     });
+    let result = result.map(|output| {
+        let advisory = matches!(event, "UserPromptSubmit" | "PreToolUse")
+            .then(|| {
+                run_value(event, "conversation-renewal", || {
+                    crate::conversation_renewal::look(event, input, current_session)
+                })
+            })
+            .flatten();
+        append_boundary_advisory(output, event, advisory)
+    });
     // Issue #7730: start the user's registered scripts once gwt's own handling
     // let the event through. A Stop that gwt blocks is not a stop.
     if matches!(&result, Ok(output) if !matches!(output, HookOutput::StopBlock { .. })) {
@@ -802,6 +812,11 @@ fn handle_stop(
     // What the person asked in this turn waits for the PM by itself.
     run_value(event, "pm-request-intake", || {
         super::pm_request_intake::settle(IntentBoundaryEvent::Stop, worktree_root, current_session)
+    });
+    // Before the checks: a full conversation that ends its turn now is not
+    // held for work that goes on in the next one.
+    run_value(event, "conversation-renewal", || {
+        crate::conversation_renewal::look(event, input, current_session)
     });
     // Every check runs once and one response names everything that holds this
     // Stop, so settling one reason never uncovers the next one.
@@ -3993,6 +4008,7 @@ mod tests {
             worktree.path(),
             "build-spec",
             &gwt_core::skill_state::SkillState {
+                conversation_id: None,
                 start_evidence: None,
                 active: true,
                 owner_spec: Some(7),

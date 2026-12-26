@@ -318,6 +318,7 @@ pub(super) fn dispatch_input<E: CliEnv>(
             }
             if code != 0 {
                 attach_error_metadata(&mut payload, None);
+                note_soft_failure(env, input, &operation, &mut payload);
             }
             attach_project_store(&mut payload);
             if let Err(err) = write_dispatch_response(env, &mut captured, &payload) {
@@ -374,6 +375,7 @@ pub(super) fn dispatch_input<E: CliEnv>(
                     .expect("operation refusal metadata must serialize");
             }
             attach_error_metadata(&mut payload, Some(&failure.error));
+            note_soft_failure(env, input, &operation, &mut payload);
             attach_project_store(&mut payload);
             if let Err(err) = write_dispatch_response(env, &mut captured, &payload) {
                 return report_undelivered_response(env, prog, &operation, &err);
@@ -394,6 +396,26 @@ pub(super) fn dispatch_input<E: CliEnv>(
             1
         }
     }
+}
+
+/// Issue #3393: count an outage that keeps an obligation from being settled.
+fn note_soft_failure<E: CliEnv>(env: &E, input: &str, operation: &str, payload: &mut Value) {
+    let target = serde_json::from_str::<Value>(input)
+        .ok()
+        .and_then(|request| {
+            let params = request.get("params")?;
+            Some(["number", "section", "head", "base"].map(|name| params[name].to_string()))
+        })
+        .unwrap_or_default()
+        .join(" ");
+    let session = gwt_core::env::var(GWT_SESSION_ID_ENV).ok();
+    super::obligation_suspension::note_failure(
+        env.repo_path(),
+        session.as_deref(),
+        operation,
+        &target,
+        payload,
+    );
 }
 
 /// Stable categories come from typed failures, never human-message matching.

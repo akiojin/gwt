@@ -32073,6 +32073,7 @@ mod tests {
                 repo,
                 crate::cli::build::SKILL_NAME,
                 &gwt_core::skill_state::SkillState {
+                    conversation_id: None,
                     active,
                     start_evidence: None,
                     owner_spec,
@@ -40455,6 +40456,7 @@ exit 1
                 dir.path(),
                 "build-spec",
                 &gwt_core::skill_state::SkillState {
+                    conversation_id: None,
                     start_evidence: None,
                     active: true,
                     owner_spec: Some(999),
@@ -40479,6 +40481,7 @@ exit 1
                 dir.path(),
                 "build-spec",
                 &gwt_core::skill_state::SkillState {
+                    conversation_id: None,
                     start_evidence: None,
                     active: true,
                     owner_spec: Some(3248),
@@ -40502,6 +40505,7 @@ exit 1
                 dir.path(),
                 "build-spec",
                 &gwt_core::skill_state::SkillState {
+                    conversation_id: None,
                     start_evidence: None,
                     active: true,
                     owner_spec: Some(3248),

@@ -231,16 +231,17 @@ fn format_discussion_entry(
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let origin_session = origin_session
-        .map(|id| {
-            format!(
-                "{field}: {id}\n",
-                field = crate::discussion_resume::ORIGIN_SESSION_FIELD
-            )
-        })
-        .unwrap_or_default();
+    let stamp =
+        |field: &str, id: Option<&str>| id.map(|id| format!("{field}: {id}\n")).unwrap_or_default();
+    let origin = stamp(
+        crate::discussion_resume::ORIGIN_SESSION_FIELD,
+        origin_session,
+    ) + &stamp(
+        crate::discussion_resume::ORIGIN_CONVERSATION_FIELD,
+        gwt_agent::ambient_conversation_id().as_deref(),
+    );
     format!(
-        "## {date} — {title}\n\nStatus: {status}\n{origin_session}Topics: {topics}\nRelated SPECs: {related_specs}\nRelated Works: {related_works}\nPromoted To: {promoted_to}\n\nSummary:\n{summary}\n\nDecisions:\n{decisions}\n\nOpen Questions:\n{open_questions}\n\nNext:\n{next}\n",
+        "## {date} — {title}\n\nStatus: {status}\n{origin}Topics: {topics}\nRelated SPECs: {related_specs}\nRelated Works: {related_works}\nPromoted To: {promoted_to}\n\nSummary:\n{summary}\n\nDecisions:\n{decisions}\n\nOpen Questions:\n{open_questions}\n\nNext:\n{next}\n",
         title = update.title,
         status = update.status,
         topics = update.topics.join(", "),
