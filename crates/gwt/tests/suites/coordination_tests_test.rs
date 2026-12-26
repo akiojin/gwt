@@ -20,15 +20,15 @@ mod board_cli_test;
 mod board_reminder_hook_test;
 #[path = "../close_work_protocol_test.rs"]
 mod close_work_protocol_test;
-#[path = "../issue_monitor_branch_prune_test.rs"]
-mod issue_monitor_branch_prune_test;
-#[path = "../issue_monitor_protocol_test.rs"]
-mod issue_monitor_protocol_test;
-#[path = "../issue_monitor_stop_ipc_test.rs"]
-mod issue_monitor_stop_ipc_test;
-#[path = "../issue_monitor_test.rs"]
-mod issue_monitor_test;
 #[path = "../managed_launch_lifecycle_e2e.rs"]
 mod managed_launch_lifecycle_e2e;
+#[path = "../scheduler_branch_prune_test.rs"]
+mod scheduler_branch_prune_test;
+#[path = "../scheduler_protocol_test.rs"]
+mod scheduler_protocol_test;
+#[path = "../scheduler_stop_ipc_test.rs"]
+mod scheduler_stop_ipc_test;
+#[path = "../scheduler_test.rs"]
+mod scheduler_test;
 #[path = "../workspace_identity_session_start_test.rs"]
 mod workspace_identity_session_start_test;

@@ -1686,11 +1686,11 @@ mod tests {
         ] {
             let mut record = crate::AutonomousIssueRecord::new(42);
             record.phase = phase;
-            let mut monitor = crate::IssueMonitorState::with_prefs(
-                crate::IssueMonitorConfig::default(),
-                crate::IssueMonitorPrefs {
+            let mut monitor = crate::SchedulerState::with_prefs(
+                crate::SchedulerConfig::default(),
+                crate::SchedulerPrefs {
                     autonomous_records: vec![record],
-                    launched_issues: vec![crate::IssueMonitorLaunchedIssue {
+                    launched_issues: vec![crate::SchedulerLaunchedIssue {
                         issue_number: 42,
                         window_id: "owner".to_string(),
                     }],
@@ -1704,8 +1704,8 @@ mod tests {
                     crate::AutonomousWaitOutcome::Declared { .. }
                 ));
             }
-            let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-            crate::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).unwrap();
+            let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
+            crate::save_scheduler_prefs(&prefs_path, &monitor.prefs()).unwrap();
             let prefs_before = fs::read(&prefs_path).unwrap();
             let config = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::Codex)
                 .working_dir(&repo)

@@ -147,24 +147,21 @@ pub(super) fn control_seed_foreign_roster(project: &Path) {
         return;
     }
     seed_owner_fixture_roster(project, 8);
-    gwt::mutate_issue_monitor_prefs(
-        &gwt::issue_monitor_prefs_path_for_repo_path(project),
-        |prefs| {
-            for (member, name) in prefs
-                .agent_roster
-                .as_mut()
-                .unwrap()
-                .members
-                .iter_mut()
-                .zip([
-                    "India", "Juliett", "Kilo", "Lima", "Mike", "November", "Oscar", "Papa",
-                ])
-            {
-                member.agent_member_id = format!("member-{name}");
-                member.name = name.into();
-            }
-        },
-    )
+    gwt::mutate_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(project), |prefs| {
+        for (member, name) in prefs
+            .agent_roster
+            .as_mut()
+            .unwrap()
+            .members
+            .iter_mut()
+            .zip([
+                "India", "Juliett", "Kilo", "Lima", "Mike", "November", "Oscar", "Papa",
+            ])
+        {
+            member.agent_member_id = format!("member-{name}");
+            member.name = name.into();
+        }
+    })
     .unwrap();
     configure_owner_fixture_tools(project, &["pane-contract-fixture"]);
 }
@@ -178,7 +175,7 @@ pub(super) fn control_owner_agent(
     gwt::project_runtime::test_support::OwnerRuntimeProbe,
 ) {
     control_init_repo(project);
-    if gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(project))
+    if gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(project))
         .unwrap()
         .agent_roster
         .is_none()
@@ -311,8 +308,8 @@ pub(super) fn run_retained_owner_fixture() {
     assert!(saved.restore_window_on_startup);
     // Keep the retained Session's member available for exact restore while
     // fresh launches prefer the other members and their saved profiles.
-    gwt::mutate_issue_monitor_prefs(
-        &gwt::issue_monitor_prefs_path_for_repo_path(&project),
+    gwt::mutate_scheduler_prefs(
+        &gwt::scheduler_prefs_path_for_repo_path(&project),
         |prefs| {
             let retained = saved.agent_member_id.as_deref();
             let roster = prefs.agent_roster.as_mut().unwrap();
@@ -417,7 +414,7 @@ fn control_fleet_request_after_prefs_contention(
     caller: &gwt::project_runtime::test_support::OwnerRuntimeProbe,
     target: &gwt::project_runtime::test_support::OwnerRuntimeProbe,
     request: AgentFrontendRequest,
-    expected_claims: &[gwt::IssueMonitorLaunchedIssue],
+    expected_claims: &[gwt::SchedulerLaunchedIssue],
 ) -> gwt::project_runtime::test_support::OwnerAgentReply {
     let AgentFrontendRequest::CloseFleetPane {
         request_id,
@@ -428,7 +425,7 @@ fn control_fleet_request_after_prefs_contention(
     else {
         panic!("the prefs contention observation requires an exact fleet close");
     };
-    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(
         caller
             .grant
             .as_ref()
@@ -484,7 +481,7 @@ fn control_fleet_request_after_prefs_contention(
         )
         .unwrap();
         assert_eq!(
-            gwt::load_issue_monitor_prefs(&prefs_path)
+            gwt::load_scheduler_prefs(&prefs_path)
                 .unwrap()
                 .launched_issues
                 .as_slice(),
@@ -1093,7 +1090,7 @@ fn fleet_pane_close_preserves_successors_and_requires_registered_pm() {
     assert!(owner_fixture_block_on(owner.probe(&target.id, target.incarnation)).is_ok());
     let request = control_fleet_request(&target);
     let expected_claims = {
-        let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&project);
+        let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&project);
         // test-hygiene: allow-wall-clock-deadline Bound only the private fixture lock using the existing fleet hang guard.
         let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
             gwt_core::operation_deadline::now() + gwt_core::deadline_budget::HANG_GUARD,
@@ -1103,7 +1100,7 @@ fn fleet_pane_close_preserves_successors_and_requires_registered_pm() {
             "fleet fixture pre-effect refusal control",
         )
         .unwrap();
-        let before = gwt::load_issue_monitor_prefs(&prefs_path).unwrap();
+        let before = gwt::load_scheduler_prefs(&prefs_path).unwrap();
         let refused = control_request(&owner, &pm, request.clone());
         let AgentFrontendRequest::CloseFleetPane {
             request_id,
@@ -1145,7 +1142,7 @@ fn fleet_pane_close_preserves_successors_and_requires_registered_pm() {
             *child_started_at
         );
         assert!(current.pty.try_wait().unwrap().is_none());
-        let after = gwt::load_issue_monitor_prefs(&prefs_path).unwrap();
+        let after = gwt::load_scheduler_prefs(&prefs_path).unwrap();
         assert_eq!(after.launched_issues, before.launched_issues);
         assert_eq!(after.launched_claims, before.launched_claims);
         assert_eq!(after.launch_confirmations, before.launch_confirmations);
@@ -1208,7 +1205,7 @@ fn fleet_pane_close_protects_authority_acquired_after_inventory() {
     )
     .unwrap();
     let expected_claims =
-        gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(&project))
+        gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&project))
             .unwrap()
             .launched_issues;
     let closed = control_fleet_request_after_prefs_contention(
@@ -1249,9 +1246,9 @@ fn fleet_pane_close_protects_claim_acquired_after_inventory() {
         .any(|row| row["window_id"] == target.id));
     // Retain the exact action observed before the claim; never refresh inventory.
     let observed_request = control_fleet_request(&target);
-    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&project);
-    let (claimed, ()) = gwt::mutate_issue_monitor_prefs(&prefs_path, |prefs| {
-        prefs.launched_issues.push(gwt::IssueMonitorLaunchedIssue {
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&project);
+    let (claimed, ()) = gwt::mutate_scheduler_prefs(&prefs_path, |prefs| {
+        prefs.launched_issues.push(gwt::SchedulerLaunchedIssue {
             issue_number: 4179,
             window_id: target.id.clone(),
         });
@@ -1294,7 +1291,7 @@ fn fleet_pane_close_refuses_busy_lifecycle_fence_and_recovers() {
     )
     .unwrap();
     let expected_claims =
-        gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(&project))
+        gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&project))
             .unwrap()
             .launched_issues;
     let closed = control_fleet_request_after_prefs_contention(
@@ -1696,10 +1693,10 @@ fn stopped_monitor_pane_close_publishes_complete_own_project_canvas() {
     let source = before.launch_identity(5248);
     // SPEC #4740: the test judges the committed control, not how fast it commits.
     let _control = gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(
-        &gwt::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET,
+        &gwt::daemon_publisher::DURABLE_SCHEDULER_CONTROL_BUDGET,
     );
-    gwt::daemon_publisher::publish_durable_issue_monitor_control(&project,
-        gwt::runtime_daemon_events::issue_monitor_payload("control", serde_json::json!({"window_closed": {
+    gwt::daemon_publisher::publish_durable_scheduler_control(&project,
+        gwt::runtime_daemon_events::scheduler_payload("control", serde_json::json!({"window_closed": {
             "window_id":target.id,"issue_number":5248,"claim_id":source.claim_id,"delivery_id":source.delivery_id,
         }}), std::process::id())).unwrap();
     assert_eq!(
@@ -2112,7 +2109,7 @@ fn close_finalizer_falls_back_when_blocking_spawner_fails() {
     let pty = owner_runtime_probe(&runtime, &window_id).pty.clone();
 
     assert!(!runtime
-        .issue_monitor_idle_pane_close_events(&window_id, Some(4117), "review_verdict_published")
+        .scheduler_idle_pane_close_events(&window_id, Some(4117), "review_verdict_published")
         .is_empty());
 
     // The fallback finalizer must terminate and reap the detached PTY.
@@ -2150,11 +2147,7 @@ fn daemon_idle_close_by_owner_pane_id_closes_the_gui_alias() {
     let pty = owner_runtime_probe(&runtime, &window_id).pty.clone();
 
     assert!(!runtime
-        .issue_monitor_idle_pane_close_events(
-            &owner_pane_id,
-            Some(2970),
-            "review_verdict_published"
-        )
+        .scheduler_idle_pane_close_events(&owner_pane_id, Some(2970), "review_verdict_published")
         .is_empty());
     assert!(!runtime.window_lookup.contains_key(&window_id));
 
@@ -2196,7 +2189,7 @@ fn close_finalizer_queues_on_process_worker_when_both_schedulers_fail() {
         super::super::pty_io::force_close_finalizer_thread_spawn_failure_for_test();
 
     assert!(!runtime
-        .close_window_after_issue_monitor_finalize_events(&window_id)
+        .close_window_after_scheduler_finalize_events(&window_id)
         .is_empty());
     assert!(
         pty.try_wait().expect("probe queued child").is_none(),
@@ -4021,7 +4014,7 @@ fn agent_name_real_transport_preserves_inspection_metadata_and_active_assignment
         workspace_state_path(&project),
         workspace_state_path(&foreign),
         gwt_core::paths::gwt_project_dir_for_repo_path(&project).join("agent-names.jsonl"),
-        gwt::issue_monitor_prefs_path_for_repo_path(&project),
+        gwt::scheduler_prefs_path_for_repo_path(&project),
     ]);
     let mut authority_paths = current_generation_authority_artifacts(&project);
     authority_paths.extend(current_generation_authority_artifacts(
@@ -4614,10 +4607,9 @@ fn agent_name_keeps_bound_session_independent_of_roster_readback() {
     control_init_repo(&root);
     seed_owner_fixture_roster(&root, 1);
     configure_owner_fixture_tools(&root, &["pane-contract-fixture"]);
-    gwt::mutate_issue_monitor_prefs(
-        &gwt::issue_monitor_prefs_path_for_repo_path(&root),
-        |prefs| prefs.agent_roster.as_mut().unwrap().members[0].name = "Falcon".into(),
-    )
+    gwt::mutate_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&root), |prefs| {
+        prefs.agent_roster.as_mut().unwrap().members[0].name = "Falcon".into()
+    })
     .unwrap();
     let owner = owner_fixture_block_on(
         gwt::project_runtime::test_support::ProjectOwnerHarness::start(&root),
@@ -4670,7 +4662,7 @@ fn agent_name_keeps_bound_session_independent_of_roster_readback() {
     let sessions = gwt_core::paths::gwt_sessions_dir();
     let session_path = sessions.join(format!("{}.toml", session.id));
     let before = fs::read(&session_path).unwrap();
-    let prefs = gwt::issue_monitor_prefs_path_for_repo_path(&root);
+    let prefs = gwt::scheduler_prefs_path_for_repo_path(&root);
     let original_prefs = fs::read(&prefs).unwrap();
     fs::write(&prefs, "unreadable roster").unwrap();
     let result = control_request(
@@ -4720,12 +4712,9 @@ fn agent_name_reserves_live_initials_and_backfills_named_legacy_sessions() {
     control_init_repo(&root);
     seed_owner_fixture_roster(&root, 1);
     configure_owner_fixture_tools(&root, &["pane-contract-fixture"]);
-    gwt::mutate_issue_monitor_prefs(
-        &gwt::issue_monitor_prefs_path_for_repo_path(&root),
-        |prefs| {
-            prefs.agent_roster.as_mut().unwrap().members[0].name = "Falcon".into();
-        },
-    )
+    gwt::mutate_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&root), |prefs| {
+        prefs.agent_roster.as_mut().unwrap().members[0].name = "Falcon".into();
+    })
     .unwrap();
     let history = gwt_core::paths::gwt_project_dir_for_repo_path(&root).join("agent-names.jsonl");
     // The explicitly seeded fixture member has already received this name.
@@ -5090,7 +5079,7 @@ fn switch_source_retirement_fixture(
     AppRuntime,
     Arc<gwt::project_runtime::test_support::ProjectOwnerHarness>,
     gwt::project_runtime::test_support::OwnerRuntimeProbe,
-    gwt::issue_monitor::IssueMonitorRuntimeStopRequest,
+    gwt::scheduler::SchedulerRuntimeStopRequest,
 ) {
     let project = root.join("project");
     control_init_repo(&project);
@@ -5155,7 +5144,7 @@ fn switch_source_retirement_fixture(
         .expect("Switch fixture must activate through authenticated SessionStart")
     });
     let source = probe.session.as_ref().unwrap();
-    let proof = gwt::issue_monitor::IssueMonitorRuntimeStopRequest {
+    let proof = gwt::scheduler::SchedulerRuntimeStopRequest {
         issue_number: 43,
         window_id: probe.id.clone(),
         session_id: source.id.clone(),
@@ -5678,7 +5667,7 @@ fn switch_source_exit_preserves_reused_session_and_runtime() {
             sessions.join(format!("{}.toml", session.id)),
             runtime_path,
             workspace_state_path(&project),
-            gwt::issue_monitor_prefs_path_for_repo_path(&project),
+            gwt::scheduler_prefs_path_for_repo_path(&project),
             gwt::agent_registry::path(),
         ]);
         // Issue #7667: the owner's Monitor census worker republishes
