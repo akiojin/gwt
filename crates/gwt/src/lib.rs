@@ -60,6 +60,7 @@ mod gwtctl;
 pub mod handlers;
 pub mod hook_ledger;
 pub mod host_operations;
+pub mod idle_seats;
 pub mod index_resources;
 pub mod index_search;
 mod index_status_projection;

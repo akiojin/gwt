@@ -1032,7 +1032,9 @@ impl Runner {
                     if pairing {
                         *locked(&link.pairing) = Pairing::Paired { device_id };
                     }
-                    launcher.launch(session, |_| true);
+                    if let Some(session) = session {
+                        launcher.launch(session, |_| true);
+                    }
                 }
                 Err(error) => {
                     tracing::info!(%error, "mobile connection not established");
