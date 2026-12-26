@@ -2708,7 +2708,9 @@ PM Q&A posts include an `instruction` object with the full `original`, `kind`
 (`standing`, `one_off`, or `question`), `actions`, and `issue_numbers`. Optional
 `supersedes` IDs retain old instructions with a `superseded_by` link. Secrets are
 redacted before storage. Memory search includes the saved originals and outcomes;
-active standing instructions are reloaded at PM startup and each turn.
+active standing instructions are reloaded at PM startup and each turn. You can add and
+withdraw them yourself: for every project in gwt settings under PM, and for one
+project in its Project settings. Withdrawing keeps the record.
 
 The resident PM starts in a gwt-owned runtime directory. Repository skills,
 hooks, `AGENTS.md`, and `CLAUDE.md` remain readable as project data; they are

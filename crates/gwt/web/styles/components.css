@@ -1092,6 +1092,7 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 
 .task-run__text b { font-weight: 600; }
 .task-run__text span { color: var(--color-text-muted); font-size: var(--type-xs); line-height: 1.6; }
+.task-run__note { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--space-3); font-size: var(--type-xs); }
 .task-run__text :is([data-held], .task-run__setup) { color: var(--color-state-needs-input); }
 
 .task-run__counts {
@@ -1649,7 +1650,7 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   .task-menu { left: 0; min-width: 0; }
   .tasks-screen :is(.wizard-button, .task-chip, .task-menu button, .task-more, .task-section__fold, .knowledge-search) { min-height: 44px; }
   .task-run__counts { width: 100%; }
-  .task-run__counts .task-link { min-height: 44px; }
+  .task-run :is(.task-run__counts, .task-run__note) .task-link { min-height: 44px; }
   .task-switch { width: 48px; height: 44px; border: 0; background: none; }
   .task-switch::before {
     content: "";

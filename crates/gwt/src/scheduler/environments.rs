@@ -124,6 +124,104 @@ impl SchedulerLaunchProfile {
     }
 }
 
+/// What one read-only pass over many Issues looked up on this computer: the
+/// environments, the models of each tool, and what is left on each sign-in.
+/// Issues that ask for the same work share the answer (Issue #8121).
+#[derive(Default)]
+pub(crate) struct EnvironmentLookups {
+    store: std::cell::OnceCell<Option<Store>>,
+    works: std::cell::RefCell<Vec<LookedUpWork>>,
+}
+
+struct LookedUpWork {
+    decided: IssueWorkSettings,
+    work: IssueWorkSettings,
+    /// The tool that starts it, for the normal and for a faster speed.
+    tools: [Option<Option<String>>; 2],
+}
+
+impl EnvironmentLookups {
+    /// `None` when the environments cannot be read.
+    pub(super) fn store(&self) -> Option<&Store> {
+        self.store
+            .get_or_init(|| execution_environments::load().ok())
+            .as_ref()
+    }
+
+    /// [`SchedulerPrefs::work_to_start`] for an Issue.
+    pub(super) fn work_to_start(
+        &self,
+        prefs: &SchedulerPrefs,
+        issue_number: u64,
+    ) -> IssueWorkSettings {
+        let decided = prefs.issue_work_settings(issue_number);
+        if let Some(known) = self
+            .works
+            .borrow()
+            .iter()
+            .find(|known| known.decided == decided)
+        {
+            return known.work.clone();
+        }
+        let work = prefs.work_to_start(self.store(), issue_number, None);
+        self.works.borrow_mut().push(LookedUpWork {
+            decided,
+            work: work.clone(),
+            tools: [None, None],
+        });
+        work
+    }
+
+    /// [`SchedulerPrefs::agent_environment_tool`] for work from
+    /// [`Self::work_to_start`], with every tool usable.
+    pub(super) fn environment_tool(
+        &self,
+        prefs: &SchedulerPrefs,
+        store: &Store,
+        work: &IssueWorkSettings,
+        fast: bool,
+    ) -> Option<String> {
+        let speed = usize::from(fast);
+        let position = self
+            .works
+            .borrow()
+            .iter()
+            .position(|known| known.work == *work);
+        if let Some(position) = position {
+            if let Some(tool) = &self.works.borrow()[position].tools[speed] {
+                return tool.clone();
+            }
+        }
+        let tool = prefs.agent_environment_tool(store, Some(work.clone()), fast, |_| true);
+        if let Some(position) = position {
+            self.works.borrow_mut()[position].tools[speed] = Some(tool.clone());
+        }
+        tool
+    }
+}
+
+/// Whether a tool has no model for this work, asked once for each tool.
+/// Issue #9052: there is no other environment to pass on to.
+pub(super) fn levels_missing(work: Option<IssueWorkSettings>) -> impl Fn(&str) -> bool {
+    let known = std::cell::RefCell::new(BTreeMap::<String, bool>::new());
+    move |tool| {
+        let Some(work) = &work else {
+            return false;
+        };
+        if let Some(missing) = known.borrow().get(tool) {
+            return *missing;
+        }
+        let level = if work.level_decided {
+            work.level
+        } else {
+            first_level_offered(&[tool.to_string()], work.level)
+        };
+        let missing = level_unavailable(tool, level).is_some();
+        known.borrow_mut().insert(tool.to_string(), missing);
+        missing
+    }
+}
+
 fn is_fast(store: &Store, traits: &crate::agent_names::AgentTraits) -> bool {
     use crate::agent_names::TraitSpeed;
     store
@@ -162,7 +260,7 @@ impl SchedulerPrefs {
         self.environment_tools_in(execution_environments::load().ok().as_ref())
     }
 
-    fn environment_tools_in(&self, store: Option<&Store>) -> Option<Vec<String>> {
+    pub(super) fn environment_tools_in(&self, store: Option<&Store>) -> Option<Vec<String>> {
         let mut tools = self.listed_environment_tools(store)?;
         // With every tool turned off the work waits.
         tools.retain(|tool| store.is_none_or(|store| !store.tool_is_off(tool)));
@@ -647,8 +745,42 @@ impl SchedulerPrefs {
         if self.environment_tools_in(Some(store)).is_some() {
             return None;
         }
-        self.legacy_member_candidate(pool, member, work)
+        self.legacy_member_candidate(pool, member, &levels_missing(work))
             .filter(|candidate| !store.environment_was_deleted(&candidate.agent_id))
+    }
+
+    /// The same for every one of `members`. Which environment starts the work
+    /// does not depend on the agent, only on whether it works at a faster
+    /// speed, so it is asked once and not for each of them (Issue #8121).
+    pub(super) fn member_candidates_with_store<'members>(
+        &self,
+        store: &Store,
+        pool: &[SchedulerLaunchProfile],
+        members: impl Iterator<Item = &'members crate::agent_names::AgentMember>,
+        work: Option<IssueWorkSettings>,
+        environment_tool: impl Fn(bool) -> Option<String>,
+    ) -> Vec<SchedulerLaunchProfile> {
+        let on_list = self.environment_tools_in(Some(store)).is_some();
+        let missing = levels_missing(work);
+        let mut tools: [Option<Option<String>>; 2] = [None, None];
+        members
+            .filter_map(|member| {
+                let fast = is_fast(store, &self.project_crew.traits(member));
+                let tool = tools[usize::from(fast)].get_or_insert_with(|| environment_tool(fast));
+                if let Some(tool) = tool {
+                    return Some(self.member_candidate_on_environment(
+                        pool,
+                        &member.agent_member_id,
+                        tool,
+                    ));
+                }
+                if on_list {
+                    return None;
+                }
+                self.legacy_member_candidate(pool, member, &missing)
+                    .filter(|candidate| !store.environment_was_deleted(&candidate.agent_id))
+            })
+            .collect()
     }
 
     pub(super) fn legacy_member_profile<'pool>(
@@ -669,7 +801,7 @@ impl SchedulerPrefs {
         &self,
         pool: &[SchedulerLaunchProfile],
         member: &crate::agent_names::AgentMember,
-        work: Option<IssueWorkSettings>,
+        level_is_missing: &dyn Fn(&str) -> bool,
     ) -> Option<SchedulerLaunchProfile> {
         let profile = Self::legacy_member_profile(pool, member)?;
         let tool = member
@@ -679,17 +811,7 @@ impl SchedulerPrefs {
         if normalize_scheduler_provider(&profile.agent_id) != tool {
             return None;
         }
-        // Issue #9052: there is no other environment to pass on to.
-        let missing = |work: IssueWorkSettings| {
-            let own = [profile.agent_id.clone()];
-            let level = if work.level_decided {
-                work.level
-            } else {
-                first_level_offered(&own, work.level)
-            };
-            level_unavailable(&profile.agent_id, level).is_some()
-        };
-        if work.is_some_and(missing) {
+        if level_is_missing(&profile.agent_id) {
             return None;
         }
         let mut candidate = if profile
@@ -1196,6 +1318,66 @@ mod tests {
         // What was saved stays with the agent.
         let member = &prefs.agent_roster.as_ref().unwrap().members[0];
         assert_eq!(serde_json::to_value(&member.traits).unwrap(), saved);
+    }
+
+    /// Issue #8121: a long roster does not ask again, for each of its agents,
+    /// which environment can start the work.
+    #[test]
+    fn the_environment_of_an_issue_is_looked_up_once_for_the_whole_roster() {
+        let home = tempfile::tempdir().unwrap();
+        let _machine = machine(&home, &["claude", "codex"], &["gpt-8-sol"]);
+        let mut prefs = roster_prefs();
+        prefs.execution_environments = listed(&[("claude", "claude"), ("codex", "codex")]);
+        let members = &mut prefs.agent_roster.as_mut().unwrap().members;
+        for number in 0..40 {
+            let mut member = members[0].clone();
+            member.agent_member_id = format!("m-{number}");
+            if number % 2 == 0 {
+                member.traits =
+                    serde_json::from_value(serde_json::json!({"speed": "fastest"})).unwrap();
+            }
+            members.push(member);
+        }
+        let members = members.clone();
+        let asked = std::cell::Cell::new(0);
+        let usable = |tool: &str| {
+            asked.set(asked.get() + 1);
+            tool == "codex"
+        };
+        let candidates = prefs.registered_launch_profiles_with_tool_filter(1, usable);
+        let asked = asked.get();
+        assert!(
+            asked <= 8,
+            "asked {asked} times for {} agents",
+            members.len()
+        );
+        let one_by_one: Vec<_> = members
+            .iter()
+            .filter_map(|member| {
+                prefs.member_launch_candidate_with_tool_filter(
+                    &member.agent_member_id,
+                    Some(1),
+                    |tool| tool == "codex",
+                )
+            })
+            .collect();
+        assert_eq!(candidates.len(), members.len());
+        assert_eq!(candidates, one_by_one);
+
+        // A pass over many Issues shares what it looked up only between the
+        // ones that ask for the same work.
+        decide(&mut prefs, 2, serde_json::json!({"level": "level_2"}));
+        decide(&mut prefs, 3, serde_json::json!({"tool": "codex"}));
+        decide(&mut prefs, 5, serde_json::json!({"level": "level_1"}));
+        let lookups = EnvironmentLookups::default();
+        for issue in [1, 2, 3, 4, 5, 2, 1] {
+            assert_eq!(
+                prefs.registered_launch_profiles_in(&lookups, issue),
+                prefs.registered_launch_profiles_for_issue(issue),
+                "Issue #{issue}"
+            );
+        }
+        assert_eq!(lookups.works.borrow().len(), 4);
     }
 
     /// launch-resolver AC-014: a limit moves the Issue to the same level on
