@@ -480,11 +480,10 @@ impl AppRuntime {
     /// its quota. It is typed in, in order, when the PM is back.
     pub(super) fn hold_channel_message(
         &self,
-        client_id: ClientId,
+        (client_id, request_id): (ClientId, u64),
         key: String,
         worktree: PathBuf,
         text: String,
-        request_id: u64,
         attachments: Vec<gwt::FileAttachment>,
         from: Option<delivery::FromPhone>,
     ) -> Vec<OutboundEvent> {

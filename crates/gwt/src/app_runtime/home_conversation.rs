@@ -408,11 +408,10 @@ impl AppRuntime {
             });
             if let Some(root) = root {
                 return self.hold_channel_message(
-                    client_id,
+                    (client_id, request_id),
                     key.to_string(),
                     pm_registry::pm_worktree_path_for_repo_path(root),
                     text.to_owned(),
-                    request_id,
                     attachments,
                     from,
                 );
