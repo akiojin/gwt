@@ -3709,7 +3709,6 @@ fn paused_work_agent_view_from_history(
 ) -> gwt::ActiveWorkAgentView {
     gwt::ActiveWorkAgentView {
         stuck: None,
-        own_checks: 0,
         session_id: agent.session_id.clone(),
         window_id: None,
         agent_id: agent.agent_id.clone().unwrap_or_default(),

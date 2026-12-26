@@ -10779,7 +10779,6 @@ fn workspace_test_agent_with_conversation(
 ) -> gwt::ActiveWorkAgentView {
     gwt::ActiveWorkAgentView {
         stuck: None,
-        own_checks: 0,
         session_id: session_id.to_string(),
         window_id: None,
         agent_id: "codex".to_string(),

@@ -33372,6 +33372,7 @@ mod tests {
                 needs_human_count: Some(0),
                 released: Vec::new(),
                 inbox: vec![SchedulerInboxSummary {
+                    own_checks: 0,
                     stuck: Some(gwt_core::stuck_reason::StuckReason::new(
                         gwt_core::stuck_reason::StuckKind::Conflict,
                         "Another gwt works on this task: other-agent.",

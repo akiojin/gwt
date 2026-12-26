@@ -8154,7 +8154,6 @@ mod tests {
                 }],
                 agents: vec![super::ActiveWorkAgentView {
                     stuck: None,
-                    own_checks: 0,
                     session_id: "session-1".to_string(),
                     window_id: Some("tab-1::agent-1".to_string()),
                     agent_id: "codex".to_string(),

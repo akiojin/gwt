@@ -125,8 +125,8 @@ fn a_task_is_one_issue_and_shows_its_most_pressing_agent() {
         [
             (42, "Issue 42", "waiting", Some("a::second")),
             (43, "Issue 43", "waiting", None),
-            (46, "Issue 46", "waiting", None),
             (44, "Issue 44", "error", None),
+            (46, "Issue 46", "waiting", None),
         ]
     );
     assert_eq!(list["projects"][0]["error"], true);

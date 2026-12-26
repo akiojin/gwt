@@ -226,7 +226,7 @@ mod tests {
         let body = format!("{BODY}- [ ] AC-6: feels right (owner)\n- [x] AC-7: fits (visual)\n");
         let mut task = item(7, MonitorInboxState::AwaitingVerification, &body);
         assert_eq!(own_checks(&task), 2);
-        task.state = MonitorInboxState::Running;
+        task.state = MonitorInboxState::Launched;
         assert_eq!(own_checks(&task), 0);
         task.state = MonitorInboxState::AwaitingMeasurement;
         assert_eq!(own_checks(&task), 2);
