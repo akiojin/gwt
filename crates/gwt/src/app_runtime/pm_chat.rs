@@ -332,12 +332,57 @@ fn empty(availability: PmConversationAvailability, detail: &str) -> PmConversati
 const DECISION_ANSWER_REQUEST_BASE: u64 = 1 << 62;
 const DECISION_ANSWER_ACK_WINDOW: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// What the user does with one card of the decision queue.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum DecisionRequest {
+    Answer(String),
+    Defer,
+    Reopen,
+}
+
+impl DecisionRequest {
+    pub(super) fn action(&self) -> &'static str {
+        match self {
+            Self::Answer(_) => "answer",
+            Self::Defer => "defer",
+            Self::Reopen => "reopen",
+        }
+    }
+}
+
+/// Put an ended question back, unless the work it was about is over: then
+/// nobody waits for a new answer, and the PM is the one to tell.
+fn reopen_decision(
+    root: &std::path::Path,
+    id: &str,
+) -> gwt_core::Result<gwt_core::decision_queue::DecisionItem> {
+    use gwt_core::decision_queue as queue;
+    let answered_for = queue::list(root, None, true)?
+        .into_iter()
+        .find(|item| item.id == id && item.answer.is_some())
+        .and_then(|item| item.issue);
+    if let Some(number) = answered_for {
+        let closed = gwt::issue_cache::issue_cache_root_for_repo_path(root)
+            .and_then(|cache| {
+                gwt_github::Cache::new(cache).load_entry(gwt_github::IssueNumber(number))
+            })
+            .is_some_and(|entry| entry.snapshot.state == gwt_github::IssueState::Closed);
+        if closed {
+            return Err(gwt_core::GwtError::Config(format!(
+                "#{number} is finished, so nobody waits for a new answer. Tell the PM what should change."
+            )));
+        }
+    }
+    queue::reopen(root, id)
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct DecisionAnswerInFlight {
     key: String,
     project_root: std::path::PathBuf,
     decision_id: String,
     waiter: gwt_core::decision_queue::Waiter,
+    news: usize,
     started: std::time::Instant,
 }
 
@@ -468,7 +513,7 @@ impl AppRuntime {
         window_id: &str,
         request_id: u64,
         decision_id: String,
-        answer: Option<String>,
+        request: DecisionRequest,
     ) -> Vec<OutboundEvent> {
         // The queue is the project's: a screen without a window names that.
         let root = if window_id == context.project_key.as_str() {
@@ -487,7 +532,7 @@ impl AppRuntime {
                     id: window_id.to_owned(),
                     request_id,
                     decision_id,
-                    action: if answer.is_some() { "answer" } else { "defer" }.to_owned(),
+                    action: request.action().to_owned(),
                     ok: false,
                     error: Some("The selected project window is unavailable; reload the current project before retrying.".to_owned()),
                     decisions: None,
@@ -501,7 +546,7 @@ impl AppRuntime {
             window_id,
             request_id,
             decision_id,
-            answer,
+            request,
         )
     }
 
@@ -516,24 +561,29 @@ impl AppRuntime {
         reply_id: &str,
         request_id: u64,
         decision_id: String,
-        answer: Option<String>,
+        request: DecisionRequest,
     ) -> Vec<OutboundEvent> {
-        let action = if answer.is_some() { "answer" } else { "defer" };
+        let action = request.action();
         let reply_client = client_id.clone();
         let id = reply_id.to_owned();
         let task_decision = decision_id.clone();
         let spawn = self.blocking_tasks.try_spawn(move || {
             use gwt_core::decision_queue as queue;
-            let outcome = match &answer {
-                Some(text) => queue::answer(&root, &task_decision, text, queue::AnsweredBy::User),
-                None => queue::defer(&root, &task_decision),
+            let outcome = match &request {
+                DecisionRequest::Answer(text) => {
+                    queue::answer(&root, &task_decision, text, queue::AnsweredBy::User)
+                }
+                DecisionRequest::Defer => queue::defer(&root, &task_decision),
+                DecisionRequest::Reopen => reopen_decision(&root, &task_decision),
             };
             let question = outcome.as_ref().ok().map(|item| item.question.clone());
             let error = outcome.err().map(|error| error.to_string());
-            if error.is_none() && answer.is_some() {
+            if error.is_none() && request != DecisionRequest::Defer {
                 // Before the PM hears of it, so that what it starts can start.
-                if let Err(error) = gwt::take_start_answers(&root) {
-                    tracing::warn!(%error, "an answer that lets work start is taken over by the next scan");
+                if matches!(request, DecisionRequest::Answer(_)) {
+                    if let Err(error) = gwt::take_start_answers(&root) {
+                        tracing::warn!(%error, "an answer that lets work start is taken over by the next scan");
+                    }
                 }
                 if let Ok(deliveries) = queue::pending_deliveries(&root) {
                     proxy.send(UserEvent::DecisionAnswersPending {
@@ -555,8 +605,15 @@ impl AppRuntime {
                 },
             )]));
             // After the answer is on its way: a busy record must not hold it.
+            let said = match &request {
+                DecisionRequest::Answer(text) => Some(text.as_str()),
+                DecisionRequest::Reopen => {
+                    Some("The user took this up again. It waits for a new answer.")
+                }
+                DecisionRequest::Defer => None,
+            };
             if let (Some(question), Some(text), true) =
-                (question, &answer, gwt::overall_pm::enabled())
+                (question, said, gwt::overall_pm::enabled())
             {
                 if let Err(error) = gwt::overall_pm::conversation::note_decision(
                     &gwt::overall_pm::project_key(&root),
@@ -635,7 +692,10 @@ impl AppRuntime {
             .retain(|_, attempt| attempt.started.elapsed() < DECISION_ANSWER_ACK_WINDOW);
         let mut events = Vec::new();
         for delivery in deliveries {
-            let key = format!("{}\n{:?}", delivery.decision_id, delivery.waiter);
+            let key = format!(
+                "{}\n{}\n{:?}",
+                delivery.decision_id, delivery.news, delivery.waiter
+            );
             if self.decision_answers_sent.contains(&key)
                 || self
                     .decision_answers_in_flight
@@ -681,6 +741,7 @@ impl AppRuntime {
                     project_root: project_root.to_path_buf(),
                     decision_id: delivery.decision_id,
                     waiter: delivery.waiter,
+                    news: delivery.news,
                     started: std::time::Instant::now(),
                 },
             );
@@ -711,6 +772,7 @@ impl AppRuntime {
                 &attempt.project_root,
                 &attempt.decision_id,
                 &attempt.waiter,
+                attempt.news,
             ) {
                 tracing::warn!(
                     error = %gwt_core::error_ledger::sanitize_error_message(&error.to_string()),

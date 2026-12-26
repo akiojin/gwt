@@ -828,6 +828,14 @@ pub enum FrontendEvent {
         decision_id: String,
         request_id: u64,
     },
+    /// Take back an own answer, or decide after all what the PM took back
+    /// (decision-queue FR-028, FR-029). Answered by `DecisionResult` with the
+    /// action `reopen`.
+    HomeReopenDecision {
+        project_key: String,
+        decision_id: String,
+        request_id: u64,
+    },
     /// Issue #7643: read the themes of this project (Issues that have
     /// sub-issues) and what was completed today, for the Themes screen.
     LoadThemes {
@@ -919,6 +927,12 @@ pub enum FrontendEvent {
     },
     /// "Decide later": keep the decision waiting at the tail of the queue.
     DeferDecision {
+        id: String,
+        request_id: u64,
+        decision_id: String,
+    },
+    /// `HomeReopenDecision` for a screen on the project's own connection.
+    ReopenDecision {
         id: String,
         request_id: u64,
         decision_id: String,
