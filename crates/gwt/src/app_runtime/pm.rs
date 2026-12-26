@@ -1698,7 +1698,13 @@ impl AppRuntime {
         {
             return None;
         }
-        let signals = pm_wake_signals(inbox);
+        let mut signals = pm_wake_signals(inbox);
+        signals.extend(
+            self.project_state(&context)?
+                .gone_question_issues
+                .iter()
+                .map(|issue| format!("question_gone:{issue}")),
+        );
         let Some(seen) = self.project_state(&context)?.pm_wake_seen.get(project_root) else {
             self.project_state_mut(&context)?
                 .pm_wake_seen
@@ -5231,6 +5237,7 @@ mod delivery_tests {
                 status: None,
                 error: None,
                 standing_durable_work: true,
+                gone_question_issues: Default::default(),
             },
         );
         assert!(events.is_empty());
