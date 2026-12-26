@@ -4851,7 +4851,7 @@ fn advance_one_autonomous_issue(
                 })?;
             let rollup = gate_readback.status_check_rollup;
             let head = gate_readback.head_sha.unwrap_or_default();
-            let mergeability = gate_readback.merge.mergeability;
+            let merge = gate_readback.merge;
             let body = autonomous_issue_with_criteria(issues, repo_slug, repo_path, &record)?
                 .body
                 .unwrap_or_default();
@@ -4861,7 +4861,7 @@ fn advance_one_autonomous_issue(
                 &rollup,
                 &head,
                 &body,
-                mergeability,
+                &merge,
             ) else {
                 return Ok(()); // verdict not back yet → wait
             };
@@ -4883,6 +4883,7 @@ fn advance_one_autonomous_issue(
             if matches!(routed, crate::scheduler_gate::GateAction::Hold(_))
                 && matches!(inputs.ci, crate::scheduler_gate::CiOutcome::Failed)
                 && inputs.review == crate::scheduler_review::ReviewGateOutcome::Pass
+                && !inputs.changes_requested
                 && inputs.acceptance_unchanged
                 && !inputs.reviewed_sha.is_empty()
                 && inputs.reviewed_sha == inputs.head_sha
@@ -5035,6 +5036,8 @@ fn advance_one_autonomous_issue(
                         "Issues: delivery left the merge-watch unmerged"
                     );
                     monitor.exit_delivering(issue_number, pr, exit, now);
+                } else if let Ok(readback) = &readback {
+                    monitor.note_merge_check(issue_number, readback.mergeability, now);
                 }
                 readback?;
             }
@@ -5049,11 +5052,18 @@ pub fn load_cached_scheduler_candidates(cache_root: &Path) -> Result<Vec<Schedul
         return Ok(Vec::new());
     }
     let cache = Cache::new(cache_root.to_path_buf());
+    let notes = cache.list_summaries().map_err(|error| error.to_string())?;
     let mut issues = cache
         .list_entries()
         .map_err(|error| error.to_string())?
         .into_iter()
         .map(cached_scheduler_candidate)
+        .chain(
+            notes
+                .iter()
+                .filter(|summary| summary.released)
+                .map(|summary| closed_scheduler_candidate(summary)),
+        )
         .collect::<Vec<_>>();
     issues.sort_by_key(|issue| issue.number);
     Ok(issues)
@@ -5065,9 +5075,31 @@ pub fn load_cached_scheduler_candidate(
     cache_root: &Path,
     issue_number: u64,
 ) -> Option<SchedulerIssue> {
-    Cache::new(cache_root.to_path_buf())
-        .load_entry(IssueNumber(issue_number))
-        .map(cached_scheduler_candidate)
+    let cache = Cache::new(cache_root.to_path_buf());
+    let number = IssueNumber(issue_number);
+    match cache.load_entry(number) {
+        Some(entry) => Some(cached_scheduler_candidate(entry)),
+        None => cache
+            .load_summary(number)
+            .filter(|summary| summary.released)
+            .map(|summary| closed_scheduler_candidate(&summary)),
+    }
+}
+
+/// What a closed Issue still says once only its note is cached (SPEC
+/// semantic-search-infrastructure FR-448): that it is closed, and its links.
+fn closed_scheduler_candidate(note: &gwt_github::IssueSummary) -> SchedulerIssue {
+    SchedulerIssue {
+        author_login: None,
+        readiness: SchedulerReadiness::NotApplicable,
+        number: note.number,
+        title: note.title.clone(),
+        labels: note.labels.clone(),
+        state: SchedulerIssueState::Closed,
+        body: (!note.body.is_empty()).then(|| note.body.clone()),
+        url: None,
+        updated_at: Some(note.updated_at.clone()),
+    }
 }
 
 /// Resolve continuity from the existing cached owner contract without a fetch.
@@ -12184,7 +12216,7 @@ exit 0
 case "$*" in
   *repos/owner/repo/branches/develop/protection)
     printf '%s\n' '{"required_status_checks":{"contexts":["Rust"]},"allow_force_pushes":{"enabled":false}}' ;;
-  'pr view 7 --json statusCheckRollup,headRefOid,state,mergeable,mergeStateStatus,baseRefName')
+  'pr view 7 --json statusCheckRollup,headRefOid,state,mergeable,mergeStateStatus,baseRefName,reviewDecision')
     printf '%s\n' '{"statusCheckRollup":[{"name":"Rust","status":"COMPLETED","conclusion":"FAILURE","detailsUrl":"https://github.com/owner/repo/actions/runs/90/job/10"}],"headRefOid":"abc123","state":"OPEN","mergeable":"MERGEABLE","mergeStateStatus":"CLEAN"}' ;;
   'api /repos/owner/repo/actions/runs/90')
     cat "$GWT_TEST_CI_RERUN_FIXTURES/run.json" ;;
@@ -12346,7 +12378,7 @@ case "$*" in
     printf '%s\n' '{"required_status_checks":{"contexts":["Rust","check-source-branch"]},"allow_force_pushes":{"enabled":false}}' ;;
   *repos/owner/repo/branches/develop/protection)
     printf '%s\n' '{"required_status_checks":{"contexts":["Rust"]},"allow_force_pushes":{"enabled":false}}' ;;
-  'pr view 7 --json statusCheckRollup,headRefOid,state,mergeable,mergeStateStatus,baseRefName')
+  'pr view 7 --json statusCheckRollup,headRefOid,state,mergeable,mergeStateStatus,baseRefName,reviewDecision')
     cat "$GWT_TEST_GATE_FIXTURES/pr.json" ;;
   issue\ view\ 42\ *)
     cat "$GWT_TEST_GATE_FIXTURES/issue.json" ;;
@@ -12474,6 +12506,39 @@ esac
             .find(|summary| summary.issue_number == 42)
             .expect("status row");
         assert_eq!(summary.gate_hold, Some(hold));
+
+        // pr-management AC-008: a reviewer returned the PR on GitHub. Green
+        // checks and gwt's own review do not deliver it, no attempt is spent,
+        // and the approval that follows opens the gate.
+        let decide = |decision: &str| {
+            let path = temp.path().join("pr.json");
+            pr_base("develop");
+            let mut pr: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            pr["reviewDecision"] = decision.into();
+            std::fs::write(path, pr.to_string()).unwrap();
+        };
+        let mut monitor = reviewed.clone();
+        decide("CHANGES_REQUESTED");
+        scan(&mut monitor);
+        let record = monitor.autonomous_record(42).unwrap();
+        assert_eq!(record.phase, crate::AutonomousPhase::Reviewing);
+        assert_eq!(
+            record.attempts,
+            reviewed.autonomous_record(42).unwrap().attempts
+        );
+        assert!(record
+            .gate_hold
+            .as_ref()
+            .unwrap()
+            .reason
+            .contains("review: changes requested on GitHub"));
+        assert!(record.steering.is_some(), "the PM is asked to steer");
+        decide("APPROVED");
+        scan(&mut monitor);
+        let record = monitor.autonomous_record(42).unwrap();
+        assert_eq!(record.phase, crate::AutonomousPhase::Delivering);
+        assert_eq!((&record.gate_hold, &record.steering), (&None, &None));
     }
 
     /// Issue #8912: a scan that did not read the Issue's criteria says nothing

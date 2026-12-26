@@ -994,7 +994,7 @@ mod tests {
         assert_eq!(s.model.as_deref(), Some("claude-opus-4-7"));
         // last turn context = 5 + 0 + 140
         assert_eq!(s.context_used_tokens, Some(145));
-        assert_eq!(s.context_limit_tokens, Some(200_000));
+        assert_eq!(s.context_limit_tokens, Some(1_000_000));
         assert!(s.context_left_pct.is_some());
         assert_eq!(s.state, UsageState::Ok);
         let wire = serde_json::to_value(&s).unwrap();

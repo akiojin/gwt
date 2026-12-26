@@ -50,6 +50,10 @@ pub struct SkillState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phase: Option<String>,
     pub session_id: String,
+    /// The agent CLI's own ID of the conversation that started the skill. It
+    /// also names a conversation no gwt session was launched for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,6 +123,7 @@ mod tests {
 
     fn sample_state(session: &str) -> SkillState {
         SkillState {
+            conversation_id: None,
             start_evidence: None,
             active: true,
             owner_spec: Some(1935),

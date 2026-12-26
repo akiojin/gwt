@@ -559,9 +559,25 @@ fn sync_issue_cache_from_remote_with_page_cache(
     // A row another process keeps rewriting must not cost the others theirs.
     // It is reported at the end, so the freshness mark still does not move.
     let mut contested = None;
+    let closed_here = cache
+        .close_intake_records()
+        .into_iter()
+        .map(|record| record.number)
+        .collect::<BTreeSet<_>>();
     'listed: for listed_snapshot in &snapshots {
         gwt_core::operation_deadline::ensure_remaining("Issue cache entry")
             .map_err(|error| error.to_string())?;
+        if listed_snapshot.state == IssueState::Closed && !is_spec_issue(listed_snapshot) {
+            if !release_closed_issue(&cache, listed_snapshot, &closed_here)? {
+                contested.get_or_insert_with(|| {
+                    format!(
+                        "cached Issue #{} changed during refresh",
+                        listed_snapshot.number.0
+                    )
+                });
+            }
+            continue;
+        }
         if listed_snapshot_needs_no_write(&cache, &cached_bodies, listed_snapshot, reuse_pages) {
             continue;
         }
@@ -733,6 +749,89 @@ fn sync_issue_cache_from_remote_with_page_cache(
 /// How often one row is read again after another process wrote it meanwhile.
 pub(crate) const CONTESTED_WRITE_ATTEMPTS: usize = 3;
 
+/// SPEC semantic-search-infrastructure FR-435 / FR-448: a closed Issue does not
+/// stay in the cache. What GitHub lists as closed is kept as a note, enough to
+/// tell it from an Issue nobody knows. `false` when other writers kept
+/// changing it.
+///
+/// Two full copies stay for now. One was read within the TTL, so whoever reads
+/// the Issue again costs no request. The other was closed before this cache
+/// noted closes (`closed_here`): it is left as it is until GitHub changes it.
+fn release_closed_issue(
+    cache: &Cache,
+    listed: &IssueSnapshot,
+    closed_here: &BTreeSet<u64>,
+) -> Result<bool, String> {
+    let revision = |value: &str| UtcTimestamp::parse_from_rfc3339(value).ok();
+    for _ in 0..CONTESTED_WRITE_ATTEMPTS {
+        let generation = cache
+            .current_generation(listed.number)
+            .map_err(|error| error.to_string())?;
+        if let Some(meta) = cache.load_meta(listed.number) {
+            if revision(&meta.updated_at)
+                .zip(revision(&listed.updated_at.0))
+                .is_some_and(|(cached, listed)| cached > listed)
+            {
+                return Ok(true);
+            }
+            if meta.state == "closed" && meta.updated_at == listed.updated_at.0 {
+                let stays = if meta.released {
+                    meta.title == listed.title && meta.labels == listed.labels
+                } else {
+                    !closed_here.contains(&listed.number.0)
+                        || matches!(
+                            cache
+                                .load_validated_entry(listed.number, ISSUE_CACHE_TTL)
+                                .map_err(|error| error.to_string())?,
+                            gwt_github::ValidatedCacheEntry::Fresh(_)
+                        )
+                };
+                if stays {
+                    return Ok(true);
+                }
+            }
+        }
+        let note = IssueSnapshot {
+            body: closed_issue_note(&listed.body, listed.number.0),
+            comments: Vec::new(),
+            ..listed.clone()
+        };
+        if cache
+            .release_closed_if_generation(&note, generation.as_ref())
+            .map_err(|error| format!("write issue cache: {error}"))?
+            .is_some()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The lines gwt still answers from once an Issue is closed: the SPEC it
+/// belongs to, the criteria it took on, and what it was ordered with. Written
+/// anew from what was read, so nothing else of the text is kept.
+fn closed_issue_note(body: &str, number: u64) -> String {
+    let mut lines = Vec::new();
+    if let Some(spec) = crate::knowledge_bridge::parent_spec_from_body(body) {
+        lines.push(format!("## Related SPECs\n\n- #{spec}\n"));
+    }
+    for (path, criteria) in crate::spec_assignments::spec_claims(body) {
+        let criteria = criteria.into_iter().collect::<Vec<_>>().join(", ");
+        lines.push(format!("Spec: {path} {criteria}"));
+    }
+    let order = crate::scheduler::parse_scheduler_dependencies(body, number);
+    for (name, numbers) in [
+        ("Blocked-by", order.blocked_by),
+        ("Bundle-with", order.bundle_with),
+    ] {
+        if !numbers.is_empty() {
+            let numbers = numbers.iter().map(|number| format!("#{number}"));
+            lines.push(format!("{name}: {}", numbers.collect::<Vec<_>>().join(" ")));
+        }
+    }
+    lines.join("\n")
+}
+
 /// Whether the refresh loop would leave this listed Issue untouched. Every
 /// `true` mirrors one of the loop's own `continue` decisions; `false` falls
 /// through to the full read, so an unreadable or racing entry stays correct.
@@ -745,7 +844,7 @@ fn listed_snapshot_needs_no_write(
     let Some(cached_body) = cached_bodies.get(&listed.number.0) else {
         return false;
     };
-    let Some(meta) = cache.load_meta(listed.number) else {
+    let Some(meta) = cache.load_meta(listed.number).filter(|meta| !meta.released) else {
         return false;
     };
     if UtcTimestamp::parse_from_rfc3339(&meta.updated_at)
@@ -4611,6 +4710,167 @@ esac
         let cached = cache.load_entry(IssueNumber(777)).unwrap();
         assert_eq!(cached.snapshot.labels, ["bug"]);
         assert_eq!(cached.snapshot.body, "Keep body");
+    }
+
+    #[test]
+    fn a_closed_issue_note_answers_like_its_whole_text() {
+        let text = "Long story.\n\n## Related SPECs\n\n- SPEC #2359, #7\n\n## Work\n\nSpec: specs/gui/home.md FR-002 to FR-004, AC-1\n- 仕様：specs/core/scheduler.md FR-10\nBlocked-by: #3 #4\nBundle-with: #5\n```\nBlocked-by: #99\n```\nSecret detail";
+        let note = closed_issue_note(text, 42);
+        use crate::{
+            knowledge_bridge::parent_spec_from_body as parent,
+            scheduler::parse_scheduler_dependencies as order, spec_assignments::spec_claims,
+        };
+        assert_eq!(parent(&note), Some(2359));
+        assert_eq!(parent(&note), parent(text));
+        assert_eq!(spec_claims(&note).len(), 2);
+        assert_eq!(spec_claims(&note), spec_claims(text));
+        assert_eq!(order(&note, 42).blocked_by, [3, 4]);
+        assert_eq!(order(&note, 42), order(text, 42));
+        assert!(
+            !note.contains("story") && !note.contains("Secret"),
+            "{note}"
+        );
+        assert_eq!(closed_issue_note("Only words", 42), "");
+    }
+
+    /// SPEC semantic-search-infrastructure FR-435 / FR-448 / AC-362.
+    #[test]
+    fn a_full_refresh_takes_closed_issues_out_of_the_cache() {
+        let _guards = gh_env_locks();
+        let temp = tempdir().unwrap();
+        let _home = ScopedGwtHome::set(temp.path().join("home"));
+        let repo = temp.path().join("repo");
+        git_init(&repo);
+        let cache_root = temp.path().join("cache");
+        let cache = Cache::new(cache_root.clone());
+        let issue = |number: u64, state, updated_at: &str, body: &str| IssueSnapshot {
+            author_login: Some("OriginalCreator".into()),
+            number: IssueNumber(number),
+            title: format!("Issue {number}"),
+            body: body.into(),
+            state,
+            labels: vec![],
+            updated_at: UpdatedAt::new(updated_at),
+            comments: vec![gwt_github::CommentSnapshot {
+                id: gwt_github::CommentId(number * 10),
+                body: "said".into(),
+                updated_at: UpdatedAt::new(updated_at),
+                origin: None,
+            }],
+        };
+        let spec = "<!-- gwt-spec id=5 version=1 -->Spec";
+        // 1 closes on GitHub. 2 was closed by gwt here. 3 was closed before
+        // gwt noted closes. 4 was read a moment ago. 5 is a closed SPEC. 6 was
+        // never cached. 7 waits for 1.
+        cache
+            .write_snapshot(&issue(1, IssueState::Open, UPDATED_V1, "Blocked-by: #6"))
+            .unwrap();
+        for number in [2, 4] {
+            cache
+                .write_snapshot(&issue(number, IssueState::Open, UPDATED_V1, "text"))
+                .unwrap();
+        }
+        cache
+            .write_snapshot(&issue(2, IssueState::Closed, UPDATED_V2, "text"))
+            .unwrap();
+        cache
+            .write_snapshot(&issue(3, IssueState::Closed, UPDATED_V2, "text"))
+            .unwrap();
+        cache
+            .write_snapshot_with_receipt(&issue(4, IssueState::Closed, UPDATED_V2, "text"))
+            .unwrap();
+        cache
+            .write_snapshot(&issue(5, IssueState::Closed, UPDATED_V2, spec))
+            .unwrap();
+        let rows = |state_of_one: &str, updated_at_one: &str| {
+            let row = |number: u64, state: &str, updated_at: &str, body: &str| {
+                serde_json::json!({
+                    "user": {"login": "OriginalCreator"}, "number": number,
+                    "title": format!("Issue {number}"), "body": body, "labels": [],
+                    "state": state, "updated_at": updated_at,
+                    "html_url": format!("https://example.test/issues/{number}"),
+                })
+            };
+            serde_json::json!([
+                row(1, state_of_one, updated_at_one, "Blocked-by: #6"),
+                row(2, "closed", UPDATED_V2, "text"),
+                row(3, "closed", UPDATED_V2, "text"),
+                row(4, "closed", UPDATED_V2, "text"),
+                row(5, "closed", UPDATED_V2, spec),
+                row(6, "closed", UPDATED_V1, "text"),
+                row(7, "open", UPDATED_V1, "Blocked-by: #1"),
+            ])
+            .to_string()
+        };
+        let list = temp.path().join("list.json");
+        let gh = temp.path().join("gh");
+        // Only the lists are answered: a read of a single Issue would fail.
+        gwt_core::test_support::write_executable_script(
+            &gh,
+            &format!(
+                "#!/bin/sh\ncase \"$2\" in\n  *state=all*) printf 'HTTP/2.0 200 OK\\n\\r\\n'; cat '{}' ;;\n  *labels=gwt-queued*) printf 'HTTP/2.0 200 OK\\n\\r\\n[]' ;;\n  *) exit 1 ;;\nesac\n",
+                list.display()
+            ),
+        )
+        .unwrap();
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &gh);
+        fs::write(&list, rows("closed", UPDATED_V2)).unwrap();
+
+        sync_issue_cache_from_remote(&repo, &cache_root).unwrap();
+
+        let whole = |number| cache.load_entry(IssueNumber(number)).is_some();
+        assert_eq!(
+            (1..=7).filter(|number| whole(*number)).collect::<Vec<_>>(),
+            [3, 4, 5, 7]
+        );
+        for number in [1, 2, 6] {
+            assert_eq!(issue_is_open_in_cache(&cache_root, number), Some(false));
+            assert_eq!(
+                load_issue_title_from_cache(&cache_root, number),
+                Some(format!("Issue {number}"))
+            );
+            assert!(!cache_root.join(format!("{number}/comments")).exists());
+        }
+        // Who waits for a closed Issue still learns that it is closed.
+        let candidates =
+            crate::scheduler_worker::load_cached_scheduler_candidates(&cache_root).unwrap();
+        assert_eq!(candidates.len(), 7);
+        let ordered = crate::scheduler_worker::load_cached_scheduler_dependency_candidates(
+            &cache_root,
+            7,
+            |_| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(
+            ordered
+                .iter()
+                .map(|issue| (issue.number, issue.state))
+                .collect::<Vec<_>>(),
+            [
+                (7, crate::SchedulerIssueState::Open),
+                (1, crate::SchedulerIssueState::Closed),
+                (6, crate::SchedulerIssueState::Closed),
+            ]
+        );
+
+        // Nothing changed on GitHub: no entry is written again.
+        let generations = || {
+            (1..=7)
+                .map(|number| cache.current_generation(IssueNumber(number)).unwrap())
+                .collect::<Vec<_>>()
+        };
+        let before = generations();
+        sync_issue_cache_from_remote_for_monitor(&repo, &cache_root).unwrap();
+        assert_eq!(before, generations());
+
+        // Reopened, it is back with the next refresh.
+        fs::write(&list, rows("open", "2026-08-03T00:00:00Z")).unwrap();
+        sync_issue_cache_from_remote(&repo, &cache_root).unwrap();
+        let back = cache.load_entry(IssueNumber(1)).unwrap().snapshot;
+        assert_eq!(
+            (back.state, back.body.as_str()),
+            (IssueState::Open, "Blocked-by: #6")
+        );
     }
 
     /// The list says nothing about comments. A refresh that finds the Issue in

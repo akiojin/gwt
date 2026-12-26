@@ -1674,6 +1674,13 @@ pub enum FrontendEvent {
         #[serde(deserialize_with = "deserialize_positive_capacity_override")]
         max_active_agents: Option<usize>,
     },
+    /// How long a pull request may wait for its merge, and how often gwt lets
+    /// the agent correct one. A limit left out stays as it is.
+    #[serde(rename = "set_issue_monitor_delivery_limits")]
+    SetSchedulerDeliveryLimits {
+        #[serde(flatten)]
+        change: crate::scheduler::DeliveryLimitsChange,
+    },
     /// Read the current project's label catalog; refresh explicitly bypasses its cache.
     GetRepositoryLabels {
         #[serde(default)]
@@ -1689,6 +1696,9 @@ pub enum FrontendEvent {
     #[serde(rename = "issue_monitor_queue_push")]
     SchedulerQueuePush {
         issue_numbers: Vec<u64>,
+        /// The person was told that another machine has them and takes them.
+        #[serde(default)]
+        force: bool,
     },
     /// SPEC #3165 TQ-9: remove Issues from this terminal's explicit queue.
     /// A launch already running for them is not stopped.
@@ -2097,6 +2107,9 @@ pub struct WorkspaceView {
     /// Windows whose agent is still being started, or never started.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub launches: Vec<crate::launch_stage::WindowLaunchView>,
+    /// Stopped windows whose agent gwt did not bring back, and why.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_resumed: Vec<crate::session_history::SessionNotResumedView>,
 }
 
 /// Select the owning project's log or process-wide diagnostics.
@@ -2967,6 +2980,54 @@ pub struct LocalAgentActivityAgentView {
     pub review_dispatch: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_name: Option<String>,
+    /// What its newest check is doing. Absent when it never ran one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification: Option<AgentVerificationView>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentVerificationState {
+    /// It waits for its turn.
+    Waiting,
+    Running,
+    /// Its turn did not come within the limit, so it has to be run again.
+    Deferred,
+    /// It was cancelled, or whatever ran it is gone.
+    Interrupted,
+    Passed,
+    Failed,
+    /// The code changed while it ran, so its result says nothing.
+    Outdated,
+}
+
+/// Why a check waits. These fixed reasons are all that is shared: who holds the
+/// slot stays in the local tool output (FR-7348).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentVerificationWaitReason {
+    /// Another check runs in the same worktree.
+    WorktreeClaim,
+    /// Another check or a clean-up uses the same build folder.
+    CargoTarget,
+    /// Every check slot of this computer is taken.
+    HostAdmission,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AgentVerificationView {
+    pub state: AgentVerificationState,
+    /// When it entered this state, RFC 3339.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_reason: Option<AgentVerificationWaitReason>,
+    /// When the wait began. The page counts from it, so nothing is sent while
+    /// the wait goes on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_since: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_seconds: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -4199,6 +4260,10 @@ pub enum BackendEvent {
         operation: String,
         issue_numbers: Vec<u64>,
         error: Option<String>,
+        /// Issues that stayed out of the queue, because another machine has
+        /// them. The same push with `force` takes them.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        held: Vec<crate::scheduler::queue_places::QueuedElsewhere>,
     },
     #[serde(rename = "issue_monitor_launch_failed")]
     SchedulerLaunchFailed {
@@ -6803,6 +6868,7 @@ mod tests {
             operation: "move".into(),
             issue_numbers: vec![42],
             error: None,
+            held: Vec::new(),
         };
         assert_eq!(
             serde_json::to_value(&event).expect("queue result wire shape"),
