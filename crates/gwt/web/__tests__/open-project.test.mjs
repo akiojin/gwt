@@ -171,45 +171,49 @@ const computer = {
   pm: { saved: true, entries: [{ environment_id: "codex" }, { environment_id: "claude" }] },
 };
 
-test("the tools and sign-ins a project may use are chosen before it opens", () => {
-  const { open, find, last, type, answer, socket, press } = fixture("?view=open&from=folder");
+test("the accounts a project uses are chosen before it opens", () => {
+  const { find, last, type, answer, socket, press } = fixture("?view=open&from=folder");
   assert.ok(last("get_execution_environments"));
   socket.deliver({ kind: "execution_environments", view: computer });
   type("/home/dev/client-work");
   answer(found);
-  const rows = () => [...open().querySelectorAll("[data-open-environment]")].map(row => [row.dataset.openEnvironment, row.querySelector("input").checked]);
-  assert.deepEqual(rows(), [["codex", true], ["claude", true], ["claude-2", true]], "this computer's order, all in use");
-  press("[data-open-start]");
-  assert.equal(last("reopen_recent_project").environments, undefined, "nothing chosen, nothing saved");
-  socket.deliver({ kind: "project_open_error", request_id: last("reopen_recent_project").request_id, message: "Busy" });
+  const row = () => find('[data-open-row="accounts"]');
+  const start = () => {
+    press("[data-open-start]");
+    const request = last("reopen_recent_project");
+    socket.deliver({ kind: "project_open_error", request_id: request.request_id, message: "Busy" });
+    return request.accounts;
+  };
+  const mode = at => row().querySelectorAll('input[type="radio"]')[at].click();
+  const box = id => row().querySelector(`label[data-account="${id}"] input`);
+  assert.match(row().textContent, /Same as this computer · 3 accounts/);
+  assert.equal(row().querySelector("input"), null);
+  assert.equal(start(), undefined, "nothing chosen, nothing saved");
 
-  const turn = selector => find(`${selector} input`).click();
-  turn('[data-open-environment="claude"]');
-  turn("[data-open-later]");
-  assert.match(find("[data-open-later]").textContent, /stays off here until you turn it on/);
-  press("[data-open-start]");
-  assert.deepEqual(last("reopen_recent_project").environments, { environments_off: [], sign_ins_off: ["claude"], later: false });
-  socket.deliver({ kind: "project_open_error", request_id: last("reopen_recent_project").request_id, message: "Busy" });
-
-  turn('[data-open-environment="claude-2"]');
-  press("[data-open-start]");
-  assert.deepEqual(last("reopen_recent_project").environments, { environments_off: ["claude"], sign_ins_off: [], later: false });
-  socket.deliver({ kind: "project_open_error", request_id: last("reopen_recent_project").request_id, message: "Busy" });
-  turn('[data-open-environment="codex"]');
-  assert.equal(find("[data-open-start]").disabled, true);
-  assert.match(find("[data-open-environments]").textContent, /Keep at least one/);
+  press('[data-open-row="accounts"] button');
+  mode(1);
+  assert.match(row().textContent, /3 chosen/);
+  box("claude").click();
+  assert.deepEqual(start(), ["claude-2", "codex"]);
+  box("claude-2").click();
+  assert.equal(box("codex").disabled, true, "the last one stays");
+  assert.deepEqual(start(), ["codex"]);
+  mode(0);
+  assert.equal(start(), undefined);
+  mode(1);
+  assert.deepEqual(start(), ["codex"], "the earlier choice comes back");
 });
 
-test("nothing is asked with a single tool, or for a project that chose before", () => {
+test("nothing is asked with a single account, or for a project that chose before", () => {
   const { find, type, answer, socket } = fixture("?view=open&from=folder");
   socket.deliver({ kind: "execution_environments", view: { ...computer, accounts: computer.accounts.slice(2), environments: computer.environments.slice(1) } });
   type("/home/dev/garden");
   answer(found);
-  assert.equal(find("[data-open-environments]"), null);
+  assert.equal(find('[data-open-row="accounts"]'), null);
   socket.deliver({ kind: "execution_environments", view: computer });
-  assert.ok(find("[data-open-environments]"));
+  assert.ok(find('[data-open-row="accounts"]'));
   find("[data-setup-back]").click();
   type("/home/dev/garden");
   answer(found, { environments_chosen: true });
-  assert.equal(find("[data-open-environments]"), null);
+  assert.equal(find('[data-open-row="accounts"]'), null);
 });

@@ -55,6 +55,10 @@ async function openHub(page: Page, info: TestInfo, search = "", needsSetup = tru
         { tool: "gh", tool_name: "GitHub Copilot", service_name: "GitHub Copilot" },
         { tool: "agy", tool_name: "Antigravity CLI", service_name: "Google", blocked_reason: "This tool is not installed. Install it first." }],
       via_options: [{ account_id: "claude", via_tool: "hermes", via_tool_name: "Hermes Agent", blocked_reason: "A Claude plan works only in Claude Code." }],
+      project_accounts: [
+        { project_key: "0123456789abcdef", title: "library-desk", same: true, takes_later: true, accounts: ["claude", "codex", "claude-2", "claude-3"] },
+        { project_key: "123456789abcdef0", title: "client-work", same: false, takes_later: false, accounts: ["codex"] },
+        { project_key: "23456789abcdef01", title: "garden-notes", same: false, takes_later: false, accounts: ["claude", "codex"] }],
     };
     const plan = (command: string, source: string) => ({ command, source, may_edit_shell_startup: source !== "npm" });
     const supported = (id: string, name: string, more = {}) => ({ id, name, installed: false, update_available: false, up_to_date: false, ...more });
@@ -205,6 +209,18 @@ test.describe("Opening a project", () => {
     await open.getByText("What gwt found").click();
     await picture(page, info, "open-confirm");
     await expect(open.getByRole("button", { name: "Start" })).toBeEnabled();
+
+    // tools-and-accounts FR-032: which accounts it uses, before it opens.
+    const accounts = open.locator('[data-open-row="accounts"]');
+    await expect(accounts).toContainText("Same as this computer · 2 accounts");
+    await accounts.getByRole("button", { name: "Change: Accounts" }).click();
+    await accounts.getByRole("radio", { name: /^Choose for this project/ }).check();
+    await accounts.getByRole("checkbox", { name: /Night work/ }).uncheck();
+    await expect(accounts.getByRole("checkbox", { name: /Anthropic Claude dev@example\.com/ })).toBeChecked();
+    await picture(page, info, "open-accounts");
+    await open.getByRole("button", { name: "Start" }).click();
+    const started = await page.evaluate(() => (window as any).__sent.findLast((message: any) => message.kind === "clone_project_start"));
+    expect(started.accounts).toEqual(["claude", "claude-2"]);
   });
 });
 
