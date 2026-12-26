@@ -7606,6 +7606,13 @@ fn main() -> ExitCode {
     }
 
     #[test]
+    fn a_pr_without_checks_has_none_and_does_not_fail() {
+        let gh = "no checks reported on the 'work/issue-7' branch\n";
+        let items = parse_pr_checks_items_response("", gh, false).unwrap();
+        assert!(items.is_empty());
+    }
+
+    #[test]
     fn pr_checks_response_parses_success_payload() {
         let items = parse_pr_checks_items_response(
             r#"[{"name":"test","state":"COMPLETED","conclusion":"SUCCESS","detailsUrl":"https://example.com","startedAt":"2026-04-10T00:00:00Z","completedAt":"2026-04-10T00:01:00Z","workflow":"CI"}]"#,
