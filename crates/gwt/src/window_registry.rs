@@ -124,7 +124,17 @@ impl WindowRegistry {
             return false;
         };
         window.status = status;
+        window.released &= status == WindowProcessStatus::Stopped;
         true
+    }
+
+    /// The window's agent gave back its process for want of work.
+    pub fn set_released(&mut self, id: &str) -> bool {
+        let released = self.set_status(id, WindowProcessStatus::Stopped);
+        if let Some(index) = self.window_index(id) {
+            self.persisted.windows[index].released = true;
+        }
+        released
     }
 
     /// Record the AgentId command name on the given window so later snapshots
@@ -295,6 +305,7 @@ impl WindowRegistry {
             session_id: None,
             linked_issue_number: None,
             runtime_started_at_ms: None,
+            released: false,
             surface_owner: None,
             is_pm: false,
             pm_activity: None,
@@ -1042,6 +1053,7 @@ mod tests {
                 session_id: None,
                 linked_issue_number: None,
                 runtime_started_at_ms: None,
+                released: false,
                 surface_owner: None,
                 is_pm: false,
                 pm_activity: None,

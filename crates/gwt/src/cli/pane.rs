@@ -2460,6 +2460,7 @@ mod tests {
             session_id: None,
             linked_issue_number: None,
             runtime_started_at_ms: None,
+            released: false,
             surface_owner: None,
             is_pm: false,
             pm_activity: None,
