@@ -390,10 +390,28 @@ function Place({ place, actions }) {
   </section>;
 }
 
+// What the agent that starts on this task gets besides the task itself.
+function StartNote({ note, number, actions }) {
+  const [draft, setDraft] = useDraft(note.draft, value => actions.draft("start-note", value));
+  const text = draft ?? note.text, changed = text.trim() !== note.text;
+  return <details className="issue-start-note" data-start-note="" open={Boolean(note.text || note.error || note.draft)}>
+    <summary>{note.text ? "Note for the agent" : "Leave a note for the agent"}</summary>
+    <form className="issue-start-note__form" onSubmit={event => { event.preventDefault(); actions.saveStartNote(); }}>
+      <textarea rows={2} maxLength={2000} value={text} data-issue-draft={`start-note:${number}`} aria-label={`Note for the agent that starts on task #${number}`}
+        placeholder="For example: keep the keyboard shortcut as it is." disabled={!note.read || note.saving} onChange={event => setDraft(event.target.value)} />
+      <p className="issue-body-form__note">The agent gets it when it starts on this task from this computer. It is not posted on GitHub.</p>
+      <CompactButton type="submit" action="save-start-note" primary disabled={!note.read || note.saving || !changed}>
+        {note.saving ? "Saving…" : changed || !note.text ? "Save note" : "Saved"}</CompactButton>
+      <EditError error={note.error} />
+    </form>
+  </details>;
+}
+
 function Issue({ view, actions }) {
   return <>
     <Header view={view} actions={actions} />
     {view.place && <Place place={view.place} actions={actions} />}
+    {view.startNote && <StartNote note={view.startNote} number={view.number} actions={actions} />}
     {view.failure && <section className="issue-detail-failure" aria-label={`Task #${view.number} failure`}><Facts facts={view.failure} /></section>}
     <Progress label="Acceptance criteria" {...view.acceptance} />
     <Body view={view} actions={actions} />

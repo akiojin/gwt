@@ -2352,7 +2352,7 @@ fn embedded_web_work_detail_keeps_task_first_action_and_session_open_contract() 
         js.contains("workspace-detail-work-action-rail")
             && js.contains("workspace-detail-work-primary-action")
             && js.contains("Open session")
-            && js.contains("No previous session to open. Continue work can start a new one."),
+            && js.contains("No previous session to open. \"Continue work\" starts a new one."),
         "embedded Work detail must keep producing continuation on Work while historical sessions reopen with input enabled",
     );
     assert!(

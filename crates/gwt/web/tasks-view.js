@@ -45,6 +45,12 @@ function taskRow(task, { theme = "", selectable = false, checked = false }) {
   };
 }
 
+// The same words where a task is shown outside the list.
+export function taskState(task) {
+  const { mark, help, state, reason, failed } = taskRow(task, {});
+  return { mark, help, state, reason, failed };
+}
+
 // Each theme with its tasks: what moves first, then the first few that wait.
 function sections({ tasks, themes, filter, folds, shown }) {
   const owner = new Map(themes.flatMap(theme => theme.issues.filter(issue => issue.inRepository).map(issue => [issue.number, theme.number])));

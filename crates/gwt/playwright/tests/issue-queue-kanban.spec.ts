@@ -549,7 +549,7 @@ test("Issue #5321 responsive summary and on-demand preview", async ({ page }, in
   await expect(page.locator('.notification-center__item[data-error-key^="issue-monitor:"]').filter({ hasText: "Fixture current failure" })).toContainText("Fixture current failure");
   await page.locator("#op-notifications-button").click();
   await page.evaluate(() => (window as any).__queueStatus({ state: "idle", last_error: null, active_count: 0, queue_len: 0 }));
-  await expect(strip).toHaveText("Idle · 0 queued · 0 of 2 active");
+  await expect(strip).toHaveText("Idle · 2 queued · 0 of 2 active");
   await expect(failure).toBeHidden();
   await page.setViewportSize({ width: 900, height: 1000 });
   await openView(page, '[data-issue-view="split"]');
@@ -1429,6 +1429,32 @@ for (const width of [1440, 390]) {
     await openTaskIssue(page.locator(".surface-knowledge"), 2);
     await expect(detail.locator('[data-action="move-to-top"]')).toHaveCount(1);
     await page.screenshot({ path: info.outputPath(`task-one-move-to-top-${width}.png`) });
+  });
+}
+
+// SPEC issue-window-sole-work-surface FR-072 (AC-069).
+for (const width of [1440, 390]) {
+  test(`a task that has not started takes a note for its agent at ${width}px`, async ({ page }, info) => {
+    await page.setViewportSize({ width, height: 900 });
+    const detail = page.locator(".knowledge-detail-pane");
+    await openTaskIssue(page.locator(".surface-knowledge"), 3);
+    const asked = (kind: string) => page.evaluate(kind => (window as any).__queueMessages.filter((message: any) => message.kind === kind).at(-1), kind);
+    const answer = (request: any, note?: object) => page.evaluate(event => (window as any).__queueEvent(event),
+      { kind: "start_note", request_id: request.request_id, issue_number: 3, ...(note ? { note } : {}) });
+    await expect.poll(() => asked("load_start_note")).toMatchObject({ issue_number: 3 });
+    await answer(await asked("load_start_note"));
+    await detail.getByText("Leave a note for the agent").click();
+    const field = detail.getByLabel("Note for the agent that starts on task #3");
+    await field.fill("Keep the old keyboard shortcut. The sales team uses it every day.");
+    await page.screenshot({ path: info.outputPath(`task-start-note-draft-${width}.png`) });
+    await detail.getByRole("button", { name: "Save note" }).click();
+    const save = await asked("save_start_note");
+    expect(save).toMatchObject({ issue_number: 3, text: "Keep the old keyboard shortcut. The sales team uses it every day." });
+    await answer(save, { text: save.text, written_at: "2026-12-26T05:00:00Z" });
+    await expect(detail.getByRole("button", { name: "Saved" })).toBeDisabled();
+    await expect(field).toHaveValue(save.text);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+    await page.screenshot({ path: info.outputPath(`task-start-note-saved-${width}.png`) });
   });
 }
 

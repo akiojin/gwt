@@ -32,7 +32,7 @@ export function createActiveWorkProjectionModel() {
           .map(item => ({ id: item.id, label: compactText(item.work_summary || item.title || item.branch, item.id),
             reason: item.attention.reason })) : null;
       return { projection: { ...derived, attentionSummary: { count: items?.length ?? null, items: items || [],
-        summary: items ? [`Workspaces needing attention ${items.length}`,
+        summary: items ? [`Work needing attention ${items.length}`,
           ...items.map(item => `${item.label}: ${item.reason}`)].join("\n") : "" } } };
     });
   }
@@ -901,6 +901,7 @@ function detailView(item, isPending) {
     works, moreSessions: Math.max(0, item.session_agent_total - counted),
     linked: { owner: item.owner, pr, prState: pr ? "" : item.pr_state, refs },
     lifecycle: rowsOf([["Stage", formatLifecycleStageLabel(item.lifecycle_stage)], ["Status", statusLabel(item.status_category)], ["Updated", item.updated_at]]),
+    recordsNeedLook: ["blocked", "warning"].includes(item.execution_diagnosis?.settlement_severity) || hookHealthStatus(item.managed_hook_health) === "degraded",
     events: item.events.map(event => ({ title: eventTitle(event), meta: said(event.kind, event.updated_at),
       summary: event.summary && event.summary !== event.title && event.summary !== event.board_entry_id ? event.summary : "" })),
     eventsShown: EVENTS_SHOWN,
@@ -910,7 +911,7 @@ function detailView(item, isPending) {
 function agentView(agent, agentStatusLabel) {
   return { status: String(agent.status_category || "idle").toLowerCase(),
     name: agent.title_summary || agent.current_focus || agent.branch || agent.display_name || "Agent",
-    meta: said(agent.display_name, "No Workspace selected", agent.status_category && agentStatusLabel?.(agent.status_category), agent.branch) };
+    meta: said(agent.display_name, agent.status_category && agentStatusLabel?.(agent.status_category), agent.branch) };
 }
 
 export function createIssueOtherSurface({ activeWorkspace, agentStatusLabel, getActiveWorkProjection, openWorkspaceCleanup, send, windowMap,

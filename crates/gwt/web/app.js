@@ -508,6 +508,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       const specRepliesModel = createUiStateStore({ reply: null });
       // task-conversation-screen: the last answer to a task's screen.
       const taskReplyModel = createUiStateStore(null);
+      const startNoteModel = createUiStateStore(null);
       taskReplyModel.subscribe(reply => reply, reply => {
         if (!reply) return;
         taskScreen?.receive(reply);
@@ -858,6 +859,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         disposeIndexSearchWindow,
         pendingIndexOpenTargetsByPreset,
         getIndexStatus,
+        openIndexResultTarget,
+        indexResultOpens,
       } = createProjectIndexSearchSurface({
         send,
         sendWindowFocus: (id) => socketTransport.send({ kind: "focus_window", id }),
@@ -993,7 +996,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         // Never replay an unacknowledged write after reconnect.
         if (["add_pool_account", "sign_in_pool_account", "save_copilot_account", "move_pool_account", "use_pool_account", "delete_pool_account",
               "resume_next_pool_account", "pool_account_login_input", "close_pool_account_login"].includes(message.kind) ||
-            ["confirm_close_project", "cancel_close_project", "preview_close_project", "project_memory", "project_view_ready", "restart_wedged_owner", "cancel_pm_request_task", "reopen_pm_request_task", "answer_decision", "defer_decision", "delete_theme", "change_theme", "add_task", "edit_issue_subtask", "github_apps", "continue_session", "load_session_history", "load_session_work", "load_task_notes", "stop_task", "add_follow_up_task", "reopen_decision", "reply_to_task_note", "stage_session_files", "load_merged_checks", "report_merged_check"].includes(message.kind) ||
+            ["confirm_close_project", "cancel_close_project", "preview_close_project", "project_memory", "project_view_ready", "restart_wedged_owner", "cancel_pm_request_task", "reopen_pm_request_task", "answer_decision", "defer_decision", "delete_theme", "change_theme", "add_task", "edit_issue_subtask", "github_apps", "continue_session", "load_session_history", "load_session_work", "load_task_notes", "stop_task", "add_follow_up_task", "reopen_decision", "reply_to_task_note", "stage_session_files", "load_merged_checks", "report_merged_check", "load_start_note", "save_start_note"].includes(message.kind) ||
             message.kind === "repair_pm_registration" || message.kind === "bug_report" || message.kind === "developer_mode" || message.kind === "team" || message.kind === "own_machines" || (message.kind === "set_project_autonomy" && message.force_stop) ||
             (message.kind === "agent_switch" && message.action.kind !== "read") ||
             (message.kind === "agent_roster" && message.action.kind !== "read") || message.kind === "set_pm_launch_profile" || message.kind === "set_agent_execution_environments" ||
@@ -3696,11 +3699,12 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         scheduleSchedulerProjectionRefresh,
         handleKnowledgeTransportChange,
         showTasksView,
+        taskStates,
         refreshVisibleKnowledgeWindows,
       } = createKnowledgeKanbanSurface({
         send,
         parentThemeForIssue: number => projectThemes.parentTheme(number),
-        finishedWork,
+        finishedWork, startNoteModel,
         todayTokens: () => worksTelemetryModel.read().today_tokens,
         issueThemes: () => readIssueThemes?.() ?? { themes: [], truncated: false, completedToday: null },
         projectAutonomy: projectAutonomyProps,
@@ -4009,6 +4013,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         document,
         sendWizardAction,
         requestWorkAdvisory,
+        // Similar work opens where a result of the search does.
+        similarWork: { opens: result => indexResultOpens(result?.target), open: openIndexResultTarget },
+        currentProject: () => activeProjectTab()?.project_root || "",
       });
 
       const launchWizardStateModel = createUiStateStore(null);
@@ -5253,6 +5260,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           case "remote_start_work_branches":
             remoteStartWorkBranchesModel.update(() => ({ ...event }));
             break;
+          case "start_note":
+            startNoteModel.update(() => event);
+            break;
           case "session_history":
           case "session_work":
           case "task_notes":
@@ -5692,7 +5702,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         // in a window header.
         onOpenIssue: number => runIssueWindowHeaderAction("open-issue", { linked_issue_number: number }),
         onOpenConversation: ({ messageId, sessionId }) => projectChat?.openMessage(messageId, sessionId),
-        getProjectKey: activeProjectKey,
+        getProjectKey: activeProjectKey, taskStates,
         onHierarchyChange: () => { renderAllKnowledgeBridgeWindows(); taskScreen?.redraw(); },
         onTellProjectManager: text => projectChat?.tell(text),
         onAskProjectManager: projectChat && (theme => projectChat.ask(theme)),
@@ -5708,7 +5718,12 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         projectSpecs.updateConnection(connected);
       };
       // Progress is GitHub's, read each time the screen opens.
-      const setThemesHost = hostedScreen(projectThemes.element, shown => { if (shown) projectThemes.reload(); });
+      let themesShown = false;
+      const setThemesHost = hostedScreen(projectThemes.element, shown => { themesShown = shown; if (shown) projectThemes.reload(); });
+      // Its tasks say what the Tasks list says, while the screen is in sight.
+      for (const source of [windowCatalogModel, agentActivityModel, schedulerModel, activeWorkProjectionModel]) {
+        source.subscribeFrame(state => state, () => { if (themesShown) projectThemes.refreshStates(); });
+      }
       // SPEC release-notes-window FR-026: the "gwt updates" screen.
       const setUpdatesHost = hostedScreen(releaseNotesWindow.element, shown => releaseNotesWindow.setVisible(shown));
       // SPEC #7007: the Branches screen reads the repository each time it opens

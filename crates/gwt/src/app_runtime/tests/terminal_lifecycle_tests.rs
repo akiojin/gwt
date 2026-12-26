@@ -3997,6 +3997,182 @@ fn stop_failure_close_retry_removes_the_exact_owner_window() {
     );
 }
 
+/// agent-seat-and-conversation FR-024 and AC-009: a seat without work gives back
+/// its process alone. Restart continues its conversation in the same worktree.
+#[test]
+fn a_seat_without_work_gives_back_its_process_and_keeps_the_rest() {
+    use gwt::project_runtime::events::OwnerCommand;
+
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    let (owner, _) = pane_control_tests::control_owner_agent(&repo, "other", 42);
+    let mut config = pane_control_tests::control_launch_config(&repo, 43);
+    config.linked_issue_number = None;
+    config.explicit_follow_up = false;
+    let pane = pane_control_tests::control_owner_launch(&owner, "agent-1", config);
+    let session = pane.session.clone().unwrap();
+    let unfinished = session.worktree_path.join("unfinished.txt");
+    fs::write(&unfinished, "not committed").unwrap();
+    let mut runtime = managed_launch_tests::managed_project_owner_projection(
+        temp.path(),
+        &repo,
+        &owner,
+        &[&pane],
+    );
+    let context = runtime.test_context();
+    let identity = owner.client().identity().unwrap().clone();
+    let state = runtime.project_state_mut(&context).unwrap();
+    state.project_owner_connection_id = 1;
+    state.project_owner_identity = Some(identity.clone());
+    let window_id = combined_window_id("tab-1", "agent-1");
+    let release = || OwnerCommand::ReleaseSeat {
+        id: pane.id.clone(),
+        incarnation: pane.incarnation,
+    };
+    let report = |status: &str, event: &str| {
+        let mut hook = runtime_hook_state_for_event(status, event, &session.id);
+        hook.project_root = Some(repo.display().to_string());
+        hook.branch = Some(session.branch.clone());
+        assert!(owner_fixture_block_on(pane.runtime_hook(&hook))
+            .unwrap()
+            .is_success());
+        owner_fixture_block_on(owner.command(OwnerCommand::Health)).unwrap();
+    };
+
+    // The agent took up work after the seat was looked at.
+    report("Running", "UserPromptSubmit");
+    assert!(owner_fixture_block_on(owner.command(release())).is_err());
+    assert!(pane.pty.try_wait().unwrap().is_none());
+
+    report("Idle", "Stop");
+    let gui = runtime.runtimes.get_mut(&window_id).unwrap();
+    gui.status = WindowProcessStatus::Idle;
+    runtime.set_window_status("tab-1", "agent-1", WindowProcessStatus::Idle);
+    runtime.refresh_project_aggregates();
+    let mut owner_events = owner.subscribe();
+    let (spawner, _tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let generation = runtime
+        .window_lifecycle_generations
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&window_id)
+        .copied();
+    let observed = |session_id: &str| {
+        vec![
+            super::super::terminal_convergence::TerminalWindowObservation {
+                window_id: window_id.clone(),
+                session_id: session_id.into(),
+                lifecycle_generation: generation,
+                eligibility:
+                    super::super::terminal_convergence::TerminalCloseEligibility::Ineligible(
+                        "not_terminal",
+                    ),
+                without_work: true,
+            },
+        ]
+    };
+    let now = Instant::now();
+    runtime.terminal_convergence_observed_events_at(
+        Duration::from_secs(60),
+        observed("another-session"),
+        now,
+    );
+    drain_browser_owner_input(&mut runtime);
+    assert!(
+        pane.pty.try_wait().unwrap().is_none(),
+        "the answer for another Session ends nothing"
+    );
+    runtime.terminal_convergence_observed_events_at(
+        Duration::from_secs(60),
+        observed(&session.id),
+        now,
+    );
+    let mut events = drain_browser_owner_input(&mut runtime);
+    assert!(pane.pty.try_wait().unwrap().is_some());
+    owner_fixture_block_on(owner.command(OwnerCommand::ListPanes)).unwrap();
+    for event in std::iter::from_fn(|| owner_events.try_recv().ok()).collect::<Vec<_>>() {
+        events.extend(runtime.handle_project_owner_event(&context, 1, &identity, event));
+    }
+
+    let window = runtime.tabs[0].workspace.window("agent-1").unwrap();
+    assert_eq!(window.status, WindowProcessStatus::Stopped);
+    assert!(window.released && window.persist);
+    assert_eq!(fs::read_to_string(&unfinished).unwrap(), "not committed");
+    let rows = || {
+        gwt::persistence::load_workspace_state(&gwt::persistence::workspace_state_path(&repo))
+            .unwrap()
+            .windows
+            .into_iter()
+            .filter(|row| row.linked_issue_number.is_none())
+            .map(|row| (row.status, row.released))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        rows(),
+        [(WindowProcessStatus::Stopped, true)],
+        "the seat is still there after gwt itself restarts"
+    );
+    assert!(
+        super::super::startup::prepare_open_project_window_restores(
+            runtime.tabs[0].workspace.persisted(),
+            &gwt_core::paths::gwt_sessions_dir(),
+            ProjectKind::Git,
+            false,
+        )
+        .is_empty(),
+        "and it does not take its process back by itself"
+    );
+    assert!(events.iter().any(|event| matches!(&event.event,
+        BackendEvent::TerminalStatus { id, detail: Some(detail), .. }
+            if id == &window_id && detail == gwt::idle_seats::RELEASED_DETAIL)));
+    assert!(
+        runtime.refresh_project_aggregates().is_empty(),
+        "nobody is called for a seat that only rests"
+    );
+
+    let source = gwt_agent::Session::load(
+        &gwt_core::paths::gwt_sessions_dir().join(format!("{}.toml", session.id)),
+    )
+    .unwrap();
+    assert_eq!(source.status, gwt_agent::AgentStatus::Stopped);
+    gwt_agent::save_stored_custom_agents_to_path(
+        &gwt_core::paths::gwt_config_path(),
+        &[gwt_agent::StoredCustomAgent::new(
+            pane_control_tests::control_custom_agent(),
+        )],
+    )
+    .unwrap();
+    let restarted = owner_fixture_block_on(owner.command(OwnerCommand::RestoreSavedSession {
+        id: owner.pane_id("agent-2"),
+        operation_id: "restart-released-seat".into(),
+        source_session_id: source.id.clone(),
+        expected_source: Box::new(source.clone()),
+        origin: gwt_agent::SessionLaunchOrigin::UserRestart,
+        cols: 80,
+        rows: 24,
+    }))
+    .unwrap();
+    let continued = owner_fixture_block_on(
+        owner.probe(
+            &owner.pane_id("agent-2"),
+            restarted["incarnation"]
+                .as_u64()
+                .unwrap_or_else(|| panic!("the seat did not come back: {restarted}")),
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        continued.session.unwrap().worktree_path,
+        source.worktree_path
+    );
+    assert_eq!(rows(), [(WindowProcessStatus::Running, false)]);
+}
+
 /// SPEC-2359 W-16 (FR-387): the tab-change ingest trigger is throttled to
 /// once per 30s per project; bootstrap / project-open callers bypass it.
 #[test]

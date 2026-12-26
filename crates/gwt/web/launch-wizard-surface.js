@@ -19,6 +19,8 @@ const CLOSED = Object.freeze({
   branch: { draft: "", sent: "" }, request: { draft: "", sent: "" },
   advisory: { loading: false, results: [] },
 });
+// What was found, in the words of the screens that open it.
+const SIMILAR_KINDS = { works: "Earlier work", issues: "Task", specs: "Specification", board: "Message" };
 const HOLDER_ACTIONS = ["stop_and_start_successor", "move_existing_pane"];
 const ADVISORY_DELAY_MS = 280;
 
@@ -162,11 +164,14 @@ function launchWizardView(state) {
   };
 }
 
-export function createLaunchWizardSurface({ document, sendWizardAction, requestWorkAdvisory }) {
+export function createLaunchWizardSurface({ document, sendWizardAction, requestWorkAdvisory,
+  similarWork = { opens: () => false, open: () => false }, currentProject = () => "" }) {
   const state = createUiStateStore(CLOSED);
   const store = createUiStateStore(null);
   const visibilityModel = createUiStateStore({ open: false });
   let advisorySequence = 0, latestAdvisory = 0, advisoryTimer = 0;
+  // The request of a wizard that was left to look at similar work.
+  let kept = null;
 
   const patch = change => state.update(current => ({ ...current, ...change }));
   // Whether the wizard, or why it did not open, can be acted on.
@@ -228,8 +233,25 @@ export function createLaunchWizardSurface({ document, sendWizardAction, requestW
     patch({ advisory: CLOSED.advisory });
   }
 
+  // Whoever looked at similar work and starts anyway goes on with their text.
+  function bringBackRequest() {
+    if (!kept || !takesRequest(state.read())) return;
+    const { project, draft } = kept;
+    kept = null;
+    if (project !== currentProject()) return;
+    actions.writeRequest(draft);
+    actions.settleRequest();
+  }
+
   const actions = {
     send, settleBranch, cancel,
+    openSimilar(index) {
+      const { advisory, request } = state.read(), result = advisory.results[index];
+      if (!usable() || isLocked(state.read()) || !result?.opens) return;
+      kept = { project: currentProject(), draft: request.draft };
+      cancel();
+      similarWork.open(result.found);
+    },
     back() {
       if (!usable()) return;
       if (holderOf(state.read().wizard)) return askHolder("move_existing_pane");
@@ -280,15 +302,19 @@ export function createLaunchWizardSurface({ document, sendWizardAction, requestW
       state.update(() => ({ ...CLOSED, opening: { title: "Launch Agent", meta: "Agent launch", message: "Preparing Launch Agent..." } }));
     },
     applyLaunchWizardStateEvent({ wizard }) {
-      if (wizard && !state.read().wizard) forgetAdvisory();
+      const anew = Boolean(wizard && !state.read().wizard);
+      if (anew) forgetAdvisory();
       state.update(current => withWizard(current, wizard));
+      if (anew) bringBackRequest();
     },
     applyLaunchWizardOpenErrorEvent({ title, message }) {
       state.update(() => ({ ...CLOSED, openError: { title: title || "Launch Agent", message: message || "Unable to open Launch Wizard" } }));
     },
     applyWorkAdvisoryResultEvent(event) {
       if (event?.request_id < latestAdvisory) return;
-      patch({ advisory: { loading: false, results: Array.isArray(event?.results) ? event.results.slice(0, 5) : [] } });
+      const found = Array.isArray(event?.results) ? event.results.slice(0, 5) : [];
+      patch({ advisory: { loading: false, results: found.map(result => ({ kind: SIMILAR_KINDS[result.scope] || "Earlier work",
+        title: result.title || "", subtitle: result.subtitle || "", opens: similarWork.opens(result), found: result })) } });
     },
     // The answer to a search was lost with the connection.
     resyncWorkAdvisory(replayedRequestIds = []) {

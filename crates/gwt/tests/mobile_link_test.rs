@@ -335,6 +335,11 @@ impl Line {
             .expect("the connection is open");
     }
 
+    /// End the connection as a person's Cancel does.
+    fn hang_up(&self) {
+        self.write.send(String::new()).unwrap();
+    }
+
     /// The next frame, or `None` when the PC ended the connection.
     async fn frame(&mut self) -> Option<Value> {
         // test-hygiene: allow-wall-clock-deadline Hang guard only; the received frame decides.
@@ -447,6 +452,7 @@ async fn drive(
         };
         tokio::select! {
             frame = written.recv() => match frame {
+                Some(frame) if frame.is_empty() => rtc.close().unwrap(),
                 Some(frame) => {
                     let mut channel = rtc.channel(channel).unwrap();
                     assert!(channel.write(false, frame.as_bytes()).unwrap());
@@ -772,6 +778,124 @@ async fn an_offer_left_while_pairing_ends_is_answered_afterwards() {
     line.authenticate(&phone).await;
     let answer = stage.answer(&phone.code, again.connection_id).await;
     phone.verify(&answer.unwrap(), &again);
+}
+
+/// The person looks at this PC on the phone itself, so that the phone stops
+/// gwt's page until it is in front again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_phone_put_aside_before_the_answer_finds_its_way_back() {
+    tokio::join!(
+        returning_after_the_approval(),
+        declined_while_put_aside(),
+        too_late_while_put_aside(),
+        ended_by_the_phone(),
+    );
+}
+
+/// A phone that proved its key and then fell silent, with its request.
+async fn put_aside(stage: &Stage) -> (Phone, String) {
+    stage.pc.panel(json!({"action": "enable"})).unwrap();
+    let phone = Phone::new(stage.code().await);
+    let mut line = stage.dial(&phone).await.unwrap();
+    let request_id = line.prove_pairing(&phone).await;
+    assert_eq!(stage.pairing("waiting").await["away"], false);
+    drop(line);
+    stage
+        .view(|view| (view["pairing"]["away"] == true).then_some(()))
+        .await;
+    (phone, request_id)
+}
+
+async fn unanswered(stage: &Stage, phone: &Phone, at: u64) {
+    let line = Line::prepare().await;
+    let body = phone.offer(&line.offer, line.connection_id, at);
+    stage.write_offer(&phone.code, &body).await.unwrap();
+    let seen = stage.list_calls();
+    wait_for(|| stage.list_calls() > seen + 2).await;
+    assert!(stage.answered(&phone.code, line.connection_id).is_none());
+}
+
+async fn returning_after_the_approval() {
+    let stage = stage(unix_now).await;
+    let (mut phone, request_id) = put_aside(&stage).await;
+    // Waiting is no permission, and leaves no room for another phone that
+    // read the same code, whichever way it asks.
+    let mut other = Phone::new(phone.code.clone());
+    unanswered(&stage, &other, unix_now()).await;
+    other.device_id = Some(request_id.clone());
+    unanswered(&stage, &other, unix_now()).await;
+    phone.device_id = Some(request_id.clone());
+    unanswered(&stage, &phone, unix_now()).await;
+    let view = stage.pc.panel(json!({"action": "status"})).unwrap();
+    assert_eq!(view["devices"], json!([]));
+    assert_eq!(view["pairing"]["request_id"], request_id.as_str());
+
+    stage
+        .pc
+        .panel(json!({"action": "approve", "request_id": request_id}))
+        .unwrap();
+    assert_eq!(stage.pairing("paired").await["device_id"], request_id);
+    unanswered(&stage, &other, unix_now()).await;
+    let mut line = stage.dial(&phone).await.unwrap();
+    line.authenticate(&phone).await;
+    line.shows("ready$ ").await;
+}
+
+async fn declined_while_put_aside() {
+    let stage = stage(unix_now).await;
+    let (phone, request_id) = put_aside(&stage).await;
+    stage
+        .pc
+        .panel(json!({"action": "refuse", "request_id": request_id}))
+        .unwrap();
+    wait_for(|| stage.github.lock().revoked.contains(&phone.code.token)).await;
+    let view = stage.pc.panel(json!({"action": "status"})).unwrap();
+    assert_eq!(view["devices"], json!([]));
+}
+
+async fn too_late_while_put_aside() {
+    static AHEAD: AtomicU64 = AtomicU64::new(0);
+    fn now() -> u64 {
+        unix_now() + AHEAD.load(Ordering::Acquire)
+    }
+    let stage = stage(now).await;
+    stage.pc.panel(json!({"action": "enable"})).unwrap();
+    let phone = Phone::new(stage.code().await);
+    // The phone reads the code late. Its silence takes less than what is left.
+    AHEAD.store(260, Ordering::Release);
+    let mut line = Line::prepare().await;
+    let body = phone.offer(&line.offer, line.connection_id, now());
+    stage.write_offer(&phone.code, &body).await.unwrap();
+    let answer = stage.answer(&phone.code, line.connection_id).await.unwrap();
+    line.open(answer["sdp"].as_str().unwrap()).await;
+    let request_id = line.prove_pairing(&phone).await;
+    let waiting = stage.pairing("waiting").await;
+    assert_eq!(waiting["expires_at"], phone.code.expires_at);
+    drop(line);
+    stage
+        .view(|view| (view["pairing"]["away"] == true).then_some(()))
+        .await;
+    stage.pairing("failed").await;
+    assert!(now() >= phone.code.expires_at);
+    let late = json!({"action": "approve", "request_id": request_id});
+    assert!(stage.pc.panel(late).is_err());
+    wait_for(|| stage.github.lock().revoked.contains(&phone.code.token)).await;
+    let view = stage.pc.panel(json!({"action": "status"})).unwrap();
+    assert_eq!(view["devices"], json!([]));
+}
+
+async fn ended_by_the_phone() {
+    let stage = stage(unix_now).await;
+    stage.pc.panel(json!({"action": "enable"})).unwrap();
+    let phone = Phone::new(stage.code().await);
+    let mut line = stage.dial(&phone).await.unwrap();
+    let request_id = line.prove_pairing(&phone).await;
+    stage.pairing("waiting").await;
+    line.hang_up();
+    stage.pairing("failed").await;
+    let approve = json!({"action": "approve", "request_id": request_id});
+    assert!(stage.pc.panel(approve).is_err());
+    wait_for(|| stage.github.lock().revoked.contains(&phone.code.token)).await;
 }
 
 async fn wait_for(met: impl Fn() -> bool) {
