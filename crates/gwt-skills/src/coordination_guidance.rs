@@ -278,6 +278,14 @@ settle it with `{"type":"close_disagreement","disagreement_id":"<id>",
 is reported as `stalled`: register a decision instead of arguing on.
 `board.show` with `{"discussion":true,"owner":"2338"}` lists both.
 
+To call one agent into the discussion, mention its `session:<id>` or
+`branch:<name>` in the post that opens the thread or in a reply. It is told
+during its turn, interrupts its implementation, answers under `params.parent`
+and goes back to its work; `awaiting` names whoever has not answered yet.
+`agent:<id>` only notifies and interrupts nobody. Call an agent only when your
+work needs its word. When you are called yourself, answer first and leave your
+uncommitted work as it is.
+
 ### Decisions: register them in the gwtd decision queue
 
 When the work needs a decision you cannot make yourself, register it in
@@ -295,19 +303,24 @@ If the topic is already there, wait on it with `decision.attach`
 (`params.id`). Otherwise register it:
 
     gwtd <<'JSON'
-    {"schema_version":1,"operation":"decision.register","params":{"issue":2338,"kind":"scope","target":"export format","question":"Should the export include archived rows?","materials":"Archived rows double the file size; the spec does not mention them.","options":["Include them","Exclude them"],"option_effects":["Everything is in one file, twice the size","The file stays small; archived rows need their own export"],"recommendation":"Exclude them","reason":"Matches the current list view"}}
+    {"schema_version":1,"operation":"decision.register","params":{"issue":2338,"kind":"scope","target":"export format","question":"Should the export include archived rows?","materials":"Archived rows double the file size; the spec does not mention them.","options":["Include them","Exclude them"],"option_effects":["Everything is in one file, twice the size","The file stays small; archived rows need their own export"],"recommendation":"Exclude them","reason":"Matches the current list view","against":"Two users asked for a full export last month.","unknowns":"How many projects have archived rows."}}
     JSON
 
 `issue`, `kind`, `target`, `question` and `materials` are always required.
 `kind` is `product` or `scope` (these reach the user and also require at
-least two `options` and a `recommendation`; `option_effects` says in one
-line each what choosing that option changes) or `technical` or `process`
-(the PM closes these). A registration missing a required field is
+least two `options`, a `recommendation`, `against` and `unknowns`;
+`option_effects` says in one line each what choosing that option changes) or `technical` or `process`
+(the PM closes these). `against` is what speaks against your own
+recommendation, `unknowns` what is not known yet: look for both, and when you
+found nothing, write that. A registration missing a required field is
 refused. Registering the same issue, kind and target again returns the
 existing decision and attaches you to it instead of creating a second
 one. After registering, end the turn and wait: the answer arrives as input
 in this session. When what you asked about is gone, the decision is
 withdrawn and you get that and the reason instead; do not wait on.
+Write an answer into its Issue, and into the spec when it changes one, then
+say where with `decision.record` (`id`, `place`; or `unneeded` with the
+reason when nothing has to be written).
 `decision.answer`, `decision.merge`, `decision.defer` and
 `decision.withdraw` belong to the PM and the user.
 
@@ -883,6 +896,14 @@ blocker が解消したら、必ず明示的に escalation を閉じます（他
 `stalled` になるので、議論を続けずに判断キューへ登録します。一覧は
 `board.show` の `{"discussion":true,"owner":"2338"}` で読めます。
 
+特定の担当を議論に呼ぶときは、開く投稿か返信で、その担当の
+`session:<id>` か `branch:<name>` を mention します。呼ばれた担当は作業の
+途中で知らされ、実装を中断し、`params.parent` でスレッドに答えてから元の
+作業へ戻ります。まだ答えていない担当は `awaiting` に出ます。`agent:<id>`
+は知らせるだけで、だれの作業も中断しません。呼ぶのは、その担当の答えが
+要るときだけにします。自分が呼ばれたら、未コミットの変更はそのままにして、
+先に答えます。
+
 ### 判断: gwtd の判断キューへ登録する
 
 自分では決められない判断が必要になったら、判断キューへ登録します。キュー
@@ -899,17 +920,21 @@ blocker が解消したら、必ず明示的に escalation を閉じます（他
 無ければ登録します:
 
     gwtd <<'JSON'
-    {"schema_version":1,"operation":"decision.register","params":{"issue":2338,"kind":"scope","target":"export format","question":"Should the export include archived rows?","materials":"Archived rows double the file size; the spec does not mention them.","options":["Include them","Exclude them"],"option_effects":["Everything is in one file, twice the size","The file stays small; archived rows need their own export"],"recommendation":"Exclude them","reason":"Matches the current list view"}}
+    {"schema_version":1,"operation":"decision.register","params":{"issue":2338,"kind":"scope","target":"export format","question":"Should the export include archived rows?","materials":"Archived rows double the file size; the spec does not mention them.","options":["Include them","Exclude them"],"option_effects":["Everything is in one file, twice the size","The file stays small; archived rows need their own export"],"recommendation":"Exclude them","reason":"Matches the current list view","against":"Two users asked for a full export last month.","unknowns":"How many projects have archived rows."}}
     JSON
 
 `issue` / `kind` / `target` / `question` / `materials` は常に必須です。
 `kind` は `product` / `scope`（ユーザーへ上がる。`options` 2 件以上と
-`recommendation` も必須。`option_effects` に、選ぶと何が変わるかを選択肢ごとに
-1 行で書く）または `technical` / `process`（PM が閉じる）です。
+`recommendation`、`against`、`unknowns` も必須。`option_effects` に、選ぶと何が変わるかを選択肢ごとに
+1 行で書く）または `technical` / `process`（PM が閉じる）です。`against` には自分の推奨に
+反対する材料、`unknowns` にはまだ分かっていないことを書きます。どちらも探し、
+見つからなかったときは、見つからなかったと書きます。
 必須項目が欠けた登録は拒否されます。同じ issue・kind・target の再登録は
 新規に作らず、既存の判断を返してそこへぶら下げます。登録後は turn を終えて
 待ちます。回答はこの session への入力として届きます。尋ねた前提が消えたときは
-判断が取り下げられ、その旨と理由が届くので、待ち続けません。`decision.answer` /
+判断が取り下げられ、その旨と理由が届くので、待ち続けません。届いた答えは課題に、
+仕様が変わるときは仕様にも書き、書いた場所を `decision.record`（`id`、`place`）で
+知らせます。書くことが無いときは、`place` の代わりに `unneeded` に理由を書きます。`decision.answer` /
 `decision.merge` / `decision.defer` / `decision.withdraw` は PM とユーザーの
 操作です。
 

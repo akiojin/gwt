@@ -1019,6 +1019,19 @@ pub struct OwnerHandle {
         Arc<std::sync::OnceLock<crate::monitor_duplicate_runtime::MonitorRuntimeScan>>,
 }
 impl OwnerHandle {
+    /// A handle without an owner behind it, and what is sent to it.
+    #[cfg(test)]
+    pub(crate) fn without_owner() -> (Self, mpsc::Receiver<OwnerMessage>) {
+        let (sender, receiver) = mpsc::channel();
+        let handle = Self {
+            sender,
+            events: broadcast::channel(16).0,
+            residency: tokio::sync::watch::channel(ResidencySnapshot::default()).1,
+            monitor_runtime_scan: Default::default(),
+        };
+        (handle, receiver)
+    }
+
     /// Look at the save and switch requests now rather than at the next wake.
     pub(crate) fn drive_agent_switch(&self) {
         let _ = self.sender.send(OwnerMessage::DriveAgentSwitch);
@@ -10156,7 +10169,15 @@ impl OwnerState {
                 .as_mut()
                 .unwrap();
             agent.readiness_deadline = None;
-            self.runtimes.get_mut(&fence.id).unwrap().detail = None;
+            let runtime = self.runtimes.get_mut(&fence.id).unwrap();
+            // The page was told that the agent had not reported its start.
+            let reported_late = runtime.detail.take().is_some_and(|detail| {
+                detail.starts_with(crate::scheduler::SESSION_START_READINESS_PENDING_PREFIX)
+            });
+            if reported_late {
+                let (incarnation, status) = (runtime.incarnation, Self::runtime_status(runtime));
+                self.publish_status(fence.id.clone(), incarnation, status, None, false);
+            }
             let agent = self
                 .runtimes
                 .get_mut(&fence.id)

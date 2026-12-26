@@ -43,6 +43,16 @@ impl SchedulerInboxItem {
                     _ => "Another gwt works on this task.".to_string(),
                 },
             ),
+            // Said first: nobody else can make these.
+            MonitorInboxState::AwaitingMeasurement | MonitorInboxState::AwaitingVerification
+                if crate::merged_checks::own_checks(self) > 0 =>
+            {
+                let reason = match crate::merged_checks::own_checks(self) {
+                    1 => "The change is in. One thing is left for you to check.".to_string(),
+                    count => format!("The change is in. {count} things are left for you to check."),
+                };
+                (StuckKind::Decision, reason)
+            }
             MonitorInboxState::AwaitingMeasurement => (
                 StuckKind::Information,
                 told("The change is in. Its measured results are not there yet."),
@@ -108,6 +118,32 @@ mod tests {
         ] {
             assert_eq!(stuck(|item| item.state = state), None, "{state:?}");
         }
+    }
+
+    /// issue-completion-settlement FR-034: what only the person can check is
+    /// not told as a wait for a tool.
+    #[test]
+    fn a_merged_task_with_own_checks_waits_for_the_person() {
+        let body = "## Acceptance Criteria\n- [x] AC-1: builds\n- [ ] AC-2: (visual) looks right\n- [ ] AC-3: (owner) feels right\n- [ ] AC-4: (release-verification) installs\n";
+        let reason = stuck(|item| {
+            item.state = MonitorInboxState::AwaitingVerification;
+            item.issue.body = Some(body.into());
+        })
+        .unwrap();
+        assert_eq!(reason.kind, Some(StuckKind::Decision));
+        assert_eq!(
+            reason.reason,
+            "The change is in. 2 things are left for you to check."
+        );
+        let reason = stuck(|item| {
+            item.state = MonitorInboxState::AwaitingVerification;
+            item.issue.body = Some(
+                body.replace("(visual)", "(main-verification)")
+                    .replace("(owner)", "(host-verification)"),
+            );
+        })
+        .unwrap();
+        assert_eq!(reason.kind, Some(StuckKind::Environment));
     }
 
     /// Both readers of the queue get it: the screen and `scheduler.status`.

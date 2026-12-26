@@ -286,6 +286,94 @@ class ReleaseIssueRefsTests(unittest.TestCase):
 GITHUB_CLOSING_RE = release_issue_refs.CLOSING_REFERENCE_RE
 
 
+class ReleaseReadsTests(unittest.TestCase):
+    """A release range is far longer than what may be asked one by one."""
+
+    REPO = "example/repo"
+
+    class GitHub:
+        def __init__(self, pulls, issues=()):
+            self.pulls = pulls
+            self.issues = set(issues)
+            self.fail = {}
+            self.asked = []
+
+        def __call__(self, args):
+            args = list(args)
+            if args[0] == "git":
+                return "" if "--no-merges" in args else "".join(
+                    f"Merge pull request #{number} from x\n" for number in self.pulls)
+            self.asked.append(args)
+            target = args[2] if args[1] == "api" else args[3]
+            times = self.fail.get(target, 0)
+            if times:
+                self.fail[target] = times - 1
+                raise subprocess.CalledProcessError(1, args, stderr="HTTP 502")
+            if args[1] == "pr":
+                return json.dumps({"body": self.pulls[int(target)]})
+            url = urlsplit(target)
+            path = url.path.removeprefix("repos/example/repo/")
+            if path == "pulls":
+                return self.page(url, [{"number": n, "body": b, "merged_at": "t"} for n, b in self.pulls.items()])
+            if path == "issues":
+                return self.page(url, [self.item(n) for n in {*self.pulls, *self.issues}])
+            return json.dumps(self.item(int(path.removeprefix("issues/"))))
+
+        def item(self, number):
+            return {"number": number, "body": "", **({"pull_request": {"url": "x"}} if number in self.pulls else {})}
+
+        @staticmethod
+        def page(url, items):
+            items.sort(key=lambda item: -item["number"])
+            page = int(parse_qs(url.query)["page"][0])
+            return json.dumps(items[(page - 1) * 100:page * 100])
+
+    def setUp(self):
+        waits = patch.object(release_issue_refs.time, "sleep")
+        self.sleep = waits.start()
+        self.addCleanup(waits.stop)
+
+    def collect(self, github, **options):
+        return release_issue_refs.collect_release_issue_refs("v1..HEAD", self.REPO, github, **options)
+
+    def test_a_long_range_is_read_from_the_lists(self):
+        # 950 pull requests, each for its own Issue, and one very old Issue.
+        pulls = {number: f"Fixes #{number + 1000}" for number in range(1001, 1951)}
+        pulls[1001] = "Fixes #7"
+        github = self.GitHub(pulls, [*(number + 1000 for number in pulls), 7])
+        report = self.collect(github)
+        self.assertEqual(sorted([7, *range(2002, 2951)]), report.delivered_issues)
+        self.assertLess(len(github.asked), 40)
+
+    def test_one_failure_is_tried_again_and_a_lasting_one_is_named(self):
+        pulls = {number: f"Fixes #{number + 100}" for number in (11, 12, 13)}
+        github = self.GitHub(pulls, [111, 112, 113])
+        github.fail = {"repos/example/repo/issues/11": 1, "repos/example/repo/issues/12": 9,
+                       "repos/example/repo/issues/113": 9}
+        report = self.collect(github, skip_unread=True)
+        self.assertEqual(([111], [12, 113]), (report.delivered_issues, report.unread))
+        body = release_issue_refs.render_release_pr_body(report, "v2", "minor")
+        self.assertIn("## Not read", body)
+        self.assertIn("- #12\n- #113\n", body)
+
+    def test_nothing_is_announced_on_half_the_facts(self):
+        github = self.GitHub({11: "Fixes #111"}, [111])
+        github.fail = {"repos/example/repo/issues/11": 9}
+        with self.assertRaisesRegex(RuntimeError, "#11"):
+            self.collect(github)
+
+    def test_asking_ends_when_github_is_away(self):
+        github = self.GitHub({number: "" for number in range(1, 16)})
+        github.fail = {f"repos/example/repo/issues/{number}": 9 for number in range(1, 16)}
+        report = self.collect(github, skip_unread=True)
+        self.assertEqual(list(range(1, 16)), report.unread)
+        self.assertEqual(9, len(github.asked))
+
+    def test_the_text_is_ready_before_anything_is_pushed(self):
+        workflow = MODULE_PATH.parents[1].joinpath(".github/workflows/prepare-release.yml").read_text()
+        self.assertLess(workflow.index("--format pr-body"), workflow.index("git push"))
+
+
 class ClosingKeywordNeutralizationTests(unittest.TestCase):
     """Issue #3545 AC-2 / AC-4: closing keywords never survive body generation."""
 

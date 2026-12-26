@@ -17,8 +17,9 @@
 mod discussion;
 pub use discussion::{
     BoardDisagreement, BoardDiscussionAct, BoardDiscussionStore, BoardQuestion, Closing,
-    DisagreementEnding, PersonQuestion, PersonThread, QuestionEnding, DISCUSSION_INDEX_FILE_NAME,
-    DISCUSSION_STORE_VERSION, PERSON_QUESTION_REPLIES, STALLED_ROUND_TRIPS,
+    DisagreementEnding, DiscussionCall, PersonQuestion, PersonThread, QuestionEnding,
+    DISCUSSION_INDEX_FILE_NAME, DISCUSSION_STORE_VERSION, PERSON_QUESTION_REPLIES,
+    STALLED_ROUND_TRIPS,
 };
 
 use std::{

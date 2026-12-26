@@ -61,9 +61,7 @@ fn release_pull_request_is_opened_with_credentials_that_start_required_checks() 
 }
 
 /// `scripts/release_issue_refs.py` classifies every ref through `gh`, which
-/// refuses to run inside Actions without a token. The script propagates that
-/// failure, so an unauthenticated step fails the release run — after the bump
-/// has already been pushed. Since Issue #3545 the same script also renders the
+/// refuses to run inside Actions without a token. Since Issue #3545 the same script also renders the
 /// reference-only Release PR body (`--format pr-body`).
 #[test]
 fn release_pr_body_rendering_runs_gh_with_a_token() {

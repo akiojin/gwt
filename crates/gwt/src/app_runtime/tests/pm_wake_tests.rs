@@ -2506,6 +2506,8 @@ fn the_scheduled_read_finds_questions_whose_issue_closed() {
             options: vec!["Yes".into(), "No".into()],
             recommendation: Some("Yes".into()),
             reason: Some("They were asked for.".into()),
+            against: Some("They may be long.".into()),
+            unknowns: Some("None".into()),
             session_id: Some("session-1".into()),
             ..Default::default()
         },

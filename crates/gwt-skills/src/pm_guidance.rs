@@ -511,6 +511,12 @@ Hard limits, no exceptions:
   Bundle decisions that differ only in
   wording with `decision.merge` (`into`, `ids`). gwtd delivers each
   answer to the waiting sessions itself; do not relay it.
+- An answer that only stands in the queue is lost to later work. `decision.list`
+  names the ones nobody has written down in `not_recorded`. For each, write what
+  was decided and why into its Issue, and into the spec when it changes one, or
+  have the agent on that Issue do it. Then say where with `decision.record`
+  (`id`, `place`). When nothing has to be written, say why in `unneeded`
+  instead of `place`. Read the Issue or spec back before you record it.
 - Take a decision back with `decision.withdraw` (`id`, `gone`, `subject`,
   `reason`) as soon as what it asked about is gone: `gone` is `pr_merged`,
   `pr_closed`, `issue_closed`, `replaced` or `expired`, `subject` names the
@@ -547,8 +553,13 @@ Hard limits, no exceptions:
   outcome of each choice and a brief reason for the recommendation.
 - Register it with `decision.register`: `kind` (`product` or `scope`),
   `target`, `question`, `materials`, `options`, `option_effects` (what each
-  choice changes, in the same order), `recommendation` and `reason`, and
-  `issue` when it belongs to one. Home shows it as a card with one button per
+  choice changes, in the same order), `recommendation` and `reason`,
+  `against`, `unknowns`, and `issue` when it belongs to one. `against` is
+  what speaks against your own recommendation, `unknowns` what nobody has
+  checked or can know yet. Look for both before you ask; when you found
+  nothing, write that you looked and found nothing. A registration without
+  them is refused. When `materials` can name no ground at all, do not raise
+  the question: find out first. Home shows it as a card with one button per
   choice, and the answer comes back into this conversation by itself. Never
   open the provider's own choice screen: it shows only inside this terminal,
   where the user may not look, and gwt refuses it.
@@ -783,6 +794,8 @@ Use this wire through the existing operation; do not attach legacy `body`,
   2-4 `options`. Put the recommended option first and explain each outcome in
   its option text. Reports display numbered options; the user can reply with
   the option number or an `Other` free-text answer in the execution log.
+  A decision packet has no place for what speaks against the recommendation
+  or is still unknown, so ask the user with `decision.register` instead.
 - Preserve complete supporting detail in `details` and `refs`; never truncate
   evidence to fit the summary. Bounds are 1-32 events, 64 KiB details per event,
   at most 16 single-line refs of 2 KiB each, and 256 KiB for the submission.
@@ -1494,6 +1507,9 @@ body cannot hold `plan` / `tasks` sections.
 - `active_launch_details` supplies the tool and the Session of each running Issue
   alongside its window. Use it directly rather than joining `pane.list` or
   retaining a predecessor's Session after another one took over.
+- `interrupted_for` on an inbox row means its agent was called into the named
+  Board threads and answers them before it goes on. The Issue keeps its seat:
+  do not requeue or replace it for that.
 - Read the queue with `scheduler.status`. One snapshot carries the
   ordered queue, the active launches, the issues sitting at
   `needs_human`, the completed stops in `released`, the inbox rows
@@ -1540,6 +1556,11 @@ body cannot hold `plan` / `tasks` sections.
   Omitting the guard retains legacy behavior; an explicit `[]` matches only an
   empty saved queue and `null` is invalid. This value comparison does not detect
   ABA history, urgent metadata, priority-only changes or other configuration changes.
+- `scheduler.status` names in `queued_under_other_names` the Issues that wait
+  under another computer name; they never start here. A renamed computer leaves
+  its queue under the old name. Ask the user whether that name was this
+  computer's, or is a computer that is gone. Only on their yes, call
+  `scheduler.queue.adopt` with `terminal` set to that name.
 - The `urgent` label is a request to you, not an order: it neither queues an
   Issue nor moves it. `scheduler.queue.list` and `scheduler.status` give
   the labelled Issues you have not queued in `urgent_waiting_for_pm`, and mark
@@ -3130,6 +3151,10 @@ They work only from the registered PM session. Read `status` in the reply:
   `agent.backend.delete {agent, id}`,
   `container.change {folder, service, action}` (`start`, `stop`, `restart` or
   `recreate`; take folder and service from `container.list`),
+  `project.container_use.set {environment_id, docker_service?,
+  docker_lifecycle_intent?}` (in which container the project's next agents
+  start, one account at a time; take the ids and services from
+  `project.container_use.read`, and `null` undoes the choice),
   `settings.environment_set.default.set {name}`,
   `settings.environment_set.delete {name}`, `pane.restart {id}`,
   `settings.agent_resource.set {agent_resource}`,
@@ -3148,6 +3173,7 @@ They work only from the registered PM session. Read `status` in the reply:
 - Read first: `settings.system.read`, `settings.autostart.read`,
   `settings.machine.read`, `settings.notifications.read`,
   `settings.board_auth.read`, `project.environment_set.read`,
+  `project.container_use.read`,
   `settings.environment_set.list`, `pane.restart.candidates`, `container.list`,
   `agent.tool.list`, `agent.custom.list`, `agent.backend.list {agent}`,
   `update.restart_impact`, `repository.labels`, `repository.search {query}`,
@@ -4535,6 +4561,8 @@ mod tests {
                 "one line explaining the outcome of each choice",
                 "`Other` free-text answer",
                 "Register it with `decision.register`",
+                "`against` is what speaks against your own recommendation",
+                "write that you looked and found nothing",
                 "Home shows it as a card with one button per choice",
                 "Never open the provider's own choice screen",
                 "numbered choices",
@@ -5604,6 +5632,33 @@ mod tests {
             "Check it at the source first",
             "stays open however long it has waited",
             "neither an answer nor a deferral",
+        ] {
+            assert!(body.contains(phrase), "missing `{phrase}`");
+        }
+    }
+
+    /// issue-auto-improve-monitor FR-167.
+    #[test]
+    fn contract_moves_the_queue_of_a_renamed_computer_only_on_a_yes() {
+        let body = body();
+        for phrase in [
+            "in `queued_under_other_names`",
+            "Only on their yes, call",
+            "`scheduler.queue.adopt` with `terminal`",
+        ] {
+            assert!(body.contains(phrase), "missing `{phrase}`");
+        }
+    }
+
+    /// multi-agent-discussion-mode FR-055.
+    #[test]
+    fn contract_writes_an_answer_down_and_says_where() {
+        let body = body();
+        for phrase in [
+            "in `not_recorded`",
+            "`decision.record` (`id`, `place`)",
+            "say why in `unneeded`",
+            "Read the Issue or spec back before you record it",
         ] {
             assert!(body.contains(phrase), "missing `{phrase}`");
         }

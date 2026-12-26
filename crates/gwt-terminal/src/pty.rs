@@ -251,6 +251,12 @@ fn erase_whole_characters(master: &dyn MasterPty) -> std::io::Result<()> {
 /// leak from a limit that is simply too low. Attach both.
 fn describe_pty_creation_failure(reason: impl Into<String>) -> String {
     let reason = reason.into();
+    if reason_is_pty_exhaustion(&reason) {
+        let open = open_pty_count().map_or(String::new(), |open| format!(" ({open} are open)"));
+        return format!(
+            "{reason} [this computer has no terminal left{open}: close terminals you do not use, then try again]"
+        );
+    }
     if !reason_is_fd_exhaustion(&reason) {
         return reason;
     }
@@ -263,6 +269,35 @@ fn describe_pty_creation_failure(reason: impl Into<String>) -> String {
 fn reason_is_fd_exhaustion(reason: &str) -> bool {
     let lowered = reason.to_ascii_lowercase();
     lowered.contains("too many open files") || lowered.contains("os error 24")
+}
+
+/// The whole computer has a fixed number of terminals. Once they are used up,
+/// macOS answers that the device is not configured, and Linux that no space is
+/// left.
+fn reason_is_pty_exhaustion(reason: &str) -> bool {
+    let lowered = reason.to_ascii_lowercase();
+    lowered.contains("openpty")
+        && (lowered.contains("device not configured")
+            || lowered.contains("no space left on device"))
+}
+
+/// How many terminals are open on this computer, where the system tells.
+fn open_pty_count() -> Option<usize> {
+    if cfg!(target_os = "linux") {
+        let open = std::fs::read_to_string("/proc/sys/kernel/pty/nr").ok()?;
+        return open.trim().parse().ok();
+    }
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let devices = std::fs::read_dir("/dev").ok()?;
+    let open = devices.flatten().filter(|device| {
+        let name = device.file_name();
+        let number = name.to_str().and_then(|name| name.strip_prefix("ttys"));
+        // `ttys0` to `ttysf` are names of an older kind that always exist.
+        number.is_some_and(|number| number.len() >= 3 && number.parse::<u32>().is_ok())
+    });
+    Some(open.count())
 }
 
 const START_GATE_ENDPOINT_ENV: &str = "GWT_INTERNAL_PTY_GATE_ENDPOINT";
@@ -3151,6 +3186,27 @@ mod tests {
             described.contains("soft RLIMIT_NOFILE"),
             "the failure must name the ceiling it hit: {described}"
         );
+    }
+
+    /// Every terminal of the computer is taken. The words of the system say
+    /// neither that nor what to do about it.
+    #[test]
+    fn a_computer_without_free_terminals_says_what_to_close() {
+        for reason in [
+            r#"failed to openpty: Os { code: 6, kind: Uncategorized, message: "Device not configured" }"#,
+            "failed to openpty: No space left on device (os error 28)",
+        ] {
+            let described = describe_pty_creation_failure(reason);
+            assert!(described.starts_with(reason));
+            assert!(
+                described.contains("close terminals you do not use"),
+                "{described}"
+            );
+            #[cfg(target_os = "linux")]
+            assert!(described.contains("are open"), "{described}");
+        }
+        let other = "write session: No space left on device (os error 28)";
+        assert_eq!(describe_pty_creation_failure(other), other);
     }
 
     #[test]

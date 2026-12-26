@@ -1141,6 +1141,44 @@ mod store_consolidation {
             .exists());
     }
 
+    /// An older gwt opened the project after its store was absorbed and wrote
+    /// a new one at the same place. It is absorbed too, beside the first.
+    #[test]
+    fn a_store_written_again_after_the_quarantine_is_absorbed_as_well() {
+        let fixture = SplitStoreFixture::new("https://example.invalid/acme/again.git");
+        let absorb = || {
+            let plan = plan_store_consolidation(&fixture.layout_root).expect("plan");
+            assert_eq!(plan.orphans.len(), 1);
+            let outcome =
+                apply_store_consolidation(&fixture.layout_root, &review(&plan), TEST_SESSION);
+            let Ok(StoreConsolidationOutcome::Consolidated { quarantined, .. }) = outcome else {
+                panic!("expected a consolidation, got {outcome:?}");
+            };
+            quarantined.into_iter().next().unwrap()
+        };
+        let first = absorb();
+        let kept = std::fs::read(first.join("project-state/works.json")).unwrap();
+
+        let again = fixture.orphan_store.join("project-state");
+        std::fs::create_dir_all(&again).unwrap();
+        write_events(
+            &again.join("work-events.jsonl"),
+            &[start_event("work-late", "Written by an older gwt")],
+        );
+        let second = absorb();
+
+        assert_ne!(first, second);
+        assert_eq!(
+            std::fs::read(first.join("project-state/works.json")).unwrap(),
+            kept
+        );
+        assert!(second.join("project-state/work-events.jsonl").is_file());
+        assert!(fixture
+            .canonical_work_ids()
+            .contains(&"work-late".to_string()));
+        assert!(!fixture.orphan_store.exists());
+    }
+
     /// The canonical store records its events in worktree shards, which the
     /// consolidation does not read, and only a close reaches its local log. The
     /// projection it already holds has to be enough to keep both Works whole.
