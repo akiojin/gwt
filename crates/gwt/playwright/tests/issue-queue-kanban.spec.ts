@@ -1280,7 +1280,7 @@ test("finished tasks and results are read when they are chosen and fit every wid
     const days = screen.locator("[data-finished-day]");
     await expect(days.locator("h2").first()).toHaveText("Today");
     await expect(days.first().locator(".knowledge-row-number")).toHaveText(["#41", "#40"]);
-    await expect(days.first().locator(".knowledge-row small").first()).toContainText("claude · opus-5.2");
+    await expect(days.first().locator(".knowledge-row small").first()).toContainText("Claude Code · opus-5.2");
     await expect(days.nth(1).locator(".knowledge-row-title")).toHaveText("Issue #38");
     await shot("finished");
     await chooseInViewsMenu(screen, '[data-issue-view="results"]');

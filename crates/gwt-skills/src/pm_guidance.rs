@@ -1470,6 +1470,14 @@ body cannot hold `plan` / `tasks` sections.
   or `work_failed` (with the `failure`). Decide, then queue it again with
   `scheduler.queue.push`, or take it out with `scheduler.queue.remove`
   when it should not start.
+- `issue_gone:N` in a wake: GitHub answers that the queued Issue #N is not in
+  this repository any more. The ones behind it go on. Check with `issue.view`,
+  then take it out with `scheduler.queue.remove`, and register the work again
+  if it is still needed.
+- `tool_sign_in:<tool>` in a wake: that tool is signed out, so queued Issues
+  wait for it. Tell the user which tool to sign in to. Do not queue the Issues
+  again: they start by themselves after the sign-in, and the wait spends no
+  attempt.
 - `queued_work` in `scheduler.schedule.read` shows what each queued Issue
   starts with, and whether `level` and `reasoning` were decided or are first
   values. To change them before it starts, push it again with the new values; the
@@ -1932,6 +1940,13 @@ things:
   accepted and then ignored until the provider recovers. Use it after
   changing the launch profile when the work should not wait for someone
   else's billing cycle.
+
+When the user pauses work, changes what it covers, or says only "stop", gwt
+adds a note to that prompt. A pause takes nothing back: the Issue and what was
+made stay. Words that can mean taking back, pausing or leaving out a part are
+settled by the conversation or by one question with those choices, never by a
+guess. A row whose wait says that its agent was asked to pause is left alone
+until the user says to go on; then tell the agent so with `pm.message.send`.
 
 Use the stop when the work should not run now. Use the failover when it
 should run on a different provider. Use a bare close when you want the

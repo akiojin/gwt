@@ -98,6 +98,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       import { createProjectAutonomyControl, projectAutonomyOperation } from "/project-autonomy.js";
       import { createPhoneConnection } from "/phone-connection.js";
       import { createGithubApps } from "/github-apps.js";
+      import { createGithubSignIn } from "/github-sign-in.js";
       import { createToastStack } from "/toast-host.js";
       import { readImage } from "/project-picture.js";
       import { createProjectPageMetadata, projectAgentSummary } from "/project-page-metadata.js";
@@ -486,6 +487,19 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         beginAgentRosterRequest } = createAgentRosterModel(routeProjectKey);
       const githubApps = createGithubApps({ document, window, send });
       placeIslandContainer(githubApps.element, document.body);
+      const githubSignIn = createGithubSignIn({
+        document, send, openLoginTerminal: (element, onData) => openLoginTerminal(element, onData),
+        onProblem: problem => chatNotices.setGithubSignIn(problem),
+      });
+      placeIslandContainer(githubSignIn.element, document.body);
+      // What belongs to this sign-in alone stops here; the rest goes on to the
+      // accounts and the setup.
+      const githubSignInEvents = createUiStateStore(null);
+      githubSignInEvents.subscribe(event => event, event => {
+        if (!event || githubSignIn.receive(event)) return;
+        if (event.kind.startsWith("pool_account_")) poolLoginEventModel.update(() => event);
+        else applySetupChecks(event);
+      });
       const githubAppsReplyModel = createUiStateStore(null);
       githubAppsReplyModel.subscribe(reply => reply, reply => { if (reply) githubApps.received(reply); });
       const { model: scheduleModel, applyAgentScheduleSnapshot, applyAgentScheduleError,
@@ -993,7 +1007,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         // These explicit writes belong to this live connection.
         // Never replay an unacknowledged write after reconnect.
         if (["add_pool_account", "sign_in_pool_account", "save_copilot_account", "move_pool_account", "use_pool_account", "delete_pool_account",
-              "resume_next_pool_account", "pool_account_login_input", "close_pool_account_login"].includes(message.kind) ||
+              "resume_next_pool_account", "pool_account_login_input", "close_pool_account_login", "start_github_sign_in"].includes(message.kind) ||
             ["confirm_close_project", "cancel_close_project", "preview_close_project", "project_memory", "project_view_ready", "restart_wedged_owner", "cancel_pm_request_task", "reopen_pm_request_task", "answer_decision", "defer_decision", "delete_theme", "change_theme", "add_task", "edit_issue_subtask", "github_apps", "continue_session", "load_session_history", "load_session_work", "load_task_notes", "load_task_tokens", "stop_task", "add_follow_up_task", "reopen_decision", "reply_to_task_note", "stage_session_files", "load_merged_checks", "report_merged_check", "load_start_note", "save_start_note"].includes(message.kind) ||
             message.kind === "repair_pm_registration" || message.kind === "bug_report" || message.kind === "developer_mode" || message.kind === "team" || message.kind === "own_machines" || (message.kind === "set_project_autonomy" && message.force_stop) ||
             (message.kind === "agent_switch" && message.action.kind !== "read") ||
@@ -1138,6 +1152,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // The project's chat tells of its own lost connection; what concerns gwt
       // as a whole is told on Home, and marked here.
       const chatNotices = createChatNotices({ setTimeoutFn: (run, delay) => window.setTimeout(run, delay), clearTimeoutFn: timer => window.clearTimeout(timer) });
+      const appGuide = routeProjectKey ? githubApps.guide(routeProjectKey, guide => chatNotices.setAppGuide(guide)) : null;
       chatNotices.store.subscribe(state => state.live, live => appChrome.setNotice(noticeMark(live)));
 
       // Issue #3365 — persistent notice for render/receive failures that the
@@ -1467,6 +1482,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         projectViewReadiness.connectionLost();
         projectExecutionPolicy.connectionLost();
         githubApps.connectionLost();
+        githubSignIn.connectionLost();
         socketReceiveDispatcherGeneration += 1;
         socketReceiveDispatcher?.dispose?.();
         socketReceiveDispatcher = null;
@@ -2716,7 +2732,10 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         onOpenNeeds: () => openSurface("needs"),
         // What puts a PM right that does not answer (pm-conversation-home FR-042).
         onPmAction: (id, { windowId }, { refused }) => {
-          if (id === "pm-terminal") requestWindowFrame(windowId, { terminal: true });
+          if (id === "github-app-install") appGuide.open();
+          else if (id === "github-app-later") appGuide.dismiss();
+          else if (id === "github-sign-in" || id === "github-permission") githubSignIn.start(id === "github-permission");
+          else if (id === "pm-terminal") requestWindowFrame(windowId, { terminal: true });
           else if (id === "pm-accounts") openExecutionEnvironments();
           else if (id === "pm-settings") openToolSettings("pm");
           else if (id === "pm-start" && send({ kind: "restart_pm_agent" }) === "unavailable") refused("This page is not connected to gwt. Try again once it is.");
@@ -4469,6 +4488,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         mountNotificationSettings: host => notificationSettings.mount(host),
         mountMessageStorage,
         sideStore: appChrome.side,
+        signInToGithub: addPermission => githubSignIn.start(addPermission),
         mountGithubApps: host => githubApps.mountApps(host),
         mountGithubIdentity: host => githubApps.mountIdentity(host),
         getThemeManager: () => window.__operatorShell?.themeManager,
@@ -4900,6 +4920,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         if (!catalog) return;
         receiveHubState(catalog);
         chatNotices.setGithubLimit(catalog.github_limit);
+        chatNotices.setGithubSignIn(catalog.github_sign_in);
         updatePmLauncher(activeWorkspace());
       });
 
@@ -5083,7 +5104,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           case "pool_account_login_started":
           case "pool_account_login_output":
           case "pool_account_login_finished":
-            poolLoginEventModel.update(() => event);
+            githubSignInEvents.update(() => event);
             break;
           case "project_environment_set":
             projectEnvironmentSetsModel.update(state => ({ ...state, [event.project_root]: event }));
@@ -5399,7 +5420,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             break;
           case "setup_checks":
           case "first_run_setup_error":
-            applySetupChecks(event);
+            githubSignInEvents.update(() => event);
             break;
           case "autostart_status":
             applyAutostartStatus(event);
@@ -5632,6 +5653,19 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         agentsSurface.sync(); requestAgentRoster(); requestAgentSchedule(); requestAgentSwitch();
         send({ kind: "list_supported_agents" }); send({ kind: "list_custom_agents" }); send({ kind: "get_execution_environments" });
       });
+      function openLoginTerminal(element, onData) {
+        const terminal = new Terminal({
+          cols: 80, rows: 24, theme: resolveTerminalTheme(),
+          fontFamily: resolveTerminalFontFamily(), fontSize: 13, scrollback: 0,
+        });
+        terminal.open(element);
+        focusTerminal(terminal);
+        const input = terminal.onData(onData);
+        return {
+          appendOutput: data => writeTerminal(terminal, decodeBase64(data)),
+          dispose: () => { input.dispose(); terminal.dispose(); },
+        };
+      }
       const projectsFolder = createProjectsFolder({ send,
         chooseFolder: () => chooseFolder((path, message) => projectsFolder.folderChosen(path, message)) });
       // Issue #7648: Execution environments is the one screen that shows
@@ -5641,19 +5675,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         document, projectUrl: projectUrlPath, usageModel, supportedAgents, getAccountUsage, send,
         definitionsModel: executionEnvironmentsModel,
         loginEventModel: poolLoginEventModel,
-        openLoginTerminal: (element, onData) => {
-          const terminal = new Terminal({
-            cols: 80, rows: 24, theme: resolveTerminalTheme(),
-            fontFamily: resolveTerminalFontFamily(), fontSize: 13, scrollback: 0,
-          });
-          terminal.open(element);
-          focusTerminal(terminal);
-          const input = terminal.onData(onData);
-          return {
-            appendOutput: data => writeTerminal(terminal, decodeBase64(data)),
-            dispose: () => { input.dispose(); terminal.dispose(); },
-          };
-        },
+        openLoginTerminal,
         onSetUsageCollection: (provider, enabled) => {
           if (provider === "claude_code") send({ kind: "set_claude_account_usage_enabled", enabled });
         },

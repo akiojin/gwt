@@ -2737,6 +2737,10 @@ pub struct HubStateView {
     /// The page drops the notice itself once `until` has passed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub github_limit: Option<gwt_core::github_budget::GithubRefusal>,
+    /// Set while the person has to sign in to GitHub again, or lacks a
+    /// permission, for every project (github-api-budget FR-012).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub github_sign_in: Option<gwt_core::github_sign_in::SignInProblem>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -5924,10 +5928,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
+    // Said once: a dropped one is never repaired.
     BackendEventPolicy::new(
         "issue_monitor_toast",
-        BackendEventDeliveryClass::EphemeralStatus,
-        BackendEventBackpressurePolicy::BestEffort,
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
     ),
     // Issue #3315: attachment progress is a lossless latest-state snapshot
     // coalesced per operation (`operation_id`), not a droppable ephemeral
@@ -6202,10 +6207,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventDeliveryClass::Streamed,
         BackendEventBackpressurePolicy::PreserveOrder,
     ),
+    // Said once: a dropped one is never repaired.
     BackendEventPolicy::new(
         "update_ready",
-        BackendEventDeliveryClass::EphemeralStatus,
-        BackendEventBackpressurePolicy::BestEffort,
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
     ),
     BackendEventPolicy::new(
         "update_download_status",
@@ -6214,15 +6220,17 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventDeliveryClass::Error,
         BackendEventBackpressurePolicy::FailOpenError,
     ),
+    // Said once: a dropped one is never repaired.
     BackendEventPolicy::new(
         "update_auto_apply",
-        BackendEventDeliveryClass::EphemeralStatus,
-        BackendEventBackpressurePolicy::BestEffort,
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
     ),
+    // Said once: a dropped one is never repaired.
     BackendEventPolicy::new(
         "update_apply_pending_persisted",
-        BackendEventDeliveryClass::EphemeralStatus,
-        BackendEventBackpressurePolicy::BestEffort,
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
     ),
     BackendEventPolicy::new(
         "update_apply_error",
@@ -6293,10 +6301,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventDeliveryClass::Error,
         BackendEventBackpressurePolicy::FailOpenError,
     ),
+    // Said once: a dropped one is never repaired.
     BackendEventPolicy::new(
         "migration_detected",
-        BackendEventDeliveryClass::EphemeralStatus,
-        BackendEventBackpressurePolicy::BestEffort,
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
     ),
     BackendEventPolicy::new(
         "migration_progress",

@@ -2192,6 +2192,7 @@ fn sample_runtime_with_events(
         project_marks: Default::default(),
         update_drain_host_blockers: None,
         github_limit: Default::default(),
+        github_sign_in: Default::default(),
         terminal_close_grace: Duration::from_secs(60),
         work_known_branch_refs: HashMap::new(),
         work_dirty_branches: HashMap::new(),
@@ -2216,6 +2217,7 @@ fn sample_runtime_with_events(
         work_events_ingest_queue: Arc::new(
             crate::work_events_ingest::WorkEventsIngestQueue::default(),
         ),
+        work_ai_summaries_due: Default::default(),
         last_work_pr_titles_scan: std::cell::RefCell::new(HashMap::new()),
         local_worktree_branches: std::cell::RefCell::new(HashMap::new()),
         window_pty_statuses: HashMap::new(),

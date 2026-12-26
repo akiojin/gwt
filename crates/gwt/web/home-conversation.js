@@ -697,11 +697,11 @@ export function createHomeConversation({
   const route = projectKey ? { only: projectKey, decisions: false, message: null, session: null, decision: null, quote: null }
     : { decisions: query.get("view") === "decisions" };
   const state = createUiStateStore(EMPTY_STATE);
-  // A project's own chat tells of its connection and its accounts; the rest is
-  // Home's.
+  // A project's own chat tells of its connection, its accounts and what the
+  // person has to do on GitHub; the rest is Home's.
   const shownNotices = () => {
     const { live, past } = notices?.store.read() ?? NO_NOTICES;
-    const own = ({ id }) => !projectKey || /^(connection|accounts)/.test(id);
+    const own = ({ id }) => !projectKey || /^(connection|accounts|github-sign-in|github-app-)/.test(id);
     return { live: live.filter(own), past: past.filter(own) };
   };
   const shownView = current => withNotices(homeView(current, route), shownNotices());
