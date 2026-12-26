@@ -70,6 +70,7 @@ export function SettingsProject({ windowId, active, project, reportsNote, stores
     {project.root ? <>
       <EnvironmentVariables id={`settings-${windowId}-environment-set`} store={stores.environmentSets} project={project} onChoose={actions.chooseEnvironmentSet} />
       <MountPoint mount={mounts.scripts} />
+      <MountPoint mount={mounts.memory} />
     </> : null}
   </>;
 }

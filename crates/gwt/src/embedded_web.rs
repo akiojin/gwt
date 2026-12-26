@@ -114,6 +114,7 @@ root_js_modules! {
     // SPEC-1939 Phase 12 / T-IDX-106 — Settings.Index tab renderer.
     "index-settings-panel.js" => "indexSettingsProps",
     "project-hooks.js" => "createProjectHooks",
+    "project-memory.js" => "createProjectMemory",
     // SPEC-2008 Phase 24 — terminal viewport reflow primitives.
     "terminal-viewport-reflow.js" => "attachHostResizeReflow",
     // Issue #7702: IME composition commit gate. app.js imports it at module

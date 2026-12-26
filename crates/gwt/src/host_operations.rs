@@ -422,6 +422,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
         "Enter or turn off the address the user's own computers share through in gwt's Settings, under System.",
     ),
     ("PoolAccountLoginInput", SIGN_IN),
+    (
+        "ProjectMemory",
+        "Correct or forget an entry in gwt's settings of the project, under Project memory. Agents add to it with memory.add.",
+    ),
     ("RenamePoolAccount", SIGN_IN_NAME),
     ("RepairPmRegistration", CHOOSE_PM),
     (
