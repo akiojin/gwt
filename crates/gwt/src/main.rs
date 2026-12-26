@@ -41,6 +41,7 @@ mod embedded_server;
 mod embedded_web;
 use gwt::launch_runtime;
 mod project_index_bootstrap;
+mod project_lane_watch;
 mod repo_browser;
 mod runtime_health_poller;
 mod runtime_support;
