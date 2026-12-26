@@ -371,3 +371,58 @@ fn a_project_connection_reads_the_decision_counts_without_a_pm_window() {
         serde_json::json!([{"project_key": project_key, "waiting_count": 3}])
     );
 }
+
+/// tray-only-browser-front-door FR-017: the menu bar counts what Home counts,
+/// with no page open, and an older scan never replaces a newer one.
+#[test]
+fn the_menu_bar_counts_the_waiting_decisions_with_no_page_open() {
+    use gwt_core::decision_queue as queue;
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let raise = |root: &Path, target: &str| {
+        let registration = queue::Registration {
+            issue: Some(7007),
+            kind: Some("product".into()),
+            target: Some(target.into()),
+            question: Some(format!("Which {target}?")),
+            materials: Some("Both options work.".into()),
+            options: vec!["Keep".into(), "Change".into()],
+            option_effects: Vec::new(),
+            recommendation: Some("Keep".into()),
+            reason: None,
+            session_id: Some("waiting-agent".into()),
+            from_pm: false,
+        };
+        queue::register(root, &registration).unwrap();
+    };
+    raise(temp.path(), "storage");
+    raise(temp.path(), "ordering");
+    let (mut runtime, recorded, tasks, _) = home_runtime(temp.path());
+    let label = |runtime: &AppRuntime| {
+        let snapshot = runtime.tray_snapshot_after_aggregate_refresh();
+        snapshot.waiting.menu_label()
+    };
+    assert_eq!(label(&runtime), "Needs you");
+
+    runtime.scan_waiting_decisions();
+    runtime.scan_waiting_decisions();
+    let mut counted = Vec::new();
+    for task in std::mem::take(&mut *tasks.lock().unwrap()) {
+        task();
+        // The overall PM asks through a queue of its own.
+        if counted.is_empty() {
+            gwt::overall_pm::set_enabled(true).unwrap();
+            let own = gwt::overall_pm::home_root();
+            fs::create_dir_all(&own).unwrap();
+            raise(&own, "release day");
+        }
+        counted.extend(std::mem::take(&mut *recorded.lock().unwrap()));
+    }
+    // The newer scan ends first.
+    for event in counted.into_iter().rev() {
+        if let UserEvent::WaitingDecisionsCounted { scan, waiting } = event {
+            runtime.waiting_decisions_counted(scan, waiting);
+        }
+        assert_eq!(label(&runtime), "Needs you (3)");
+    }
+}

@@ -516,21 +516,23 @@ impl UsageCache {
         week_start: UtcTimestamp,
         now: UtcTimestamp,
     ) -> ProviderConsumption {
-        self.consumption(home, UsageProvider::Codex, week_start, now)
+        self.consumption(&[home], UsageProvider::Codex, week_start, now)
     }
 
+    /// Over the homes of several accounts. An answer that a copied conversation
+    /// has in two of them counts once.
     pub fn claude_consumption(
         &mut self,
-        home: &Path,
+        homes: &[&Path],
         week_start: UtcTimestamp,
         now: UtcTimestamp,
     ) -> ProviderConsumption {
-        self.consumption(home, UsageProvider::ClaudeCode, week_start, now)
+        self.consumption(homes, UsageProvider::ClaudeCode, week_start, now)
     }
 
     fn consumption(
         &mut self,
-        home: &Path,
+        homes: &[&Path],
         provider: UsageProvider,
         week_start: UtcTimestamp,
         now: UtcTimestamp,
@@ -540,14 +542,19 @@ impl UsageCache {
                 consumption::RANGE_DAYS as u64 * 24 * 60 * 60,
             ))
             .unwrap_or(SystemTime::UNIX_EPOCH);
-        let paths: Vec<_> = self
-            .paths(home, provider)
-            .ordered
-            .iter()
-            .filter(|file| file.modified >= cutoff)
-            .take(consumption::MAX_FILES)
-            .cloned()
-            .collect();
+        let mut paths = Vec::new();
+        for home in homes {
+            let listed = self.paths(home, provider).ordered.iter();
+            paths.extend(
+                listed
+                    .filter(|file| file.modified >= cutoff)
+                    .take(consumption::MAX_FILES)
+                    .cloned(),
+            );
+        }
+        if homes.len() > 1 {
+            super::incremental::sort_newest_first(&mut paths);
+        }
         self.consumption_paths.insert(
             provider,
             paths.iter().map(|file| file.path.clone()).collect(),
@@ -729,10 +736,21 @@ mod tests {
         .unwrap();
         cache.begin_poll();
         let week_start = now - SignedDuration::days(1);
-        let consumption = cache.claude_consumption(home.path(), week_start, now);
+        let consumption = cache.claude_consumption(&[home.path()], week_start, now);
         assert_eq!(consumption.this_week.input, 30);
         assert_eq!(consumption.this_week.output, 39);
         assert_eq!(consumption.this_week.cached, 315);
+
+        // Another account's home holds a copy of the conversation and one more.
+        let other = tempfile::tempdir().unwrap();
+        let copied = other.path().join("projects/project");
+        fs::create_dir_all(&copied).unwrap();
+        fs::copy(project.join("two.jsonl"), copied.join("two.jsonl")).unwrap();
+        fs::write(copied.join("three.jsonl"), line("msg_4", 5, 100)).unwrap();
+        cache.begin_poll();
+        let homes = [home.path(), other.path()];
+        let both = cache.claude_consumption(&homes, week_start, now);
+        assert_eq!((both.this_week.input, both.this_week.output), (40, 139));
     }
 
     #[test]
@@ -956,7 +974,7 @@ mod tests {
             consumption::read_codex_consumption(&codex_home, week, now)
         );
         assert_eq!(
-            cache.claude_consumption(&claude_home, week, now),
+            cache.claude_consumption(&[&claude_home], week, now),
             consumption::read_claude_consumption(&claude_home, week, now)
         );
         assert_eq!(
