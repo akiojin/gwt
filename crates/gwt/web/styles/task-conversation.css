@@ -40,7 +40,8 @@
 .task-talk__status { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--color-state-active); font-size: var(--type-xs); white-space: nowrap; }
 .task-talk__status .task-mark { color: inherit; }
 .task-talk__status[data-state="waiting"] { color: var(--color-state-needs-input); }
-.task-talk__status:is([data-state="idle"], [data-state="stopped"], [data-state="unknown"]) { color: var(--color-state-idle); }
+.task-talk__status:is([data-state="idle"], [data-state="stopped"], [data-state="queued"], [data-state="unknown"]) { color: var(--color-state-idle); }
+.task-talk__status[data-state="done"] { color: var(--color-state-done); }
 .task-talk__status:is([data-state="error"], [data-state="interrupted"]) { color: var(--color-state-blocked); }
 .task-talk__tabs { display: flex; padding: var(--space-0-5); border-radius: var(--radius-md); background: var(--color-surface-elevated); }
 .task-talk__tabs button {
@@ -208,6 +209,8 @@ button.task-talk__line:hover { background: var(--color-surface-elevated); }
 .task-talk__quiet { color: var(--color-text-muted); }
 .task-talk__reply + .task-talk__reply { margin-top: var(--space-3); }
 
+.task-talk__ended { display: flex; align-items: center; gap: var(--space-2); color: var(--color-text-muted); }
+.task-talk__ended .task-mark { color: var(--color-state-done); }
 .task-talk__launch { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .task-talk__failure,
 .task-talk__waits,

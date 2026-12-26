@@ -17652,7 +17652,7 @@ var import_NeedsYou = require("src/surfaces/NeedsYou.jsx");
 var import_time_labels = require("src/surfaces/time-labels.js");
 const selectView = (view) => view;
 const EMPTY_ACTIONS = Object.freeze({});
-const MARKS = { starting: "running", running: "running", waiting: "waiting", error: "error", interrupted: "error", stopped: "stopped", exited: "stopped", idle: "idle", ready: "idle" };
+const MARKS = { starting: "running", running: "running", waiting: "waiting", error: "error", interrupted: "error", stopped: "stopped", exited: "stopped", idle: "idle", ready: "idle", done: "done", queued: "queued" };
 const TABS = { conversation: "Conversation", terminal: "Terminal" };
 const NOTES = {
   decision: "Decided",
@@ -18126,7 +18126,7 @@ function Conversation({ view, actions, askToStop }) {
       anchor.current = null;
       if (kept.node?.isConnected) (0, import_scroll.restoreScrollAnchor)(list.current, kept.node, kept.top);
     } else if (following.current) (0, import_scroll.scrollToEnd)(list.current);
-  }, [first, last, view.items.length, view.failure, view.waits?.length, view.stuck?.reason, view.question, view.answered, view.checks?.left, view.typing.length]);
+  }, [first, last, view.items.length, view.failure, view.waits?.length, view.stuck?.reason, view.question, view.answered, view.checks?.left, view.typing.length, view.finishedAt]);
   const older = () => {
     const node = list.current?.querySelector("[data-item]");
     if (actions.loadOlder()) anchor.current = { first, node, top: node?.getBoundingClientRect?.().top ?? 0 };
@@ -18163,6 +18163,14 @@ function Conversation({ view, actions, askToStop }) {
           view.stuck.reason ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-talk__plain", children: view.stuck.reason }) : null
         ] }) : null,
         view.failure ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Failure, { failure: view.failure, actions }) : null,
+        view.finishedAt ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "task-talk__ended", "data-finished-at": "", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TaskMark.TaskMark, { state: "done" }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: "Finished" }),
+            " at ",
+            view.finishedAt
+          ] })
+        ] }) : null,
         view.checks ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_MergedChecks.MergedChecks, { checks: view.checks, onReport: actions.reportCheck }) : null,
         view.answered && !view.question ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Answered, { said: view.answered, actions }) : null,
         view.question ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Question, { question: view.question, actions }) : null
@@ -18234,7 +18242,7 @@ function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal, onBack
         ] }) : null,
         view.title
       ] }),
-      view.sessions.length < 2 && selected?.stateLabel ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Status, { session: selected }) : null,
+      view.status ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Status, { session: view.status }) : view.sessions.length < 2 && selected?.stateLabel ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Status, { session: selected }) : null,
       view.tabs.length || view.number && actions.openIssue ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-talk__tabs", role: "group", "aria-label": "View", children: [
         view.tabs.map((tab) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", "data-view": tab, "aria-pressed": view.tab === tab, onClick: () => actions.openTab(tab), children: TABS[tab] }, tab)),
         view.number && actions.openIssue ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", "data-action": "open-issue", "aria-pressed": false, title: `Description, progress and comments of #${view.number}`, onClick: actions.openIssue, children: "Issue" }) : null

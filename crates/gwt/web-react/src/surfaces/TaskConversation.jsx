@@ -22,7 +22,7 @@ import { localTimeLabel, relativeTimeLabel } from "./time-labels.js";
 const selectView = view => view;
 const EMPTY_ACTIONS = Object.freeze({});
 
-const MARKS = { starting: "running", running: "running", waiting: "waiting", error: "error", interrupted: "error", stopped: "stopped", exited: "stopped", idle: "idle", ready: "idle" };
+const MARKS = { starting: "running", running: "running", waiting: "waiting", error: "error", interrupted: "error", stopped: "stopped", exited: "stopped", idle: "idle", ready: "idle", done: "done", queued: "queued" };
 const TABS = { conversation: "Conversation", terminal: "Terminal" };
 const NOTES = { decision: "Decided", handover: "Handed over", question: "Checking", resolved: "Answered", escalated: "Passed on for a decision", withdrawn: "Withdrawn",
   disagreement: "Agents disagree", stalled: "Stuck", settled: "Settled",
@@ -408,7 +408,7 @@ function Conversation({ view, actions, askToStop }) {
       anchor.current = null;
       if (kept.node?.isConnected) restoreScrollAnchor(list.current, kept.node, kept.top);
     } else if (following.current) scrollToEnd(list.current);
-  }, [first, last, view.items.length, view.failure, view.waits?.length, view.stuck?.reason, view.question, view.answered, view.checks?.left, view.typing.length]);
+  }, [first, last, view.items.length, view.failure, view.waits?.length, view.stuck?.reason, view.question, view.answered, view.checks?.left, view.typing.length, view.finishedAt]);
   const older = () => {
     // What is at the top now stays where it is once older messages stand above.
     const node = list.current?.querySelector("[data-item]");
@@ -433,6 +433,7 @@ function Conversation({ view, actions, askToStop }) {
       {view.stuck ? <section className="task-talk__waits" role="status" aria-label="Why it is stuck" data-stuck={view.stuck.kind ?? ""}>
         <h2>Stuck</h2>{view.stuck.label ? <p><b>{view.stuck.label}</b></p> : null}{view.stuck.reason ? <p className="task-talk__plain">{view.stuck.reason}</p> : null}</section> : null}
       {view.failure ? <Failure failure={view.failure} actions={actions} /> : null}
+      {view.finishedAt ? <p className="task-talk__ended" data-finished-at=""><TaskMark state="done" /><span><b>Finished</b> at {view.finishedAt}</span></p> : null}
       {view.checks ? <MergedChecks checks={view.checks} onReport={actions.reportCheck} /> : null}
       {view.answered && !view.question ? <Answered said={view.answered} actions={actions} /> : null}
       {view.question ? <Question question={view.question} actions={actions} /> : null}
@@ -484,7 +485,7 @@ export function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal,
       <header className="task-talk__head">
         {onBack ? <button type="button" className="text-button" data-action="back" onClick={onBack}>‹ Tasks</button> : null}
         <h1>{view.number && view.title !== `Issue #${view.number}` ? <span className="task-talk__number">#{view.number}</span> : null}{view.title}</h1>
-        {view.sessions.length < 2 && selected?.stateLabel ? <Status session={selected} /> : null}
+        {view.status ? <Status session={view.status} /> : view.sessions.length < 2 && selected?.stateLabel ? <Status session={selected} /> : null}
         {view.tabs.length || (view.number && actions.openIssue) ? <div className="task-talk__tabs" role="group" aria-label="View">
           {view.tabs.map(tab => <button type="button" key={tab} data-view={tab} aria-pressed={view.tab === tab} onClick={() => actions.openTab(tab)}>{TABS[tab]}</button>)}
           {view.number && actions.openIssue ? <button type="button" data-action="open-issue" aria-pressed={false} title={`Description, progress and comments of #${view.number}`} onClick={actions.openIssue}>Issue</button> : null}

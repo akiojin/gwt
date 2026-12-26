@@ -3,7 +3,24 @@ import { createTaskConversation } from "./task-conversation.js";
 import { createTaskAnswers, waitsForChecks } from "./task-answers.js";
 import { uploadAttachmentFile } from "./attachment-upload.js";
 import { notesOf, questionFrom, taskOf, withTokens } from "./task-sessions.js";
+import { TASK_GROUPS } from "./tasks-view.js";
 import { createDetachedIslandContainer, mountIsland, placeIslandContainer, removeIslandContainer } from "./react/islands.js";
+
+// What the task itself is doing, in the words of the Tasks list. One agent at
+// work says it better, so its own state stands there until the task needs a
+// person (FR-067). Nothing for an agent without an issue, which is its own task.
+const inWords = (state, group) => ({ state, stateLabel: TASK_GROUPS[group].label });
+function stateOf(task) {
+  const { sessions, failure } = task, working = sessions.filter(session => session.running);
+  if (task.number === null) return null;
+  if (task.finished && !working.length) return task.ownChecks ? inWords("waiting", "needs") : inWords("done", "done");
+  if (task.question || failure?.held || task.ownChecks || working.some(session => session.state === "waiting")) return inWords("waiting", "needs");
+  if (working.length) return sessions.length > 1 ? inWords("running", "active") : null;
+  if (failure) return inWords("error", "error");
+  if (task.stop?.state === "stopped") return { state: "stopped", stateLabel: "Stopped" };
+  if (task.position) return { state: "queued", stateLabel: `${TASK_GROUPS.queued.label} · ${task.position}` };
+  return task.stuck ? inWords("stopped", "stopped") : null;
+}
 
 // The screen of one task on a project's page (task-conversation-screen). It
 // draws what the page already holds and follows `sources`, so nothing is asked
@@ -161,7 +178,7 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
     const task = { ...found, checks: followChecks(number, rowOf(number)), ...(notes.number === number ? { notes: notes.list, sessions: found.sessions.map(session => ({ ...session, paused: pausedOf(session, notes.paused) })), question: notes.question, answered: notes.said } : {}),
       // The question stands in the conversation itself; answering it is what helps.
       ...(found.failure?.held && notes.number === number && notes.question ? { failure: null } : {}), ...(number ? { stop: stopFor(found) } : {}) };
-    talk.show(task);
+    talk.show({ ...task, status: stateOf(task) });
     const session = task.sessions.find(({ windowId }) => windowId && windowId === wanted);
     wanted = null;
     if (session) talk.actions.select(session.id, onTerminal ? "terminal" : "conversation");

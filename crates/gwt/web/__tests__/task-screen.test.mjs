@@ -11,7 +11,7 @@ globalThis.document ??= document;
 const agentWindow = (id, extra = {}) => ({ id, session_id: `s-${id}`, agent_id: "claude", agent_name: "Mika", preset: "agent", status: "running", linked_issue_number: 7, ...extra });
 
 // The page around the screen: its state, what it was asked, and its terminals.
-function page({ windows = [agentWindow("w1")], launches = [], inbox = {}, answer = "sent" } = {}) {
+function page({ windows = [agentWindow("w1")], launches = [], inbox = {}, answer = "sent", finished = {} } = {}) {
   const frames = new Set();
   const flush = () => { for (const run of [...frames]) { frames.delete(run); run(); } };
   const model = createUiStateStore({ windows, launches, inbox }, { scheduleFrame: run => { frames.add(run); return () => frames.delete(run); } });
@@ -19,7 +19,7 @@ function page({ windows = [agentWindow("w1")], launches = [], inbox = {}, answer
   const screen = createTaskScreen({
     document, project: "p",
     read: () => ({ projectKey: "p", catalog: { appState: { tabs: [{ project_key: "p", workspace: { windows: model.read().windows, launches: model.read().launches } }] } },
-      activity: { agents: [] }, roster: { members: [] }, telemetry: {}, inbox: model.read().inbox, status: model.read().status }),
+      activity: { agents: [] }, roster: { members: [] }, telemetry: {}, inbox: model.read().inbox, status: model.read().status, finishedAtOf: number => finished[number] }),
     sources: [model],
     send: message => { sent.push(message); return answer; },
     openTerminal: request => { terminals.push(request); return () => calls.push(`back ${request.id}`); },
@@ -75,7 +75,7 @@ test("the screen reads its task when it is shown, and follows the page while it 
 
   at.model.update(state => ({ ...state, windows: [agentWindow("w1", { status: "waiting" })] }));
   at.flush();
-  assert.match(at.host.querySelector(".task-talk__status").textContent, /Waiting/);
+  assert.match(at.host.querySelector(".task-talk__status").textContent, /Needs you/);
   assert.equal(at.asked("load_session_history").length, 2, "a changed agent is read again");
   at.screen.receive(reply(at.asked("load_session_history")[1]));
 
@@ -459,5 +459,31 @@ test("what the whole task used is read once its details are opened", async () =>
   at.screen.receive({ kind: "task_tokens", request_id: again.request_id, error: "The records could not be read: gone" });
   await settle();
   assert.match(used(), /1\.2K in.*could not be read/, "what was read before stays");
+  at.close();
+});
+
+test("the mark at the top says how the task stands, not how its last agent ended (FR-067)", () => {
+  const at = page({ windows: [agentWindow("w1", { status: "stopped" })], finished: { 7: "2026-12-25T05:30:00Z" } });
+  const says = change => {
+    at.model.update(state => ({ ...state, ...change }));
+    at.flush();
+    const status = at.host.querySelector(".task-talk__head .task-talk__status");
+    return [status.dataset.state, status.textContent];
+  };
+  const row = (state, extra = {}) => ({ 7: { state, issue: { number: 7, state: "open", title: "Tabs" }, ...extra } });
+  const queue = numbers => ({ terminal_queue: numbers.map(number => ({ number })) });
+  at.screen.open(7);
+  at.screen.setHost(at.host);
+  assert.deepEqual(says({}), ["stopped", "Stopped"], "without a record of the task its agent speaks");
+  assert.deepEqual(says({ inbox: row("queued"), status: queue([5, 7]) }), ["queued", "Queued · 2"]);
+  assert.deepEqual(says({ inbox: row("needs_human", { error_message: "stuck" }), status: queue([]) }), ["waiting", "Needs you"]);
+  assert.deepEqual(says({ inbox: row("agent_failed") }), ["error", "Error"]);
+  assert.deepEqual(says({ inbox: row("awaiting_verification", { own_checks: 1 }) }), ["waiting", "Needs you"]);
+  assert.equal(at.host.querySelector("[data-finished-at]"), null);
+  assert.deepEqual(says({ inbox: row("merged") }), ["done", "Done"]);
+  assert.match(at.host.querySelector("[data-finished-at]").textContent, /^Finished at .*\d\d:\d\d$/);
+  assert.deepEqual(says({ inbox: row("launched"), windows: [agentWindow("w1", { status: "idle" })] }), ["idle", "Idle"], "one agent at work says it better");
+  assert.deepEqual(says({ windows: [agentWindow("w1"), agentWindow("w2")] }), ["running", "Running"]);
+  assert.deepEqual(says({ windows: [agentWindow("w1"), agentWindow("w2", { status: "waiting" })] }), ["waiting", "Needs you"]);
   at.close();
 });

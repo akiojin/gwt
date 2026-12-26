@@ -189,7 +189,7 @@ function heldOf(status, number, item, begun) {
 
 // An agent that was started by hand belongs to no issue; `loneWindow` names its
 // window, and that agent is the whole task.
-export function taskOf(number, { projectKey, title = "", loneWindow = null, catalog, activity, roster, telemetry, inbox, works = [], themeOf = () => null, finishedOf = () => false, toolName, status }) {
+export function taskOf(number, { projectKey, title = "", loneWindow = null, catalog, activity, roster, telemetry, inbox, works = [], themeOf = () => null, finishedOf = () => false, finishedAtOf = () => null, toolName, status }) {
   const automatic = issueRecord(status, number);
   const windows = (catalog.appState.tabs || []).filter(tab => tab.project_key === projectKey);
   const launches = new Map(windows.flatMap(tab => tab.workspace?.launches || []).map(launch => [launch.window_id, launch]));
@@ -250,10 +250,13 @@ export function taskOf(number, { projectKey, title = "", loneWindow = null, cata
   const waits = unclosed && !atWork ? startWaitsOf(item).map(startWaitLabel) : [];
   const busy = sessions.some(session => BUSY.has(session.state)), said = busy || failure ? null : agentStuck(sessions, works);
   if (loneWindow) return { key: `${projectKey}:${loneWindow}`, number: null, title: text(title) || "One-off task", sessions, earlier, failure, stuck: said, theme: null, question: null, notes: [] };
+  const finished = ["merged", "released"].includes(item?.state) || item?.issue?.state === "closed" || finishedOf(number);
+  // Its place in the queue of this computer, counted from 1.
+  const position = (status?.terminal_queue || []).findIndex(entry => entry.number === number) + 1;
   // A stop, a failure and a task that was given up say so themselves.
   const stuck = busy || !unclosed || failure || held || stop || item?.own_checks > 0 ? null : (atWork ? null : stuckView(item?.stuck)) ?? said;
   return { key: `${projectKey}:${number}`, number, title: text(title) || text(item?.issue?.title) || `Issue #${number}`, sessions, earlier, failure: failure ?? held, waits, stuck,
-    theme: themeOf(number) ?? null, finished: ["merged", "released"].includes(item?.state) || item?.issue?.state === "closed" || finishedOf(number), stop,
+    theme: themeOf(number) ?? null, finished, finishedAt: finished ? clockTime(finishedAtOf(number)) : "", position, ownChecks: item?.own_checks > 0, stop,
     question: null, notes: [] };
 }
 

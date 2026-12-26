@@ -5768,9 +5768,11 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           projectKey: routeProjectKey, catalog: windowCatalogModel.read().catalog, activity: agentActivityModel.read(),
           roster: rosterModel.read(), telemetry: worksTelemetryModel.read(), inbox: schedulerModel.read().inboxByIssue,
           works: activeWorkProjectionModel.read()?.projection?.active_works, status: schedulerModel.read().status,
-          themeOf: projectThemes.parentTheme, finishedOf: isFinished, toolName: id => AGENT_ROLE_LABELS[normalizedAgentRoleKey(id)],
+          themeOf: projectThemes.parentTheme, finishedOf: isFinished,
+          // Known once the Tasks screen has read its finished tasks; nothing is read for it.
+          finishedAtOf: number => finishedWork.store.read().finished?.find(task => task.issue_number === number)?.landed_at, toolName: id => AGENT_ROLE_LABELS[normalizedAgentRoleKey(id)],
         }),
-        sources: [windowCatalogModel, agentActivityModel, rosterModel, worksTelemetryModel, schedulerModel, activeWorkProjectionModel],
+        sources: [windowCatalogModel, agentActivityModel, rosterModel, worksTelemetryModel, schedulerModel, activeWorkProjectionModel, finishedWork.store],
         openTerminal: openTaskTerminal,
         terminalActions,
         onStop: stopAgentWindow,

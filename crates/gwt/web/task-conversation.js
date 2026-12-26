@@ -20,7 +20,10 @@ import { notResumed } from "./task-sessions.js";
 //     theme: { number, title } | null,
 //     tokens: what the whole task used, { reading, error, facts } | null,
 //     stop: { state, line, detail, busy, error } | null,
+//     status: what the task is doing, { state, stateLabel }, or null while its
+//     one agent says it better,
 //     finished: whether its issue is closed or its change is in,
+//     finishedAt: when that was, in words, as far as the page knows,
 //     answered: { id, question, answer, busy, error } | null, the last answer
 //     failure: { stopped, reason, detail, nextAt, automatic, others, kept, canRetry } | null,
 //     stuck: what it waits for before it can go on, { kind, label, reason } | null,
@@ -245,7 +248,7 @@ function taskConversationView(state) {
     sessions: task.sessions, selected: selected && !selected.reason && !running ? { ...selected, reason: notResumed(own?.record?.not_resumed) || "" } : selected,
     unreadable: Boolean(selected && unsupported(own)),
     writing: state.writing, items, typing, notes: task.notes || [],
-    loading: reads.slice(0, task.sessions.length).some(unread), theme: task.theme ?? null, tokens: task.tokens ?? null, stop: task.stop ?? null, answered: task.answered ?? null,
+    loading: reads.slice(0, task.sessions.length).some(unread), theme: task.theme ?? null, tokens: task.tokens ?? null, stop: task.stop ?? null, status: task.status ?? null, finishedAt: task.finishedAt || "", answered: task.answered ?? null,
     errors: [...new Set(reads.map(read => read.error).filter(Boolean))],
     details: [...new Set(reads.filter(read => read.loaded && !["ready", "unsupported"].includes(read.conversation?.availability))
       .map(read => read.conversation?.detail).filter(Boolean))],
