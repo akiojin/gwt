@@ -615,14 +615,12 @@ impl UsageCache {
             ))
             .unwrap_or(SystemTime::UNIX_EPOCH);
         let mut paths = Vec::new();
+        let mut partial = false;
         for home in homes {
             let listed = self.paths(home, provider).ordered.iter();
-            paths.extend(
-                listed
-                    .filter(|file| file.modified >= cutoff)
-                    .take(consumption::MAX_FILES)
-                    .cloned(),
-            );
+            let mut recent = listed.filter(|file| file.modified >= cutoff);
+            paths.extend(recent.by_ref().take(consumption::MAX_FILES).cloned());
+            partial |= recent.next().is_some();
         }
         if homes.len() > 1 {
             super::incremental::sort_newest_first(&mut paths);
@@ -657,7 +655,10 @@ impl UsageCache {
                 _ => {}
             }
         }
-        consumption::aggregate(provider, events, week_start, now)
+        ProviderConsumption {
+            partial,
+            ..consumption::aggregate(provider, events, week_start, now)
+        }
     }
 
     pub fn bytes_read(&self) -> u64 {
@@ -823,6 +824,27 @@ mod tests {
         let homes = [home.path(), other.path()];
         let both = cache.claude_consumption(&homes, week_start, now);
         assert_eq!((both.this_week.input, both.this_week.output), (40, 139));
+    }
+
+    /// provider-usage-and-rate-limits FR-026: what is left out is said.
+    #[test]
+    fn consumption_over_the_scan_limit_is_partial() {
+        let home = tempfile::tempdir().unwrap();
+        let project = home.path().join("projects/project");
+        fs::create_dir_all(&project).unwrap();
+        let conversation = |number: usize| {
+            fs::write(project.join(format!("{number}.jsonl")), "{}\n").unwrap();
+        };
+        (1..=consumption::MAX_FILES).for_each(conversation);
+        let now = UtcTimestamp::now();
+        let mut cache = UsageCache::default();
+        let mut partial = || {
+            cache.begin_poll();
+            cache.claude_consumption(&[home.path()], now, now).partial
+        };
+        assert!(!partial());
+        conversation(0);
+        assert!(partial());
     }
 
     #[test]
