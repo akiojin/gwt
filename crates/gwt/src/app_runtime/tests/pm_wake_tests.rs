@@ -48,6 +48,19 @@ fn paused_pm_retains_needs_human_and_fatal_deltas_for_one_resume_wake() {
     assert!(runtime
         .pm_wake_decision_at(&repo, &accumulated, "2026-08-10T02:00:00Z")
         .is_none());
+    // managed-hooks-v2 FR-065: the criteria of running work changed.
+    let mut changed = accumulated.clone();
+    changed[0].criteria_change = Some(
+        serde_json::from_value(serde_json::json!({
+            "noticed_at": "2026-08-10T03:00:00Z", "revision": "r", "added": ["AC-3"]
+        }))
+        .unwrap(),
+    );
+    let wake = runtime
+        .pm_wake_decision_at(&repo, &changed, "2026-08-10T03:00:00Z")
+        .expect("the change is news");
+    assert!(wake.prompt.contains("criteria_changed:41"));
+    assert!(wake.prompt.contains("added: AC-3"));
     write_pm_pause_fixture(&repo, true);
     assert!(runtime
         .pm_periodic_wake_decision_at(&repo, "2026-08-10T02:00:00Z")
@@ -1415,6 +1428,84 @@ fn periodic_wake_rearms_a_quiet_pm_with_standing_work() {
             .is_none(),
         "one quiet window gets at most one injected prompt"
     );
+}
+
+/// common-pm-per-terminal AC-020: with the overall PM in use, a PM is woken by
+/// a change, by open work that stays the same for long, and by nothing else.
+#[test]
+fn with_the_overall_pm_a_quiet_project_is_left_alone_until_something_changes() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let (repo, mut runtime, _) = pm_wake_fixture(&temp);
+    gwt::overall_pm::set_enabled(true).unwrap();
+    let mut monitor = test_monitor_with_prefs(
+        gwt::SchedulerConfig::default(),
+        gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&repo)).unwrap(),
+    );
+    let candidates = [42, 43].map(|number| {
+        let mut issue = pm_wake_inbox_item(number, gwt::MonitorInboxState::Queued).issue;
+        issue.number = number;
+        issue
+    });
+    monitor.terminal_queue_push(&[42, 43], "test", "2026-12-26T00:00:00Z");
+    gwt::scan_scheduler_candidates(&mut monitor, &candidates, "2026-12-26T00:00:00Z");
+    assert_eq!(monitor.inbox.len(), 2);
+    let mut woken = |monitor: &gwt::SchedulerState, time: &str| {
+        let now = format!("2026-12-26T{time}:00Z");
+        let tick =
+            gwt::pm_quiet::Tick::read(&repo, monitor, None, &Default::default(), &now, || false);
+        runtime
+            .pm_periodic_wake_decision_for_monitor_with_tick_at(&repo, monitor, &now, &tick)
+            .is_ok()
+    };
+
+    assert!(woken(&monitor, "01:00"));
+    assert!(!woken(&monitor, "01:05"));
+    assert!(!woken(&monitor, "01:29"));
+    assert!(woken(&monitor, "01:30"), "open work stood still for long");
+    monitor.escalate_to_needs_human(42, gwt::NeedsHumanKind::UserChoiceRequired, "choose");
+    assert!(woken(&monitor, "01:35"));
+    assert!(!woken(&monitor, "01:40"));
+    monitor.escalate_to_needs_human(43, gwt::NeedsHumanKind::UserChoiceRequired, "choose");
+    assert!(woken(&monitor, "01:45"));
+    assert!(!woken(&monitor, "23:00"), "all of it waits for the user");
+    // Somebody writes an Issue on GitHub that nobody queued yet.
+    let cache = gwt::issue_cache::issue_cache_root_for_repo_path_or_detached(&repo);
+    gwt_github::Cache::new(cache)
+        .write_snapshot(&super::sample_issue_snapshot(44, "New", &[], "", ""))
+        .unwrap();
+    assert!(woken(&monitor, "23:01"));
+
+    gwt::overall_pm::set_enabled(false).unwrap();
+    assert!(
+        woken(&monitor, "23:05"),
+        "off, every interval wakes it again"
+    );
+
+    // A project whose daemon scans: the saved state holds no Issues, so what
+    // the daemon published last counts.
+    gwt::overall_pm::set_enabled(true).unwrap();
+    let saved = test_monitor_with_prefs(gwt::SchedulerConfig::default(), monitor.prefs());
+    assert!(saved.inbox.is_empty());
+    let reason = |state, gone: [u64; 1]| {
+        let rows = vec![pm_wake_inbox_item(42, state)];
+        let now = "2026-12-27T00:00:00Z";
+        let tick =
+            gwt::pm_quiet::Tick::read(&repo, &saved, Some(rows), &gone.into(), now, || false);
+        let reason = tick.reason(&repo, now);
+        if let Some(reason) = &reason {
+            tick.woken(&repo, reason, now).unwrap();
+        }
+        reason
+    };
+    let round = Some(gwt::pm_quiet::Reason::Round);
+    assert_eq!(reason(gwt::MonitorInboxState::Launched, [7]), round);
+    assert_eq!(reason(gwt::MonitorInboxState::Launched, [7]), None);
+    assert_eq!(reason(gwt::MonitorInboxState::AgentFailed, [7]), round);
+    assert_eq!(reason(gwt::MonitorInboxState::AgentFailed, [8]), round);
 }
 
 /// SPEC #4320 AC-3/AC-7: an unresolved Concern is standing supervision work

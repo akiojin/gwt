@@ -49,6 +49,8 @@ pub(crate) struct DeclaredBlock {
     pub reason: String,
     pub missing_verification: Option<String>,
     pub waits_for: Option<gwt_core::stuck_reason::StuckKind>,
+    /// The design was the reason, with the catalog items that were in the way.
+    pub design_items: Option<Vec<String>>,
 }
 
 pub(crate) fn run_collect_governed<E: CliEnv>(
@@ -662,6 +664,35 @@ fn stuck_kind_param(
         .transpose()
 }
 
+/// That the design stopped the execution, and which items of the project's
+/// design catalog (design-phase-agent FR-014). An empty list says that no item
+/// covers it.
+fn design_items_param(params: &Map<String, Value>) -> Result<Option<Vec<String>>, CliParseError> {
+    let Some(value) = lookup(params, "design_items").filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
+    value
+        .as_array()
+        .and_then(|items| {
+            items
+                .iter()
+                .map(|item| {
+                    item.as_str()
+                        .map(str::trim)
+                        .filter(|item| crate::design_catalog::is_item_id(item))
+                        .map(str::to_string)
+                })
+                .collect::<Option<Vec<_>>>()
+        })
+        .map(Some)
+        .ok_or_else(|| {
+            CliParseError::InvalidJson(
+                "design_items must be a list of design catalog ids such as [\"DC-2\"], or [] when no item covers it"
+                    .into(),
+            )
+        })
+}
+
 /// Refuse the `params` keys no accessor read (Issue #4581 AC-1).
 ///
 /// Applied to every operation, read-only ones included, so a caller never has
@@ -1068,7 +1099,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             )
             .map_err(|error| {
                 CliParseError::InvalidJson(format!(
-                    "criteria must be a list of {{id, met, evidence, owner_approval?, handed_to?}}: {error}"
+                    "criteria must be a list of {{id, met, evidence, owner_approval?, measured_by?, handed_to?}}: {error}"
                 ))
             })?,
             confirm_delivered: optional_bool(params, "confirm_delivered")?.unwrap_or(false),
@@ -2204,6 +2235,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         }
         "execution.blocked" => {
             stuck_kind_param(params)?;
+            design_items_param(params)?;
             CliCommand::Execution(crate::cli::execution_state::ExecutionCommand::Blocked {
                 reason: required_string(params, "reason")?,
                 missing_verification: optional_string(params, "missing_verification")?,
@@ -3002,6 +3034,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                     .ok()
                     .flatten(),
                 waits_for: stuck_kind_param(params).ok().flatten(),
+                design_items: design_items_param(params).ok().flatten(),
             }),
             _ => None,
         },
@@ -8920,6 +8953,7 @@ mod tests {
                     met: true,
                     evidence: "CI".into(),
                     owner_approval: None,
+                    measured_by: None,
                     handed_to: None,
                 }],
                 confirm_delivered: false,
@@ -10701,6 +10735,21 @@ mod tests {
             err("execution.blocked", json!({})),
             CliParseError::MissingFlag("reason")
         ));
+        for items in [json!([]), json!(["DC-2", "UI-1"])] {
+            ok(
+                "execution.blocked",
+                json!({"reason": "the rule forbids it", "design_items": items}),
+            );
+        }
+        for items in [json!("DC-2"), json!(["AC-2"]), json!(["the rule"])] {
+            assert!(matches!(
+                err(
+                    "execution.blocked",
+                    json!({"reason": "the rule forbids it", "design_items": items})
+                ),
+                CliParseError::InvalidJson(message) if message.contains("DC-2")
+            ));
+        }
         assert!(matches!(
             ok(
                 "execution.rebind",

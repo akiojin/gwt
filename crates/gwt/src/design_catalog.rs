@@ -13,6 +13,7 @@
 
 pub mod results;
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use gwt_github::{Cache, CacheEntry, IssueNumber, SectionName};
@@ -349,11 +350,46 @@ pub fn entry_decisions(entry: &CacheEntry) -> Option<String> {
         .or_else(|| decisions_section(&entry.snapshot.body))
 }
 
+/// Whether a text is the id of a catalog item, such as `DC-2`.
+pub fn is_item_id(text: &str) -> bool {
+    item_id(text).is_some_and(|(id, rest)| rest.is_empty() && !id.starts_with("AC-"))
+}
+
+/// The catalog items the saved design of a `bug` Issue names: what kind of
+/// defect it was (FR-014). Empty for any other Issue.
+pub fn defect_items(project_root: &Path, number: u64) -> Result<BTreeSet<String>, String> {
+    let cache = crate::issue_cache::issue_cache_root_for_repo_path_or_detached(project_root);
+    let decisions = Cache::new(cache)
+        .load_entry_with_artifact_comments(IssueNumber(number))
+        .filter(|entry| {
+            entry
+                .snapshot
+                .labels
+                .iter()
+                .any(|label| label.eq_ignore_ascii_case("bug"))
+        })
+        .and_then(|entry| entry_decisions(&entry));
+    let (Some(decisions), Some(base)) = (
+        decisions,
+        gwt_git::known_integration_base_branch(project_root),
+    ) else {
+        return Ok(BTreeSet::new());
+    };
+    Ok(read_at_base(project_root, &base)?
+        .map(|project| {
+            named_items(&project.catalog, &decisions)
+                .into_iter()
+                .map(|item| item.id.clone())
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
 /// The catalog items a text names by id.
 pub fn named_items<'a>(catalog: &'a DesignCatalog, text: &str) -> Vec<&'a DesignItem> {
     let words = text
         .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
-        .collect::<std::collections::BTreeSet<_>>();
+        .collect::<BTreeSet<_>>();
     catalog
         .items
         .iter()
@@ -648,6 +684,67 @@ mod tests {
         std::fs::write(root.path().join("Cargo.toml"), "").unwrap();
         assert_eq!(detect_stacks(root.path()), [Stack::Rust]);
         assert!(Stack::named("cobol").unwrap_err().contains("unity"));
+    }
+
+    /// FR-014: only a `bug` Issue whose design names an item says what kind of
+    /// defect it was.
+    #[test]
+    fn a_defect_is_of_the_kinds_its_design_names() {
+        use gwt_github::client::{IssueSnapshot, IssueState, UpdatedAt};
+        let tmp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(tmp.path().join("home"));
+        let root = tmp.path().join("repo");
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::write(root.join(CATALOG_PATH), CATALOG).unwrap();
+        for args in [
+            &["init", "-q", "-b", "develop"][..],
+            &["add", "."],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "commit",
+                "-qm",
+                "rules",
+            ],
+            &["update-ref", "refs/remotes/origin/develop", "HEAD"],
+        ] {
+            assert!(gwt_core::process::hidden_command("git")
+                .args(args)
+                .current_dir(&root)
+                .status()
+                .unwrap()
+                .success());
+        }
+        let cache =
+            Cache::new(crate::issue_cache::issue_cache_root_for_repo_path_or_detached(&root));
+        let design = "## Design decisions\n\nApplies UI-1, not UI-9.\n";
+        for (number, label, body) in [
+            (1, "bug", design),
+            (2, "enhancement", design),
+            (3, "bug", "The screen broke UI-1.\n"),
+        ] {
+            cache
+                .write_snapshot(&IssueSnapshot {
+                    author_login: None,
+                    number: IssueNumber(number),
+                    title: String::new(),
+                    body: body.into(),
+                    labels: vec![label.into()],
+                    state: IssueState::Open,
+                    updated_at: UpdatedAt::new("2026-12-01T00:00:00Z"),
+                    comments: Vec::new(),
+                })
+                .unwrap();
+        }
+        assert_eq!(
+            defect_items(&root, 1),
+            Ok(BTreeSet::from(["UI-1".to_string()]))
+        );
+        for number in [2, 3, 4] {
+            assert_eq!(defect_items(&root, number), Ok(BTreeSet::new()), "{number}");
+        }
     }
 
     /// AC-013: gwt follows a catalog of its own, and what it points at exists.

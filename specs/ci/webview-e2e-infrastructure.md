@@ -2,7 +2,7 @@
 id: webview-e2e-infrastructure
 title: Playwright ベースの実装テスト基盤（WebView UI）
 area: ci
-version: 2
+version: 3
 revision: 1
 status: current
 depends_on: []
@@ -75,7 +75,7 @@ supersedes_issues:
 - **FR-003**: Tauri API 依存を E2E 実行時に明示的にモックする仕組みを追加しなければならない。（差異注記 (2) 参照）
 - **FR-004**: 起動 → Open Project（Recent Project）→ Agent Mode 送信までのスモークシナリオを追加しなければならない。（差異注記 (3) 参照）
 - **FR-005**: CI（`test.yml`）で Playwright ジョブを 1 つ以上追加しなければならない。
-- **FR-006**: README（英語／日本語）にローカルと CI の実行手順を記載しなければならない。（差異注記 (6) 参照）
+- **FR-006**: README（英語／日本語）にローカルと CI の実行手順を記載しなければならない。（差異注記 (6) 参照）（決着、2026-12-26 に明記：手順の置き場は `crates/gwt/playwright/README.md` とし、README には書かない。削除せず明記して残す）
 - **FR-007**: Playwright の headed・headless 実行では、通常終了、失敗、タイムアウト、中断時に所有する context とブラウザを閉じる。worker が強制終了しても、その実行のブラウザだけを回収する。他の実行や利用者のブラウザを終了しない（#8636）。
 - **FR-008**: ローカルの Playwright は実バックエンドを含め既定で headless とする。個別試験や検証スクリプトは表示を強制せず、実ウィンドウが必要な試験は明示的な headed 実行時だけ行う。CI の headed 証跡の収集を維持する（#7855、#8636）。
 
@@ -128,3 +128,4 @@ supersedes_issues:
 - v2 r1（2026-12-15、#8636）：FR-007・AC-011 にブラウザ終了と並列実行の分離を追加した。
 
 - v1 r1（2026-12-07、#8149）：Issue #1326 から転記。未判定リストの再判定（現行コードとの照合）で、Playwright による WebView E2E 基盤を所有する仕様として新設した。原典は旧構成（gwt-gui・Tauri・pnpm）を前提にしており、現行との食い違い 7 件を差異注記として記録し、内容は原文どおりとした。
+- v3 r1（2026-12-26、#8149）：意味変更。手順の置き場を明記した。文面は変えていない。

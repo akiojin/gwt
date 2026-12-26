@@ -318,7 +318,8 @@ impl AppRuntime {
                         id, incarnation, ..
                     }
                     | OwnerCommand::Close { id, incarnation }
-                    | OwnerCommand::Stop { id, incarnation } => Some((id, incarnation)),
+                    | OwnerCommand::Stop { id, incarnation }
+                    | OwnerCommand::ReleaseSeat { id, incarnation } => Some((id, incarnation)),
                     _ => None,
                 };
                 if let Some((pane, incarnation)) = target.filter(|(pane, incarnation)| {
@@ -482,6 +483,11 @@ impl AppRuntime {
             super::RemoteRuntimeCommandKind::Input { .. } => "input",
             super::RemoteRuntimeCommandKind::Resize => "resize",
             super::RemoteRuntimeCommandKind::Stop => "stop",
+            super::RemoteRuntimeCommandKind::ReleaseSeat => {
+                // Nobody asked for this. The next check decides anew.
+                tracing::info!(window_id = %id, %error, "the idle seat kept its process");
+                return Vec::new();
+            }
             super::RemoteRuntimeCommandKind::SwitchExecutionAccount => "switch_execution_account",
             super::RemoteRuntimeCommandKind::AttachmentInput(_) => {
                 unreachable!("attachment refusal returned above")
@@ -880,7 +886,11 @@ impl AppRuntime {
                     message_id: None,
                 },
             )],
-            super::RemoteRuntimeCommandKind::Stop => {
+            kind @ (super::RemoteRuntimeCommandKind::Stop
+            | super::RemoteRuntimeCommandKind::ReleaseSeat) => {
+                if matches!(kind, super::RemoteRuntimeCommandKind::ReleaseSeat) {
+                    self.mark_seat_released(&id);
+                }
                 if let Some(runtime) = self.runtimes.get_mut(&id) {
                     runtime.exit_confirmed = true;
                     runtime.status = WindowProcessStatus::Stopped;
