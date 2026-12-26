@@ -239,6 +239,8 @@ jobs:
         run: bash scripts/verify-husky-hooks.sh
       - name: Check shared runtime link cleanup
         run: node --test scripts/shared-runtime-link.test.mjs
+      - name: Test the audit of closed Issues and the browser test runner
+        run: node --test scripts/audit-closed-acceptance.test.mjs scripts/run-visual-tests.test.cjs
       - name: Validate SKILL.md frontmatter
         run: bash scripts/validate-skill-frontmatter.sh
       # specs/core/spec-management.md AC-001 / AC-002: the format and
