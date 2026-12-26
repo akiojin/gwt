@@ -1,5 +1,5 @@
 // What a person answers on a task's screen besides the conversation itself:
-// replies to what agents put on record (task-conversation-screen FR-027), and
+// replies to what agents put on record (task-conversation-screen FR-029), and
 // the checks of a merged change that only a person makes
 // (issue-completion-settlement FR-031, FR-032).
 const OFFLINE = "Not connected to gwt. Your text is kept; send it again when the connection is back.";
