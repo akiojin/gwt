@@ -1169,6 +1169,7 @@ fn project_owner_health_is_project_scoped_and_rejects_stale_context() {
     assert_eq!(runtime.runtimes["a::agent"].exit_code, Some(0));
     let snapshot = super::RemoteRuntimeSnapshot {
         has_unsent_user_input: false,
+        grid: None,
         input_observation: None,
         id: "owner-pane-a".into(),
         incarnation: 7,
@@ -1509,6 +1510,7 @@ fn repair_snapshot(
         client_id: None,
         result: Ok(super::RemoteRuntimeSnapshot {
             has_unsent_user_input: false,
+            grid: None,
             input_observation: None,
             id: "owner-pane-a".into(),
             incarnation: 7,

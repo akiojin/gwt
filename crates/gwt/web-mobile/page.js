@@ -15,6 +15,8 @@ let session = null;
 let kept = null;
 // The computer this page connected to, once it is known.
 let remembered = null;
+// Whether this is the newest page, asked each time gwt is looked at.
+let newest = Promise.resolve();
 
 function element(name, properties = {}, ...children) {
   const node = Object.assign(document.createElement(name), properties);
@@ -42,7 +44,7 @@ function drawing(name) {
 /// What stands in the sign of a screen: a drawing, or three dots that move
 /// while gwt works or waits.
 function sign(mark) {
-  if (mark === "…") return ["•", "•", "•"].map(dot => element("i", {}, dot));
+  if (mark === "…") return [1, 2, 3].map(() => element("i"));
   return [DRAWINGS[mark] ? drawing(mark) : mark];
 }
 
@@ -284,7 +286,8 @@ async function comeBack(asked) {
 async function pairWith(text) {
   stop();
   remembered = null;
-  const control = (attempt = new AbortController());
+  // `pairs`: a code that works once is being used.
+  const control = (attempt = Object.assign(new AbortController(), { pairs: true }));
   let computer;
   let asked = null;
   try {
@@ -328,6 +331,25 @@ async function pairWith(text) {
   }
 }
 
+/// Start again on a newer page, if there is one. A phone keeps files for minutes
+/// and an open page for days, so each page is published in a folder of its own
+/// name and asks the one file that never moves. Nothing the phone stored
+/// changes, and without an answer this page simply goes on.
+async function renew() {
+  const mine = /^\/([0-9a-f]{12})\/page\.js$/.exec(new URL(import.meta.url).pathname)?.[1];
+  if (!mine) return;
+  try {
+    const response = await fetch(location.pathname, { cache: "reload", signal: AbortSignal.timeout(2_500) });
+    const next = response.ok && /src="([0-9a-f]{12})\/page\.js"/.exec(await response.text())?.[1];
+    // Once for each newer page, however slowly it spreads.
+    if (!next || next === mine || sessionStorage.getItem("renewed") === next) return;
+    if (session || attempt?.pairs) return;
+    sessionStorage.setItem("renewed", next);
+    location.reload();
+    await new Promise(() => {});
+  } catch {}
+}
+
 /// Connect to the remembered computer. A press on "Try again" shows at once
 /// that it was taken, and needs no word from the phone's storage: iOS can leave
 /// a page waiting for that after it changed networks.
@@ -338,7 +360,7 @@ async function resume(tries = RETRY_MS) {
     screen({
       tone: "run",
       mark: "…",
-      title: `Connecting to ${remembered?.title ?? "your computer"}`,
+      title: `Connecting to ${remembered?.hostName ?? "your computer"}`,
       text: "No code needed. This takes a few seconds.",
       checks: [
         [step === "finding" ? "now" : "done", "Your computer", step === "finding" ? "Waiting for it to answer" : "Answered"],
@@ -362,6 +384,8 @@ async function resume(tries = RETRY_MS) {
   }
   const computer = remembered;
   if (Date.now() >= computer.expiresAt * 1000) return explain(new LinkFailure("ended"));
+  await newest;
+  if (control.signal.aborted) return;
   let failure;
   for (const wait of tries) {
     try {
@@ -424,13 +448,14 @@ async function present(computer, connection) {
   connection.onEvent = event => {
     if (event.kind === "mobile_project") return project.receive(event);
     if (event.kind === "mobile_ask_result") return asks.receive(event);
+    if (event.kind === "computer") {
+      if (typeof event.name !== "string" || !event.name || event.name === computer.hostName) return;
+      computer.hostName = event.name.slice(0, 64);
+      return saveComputer(computer).catch(() => {});
+    }
     view.receive(event);
     const title = event.kind === "workspace_state" && event.workspace.tabs[0]?.title;
     if (title) project.title.textContent = title;
-    if (title && title !== computer.title) {
-      computer.title = title;
-      saveComputer(computer).catch(() => {});
-    }
   };
   connection.onEnd = () => {
     asks.end();
@@ -543,10 +568,13 @@ applyTheme();
 // Never inside another site's page, where a tap could be steered.
 if (window.top === window.self) {
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible" && !session && !attempt) {
+    if (document.visibilityState !== "visible" || session) return;
+    newest = renew();
+    if (!attempt) {
       loadComputer().then(computer => computer && resume(), () => {});
     }
   });
+  newest = renew();
   resume();
 } else {
   screen({ tone: "warn", mark: "!", title: "Open gwt by itself", text: "It does not work inside another page." });

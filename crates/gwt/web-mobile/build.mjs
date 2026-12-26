@@ -2,31 +2,48 @@
 // from an origin of its own: `node crates/gwt/web-mobile/build.mjs <folder>`.
 
 import { realpathSync } from "node:fs";
-import { cp, mkdir, readdir } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { cp, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = realpathSync(path.dirname(fileURLToPath(import.meta.url)));
 const root = path.resolve(here, "../../..");
-const OWN = ["index.html", "manifest.webmanifest", "page.css", "page.js", "link.js", "store.js", "camera.js", "terminal.js", "project.js", "project.css"];
+// At the address that never changes; `index.html` names the folder of the rest.
+const FIXED = { "manifest.webmanifest": path.join(here, "manifest.webmanifest"), "icon.png": path.join(root, "assets/icons/icon.png") };
+const OWN = ["page.css", "page.js", "link.js", "store.js", "camera.js", "terminal.js", "project.js", "project.css"];
 const SHARED = {
   "vendor/jsQR.js": path.join(here, "vendor/jsQR.js"),
   "vendor/jsQR-LICENSE.txt": path.join(here, "vendor/jsQR-LICENSE.txt"),
   "vendor/xterm.mjs": path.join(here, "../web/vendor/xterm/xterm.mjs"),
-  // xterm asks for it two folders up, which from `vendor` is still the top.
   "terminal-output-buffer.js": path.join(here, "../web/terminal-output-buffer.js"),
   "vendor/xterm.css": path.join(here, "../web/vendor/xterm/xterm.css"),
   "vendor/tokens.css": path.join(here, "../web/styles/tokens.css"),
-  "icon.png": path.join(root, "assets/icons/icon.png"),
 };
 
+/// A folder named by its content, so that a phone never mixes two pages nor
+/// keeps an old one: see `renew` in `page.js`.
 export async function build(target) {
   await mkdir(target, { recursive: true });
   // Never mix with files of something else, which would share the origin.
   if ((await readdir(target)).length) throw new Error(`${target} is not empty`);
-  await mkdir(path.join(target, "vendor"));
-  for (const name of OWN) await cp(path.join(here, name), path.join(target, name));
-  for (const [name, source] of Object.entries(SHARED)) await cp(source, path.join(target, name));
+  const files = new Map();
+  for (const name of OWN) files.set(name, await readFile(path.join(here, name)));
+  for (const [name, source] of Object.entries(SHARED)) files.set(name, await readFile(source));
+  // In gwt's own screen this file lies two folders above xterm.
+  const xterm = files.get("vendor/xterm.mjs").toString("utf8");
+  const moved = xterm.replace('"../../terminal-output-buffer.js"', '"../terminal-output-buffer.js"');
+  if (moved === xterm) throw new Error("xterm.mjs no longer asks for terminal-output-buffer.js");
+  files.set("vendor/xterm.mjs", moved);
+  const html = await readFile(path.join(here, "index.html"), "utf8");
+  const hash = createHash("sha256").update(html);
+  for (const [name, content] of files) hash.update(`\0${name}\0`).update(content);
+  const folder = hash.digest("hex").slice(0, 12);
+  await mkdir(path.join(target, folder, "vendor"), { recursive: true });
+  for (const [name, content] of files) await writeFile(path.join(target, folder, name), content);
+  for (const [name, source] of Object.entries(FIXED)) await cp(source, path.join(target, name));
+  const named = html.replace(/(src|href)="([^"]+\.(?:css|js))"/g, (_, kind, name) => `${kind}="${folder}/${name}"`);
+  await writeFile(path.join(target, "index.html"), named);
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

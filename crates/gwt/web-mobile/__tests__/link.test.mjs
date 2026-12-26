@@ -292,7 +292,7 @@ test("the page is plain files of one folder that may only talk to GitHub", async
     const html = await readFile(path.join(target, "index.html"), "utf8");
     const policy = /Content-Security-Policy" content="([^"]+)"/.exec(html)[1];
     assert.match(policy, /default-src 'none'/);
-    assert.match(policy, /connect-src https:\/\/api\.github\.com;/);
+    assert.match(policy, /connect-src 'self' https:\/\/api\.github\.com;/);
     assert.match(policy, /script-src 'self';/);
     const files = await readdir(target, { recursive: true });
     const references = [...html.matchAll(/(?:src|href)="([^"]+)"/g)].map(found => found[1]);
@@ -304,6 +304,9 @@ test("the page is plain files of one folder that may only talk to GitHub", async
       }
     }
     for (const reference of references) assert.ok(files.includes(path.normalize(reference)), reference);
+    // A phone that kept the old files must meet a new name for each new page.
+    const [, folder] = /src="([0-9a-f]{12})\/page\.js"/.exec(html);
+    assert.deepEqual((await readdir(target)).sort(), [folder, "icon.png", "index.html", "manifest.webmanifest"].sort());
     await writeFile(path.join(target, "other.html"), "");
     await assert.rejects(build(target), /not empty/);
   } finally {

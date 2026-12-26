@@ -5108,8 +5108,9 @@ impl OwnerState {
             .ok_or_else(|| "pane incarnation mismatch".to_string()).and_then(|runtime| {
             let pane = runtime.pane.lock().map_err(|error| error.to_string())?;
             let agent = runtime.agent.as_ref();
+            let (rows, cols) = pane.screen().size();
             Ok(json!({
-                "id":id, "incarnation":incarnation, "screen":pane.screen().contents(),
+                "id":id, "incarnation":incarnation, "grid":(cols, rows), "screen":pane.screen().contents(),
                 "screen_ansi":pane.snapshot_bytes(), "screen_seq":pane.output_seq(), "seq":pane.output_seq(),
                 "has_unsent_user_input":pane.has_unsent_user_input(),
                 "input_observation":super::events::OwnerInputObservation::capture(&runtime.pty),
