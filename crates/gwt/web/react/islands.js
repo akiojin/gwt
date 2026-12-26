@@ -814,7 +814,8 @@ var IssueActions_exports = {};
 __export(IssueActions_exports, {
   IssueAction: () => IssueAction,
   IssueMenu: () => IssueMenu,
-  QueueAnyway: () => QueueAnyway
+  QueueAnyway: () => QueueAnyway,
+  withTaskLinks: () => withTaskLinks
 });
 module.exports = __toCommonJS(IssueActions_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
@@ -848,6 +849,7 @@ function IssueMenu({ number, actions, onRun }) {
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "knowledge-row-menu-list", role: "menu", children: actions.map((action) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(IssueAction, { action, onRun, menuItem: true }, action.id)) })
   ] });
 }
+const withTaskLinks = (text, open) => text.split(/(#\d+)/).map((part, index) => index % 2 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "task-link", onClick: () => open(Number(part.slice(1))), children: part }, index) : part);
 const QueueAnyway = ({ onAdd }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "task-note", children: [
   /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "task-link", "data-action": "queue-anyway", onClick: onAdd, children: "Add here anyway" }),
   " and take the place in the queue from the other computer."
@@ -8984,7 +8986,6 @@ function Body({ view, actions }) {
     view.empty && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "knowledge-detail-empty", children: "No cached detail available" })
   ] });
 }
-const withIssueLinks = (text, open) => text.split(/(#\d+)/).map((part, index) => index % 2 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", onClick: () => open(Number(part.slice(1))), children: part }, index) : part);
 function WayOut({ help, autonomy, actions }) {
   if (help.kind === "run") return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "issue-place__run", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_ProjectAutonomy.ProjectAutonomy, { ...autonomy, switchLabel: "Run automatically" }),
@@ -8997,7 +8998,7 @@ function Place({ place, actions }) {
   const helps = place.waits.map((wait) => wait.help).filter((help, index, all) => help && all.findIndex((item) => item?.label === help.label && item?.kind === help.kind) === index);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "issue-place", "aria-label": "Where this task stands", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h4", { children: place.title }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "issue-detail-wait", role: "status", children: place.waits.map((wait) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: withIssueLinks(wait.text, actions.openIssue) }, wait.text)) }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "issue-detail-wait", role: "status", children: place.waits.map((wait) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: (0, import_IssueActions.withTaskLinks)(wait.text, actions.openIssue) }, wait.text)) }),
     helps.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "issue-place__help", children: helps.map((help) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(WayOut, { help, autonomy: place.autonomy, actions }, help.kind ?? help.go)) }),
     place.near.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ol", { children: place.near.map(({ number, title, position, current }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", "data-near-task": number, "aria-current": current ? "true" : void 0, disabled: current, onClick: () => actions.openIssue(number), children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: position }),
@@ -11208,6 +11209,7 @@ var import_jsx_runtime = require("react/jsx-runtime");
 var import_SheetClose = require("src/components/SheetClose.jsx");
 var import_react = require("react");
 var import_focus = require("src/hosts/focus.js");
+var import_TaskMark = require("src/components/TaskMark.jsx");
 var import_useFocusTrap = require("src/hosts/useFocusTrap.js");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
 const selectState = (state) => state;
@@ -11295,7 +11297,11 @@ function NewIssue({ store, onChange, onAdd, onOpenIssue, onAskPm, onClose }) {
               ] }),
               /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "issue-new-similar", role: "status", children: similar.length > 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
                 /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: COPY.similar }),
-                similar.map((issue) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", onClick: () => onOpenIssue(issue.number), children: `#${issue.number} ${issue.title}` }, issue.number))
+                similar.map((issue) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: "text-button", onClick: () => onOpenIssue(issue.number), children: [
+                  /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TaskMark.TaskMark, { state: issue.mark }),
+                  `#${issue.number} ${issue.title}`,
+                  /* @__PURE__ */ (0, import_jsx_runtime.jsx)("small", { children: issue.state })
+                ] }, issue.number))
               ] }) : null }),
               /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: "issue-new-field", children: [
                 /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: COPY.body }),
@@ -18717,7 +18723,7 @@ function List({ view, selected, actions }) {
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ViewsMenu, { capacity: view.run.capacity, reloaded: view.reloaded, reloading: view.reloading, actions })
       ] })
     ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "issue-queue-feedback", role: "status", children: view.feedback }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "issue-queue-feedback", role: "status", children: (0, import_IssueActions.withTaskLinks)(view.feedback, actions.open) }),
     view.held ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_IssueActions.QueueAnyway, { onAdd: () => act.change(view.held) }) : null,
     view.otherNames.map((note) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "task-note", "data-other-name": note.name, children: [
       note.text,

@@ -1424,11 +1424,16 @@ export function createKnowledgeKanbanSurface({
           refuseNewIssue(error || "The task could not be added.");
           return;
         }
+        // It opens where it was added from, unless the person went on meanwhile.
+        let opens = newIssueModel.read().open;
         newIssueModel.update(form => ({ ...form, ...NEW_TASK, open: false, adding: false }));
         const theme = task.theme ? ` to “${newIssueModel.read().themes.find(item => item.number === task.theme)?.title ?? `theme #${task.theme}`}”` : "";
         for (const [windowId, state] of knowledgeBridgeStateMap) {
           if (state.kind !== "issue") continue;
           state.queueFeedback = [`Added #${task.number}${theme}.`, ...(task.warnings || [])].join(" ");
+          state.queueFeedbackFor = [task.number];
+          if (opens) requestKnowledgeDetail(windowId, "issue", task.number);
+          opens = false;
           issueWindowViewModel.update(() => ({ windowId }));
           requestKnowledgeBridge(windowId, "issue");
         }
@@ -1438,8 +1443,12 @@ export function createKnowledgeKanbanSurface({
       // Before a second Issue for the same work is made. Only the Issues this
       // page already holds are compared, so typing reads nothing.
       function issuesLike(title) {
-        const state = [...knowledgeBridgeStateMap.values()].find(({ kind }) => kind === "issue");
-        return similarIssues(title, state?.baseEntries || state?.entries || []).map(({ number, title }) => ({ number, title }));
+        const [windowId, state] = [...knowledgeBridgeStateMap].find(([, { kind }]) => kind === "issue") ?? [];
+        const similar = similarIssues(title, state?.baseEntries || state?.entries || []), windows = similar.length ? issueProjectWindows(windowId) : [];
+        return similar.map(entry => {
+          const { mark, state: said } = taskState(issueTask(queueProjectedEntry(entry), windows));
+          return { number: entry.number, title: entry.title, mark, state: said };
+        });
       }
 
       function openNewIssue() {

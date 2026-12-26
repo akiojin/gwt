@@ -622,7 +622,7 @@ test("AC-051: a similar open issue is offered before a second one is registered"
   const title = page.body.ownerDocument.querySelector('[data-role="issue-new-title"]');
   const similar = () => [...page.body.ownerDocument.querySelectorAll(".issue-new-similar button")];
   typeInto(title, "Export board to Markdown");
-  assert.deepEqual(similar().map(button => button.textContent), ["#7 Export the board as Markdown"]);
+  assert.deepEqual(similar().map(button => button.textContent), ["#7 Export the board as MarkdownNot queued"]);
   typeInto(title, "Rotate the log files");
   assert.deepEqual(similar(), []);
   typeInto(title, "export the board");

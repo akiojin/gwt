@@ -1,6 +1,7 @@
 import { SheetClose } from "../components/SheetClose.jsx";
 import { useLayoutEffect, useRef } from "react";
 import { focusElement } from "../hosts/focus.js";
+import { TaskMark } from "../components/TaskMark.jsx";
 import { useFocusTrap } from "../hosts/useFocusTrap.js";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 
@@ -64,7 +65,8 @@ export function NewIssue({ store, onChange, onAdd, onOpenIssue, onAskPm, onClose
           <div className="issue-new-similar" role="status">
             {similar.length > 0 ? <>
               <p>{COPY.similar}</p>
-              {similar.map(issue => <button key={issue.number} type="button" className="text-button" onClick={() => onOpenIssue(issue.number)}>{`#${issue.number} ${issue.title}`}</button>)}
+              {similar.map(issue => <button key={issue.number} type="button" className="text-button" onClick={() => onOpenIssue(issue.number)}>
+                <TaskMark state={issue.mark} />{`#${issue.number} ${issue.title}`}<small>{issue.state}</small></button>)}
             </> : null}
           </div>
           <label className="issue-new-field">

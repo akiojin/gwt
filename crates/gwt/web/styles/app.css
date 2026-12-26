@@ -1454,7 +1454,7 @@ body {
 .issue-place__run { display: inline-flex; align-items: center; gap: var(--space-2); }
 .issue-detail-wait { display: grid; gap: var(--space-1); }
 .issue-place h4 { color: var(--color-text-strong); font: inherit; font-weight: 600; }
-.issue-place .text-button { font-size: inherit; }
+.issue-place .task-link { font-size: inherit; }
 .issue-place ol { display: grid; padding: 0; list-style: none; }
 .issue-place li button {
   display: flex;
@@ -6571,7 +6571,8 @@ select.issue-new-title { max-width: 100%; }
 .issue-new-error { margin: 0; color: var(--color-state-blocked); font-size: var(--type-sm); }
 .issue-new-similar { display: grid; justify-items: start; gap: var(--space-1); padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-md); }
 .issue-new-similar > p { margin: 0; color: var(--color-text-muted); font-size: var(--type-caption); }
-.issue-new-similar > button { max-width: 100%; text-align: start; overflow-wrap: anywhere; }
+.issue-new-similar > button { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-2); max-width: 100%; text-align: start; overflow-wrap: anywhere; }
+.issue-new-similar small { color: var(--color-text-muted); font-size: var(--type-caption); }
 .issue-comment-form > button,
 .issue-start-note__form > button { justify-self: start; }
 .issue-edit-error { flex-basis: 100%; margin: 0; color: var(--color-state-blocked); font-size: var(--type-sm); overflow-wrap: anywhere; }

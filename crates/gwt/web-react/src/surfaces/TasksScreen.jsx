@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState } from "react";
-import { QueueAnyway } from "../components/IssueActions.jsx";
+import { QueueAnyway, withTaskLinks } from "../components/IssueActions.jsx";
 import { TaskMark } from "../components/TaskMark.jsx";
 import { focusElement } from "../hosts/focus.js";
 import { FinishedTasks, WorkResults } from "./FinishedWork.jsx";
@@ -301,7 +301,7 @@ function List({ view, selected, actions }) {
           <ViewsMenu capacity={view.run.capacity} reloaded={view.reloaded} reloading={view.reloading} actions={actions} />
         </span>
       </div>
-      <p className="issue-queue-feedback" role="status">{view.feedback}</p>
+      <p className="issue-queue-feedback" role="status">{withTaskLinks(view.feedback, actions.open)}</p>
       {view.held ? <QueueAnyway onAdd={() => act.change(view.held)} /> : null}
       {view.otherNames.map(note => <p key={note.name} className="task-note" data-other-name={note.name}>{note.text}{" "}
         <button type="button" className="task-link" data-action="queue-adopt" onClick={() => act.change(note.change)}>{COPY.adopt}</button>{" "}{COPY.adoptHelp}</p>)}

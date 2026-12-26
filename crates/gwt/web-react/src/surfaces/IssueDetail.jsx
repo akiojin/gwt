@@ -1,5 +1,5 @@
 import { memo, useRef } from "react";
-import { IssueAction, IssueMenu, QueueAnyway } from "../components/IssueActions.jsx";
+import { IssueAction, IssueMenu, QueueAnyway, withTaskLinks } from "../components/IssueActions.jsx";
 import { IssueNotice, RenderGuard } from "../components/IssueNotice.jsx";
 import { explainedProps } from "../components/explained.js";
 import { MarkdownTree } from "../hosts/MarkdownTree.jsx";
@@ -387,10 +387,6 @@ function Body({ view, actions }) {
   </div>;
 }
 
-// The tasks that a reason names can be opened from it.
-const withIssueLinks = (text, open) => text.split(/(#\d+)/).map((part, index) => index % 2
-  ? <button key={index} type="button" className="text-button" onClick={() => open(Number(part.slice(1)))}>{part}</button> : part);
-
 // The switch of the Tasks list, with the same question before it starts.
 function WayOut({ help, autonomy, actions }) {
   if (help.kind === "run") return <span className="issue-place__run"><ProjectAutonomy {...autonomy} switchLabel="Run automatically" />Run automatically</span>;
@@ -404,7 +400,7 @@ function Place({ place, actions }) {
   const helps = place.waits.map(wait => wait.help).filter((help, index, all) => help && all.findIndex(item => item?.label === help.label && item?.kind === help.kind) === index);
   return <section className="issue-place" aria-label="Where this task stands">
     <h4>{place.title}</h4>
-    <div className="issue-detail-wait" role="status">{place.waits.map(wait => <p key={wait.text}>{withIssueLinks(wait.text, actions.openIssue)}</p>)}</div>
+    <div className="issue-detail-wait" role="status">{place.waits.map(wait => <p key={wait.text}>{withTaskLinks(wait.text, actions.openIssue)}</p>)}</div>
     {helps.length > 0 && <div className="issue-place__help">{helps.map(help => <WayOut key={help.kind ?? help.go} help={help} autonomy={place.autonomy} actions={actions} />)}</div>}
     {place.near.length > 0 && <ol>{place.near.map(({ number, title, position, current }) => <li key={number}>
       <button type="button" data-near-task={number} aria-current={current ? "true" : undefined} disabled={current} onClick={() => actions.openIssue(number)}>
