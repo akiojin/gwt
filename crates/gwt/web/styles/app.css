@@ -6682,7 +6682,7 @@ select.issue-new-title { max-width: 100%; }
   font-size: var(--type-caption);
 }
 
-@media (max-width: 860px) {
+@media (max-width: 600px) {
   /* A smaller font makes iOS zoom the page when the field takes focus. */
   .gwt-hub__search,
   .gwt-home__search {
