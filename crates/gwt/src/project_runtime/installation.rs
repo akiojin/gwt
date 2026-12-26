@@ -2776,12 +2776,9 @@ fn monitor_dependency_roots(prefs: &crate::SchedulerPrefs, issue_number: u64) ->
 pub fn prepare_host_update_drain_launch_hold(
     project_roots: &[PathBuf],
 ) -> Result<Option<String>, String> {
-    // Without a newer version waiting, no drain can hold a launch.
-    let Some(pending) = gwt_core::update::load_pending_update_manifest().filter(|manifest| {
+    let pending = gwt_core::update::load_pending_update_manifest().filter(|manifest| {
         gwt_core::update::pending_version_is_newer(&manifest.version, env!("CARGO_PKG_VERSION"))
-    }) else {
-        return Ok(None);
-    };
+    });
     let mut hold = None;
     for project_root in project_roots {
         let prefs = match crate::scheduler::load_scheduler_prefs_for_running_version(
@@ -2795,10 +2792,11 @@ pub fn prepare_host_update_drain_launch_hold(
                 continue;
             }
         };
-        if let Some(drain) = prefs
-            .effective_update_drain()
-            .filter(|drain| pending.version == drain.version)
-        {
+        if let Some(drain) = prefs.effective_update_drain().filter(|drain| {
+            pending
+                .as_ref()
+                .is_some_and(|manifest| manifest.version == drain.version)
+        }) {
             hold.get_or_insert_with(|| {
                 let release = if drain.reason == crate::SchedulerUpdateDrainReason::Auto {
                     format!(
