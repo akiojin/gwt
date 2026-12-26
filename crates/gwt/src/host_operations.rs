@@ -531,6 +531,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     ("HomeMessageCancel", HOME_MESSAGE),
     ("HomeMessageMove", HOME_MESSAGE),
     (
+        "HomePmSend",
+        "Write to the PM on gwt's Home. What arrives there counts as the user's own words, so a PM never sends it.",
+    ),
+    (
         "HomeReopenDecision",
         "Take back an answer, or decide a question that was withdrawn, on gwt's Needs you screen.",
     ),
@@ -565,6 +569,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     (
         "RestartPmAgent",
         "Press Restart in gwt's Settings, under PM. It stops the PM that is running.",
+    ),
+    (
+        "ResumeNextPoolAccount",
+        "gwt moves a session on by itself when its account runs out. To do it sooner, press Resume on the next sign-in beside the session on gwt's Accounts screen.",
     ),
     ("SaveApiKeyAccount", SIGN_IN),
     ("SaveCopilotAccount", SIGN_IN),

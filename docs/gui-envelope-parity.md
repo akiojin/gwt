@@ -54,7 +54,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `StartupAutoResumeReady` | GUI 内部 | — | GUI 起動タイミングに合わせ、保存済みの再開処理を進める。 |
 | `StartupFirstFrame` | GUI 内部 | — | ブラウザの初回描画の計測点を記録する。 |
 | `StartupTerminalReady` | GUI 内部 | — | ブラウザ上の端末が入力可能になったことを報告する。 |
-| `OpenPmAgent` | 後回し | — | PM ペインを生成または前面化するホストのランチャー操作。 前の画面のもので、今の画面は送らない。 |
+| `OpenPmAgent` | GUI 内部 | — | PM ペインを前面に出すための、前の画面の受け口。今の画面は送らない（使うのは実機の試験だけ）。PM は、プロジェクトを開いた時に gwt が始める。 |
 | `SetPmAutoStart` | 対応 | `pm.auto_start.set` | 次回プロジェクトを開く際の PM 自動起動設定を保存する。 |
 | `SetPmPaused` | 対応 | `pm.pause`, `pm.resume` | 常駐 PM の自律処理を一時停止または再開する。 |
 | `SetPmLoopInterval` | 対応 | `pm.loop_interval.set` | PM の定期ループの間隔を保存する。利用者の確認が要る。 |
@@ -96,7 +96,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `LoadPmConversation` | 読み取り | — | 正規 PM ペインに結び付く会話の履歴を表示用に読む。 |
 | `LoadHomeConversation` | 読み取り | — | ホームの会話に出す、開いている各プロジェクトの判断キューを読む。プロジェクトを指定すると、そのプロジェクトだけを読む。 |
 | `LoadDecisionCounts` | 読み取り | — | プロジェクト画面のヘッダーとステータスバーに出す、開いている各プロジェクトの判断キューの待ち件数を読む。 |
-| `HomePmSend` | 後回し | — | ホームからプロジェクトを指定して、そのプロジェクトの登録済み PM ペインへ文を送る。宛先のセッションはホストが解決する。プロジェクトの指定が無ければ、利用者の発言として記録し、全体の PM へ渡す。 |
+| `HomePmSend` | 人だけ | — | ホームの入力欄から、利用者の言葉を PM へ送る。届いた文は利用者の発言として記録され、許可や指示の根拠になる。PM が利用者の代わりに話せないように、操作は持たない。PM から担当への伝言は `pm.message.send` を使う。 |
 | `GetFirstRunSetup` | 読み取り | — | 初回セットアップに出す、登録済みのツール、台帳のエージェント、PM の指名、セットアップの要否を読む。`refresh` は導入済みツールを検出し直す。 |
 | `SaveFirstRunSetup` | 人だけ | — | この端末の PM の指名（台帳のエージェント、または新しいエージェントの名前）を保存する。初回セットアップの画面からの操作に限る（Issue #7731）。 |
 | `GetSetupChecks` | 読み取り | — | 初回セットアップに出す、AI ツール、GitHub、Git がそろっているかを確かめる。 |
@@ -211,7 +211,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `SetAccountUsed` | 人だけ | — | この端末のアカウント 1 つを、端末全体で使うかどうかを保存する。ログインは消さない。どの契約を使うかが変わるため、人の画面操作に限る。 |
 | `RenamePoolAccount` | 人だけ | — | この端末の実行環境のうち、ツール自身のサインイン 1 件の名前を変える。人の画面操作に限る。 |
 | `DeletePoolAccount` | 人だけ | — | 確認画面を経て追加アカウントをプールから削除する（Issue #7842）。 |
-| `ResumeNextPoolAccount` | 後回し | — | 対象のセッションのターン終了後に別のアカウントで再開する（Issue #7842）。 |
+| `ResumeNextPoolAccount` | 人だけ | — | 対象のセッションのターン終了後に別のアカウントで再開する（Issue #7842）。使えなくなったアカウントからの切り替えは gwt が自分でする。どの契約を使うかは利用者が決めるので、早めに替える時は人がアカウントの画面から行う。 |
 | `PoolAccountLoginInput` | 人だけ | — | 操作元のブラウザ専用サインインターミナルへ入力する（Issue #7842）。 |
 | `ClosePoolAccountLogin` | 人だけ | — | 操作元のブラウザ専用サインインターミナルを閉じる（Issue #7842）。 |
 | `GetProjectEnvironmentSet` | 対応 | `project.environment_set.read` | プロジェクト設定に表示する環境変数セットの候補名と割り当てを取得する。 |
