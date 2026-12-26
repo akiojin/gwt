@@ -79,14 +79,18 @@ function ExactText({ text }) {
   return <pre className="bug-report__exact" tabIndex={0} aria-label="Exact text on GitHub">{`${text.title}\n\n${text.body}`}</pre>;
 }
 
+// What gwt took out reads as a mark in the text, not as the person's words.
+const MASK = /(\[REDACTED[^\]]*\])/;
+const Masked = ({ text }) => text.split(MASK).map((part, index) => (index % 2 ? <mark key={index} className="bug-report__hidden">{part}</mark> : part));
+
 function Preview({ preview, current }) {
   return (
     <div className="bug-report__preview" data-bug-preview data-current={current} aria-busy={!current}>
       <h4>{COPY.headline}</h4>
-      <p>{preview.title}</p>
+      <p><Masked text={preview.title} /></p>
       <h4>{COPY.what}</h4>
-      <p className="bug-report__words">{preview.what}</p>
-      {preview.error ? <><h4>{COPY.error}</h4><p className="bug-report__words is-code">{preview.error}</p></> : null}
+      <p className="bug-report__words"><Masked text={preview.what} /></p>
+      {preview.error ? <><h4>{COPY.error}</h4><p className="bug-report__words is-code"><Masked text={preview.error} /></p></> : null}
       <h4>{COPY.about}</h4>
       <p>{COPY.environment(preview)}</p>
       <details>

@@ -114,8 +114,11 @@ function Empty({ filtered, onClearFilters }) {
   </div>;
 }
 
+const counted = (count, one) => (count ? `${count} ${one}${count === 1 ? "" : "s"}` : "");
+const unreadText = ({ errors, warnings }) => `Next unread: ${[counted(errors, "error"), counted(warnings, "warning")].filter(Boolean).join(", ")}`;
+
 export function LogsWindow({
-  entries, total, loading, error, unreadAlerts, scope, projects = [], otherProject = "", exported, severity, levelCounts, processKind, query, selectedEntryId, copyResult, normalizeSeverity,
+  entries, total, loading, error, unread, scope, projects = [], otherProject = "", exported, severity, levelCounts, processKind, query, selectedEntryId, copyResult, normalizeSeverity,
   onRefresh, onUnread, onScope, onProject, onExport, onCloseExport, onSeverity, onProcessKind, onQuery, onClearFilters, onFocusWindow, onSelect, onCopy, onOpenIssue, onReportBug, messagesError,
 }) {
   const [more, setMore] = useState(false);
@@ -145,8 +148,8 @@ export function LogsWindow({
           onInput={event => onQuery(event.target.value)} placeholder="Filter message, source, or fields" />
         <div className="logs-tools">
           <button className="text-button logs-unread-button" type="button"
-            hidden={unreadAlerts === 0} onClick={onUnread}>
-            {unreadAlerts === 1 ? "1 unread alert" : `${unreadAlerts} unread alerts`}
+            hidden={!unread.errors && !unread.warnings} onClick={onUnread} title="Opens them one by one, the oldest first">
+            {unreadText(unread)}
           </button>
           <button className="icon-button logs-extra" data-action="refresh-logs" aria-label="Refresh logs" onClick={onRefresh}>↻</button>
           <button type="button" className="wizard-button is-compact logs-extra" data-action="export-logs" disabled={loading || exported?.busy} onClick={onExport}>Export diagnostics</button>

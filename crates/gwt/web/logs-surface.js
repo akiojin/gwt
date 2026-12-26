@@ -79,9 +79,6 @@ export function createLogsSurface({
           const open = state.entries.find((entry) => entry.id === state.selectedEntryId);
           state.entries = entries;
           state.error = "";
-          // Snapshot ids differ from live ids; the jump falls back to the
-          // latest alert.
-          state.unreadEntryId = null;
           state.selectedEntryId = (open && (entries.find((entry) => entry.id === open.id)
             || entries.find((entry) => entry.timestamp === open.timestamp && entry.message === open.message)))?.id ?? null;
         }
@@ -121,7 +118,6 @@ export function createLogsSurface({
             selectedEntryId: null,
             copyResult: null,
             unreadAlerts: 0,
-            unreadEntryId: null,
           });
           opensMachineLog = false;
         }
@@ -191,7 +187,6 @@ export function createLogsSurface({
         state.seenAlerts.clear();
         state.selectedEntryId = null;
         state.unreadAlerts = 0;
-        state.unreadEntryId = null;
         state.exported = null;
       }
 
@@ -449,7 +444,6 @@ export function createLogsSurface({
           }
           if (isLogAlert(entry) && recordAlert(state, entry)) {
             state.unreadAlerts += 1;
-            state.unreadEntryId = entry.id;
           }
           scheduleLiveLogRender(windowId);
         }
@@ -473,22 +467,26 @@ export function createLogsSurface({
         Object.assign(state, { severity: "debug", processKind: "", query: "" });
       }
 
+      // The errors and warnings nobody opened yet are the newest ones.
+      const unreadEntries = state => (state.unreadAlerts ? state.entries.filter(isLogAlert).slice(-state.unreadAlerts) : []);
+
+      function unreadCounts(state) {
+        const unread = unreadEntries(state);
+        const errors = unread.filter(entry => logSeverityRank(entry.severity) >= logSeverityRank("error")).length;
+        return { errors, warnings: unread.length - errors };
+      }
+
       function jumpToUnreadLogs(windowId) {
         const state = ensureLogState(windowId);
-        const unreadEntry =
-          (state.unreadEntryId &&
-            state.entries.find((entry) => entry.id === state.unreadEntryId)) ||
-          [...state.entries]
-            .reverse()
-            .find((entry) => logSeverityRank(entry.severity) >= logSeverityRank("warn"));
-        if (unreadEntry) {
-          state.selectedEntryId = unreadEntry.id;
+        // The oldest first; each press reads one, so none is passed over.
+        const [unread] = unreadEntries(state);
+        state.unreadAlerts = Math.max(0, unreadEntries(state).length - 1);
+        if (unread) {
+          state.selectedEntryId = unread.id;
           state.revealSelected = true;
-          if (!matchingLogEntries(state).includes(unreadEntry)
-            || logSeverityRank(unreadEntry.severity) < logSeverityRank(state.severity)) clearLogFilters(state);
+          if (!matchingLogEntries(state).includes(unread)
+            || logSeverityRank(unread.severity) < logSeverityRank(state.severity)) clearLogFilters(state);
         }
-        state.unreadAlerts = 0;
-        state.unreadEntryId = null;
         renderLogs(windowId);
       }
 
@@ -507,7 +505,7 @@ export function createLogsSurface({
           total: listedLogEntries(state).length,
           error: state.error,
           messagesError: state.scope === "project" ? state.messagesError : "",
-          unreadAlerts: state.unreadAlerts,
+          unread: unreadCounts(state),
           scope: state.scope,
           severity: state.severity,
           levelCounts: Object.fromEntries(["debug", "info", "warn", "error"].map((level) => [level,
@@ -593,7 +591,6 @@ export function createLogsSurface({
             state.selectedEntryId = state.selectedEntryId === entry.id ? null : entry.id;
             if (logSeverityRank(entry.severity) >= logSeverityRank("warn")) {
               state.unreadAlerts = 0;
-              state.unreadEntryId = null;
             }
             renderLogs(id);
           },

@@ -6069,7 +6069,9 @@ button.workspace-board-ref:focus-visible {
   font-size: var(--type-sm);
   overflow-wrap: anywhere;
 }
-.workspace-state-notice span { flex: 1; min-width: 0; }
+.workspace-state-notice > div { flex: 1; min-width: 0; }
+.workspace-state-notice p { margin: 0; }
+.workspace-state-notice summary { width: fit-content; color: var(--color-link); cursor: pointer; }
 .workspace-state-notice button {
   flex-shrink: 0;
   padding: var(--space-1) var(--space-3);
@@ -6082,7 +6084,7 @@ button.workspace-board-ref:focus-visible {
 }
 .workspace-state-notice button:focus-visible { outline: 2px solid var(--color-focus-ring); }
 @media (max-width: 600px) {
-  .workspace-state-notice span {
+  .workspace-state-notice > div {
     max-height: 25vh;
     max-height: min(25vh, 4lh);
     overflow-y: auto;

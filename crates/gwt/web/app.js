@@ -5749,7 +5749,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // SPEC #7007: the Branches screen reads the repository each time it opens
       // and after a cleanup, never on a timer.
       const repositoryScreen = createRepositoryScreen({
-        document, send, repliesModel: repositoryRepliesModel,
+        document, send, repliesModel: repositoryRepliesModel, side: appChrome.side,
         onOpenIssue: number => runIssueWindowHeaderAction("open-issue", { linked_issue_number: number }),
         onOpenWindow: requestWindowFrame,
         onStart: branch => send({ kind: "open_launch_wizard", id: REPOSITORY_SCREEN_ID, branch_name: branch }),

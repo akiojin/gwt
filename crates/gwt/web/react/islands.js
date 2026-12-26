@@ -5082,15 +5082,17 @@ function ExactText({ text }) {
 
 ${text.body}` });
 }
+const MASK = /(\[REDACTED[^\]]*\])/;
+const Masked = ({ text }) => text.split(MASK).map((part, index) => index % 2 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("mark", { className: "bug-report__hidden", children: part }, index) : part);
 function Preview({ preview, current }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "bug-report__preview", "data-bug-preview": true, "data-current": current, "aria-busy": !current, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h4", { children: COPY.headline }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: preview.title }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Masked, { text: preview.title }) }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h4", { children: COPY.what }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "bug-report__words", children: preview.what }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "bug-report__words", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Masked, { text: preview.what }) }),
     preview.error ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h4", { children: COPY.error }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "bug-report__words is-code", children: preview.error })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "bug-report__words is-code", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Masked, { text: preview.error }) })
     ] }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h4", { children: COPY.about }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: COPY.environment(preview) }),
@@ -10020,12 +10022,14 @@ function Empty({ filtered, onClearFilters }) {
     filtered && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", onClick: onClearFilters, children: "Clear filters" })
   ] });
 }
+const counted = (count, one) => count ? `${count} ${one}${count === 1 ? "" : "s"}` : "";
+const unreadText = ({ errors, warnings }) => `Next unread: ${[counted(errors, "error"), counted(warnings, "warning")].filter(Boolean).join(", ")}`;
 function LogsWindow({
   entries,
   total,
   loading,
   error,
-  unreadAlerts,
+  unread,
   scope,
   projects = [],
   otherProject = "",
@@ -10113,9 +10117,10 @@ function LogsWindow({
           {
             className: "text-button logs-unread-button",
             type: "button",
-            hidden: unreadAlerts === 0,
+            hidden: !unread.errors && !unread.warnings,
             onClick: onUnread,
-            children: unreadAlerts === 1 ? "1 unread alert" : `${unreadAlerts} unread alerts`
+            title: "Opens them one by one, the oldest first",
+            children: unreadText(unread)
           }
         ),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { className: "icon-button logs-extra", "data-action": "refresh-logs", "aria-label": "Refresh logs", onClick: onRefresh, children: "↻" }),
@@ -15073,6 +15078,7 @@ module.exports = __toCommonJS(RepositoryScreen_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
 var import_react = require("react");
 var import_scroll = require("src/hosts/scroll.js");
+var import_TaskMark = require("src/components/TaskMark.jsx");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
 const selectView = (state) => state;
 const FIRST_ROWS = 50;
@@ -15277,7 +15283,11 @@ function OnGithub({ view, actions }) {
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ShowAll, { rows, open: view.showAll.github, onOpen: () => actions.showAll("github") })
   ] });
 }
-function WorktreeRow({ worktree, view, actions, onView }) {
+function AgentMark({ side, windowId }) {
+  const task = (0, import_useStoreSelector.useStoreSelector)(side, ({ tasks, more }) => [...tasks, ...more].find((entry) => entry.windowId === windowId) ?? null);
+  return task ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TaskMark.TaskMark, { state: task.state, label: task.stateLabel }) : null;
+}
+function WorktreeRow({ worktree, view, side, actions, onView }) {
   const copy = COPY.worktrees;
   const viewing = worktree.path === view.files.worktree;
   const place = /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "repo-screen__mono repo-screen__name", children: worktree.place });
@@ -15290,11 +15300,14 @@ function WorktreeRow({ worktree, view, actions, onView }) {
       ] }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "repo-screen__faint repo-screen__mono", children: worktree.branch || copy.detached })
     ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "repo-screen__cell-agents repo-screen__faint", children: worktree.agents.length ? worktree.agents.map((agent) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "repo-screen__link", title: COPY.branches.conversation, onClick: () => actions.openConversation(agent.window_id), children: agent.name }, agent.window_id)) : copy.idle }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "repo-screen__cell-agents repo-screen__faint", children: worktree.agents.length ? worktree.agents.map((agent) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: "repo-screen__link", title: COPY.branches.conversation, onClick: () => actions.openConversation(agent.window_id), children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(AgentMark, { side, windowId: agent.window_id }),
+      agent.name
+    ] }, agent.window_id)) : copy.idle }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "repo-screen__cell-state", "data-kept": worktree.kept ? true : void 0, children: worktree.kept || copy.merged })
   ] });
 }
-function Worktrees({ view, actions, onView }) {
+function Worktrees({ view, side, actions, onView }) {
   const rows = view.view.worktrees;
   const copy = COPY.worktrees;
   const merged = rows.filter((row) => row.branch && !row.kept).length;
@@ -15315,7 +15328,7 @@ function Worktrees({ view, actions, onView }) {
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "repo-screen__sr", role: "status", children: view.checking ? copy.checking(view.checking) : "" }),
     view.checkError ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "repo-screen__error", role: "alert", children: view.checkError }) : null,
-    rows.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "repo-screen__table", children: firstRows(rows, view.showAll.worktrees).map((worktree) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(WorktreeRow, { worktree, view, actions, onView }, worktree.path)) }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "repo-screen__empty", children: copy.empty }),
+    rows.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "repo-screen__table", children: firstRows(rows, view.showAll.worktrees).map((worktree) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(WorktreeRow, { side, worktree, view, actions, onView }, worktree.path)) }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "repo-screen__empty", children: copy.empty }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ShowAll, { rows, open: view.showAll.worktrees, onOpen: () => actions.showAll("worktrees") }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(AutoCleanup, { view, actions })
   ] });
@@ -15459,7 +15472,7 @@ function Files({ view, actions, sectionRef, viewerRef }) {
     ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "repo-screen__empty", children: copy.none })
   ] });
 }
-function RepositoryScreen({ store, actions }) {
+function RepositoryScreen({ store, side, actions }) {
   const view = (0, import_useStoreSelector.useStoreSelector)(store, selectView);
   const rootRef = (0, import_react.useRef)(null);
   const filesRef = (0, import_react.useRef)(null);
@@ -15496,7 +15509,7 @@ function RepositoryScreen({ store, actions }) {
     view.view ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Branches, { view, actions, onView }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(OnGithub, { view, actions }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Worktrees, { view, actions, onView }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Worktrees, { side, view, actions, onView }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Files, { view, actions, sectionRef: filesRef, viewerRef })
     ] }) : null
   ] });
@@ -19392,8 +19405,16 @@ function WorkspaceStateNotice({ store, send }) {
   const notice = (0, import_useStoreSelector.useStoreSelector)(store, selectNotice, { frame: true });
   if (!notice) return null;
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "workspace-state-notice", role: "alert", children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: `${notice.path}: ${notice.message}` }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", onClick: () => send({ kind: "retry_workspace_state_load" }), children: "Retry" })
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: "gwt could not read its record of this project" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: "Tasks and agents may be missing here until it can. Your code and what is on GitHub are not affected." }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("details", { children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("summary", { children: "What went wrong" }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: notice.message }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { children: notice.path })
+      ] })
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", onClick: () => send({ kind: "retry_workspace_state_load" }), children: "Try again" })
   ] });
 }
 });

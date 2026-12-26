@@ -8146,6 +8146,7 @@ body:has(.split-pane__body .gwt-updates) :is(.update-cta-shell, .update-check-de
 .bug-report__preview p + h4, .bug-report__preview details { margin-top: var(--space-2); }
 .bug-report__preview summary { width: fit-content; color: var(--color-link); cursor: pointer; }
 .bug-report__words { white-space: pre-wrap; }
+.bug-report__hidden { padding: 0 var(--space-1); border-radius: var(--radius-sm); background: var(--color-warning-soft); color: var(--color-warning); }
 .bug-report__words.is-code, .bug-report__exact { font-family: var(--font-mono); font-size: var(--type-xs); }
 .bug-report__exact { box-sizing: border-box; width: 100%; max-height: 280px; margin-top: var(--space-2); padding: var(--space-3); overflow: auto; border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-surface); color: var(--color-text); line-height: 1.6; white-space: pre-wrap; }
 .bug-report__notice { display: flex; align-items: flex-start; gap: var(--space-2); padding: var(--space-2) var(--space-3); border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); }

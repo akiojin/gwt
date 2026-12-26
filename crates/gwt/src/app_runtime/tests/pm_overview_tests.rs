@@ -94,15 +94,19 @@ fn a_page_without_a_project_reads_what_gwt_settings_show() {
     };
     let overview = ask(serde_json::json!({"kind": "load_pm_overview", "request_id": 1}));
     assert_eq!(overview["projects"], serde_json::json!([]));
-    let added = ask(serde_json::json!({"kind": "standing_instructions", "request_id": 2,
-        "action": "add", "scope": "every_project", "text": "Answer in short lines"}));
+    let added = ask(
+        serde_json::json!({"kind": "standing_instructions", "request_id": 2,
+        "action": "add", "scope": "every_project", "text": "Answer in short lines"}),
+    );
     assert!(added.get("error").is_none(), "{added}");
     assert_eq!(
         added["lists"][0]["items"][0]["text"],
         "Answer in short lines"
     );
-    let refused = ask(serde_json::json!({"kind": "standing_instructions", "request_id": 3,
-        "action": "add", "scope": "project", "text": "Only here"}));
+    let refused = ask(
+        serde_json::json!({"kind": "standing_instructions", "request_id": 3,
+        "action": "add", "scope": "project", "text": "Only here"}),
+    );
     assert!(
         refused["error"].is_string(),
         "there is no project: {refused}"

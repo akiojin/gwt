@@ -642,7 +642,7 @@ test("each alert counts once however its file and live copies interleave", async
       }),
       live: (second) => receive("log_entry_appended", { entry: entry((liveId += 1), second) }),
       gap: () => receive("log_stream_gap"),
-      read: () => surface.jumpToUnreadLogs("logs-1"),
+      read: () => { while (state.unreadAlerts) surface.jumpToUnreadLogs("logs-1"); },
       refresh: () => surface.requestLogs("logs-1"),
       notice: (second) => receive("log_entry_appended", { entry: {
         ...entry((liveId += 1), second),
@@ -748,10 +748,29 @@ test("the jump to an unread alert opens it even when the filters hide it", async
   state.severity = "error";
   state.query = "nothing like this";
   receive("log_entry_appended", { entry: record(2, "warn") });
-  assert.equal(body.querySelector(".logs-unread-button").textContent, "1 unread alert");
+  assert.equal(body.querySelector(".logs-unread-button").textContent, "Next unread: 1 warning");
   click(".logs-unread-button");
   assert.equal(body.querySelector(".logs-entry.selected").dataset.logId, "2");
   assert.deepEqual([state.severity, state.query, state.unreadAlerts], ["debug", "", 0]);
+});
+
+// FR-019: one press, one alert.
+test("the unread alerts are counted by kind and opened one by one, the oldest first", async () => {
+  const { receive, record, click, body, state } = await recordsFixture();
+  receive("log_entries", { entries: [record(1, "error")] });
+  for (const [id, severity] of [[2, "warn"], [3, "info"], [4, "error"], [5, "error"]]) receive("log_entry_appended", { entry: record(id, severity) });
+  const button = body.querySelector(".logs-unread-button");
+  const opened = () => body.querySelector(".logs-entry.selected").dataset.logId;
+  assert.equal(button.textContent, "Next unread: 2 errors, 1 warning");
+  click(".logs-unread-button");
+  assert.equal(opened(), "2");
+  assert.equal(button.textContent, "Next unread: 2 errors");
+  click(".logs-unread-button");
+  assert.equal(opened(), "4");
+  click(".logs-unread-button");
+  assert.equal(opened(), "5");
+  assert.equal(button.hidden, true);
+  assert.equal(state.unreadAlerts, 0);
 });
 
 test("no records, no match and a failed read say different things", async () => {
