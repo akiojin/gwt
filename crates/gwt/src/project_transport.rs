@@ -3862,7 +3862,7 @@ pub async fn send_agent_self_close_acceptance_for_test<S>(
 
 #[cfg(test)]
 mod tests {
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn closing_a_client_revokes_its_native_input_permit_without_a_writer_wait() {
         use super::{ClientHub, ClientScope};

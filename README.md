@@ -463,8 +463,8 @@ and gwt runs none for you:
   need neither.
 
 It is turned off by default and lives in Settings > Phone connection. It has
-**not been verified on physical phones yet**, and it cannot be turned on on
-Windows.
+**not been verified on physical phones yet**. On Windows, the first connection
+may bring up a question from the Windows firewall.
 `--bind` changes the listening address; it does not enable these protections.
 Keep the existing browser server on loopback or a trusted network.
 
@@ -481,7 +481,7 @@ example Host ID, coordinator origin and project key with independently
 verified values. They must match the Host configuration described below.
 The GUI keeps access disabled and does not contact the coordinator.
 A live registration or a store already in use prevents replacement.
-Windows private storage is unsupported.
+On Windows, only you, SYSTEM and Administrators may have access to that storage.
 
 ```sh
 echo '{"schema_version":1,"operation":"mobile.restore_disabled","params":{"binding":{"host_id":"11111111-1111-4111-8111-111111111111","coordinator_origin":"https://coordinator.example"},"project":"0123456789abcdef"}}' | gwtd
@@ -522,7 +522,7 @@ home outside repositories, with non-replaceable ancestors. Provision
 owned by your OS user with mode `0700`. Symlinks and macOS extended ACL entries
 are rejected. Inspect existing permissions and explicitly repair them when
 needed; the command does not create directories or change permissions.
-Windows private storage is not supported yet.
+The coordinator does not run on Windows.
 
 Send one JSON request, at most 16 KiB, on stdin:
 
@@ -649,8 +649,8 @@ issuance identity and run `inspect` before deciding recovery; do not automatical
 retry, delete the copy or reissue credentials. Correct an invalid configuration,
 private-storage prerequisite or clock explicitly, then inspect again. Neither
 operation opens a network connection or proves current registry issuance,
-revocation status or successful registration. Windows private storage remains
-unsupported. `--help` describes the request and storage requirements.
+revocation status or successful registration. On Windows, only you, SYSTEM and
+Administrators may have access to the files and directories. `--help` describes the request and storage requirements.
 
 ### `gwt serve` removal
 

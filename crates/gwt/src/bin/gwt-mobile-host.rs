@@ -20,12 +20,13 @@ Maximum stdin: 16 KiB. No secrets, clock overrides or other arguments accepted.\
 Storage: trusted HOME/.gwt/mobile/host, outside repositories. All three\n\
 directories must already be owned 0700, files regular single-link 0600,\n\
 without symlinks or macOS extended ACLs; ancestors must be non-replaceable.\n\
+On Windows, only you, SYSTEM and Administrators may have access to them.\n\
 No directories, permissions or config.json selection are changed.\n\
 Inspect reads the explicit identity in config.json; after an existing or\n\
 uncertain import, configure the issuance receipt's public identity and inspect\n\
 before deciding recovery. Never automatically retry, delete or reissue.\n\
 No network, registration, enable, device authority or current registry\n\
-revocation check is provided. Windows private storage is unsupported."
+revocation check is provided."
         );
         return ExitCode::SUCCESS;
     }

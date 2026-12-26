@@ -1949,7 +1949,8 @@ impl MobileAuthorization {
     /// and must not acknowledge approval/revocation until this succeeds. On
     /// error, keep access disabled rather than restoring older credentials.
     /// This method does not change the in-memory authority or create directories.
-    /// The parent must be private and trusted (Windows inherits its ACL).
+    /// The parent must be private and trusted; on Windows the file takes its
+    /// access list.
     /// The file is synced before replacement; Unix also syncs the directory.
     pub fn save(&self, path: &Path) -> io::Result<()> {
         gwt_config::home::assert_test_path(path);
@@ -2705,7 +2706,7 @@ mod tests {
         assert_eq!(queued(), Err(AuthorizationError::Revoked));
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn host_drop_revokes_retained_connections_and_native_permits() {
         for poison in [false, true] {
@@ -2767,7 +2768,7 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
     fn native_permits_are_revoked_without_waiting_for_the_session_or_owner() {
         let mut authority = MobileAuthorization::default();
