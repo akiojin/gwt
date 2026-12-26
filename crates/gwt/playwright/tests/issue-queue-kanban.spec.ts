@@ -1062,6 +1062,34 @@ test("a task the scheduler skipped says why, and its Issue takes the place of th
   await expect(row(page, 3)).toBeVisible();
 });
 
+test("a task that is not ready says what a person can do (scheduler FR-100)", async ({ page }, info) => {
+  const link = "https://github.com/example/project/settings/branches";
+  for (const [code, message, action] of [
+    ["criteria_missing", "Nobody has written yet what counts as done, so this task does not start. Ask the PM to write it.", "ask-for-criteria"],
+    ["branch_protection", "GitHub does not protect this project's base branch yet, so gwt starts no task by itself. Turn on at least one required check there, and leave force pushes off.", "open-branch-settings"],
+  ]) {
+    await confirm(page, [3]);
+    await page.evaluate(([code, message, link]) => (window as any).__queueInbox([{ issue: { number: 3 }, state: "not_ready",
+      exclusion_reason: "the gate's own words", start_waits: [{ code, message, ...(code === "branch_protection" ? { link } : {}) }] }]), [code, message, link]);
+    const detail = await openTask(page, 3);
+    const place = detail.locator(".issue-place");
+    await expect(place).toContainText(message);
+    await expect(place).not.toContainText("the gate's own words");
+    await expect(place.locator(`[data-action="${action}"]`)).toBeVisible();
+    if (code === "branch_protection") await expect(place.locator("a")).toHaveAttribute("href", link);
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      await expect(place.locator(`[data-action="${action}"]`)).toBeInViewport();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+      const path = info.outputPath(`task-not-ready-${code}-${width}.png`);
+      await page.screenshot({ path });
+      await info.attach(`task-not-ready-${code}-${width}`, { path, contentType: "image/png" });
+    }
+    await page.setViewportSize({ width: 1600, height: 1100 });
+    await detail.locator('[data-action="close-issue-preview"]').click();
+  }
+});
+
 test("T-7a: the states of a task explain themselves with keyboard focus and hover", async ({ page }) => {
   const popup = page.locator('.issue-control-explanation[id^="issue-control-explanation-"][role="tooltip"]');
   const controlMessages = () => page.evaluate(() => (window as any).__queueMessages.filter((message: any) =>
