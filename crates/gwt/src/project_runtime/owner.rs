@@ -1020,7 +1020,7 @@ pub struct OwnerHandle {
 }
 impl OwnerHandle {
     /// A handle without an owner behind it, and what is sent to it.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn without_owner() -> (Self, mpsc::Receiver<OwnerMessage>) {
         let (sender, receiver) = mpsc::channel();
         let handle = Self {
