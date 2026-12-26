@@ -1279,7 +1279,7 @@ fn normalize_project_root(project_root: &Path) -> PathBuf {
 fn ensure_project_index_runtime_for_rebuild() -> Result<(), String> {
     gwt_core::runtime::ensure_project_index_runtime()
         .map(|_| ())
-        .map_err(|error| error.to_string())
+        .map_err(|error| gwt_core::runtime::project_index_runtime_error_text(&error))
 }
 
 /// Poll interval for the host-wide Refresh Broker drain (SPEC #1939 FR-415).

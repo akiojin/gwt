@@ -1373,6 +1373,22 @@ When a plain Issue grows into one of the bullets above, re-register it
 as a SPEC Issue and close the plain one with a pointer — a plain
 body cannot hold `plan` / `tasks` sections.
 
+## Design rules of the project
+
+- `design.catalog.read` shows the design rules of the project
+  (`docs/design-catalog.md`). gwt gives them to every implementation it starts,
+  and the independent review fails a change that breaks one without a recorded
+  reason.
+- When a project has none and you register its first design-required Issue,
+  offer once, in the conversation, to write one. When the user agrees, register
+  a plain Issue for it that starts from `design.catalog.starter`. Never add one
+  unasked, and do not ask again after a no.
+- A design Issue is finished when `design.check` with its `number` answers
+  `ready`. Certify it and queue the implementation only then; `owed` says what
+  is missing.
+- When reviews keep failing on the same item, read whether the rule or the work
+  is wrong, and register an Issue that corrects the one that is.
+
 ## What waits for the user first
 
 - A project opened for the first time starts nothing, even with autonomous mode
@@ -3076,6 +3092,8 @@ They work only from the registered PM session. Read `status` in the reply:
   `agent.tool.maintain {agent_id, action}`,
   `agent.tool.auto_update.set {enabled}`, `agent.custom.delete {agent_id}`,
   `agent.backend.delete {agent, id}`,
+  `container.change {folder, service, action}` (`start`, `stop`, `restart` or
+  `recreate`; take folder and service from `container.list`),
   `settings.environment_set.default.set {name}`,
   `settings.environment_set.delete {name}`, `pane.restart {id}`,
   `settings.agent_resource.set {agent_resource}`,
@@ -3094,7 +3112,7 @@ They work only from the registered PM session. Read `status` in the reply:
 - Read first: `settings.system.read`, `settings.autostart.read`,
   `settings.machine.read`, `settings.notifications.read`,
   `settings.board_auth.read`, `project.environment_set.read`,
-  `settings.environment_set.list`, `pane.restart.candidates`,
+  `settings.environment_set.list`, `pane.restart.candidates`, `container.list`,
   `agent.tool.list`, `agent.custom.list`, `agent.backend.list {agent}`,
   `update.restart_impact`, `repository.labels`, `repository.search {query}`,
   `metrics.landed`.

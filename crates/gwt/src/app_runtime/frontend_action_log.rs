@@ -644,6 +644,9 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
             FrontendUserActionLog::new("delete_execution_environment", "execution_environments")
                 .target(environment_id.clone())
         }
+        FrontendEvent::ChangeContainer { change, .. } => {
+            FrontendUserActionLog::new("change_container", "containers").mode(change.action.name())
+        }
         FrontendEvent::DeleteTheme { number, .. } => {
             FrontendUserActionLog::new("delete_theme", "themes").target(number.to_string())
         }
@@ -1044,6 +1047,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         | FrontendEvent::LoadFinishedWork { .. }
         | FrontendEvent::LoadThemes { .. }
         | FrontendEvent::Repository { .. }
+        | FrontendEvent::LoadContainers { .. }
         | FrontendEvent::LoadSpecs { .. }
         | FrontendEvent::LoadLandedMetric { .. }
         | FrontendEvent::LoadPmReports { .. }

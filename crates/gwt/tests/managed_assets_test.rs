@@ -1257,6 +1257,7 @@ fn non_pm_worktree_never_receives_gwt_pm_guidance() {
                 "gwt-plan-spec",
                 "gwt-register-issue",
                 "gwt-search",
+                "gwt-techniques",
                 "gwt-verify",
             ]
         );

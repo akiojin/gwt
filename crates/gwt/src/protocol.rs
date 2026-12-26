@@ -886,6 +886,16 @@ pub enum FrontendEvent {
         #[serde(default)]
         spec: Option<String>,
     },
+    /// docker-devcontainer-ui FR-030: read the containers of this project.
+    LoadContainers {
+        request_id: u64,
+    },
+    /// docker-devcontainer-ui FR-031: start, stop, restart or make one again.
+    ChangeContainer {
+        request_id: u64,
+        #[serde(flatten)]
+        change: crate::containers::ContainerChange,
+    },
     /// SPEC lessons-semantic-search FR-036: read what this project's agents
     /// learned, after the `change` the person made to it, if any.
     ProjectMemory {
@@ -4243,6 +4253,13 @@ pub enum BackendEvent {
         #[serde(flatten)]
         reply: Box<crate::repository_screen::RepositoryReply>,
     },
+    /// Client-scoped reply to [`FrontendEvent::LoadContainers`] and
+    /// [`FrontendEvent::ChangeContainer`].
+    Containers {
+        request_id: u64,
+        #[serde(flatten)]
+        reply: Box<crate::containers::ContainersReply>,
+    },
     /// SPEC specs-screen: client-scoped replies to [`FrontendEvent::LoadSpecs`].
     /// The list, one spec in full, or why it could not be read.
     Specs {
@@ -5370,6 +5387,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
     BackendEventPolicy::new(
+        "containers",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
         "specs_error",
         BackendEventDeliveryClass::Error,
         BackendEventBackpressurePolicy::FailOpenError,
@@ -6205,6 +6227,7 @@ impl BackendEvent {
             BackendEvent::FinishedWork { .. } => "finished_work",
             BackendEvent::ThemeError { .. } => "theme_error",
             BackendEvent::Repository { .. } => "repository",
+            BackendEvent::Containers { .. } => "containers",
             BackendEvent::Specs { .. } => "specs",
             BackendEvent::SpecDetail { .. } => "spec_detail",
             BackendEvent::SpecsError { .. } => "specs_error",
