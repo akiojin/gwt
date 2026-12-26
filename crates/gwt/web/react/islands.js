@@ -11285,7 +11285,41 @@ function connectionText({ last_success: success, last_error: error }) {
   return success ? `Connected. Last exchange ${(0, import_TeamSettings.when)(success)}.` : "Waiting for the first exchange.";
 }
 function computerText({ requests, work, changed_at: changed }) {
-  return `${(0, import_TeamSettings.plural)(requests, "request")} · ${work} working on Issues · last change ${(0, import_TeamSettings.when)(changed)}`;
+  return `${(0, import_TeamSettings.plural)(requests.length, "request")} · ${work.length} working on Issues · last change ${(0, import_TeamSettings.when)(changed)}`;
+}
+const REQUEST_STATES = { pending: "Queued", in_progress: "In progress", waiting: "Waiting", completed: "Completed", cancelled: "Cancelled" };
+const WORK_STATES = {
+  starting: "Starting",
+  working: "Working",
+  waiting: "Waiting",
+  reviewing: "Reviewing",
+  delivering: "Delivering",
+  needs_person: "Needs you there",
+  queued: "Queued",
+  stopped: "Stopped",
+  failed: "Failed",
+  finished: "Finished"
+};
+function Line({ title, state, children }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "own-computers-line", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { children: title }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: state })
+    ] }),
+    children
+  ] });
+}
+function Contents({ name, requests, work }) {
+  if (requests.length + work.length === 0) return null;
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("details", { className: "own-computers-contents", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("summary", { "aria-label": `Requests and work on ${name}`, children: "Requests and work" }),
+    requests.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { "aria-label": "Requests", children: requests.map((request, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Line, { title: request.title, state: REQUEST_STATES[request.status] || request.status, children: [
+      request.goal ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: request.goal }) : null,
+      request.next ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: `${request.status === "waiting" ? "Why it waits" : "Next"}: ${request.next}` }) : null,
+      request.change_waiting ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: "A change asked from here has no answer yet." }) : null
+    ] }, index)) }) : null,
+    work.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { "aria-label": "Work on Issues", children: work.map((item) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Line, { title: `#${item.issue} ${item.title}`, state: WORK_STATES[item.state] || item.state, children: item.doing ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: item.doing }) : null }, item.issue)) }) : null
+  ] });
 }
 function Connected({ view, pending, actions }) {
   const { computers, unreadable, waiting } = view;
@@ -11302,7 +11336,15 @@ function Connected({ view, pending, actions }) {
         ]
       }
     ),
-    computers.map((computer) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: computer.name, help: computerText(computer) }, computer.name + computer.changed_at)),
+    computers.map((computer) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+      import_SettingsRow.SettingsRow,
+      {
+        title: computer.name,
+        help: computerText(computer),
+        details: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Contents, { ...computer })
+      },
+      computer.name + computer.changed_at
+    )),
     unreadable.map(({ machine, reason }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "A computer that cannot be read", help: reason }, machine)),
     computers.length + unreadable.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "No other computer yet", help: "Enter the same address there, with this project open. It shows up here within some minutes." }) : null
   ] });

@@ -135,9 +135,17 @@ test("an address is sent once it is entered, and a refused one stays in the fiel
 
 test("the other computers, one that cannot be read and a failed exchange are all shown", async () => {
   const { host, sent, text, answer } = ownComputers();
-  await answer({ ...ON, waiting: 1, computers: [{ name: "laptop", changed_at: "2026-12-25T01:10:00Z", requests: 1, work: 2 }],
+  await answer({ ...ON, waiting: 1, computers: [{ name: "laptop", changed_at: "2026-12-25T01:10:00Z",
+    requests: [{ title: "Order the desk", goal: "A desk before May", status: "waiting", next: "The size of the room", change_waiting: true }],
+    work: [{ issue: 7, title: "Fix the login", state: "needs_person", doing: "Reading the log" }, { issue: 9, title: "Write the guide", state: "queued" }] },
+  { name: "tablet", changed_at: "2026-12-25T01:10:00Z", requests: [], work: [] }],
     unreadable: [{ machine: "m-2", reason: "made by another version of gwt" }] });
   assert.match(text(), /laptop1 request · 2 working on Issues · last change/);
+  const [contents, ...more] = host.querySelectorAll("details");
+  assert.equal(more.length, 0, "a computer without anything has nothing to open");
+  assert.ok(!contents.hasAttribute("open"));
+  assert.match(contents.textContent, /Order the deskWaitingA desk before MayWhy it waits: The size of the roomA change asked from here/);
+  assert.match(contents.textContent, /#7 Fix the loginNeeds you thereReading the log#9 Write the guideQueued$/);
   assert.match(text(), /cannot be readmade by another version/);
   assert.match(text(), /1 change asked of another computer/);
   assert.doesNotMatch(text(), /No other computer yet/);
