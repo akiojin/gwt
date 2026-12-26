@@ -133,10 +133,6 @@ fn protocol_enums_js() -> &'static str {
     root_js_module_source("/protocol-enums.js")
 }
 
-fn workspace_resume_picker_js() -> &'static str {
-    root_js_module_source("/workspace-resume-picker-modal.js")
-}
-
 fn launch_wizard_surface_js() -> &'static str {
     root_js_module_source("/launch-wizard-surface.js")
 }
@@ -3058,27 +3054,17 @@ fn embedded_web_existing_modals_compose_with_modal_shell_primitive() {
 }
 
 #[test]
-fn embedded_web_project_picker_exposes_github_clone_action_and_modal() {
+fn embedded_web_project_picker_leads_to_the_screen_that_opens_a_project() {
     let html = index_html();
     let entry = include_str!("../web-react/src/surfaces/ProjectEntry.jsx");
 
     assert!(
-        entry.contains("id=\"picker-open-project\"") && entry.contains("Open Folder…"),
-        "Project Picker must expose the Open Folder action"
+        entry.contains("id=\"picker-open-project\"") && entry.contains("onClick={onAdd}"),
+        "a page without a project must lead to the screen that opens one"
     );
     assert!(
-        entry.contains("id=\"picker-clone-project\"") && entry.contains("Clone from GitHub…"),
-        "Project Picker must expose the GitHub clone action next to Open Folder"
-    );
-    assert!(
-        html.contains("id=\"clone-project-modal\"")
-            && html.contains("aria-labelledby=\"clone-project-modal-title\"")
-            && html.contains("id=\"clone-project-modal-title\""),
-        "Clone Project modal must be present in embedded HTML with dialog labels"
-    );
-    assert!(
-        html.contains("data-clone-mode=\"url\"") && html.contains("data-clone-mode=\"search\""),
-        "Clone Project modal must expose URL and Search modes"
+        !html.contains("clone-project-modal") && !entry.contains("Clone from GitHub"),
+        "folders and clones are chosen on that screen only"
     );
 }
 
@@ -3286,12 +3272,8 @@ fn embedded_web_first_party_assets_carry_no_inspection_concept() {
     // Issue #3410 (AC-2): the observation-only Inspection launch mode is
     // removed as a mechanism. No shipped first-party asset may carry the
     // concept — neither the blocking copy nor the execution-intent value.
-    let sources: [(&str, &str); 3] = [
+    let sources: [(&str, &str); 2] = [
         ("frontend bundle", frontend_bundle_source()),
-        (
-            "workspace-resume-picker-modal.js",
-            workspace_resume_picker_js(),
-        ),
         (
             "styles/components.css",
             include_str!("../web/styles/components.css"),
@@ -3318,14 +3300,8 @@ fn embedded_web_first_party_assets_carry_no_inspection_concept() {
 
 #[test]
 fn embedded_web_completed_work_resume_surfaces_open_input_capable_sessions() {
-    let picker = workspace_resume_picker_js();
     let wizard = launch_wizard_surface_js();
 
-    assert!(
-        picker.contains("agent.resume_kind !== \"metadata_only\"")
-            && root_js_module_source("/react/islands.js").contains("\"data-execution-intent\": \"resume\""),
-        "expected the Work Resume picker to exclude fresh-start metadata and open sessions as plain input-capable resumes",
-    );
     let start_methods = include_str!("../web-react/src/surfaces/LaunchWizard.jsx");
     assert!(
         wizard.contains("open_session_picker: \"resume\"")
@@ -3334,7 +3310,7 @@ fn embedded_web_completed_work_resume_surfaces_open_input_capable_sessions() {
         "expected legacy conversation methods in the Launch Wizard to reopen conversations without an observation-only notice",
     );
     assert!(
-        !picker.contains("kind: \"continue_work\"") && !wizard.contains("kind: \"continue_work\""),
+        !wizard.contains("kind: \"continue_work\""),
         "Resume surfaces must never synthesize the producing Continue work request",
     );
 }

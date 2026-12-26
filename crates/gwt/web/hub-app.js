@@ -14,7 +14,7 @@ import { createDetachedIslandContainer, createPageMain, focusTerminal, focusWhen
 // - Open: choosing a project and what gwt found in it, before it starts.
 // - Environments: the execution environments and accounts of this machine
 //   (Issue #7648 AC-7), the same screen a project page opens from its header.
-import { createFolderPickerController } from "./project-clone-modal.js";
+import { createFolderPickerController } from "./folder-picker.js";
 import { createScreenHistory } from "./screen-history.js";
 import { HUB_DECISIONS_URL_PATH, HUB_LAST_VIEW, HUB_TALK_URL_PATH, HUB_URL_PATH, projectSessionUrlPath, projectUrlPath, readLastPlace, readLastProject, routeWebSocketUrl } from "./frontend-route.js";
 import { formatClockTime } from "./time-format.js";
