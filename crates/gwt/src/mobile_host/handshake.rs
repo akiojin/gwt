@@ -83,6 +83,12 @@ pub struct WaitingPhone {
     /// Shown on both screens, so that the person approves the phone in hand.
     pub check_code: String,
     pub expires_at: u64,
+    /// The PC's own window for this phone is open.
+    #[serde(default)]
+    pub asking: bool,
+    /// Why that window gave no answer, in words.
+    #[serde(default)]
+    pub problem: Option<String>,
 }
 
 /// The PC's answer to one [`WaitingPhone`].
@@ -112,6 +118,31 @@ impl PairingDesk {
             *desk = None;
         }
         desk.as_ref().map(|desk| desk.phone.clone())
+    }
+
+    pub fn is_waiting(&self, request_id: &str) -> bool {
+        self.waiting()
+            .is_some_and(|phone| phone.request_id == request_id)
+    }
+
+    /// The phone to open the PC's window for; `None` while one is open.
+    pub(super) fn ask(&self, request_id: &str) -> Option<WaitingPhone> {
+        let mut desk = self.lock();
+        let phone = &mut desk.as_mut()?.phone;
+        if phone.request_id != request_id || phone.asking {
+            return None;
+        }
+        (phone.asking, phone.problem) = (true, None);
+        Some(phone.clone())
+    }
+
+    /// The window closed without an answer.
+    pub(super) fn ask_again(&self, request_id: &str, problem: String) {
+        if let Some(desk) = self.lock().as_mut() {
+            if desk.phone.request_id == request_id {
+                (desk.phone.asking, desk.phone.problem) = (false, Some(problem));
+            }
+        }
     }
 
     fn put(&self, phone: WaitingPhone) -> Option<oneshot::Receiver<Approved>> {
@@ -377,6 +408,8 @@ impl Handshake {
                 project: request.project.to_string(),
                 check_code,
                 expires_at,
+                asking: false,
+                problem: None,
             })
             .ok_or(HandshakeError::Refused)?;
         let wait = Duration::from_secs(expires_at.saturating_sub(now()));
