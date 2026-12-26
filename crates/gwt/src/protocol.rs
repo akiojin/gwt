@@ -2031,7 +2031,10 @@ pub enum FrontendEvent {
     /// replies with [`BackendEvent::SystemSettingsUpdated`] on success or
     /// [`BackendEvent::SystemSettingsError`] on failure.
     UpdateSystemSettings {
-        language: String,
+        /// `None` leaves the persisted language unchanged: another window may
+        /// have changed it since this one read it.
+        #[serde(default)]
+        language: Option<String>,
         #[serde(default)]
         codex_trust_managed_hooks: Option<bool>,
         /// SPEC-2959: Board provider selection (`local` / `slack` / `teams`).

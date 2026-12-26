@@ -211,6 +211,7 @@ impl MobileHost {
         if let Err(error) = result {
             authority.disable();
             drop(authority);
+            keep_back_words_of(&device_id.to_string());
             if let Some(link) = &self.link {
                 link.release_device(&device_id.to_string());
             }
@@ -223,6 +224,7 @@ impl MobileHost {
             return Err(DeviceUpdateError::Storage(error));
         }
         drop(authority);
+        keep_back_words_of(&device_id.to_string());
         if let Some(link) = &self.link {
             link.release_device(&device_id.to_string());
         }
@@ -243,8 +245,13 @@ impl MobileHost {
         home: &std::path::Path,
         setup: link::LinkSetup,
     ) -> Result<(), link::LinkError> {
-        if self.stopped.is_some() && self.unsaved_revocation {
-            self.save_ended_access()?;
+        if self.stopped.is_some() {
+            if self.unsaved_revocation {
+                self.save_ended_access()?;
+            } else if self.device_store.is_some() {
+                // Another way of ending the access saved it since.
+                self.disable();
+            }
         }
         if self.link.is_some() || self.device_store.is_some() || self.has_registration() {
             return Err(link::LinkError::AlreadyEnabled);
@@ -369,6 +376,13 @@ impl MobileHost {
 }
 
 /// Write the device list while the store's own lock still holds.
+/// What the phone left for a PM that could not take it yet stays here.
+fn keep_back_words_of(device_id: &str) {
+    if let Err(error) = crate::overall_pm::delivery::end_phone(device_id) {
+        tracing::warn!(%error, "the waiting words of a phone could not be kept back");
+    }
+}
+
 fn save_devices(
     store: &crate::mobile_coordinator::storage::LockedDirectory,
     authority: &MobileAuthorization,

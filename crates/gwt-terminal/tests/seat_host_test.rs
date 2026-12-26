@@ -136,6 +136,10 @@ fn a_seat_that_starts_after_its_launch_was_given_up_is_ended() {
         child.is_some()
     });
     wait_until("the seat is ended", || !is_running(child.unwrap()));
+    // Its host has nobody to keep the exit status for.
+    wait_until("the host leaves nothing behind", || {
+        SeatRecord::load(&dir.path().join("seat")).is_err()
+    });
 }
 
 #[test]
