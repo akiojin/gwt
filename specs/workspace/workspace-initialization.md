@@ -2,8 +2,8 @@
 id: workspace-initialization
 title: ワークスペース初期化 — Clone ウィザード・リポジトリ検出・Bare 自動修復・Normal→Bare 移行・main 保護
 area: workspace
-version: 3
-revision: 2
+version: 4
+revision: 1
 status: current
 depends_on: []
 issues:
@@ -42,6 +42,8 @@ gwt の正規レイアウトは **Nested Bare + Worktree 構成**である（`<w
 
 ### US-1: 初回ワークスペースセットアップ（P0）
 
+（読み替え、2026-12-26 に明記：旧い端末画面の要件である。今は、ブラウザーの「Open a project」の画面で開く。後継は specs/core/project-per-browser-tab.md と本仕様の FR-055 以降。削除せず明記して残す）
+
 Git リポジトリのないディレクトリで gwt を起動する開発者として、すぐに作業を開始できるよう、リポジトリのクローンへとガイドされたい。
 
 1. gwt が空ディレクトリで起動された場合、Initialization 画面（フルスクリーン・モーダルで他のナビゲーションをブロックする）が表示される。
@@ -61,6 +63,8 @@ Git リポジトリのないディレクトリで gwt を起動する開発者�
 4. クローン完了後のディレクトリ構成は `workspace/<repo-name>.git/`（bare リポジトリ）と `workspace/develop/`（develop worktree）。
 
 ### US-3: 既存リポジトリの検出（P0）
+
+（読み替え、2026-12-26 に明記：旧い端末画面の要件である。今は、ブラウザーの「Open a project」の画面で開く。後継は specs/core/project-per-browser-tab.md と本仕様の FR-055 以降。削除せず明記して残す）
 
 開発者として、gwt が既存の Bare + Worktree リポジトリを検出して直接ワークスペースに入ってほしい。
 
@@ -167,10 +171,10 @@ Migration must not require users to keep a default `develop`／`main` worktree a
 ## 機能要件
 
 - **FR-001**: 起動時にリポジトリ種別を検出する：`Normal`、`Bare { develop_worktree: Option<PathBuf>}`、`NonRepo`。検出は対象パス、その子ディレクトリ（`*.git` bare リポジトリと worktree マーカーのため）、および親ディレクトリをスキャンする。`Normal` は `.git/` ディレクトリを持つ checkout に限定し、`.git` が `gitdir:` を含む marker file の場合は linked worktree として扱い、migration を要求しない。※FR-051 により `develop_worktree` field の削除・unit variant 化が追加された。
-- **FR-002**: `ActiveLayer::Initialization` をモデルへ追加する — フルスクリーンモーダルであり Ctrl+G をブロックする。
-- **FR-003**: Initialization 画面：URL 入力フィールド、クローンの進捗、エラー表示。
-- **FR-004**: クローンは `git clone --bare --depth=1 <url> <repo-name>.git` のみを実行する。`git worktree add../develop develop` の自動実行は廃止する（FR-046〜FR-049 と整合）。`prepare_start_work_remote_develop` による remote `develop` ref の準備（FR-047）は維持する。（原典原文：クローンは `git clone --bare --depth=1 <url> <repo-name>.git` を実行し、続いて `git worktree add../develop develop` で develop worktree を作成する。`develop` ブランチが存在しない場合はデフォルトブランチで fallback する。2026-05-20 Update で上記へ改訂）（2026-12-24 補足：`prepare_start_work_remote_develop` は `prepare_start_work_base` に替わり、`develop` を作らない。FR-060）
-- **FR-005**: クローン成功後、`Model::reset(develop_worktree_path)` がすべての状態をその場で再読み込みする。
+- **FR-002**: `ActiveLayer::Initialization` をモデルへ追加する — フルスクリーンモーダルであり Ctrl+G をブロックする。（読み替え、2026-12-26 に明記：旧い端末画面の要件である。今は、ブラウザーの「Open a project」の画面で開く。後継は specs/core/project-per-browser-tab.md と本仕様の FR-055 以降。削除せず明記して残す）
+- **FR-003**: Initialization 画面：URL 入力フィールド、クローンの進捗、エラー表示。（読み替え、2026-12-26 に明記：旧い端末画面の要件である。今は、ブラウザーの「Open a project」の画面で開く。後継は specs/core/project-per-browser-tab.md と本仕様の FR-055 以降。削除せず明記して残す）
+- **FR-004**: クローンは `git clone --bare --depth=1 <url> <repo-name>.git` のみを実行する。`git worktree add../develop develop` の自動実行は廃止する（FR-046〜FR-049 と整合）。`prepare_start_work_remote_develop` による remote `develop` ref の準備（FR-047）は維持する。（原典原文：クローンは `git clone --bare --depth=1 <url> <repo-name>.git` を実行し、続いて `git worktree add../develop develop` で develop worktree を作成する。`develop` ブランチが存在しない場合はデフォルトブランチで fallback する。2026-05-20 Update で上記へ改訂）（2026-12-24 補足：`prepare_start_work_remote_develop` は `prepare_start_work_base` に替わり、`develop` を作らない。FR-060）（一部置き換え、2026-12-26 に明記：履歴は全部取り込む（`--depth=1` を付けない）。削除せず明記して残す）
+- **FR-005**: クローン成功後、`Model::reset(develop_worktree_path)` がすべての状態をその場で再読み込みする。（読み替え、2026-12-26 に明記：旧い端末画面の要件である。今は、ブラウザーの「Open a project」の画面で開く。後継は specs/core/project-per-browser-tab.md と本仕様の FR-055 以降。削除せず明記して残す）
 - **FR-006**: bare リポジトリで develop worktree が欠落している場合、worktree を自動作成して正常起動する。自動作成に失敗した場合のみエラー画面を表示する。※2026-05-20 Update で auto-repair を廃止。
 - **FR-007**: クローン後に pre-commit hook が自動インストールされ、main へのコミットのみをブロックする。Bare 構成では `<repo-name>.git/hooks/pre-commit` に配置される。
 - **FR-008**: hook は既存の hooks/pre-commit の内容を保持する（`upsert_managed_hook_block` で gwt-managed ブロックのみ追記）。
@@ -194,7 +198,7 @@ Migration must not require users to keep a default `develop`／`main` worktree a
 - **FR-026**: 各ローカルブランチに対して `git branch --set-upstream-to origin/<branch> <branch>` で上流トラッキングを再設定する。`origin/<branch>` が無いブランチはスキップ。
 - **FR-027**: 移行成功後、`<dir>/.gwt/project.toml` に `bare_repo_name`、`remote_url`、`created_at`、`migrated_from = "normal"` を書き出す。
 - **FR-028**: 任意のフェーズで失敗した場合、`rollback_migration()` を起動し `.gwt-migration-backup/` から完全復元する。ロールバック手順：(a) 部分作成された worktree を削除、(b) 部分作成された bare ディレクトリを削除、(c) バックアップから `.git/` とプロジェクトファイルを復元、(d) `.gwt-migration-backup/` を削除。
-- **FR-029**: 移行成功後、`Model::reset(<branch_worktree_path>)` でアプリ状態を再起動なしに再読み込みする。
+- **FR-029**: 移行成功後、`Model::reset(<branch_worktree_path>)` でアプリ状態を再起動なしに再読み込みする。（読み替え、2026-12-26 に明記：旧い端末画面の要件である。今は、ブラウザーの「Open a project」の画面で開く。後継は specs/core/project-per-browser-tab.md と本仕様の FR-055 以降。削除せず明記して残す）
 - **FR-030**: Bare repo containers without default worktree must open as Git Workspace Home rather than forcing migration or default worktree creation.（2026-05-06 Update）
 - **FR-031**: Migration-created or legacy branch worktrees that are not `work/*` must not be deleted by Workspace cleanup.（2026-05-06 Update）
 - **FR-032**: マイグレーション確認モーダル（US-6/US-7 共通）は Accept ボタンのみを提供する。Cancel／Skip／Decline／Quit を含む既存ボタンは UI とキーバインド双方で削除する。（2026-05-13 Update）
@@ -349,3 +353,4 @@ Migration must not require users to keep a default `develop`／`main` worktree a
 - v2 r2（2026-12-25、#7007）：移行の確認画面に、ロック中のフォルダーと解く命令を出すことを FR-055・AC-038 に加えた。
 - v3 r1（2026-12-26、#1934）：意味変更。配置を変えている途中で gwt が終わった時に、見つけて元に戻せるようにした（FR-065・AC-048）。移行の保留を、始め直しても残すようにした（FR-057・AC-049）。Resume は「戻してから初めから」、Discard は「控えを残したまま、そのままにする」とした。
 - v3 r2（2026-12-26、#1934）：取り込みの途中で gwt が終わっても、次の取り込みが断られないようにした（FR-066・AC-051）。FR-044 に補足を足した。
+- v4 r1（2026-12-26、#8149）：意味変更。旧い端末画面の要件の読み替えと、取り込む履歴の範囲を明記した。文面は変えていない。
