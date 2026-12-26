@@ -504,6 +504,10 @@ impl AppRuntime {
         }
     }
 
+    pub(super) fn overall_pm_is_on(&self) -> bool {
+        self.overall_pm.enabled == Some(true)
+    }
+
     /// Record what the owner said to the overall PM, then hand it out. The
     /// reply means that it is safe, not that the PM already has it (FR-021).
     pub(super) fn home_overall_send_events(
