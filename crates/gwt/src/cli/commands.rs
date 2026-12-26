@@ -351,6 +351,10 @@ pub enum IssueCommand {
     MonitorProfiles {
         project_root: Option<std::path::PathBuf>,
     },
+    /// Issue #9161: how long tasks take, from their recorded times.
+    MonitorTiming {
+        project_root: Option<std::path::PathBuf>,
+    },
     /// SPEC #3914 FR-011: replace the launch candidate pool whole (idempotent).
     MonitorProfilesSet {
         project_root: Option<std::path::PathBuf>,

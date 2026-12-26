@@ -220,7 +220,11 @@ fn writable_proposal(
         .collect();
     if let Some(current) = current {
         let owner = candidates.first().and_then(|(_, origin)| origin.clone());
-        candidates.retain(|(_, origin)| origin.as_deref().is_none_or(|origin| origin == current));
+        candidates.retain(|(_, origin)| {
+            origin
+                .as_deref()
+                .is_none_or(|origin| session_took_over(current, origin))
+        });
         if let (true, Some(owner)) = (candidates.is_empty(), owner) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -237,6 +241,13 @@ fn writable_proposal(
         .into_iter()
         .min_by_key(|(proposal, origin)| (!waiting(proposal), origin.as_deref() != current))
         .map(|(proposal, _)| proposal))
+}
+
+/// Whether `current` is the session `origin`, or carries its conversation on:
+/// a restart, a resume and a change of account each make a new session.
+fn session_took_over(current: &str, origin: &str) -> bool {
+    current == origin
+        || gwt_agent::session_continues(&gwt_core::paths::gwt_sessions_dir(), current, origin)
 }
 
 fn proposal_origin_session(content: &str, header_line_index: usize) -> Option<String> {
@@ -651,7 +662,7 @@ fn entry_belongs_to_session(lines: &[&str], current_session_id: Option<&str>) ->
     let Some(origin) = entry_field(lines, ORIGIN_SESSION_FIELD) else {
         return true;
     };
-    origin == current
+    session_took_over(current, &origin)
 }
 
 /// Read a `Field: value` line from an entry's metadata block. Proposal
@@ -803,7 +814,8 @@ pub fn discussion_stop_blocker(
 ///
 /// The discussion log is shared by every session of the project, so the caller
 /// is scoped by `Origin Session`: a goal another session
-/// is about to start is that session's, and must not stop this one.
+/// is about to start is that session's, and must not stop this one. The session
+/// that carries that one's conversation on is not another one.
 pub fn load_pending_goal(
     worktree: &Path,
     current_session_id: Option<&str>,
@@ -2254,6 +2266,47 @@ Owned by the work/issue-3460 session.
             seen_by(Some("sess-unrelated")),
             "an entry that names no session applies to everyone"
         );
+    }
+
+    /// A restart gives the conversation another session. The goal it agreed on
+    /// is still its own to start.
+    #[test]
+    fn a_pending_goal_stays_with_the_conversation_after_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(dir.path().join("gwt-home"));
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        let session = |conversation: &str, restored_from: Option<&str>| {
+            let mut session =
+                gwt_agent::Session::new(dir.path(), "work/goal", gwt_agent::AgentId::ClaudeCode);
+            session.agent_session_id = Some(conversation.into());
+            session.restore_source_session_id = restored_from.map(str::to_string);
+            session.save(&sessions).unwrap();
+            session.id
+        };
+        let owner = session("conversation-1", None);
+        let resumed = session("conversation-1", None);
+        let moved = session("conversation-2", Some(&resumed));
+        let moved_again = session("conversation-3", Some(&moved));
+        let unrelated = session("conversation-4", None);
+        write_canonical_discussion(
+            dir.path(),
+            &format!(
+                "# Discussions\n\n## 2026-12-24 — goal handoff\n\nStatus: active\n\
+                 Origin Session: {resumed}\n\n\
+                 ### Proposal A - Goal handoff [chosen]\n\
+                 - Goal Condition: tests green\n\
+                 - Goal State: pending\n"
+            ),
+        );
+        let seen_by = |id: &str| load_pending_goal(dir.path(), Some(id)).unwrap().is_some();
+        assert!(seen_by(&owner) && seen_by(&moved) && seen_by(&moved_again));
+        assert!(!seen_by(&unrelated));
+        let start = |id: &str| {
+            set_proposal_goal_state_by_label(dir.path(), "Proposal A", "started", Some(id))
+        };
+        assert!(start(&unrelated).is_err());
+        assert!(start(&moved_again).unwrap());
+        assert!(!seen_by(&owner));
     }
 
     /// Labels repeat across the entries of a shared log. Settling "Proposal A"

@@ -902,6 +902,34 @@ fn required_check_state(items: &[serde_json::Value], required: &str) -> Option<C
     state
 }
 
+/// Where GitHub shows the result of each required check that failed, by the
+/// name of the check (task-conversation-screen FR-081). A check that names no
+/// `https` page is left out.
+pub fn failed_check_links(
+    branch_protection: &gwt_git::branch_protection::BranchProtectionStatus,
+    rollup_json: &str,
+) -> std::collections::BTreeMap<String, String> {
+    let gwt_git::branch_protection::BranchProtectionStatus::Verified { required_checks } =
+        branch_protection
+    else {
+        return Default::default();
+    };
+    let items: Vec<serde_json::Value> = serde_json::from_str(rollup_json).unwrap_or_default();
+    items
+        .iter()
+        .filter(|item| matches!(ci_item_state(item), CiItemState::Failed))
+        .filter_map(|item| {
+            let name = ci_item_name(item)
+                .filter(|name| required_checks.iter().any(|required| required == name))?;
+            let page = ["detailsUrl", "targetUrl"]
+                .iter()
+                .find_map(|field| item.get(field).and_then(serde_json::Value::as_str))
+                .filter(|page| page.starts_with("https://"))?;
+            Some((name.to_string(), page.to_string()))
+        })
+        .collect()
+}
+
 /// The check name for a rollup item: `name` for a CheckRun, `context` for a
 /// legacy StatusContext.
 fn ci_item_name(item: &serde_json::Value) -> Option<&str> {
@@ -1647,6 +1675,42 @@ mod tests {
                 classify_ci_rollup(rollup, &req(&["build"])),
                 CiOutcome::Failed
             );
+        }
+
+        /// task-conversation-screen FR-081: only a required check that failed
+        /// is led to, and only to a web page.
+        #[test]
+        fn a_failed_required_check_names_the_page_of_its_result() {
+            let protection = gwt_git::branch_protection::BranchProtectionStatus::Verified {
+                required_checks: req(&["build", "lint", "test", "old"]),
+            };
+            let run = |name: &str, conclusion: &str, page: &str| {
+                serde_json::json!({"__typename": "CheckRun", "name": name, "status": "COMPLETED",
+                    "conclusion": conclusion, "detailsUrl": page})
+            };
+            let rollup = serde_json::json!([
+                run("build", "FAILURE", "https://github.com/o/r/actions/runs/1/job/2"),
+                run("lint", "SUCCESS", "https://github.com/o/r/actions/runs/1/job/3"),
+                run("test", "FAILURE", "javascript:alert(1)"),
+                run("optional", "FAILURE", "https://github.com/o/r/actions/runs/1/job/4"),
+                {"__typename": "StatusContext", "context": "old", "state": "ERROR",
+                    "targetUrl": "https://ci.example.com/5"},
+            ])
+            .to_string();
+            let links: Vec<_> = failed_check_links(&protection, &rollup)
+                .into_iter()
+                .collect();
+            assert_eq!(
+                links,
+                [
+                    (
+                        "build".to_string(),
+                        "https://github.com/o/r/actions/runs/1/job/2".to_string()
+                    ),
+                    ("old".to_string(), "https://ci.example.com/5".to_string()),
+                ]
+            );
+            assert!(failed_check_links(&protection, "not json").is_empty());
         }
 
         /// GitHub returns concurrent runs of one check in no fixed order.
