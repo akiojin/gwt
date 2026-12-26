@@ -12423,6 +12423,17 @@ impl SchedulerState {
         true
     }
 
+    /// Whether the last look at the gate found it closed by a reviewer who
+    /// returned the PR (pr-management FR-005).
+    pub(crate) fn gate_waited_for_a_reviewer(&self, issue_number: u64) -> bool {
+        self.autonomous_record(issue_number)
+            .and_then(|record| record.gate_hold.as_ref())
+            .is_some_and(|hold| {
+                hold.reason
+                    .contains(crate::scheduler_gate::CHANGES_REQUESTED)
+            })
+    }
+
     /// Issue #7810 AC-2: the gate opened or routed elsewhere.
     pub fn clear_gate_hold(&mut self, issue_number: u64) {
         if let Some(record) = self.autonomous_records.get_mut(&issue_number) {
@@ -19450,7 +19461,9 @@ impl SchedulerState {
     /// Issue #7936: a delivered owner settled as `ContinueWork` whose Issue
     /// was later revised so only external verification remains has nothing
     /// left to implement. Only a revision newer than the settlement counts,
-    /// so an operator's explicit return to the queue still wins.
+    /// so an operator's explicit return to the queue still wins. It does until
+    /// that attempt starts: gwt's own comment and label for the place in the
+    /// queue are a newer revision too, and say nothing about the criteria.
     fn upgrade_delivered_verification_waits(&mut self) {
         if !self.autonomous_mode {
             return;
@@ -19461,6 +19474,10 @@ impl SchedulerState {
             .filter(|item| {
                 item.issue.state == SchedulerIssueState::Open
                     && item.state == MonitorInboxState::Queued
+                    && !self
+                        .released_failures
+                        .get(&item.issue.number)
+                        .is_some_and(|release| release.operator_requested)
             })
             .filter_map(|item| {
                 let settlement = self.merged_issue_settlements.get(&item.issue.number)?;
@@ -57006,6 +57023,25 @@ mod tests {
             MonitorInboxState::Queued
         );
         assert!(!monitor.queue.contains(&1));
+
+        // The person returns #1 to the queue. The place gwt then writes on the
+        // Issue makes it newer, and must not undo what the person decided.
+        let returned = "2026-11-25T17:00:00Z";
+        assert!(matches!(
+            monitor.requeue_failed_issue(1, "do it now", returned),
+            SchedulerRequeueOutcome::Requeued { .. }
+        ));
+        let mut marked = revision(1, "[main-verification] ", "2026-11-25T17:05:00Z");
+        marked.labels.push("gwt-queued".into());
+        scan_scheduler_candidates(&mut monitor, &[marked], "2026-11-25T17:06:00Z");
+        assert_eq!(
+            monitor.inbox_item(1).unwrap().state,
+            MonitorInboxState::Queued
+        );
+        assert!(matches!(
+            monitor.merged_issue_settlement(1).unwrap().action,
+            MergedIssueSettlementAction::ContinueWork { .. }
+        ));
     }
 
     fn issue_7845_sub_issue(number: u64, parent: u64) -> (SchedulerIssue, (u64, u64)) {

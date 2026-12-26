@@ -585,14 +585,16 @@ fn sync_issue_cache_from_remote_with_page_cache(
             continue;
         }
         for _ in 0..CONTESTED_WRITE_ATTEMPTS {
-            // A targeted read may be newer than a page retained by a failed scan.
-            // Bind the comparison to this generation so a concurrent writer wins.
+            // A targeted read may be newer than a page retained by a failed scan,
+            // and so may the note of an Issue closed since, which is no whole
+            // entry. Bind the comparison to this generation so a concurrent
+            // writer wins.
             let generation = cache
                 .current_generation(listed_snapshot.number)
                 .map_err(|error| error.to_string())?;
             let cached = cache.load_entry(listed_snapshot.number);
-            if cached.as_ref().is_some_and(|entry| {
-                UtcTimestamp::parse_from_rfc3339(&entry.snapshot.updated_at.0)
+            if cache.load_meta(listed_snapshot.number).is_some_and(|meta| {
+                UtcTimestamp::parse_from_rfc3339(&meta.updated_at)
                     .ok()
                     .zip(UtcTimestamp::parse_from_rfc3339(&listed_snapshot.updated_at.0).ok())
                     .is_some_and(|(cached, listed)| cached > listed)

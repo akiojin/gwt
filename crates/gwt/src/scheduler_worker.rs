@@ -3275,9 +3275,10 @@ fn cache_live_plain_issue_sources(
                 .map_err(|error| {
                     format!("Issue #{number} has an invalid listed revision: {error}")
                 })?;
-            // A targeted read can be newer than a retained listing page.
-            if cached.as_ref().is_some_and(|entry| {
-                gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(&entry.snapshot.updated_at.0)
+            // A targeted read can be newer than a retained listing page, and so
+            // can the note of an Issue closed since, which is no whole entry.
+            if cache.load_meta(number).is_some_and(|meta| {
+                gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(&meta.updated_at)
                     .is_ok_and(|cached_at| cached_at > listed_at)
             }) {
                 continue 'issues;
@@ -4956,6 +4957,7 @@ fn advance_one_autonomous_issue(
             // Issue #7810 AC-2: a gate that stays closed says which inputs
             // closed it, and is parked for a human once it plainly will not
             // open by itself.
+            let returned = monitor.gate_waited_for_a_reviewer(issue_number);
             match &routed {
                 crate::scheduler_gate::GateAction::WaitForCi
                 | crate::scheduler_gate::GateAction::Hold(_) => {
@@ -4985,6 +4987,14 @@ fn advance_one_autonomous_issue(
                 crate::scheduler_gate::GateAction::Deliver => {
                     monitor.clear_failed_check_steering(issue_number, pr);
                     monitor.begin_delivering(issue_number);
+                    if returned {
+                        // gwt called the merge off when the PR came back.
+                        monitor.request_autonomous_steering(
+                            issue_number,
+                            crate::scheduler_gate::REVIEWER_AGREED_STEERING,
+                            now,
+                        );
+                    }
                 }
                 crate::scheduler_gate::GateAction::WaitForCi => {}
                 crate::scheduler_gate::GateAction::Remediate(reason) => {
@@ -10378,6 +10388,37 @@ pub(crate) mod tests {
         );
     }
 
+    /// semantic-search-infrastructure FR-448: a page read before the Issue was
+    /// closed does not open it again in the cache.
+    #[test]
+    fn an_older_live_row_leaves_the_note_of_an_issue_closed_since() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let cache_root = temp.path().join("cache");
+        let cache = Cache::new(cache_root.clone());
+        let mut note = github_issue(42);
+        note.state = IssueState::Closed;
+        note.updated_at = UpdatedAt::new("2026-12-26T10:05:00Z");
+        cache
+            .release_closed_if_generation(&note, None)
+            .unwrap()
+            .expect("the note is written");
+        let generation = cache.current_generation(IssueNumber(42)).unwrap();
+        let state = || cache.load_meta(IssueNumber(42)).unwrap().state;
+
+        let row = |updated_at| [live_issue(42, &["bug"], Some(updated_at))];
+        cache_live_plain_issue_sources(&cache_root, &row("2026-12-26T10:00:00Z")).unwrap();
+        assert_eq!(state(), "closed");
+        assert_eq!(
+            cache.current_generation(IssueNumber(42)).unwrap(),
+            generation
+        );
+
+        // Opened again on GitHub since: the newer row counts.
+        cache_live_plain_issue_sources(&cache_root, &row("2026-12-26T10:10:00Z")).unwrap();
+        assert_eq!(state(), "open");
+    }
+
     #[test]
     fn issue_5876_live_plain_cache_write_failure_refuses_live_scan() {
         let _env_lock = crate::env_test_lock()
@@ -12632,7 +12673,12 @@ esac
         scan(&mut monitor);
         let record = monitor.autonomous_record(42).unwrap();
         assert_eq!(record.phase, crate::AutonomousPhase::Delivering);
-        assert_eq!((&record.gate_hold, &record.steering), (&None, &None));
+        assert_eq!(record.gate_hold, None);
+        // Nothing else turns the auto-merge on again.
+        assert_eq!(
+            record.steering.as_ref().unwrap().reason,
+            crate::scheduler_gate::REVIEWER_AGREED_STEERING
+        );
     }
 
     /// Issue #8912: a scan that did not read the Issue's criteria says nothing
