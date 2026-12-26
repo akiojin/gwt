@@ -1564,6 +1564,8 @@ body cannot hold `plan` / `tasks` sections.
   Omitting the guard retains legacy behavior; an explicit `[]` matches only an
   empty saved queue and `null` is invalid. This value comparison does not detect
   ABA history, urgent metadata, priority-only changes or other configuration changes.
+  `scheduler.queue.remove` answers per `host` under `results`: `removed`, and
+  `not_queued` for numbers that did not wait there.
 - `scheduler.status` names in `queued_under_other_names` the Issues that wait
   under another computer name; they never start here. A renamed computer leaves
   its queue under the old name. Ask the user whether that name was this
@@ -3119,6 +3121,10 @@ The initial `cargo build -p gwt --bin gwtd` and ordinary Cargo runs are among th
   decision or `pm.message.send` is not the answer transport. The
   Monitor delivers the accepted answer once to the exact live or
   resumed agent session.
+- Before you say when something may be done, read `scheduler.timing`:
+  how long tasks took and waited here, from recorded times. Say how
+  many tasks a median stands on, and with only a few give that number
+  and no forecast. Never write its numbers into the plan.
 
 ## Blocked escalations from agents
 
@@ -3217,7 +3223,9 @@ own authority.
   cycle (search first, as for any Issue) and name it in the handoff. An
   operation gap is a product defect, not a standing owner chore.
 - For a stalled Monitor queue, read `stall_reason` and `gui_action` from
-  `scheduler.status`, and hand over only the named `gui_action`.
+  `scheduler.status`, and hand over only the named `gui_action`. Under
+  `queue_empty`, `not_ready_count` counts the Issues that lack something; their
+  rows name it.
 
 ## Issue proposals from agents
 
@@ -4172,6 +4180,8 @@ mod tests {
             "A row carrying `steering`",
             "`scheduler.questions`",
             "`scheduler.question.answer`",
+            // FR-058: how long tasks take, from recorded times.
+            "`scheduler.timing`",
             // FR-015: the PM must be able to account for its own ordering.
             "explain the current order",
             // FR-016: PM ordering beats a GUI reorder (後勝ち).
