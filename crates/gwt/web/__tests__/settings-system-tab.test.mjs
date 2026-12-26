@@ -46,7 +46,7 @@ test("every machine setting has one place", () => {
   show(body);
   const titles = id => rowTitles(panel(body, id));
   assert.deepEqual(titles("general"), ["Theme", "Output Language", "When gwt opens", "Terminal shell", "Settings folder",
-    "Auto-apply updates", "Keyboard shortcuts", "How to use gwt", "Report a gwt bug", "Review first-run setup", "GitHub", "Git", "Agent tools"]);
+    "Auto-apply updates", "Keyboard shortcuts", "How to use gwt", "Report a gwt bug", "Review first-run setup", "GitHub", "Git", "Agent tools", "Node.js", "Docker"]);
   assert.deepEqual(titles("pm"), []);
   assert.deepEqual(titles("work"), ["Tasks at once", "Do less while this computer is busy", "Speed", "Use speeds that cost extra", "Folders of finished tasks", "Let tasks give way to your own work", "How tasks share this computer", "Priority of a task",
     "CPU limit of a task (%, Windows)", "Build steps of a task at once", "Let Codex run gwt's checks"]);
@@ -424,6 +424,13 @@ test("General says what gwt lacks and how to fix it, and checks only when shown 
   assert.equal(part("github-command").hidden, true);
   assert.equal(part("git").textContent, "Changes are recorded as Aoi <aoi@example.test>.");
   assert.equal(part("tools").textContent, "Claude Code: signed in · Codex: not installed");
+  assert.equal(part("node").textContent, "Not checked yet.");
+  part("check").click();
+  surface.applySetupChecks({ kind: "setup_checks", checks: [ready, { id: "claude", state: "ready" }, { id: "codex", state: "missing", reason: "not_installed" },
+    { id: "node", state: "ready" }, { id: "docker", state: "missing", reason: "not_installed" }] });
+  assert.equal(part("tools").textContent, "Claude Code: signed in · Codex: not installed");
+  assert.equal(part("node").textContent, "Installed.");
+  assert.match(part("docker").textContent, /^Not installed\. Only projects whose tasks run in Docker/);
   assert.equal(part("python"), null, "nothing is said while the search has its Python");
   part("check").click();
   surface.applySetupChecks({ kind: "setup_checks", checks: [ready, { id: "python", state: "missing", reason: "not_installed",

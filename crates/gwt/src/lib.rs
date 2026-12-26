@@ -114,6 +114,7 @@ pub mod preset;
 pub mod process;
 pub mod profile_dispatch;
 pub mod project_execution_policy;
+pub mod project_finder;
 pub mod project_inspection;
 pub mod project_lanes;
 pub mod project_memory;

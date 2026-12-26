@@ -222,22 +222,25 @@ fn search_github_repositories(
     parse_github_repository_search_results(&output.stdout)
 }
 
-/// The projects of this computer: the open ones, and the folders of the closed
+/// The folders of this computer's projects: of the open ones, and of the closed
 /// ones, whose keys may still have to be read.
 struct ProjectsHere {
-    open: Vec<gwt_core::repo_hash::ProjectKey>,
+    open: Vec<(PathBuf, gwt_core::repo_hash::ProjectKey)>,
     recent: Vec<(PathBuf, Option<gwt_core::repo_hash::ProjectKey>)>,
 }
 
 impl ProjectsHere {
-    /// Each project's key and whether it is open. Reads Git for a key that is
-    /// not known yet, so never on the main thread.
-    fn keys(self) -> impl Iterator<Item = (gwt_core::repo_hash::ProjectKey, bool)> {
+    /// Each project's folder, its key, and whether it is open. Reads Git for a
+    /// key that is not known yet, so never on the main thread.
+    fn all(self) -> impl Iterator<Item = (PathBuf, gwt_core::repo_hash::ProjectKey, bool)> {
         let recent = self.recent.into_iter().map(|(path, key)| {
             let key = key.unwrap_or_else(|| gwt_core::paths::resolve_project_scope(&path).hash);
-            (key, false)
+            (path, key, false)
         });
-        self.open.into_iter().map(|key| (key, true)).chain(recent)
+        self.open
+            .into_iter()
+            .map(|(path, key)| (path, key, true))
+            .chain(recent)
     }
 }
 
@@ -245,10 +248,10 @@ fn with_projects_here(
     mut repositories: Vec<gwt::GitHubRepositorySearchResultView>,
     projects: ProjectsHere,
 ) -> Vec<gwt::GitHubRepositorySearchResultView> {
-    let here = projects.keys().collect::<Vec<_>>();
+    let here = projects.all().collect::<Vec<_>>();
     for repository in &mut repositories {
         let key = gwt_core::repo_hash::compute_repo_hash(&repository.url);
-        if let Some((_, open)) = here.iter().find(|(project, _)| *project == key) {
+        if let Some((.., open)) = here.iter().find(|(_, project, _)| *project == key) {
             repository.project_key = Some(key.to_string());
             repository.open = *open;
         }
@@ -586,12 +589,42 @@ impl AppRuntime {
         Vec::new()
     }
 
+    /// The folders under Git where this computer keeps projects.
+    pub(crate) fn project_folders_events(&self, client_id: String) -> Vec<OutboundEvent> {
+        let projects = self.projects_here();
+        let last_used = self.last_used_project();
+        let proxy = self.proxy.clone();
+        self.blocking_tasks.spawn(move || {
+            let place = gwt::machine_settings::projects_folder(
+                &gwt_core::paths::gwt_config_path(),
+                last_used.as_deref(),
+                gwt_config::home::user_home().as_deref(),
+            );
+            let known = projects
+                .all()
+                .map(|(path, key, open)| (path, key.to_string(), open))
+                .collect::<Vec<_>>();
+            proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
+                client_id,
+                BackendEvent::ProjectFolders {
+                    folders: gwt::project_finder::project_folders(place, &known),
+                },
+            )]));
+        });
+        Vec::new()
+    }
+
     fn projects_here(&self) -> ProjectsHere {
         ProjectsHere {
             open: self
                 .project_tab_incarnations
                 .values()
-                .map(|incarnation| incarnation.project_key.clone())
+                .map(|incarnation| {
+                    (
+                        incarnation.project_root.clone(),
+                        incarnation.project_key.clone(),
+                    )
+                })
                 .collect(),
             recent: self
                 .recent_projects
@@ -645,8 +678,8 @@ impl AppRuntime {
             // Recent identities may not be hydrated yet. Resolve them here,
             // before clone creates directories or starts Git, off the tao thread.
             let existing_project_key = projects
-                .keys()
-                .map(|(key, _)| key)
+                .all()
+                .map(|(_, key, _)| key)
                 .find(|key| key == &project_key);
             if let Some(existing_project_key) = existing_project_key {
                 proxy.send(UserEvent::CloneProjectError {
@@ -666,6 +699,10 @@ impl AppRuntime {
                     // Before the project opens, so nothing starts on one it
                     // does not use.
                     choices.save(&outcome.workspace_home)?;
+                    proxy.send(UserEvent::CloneProjectProgress {
+                        client_id: worker_client_id.clone(),
+                        message: "Opening the project...".to_string(),
+                    });
                     Ok(outcome)
                 });
             match cloned {
@@ -1707,7 +1744,7 @@ mod first_order_tests {
             gwt_core::repo_hash::compute_repo_hash(&format!("https://github.com/me/{name}"))
         };
         let projects = ProjectsHere {
-            open: vec![key("open")],
+            open: vec![(PathBuf::from("open"), key("open"))],
             recent: vec![(PathBuf::from("closed"), Some(key("closed")))],
         };
         let marks = with_projects_here(found, projects)
