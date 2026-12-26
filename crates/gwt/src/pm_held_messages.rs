@@ -78,7 +78,11 @@ pub(crate) fn hand_over(worktree_root: &Path, event: &str) -> Option<String> {
         &receipts,
         issue,
         &session.id,
-        || crate::criteria_notice::leading_binding(&session).is_some(),
+        // Another session may have taken over since, or the Issue closed.
+        || {
+            crate::criteria_notice::leading_binding(&session).is_some()
+                && issue_state(worktree_root, issue) != Some(IssueState::Closed)
+        },
         UtcTimestamp::now(),
     )
     .unwrap_or_else(|error| {

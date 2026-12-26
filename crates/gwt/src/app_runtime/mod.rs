@@ -1209,6 +1209,9 @@ pub(crate) struct RemoteRuntimeSnapshot {
     pub(crate) screen: String,
     pub(crate) screen_ansi: Vec<u8>,
     pub(crate) screen_seq: u64,
+    /// The columns and rows the screen was drawn for.
+    #[serde(default)]
+    pub(crate) grid: Option<(u16, u16)>,
     pub(crate) has_unsent_user_input: bool,
     #[serde(default)]
     pub(crate) input_observation: Option<gwt::project_runtime::events::OwnerInputObservation>,
@@ -4430,7 +4433,7 @@ impl PreparedScheduledSchedulerScan {
             let root = &self.project_root;
             let gone = &self.gone_question_issues;
             self.pm_tick = gwt::pm_quiet::Tick::read(root, monitor, inbox, gone, &self.now, || {
-                pm::pm_has_standing_durable_work(root)
+                pm::pm_standing_durable_work(root)
             });
         }
         self

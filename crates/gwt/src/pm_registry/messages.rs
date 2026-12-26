@@ -817,7 +817,8 @@ pub fn take_held_pm_messages(
     if !issues_with_held_pm_messages(receipt_path)?.contains(&issue) {
         return Ok(Vec::new());
     }
-    with_pm_prefs_lock(receipt_path, || {
+    let mut handed_over = Vec::new();
+    let result = with_pm_prefs_lock(receipt_path, || {
         let mut taken: Vec<HeldPmMessage> = Vec::new();
         let mut rows = Vec::new();
         let mut chars = 0;
@@ -860,8 +861,9 @@ pub fn take_held_pm_messages(
             });
         }
         if !taken.is_empty() && !may_take() {
-            return Ok(Vec::new());
+            return Ok(());
         }
+        let mut on_disk = true;
         if !rows.is_empty() {
             if let Err(error) = append(receipt_path, now, rows) {
                 // Rows that made it into the log are spent: nobody else gets
@@ -876,15 +878,39 @@ pub fn take_held_pm_messages(
                     return Err(error);
                 }
                 tracing::warn!(%error, issue, "PM messages were handed over with a late error");
+                // A crash may still take those rows. The texts stay until the
+                // rows are on the disk, so it cannot take both.
+                on_disk = sync_log(receipt_path).is_ok();
             }
         }
+        handed_over = taken;
         // They are recorded as handed over, so a text that stays behind must
         // not keep them from the agent. The next hand-over removes it.
-        if let Err(error) = remove_settled_texts(receipt_path) {
-            tracing::warn!(%error, issue, "texts of settled PM messages were not removed");
+        if on_disk {
+            if let Err(error) = remove_settled_texts(receipt_path) {
+                tracing::warn!(%error, issue, "texts of settled PM messages were not removed");
+            }
         }
-        Ok(taken)
-    })
+        Ok(())
+    });
+    match result {
+        Ok(()) => Ok(handed_over),
+        // The lock was not given back cleanly, but these are spent already.
+        Err(error) if !handed_over.is_empty() => {
+            tracing::warn!(%error, issue, "PM messages were handed over with a late error");
+            Ok(handed_over)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn sync_log(receipt_path: &Path) -> io::Result<()> {
+    let path = messages_path(receipt_path);
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&path)?
+        .sync_all()?;
+    sync_parent_directory(&path)
 }
 
 /// Give up what is kept for Issues that ended.

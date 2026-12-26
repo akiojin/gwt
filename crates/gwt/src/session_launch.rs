@@ -271,6 +271,48 @@ FIXTURE_ENV = "configured"
         );
     }
 
+    /// SPEC docker-devcontainer-ui AC-013: continuing a conversation goes back
+    /// into the same container without restarting it for everyone in it.
+    #[test]
+    fn a_continued_conversation_does_not_repeat_a_one_time_container_action() {
+        use gwt_agent::DockerLifecycleIntent::{Connect, Recreate, Restart};
+        let dir = tempfile::tempdir().unwrap();
+        for once in [Restart, Recreate] {
+            let config = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::ClaudeCode)
+                .working_dir(dir.path())
+                .branch("main")
+                .runtime_target(gwt_agent::LaunchRuntimeTarget::Docker)
+                .docker_service("app")
+                .docker_lifecycle_intent(once)
+                .build();
+            let mut session = gwt_agent::Session::from_launch_config(dir.path(), "main", &config);
+            session.agent_session_id = Some("saved-conversation".into());
+            session.save(dir.path()).unwrap();
+            let path = dir.path().join(format!("{}.toml", session.id));
+
+            // A record an earlier gwt wrote still names the action.
+            let saved = fs::read_to_string(&path).unwrap();
+            let current = "docker_lifecycle_intent = \"Connect\"";
+            assert!(saved.contains(current), "{saved}");
+            fs::write(
+                &path,
+                saved.replace(current, &format!("docker_lifecycle_intent = \"{once:?}\"")),
+            )
+            .unwrap();
+            let older = gwt_agent::Session::load(&path).unwrap();
+
+            for session in [session, older] {
+                let resumed = launch_config_from_persisted_session(&session);
+                assert_eq!(resumed.docker_lifecycle_intent, Connect, "{once:?}");
+                assert_eq!(
+                    resumed.runtime_target,
+                    gwt_agent::LaunchRuntimeTarget::Docker
+                );
+                assert_eq!(resumed.docker_service.as_deref(), Some("app"));
+            }
+        }
+    }
+
     #[test]
     fn restored_review_retains_observation_contract_and_isolated_worktree() {
         let mut session = gwt_agent::Session::new(
@@ -649,19 +691,22 @@ pub fn record_named_issue_assignment<C: gwt_github::IssueClient + ?Sized>(
         return Ok(false);
     }
     let who = session_label(&record);
-    let narrative = match previous_tool {
-        Some(previous) => format!("{previous} から {who}に引き継ぎ。"),
-        None => format!("{who}が作業を開始。"),
+    let narrative = match (previous_tool, crate::narrative::in_japanese()) {
+        (Some(previous), true) => format!("{previous} から {who}に引き継ぎ。"),
+        (Some(previous), false) => format!("Handed over from {previous} to {who}."),
+        (None, true) => format!("{who}が作業を開始。"),
+        (None, false) => format!("{who} started to work on it."),
     };
     record_named_comment(client, session, record, &narrative)
 }
 
 fn session_label(record: &NamedIssueRecord) -> String {
-    format!(
-        "{}（session {}）",
-        record.provider,
-        short_session(&record.session_id)
-    )
+    let (tool, session) = (&record.provider, short_session(&record.session_id));
+    if crate::narrative::in_japanese() {
+        format!("{tool}（session {session}）")
+    } else {
+        format!("{tool} (session {session})")
+    }
 }
 
 /// Name the producing session in the owner's append-only GitHub history.
@@ -677,11 +722,16 @@ pub fn record_named_issue_activity<C: gwt_github::IssueClient + ?Sized>(
     let Some(record) = named_record(session, phase, pr_number) else {
         return Ok(false);
     };
-    let narrative = match activity {
-        NamedIssueActivity::PrCreated { number } => {
-            format!("{}が PR #{number} を作成。", session_label(&record))
+    let who = session_label(&record);
+    let narrative = match (activity, crate::narrative::in_japanese()) {
+        (NamedIssueActivity::PrCreated { number }, true) => {
+            format!("{who}が PR #{number} を作成。")
         }
-        NamedIssueActivity::Completed => format!("{}が対応を完了。", session_label(&record)),
+        (NamedIssueActivity::PrCreated { number }, false) => {
+            format!("{who} opened PR #{number}.")
+        }
+        (NamedIssueActivity::Completed, true) => format!("{who}が対応を完了。"),
+        (NamedIssueActivity::Completed, false) => format!("{who} finished the work."),
     };
     record_named_comment(client, session, record, &narrative)
 }
@@ -733,7 +783,7 @@ pub fn initialize_launch_session(
     session.codex_fast_mode = config.codex_fast_mode;
     session.runtime_target = config.runtime_target;
     session.docker_service = config.docker_service.clone();
-    session.docker_lifecycle_intent = config.docker_lifecycle_intent;
+    session.docker_lifecycle_intent = config.docker_lifecycle_intent.without_one_time_action();
     session.linked_issue_number = config.linked_issue_number;
     session.review_dispatch = crate::scheduler_review::review_dispatch_session_from_env(|name| {
         config.env_vars.get(name).cloned()
@@ -1013,6 +1063,15 @@ mod tests {
         let comments = client.comments(IssueNumber(42));
         assert_eq!(comments.len(), 5);
         assert!(comments[4].body.contains("Claude Code から Codex"));
+
+        crate::narrative::tests::with_japanese(Some(false), || {
+            record_named_issue_assignment(&client, &successor, Some("Codex")).unwrap();
+        });
+        let last = client.comments(IssueNumber(42)).pop().unwrap().body;
+        assert!(
+            last.contains("Handed over from Codex to Claude Code (session successo)."),
+            "{last}"
+        );
     }
 
     #[test]
