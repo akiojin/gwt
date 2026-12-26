@@ -2113,55 +2113,67 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   padding: var(--space-2);
 }
 
-/* One footer contains the status strip and the version / PM row. */
+/* The bar at the foot of every page: one line in the form of mock v4's
+   "mbar" (server-url-surface FR-015, gui-full-refresh FR-009). */
 .app-foot {
   grid-area: appfoot;
-  min-width: 0;
-}
-
-/* Mock v4: one line where both fit side by side. */
-@media (min-width: 1280px) {
-  .app-foot {
-    display: flex;
-    background: var(--color-surface);
-  }
-
-  .app-foot .op-status-strip {
-    flex: 1 1 auto;
-  }
-
-  .app-foot__info {
-    flex: 0 1 auto;
-    max-width: 40%;
-  }
-}
-
-.app-foot__info {
   display: flex;
-  align-items: center;
-  gap: var(--space-2);
+  align-items: stretch;
+  box-sizing: border-box;
+  height: 32px;
   min-width: 0;
-  min-height: 28px;
-  padding: 0 var(--space-4);
-  background: var(--color-surface);
+  overflow: hidden;
   border-top: 1px solid var(--color-border);
+  background: var(--color-status-strip-bg);
   color: var(--color-text-muted);
   font-family: var(--font-body);
   font-size: var(--type-xs);
   letter-spacing: var(--tracking-normal);
 }
 
-.app-foot .app-version,
-.app-foot .arrange-button {
+.app-foot .op-status-strip,
+.app-foot #app-foot-strip {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.app-foot__info {
+  display: flex;
+  align-items: center;
+  flex: 0 1 auto;
+  gap: var(--space-2);
+  min-width: 0;
+  padding-right: var(--space-3);
+}
+
+.app-foot :is(.app-version, .app-foot__version, .arrange-button) {
   height: 22px;
+  padding: 0 6px;
+  border-color: transparent;
+  border-radius: var(--radius-sm);
+  background: none;
   box-shadow: none;
+  color: var(--color-text-muted);
+  font: inherit;
+  white-space: nowrap;
+}
+
+.app-foot button.app-foot__version {
+  border-style: none;
+  cursor: pointer;
 }
 
 .app-foot__pm {
-  margin-left: auto;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* On a phone the bar keeps the numbers, the load and what is wrong. The version
+   and its update are under More > gwt updates. */
+@media (max-width: 860px) {
+  .app-foot { height: 30px; }
+  .app-foot__info { display: none; }
 }
 
 @media (max-width: 600px) {
@@ -2170,17 +2182,10 @@ button.need-head:hover { background: var(--color-surface-elevated); }
     padding: 0 var(--space-2);
   }
 
-  .app-head__item,
-  .app-foot .app-version,
-  .app-foot .arrange-button {
+  .app-head__item {
     min-width: 44px;
     min-height: 44px;
     justify-content: center;
-  }
-
-  .app-foot__info {
-    min-height: 45px; /* 44px touch target plus the divider. */
-    padding: 0 var(--space-2);
   }
 }
 
@@ -2236,122 +2241,126 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 
 .op-status-strip {
   container: status-strip / inline-size;
-  height: 28px;
-  background: var(--color-status-strip-bg);
-  color: var(--color-status-strip-fg);
+  box-sizing: border-box;
+  height: 100%;
   display: flex;
   align-items: center;
-  padding: 0 var(--space-2);
+  gap: var(--space-2);
+  padding: 0 var(--space-2) 0 var(--space-4);
+  color: var(--color-text-muted);
   font-family: var(--font-body);
-  font-size: var(--type-caption);
-  border-top: 1px solid var(--color-border);
-  z-index: 10;
-  gap: var(--space-1);
+  font-size: var(--type-xs);
   /* Issue #8516: one line at any width; cells shrink and values ellipsize. */
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
 }
 
+.op-status-strip__space { flex: 1 1 0; }
+
+/* The address of this gwt and its copy button. It never takes more than half
+   of the bar (server-url-surface NF-002). */
+.foot-url {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 1 auto;
+  gap: 2px;
+  min-width: 0;
+  max-width: 50%;
+}
+
+.foot-url__address {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--color-text-muted);
+  font-family: var(--font-mono);
+  user-select: all;
+}
+
+.foot-url__copy {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+
+.foot-url__copy svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.foot-url__copy[data-said="copied"] { color: var(--color-state-success); }
+.foot-url__said { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
 .op-status-strip__cell {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
-  padding: 0 var(--space-1);
-  border: 1px solid var(--color-status-strip-divider);
-  border-radius: var(--radius-sm);
   min-width: 0;
   flex: 0 0 auto;
 }
 
-.op-status-strip__cell--issue-monitor {
-  flex-shrink: 1;
-}
-
-/* Keep Load units visible until the "Run automatically" card needs the space. */
-@container status-strip (max-width: 1000px) {
-  .op-status-strip__cell--runtime-health {
-    flex-shrink: 1;
-  }
-}
-
-/* Issue #8516: lower-priority cells give way on a narrow strip. The strip is
-   measured itself: the navigation and the version row stand beside it. */
-@container status-strip (max-width: 1100px) {
-  .op-status-strip__cell--secondary {
-    display: none;
-  }
-}
-
-/* Share the available width even when Run automatically has an attention count. */
-@container status-strip (max-width: 899px) {
-  .app-foot .op-status-strip__cell {
-    gap: var(--space-0-5);
-    flex-shrink: 1;
-  }
-
-  .app-foot .op-status-strip__cell--issue-monitor {
-    flex: 2 1 12em;
-  }
-
-  .app-foot .op-status-strip__cell--runtime-health {
-    flex: 1 1 8em;
-  }
-
-  #op-strip-running,
-  #op-strip-waiting,
-  #op-strip-error,
-  .op-status-strip__live-dot {
-    flex-shrink: 0;
-  }
-
-  .app-foot .op-status-strip__cell--runtime-health .op-status-strip__value,
-  .app-foot .op-status-strip__sub {
-    flex-shrink: 4;
-  }
-
-  /* The name stands still; whether it runs is what changes, so it stays. */
-  .app-foot .op-status-strip__cell--issue-monitor .op-status-strip__label {
-    flex-shrink: 40;
-    min-width: 2.8em;
-  }
-
-  .app-foot .op-status-strip__label,
-  .app-foot .op-status-strip__sub {
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .app-foot .op-status-strip__cell--runtime-health .op-status-strip__value {
-    min-width: 0;
-  }
-}
-
-@container status-strip (max-width: 600px) {
-  .app-foot .op-status-strip__cell {
-    padding-inline: var(--space-0-5);
-  }
-}
-
+/* What can be pressed looks alike: quiet, until the pointer is on it. */
+.op-status-strip__tasks,
 button.op-status-strip__cell {
   appearance: none;
-  font: inherit;
-  color: inherit;
-  background: transparent;
+  height: 24px;
   margin: 0;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
   cursor: pointer;
 }
 
-.op-status-strip__cell:last-child {
-  margin-left: auto;
+.op-status-strip__tasks {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: var(--space-3);
 }
 
-.op-status-strip__label {
-  color: color-mix(in oklab, var(--color-status-strip-fg) 70%, transparent);
+.op-status-strip__tasks .op-status-strip__cell { overflow: hidden; position: relative; }
+
+:is(.op-status-strip__tasks, button.op-status-strip__cell, .foot-url__copy, .app-foot button.app-foot__version, .app-foot .app-version[role="button"]):hover {
+  background: var(--color-neutral-soft);
+  color: var(--color-text);
+}
+
+/* The bar cuts what stands out of it, so the ring is drawn inside. */
+.app-foot :is(button, [role="button"]):focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: -2px;
+}
+
+/* A long state gives way before the address does. */
+.op-status-strip__cell--issue-monitor { flex-shrink: 8; min-width: 7em; overflow: hidden; }
+
+.op-status-strip__label--spoken {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 
 .op-status-strip__value {
-  font-weight: 600;
+  color: var(--color-text);
   font-variant-numeric: tabular-nums;
   min-width: 0;
   overflow: hidden;
@@ -2364,20 +2373,22 @@ button.op-status-strip__cell {
   border-radius: 50%;
   background: var(--color-state-active);
   display: inline-block;
-  margin-right: var(--space-1);
+}
+
+.op-status-strip__cell--connection:not([data-connected="true"]) .op-status-strip__live-dot {
+  background: var(--color-state-blocked);
 }
 
 .op-status-strip__cell--running .op-status-strip__value {
   color: var(--color-state-active);
 }
 
-/* Issue #3884 AC-3 — RUNNING breakdown: "N inline" names the running agents
-   that live as inline terminals in the Issue window rather than in Agents.
-   Quieter than the value so the total still reads first. */
 .op-status-strip__sub {
+  flex-shrink: 4;
   margin-left: var(--space-1);
   font-variant-numeric: tabular-nums;
-  color: color-mix(in oklab, var(--color-state-active) 72%, var(--color-status-strip-fg));
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .op-status-strip__cell--idle .op-status-strip__value {
@@ -2394,13 +2405,8 @@ button.op-status-strip__cell {
   color: var(--color-state-blocked);
 }
 
-.op-status-strip__cell--runtime-health {
-  cursor: default;
-  position: relative;
-}
-
 .op-status-strip__cell--runtime-health .op-status-strip__value {
-  min-width: 8ch;
+  min-width: 6ch;
   text-align: right;
   white-space: nowrap;
 }
@@ -2457,6 +2463,42 @@ button.op-status-strip__cell {
 
 .op-status-strip__cell--issue-monitor[data-state="error"] .op-status-strip__value {
   color: var(--color-state-blocked);
+}
+
+/* Issue #8516: what presses least gives way first on a narrow bar. The bar is
+   measured itself: the navigation and the version stand beside it. */
+@container status-strip (max-width: 1000px) {
+  .op-status-strip__cell--issue-monitor .op-status-strip__label { display: none; }
+}
+
+@container status-strip (max-width: 860px) {
+  .op-status-strip__cell--secondary,
+  .op-status-strip__usage {
+    display: none;
+  }
+}
+
+@container status-strip (max-width: 700px) {
+  .op-status-strip__sub { display: none; }
+  .op-status-strip__cell--runtime-health { flex-shrink: 1; }
+  .op-status-strip__cell--runtime-health .op-status-strip__value { min-width: 0; }
+}
+
+/* A phone shows its address itself (mock v4). Whether tasks start and the
+   connection are told here only when something is wrong. */
+@media (max-width: 860px) {
+  .foot-url,
+  .op-status-strip__cell--issue-monitor:not(.op-status-strip__cell--alert),
+  .op-status-strip__cell--connection[data-connected="true"] {
+    display: none;
+  }
+
+  .op-status-strip {
+    justify-content: space-between;
+    padding: 0 6px;
+  }
+
+  .op-status-strip__space { display: none; }
 }
 
 .op-runtime-health-detail {
@@ -3058,21 +3100,10 @@ kbd.op-kbd {
   background: color-mix(in oklab, var(--color-text) 24%, transparent);
 }
 
-:root[data-theme] .app-version {
-  background: var(--color-surface-elevated);
-  color: var(--color-text-muted);
-  border-color: var(--color-border);
-}
-
 /* SPEC-2780 — Release Notes window trigger affordance. The version badge
    doubles as a button so make the cursor + hover state reflect that. */
 .app-version[role="button"] {
   cursor: pointer;
-}
-:root[data-theme] .app-version[role="button"]:hover,
-:root[data-theme] .app-version[role="button"]:focus-visible {
-  color: var(--color-text);
-  border-color: var(--color-accent, var(--color-text-muted));
 }
 
 .op-global-window {
@@ -4375,13 +4406,6 @@ button.workspace-board-ref:focus-visible {
    surfaces.
    ============================================================ */
 
-:root[data-theme] .op-status-strip__cell:first-child::before,
-:root[data-theme] .op-status-strip__cell:last-child::after {
-  content: "";
-  position: absolute;
-  width: 0;
-}
-
 :root[data-theme] .project-picker-title::before,
 :root[data-theme] .project-onboarding-title::before {
   content: "⌜ ";
@@ -4418,7 +4442,6 @@ button.workspace-board-ref:focus-visible {
    `outline-offset` so it does not get clipped by tight chrome.
    ============================================================ */
 
-:root[data-theme] .op-status-strip__cell:focus-visible,
 :root[data-theme] .op-drawer__close:focus-visible,
 :root[data-theme] .arrange-button:focus-visible,
 :root[data-theme] .wizard-button:focus-visible,
@@ -4503,31 +4526,6 @@ button.workspace-board-ref:focus-visible {
   color: inherit;
 }
 
-/* Mission-control blinking colons in the live clock */
-@keyframes op-strip-clock-blink {
-  0%, 60% { opacity: 1; }
-  70%, 100% { opacity: 0.35; }
-}
-
-:root[data-theme] .op-strip-clock__colon {
-  display: inline-block;
-  animation: op-strip-clock-blink var(--motion-pulse) ease-in-out infinite;
-  margin: 0 0.05em;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  :root[data-theme] .op-strip-clock__colon {
-    animation: none;
-    opacity: 1;
-  }
-}
-
-@media (forced-colors: active) {
-  :root[data-theme] .op-strip-clock__colon {
-    animation: none;
-  }
-}
-
 /* SPEC-2356 — universal focus ring on input/select/textarea elements
    without their own dedicated focus rule. Token-driven, never overrides
    surface-specific input rules that already use border-color. */
@@ -4546,47 +4544,9 @@ button.workspace-board-ref:focus-visible {
   }
 }
 
-/* SPEC-2356 — when error count > 0 the ERROR cell pulses subtly so the user
-   notices runtime failures. FR-039 (anshin) extends the same alert pulse to the
-   WAITING cell so "agents waiting for input" is just as loud as errors. The
-   animation is keyframed on opacity (no shadow / repaint cost) and disabled by
-   reduced-motion and forced-colors. */
-@keyframes op-status-strip-alert-pulse {
-  0%, 100% { opacity: 1; }
-  50%      { opacity: 0.55; }
-}
-
-:root[data-theme] .op-status-strip__cell--error.op-status-strip__cell--alert .op-status-strip__value,
-:root[data-theme] .op-status-strip__cell--waiting.op-status-strip__cell--alert .op-status-strip__value,
-:root[data-theme] .op-status-strip__cell--issue-monitor.op-status-strip__cell--alert .op-status-strip__value {
-  animation: op-status-strip-alert-pulse var(--motion-pulse) ease-in-out infinite;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  :root[data-theme] .op-status-strip__cell--error.op-status-strip__cell--alert .op-status-strip__value,
-  :root[data-theme] .op-status-strip__cell--waiting.op-status-strip__cell--alert .op-status-strip__value,
-  :root[data-theme] .op-status-strip__cell--issue-monitor.op-status-strip__cell--alert .op-status-strip__value {
-    animation: none;
-  }
-}
-
-@media (forced-colors: active) {
-  :root[data-theme] .op-status-strip__cell--error.op-status-strip__cell--alert .op-status-strip__value,
-  :root[data-theme] .op-status-strip__cell--waiting.op-status-strip__cell--alert .op-status-strip__value,
-  :root[data-theme] .op-status-strip__cell--issue-monitor.op-status-strip__cell--alert .op-status-strip__value {
-    animation: none;
-  }
-}
-
 /* SPEC-2356 — Status Strip "offline" state when WebSocket bridge is down.
-   The connection indicator dot shifts from active to blocked colour, the entire
-   strip dim slightly, and counter values slide back to muted because they
-   are no longer fresh. */
-:root[data-theme] .op-status-strip--offline .op-status-strip__live-dot {
-  background: var(--color-state-blocked);
-  animation: none;
-}
-
+   The entire strip dims slightly, and counter values slide back to muted
+   because they are no longer fresh. */
 :root[data-theme] .op-status-strip--offline {
   opacity: 0.85;
 }

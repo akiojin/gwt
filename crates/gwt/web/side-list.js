@@ -117,7 +117,13 @@ function sideView({ list, waiting, currentKey }) {
     .sort((a, b) => a.position - b.position)
     .slice(0, NEXT_SHOWN);
   const shown = rows.filter(row => !row.folded).slice(0, TASKS_SHOWN);
-  return { loaded: list.loaded, projects, tasks: shown, more: rows.filter(row => !shown.includes(row)), next, pm: list.pm };
+  const inState = state => rows.reduce((count, row) => count + (row.state === state), 0);
+  const [running, asking, error] = ["running", "waiting", "error"].map(inState);
+  // The numbers in the bar at the foot of a page without a project. They lead
+  // to the tasks of the project whose task presses most.
+  const counts = list.loaded ? { running, waiting: asking, error, url: rows.length ? `${projectUrlPath(rows[0].projectKey)}?view=issues` : null,
+    label: `Open Tasks. In all projects: ${running} running, ${asking} ${asking === 1 ? "needs" : "need"} you, ${plural(error, "error")}` } : null;
+  return { loaded: list.loaded, counts, projects, tasks: shown, more: rows.filter(row => !shown.includes(row)), next, pm: list.pm };
 }
 
 export function createSideList({ currentKey = null } = {}) {

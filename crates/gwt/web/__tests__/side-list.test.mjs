@@ -17,6 +17,7 @@ test("the first list replaces everything, and a change touches only its own rows
   assert.equal(side.receive({ kind: "hub_state" }), false);
   side.receive(change([], [task("early", "running")]));
   assert.equal(side.store.read().loaded, false, "a change without its list says nothing");
+  assert.equal(side.store.read().counts, null, "a number that has not arrived is no zero");
 
   side.receive(whole([project(A, "gwt", { running: 1 }), project(B, "bt")], [task(`${A}:1`, "running", { issue_number: 1, title: "First" }), task("w", "idle")]));
   const [first, second] = side.store.read().projects;
@@ -34,7 +35,10 @@ test("tasks are ordered by who waits, and the rest is folded", () => {
   const side = createSideList();
   const running = Array.from({ length: 9 }, (_, index) => task(`run-${index}`, "running", { started_at_ms: index }));
   side.receive(whole([project(A, "gwt")], [task("idle", "idle"), ...running, task("stopped", "stopped"), task("error", "error"), task("waiting", "waiting")]));
-  const { tasks, more } = side.store.read();
+  const { tasks, more, counts } = side.store.read();
+  assert.deepEqual([counts.running, counts.waiting, counts.error], [9, 1, 1], "the numbers count the folded rows too");
+  assert.equal(counts.label, "Open Tasks. In all projects: 9 running, 1 needs you, 1 error");
+  assert.equal(counts.url, `/p/${A}?view=issues`);
   assert.deepEqual(ids(tasks), ["waiting", "error", "run-8", "run-7", "run-6", "run-5", "run-4", "run-3"]);
   assert.deepEqual(ids(more), ["run-2", "run-1", "run-0", "stopped", "idle"]);
   assert.deepEqual(tasks.slice(0, 3).map(row => row.stateLabel), ["Needs you", "Error", "Running"]);

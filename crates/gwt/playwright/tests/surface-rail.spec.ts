@@ -161,7 +161,6 @@ test.describe("Surface rail", () => {
     await page.locator("#op-strip-runtime-health-value").evaluate(node => {
       node.textContent = "High · CPU 100% · Memory 5.0 GiB";
     });
-    await expect(strip.locator(".op-status-strip__cell--running")).not.toHaveCSS("border-radius", "0px");
     const counts = strip.locator("#op-strip-running, #op-strip-waiting, #op-strip-error");
     await counts.evaluateAll(nodes => nodes.forEach(node => { node.textContent = "12"; }));
     for (const width of [1278, 1024, 900, 899, 800, 720, 640, 480, 375, 320]) {

@@ -2,6 +2,7 @@ import { createPortal } from "react-dom";
 import { useClock } from "../hosts/useClock.js";
 import { useFocusTrap } from "../hosts/useFocusTrap.js";
 import { useHoverDetail } from "../hosts/useHoverDetail.js";
+import { Connection, FootCount, ServerUrl } from "../components/FootParts.jsx";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 
 const selectConnected = state => state.connected;
@@ -10,7 +11,6 @@ const selectStuck = state => state.stuck;
 const selectMonitor = state => state.monitor;
 const selectHealth = state => state.health;
 const selectOwner = state => state.owner;
-const two = number => String(number).padStart(2, "0");
 const DETAIL = "op-runtime-health-detail";
 
 function Cell({ kinds = [], alert, className = "", children, ...rest }) {
@@ -18,35 +18,22 @@ function Cell({ kinds = [], alert, className = "", children, ...rest }) {
   return <div className={["op-status-strip__cell", ...names, className].filter(Boolean).join(" ")} {...rest}>{children}</div>;
 }
 
-function Counts({ store }) {
+// The agents of this project by what they do now. Pressing the numbers opens
+// the tasks they belong to.
+function Counts({ store, onOpen }) {
   const counts = useStoreSelector(store, selectCounts), stuck = useStoreSelector(store, selectStuck);
   return (
-    <>
-      <Cell kinds={["running"]} title={counts.runningNote}>
-        <span className="op-status-strip__label">Running</span>
-        <span className="op-status-strip__value" id="op-strip-running" aria-label="Running agents">{counts.running}</span>
-        {/* Issue #3884 AC-3: how many of the running agents live as inline
-            terminals in the Issue window. */}
-        <span className="op-status-strip__sub" id="op-strip-running-inline" hidden={!counts.inline}
-          aria-label="Running agents shown inside Tasks">{`${counts.inline} in Tasks`}</span>
-      </Cell>
-      <Cell kinds={["idle", "secondary"]}>
-        <span className="op-status-strip__label">Idle</span>
-        <span className="op-status-strip__value" id="op-strip-idle" aria-label="Idle agents">{counts.idle}</span>
-      </Cell>
-      <Cell kinds={["waiting"]} alert={counts.waiting > 0} title={stuck}>
-        <span className="op-status-strip__label">Blocked</span>
-        <span className="op-status-strip__value" id="op-strip-waiting" aria-label="Agents that need you, including stopped and errored agents">{counts.waiting}</span>
-      </Cell>
-      <Cell kinds={["error"]} alert={counts.error > 0}>
-        <span className="op-status-strip__label" title="Agents with runtime errors. Error notifications are counted on the notification bell.">Agent errors</span>
-        <span className="op-status-strip__value" id="op-strip-error" aria-label="Agents with runtime errors">{counts.error}</span>
-      </Cell>
-      <Cell kinds={["secondary"]}>
-        <span className="op-status-strip__label">Work</span>
-        <span className="op-status-strip__value" id="op-strip-branches" aria-label="Work">{counts.branches}</span>
-      </Cell>
-    </>
+    <button type="button" className="op-status-strip__tasks" id="op-strip-tasks" aria-label={counts.label} title={counts.label} onClick={onOpen}>
+      <FootCount kind="running" mark="running" label="Running" count={counts.running} title={counts.runningNote}
+        valueProps={{ id: "op-strip-running", "aria-label": "Running agents" }} />
+      <FootCount kind="waiting" mark="waiting" label="Blocked" count={counts.waiting} alert={counts.waiting > 0} title={stuck}
+        valueProps={{ id: "op-strip-waiting", "aria-label": "Agents that need you, including stopped and errored agents" }} />
+      <FootCount kind="error" mark="error" label="Agent errors" count={counts.error} alert={counts.error > 0}
+        title="Agents with runtime errors. Error notifications are counted on the notification bell."
+        valueProps={{ id: "op-strip-error", "aria-label": "Agents with runtime errors" }} />
+      <FootCount kind="idle" mark="idle" label="Idle" count={counts.idle} className=" op-status-strip__cell--secondary" title="Idle agents"
+        valueProps={{ id: "op-strip-idle", "aria-label": "Idle agents" }} />
+    </button>
   );
 }
 
@@ -134,10 +121,13 @@ function Load({ store, body, onSort, onFocus }) {
   const { place, anchorProps, detailProps } = useHoverDetail();
   return (
     <>
-      <Cell kinds={["runtime-health"]} id="op-strip-runtime-health" tabIndex={0} data-state={health.state} aria-label={health.label} title={health.title} {...anchorProps}>
+      <button type="button" className="op-status-strip__cell op-status-strip__cell--runtime-health" id="op-strip-runtime-health" data-state={health.state}
+        aria-label={health.label} title={health.title} aria-expanded={Boolean(place)} aria-controls={DETAIL} {...anchorProps}>
         <span className="op-status-strip__label">Load</span>
-        <span className="op-status-strip__value" id="op-strip-runtime-health-value" aria-label={health.label}>{health.reading}</span>
-      </Cell>
+        <span className="op-status-strip__value" id="op-strip-runtime-health-value" aria-label={health.label}>
+          <span>{health.level}</span>{health.usage ? <span className="op-status-strip__usage">{` · ${health.usage}`}</span> : null}
+        </span>
+      </button>
       {createPortal(
         <div className={DETAIL} id={DETAIL} role="tooltip" hidden={!place} style={place ?? undefined} {...detailProps}>
           {place && health.summary ? <LoadDetail health={health} onSort={onSort} onFocus={onFocus} /> : null}
@@ -172,7 +162,7 @@ function Owner({ store, body, onAsk, onCancel, onConfirm }) {
   const owner = useStoreSelector(store, selectOwner);
   return (
     <>
-      <Cell data-project-owner-health="" data-state={owner.state} title={owner.detail} hidden={!owner.known} className="project-owner-health">
+      <Cell data-project-owner-health="" data-state={owner.state} title={owner.detail} hidden={!owner.known} kinds={owner.state === "healthy" ? ["secondary"] : []} className="project-owner-health">
         <span className="op-status-strip__label">Project</span>
         <span className="op-status-strip__value" data-project-owner-health-value="">{owner.label}</span>
         <button type="button" className="text-button" data-owner-restart="" hidden={!owner.canRestart} disabled={owner.restarting} onClick={onAsk}>Restart daemon…</button>
@@ -182,33 +172,20 @@ function Owner({ store, body, onAsk, onCancel, onConfirm }) {
   );
 }
 
-function Clock({ view }) {
-  const time = useClock(view);
-  if (!time) return <span className="op-status-strip__value" id="op-strip-clock">--:--:--</span>;
-  const [hours, minutes, seconds] = time.map(two);
-  const colon = <span className="op-strip-clock__colon">:</span>;
-  return (
-    <span className="op-status-strip__value" id="op-strip-clock">
-      <span>{hours}</span>{colon}<span>{minutes}</span>{colon}<span>{seconds}</span>
-    </span>
-  );
-}
-
-// The strip at the foot of a project's page.
-export function StatusStrip({ store, view, formatElapsed, onOpenAutoRun, onSort, onFocusWindow, onAskRestart, onCancelRestart, onConfirmRestart }) {
+// The strip at the foot of a project's page: one line in the form of mock v4's
+// bar. What cannot fit gives way from the least pressing; the numbers stay.
+export function StatusStrip({ store, view, url, formatElapsed, onOpenTasks, onOpenAutoRun, onSort, onFocusWindow, onAskRestart, onCancelRestart, onConfirmRestart }) {
   const connected = useStoreSelector(store, selectConnected);
   const { body } = view.document;
   return (
     <div className={`op-status-strip${connected ? "" : " op-status-strip--offline"}`} id="op-status-strip" role="status" aria-live="polite" aria-label="Operator status strip">
-      <Cell>
-        <span className="op-status-strip__live-dot" aria-hidden="true" />
-        <span className="op-status-strip__label" data-role="connection-label">{connected ? "Connected" : "Disconnected"}</span>
-      </Cell>
+      <ServerUrl url={url} />
+      <span className="op-status-strip__space" />
       <Owner store={store} body={body} onAsk={onAskRestart} onCancel={onCancelRestart} onConfirm={onConfirmRestart} />
-      <Counts store={store} />
+      <Counts store={store} onOpen={onOpenTasks} />
       <AutoRun store={store} view={view} formatElapsed={formatElapsed} onOpen={onOpenAutoRun} />
       <Load store={store} body={body} onSort={onSort} onFocus={onFocusWindow} />
-      <Cell kinds={["secondary"]} aria-hidden="true"><Clock view={view} /></Cell>
+      <Connection connected={connected} label={connected ? "Connected" : "Disconnected"} />
     </div>
   );
 }

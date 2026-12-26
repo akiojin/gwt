@@ -731,12 +731,19 @@ test.describe("shared header and footer", () => {
           nodes.map(node => node.getBoundingClientRect().height));
         if (!dimensions.has(width)) dimensions.set(width, heights);
         expect(heights, `shared header and footer heights at ${width}px on ${path}`).toEqual(dimensions.get(width));
+        // server-url-surface FR-015: one line with the address on every page. A
+        // phone shows its address itself and has no room for it here.
+        await expect(footer.locator("[data-server-url]")).toBeVisible({ visible: width === 1280 });
+        await expect(footer.locator("[data-server-url]")).toHaveText(new URL(page.url()).origin);
+        expect((await footer.boundingBox())!.height).toBe(width === 1280 ? 32 : 30);
         const cells = footer.locator(".op-status-strip__cell:visible");
-        if (path === `/p/${projectA.project_key}` && width === 390) {
+        if (path === `/p/${projectA.project_key}`) {
           await expect(cells.first()).toBeVisible();
           expect(await cells.evaluateAll(nodes => nodes.every(cell => cell.scrollWidth <= cell.clientWidth))).toBe(true);
-          await cells.last().scrollIntoViewIfNeeded();
           await expect(cells.last()).toBeInViewport({ ratio: 1 });
+          await page.screenshot({ path: testInfo.outputPath(`foot-project-${width}.png`) });
+        } else if (path === "/?view=projects") {
+          await page.screenshot({ path: testInfo.outputPath(`foot-projects-${width}.png`) });
         }
         // Beside the page: the PM rests at the bottom. On a phone: the tabs do.
         await expect(entry(page, width === 390 ? "tab-home" : "notifications")).toBeInViewport({ ratio: 1 });

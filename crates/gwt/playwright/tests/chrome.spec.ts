@@ -48,7 +48,10 @@ test.describe("mobile project chrome", () => {
           })).toBe(true);
         }
       };
-      await reachable(page.locator(".project-actions > button:visible, .project-screens__tab, .app-tabs .app-head__item, .app-foot #app-version, #update-check-button:visible"), 12);
+      await reachable(page.locator(".project-actions > button:visible, .project-screens__tab, .app-tabs .app-head__item"), 10);
+      // The bar at the foot is one line of numbers; the version is under More.
+      expect((await page.locator(".app-foot").boundingBox())!.height).toBe(30);
+      await expect(page.locator(".app-foot__info, [data-server-url]:visible")).toBeHidden();
       const bar = (await page.locator(".project-bar").boundingBox())!;
       const surface = (await page.locator(".surface-area").boundingBox())!;
       const tabs = (await page.locator(".app-tabs").boundingBox())!;
@@ -133,7 +136,7 @@ test.describe("Operator chrome smoke", () => {
     await expect(page.locator(".project-bar")).toBeVisible();
     await expect(page.locator(".op-status-strip")).toBeVisible();
     await expect(page.locator("#op-theme-toggle")).toBeVisible();
-    await expect(page.locator("#op-strip-clock")).toHaveText(/\d{2}:\d{2}:\d{2}/);
+    await expect(page.locator("[data-server-url]")).toHaveText(new URL(page.url()).origin);
     // The navigation is always visible — no reveal state, no peek 帯.
     await expect(page.locator(".workspace-tools")).toBeVisible();
     await expect(page.locator(".op-sidebar-peek")).toHaveCount(0);

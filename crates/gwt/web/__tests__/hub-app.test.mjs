@@ -304,6 +304,28 @@ test("Issue #8706 the Hub footer follows its socket across views without project
   assert.equal(strip.textContent, "Disconnected");
 });
 
+// gui-full-refresh FR-009: the bar of a page without a project has the numbers
+// that reach it, and each of them leads somewhere.
+test("the Hub footer counts the tasks of every project and opens them", () => {
+  const { document, app, sockets, assigned } = fixture();
+  app.showView("projects");
+  sockets[0].open();
+  const numbers = () => document.querySelector("[data-foot-tasks]");
+  assert.equal(numbers(), null, "nothing is counted before the list has arrived");
+  const task = (id, state) => ({ id, project_key: "aaaaaaaaaaaaaaaa", issue_number: null, title: id, state, started_at_ms: null, window_id: null });
+  app.receive({ kind: "side_list", full: true, removed: [], projects: [{ project_key: "aaaaaaaaaaaaaaaa", title: "Alpha", running: 1, error: true }],
+    tasks: [task("a", "running"), task("b", "waiting"), task("c", "error"), task("d", "stopped")] });
+  assert.deepEqual([...numbers().querySelectorAll(".op-status-strip__value")].map(node => node.textContent), ["1", "1", "1"]);
+  assert.equal(numbers().title, "Open Tasks. In all projects: 1 running, 1 needs you, 1 error");
+  const version = () => document.querySelector(".app-foot__version");
+  app.receive({ kind: "hub_state", hub: { app_version: "9.9.9", projects: [], recent_projects: [] } });
+  assert.equal(version().tagName, "SPAN", "with no project open there is no page of updates to go to");
+  app.receive({ kind: "hub_state", hub: { app_version: "9.9.9", projects: [{ project_key: "aaaaaaaaaaaaaaaa", title: "Alpha" }], recent_projects: [] } });
+  assert.equal(version().tagName, "BUTTON");
+  numbers().dispatchEvent(new document.defaultView.Event("click", { bubbles: true }));
+  assert.deepEqual(assigned, ["/p/aaaaaaaaaaaaaaaa?view=issues"], "the tasks of the project that presses most");
+});
+
 test("a disconnected force stop is reported and never replayed on reconnect", async () => {
   const { app, document, sockets, timers } = fixture();
   app.showView("projects");

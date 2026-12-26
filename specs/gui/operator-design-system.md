@@ -2,7 +2,7 @@
 id: operator-design-system
 title: Operator Design System — デザイントークン・テーマ・Living Telemetry・Operator 安心
 area: gui
-version: 9
+version: 10
 revision: 1
 status: current
 depends_on:
@@ -123,7 +123,7 @@ Fleet Minimap セル hover / switcher 行で `dynamic_title` と最終活動（l
 - **FR-006**: ディスプレイ見出しは Hubot Sans wght=700 / wdth=72 を基本とし、文脈に応じて wdth を 72〜100 で動かす。
 - **FR-007**: 本文は Mona Sans、数値・ID・ターミナル表示は JetBrains Mono を用いる。
 - **FR-008**: Active な agent ウィンドウは agent 色の pulse rim を表示する。状態が idle / blocked / done に遷移すると rim が変化または消失する。
-- **FR-009**: Status Strip は秒単位で更新されるライブセクションクロック + active / idle / blocked カウンタ + ライブインジケータを表示する。
+- **FR-009**: Status Strip は秒単位で更新されるライブセクションクロック + active / idle / blocked カウンタ + ライブインジケータを表示する。（一部置き換え、2026-12-26 に明記：下の帯はモック v4 の「稼働指標の帯」とする、というオーナー確認（2026-12-13、裁定39）により、時計は置かない。数字とつながりの印は有効。後継は specs/gui/gui-full-refresh.md FR-009。削除せず明記して残す）
 - **FR-010**: Command Palette を ⌘P で開く。プロジェクト切替・サーフェス起動・Agent 起動などのアクションを fuzzy 検索可能に提供する。（廃止済み：設計正本 #7007 項目 36,T-035,T-036 の決定「コマンドパレットの画面と導線（⌘K を含む）は作らず」により、この行のうち「コマンドパレット（⌘K/⌘P）」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-011**: Hotkey ⌘B / ⌘G / ⌘L / ⌘? がそれぞれ Board / Git / Logs / Hotkey Overlay にマップされる。（廃止済み：設計正本 #7007 項目 138,151 の決定「ホットキー参照カードは、いずれも作らない」により、この行のうち「ホットキー参照カード」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）（⌘B は廃止済み：掲示板の画面を外したため。2026-12-26）（⌘B、⌘G、⌘L、⌘? の割り当てと一覧は、2026-12-26 に FR-074〜FR-077 が置き換えた）
 - **FR-012**: Branch Cleanup / Migration などの既存モーダルは Drawer pattern (slide-over) に置換される。
@@ -159,7 +159,7 @@ Fleet Minimap セル hover / switcher 行で `dynamic_title` と最終活動（l
 
 ### 2026-06-20 Addendum: Operator 安心
 
-- **FR-039**: `WaitingInput` を独立 telemetry 状態 `needs_input`（専用色＋pulse）として surface する。`window-runtime-state.js::mapAgentTelemetryState` の `waiting`→`idle` 潰しをやめる。status strip に WAITING セルを追加（`recomputeOperatorTelemetry`）、Fleet Minimap セルを loud pulse。（一部置き換え、2026-12-25 に明記：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。窓、窓のタブ、Fleet Minimap は無い。Fleet Minimap のセルは当てはまらない。入力待ちを idle と分けて示すことは有効。削除せず明記して残す）
+- **FR-039**: `WaitingInput` を独立 telemetry 状態 `needs_input`（専用色＋pulse）として surface する。`window-runtime-state.js::mapAgentTelemetryState` の `waiting`→`idle` 潰しをやめる。status strip に WAITING セルを追加（`recomputeOperatorTelemetry`）、Fleet Minimap セルを loud pulse。（一部置き換え、2026-12-25 に明記：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。窓、窓のタブ、Fleet Minimap は無い。Fleet Minimap のセルは当てはまらない。入力待ちを idle と分けて示すことは有効。削除せず明記して残す）（2026-12-26 補足：下の帯の数字は、色と印で分け、点滅させない。動くのは、動いている物の印だけ。specs/gui/gui-full-refresh.md FR-009）
 - **FR-040**: in-app attention トーストを needs_input/blocked/error/done で（在席中でも）出し、click で当該エージェントへ frame 移動。既存 desktop 通知ロジック（離席＋5 分）は維持。
 - **FR-041**: `stop_window`（新 protocol）— PTY を kill するが window/出力を保持。停止後は `stopped` 状態、再実行可能。window chrome に close（×）とは別の停止コントロールを追加。（読み替え、2026-12-26 に明記：窓の枠の操作は無い。止める、文を送る、もう一度始めるは、タスクの会話の画面で行う。後継は specs/gui/task-conversation-screen.md。削除せず明記して残す）
 - **FR-042**: 到達可能な「全停止」（command rail / palette / status strip）を確認付きで提供し `stop_all_runtimes` に接続。（廃止済み：設計正本 #7007 項目 259(2),179(5) の決定「全エージェント停止は廃止する」により、この行のうち「全エージェント停止 / Stop All」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
@@ -224,7 +224,7 @@ Fleet Minimap セル hover / switcher 行で `dynamic_title` と最終活動（l
 - **AC-001**: Given Dark テーマで起動, when gwt を立ち上げる, then Mission Briefing intro が表示され、OPERATOR ONLINE 表示後 canvas に fade-in 着地する（原典 US-1 シナリオ 1）。（廃止済み：2026-12-25、オーナー決定。始まりの画面は外した。起動したら、いつもの画面の枠を、読み込み中の表示のまま、すぐに出す：FR-073）
 - **AC-002**: prefers-reduced-motion: reduce の環境で起動すると、intro は静止 splash に縮退する（原典 US-1 シナリオ 2）。（廃止済み：2026-12-25、オーナー決定。始まりの画面は外した。起動したら、いつもの画面の枠を、読み込み中の表示のまま、すぐに出す：FR-073）
 - **AC-003**: agent ウィンドウが open の状態で agent 状態が in-progress に遷移すると、window が agent 色 (SPEC-2133) の pulse rim を獲得する（原典 US-2 シナリオ 1）。
-- **AC-004**: gwt の起動中に Status Strip を観察すると、ライブセクションクロックが秒単位で更新され、active / idle / blocked カウンタが状態変化に同期する（原典 US-2 シナリオ 2）。
+- **AC-004**: gwt の起動中に Status Strip を観察すると、ライブセクションクロックが秒単位で更新され、active / idle / blocked カウンタが状態変化に同期する（原典 US-2 シナリオ 2）。（一部置き換え、2026-12-26 に明記：時計は置かない。FR-009 の注記のとおり。削除せず明記して残す）
 - **AC-005**: prefers-reduced-motion: reduce の環境で Living Telemetry が描画されると、pulse / ticking は静的表現 (color tint + 数値表示) に縮退する（原典 US-2 シナリオ 3）。
 - **AC-006**: Given window が idle に遷移, when 表示を観察する, then pulse rim が消失し dim 表現に置換される（原典 US-2 シナリオ 4）。
 - **AC-007**: 初回起動でテーマ設定が未保存のとき、prefers-color-scheme に従って初期テーマが決定される（原典 US-3 シナリオ 1）。
@@ -377,3 +377,4 @@ SPEC-1933 が GUI Settings にタブ構造を初めて導入する際、Settings
 - v7 r1（2026-12-26）：掲示板の画面を外したことに合わせ、FR-011 の ⌘B と AC-018 を廃止済みにした。
 - v8 r1（2026-12-26、全体のモックの反映）：意味変更。どの画面でも同じキーボードの組み合わせ、その一覧、案内の並びを隠す操作を、FR-074〜FR-077・AC-094〜AC-097 に足した。FR-011 の割り当てと AC-019 を置き換えた。
 - v9 r1（2026-12-26、#8149）：意味変更。左の帯、窓の操作、Workspace Overview の廃止と後継を明記した。文面は変えていない。
+- v10 r1（2026-12-26、#7007）：意味変更。下の帯をモック v4 の形にしたのに合わせ、秒の時計と点滅が無いことを明記した（FR-009・FR-039・AC-004。後継は specs/gui/gui-full-refresh.md FR-009）。

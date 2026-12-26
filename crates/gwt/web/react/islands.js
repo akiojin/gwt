@@ -740,6 +740,75 @@ function DecisionOptions({ options, busy, onAnswer }) {
 }
 });
 
+define("src/components/FootParts.jsx", (module, require) => {
+var FootParts_exports = {};
+__export(FootParts_exports, {
+  Connection: () => Connection,
+  FootCount: () => FootCount,
+  ServerUrl: () => ServerUrl
+});
+module.exports = __toCommonJS(FootParts_exports);
+var import_jsx_runtime = require("react/jsx-runtime");
+var import_react = require("react");
+var import_clipboard = require("src/hosts/clipboard.js");
+var import_TaskMark = require("src/components/TaskMark.jsx");
+const COPIED_MS = 2e3;
+const COPY = { copied: "Copied", failed: "Could not copy. Select the address instead." };
+function ServerUrl({ url }) {
+  const [said, setSaid] = (0, import_react.useState)(null);
+  const button = (0, import_react.useRef)(null), timer = (0, import_react.useRef)(null), gone = (0, import_react.useRef)(false);
+  (0, import_react.useEffect)(() => {
+    gone.current = false;
+    return () => {
+      gone.current = true;
+      clearTimeout(timer.current);
+    };
+  }, []);
+  if (!url) return null;
+  const copy = async () => {
+    const copied = await (0, import_clipboard.copyText)(button.current.ownerDocument, url);
+    if (gone.current) return;
+    clearTimeout(timer.current);
+    setSaid(copied ? "copied" : "failed");
+    timer.current = setTimeout(() => setSaid(null), COPIED_MS);
+  };
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "foot-url", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "foot-url__address", "data-server-url": true, children: url }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+      "button",
+      {
+        type: "button",
+        className: "foot-url__copy",
+        ref: button,
+        "data-copy-server-url": true,
+        "data-said": said ?? void 0,
+        title: "Copy the address of this gwt",
+        "aria-label": "Copy the address of this gwt",
+        onClick: copy,
+        children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("svg", { viewBox: "0 0 24 24", "aria-hidden": "true", focusable: "false", children: said === "copied" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M5 12.5l4.5 4.5L19 7.5" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M9 9h11v11H9z" }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M5 15H4V4h11v1" })
+        ] }) })
+      }
+    ),
+    said ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "foot-url__said", "data-copy-said": true, children: COPY[said] }) : null
+  ] });
+}
+function FootCount({ kind, mark, label, count, title, alert = false, className = "", valueProps }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: `op-status-strip__cell op-status-strip__cell--${kind}${alert ? " op-status-strip__cell--alert" : ""}${className}`, title: title || void 0, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TaskMark.TaskMark, { state: mark, still: !count }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-status-strip__label op-status-strip__label--spoken", children: label }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-status-strip__value", ...valueProps, children: count })
+  ] });
+}
+function Connection({ connected, label }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "op-status-strip__cell op-status-strip__cell--connection", "data-connected": connected, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-status-strip__live-dot", "aria-hidden": "true" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-status-strip__label", "data-role": "connection-label", children: label })
+  ] });
+}
+});
+
 define("src/components/IssueActions.jsx", (module, require) => {
 var IssueActions_exports = {};
 __export(IssueActions_exports, {
@@ -1410,8 +1479,8 @@ const SHAPES = {
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { className: "task-mark__cut", d: "M5.1 8.2l2 2 3.8-4.1" })
   ] })
 };
-function TaskMark({ state, label }) {
-  const mark = (0, import_useTurningMark.useTurningMark)(state === "running");
+function TaskMark({ state, label, still = false }) {
+  const mark = (0, import_useTurningMark.useTurningMark)(state === "running" && !still);
   if (!SHAPES[state]) return null;
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "task-mark", "data-state": state, title: label, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("svg", { ref: mark, viewBox: "0 0 16 16", "aria-hidden": "true", focusable: "false", children: SHAPES[state] }),
@@ -1624,6 +1693,7 @@ function BorrowedTerminal({ id, open }) {
 define("src/hosts/clipboard.js", (module, require) => {
 var clipboard_exports = {};
 __export(clipboard_exports, {
+  copyText: () => copyText,
   copyThroughSelection: () => copyThroughSelection
 });
 module.exports = __toCommonJS(clipboard_exports);
@@ -1642,6 +1712,17 @@ function copyThroughSelection(document, text) {
   } finally {
     textarea.remove();
   }
+}
+async function copyText(document, text) {
+  const clipboard = document.defaultView?.navigator?.clipboard;
+  if (clipboard?.writeText) {
+    try {
+      await clipboard.writeText(text);
+      return true;
+    } catch {
+    }
+  }
+  return copyThroughSelection(document, text);
 }
 });
 
@@ -2729,7 +2810,7 @@ function useHoverDetail() {
   (0, import_react.useEffect)(() => keep, []);
   return {
     place,
-    anchorProps: { ref: anchor, onMouseEnter: show, onFocus: show, onMouseLeave: hide, onBlur: hide },
+    anchorProps: { ref: anchor, onMouseEnter: show, onFocus: show, onClick: show, onMouseLeave: hide, onBlur: hide },
     detailProps: { onMouseEnter: keep, onFocus: keep, onMouseLeave: hide, onBlur: hide }
   };
 }
@@ -4409,6 +4490,7 @@ var import_react_dom = require("react-dom");
 var import_ProjectIcon = require("src/components/ProjectIcon.jsx");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
 var import_TaskMark = require("src/components/TaskMark.jsx");
+var import_FootParts = require("src/components/FootParts.jsx");
 var import_focus = require("src/hosts/focus.js");
 var import_useSheet = require("src/hosts/useSheet.js");
 var import_ThemeToggle = require("src/surfaces/ThemeToggle.jsx");
@@ -4812,12 +4894,33 @@ function AppHeader({ store, side, onChoose, onFollow, onToggleNavigation }) {
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "app-head__row", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(AppHeaderNav, { store, onChoose }) })
   ] });
 }
-function AppFooter({ store }) {
-  const version = (0, import_useStoreSelector.useStoreSelector)(store, selectFooterVersion);
-  const connection = (0, import_useStoreSelector.useStoreSelector)(store, (state) => state.footer.connection);
+const selectConnection = (state) => state.footer.connection;
+const selectConnected = (state) => state.footer.connected;
+const selectUrl = (state) => state.footer.url;
+const selectOpensTasks = (state) => state.footer.opensTasks;
+const selectVersionTitle = (state) => state.footer.versionTitle;
+const selectCounts = (state) => state.counts;
+function TaskCounts({ side, onOpen }) {
+  const counts = (0, import_useStoreSelector.useStoreSelector)(side, selectCounts);
+  if (!counts) return null;
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: "op-status-strip__tasks", "data-foot-tasks": true, "aria-label": counts.label, title: counts.label, onClick: onOpen, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_FootParts.FootCount, { kind: "running", mark: "running", label: "Running", count: counts.running }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_FootParts.FootCount, { kind: "waiting", mark: "waiting", label: "Needs you", count: counts.waiting, alert: counts.waiting > 0 }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_FootParts.FootCount, { kind: "error", mark: "error", label: "Error", count: counts.error, alert: counts.error > 0 })
+  ] });
+}
+function AppFooter({ store, side, onChoose }) {
+  const version = (0, import_useStoreSelector.useStoreSelector)(store, selectFooterVersion), versionTitle = (0, import_useStoreSelector.useStoreSelector)(store, selectVersionTitle);
+  const connection = (0, import_useStoreSelector.useStoreSelector)(store, selectConnection), connected = (0, import_useStoreSelector.useStoreSelector)(store, selectConnected);
+  const url = (0, import_useStoreSelector.useStoreSelector)(store, selectUrl), opensTasks = (0, import_useStoreSelector.useStoreSelector)(store, selectOpensTasks);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("footer", { className: "app-foot", children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "op-status-strip", role: "status", "aria-label": "Operator status strip", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-status-strip__label", children: connection }) }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "app-foot__info", children: version ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "app-foot__version", children: version }) : null })
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "op-status-strip", role: "status", "aria-label": "Operator status strip", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_FootParts.ServerUrl, { url }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-status-strip__space" }),
+      opensTasks ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(TaskCounts, { side, onOpen: () => onChoose("tasksAtWork") }) : null,
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_FootParts.Connection, { connected, label: connection })
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "app-foot__info", children: !version ? null : versionTitle ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "app-foot__version", title: versionTitle, onClick: () => onChoose("updates"), children: version }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "app-foot__version", children: version }) })
   ] });
 }
 });
@@ -17022,6 +17125,7 @@ var import_react_dom = require("react-dom");
 var import_useClock = require("src/hosts/useClock.js");
 var import_useFocusTrap = require("src/hosts/useFocusTrap.js");
 var import_useHoverDetail = require("src/hosts/useHoverDetail.js");
+var import_FootParts = require("src/components/FootParts.jsx");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
 const selectConnected = (state) => state.connected;
 const selectCounts = (state) => state.counts;
@@ -17029,45 +17133,61 @@ const selectStuck = (state) => state.stuck;
 const selectMonitor = (state) => state.monitor;
 const selectHealth = (state) => state.health;
 const selectOwner = (state) => state.owner;
-const two = (number) => String(number).padStart(2, "0");
 const DETAIL = "op-runtime-health-detail";
 function Cell({ kinds = [], alert, className = "", children, ...rest }) {
   const names = [...kinds, ...alert ? ["alert"] : []].map((name) => `op-status-strip__cell--${name}`);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: ["op-status-strip__cell", ...names, className].filter(Boolean).join(" "), ...rest, children });
 }
-function Counts({ store }) {
+function Counts({ store, onOpen }) {
   const counts = (0, import_useStoreSelector.useStoreSelector)(store, selectCounts), stuck = (0, import_useStoreSelector.useStoreSelector)(store, selectStuck);
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Cell, { kinds: ["running"], title: counts.runningNote, children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-status-strip__label", children: "Running" }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-status-strip__value", id: "op-strip-running", "aria-label": "Running agents", children: counts.running }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
-        "span",
-        {
-          className: "op-status-strip__sub",
-          id: "op-strip-running-inline",
-          hidden: !counts.inline,
-          "aria-label": "Running agents shown inside Tasks",
-          children: `${counts.inline} in Tasks`
-        }
-      )
-    ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Cell, { kinds: ["idle", "secondary"], children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-status-strip__label", children: "Idle" }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-status-strip__value", id: "op-strip-idle", "aria-label": "Idle agents", children: counts.idle })
-    ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Cell, { kinds: ["waiting"], alert: counts.waiting > 0, title: stuck, children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-status-strip__label", children: "Blocked" }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-status-strip__value", id: "op-strip-waiting", "aria-label": "Agents that need you, including stopped and errored agents", children: counts.waiting })
-    ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Cell, { kinds: ["error"], alert: counts.error > 0, children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-status-strip__label", title: "Agents with runtime errors. Error notifications are counted on the notification bell.", children: "Agent errors" }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-status-strip__value", id: "op-strip-error", "aria-label": "Agents with runtime errors", children: counts.error })
-    ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Cell, { kinds: ["secondary"], children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-status-strip__label", children: "Work" }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-status-strip__value", id: "op-strip-branches", "aria-label": "Work", children: counts.branches })
-    ] })
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: "op-status-strip__tasks", id: "op-strip-tasks", "aria-label": counts.label, title: counts.label, onClick: onOpen, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+      import_FootParts.FootCount,
+      {
+        kind: "running",
+        mark: "running",
+        label: "Running",
+        count: counts.running,
+        title: counts.runningNote,
+        valueProps: { id: "op-strip-running", "aria-label": "Running agents" }
+      }
+    ),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+      import_FootParts.FootCount,
+      {
+        kind: "waiting",
+        mark: "waiting",
+        label: "Blocked",
+        count: counts.waiting,
+        alert: counts.waiting > 0,
+        title: stuck,
+        valueProps: { id: "op-strip-waiting", "aria-label": "Agents that need you, including stopped and errored agents" }
+      }
+    ),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+      import_FootParts.FootCount,
+      {
+        kind: "error",
+        mark: "error",
+        label: "Agent errors",
+        count: counts.error,
+        alert: counts.error > 0,
+        title: "Agents with runtime errors. Error notifications are counted on the notification bell.",
+        valueProps: { id: "op-strip-error", "aria-label": "Agents with runtime errors" }
+      }
+    ),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+      import_FootParts.FootCount,
+      {
+        kind: "idle",
+        mark: "idle",
+        label: "Idle",
+        count: counts.idle,
+        className: " op-status-strip__cell--secondary",
+        title: "Idle agents",
+        valueProps: { id: "op-strip-idle", "aria-label": "Idle agents" }
+      }
+    )
   ] });
 }
 function DecisionWaits({ waits, view, formatElapsed }) {
@@ -17153,10 +17273,27 @@ function Load({ store, body, onSort, onFocus }) {
   const health = (0, import_useStoreSelector.useStoreSelector)(store, selectHealth);
   const { place, anchorProps, detailProps } = (0, import_useHoverDetail.useHoverDetail)();
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Cell, { kinds: ["runtime-health"], id: "op-strip-runtime-health", tabIndex: 0, "data-state": health.state, "aria-label": health.label, title: health.title, ...anchorProps, children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-status-strip__label", children: "Load" }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-status-strip__value", id: "op-strip-runtime-health-value", "aria-label": health.label, children: health.reading })
-    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
+      "button",
+      {
+        type: "button",
+        className: "op-status-strip__cell op-status-strip__cell--runtime-health",
+        id: "op-strip-runtime-health",
+        "data-state": health.state,
+        "aria-label": health.label,
+        title: health.title,
+        "aria-expanded": Boolean(place),
+        "aria-controls": DETAIL,
+        ...anchorProps,
+        children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-status-strip__label", children: "Load" }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "op-status-strip__value", id: "op-strip-runtime-health-value", "aria-label": health.label, children: [
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: health.level }),
+            health.usage ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-status-strip__usage", children: ` · ${health.usage}` }) : null
+          ] })
+        ]
+      }
+    ),
     (0, import_react_dom.createPortal)(
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: DETAIL, id: DETAIL, role: "tooltip", hidden: !place, style: place ?? void 0, ...detailProps, children: place && health.summary ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(LoadDetail, { health, onSort, onFocus }) : null }),
       body
@@ -17195,7 +17332,7 @@ function RestartDialog({ open, onCancel, onConfirm }) {
 function Owner({ store, body, onAsk, onCancel, onConfirm }) {
   const owner = (0, import_useStoreSelector.useStoreSelector)(store, selectOwner);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Cell, { "data-project-owner-health": "", "data-state": owner.state, title: owner.detail, hidden: !owner.known, className: "project-owner-health", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Cell, { "data-project-owner-health": "", "data-state": owner.state, title: owner.detail, hidden: !owner.known, kinds: owner.state === "healthy" ? ["secondary"] : [], className: "project-owner-health", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-status-strip__label", children: "Project" }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-status-strip__value", "data-project-owner-health-value": "", children: owner.label }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-owner-restart": "", hidden: !owner.canRestart, disabled: owner.restarting, onClick: onAsk, children: "Restart daemon…" })
@@ -17203,32 +17340,17 @@ function Owner({ store, body, onAsk, onCancel, onConfirm }) {
     (0, import_react_dom.createPortal)(/* @__PURE__ */ (0, import_jsx_runtime.jsx)(RestartDialog, { open: owner.asking, onCancel, onConfirm }), body)
   ] });
 }
-function Clock({ view }) {
-  const time = (0, import_useClock.useClock)(view);
-  if (!time) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-status-strip__value", id: "op-strip-clock", children: "--:--:--" });
-  const [hours, minutes, seconds] = time.map(two);
-  const colon = /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-strip-clock__colon", children: ":" });
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "op-status-strip__value", id: "op-strip-clock", children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: hours }),
-    colon,
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: minutes }),
-    colon,
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: seconds })
-  ] });
-}
-function StatusStrip({ store, view, formatElapsed, onOpenAutoRun, onSort, onFocusWindow, onAskRestart, onCancelRestart, onConfirmRestart }) {
+function StatusStrip({ store, view, url, formatElapsed, onOpenTasks, onOpenAutoRun, onSort, onFocusWindow, onAskRestart, onCancelRestart, onConfirmRestart }) {
   const connected = (0, import_useStoreSelector.useStoreSelector)(store, selectConnected);
   const { body } = view.document;
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: `op-status-strip${connected ? "" : " op-status-strip--offline"}`, id: "op-status-strip", role: "status", "aria-live": "polite", "aria-label": "Operator status strip", children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Cell, { children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-status-strip__live-dot", "aria-hidden": "true" }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-status-strip__label", "data-role": "connection-label", children: connected ? "Connected" : "Disconnected" })
-    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_FootParts.ServerUrl, { url }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-status-strip__space" }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Owner, { store, body, onAsk: onAskRestart, onCancel: onCancelRestart, onConfirm: onConfirmRestart }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Counts, { store }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Counts, { store, onOpen: onOpenTasks }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(AutoRun, { store, view, formatElapsed, onOpen: onOpenAutoRun }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Load, { store, body, onSort, onFocus: onFocusWindow }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Cell, { kinds: ["secondary"], "aria-hidden": "true", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Clock, { view }) })
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_FootParts.Connection, { connected, label: connected ? "Connected" : "Disconnected" })
   ] });
 }
 });
