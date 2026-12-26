@@ -495,6 +495,8 @@ mod tests {
                     option_effects: vec!["今のまま".into(), "無くなる".into()],
                     recommendation: Some("外す".into()),
                     reason: Some("使われていない".into()),
+                    against: Some("無し。使う所を探した".into()),
+                    unknowns: Some("無し".into()),
                     session_id: Some("pm-a".into()),
                     from_pm: true,
                     ..Default::default()
