@@ -1087,32 +1087,33 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 
 .task-run .project-autonomy { flex: none; }
 
+/* The switch of every screen: 30×18, a pale knob, blue when on (mock v4). */
 .task-switch {
   position: relative;
   display: block;
-  width: 36px;
-  height: 20px;
+  width: 30px;
+  height: 18px;
   padding: 0;
-  border: 1px solid var(--color-border-strong);
+  border: 1px solid transparent; /* drawn in forced colors */
   border-radius: var(--radius-pill);
-  background: var(--color-surface-elevated);
+  background: var(--color-text-disabled) border-box;
   cursor: pointer;
 }
 
 .task-switch::after {
   content: "";
   position: absolute;
-  top: 2px;
-  left: 2px;
+  top: 1px;
+  left: 1px;
   width: 14px;
   height: 14px;
   border-radius: 50%;
-  background: var(--color-text-muted);
+  background: var(--color-surface);
   transition: transform var(--motion-fast) var(--motion-curve);
 }
 
-.task-switch[aria-checked="true"] { border-color: var(--color-button-bg); background: var(--color-button-bg); }
-.task-switch[aria-checked="true"]::after { background: var(--color-button-fg); transform: translateX(16px); }
+.task-switch[aria-checked="true"] { background-color: var(--color-button-bg); }
+.task-switch[aria-checked="true"]::after { transform: translateX(12px); }
 .task-switch:disabled { cursor: default; opacity: 0.6; }
 
 .task-run__text {
@@ -1709,14 +1710,14 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   .task-switch::before {
     content: "";
     position: absolute;
-    inset: 12px 6px;
-    border: 1px solid var(--color-border-strong);
+    inset: 13px 9px;
+    border: 1px solid transparent;
     border-radius: var(--radius-pill);
-    background: var(--color-surface-elevated);
+    background: var(--color-text-disabled) border-box;
   }
-  .task-switch::after { top: 15px; left: 9px; }
+  .task-switch::after { top: 15px; left: 11px; }
   .task-switch[aria-checked="true"] { background: none; }
-  .task-switch[aria-checked="true"]::before { border-color: var(--color-button-bg); background: var(--color-button-bg); }
+  .task-switch[aria-checked="true"]::before { background-color: var(--color-button-bg); }
   .task-pick { width: 44px; }
   .needs-you { padding: var(--space-3) var(--space-3) var(--space-6); }
   .needs-you :is(.text-button, .wizard-button, .need-head) { min-height: 44px; }

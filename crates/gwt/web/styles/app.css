@@ -2383,23 +2383,13 @@ body {
   margin-top: var(--space-6);
 }
 
-/* The notification rows, at the width, corners and switch color of this
-   screen's cards. */
+/* The notification rows, at the width and corners of this screen's cards. */
 .settings-notifications .notification-settings {
   max-width: none;
 }
 
 .settings-notifications .notification-settings__rows {
   border-radius: var(--radius-lg);
-}
-
-.settings-notifications .notification-settings__switch input:checked {
-  border-color: var(--color-accent);
-  background: var(--color-accent);
-}
-
-.settings-notifications .notification-settings__switch input:checked::before {
-  background: var(--color-surface);
 }
 
 /* Project settings: sections with a title, a line of help and one card. */
@@ -2800,7 +2790,7 @@ body {
 :root[data-theme] .settings-switch {
   position: relative;
   flex: 0 0 auto;
-  width: 36px;
+  width: 30px;
   height: 24px;
   margin: 0;
   border-radius: var(--radius-pill);
@@ -2820,23 +2810,23 @@ body {
 
 .settings-switch::before {
   inset-inline: 0;
-  height: 20px;
+  height: 18px;
   background: var(--color-text-disabled);
 }
 
 .settings-switch::after {
-  left: 3px;
+  left: 2px;
   width: 14px;
   height: 14px;
   background: var(--color-surface);
 }
 
 .settings-switch:checked::before {
-  background: var(--color-accent);
+  background: var(--color-button-bg);
 }
 
 .settings-switch:checked::after {
-  right: 3px;
+  right: 2px;
   left: auto;
 }
 
@@ -3844,31 +3834,30 @@ summary.profile-group-title:focus-visible {
   appearance: none;
   position: relative;
   flex: none;
-  width: 34px;
-  height: var(--space-5);
+  box-sizing: border-box;
+  width: 30px;
+  height: 18px;
   margin: 0;
-  border: 1px solid var(--color-border-strong);
+  border: 1px solid transparent;
   border-radius: var(--radius-pill);
-  background: var(--color-surface-elevated);
+  background: var(--color-text-disabled) border-box;
   cursor: pointer;
 }
 .notification-settings__switch input::before {
   content: "";
   position: absolute;
-  top: var(--space-0-5);
-  left: var(--space-0-5);
+  top: 1px;
+  left: 1px;
   width: 14px;
   height: 14px;
   border-radius: var(--radius-pill);
-  background: var(--color-text-muted);
+  background: var(--color-surface);
 }
 .notification-settings__switch input:checked {
-  border-color: var(--color-text-strong);
-  background: var(--color-text-strong);
+  background-color: var(--color-button-bg);
 }
 .notification-settings__switch input:checked::before {
-  left: calc(100% - 16px);
-  background: var(--color-canvas);
+  left: calc(100% - 15px);
 }
 /* Forced colors drop the fills, so the thumb is drawn as a border there. */
 @media (forced-colors: active) {
