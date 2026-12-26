@@ -6,9 +6,9 @@ import { ProjectExecutionStatus } from "./ProjectExecutionStatus.jsx";
 // Issue #7728: the one project stop/start (design items 56, 179 and 191).
 // Stopping halts Issues assignment and the Project Manager patrol together;
 // agents already working finish their current work (Stop pending) and the
-// project then settles as Stopped. There is no cancel: Start resumes it once
-// it is Stopped. The Hub project list and Settings mount this same surface,
-// so both show the same confirmation and send the same operation.
+// project then settles as Stopped. Until then Keep running takes the stop back
+// (owner decision of 2026-12-26). The Hub project list and Settings mount this
+// same surface, so both show the same confirmation and send the same operation.
 
 const COPY = {
   unknown: "Unknown",
@@ -18,8 +18,9 @@ const COPY = {
   stopPending: agents => `Stop pending · ${agents} ${agents === 1 ? "agent" : "agents"} finishing`,
   stop: "Stop…",
   start: "Start",
+  resume: "Keep running",
   dialogTitle: "Stop this project?",
-  dialogBody: "New assignments and the Project Manager patrol stop now. Agents that are already working finish their current work first (Stop pending), then the project is Stopped. A stop cannot be cancelled; start the project again once it is Stopped.",
+  dialogBody: "New assignments and the Project Manager patrol stop now. Agents that are already working finish their current work first (Stop pending), then the project is Stopped. Until then, Keep running takes the stop back.",
   cancel: "Cancel",
   confirm: "Stop project",
   noticeTitle: "Start automatic work?",
@@ -40,6 +41,14 @@ export function projectAutonomyState(autonomy) {
   const agents = Number.isSafeInteger(autonomy.active_agents) ? autonomy.active_agents : 0;
   if (agents > 0) return { state: "stop_pending", label: COPY.stopPending(agents) };
   return { state: "stopped", label: COPY.stopped };
+}
+
+const SWITCHES = { running: "stop", stop_pending: "resume" };
+
+// The way back beside the words that say what still finishes.
+export function KeepRunning({ autonomy, onSetRunning }) {
+  if (projectAutonomyState(autonomy).state !== "stop_pending") return null;
+  return <button type="button" className="task-link" data-action="keep-running" onClick={() => onSetRunning?.(true)}>{COPY.resume}</button>;
 }
 
 // `switchLabel` draws the one operation that fits the state as a switch; the
@@ -109,6 +118,10 @@ export function ProjectAutonomy({ autonomy, projectTitle = "", onSetRunning, swi
       setNoticing(true);
     } });
   }
+  if (view.state === "stop_pending") {
+    // It goes on as it ran, so there is nothing new to say first.
+    actions.push({ kind: "resume", label: COPY.resume, run: () => onSetRunning?.(true) });
+  }
   if (stoppable) {
     actions.push({ kind: "stop", label: COPY.stop, run: event => { actionRef.current = event.currentTarget; setConfirming(true); } });
   }
@@ -118,7 +131,7 @@ export function ProjectAutonomy({ autonomy, projectTitle = "", onSetRunning, swi
       run: event => { actionRef.current = event.currentTarget; setConfirming({ deadline_ms: deadline, target }); } });
   }
 
-  const main = switchLabel ? actions.find(action => action.kind === (view.state === "running" ? "stop" : "start")) : null;
+  const main = switchLabel ? actions.find(action => action.kind === (SWITCHES[view.state] ?? "start")) : null;
   const buttons = switchLabel ? actions.filter(action => action.kind.startsWith("force-stop")) : actions;
   const overdueWork = details.length > 0 && `Overdue · ${details.join(", ")}`;
 

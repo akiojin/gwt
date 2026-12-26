@@ -10,24 +10,25 @@ import { parseHTML } from "linkedom";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import "../__tests__/jsx-loader.mjs";
-import { ProjectAutonomy } from "../src/surfaces/ProjectAutonomy.jsx";
+import { KeepRunning, ProjectAutonomy } from "../src/surfaces/ProjectAutonomy.jsx";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
-function mount(autonomy) {
+function mount(autonomy, more = {}, surface = ProjectAutonomy) {
   const { document, window } = parseHTML("<!doctype html><html><body><div id=\"root\"></div></body></html>");
   globalThis.document = document;
   globalThis.window = window;
   const sent = [];
   const root = createRoot(document.getElementById("root"));
-  const render = next => act(() => root.render(React.createElement(ProjectAutonomy, {
-    autonomy: next, projectTitle: "gwt", onSetRunning: (running, force, automatic) => sent.push(force ?? (automatic ? "start with automatic work" : running)),
+  const render = next => act(() => root.render(React.createElement(surface, {
+    ...more, autonomy: next, projectTitle: "gwt", onSetRunning: (running, force, automatic) => sent.push(force ?? (automatic ? "start with automatic work" : running)),
   })));
   render(autonomy);
   const state = () => document.querySelector("[data-project-autonomy-state]");
   const action = () => document.querySelector("[data-project-autonomy-action]");
+  const force = () => document.querySelector("[data-project-autonomy-action^=force-stop]");
   const click = node => act(() => node.click());
-  return { document, sent, render, state, action, click };
+  return { document, sent, render, state, action, force, click };
 }
 
 test("a running project stops only after the shared confirmation", () => {
@@ -41,7 +42,7 @@ test("a running project stops only after the shared confirmation", () => {
   assert.equal(dialog.getAttribute("aria-modal"), "true");
   assert.match(dialog.textContent, /Stop this project\?/);
   assert.match(dialog.textContent, /New assignments and the Project Manager patrol stop now/);
-  assert.match(dialog.textContent, /cannot be cancelled/);
+  assert.match(dialog.textContent, /Until then, Keep running takes the stop back/);
   assert.deepEqual(page.sent, [], "nothing is sent before confirmation");
 
   page.click(page.document.querySelector("[data-project-stop-cancel]"));
@@ -54,17 +55,38 @@ test("a running project stops only after the shared confirmation", () => {
   assert.equal(page.document.querySelector("[data-project-stop-dialog]"), null);
 });
 
-test("Stop pending is one-way, and a stopped project starts without a dialog", () => {
+test("Stop pending is taken back in one press, and a stopped project starts without a dialog", () => {
   const page = mount({ monitor_enabled: false, pm_paused: true, active_agents: 1 });
   assert.equal(page.state().textContent, "Stop pending · 1 agent finishing");
-  assert.equal(page.action(), null, "no cancel while agents finish");
+  assert.equal(page.action().textContent, "Keep running");
+  page.click(page.action());
+  assert.deepEqual(page.sent, [true]);
+  assert.equal(page.document.querySelector("[role=dialog]"), null, "what ran goes on, so nothing is asked");
 
   page.render({ monitor_enabled: false, pm_paused: true, active_agents: 0 });
   assert.equal(page.state().textContent, "Stopped");
   assert.equal(page.action().textContent, "Start");
   page.click(page.action());
-  assert.deepEqual(page.sent, [true]);
+  assert.deepEqual(page.sent, [true, true]);
   assert.equal(page.document.querySelector("[data-project-stop-dialog]"), null);
+});
+
+test("on the Tasks screen the switch and the link beside its note both take the stop back", () => {
+  const pending = { monitor_enabled: false, pm_paused: true, active_agents: 1, start_notice: true };
+  const page = mount(pending, { switchLabel: "Run automatically" });
+  const control = page.document.querySelector("[role=switch]");
+  assert.equal(control.getAttribute("aria-checked"), "false");
+  assert.equal(control.disabled, false);
+  page.click(control);
+  assert.deepEqual(page.sent, [true]);
+
+  const link = mount(pending, {}, KeepRunning);
+  link.click(link.document.querySelector("[data-action=keep-running]"));
+  assert.deepEqual(link.sent, [true]);
+  for (const autonomy of [{ ...pending, active_agents: 0 }, { ...pending, monitor_enabled: true, pm_paused: false }, null]) {
+    link.render(autonomy);
+    assert.equal(link.document.querySelector("[data-action=keep-running]"), null);
+  }
 });
 
 test("the Start that turns automatic work on says so first", () => {
@@ -112,13 +134,13 @@ test("overdue stop lists work and confirms only the unchanged seat", () => {
   const pending = { monitor_enabled: false, pm_paused: true, active_agents: 1, drain: { deadline_ms: 1, targets: [target] } };
   const page = mount(pending);
   assert.match(page.state().textContent, /#42.*agent-a/);
-  page.click(page.action());
+  page.click(page.force());
   assert.deepEqual(page.sent, []);
   page.render({ ...pending, drain: { deadline_ms: 1, targets: [{ ...target, claim_id: "c2" }] } });
   assert.equal(page.document.querySelector("[data-project-stop-dialog]"), null);
   page.render(pending);
   assert.equal(page.document.querySelector("[data-project-stop-dialog]"), null);
-  page.click(page.action());
+  page.click(page.force());
   page.click(page.document.querySelector("[data-project-stop-confirm]"));
   assert.deepEqual(page.sent, [{ deadline_ms: 1, target }]);
 });
@@ -127,5 +149,5 @@ test("an observed slot without launch identity is explained and never targeted",
   const page = mount({ monitor_enabled: false, pm_paused: true, active_agents: 1,
     drain: { deadline_ms: 1, targets: [], unbound_issues: [43] } });
   assert.match(page.state().textContent, /#43.*unverified/i);
-  assert.equal(page.action(), null);
+  assert.equal(page.force(), null);
 });
