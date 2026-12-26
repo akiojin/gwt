@@ -92,6 +92,30 @@ impl Fixture {
     }
 }
 
+/// settings-and-profiles FR-045: a branch the settings protect stays, though
+/// everything in it has landed.
+#[test]
+fn a_branch_protected_in_the_settings_stays() {
+    let fixture = Fixture::new();
+    let kept = fixture.worktree("issue-1");
+    fixture.worktree("issue-2");
+    let path = gwt_core::paths::gwt_config_path();
+    std::fs::create_dir_all(path.parent().expect("config folder")).expect("config folder");
+    std::fs::write(path, "protected_branches = [\"work/issue-1\"]\n").expect("settings");
+
+    let results = fixture.remove(&["work/issue-1", "work/issue-2"], &[]);
+
+    assert_eq!(results[0].status, BranchCleanupResultStatus::Failed);
+    assert!(
+        results[0].message.contains("protected in the gwt settings"),
+        "{}",
+        results[0].message
+    );
+    assert!(kept.is_dir() && fixture.has_branch("work/issue-1"));
+    assert_eq!(results[1].status, BranchCleanupResultStatus::Success);
+    assert!(!fixture.has_branch("work/issue-2"));
+}
+
 /// The requested merged worktree goes with its branch, and what its agent
 /// wrote down is copied out first.
 #[test]

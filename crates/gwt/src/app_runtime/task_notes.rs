@@ -25,7 +25,7 @@ impl AppRuntime {
         request_id: u64,
         issue_number: u64,
     ) -> Vec<OutboundEvent> {
-        let reply = move |entries, question, disagreements, error| {
+        let reply = move |entries, question, disagreements, unsent, error| {
             OutboundEvent::reply(
                 &client_id,
                 BackendEvent::TaskNotes {
@@ -34,6 +34,7 @@ impl AppRuntime {
                     entries,
                     question,
                     disagreements,
+                    unsent,
                     error,
                 },
             )
@@ -67,16 +68,24 @@ impl AppRuntime {
                     Vec::new()
                 }
             };
+            let unsent = gwt::board_discussions::unsent(&project_root, &entries);
             proxy.send(UserEvent::Dispatch(vec![worker_reply(
                 entries,
                 question,
                 disagreements,
+                unsent,
                 error,
             )]));
         });
         match spawn {
             Ok(()) => Vec::new(),
-            Err(error) => vec![reply(Vec::new(), None, Vec::new(), Some(error.to_string()))],
+            Err(error) => vec![reply(
+                Vec::new(),
+                None,
+                Vec::new(),
+                Vec::new(),
+                Some(error.to_string()),
+            )],
         }
     }
 

@@ -235,19 +235,15 @@ test("T-018: split mode lays out one detail + interactive terminal pair per runn
   assert.equal(select?.number, 3672, "clicking a pair header selects its Issue");
 });
 
-test("T-018: switching back to list restores the tasks and the read-only mirror on the same runtime", async (t) => {
+test("T-018: switching back to list restores the tasks and leaves the runtime alone", async (t) => {
   const fx = await makeFixture(t, {
     workspaceWindows: [previewWindow("agent-1", 3671), previewWindow("agent-2", 3672)],
   });
   applyEntries(fx.surface, fx.load, [knowledgeEntry(3671), knowledgeEntry(3672)], 3671);
-  click(fx.body.querySelector('[data-issue-detail-view="output"]'));
   await openSplit(fx.body);
   fx.body.querySelector('.issue-split-header').click();
-  assert.equal(fx.body.querySelectorAll(".issue-preview").length, 0,
+  assert.equal(fx.body.querySelectorAll(".knowledge-detail-pane .terminal-root").length, 0,
     "detail-only selection must not steal the interactive Split terminal");
-  assert.ok(fx.terminalMounts.every((mount) => mount.options.readOnly === false || !mount.root.isConnected));
-  assert.equal(fx.body.querySelectorAll("[data-issue-detail-view]").length, 0,
-    "Split preserves its Issue detail view");
   fx.terminalMounts.length = 0;
   const before = fx.sent.length;
 
@@ -256,15 +252,12 @@ test("T-018: switching back to list restores the tasks and the read-only mirror 
   assert.equal(fx.body.querySelector(".issue-bridge-root").dataset.viewMode, "list");
   assert.equal(pairs(fx.body).length, 0);
   assert.equal(fx.body.querySelectorAll(".knowledge-row").length, 2);
-  const preview = fx.body.querySelector(".issue-preview");
-  assert.equal(preview?.dataset.windowId, "agent-1", "the selected Issue's mirror is back");
   assert.equal(
     fx.body.querySelector(".knowledge-row[data-selected]")?.dataset.issueNumber,
     "3671",
     "the selection survives the round trip",
   );
-  const mirror = fx.terminalMounts.find((mount) => mount.id === "agent-1");
-  assert.equal(mirror?.options?.readOnly, true, "the same runtime is reparented read-only");
+  assert.deepEqual(fx.terminalMounts, [], "the page of the Issue asks for no terminal");
   const lifecycle = fx.sent
     .slice(before)
     .filter((m) => ["close_window", "stop_window", "restart_window"].includes(m.kind));
@@ -299,10 +292,8 @@ test("US-4 / FR-003a: a Windowized agent's pair shows the canvas face, not a sec
     ],
     3671,
   );
-  click(fx.body.querySelector('[data-issue-detail-view="output"]'));
   const detail = fx.body.querySelector(".knowledge-detail-pane");
-  assert.match(detail.querySelector(".issue-preview-empty")?.textContent || "", /Shown in its own window/);
-  assert.ok(detail.querySelector('[data-action="focus-surface-window"]'));
+  assert.ok(detail.querySelector('[data-action="open-window"]'));
   assert.equal(detail.querySelectorAll(".terminal-root").length, 0);
   fx.terminalMounts.length = 0;
 

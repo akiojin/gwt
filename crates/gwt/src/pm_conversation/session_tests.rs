@@ -10,6 +10,7 @@ struct Fixture {
     _env: gwt_core::test_support::EnvLockGuard,
     _claude: gwt_core::test_support::ScopedEnvOverride,
     _codex: gwt_core::test_support::ScopedEnvOverride,
+    _grok: gwt_core::test_support::ScopedEnvOverride,
     home: tempfile::TempDir,
     session: Session,
     path: PathBuf,
@@ -23,6 +24,7 @@ fn fixture(agent: AgentId, records: &[Value]) -> Fixture {
     let home = tempfile::tempdir().unwrap();
     let claude = gwt_core::test_support::ScopedEnvOverride::set("CLAUDE_CONFIG_DIR", home.path());
     let codex = gwt_core::test_support::ScopedEnvOverride::set("CODEX_HOME", home.path());
+    let grok = gwt_core::test_support::ScopedEnvOverride::set("GROK_HOME", home.path());
     let id = "11111111-2222-4333-8444-555555555555";
     let path = if agent == AgentId::Codex {
         home.path().join(format!(
@@ -38,6 +40,7 @@ fn fixture(agent: AgentId, records: &[Value]) -> Fixture {
         _env: env,
         _claude: claude,
         _codex: codex,
+        _grok: grok,
         home,
         session,
         path,
@@ -464,4 +467,118 @@ fn a_pm_reader_never_carries_work() {
     assert_eq!(texts(&page), ["Go"]);
     assert!(serde_json::to_value(&page).unwrap().get("work").is_none());
     assert!(fixture.home.path().exists());
+}
+
+fn grok(at: i64, update: Value) -> Value {
+    json!({"timestamp": 1_798_156_800 + at, "method": "session/update",
+        "params": {"sessionId": "11111111-2222-4333-8444-555555555555", "update": update}})
+}
+fn grok_words(at: i64, kind: &str, text: &str) -> Value {
+    grok(
+        at,
+        json!({"sessionUpdate": kind, "content": {"type": "text", "text": text}}),
+    )
+}
+
+fn grok_fixture(records: &[Value]) -> Fixture {
+    let mut fixture = fixture(AgentId::GrokBuild, &[]);
+    let worktree = fixture.home.path().join("worktree");
+    std::fs::create_dir_all(&worktree).unwrap();
+    let mut session = Session::new(&worktree, "work/issue-1", AgentId::GrokBuild);
+    let id = fixture.session.agent_session_id.clone().unwrap();
+    session.agent_session_id = Some(id.clone());
+    let store = fixture.home.path().join("sessions/group").join(&id);
+    std::fs::create_dir_all(&store).unwrap();
+    std::fs::write(
+        store.join("summary.json"),
+        json!({"info": {"id": id, "cwd": worktree}}).to_string(),
+    )
+    .unwrap();
+    fixture.session = session;
+    fixture.path = store.join("updates.jsonl");
+    fixture.append(records);
+    fixture
+}
+
+#[test]
+fn grok_words_come_in_pieces_and_its_work_folds_between_them() {
+    let mut fixture = grok_fixture(&[
+        grok_words(0, "user_message_chunk", "/gwt-execute #42"),
+        grok(1, json!({"sessionUpdate": "hook_execution", "name": "x"})),
+        grok_words(2, "agent_thought_chunk", "Private."),
+        grok_words(3, "agent_message_chunk", "I look "),
+        grok_words(3, "agent_message_chunk", "first."),
+        grok(
+            4,
+            json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Run the tests",
+                "kind": "execute", "status": "pending", "rawInput": {"command": "cargo test\n--all"}}),
+        ),
+        grok(
+            9,
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "failed",
+                "content": [{"type": "content", "content": {"type": "text", "text": "1 failed"}}]}),
+        ),
+        grok(
+            10,
+            json!({"sessionUpdate": "tool_call", "toolCallId": "t2", "title": "Edit lib.rs", "kind": "edit",
+                "locations": [{"path": "/elsewhere/lib.rs"}]}),
+        ),
+        // Another conversation in the same store says nothing here.
+        json!({"timestamp": 1, "method": "session/update", "params": {"sessionId": "other",
+            "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "No."}}}}),
+    ]);
+    let page = fixture.page();
+    assert_eq!(texts(&page), ["/gwt-execute #42", "I look first."]);
+    assert_eq!(
+        page.latest.messages[0].author,
+        Some(PmConversationAuthor::Gwt)
+    );
+    assert_eq!(
+        page.latest.messages[0].timestamp.as_deref(),
+        Some("2026-12-25T00:00:00.000Z")
+    );
+    assert_eq!(page.work.len(), 1);
+    let folded = &page.work[0];
+    assert_eq!((folded.steps, folded.failed, folded.open), (2, 1, true));
+    assert_eq!(folded.latest.title, "/elsewhere/lib.rs");
+    let steps = fixture.unfold("t1", None).unwrap().steps;
+    assert_eq!(steps[0].name.kind, SessionStepKind::Shell);
+    assert_eq!(steps[0].name.title, "cargo test");
+    assert_eq!(steps[0].input, "cargo test\n--all");
+    assert_eq!(steps[0].output, "1 failed");
+
+    // What is added later goes on from there, also in the middle of a message.
+    fixture.append(&[
+        grok(
+            11,
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "t2", "status": "completed"}),
+        ),
+        grok_words(12, "agent_message_chunk", "Fixed "),
+    ]);
+    assert_eq!(texts(&fixture.page())[2], "Fixed ");
+    fixture.append(&[
+        grok_words(13, "agent_message_chunk", "it."),
+        grok_words(20, "user_message_chunk", "Thanks"),
+    ]);
+    let page = fixture.page();
+    assert_eq!(texts(&page)[2..], ["Fixed it.", "Thanks"]);
+    assert!(!page.work[0].open);
+}
+
+#[test]
+fn a_grok_conversation_of_another_worktree_is_not_shown() {
+    let mut fixture = grok_fixture(&[grok_words(0, "agent_message_chunk", "Hello")]);
+    assert_eq!(texts(&fixture.page()), ["Hello"]);
+    let other = fixture.home.path().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    fixture.session.worktree_path = other;
+    assert_eq!(
+        fixture.page().latest.availability,
+        PmConversationAvailability::Waiting
+    );
+    // The PM's own reader leaves Grok Build to its terminal.
+    assert_eq!(
+        read_for_session(&fixture.session).availability,
+        PmConversationAvailability::Unsupported
+    );
 }

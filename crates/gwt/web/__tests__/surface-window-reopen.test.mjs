@@ -56,7 +56,7 @@ test("surface preset reopen focuses and reveals existing windows instead of crea
     "existing surface windows must use the shared restore/focus helper",
   );
   assert.match(
-    focusBody,
+    extractFunctionBody(appSource, "requestPresetWindow"),
     /kind:\s*"create_window"[\s\S]*preset,\s*\}/,
     "missing surface windows are created without world coordinates",
   );
@@ -123,7 +123,7 @@ test("surface aliases are normalized before singleton lookup", () => {
     "requested preset must be canonicalized before lookup",
   );
   assert.match(
-    focusBody,
+    extractFunctionBody(appSource, "presetWindow"),
     /normalizeSurfacePreset\(w\.preset\)\s*===\s*preset/,
     "existing legacy windows must match canonical surface requests",
   );
@@ -144,10 +144,10 @@ test("session presets are excluded from singleton surface reuse", () => {
     "only non-session surface presets should be reused as singletons",
   );
 
-  const focusBody = extractFunctionBody(appSource, "focusOrSpawnPreset");
   assert.match(
-    focusBody,
-    /isSingletonSurfacePreset\(preset\)[\s\S]*allWindows\.find/,
-    "focusOrSpawnPreset must gate reuse behind the singleton surface predicate",
+    extractFunctionBody(appSource, "presetWindow"),
+    /if \(!isSingletonSurfacePreset\(preset\)\) return null;/,
+    "reuse is gated behind the singleton surface predicate",
   );
+  assert.match(extractFunctionBody(appSource, "focusOrSpawnPreset"), /presetWindow\(catalog, preset, surfaceOwner\)/);
 });

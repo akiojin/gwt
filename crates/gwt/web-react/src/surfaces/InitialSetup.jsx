@@ -147,6 +147,7 @@ export function InitialSetup({ store, actions }) {
           </section>
         ) : null}
         {view.tools ? <Checks part="tools" group={view.tools} view={view} actions={actions} /> : null}
+        {view.optional ? <Checks part="optional" group={view.optional} view={view} actions={actions} /> : null}
         <div className="gwt-initial__go">
           <p data-setup-about>{view.about}</p>
           <div className="gwt-initial__nav">

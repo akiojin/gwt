@@ -135,7 +135,7 @@ export function SettingsWork({ id, project, stores, actions }) {
 function MessagePlace({ store, onKeepHere }) {
   const remote = { slack: "Slack", teams: "Teams" }[useStoreSelector(store, selectState).boardProvider];
   return <SettingsRow title="Stored in" help={remote
-    ? `The messages are still kept in ${remote}, which gwt no longer offers. The saved ${remote} settings stay as they are.` : "The messages are kept on this computer."}>
+    ? `The messages are still kept in ${remote}, which gwt no longer offers. The saved ${remote} settings stay as they are.` : "All messages are kept on this computer. Sharing adds a copy on GitHub."}>
     {remote ? <SettingsButton data-action="board-keep-here" onClick={onKeepHere}>Keep them on this computer</SettingsButton> : null}
   </SettingsRow>;
 }
@@ -152,6 +152,16 @@ export function SettingsBoard({ active, stores, actions, mounts }) {
   </>;
 }
 
+// The number counts what the list of projects shows for today.
+function DailyTokens({ store, save }) {
+  const { loaded, draft, dailyTokens } = useStoreSelector(store, selectState);
+  return <SettingsRow title="Tell me when a day's tokens pass" help="In millions, for everything this computer runs. gwt tells you once that day, and work goes on. Empty is off.">
+    <SettingsNumber data-machine-setting="daily-tokens" aria-label="Million tokens a day" min="1" max="1000000" placeholder="Off" disabled={!loaded}
+      value={(draft.daily_tokens_millions ?? dailyTokens) || null}
+      onCommit={text => { if (/^\d*$/.test(text.trim())) save({ daily_tokens_millions: Number(text) }); }} />
+  </SettingsRow>;
+}
+
 export function SettingsMeasurement({ active, stores, actions, mounts }) {
   const { loaded, draft, measurementEnabled, measurementRetentionDays: days } = useStoreSelector(stores.machine, selectState);
   return <>
@@ -166,6 +176,7 @@ export function SettingsMeasurement({ active, stores, actions, mounts }) {
         <SettingsSelect data-machine-setting="retention" aria-label="Keep measurements for" disabled={!loaded || !measurementEnabled} choices={retentionChoices(days)}
           value={draft.measurement_retention_days ?? days} onChoose={value => actions.saveMachine({ measurement_retention_days: Number(value) })} />
       </SettingsRow>
+      <DailyTokens store={stores.machine} save={actions.saveMachine} />
     </div>
     {mounts.developerMode ? <MountPoint className="settings-card" mount={mounts.developerMode} active={active} /> : null}
   </>;

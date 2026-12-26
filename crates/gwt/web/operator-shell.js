@@ -2,12 +2,13 @@
 // Imports the small theme/hotkey modules and assembles the project bar
 // theme toggle, the hotkey reference and the state of the status strip.
 
-import { monitorPresentation } from "./project-page-metadata.js";
+import { decisionWaitsView, monitorPresentation } from "./project-page-metadata.js";
 import { createThemeManager, createBrowserEnv } from "./theme-manager.js";
 import { createHotkeyManager } from "./hotkey.js";
 import { mountIsland, setDocumentTheme } from "./react/islands.js";
 import { installShortcuts } from "./shortcuts.js";
 import { wireThemeToggle as wireSegmentedThemeToggle } from "./theme-toggle.js";
+import { formatElapsed } from "./time-format.js";
 import { createUiStateStore } from "./ui-state-store.js";
 
 export function initOperatorShell(deps = {}) {
@@ -103,7 +104,7 @@ export function mountStatusStrip({ document: doc, view = doc.defaultView, onFocu
   const set = change => store.update(state => ({ ...state, ...change }));
   let sort = RUNTIME_HEALTH_DEFAULT_SORT, snapshot = null, owner = null;
   const drawHealth = () => { if (snapshot) set({ health: runtimeHealthView(snapshot, sort) }); };
-  const island = mountIsland("status-strip", container, { store, view, onFocusWindow,
+  const island = mountIsland("status-strip", container, { store, view, onFocusWindow, formatElapsed,
     onOpenAutoRun: () => runCommand(doc, "open-issue-monitor"),
     onSort: mode => { sort = mode; drawHealth(); },
     onAskRestart: () => owner?.ask(), onCancelRestart: () => owner?.cancel(), onConfirmRestart: () => owner?.confirm() });
@@ -113,7 +114,7 @@ export function mountStatusStrip({ document: doc, view = doc.defaultView, onFocu
     setConnected: connected => set({ connected }),
     applyTelemetryCounts: counts => store.update(state => ({ ...state, counts: telemetryCountsView(counts, state.counts.branches) })),
     // SPEC #5016 AC-HS1/HS2: the derived operator summary owns the stuck
-    // summary, the Auto-run status, its counts and the combined attention.
+    // summary, the "Run automatically" status, its counts and the combined attention.
     watchSummary(model) {
       const stuck = model.subscribeFrame(state => state?.stuck ?? "", value => set({ stuck: value }));
       let selected, selectedKey;
@@ -145,7 +146,7 @@ function telemetryCountsView(counts, branches) {
   const inline = Math.max(0, Number(counts.running_inline ?? 0));
   return {
     running, inline, idle: Number(counts.idle ?? 0), error: Number(counts.error ?? 0),
-    runningNote: inline ? `${inline} of ${running} running agents are inline terminals in the Issue window` : "",
+    runningNote: inline ? `${inline} of ${running} running agents are shown inside Tasks` : "",
     // SPEC #5016 AC-HS1: the server's BLOCK count, the agents that need someone.
     waiting: Number(counts.waiting ?? 0),
     branches: "branches" in counts ? counts.branches ?? "—" : branches,
@@ -157,11 +158,12 @@ function schedulerView({ status = {}, projectStatus, attention = "", counts = { 
   const detail = projectStatus?.detail;
   const needsHuman = view.needsHuman == null ? "" : `Needs attention: ${view.needsHuman}`;
   const waiting = attention || needsHuman;
+  const waits = decisionWaitsView(status.decision_waits, projectStatus?.kind);
   return {
-    state: view.state, value: view.value, alert: view.alert, needsHuman,
-    label: [`Open Issues: ${view.value}`, detail, waiting].filter(Boolean).join(". "),
-    // Issue #8516: say what Auto-run is; the full value stays here when the strip ellipsizes it.
-    title: ["Open Issues", view.title, detail, waiting, "Auto-run starts agents on queued Issues automatically."].filter(Boolean).join(" | "),
+    state: view.state, value: view.value, alert: view.alert || Boolean(waits?.stopped), needsHuman, waits,
+    label: [`Open Tasks: ${view.value}`, detail, waiting, waits?.text].filter(Boolean).join(". "),
+    // Issue #8516: say what this is; the full value stays here when the strip ellipsizes it.
+    title: ["Open Tasks", view.title, detail, waiting, waits?.text, "While it is on, tasks start in the PM's order as places open."].filter(Boolean).join(" | "),
   };
 }
 
@@ -175,7 +177,7 @@ function schedulerStatusStripView(status, counts, projectStatus) {
       state,
       value: label,
       needsHuman,
-      title: `Auto-run: ${label}`,
+      title: `Run automatically: ${label}`,
       alert: false,
     };
   }
@@ -190,7 +192,7 @@ function schedulerStatusStripView(status, counts, projectStatus) {
     state,
     value,
     needsHuman,
-    title: detail ? `Auto-run: ${value} | ${detail}` : `Auto-run: ${value}`,
+    title: detail ? `Run automatically: ${value} | ${detail}` : `Run automatically: ${value}`,
     alert: monitorState === "error" || monitorState === "auth_required",
   };
 }
