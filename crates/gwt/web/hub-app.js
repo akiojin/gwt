@@ -683,6 +683,12 @@ export function mountHubApp({ window: win, document: doc }) {
     environments: () => app?.showView("environments"),
     settings: () => app?.openSettings(),
     notifications: () => app?.toggleNotices(),
+    // The numbers in the bar at the foot.
+    tasksAtWork: () => {
+      const { counts } = chrome.side.read();
+      if (counts?.url) win.location.assign(counts.url);
+      else app?.openInProject("issues");
+    },
     // These are served by a project's page.
     ...Object.fromEntries(["updates", "bug"].map(screen => [screen, () => app?.openInProject(screen)])),
   } });

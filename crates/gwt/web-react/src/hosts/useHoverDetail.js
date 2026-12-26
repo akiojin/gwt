@@ -3,7 +3,8 @@ import { useEffect, useRef, useState } from "react";
 const MARGIN = 8, WIDTH = 420, MIN_HEIGHT = 220, HIDE_DELAY = 120;
 
 // A detail that opens above what is pointed at or focused, and stays while the
-// pointer or the focus is in either of the two.
+// pointer or the focus is in either of the two. A press opens it as well: a
+// finger does not point, and Safari does not focus a button that is pressed.
 export function useHoverDetail() {
   const anchor = useRef(null), timer = useRef(null);
   const [place, setPlace] = useState(null);
@@ -25,7 +26,7 @@ export function useHoverDetail() {
   useEffect(() => keep, []);
   return {
     place,
-    anchorProps: { ref: anchor, onMouseEnter: show, onFocus: show, onMouseLeave: hide, onBlur: hide },
+    anchorProps: { ref: anchor, onMouseEnter: show, onFocus: show, onClick: show, onMouseLeave: hide, onBlur: hide },
     detailProps: { onMouseEnter: keep, onFocus: keep, onMouseLeave: hide, onBlur: hide },
   };
 }

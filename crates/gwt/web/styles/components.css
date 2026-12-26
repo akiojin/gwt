@@ -151,7 +151,7 @@ body {
   align-items: center;
   justify-content: space-between;
   padding: 0 var(--space-4);
-  background: var(--color-surface);
+  background: var(--color-canvas);
   border-bottom: 1px solid var(--color-border);
   z-index: 10;
   font-family: var(--font-display);
@@ -196,7 +196,7 @@ body {
   align-items: center;
   min-height: 40px;
   padding: 10px 14px 10px 16px;
-  background: var(--color-surface-elevated);
+  background: var(--color-raised);
   border: 1px solid var(--color-focus-ring);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-2);
@@ -222,7 +222,7 @@ body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  background: var(--color-surface-elevated);
+  background: var(--color-raised);
   border: 1px solid var(--color-border);
   box-shadow: var(--shadow-2);
   color: var(--color-text-muted);
@@ -294,28 +294,9 @@ body {
 }
 
 .modal-shell.update-modal__panel {
-  width: min(420px, calc(100vw - 32px));
-  max-height: calc(100vh - 32px);
-  overflow: auto;
-  padding: var(--space-6);
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-lg);
-  background: var(--color-surface-elevated);
-  color: var(--color-text);
-  box-shadow: var(--shadow-2);
   font-family: var(--font-body);
   font-size: var(--type-sm);
   line-height: 1.5;
-}
-
-.update-modal__panel .modal-header h2 {
-  margin: 0 0 var(--space-4);
-  color: var(--color-text-strong);
-  font-family: var(--font-body);
-  font-size: var(--type-lg);
-  font-weight: 600;
-  letter-spacing: 0;
-  line-height: 1.2;
 }
 
 .update-modal__version {
@@ -382,21 +363,20 @@ body {
   align-items: center;
   gap: var(--space-2);
   justify-content: flex-end;
-  margin-top: var(--space-5);
   flex-wrap: wrap;
 }
 
 .update-modal__btn {
   appearance: none;
-  min-height: 36px;
+  min-height: 30px;
   border: 1px solid var(--color-border-strong);
-  background: var(--color-surface-elevated);
+  background: var(--color-surface);
   color: var(--color-text);
-  padding: 0 var(--space-4);
-  border-radius: var(--radius-md);
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-sm);
   font-family: var(--font-body);
-  font-size: var(--type-sm);
-  font-weight: 600;
+  font-size: var(--type-caption);
+  font-weight: 500;
   letter-spacing: 0;
   line-height: 1;
   cursor: pointer;
@@ -418,14 +398,14 @@ body {
 }
 
 .update-modal__btn--primary {
-  border-color: var(--color-accent, var(--color-focus-ring));
-  background: color-mix(in oklab, var(--color-accent) 88%, var(--color-surface-elevated));
-  color: var(--color-canvas);
+  border-color: var(--color-button-bg);
+  background: var(--color-button-bg);
+  color: var(--color-button-fg);
 }
 
 .update-modal__btn--primary:hover {
-  border-color: var(--color-accent, var(--color-focus-ring));
-  background: var(--color-accent, var(--color-focus-ring));
+  border-color: var(--color-button-bg-hover);
+  background: var(--color-button-bg-hover);
 }
 
 .update-modal__btn--secondary {
@@ -467,7 +447,7 @@ body {
   padding: 4px;
   border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-md);
-  background: var(--color-surface-elevated);
+  background: var(--color-raised);
   box-shadow: var(--shadow-2);
   z-index: var(--z-system-context-menu);
 }
@@ -566,7 +546,7 @@ body {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  background: var(--color-surface);
+  background: var(--color-canvas);
 }
 .split-pane__body {
   flex: 1;
@@ -597,7 +577,7 @@ body {
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  background: var(--color-surface);
+  background: var(--color-rail);
   border-right: 1px solid var(--color-border);
   min-height: 0;
   overflow-x: hidden;
@@ -723,7 +703,7 @@ body {
 }
 
 :is(.side-row, .side-fold, .workspace-tools .app-head__item):hover {
-  background: var(--color-surface-elevated);
+  background: var(--color-raised);
   color: var(--color-text-strong);
 }
 
@@ -735,7 +715,7 @@ body {
 /* An accent edge marks the page shown, so the state never rests on colour alone. */
 .workspace-tools .app-head__item[aria-current="page"],
 .side-row[aria-current="page"] {
-  background: var(--color-surface-elevated);
+  background: var(--color-raised);
   box-shadow: inset 2px 0 0 var(--color-accent);
   color: var(--color-text-strong);
 }
@@ -802,7 +782,7 @@ body {
 
 .app-head__pill {
   padding: 0 var(--space-2);
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-xs);
   background: var(--color-accent-soft);
   color: var(--color-text-strong);
   font-size: var(--type-xs);
@@ -1107,32 +1087,33 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 
 .task-run .project-autonomy { flex: none; }
 
+/* The switch of every screen: 30×18, a pale knob, blue when on (mock v4). */
 .task-switch {
   position: relative;
   display: block;
-  width: 36px;
-  height: 20px;
+  width: 30px;
+  height: 18px;
   padding: 0;
-  border: 1px solid var(--color-border-strong);
+  border: 1px solid transparent; /* drawn in forced colors */
   border-radius: var(--radius-pill);
-  background: var(--color-surface-elevated);
+  background: var(--color-text-disabled) border-box;
   cursor: pointer;
 }
 
 .task-switch::after {
   content: "";
   position: absolute;
-  top: 2px;
-  left: 2px;
+  top: 1px;
+  left: 1px;
   width: 14px;
   height: 14px;
   border-radius: 50%;
-  background: var(--color-text-muted);
+  background: var(--color-surface);
   transition: transform var(--motion-fast) var(--motion-curve);
 }
 
-.task-switch[aria-checked="true"] { border-color: var(--color-button-bg); background: var(--color-button-bg); }
-.task-switch[aria-checked="true"]::after { background: var(--color-button-fg); transform: translateX(16px); }
+.task-switch[aria-checked="true"] { background-color: var(--color-button-bg); }
+.task-switch[aria-checked="true"]::after { transform: translateX(12px); }
 .task-switch:disabled { cursor: default; opacity: 0.6; }
 
 .task-run__text {
@@ -1225,7 +1206,7 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   padding: var(--space-1);
   border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-lg);
-  background: var(--color-surface);
+  background: var(--color-raised);
   box-shadow: var(--shadow-2);
 }
 
@@ -1443,7 +1424,7 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   gap: 2px;
   padding: 0 var(--space-3);
   border-bottom: 1px solid var(--color-border);
-  background: var(--color-surface);
+  background: var(--color-canvas);
 }
 
 .project-screens__tab {
@@ -1502,7 +1483,7 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   overflow-y: auto;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
-  background: var(--color-surface-elevated);
+  background: var(--color-raised);
   box-shadow: var(--shadow-2);
 }
 
@@ -1524,11 +1505,11 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 }
 
 .project-screens__menu button:hover {
-  background: var(--color-surface);
+  background: var(--color-neutral-soft);
 }
 
 .project-screens__menu button[aria-current="page"] {
-  background: var(--color-surface);
+  background: var(--color-neutral-soft);
   box-shadow: inset 2px 0 0 var(--color-accent);
   color: var(--color-text-strong);
 }
@@ -1657,7 +1638,7 @@ button.need-head:hover { background: var(--color-surface-elevated); }
     flex: none;
     padding-bottom: env(safe-area-inset-bottom);
     border-top: 1px solid var(--color-border);
-    background: var(--color-surface);
+    background: var(--color-rail);
   }
 
   .app-tabs .app-head__item {
@@ -1735,14 +1716,14 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   .task-switch::before {
     content: "";
     position: absolute;
-    inset: 12px 6px;
-    border: 1px solid var(--color-border-strong);
+    inset: 13px 9px;
+    border: 1px solid transparent;
     border-radius: var(--radius-pill);
-    background: var(--color-surface-elevated);
+    background: var(--color-text-disabled) border-box;
   }
-  .task-switch::after { top: 15px; left: 9px; }
+  .task-switch::after { top: 15px; left: 11px; }
   .task-switch[aria-checked="true"] { background: none; }
-  .task-switch[aria-checked="true"]::before { border-color: var(--color-button-bg); background: var(--color-button-bg); }
+  .task-switch[aria-checked="true"]::before { background-color: var(--color-button-bg); }
   .task-pick { width: 44px; }
   .needs-you { padding: var(--space-3) var(--space-3) var(--space-6); }
   .needs-you :is(.text-button, .wizard-button, .need-head) { min-height: 44px; }
@@ -1768,7 +1749,7 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   min-width: 0;
   min-height: 52px;
   padding: 0 var(--space-4);
-  background: var(--color-surface);
+  background: var(--color-canvas);
   border-bottom: 1px solid var(--color-border);
 }
 
@@ -1938,7 +1919,7 @@ button.need-head:hover { background: var(--color-surface-elevated); }
     overflow-y: auto;
     border: 1px solid var(--color-border);
     border-radius: var(--radius-md);
-    background: var(--color-surface-elevated);
+    background: var(--color-raised);
     box-shadow: var(--shadow-2);
   }
 
@@ -1952,7 +1933,7 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   }
 
   .project-switch__menu .side-row[aria-current="page"] {
-    background: var(--color-surface);
+    background: var(--color-neutral-soft);
   }
 }
 
@@ -2056,14 +2037,16 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 }
 
 .app-head__count {
-  min-width: var(--space-4);
-  height: var(--space-4);
-  padding: 0 var(--space-1);
+  box-sizing: border-box;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
   border-radius: var(--radius-pill);
   background: var(--color-accent);
   color: var(--color-canvas);
+  font-variant-numeric: tabular-nums;
   font-weight: 600;
-  line-height: var(--space-4);
+  line-height: 18px;
   text-align: center;
 }
 
@@ -2078,13 +2061,13 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 }
 
 .app-head__error {
-  width: var(--space-4);
-  height: var(--space-4);
+  width: 18px;
+  height: 18px;
   border-radius: var(--radius-sm);
   background: var(--color-state-blocked);
   color: var(--color-canvas);
   font-weight: 600;
-  line-height: var(--space-4);
+  line-height: 18px;
   text-align: center;
 }
 
@@ -2104,7 +2087,7 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   min-width: 180px;
   max-width: min(320px, calc(100vw - 2 * var(--space-2)));
   padding: var(--space-1);
-  background: var(--color-surface-elevated);
+  background: var(--color-raised);
   color: var(--color-text);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
@@ -2119,55 +2102,67 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   padding: var(--space-2);
 }
 
-/* One footer contains the status strip and the version / PM row. */
+/* The bar at the foot of every page: one line in the form of mock v4's
+   "mbar" (server-url-surface FR-015, gui-full-refresh FR-009). */
 .app-foot {
   grid-area: appfoot;
-  min-width: 0;
-}
-
-/* Mock v4: one line where both fit side by side. */
-@media (min-width: 1280px) {
-  .app-foot {
-    display: flex;
-    background: var(--color-surface);
-  }
-
-  .app-foot .op-status-strip {
-    flex: 1 1 auto;
-  }
-
-  .app-foot__info {
-    flex: 0 1 auto;
-    max-width: 40%;
-  }
-}
-
-.app-foot__info {
   display: flex;
-  align-items: center;
-  gap: var(--space-2);
+  align-items: stretch;
+  box-sizing: border-box;
+  height: 32px;
   min-width: 0;
-  min-height: 28px;
-  padding: 0 var(--space-4);
-  background: var(--color-surface);
+  overflow: hidden;
   border-top: 1px solid var(--color-border);
+  background: var(--color-status-strip-bg);
   color: var(--color-text-muted);
   font-family: var(--font-body);
   font-size: var(--type-xs);
   letter-spacing: var(--tracking-normal);
 }
 
-.app-foot .app-version,
-.app-foot .arrange-button {
+.app-foot .op-status-strip,
+.app-foot #app-foot-strip {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.app-foot__info {
+  display: flex;
+  align-items: center;
+  flex: 0 1 auto;
+  gap: var(--space-2);
+  min-width: 0;
+  padding-right: var(--space-3);
+}
+
+.app-foot :is(.app-version, .app-foot__version, .arrange-button) {
   height: 22px;
+  padding: 0 6px;
+  border-color: transparent;
+  border-radius: var(--radius-sm);
+  background: none;
   box-shadow: none;
+  color: var(--color-text-muted);
+  font: inherit;
+  white-space: nowrap;
+}
+
+.app-foot button.app-foot__version {
+  border-style: none;
+  cursor: pointer;
 }
 
 .app-foot__pm {
-  margin-left: auto;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* On a phone the bar keeps the numbers, the load and what is wrong. The version
+   and its update are under More > gwt updates. */
+@media (max-width: 860px) {
+  .app-foot { height: 30px; }
+  .app-foot__info { display: none; }
 }
 
 @media (max-width: 600px) {
@@ -2176,17 +2171,10 @@ button.need-head:hover { background: var(--color-surface-elevated); }
     padding: 0 var(--space-2);
   }
 
-  .app-head__item,
-  .app-foot .app-version,
-  .app-foot .arrange-button {
+  .app-head__item {
     min-width: 44px;
     min-height: 44px;
     justify-content: center;
-  }
-
-  .app-foot__info {
-    min-height: 45px; /* 44px touch target plus the divider. */
-    padding: 0 var(--space-2);
   }
 }
 
@@ -2242,130 +2230,126 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 
 .op-status-strip {
   container: status-strip / inline-size;
-  height: 28px;
-  background: var(--color-status-strip-bg);
-  color: var(--color-status-strip-fg);
+  box-sizing: border-box;
+  height: 100%;
   display: flex;
   align-items: center;
-  padding: 0 var(--space-2);
+  gap: var(--space-2);
+  padding: 0 var(--space-2) 0 var(--space-4);
+  color: var(--color-text-muted);
   font-family: var(--font-body);
-  font-size: var(--type-caption);
-  border-top: 1px solid var(--color-border);
-  z-index: 10;
-  gap: var(--space-1);
+  font-size: var(--type-xs);
   /* Issue #8516: one line at any width; cells shrink and values ellipsize. */
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
 }
 
+.op-status-strip__space { flex: 1 1 0; }
+
+/* The address of this gwt and its copy button. It never takes more than half
+   of the bar (server-url-surface NF-002). */
+.foot-url {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 1 auto;
+  gap: 2px;
+  min-width: 0;
+  max-width: 50%;
+}
+
+.foot-url__address {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--color-text-muted);
+  font-family: var(--font-mono);
+  user-select: all;
+}
+
+.foot-url__copy {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+
+.foot-url__copy svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.foot-url__copy[data-said="copied"] { color: var(--color-state-success); }
+.foot-url__said { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
 .op-status-strip__cell {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
-  padding: 0 var(--space-1);
-  border: 1px solid var(--color-status-strip-divider);
-  border-radius: var(--radius-sm);
   min-width: 0;
   flex: 0 0 auto;
 }
 
-.op-status-strip__cell--issue-monitor {
-  flex-shrink: 1;
-}
-
-/* Keep Load units visible until the "Run automatically" card needs the space. */
-@container status-strip (max-width: 1000px) {
-  .op-status-strip__cell--runtime-health {
-    flex-shrink: 1;
-  }
-}
-
-/* Issue #8516: lower-priority cells give way on a narrow strip. The strip is
-   measured itself: the navigation and the version row stand beside it. */
-@container status-strip (max-width: 1100px) {
-  .op-status-strip__cell--secondary {
-    display: none;
-  }
-}
-
-/* Share the available width even when Run automatically has an attention count. */
-@container status-strip (max-width: 899px) {
-  .app-foot .op-status-strip__cell {
-    gap: var(--space-0-5);
-    flex-shrink: 1;
-  }
-
-  .app-foot .op-status-strip__cell--issue-monitor {
-    flex: 2 1 12em;
-  }
-
-  .app-foot .op-status-strip__cell--runtime-health {
-    flex: 1 1 8em;
-  }
-
-  #op-strip-running,
-  #op-strip-waiting,
-  #op-strip-error,
-  .op-status-strip__live-dot {
-    flex-shrink: 0;
-  }
-
-  .app-foot .op-status-strip__cell--runtime-health .op-status-strip__value,
-  .app-foot .op-status-strip__sub {
-    flex-shrink: 4;
-  }
-
-  /* The name stands still; whether it runs is what changes, so it stays. */
-  .app-foot .op-status-strip__cell--issue-monitor .op-status-strip__label {
-    flex-shrink: 40;
-    min-width: 2.8em;
-  }
-
-  .app-foot .op-status-strip__label,
-  .app-foot .op-status-strip__sub {
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .app-foot .op-status-strip__cell--runtime-health .op-status-strip__value {
-    min-width: 0;
-  }
-}
-
-@container status-strip (max-width: 600px) {
-  .app-foot .op-status-strip__cell {
-    padding-inline: var(--space-0-5);
-  }
-
-  /* Every cell at once cuts each word to its first letters. What is well and
-     what Tasks counts too give way, so that the rest can be read. */
-  .app-foot .op-status-strip__cell--running,
-  .app-foot .project-owner-health[data-state="healthy"],
-  .app-foot .op-status-strip__cell--runtime-health[data-state="ok"] {
-    display: none;
-  }
-}
-
+/* What can be pressed looks alike: quiet, until the pointer is on it. */
+.op-status-strip__tasks,
 button.op-status-strip__cell {
   appearance: none;
-  font: inherit;
-  color: inherit;
-  background: transparent;
+  height: 24px;
   margin: 0;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
   cursor: pointer;
 }
 
-.op-status-strip__cell:last-child {
-  margin-left: auto;
+.op-status-strip__tasks {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: var(--space-3);
 }
 
-.op-status-strip__label {
-  color: color-mix(in oklab, var(--color-status-strip-fg) 70%, transparent);
+.op-status-strip__tasks .op-status-strip__cell { overflow: hidden; position: relative; }
+
+:is(.op-status-strip__tasks, button.op-status-strip__cell, .foot-url__copy, .app-foot button.app-foot__version, .app-foot .app-version[role="button"]):hover {
+  background: var(--color-raised);
+  color: var(--color-text);
+}
+
+/* The bar cuts what stands out of it, so the ring is drawn inside. */
+.app-foot :is(button, [role="button"]):focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: -2px;
+}
+
+/* A long state gives way before the address does. */
+.op-status-strip__cell--issue-monitor { flex-shrink: 8; min-width: 7em; overflow: hidden; }
+
+.op-status-strip__label--spoken {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 
 .op-status-strip__value {
-  font-weight: 600;
+  color: var(--color-text);
   font-variant-numeric: tabular-nums;
   min-width: 0;
   overflow: hidden;
@@ -2378,20 +2362,22 @@ button.op-status-strip__cell {
   border-radius: 50%;
   background: var(--color-state-active);
   display: inline-block;
-  margin-right: var(--space-1);
+}
+
+.op-status-strip__cell--connection:not([data-connected="true"]) .op-status-strip__live-dot {
+  background: var(--color-state-blocked);
 }
 
 .op-status-strip__cell--running .op-status-strip__value {
   color: var(--color-state-active);
 }
 
-/* Issue #3884 AC-3 — RUNNING breakdown: "N inline" names the running agents
-   that live as inline terminals in the Issue window rather than in Agents.
-   Quieter than the value so the total still reads first. */
 .op-status-strip__sub {
+  flex-shrink: 4;
   margin-left: var(--space-1);
   font-variant-numeric: tabular-nums;
-  color: color-mix(in oklab, var(--color-state-active) 72%, var(--color-status-strip-fg));
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .op-status-strip__cell--idle .op-status-strip__value {
@@ -2408,13 +2394,8 @@ button.op-status-strip__cell {
   color: var(--color-state-blocked);
 }
 
-.op-status-strip__cell--runtime-health {
-  cursor: default;
-  position: relative;
-}
-
 .op-status-strip__cell--runtime-health .op-status-strip__value {
-  min-width: 8ch;
+  min-width: 6ch;
   text-align: right;
   white-space: nowrap;
 }
@@ -2473,6 +2454,42 @@ button.op-status-strip__cell {
   color: var(--color-state-blocked);
 }
 
+/* Issue #8516: what presses least gives way first on a narrow bar. The bar is
+   measured itself: the navigation and the version stand beside it. */
+@container status-strip (max-width: 1000px) {
+  .op-status-strip__cell--issue-monitor .op-status-strip__label { display: none; }
+}
+
+@container status-strip (max-width: 860px) {
+  .op-status-strip__cell--secondary,
+  .op-status-strip__usage {
+    display: none;
+  }
+}
+
+@container status-strip (max-width: 700px) {
+  .op-status-strip__sub { display: none; }
+  .op-status-strip__cell--runtime-health { flex-shrink: 1; }
+  .op-status-strip__cell--runtime-health .op-status-strip__value { min-width: 0; }
+}
+
+/* A phone shows its address itself (mock v4). Whether tasks start and the
+   connection are told here only when something is wrong. */
+@media (max-width: 860px) {
+  .foot-url,
+  .op-status-strip__cell--issue-monitor:not(.op-status-strip__cell--alert),
+  .op-status-strip__cell--connection[data-connected="true"] {
+    display: none;
+  }
+
+  .op-status-strip {
+    justify-content: space-between;
+    padding: 0 6px;
+  }
+
+  .op-status-strip__space { display: none; }
+}
+
 .op-runtime-health-detail {
   position: fixed;
   z-index: var(--z-popover);
@@ -2482,7 +2499,7 @@ button.op-status-strip__cell {
   max-height: 62vh;
   overflow: hidden;
   padding: var(--space-3);
-  background: var(--color-surface-elevated);
+  background: var(--color-raised);
   color: var(--color-text);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
@@ -2752,7 +2769,7 @@ button.op-runtime-health-detail__process {
 .surface-area {
   grid-area: surface;
   position: relative;
-  background: var(--color-surface);
+  background: var(--color-canvas);
 }
 
 /* ============================================================
@@ -2962,7 +2979,7 @@ button.op-runtime-health-detail__process {
 .op-hotkey-card {
   width: min(720px, 90vw);
   max-height: 80vh;
-  background: var(--color-surface-elevated);
+  background: var(--color-raised);
   border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-2);
@@ -2973,14 +2990,53 @@ button.op-runtime-health-detail__process {
   overflow: auto;
 }
 
-.op-hotkey-card__title {
+.op-hotkey-card__head {
   grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.op-hotkey-card__title {
   font-family: var(--font-display);
   font-weight: 600;
   letter-spacing: var(--tracking-normal);
   font-size: var(--type-lg);
-  margin: 0 0 var(--space-2) 0;
+  margin: 0;
   color: var(--color-display-fg);
+}
+
+/* The × of every sheet (components/SheetClose.jsx). */
+.sheet-close {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--color-text-muted);
+  cursor: pointer;
+}
+
+.sheet-close:hover:enabled { background: var(--color-neutral-soft); color: var(--color-text); }
+.sheet-close:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: -2px; }
+.sheet-close:disabled { opacity: 0.5; cursor: default; }
+
+.sheet-close svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+}
+
+@media (max-width: 860px) {
+  .sheet-close { width: 44px; height: 44px; margin: -7px; }
 }
 
 .op-hotkey-card__group {
@@ -3072,21 +3128,10 @@ kbd.op-kbd {
   background: color-mix(in oklab, var(--color-text) 24%, transparent);
 }
 
-:root[data-theme] .app-version {
-  background: var(--color-surface-elevated);
-  color: var(--color-text-muted);
-  border-color: var(--color-border);
-}
-
 /* SPEC-2780 — Release Notes window trigger affordance. The version badge
    doubles as a button so make the cursor + hover state reflect that. */
 .app-version[role="button"] {
   cursor: pointer;
-}
-:root[data-theme] .app-version[role="button"]:hover,
-:root[data-theme] .app-version[role="button"]:focus-visible {
-  color: var(--color-text);
-  border-color: var(--color-accent, var(--color-text-muted));
 }
 
 .op-global-window {
@@ -3227,11 +3272,12 @@ kbd.op-kbd {
 .release-notes-update-action {
   appearance: none;
   font-family: var(--font-body);
-  font-size: var(--type-xs);
-  font-weight: 600;
+  font-size: var(--type-caption);
+  font-weight: 500;
   letter-spacing: var(--tracking-normal);
-  padding: 6px 12px;
-  border-radius: var(--radius-md);
+  min-height: 30px;
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-sm);
   border: 1px solid var(--color-border-strong);
   background: var(--color-surface-elevated);
   color: var(--color-text);
@@ -3287,7 +3333,7 @@ kbd.op-kbd {
   padding: 24px 28px;
   border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-lg);
-  background: var(--color-surface-elevated);
+  background: var(--color-raised);
   color: var(--color-text);
   box-shadow: var(--shadow-2);
   font-family: var(--font-body);
@@ -3310,22 +3356,6 @@ kbd.op-kbd {
   justify-content: flex-end;
   gap: 8px;
   margin-top: 8px;
-}
-.release-notes-downgrade-confirm__cancel,
-.release-notes-downgrade-confirm__confirm {
-  appearance: none;
-  font-family: var(--font-body);
-  font-size: var(--type-sm);
-  font-weight: 600;
-  padding: 8px 14px;
-  border-radius: var(--radius-md);
-  cursor: pointer;
-  transition: background-color 0.2s, border-color 0.2s, color 0.2s;
-}
-.release-notes-downgrade-confirm__cancel:focus-visible,
-.release-notes-downgrade-confirm__confirm:focus-visible {
-  outline: 2px solid var(--color-focus-ring);
-  outline-offset: 2px;
 }
 .release-notes-downgrade-confirm__cancel {
   background: transparent;
@@ -3770,11 +3800,6 @@ kbd.op-kbd {
   height: 6px;
   border-radius: var(--radius-pill);
   background: var(--current-agent, var(--color-text-muted));
-}
-
-.wizard-button.is-compact {
-  padding: 3px 10px;
-  font-size: var(--type-xs);
 }
 
 /* Each Session row is a list element: label + meta on the left, its own
@@ -4274,6 +4299,17 @@ button.workspace-board-ref:focus-visible {
   background: color-mix(in oklab, var(--color-state-blocked) 22%, transparent);
   border-color: var(--color-state-blocked);
 }
+/* The last button of a confirmation, the one that does it, is filled. The small
+   ones in a row, which only lead to it, keep the tint. */
+:root[data-theme] .wizard-button.destructive:not(.is-compact, :disabled) {
+  background: var(--color-state-blocked);
+  color: var(--color-danger-button-fg);
+  border-color: var(--color-state-blocked);
+}
+:root[data-theme] .wizard-button.destructive:not(.is-compact, :disabled):hover {
+  background: var(--color-danger-button-bg-hover);
+  border-color: var(--color-danger-button-bg-hover);
+}
 
 /* SPEC-3038 US-5 — modal titles speak the Mission Control display voice so
    every dialog (Add window / Launch Agent / pickers / confirms) opens with
@@ -4327,13 +4363,6 @@ button.workspace-board-ref:focus-visible {
    surfaces.
    ============================================================ */
 
-:root[data-theme] .op-status-strip__cell:first-child::before,
-:root[data-theme] .op-status-strip__cell:last-child::after {
-  content: "";
-  position: absolute;
-  width: 0;
-}
-
 :root[data-theme] .wizard-title::before {
   content: "⌜ ";
   color: var(--color-border-strong);
@@ -4355,7 +4384,6 @@ button.workspace-board-ref:focus-visible {
    `outline-offset` so it does not get clipped by tight chrome.
    ============================================================ */
 
-:root[data-theme] .op-status-strip__cell:focus-visible,
 :root[data-theme] .op-drawer__close:focus-visible,
 :root[data-theme] .arrange-button:focus-visible,
 :root[data-theme] .wizard-button:focus-visible,
@@ -4440,31 +4468,6 @@ button.workspace-board-ref:focus-visible {
   color: inherit;
 }
 
-/* Mission-control blinking colons in the live clock */
-@keyframes op-strip-clock-blink {
-  0%, 60% { opacity: 1; }
-  70%, 100% { opacity: 0.35; }
-}
-
-:root[data-theme] .op-strip-clock__colon {
-  display: inline-block;
-  animation: op-strip-clock-blink var(--motion-pulse) ease-in-out infinite;
-  margin: 0 0.05em;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  :root[data-theme] .op-strip-clock__colon {
-    animation: none;
-    opacity: 1;
-  }
-}
-
-@media (forced-colors: active) {
-  :root[data-theme] .op-strip-clock__colon {
-    animation: none;
-  }
-}
-
 /* SPEC-2356 — universal focus ring on input/select/textarea elements
    without their own dedicated focus rule. Token-driven, never overrides
    surface-specific input rules that already use border-color. */
@@ -4483,47 +4486,9 @@ button.workspace-board-ref:focus-visible {
   }
 }
 
-/* SPEC-2356 — when error count > 0 the ERROR cell pulses subtly so the user
-   notices runtime failures. FR-039 (anshin) extends the same alert pulse to the
-   WAITING cell so "agents waiting for input" is just as loud as errors. The
-   animation is keyframed on opacity (no shadow / repaint cost) and disabled by
-   reduced-motion and forced-colors. */
-@keyframes op-status-strip-alert-pulse {
-  0%, 100% { opacity: 1; }
-  50%      { opacity: 0.55; }
-}
-
-:root[data-theme] .op-status-strip__cell--error.op-status-strip__cell--alert .op-status-strip__value,
-:root[data-theme] .op-status-strip__cell--waiting.op-status-strip__cell--alert .op-status-strip__value,
-:root[data-theme] .op-status-strip__cell--issue-monitor.op-status-strip__cell--alert .op-status-strip__value {
-  animation: op-status-strip-alert-pulse var(--motion-pulse) ease-in-out infinite;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  :root[data-theme] .op-status-strip__cell--error.op-status-strip__cell--alert .op-status-strip__value,
-  :root[data-theme] .op-status-strip__cell--waiting.op-status-strip__cell--alert .op-status-strip__value,
-  :root[data-theme] .op-status-strip__cell--issue-monitor.op-status-strip__cell--alert .op-status-strip__value {
-    animation: none;
-  }
-}
-
-@media (forced-colors: active) {
-  :root[data-theme] .op-status-strip__cell--error.op-status-strip__cell--alert .op-status-strip__value,
-  :root[data-theme] .op-status-strip__cell--waiting.op-status-strip__cell--alert .op-status-strip__value,
-  :root[data-theme] .op-status-strip__cell--issue-monitor.op-status-strip__cell--alert .op-status-strip__value {
-    animation: none;
-  }
-}
-
 /* SPEC-2356 — Status Strip "offline" state when WebSocket bridge is down.
-   The connection indicator dot shifts from active to blocked colour, the entire
-   strip dim slightly, and counter values slide back to muted because they
-   are no longer fresh. */
-:root[data-theme] .op-status-strip--offline .op-status-strip__live-dot {
-  background: var(--color-state-blocked);
-  animation: none;
-}
-
+   The entire strip dims slightly, and counter values slide back to muted
+   because they are no longer fresh. */
 :root[data-theme] .op-status-strip--offline {
   opacity: 0.85;
 }
@@ -4676,7 +4641,7 @@ button.workspace-board-ref:focus-visible {
   gap: var(--space-3);
   padding: var(--space-2) var(--space-3);
   border-bottom: 1px solid var(--color-border);
-  background: var(--color-surface);
+  background: var(--color-canvas);
 }
 
 .workspace-column-name {
@@ -5023,7 +4988,7 @@ button.workspace-board-ref:focus-visible {
   height: 100%;
   font-family: var(--font-body);
   color: var(--color-text);
-  background: var(--color-surface);
+  background: var(--color-canvas);
 }
 
 :root[data-theme] .settings-toolbar {
@@ -5033,7 +4998,7 @@ button.workspace-board-ref:focus-visible {
   gap: var(--space-4);
   padding: var(--space-3) var(--space-4);
   border-bottom: 1px solid var(--color-border);
-  background: var(--color-surface);
+  background: var(--color-canvas);
 }
 
 :root[data-theme] .settings-heading {
@@ -5682,11 +5647,22 @@ button.workspace-board-ref:focus-visible {
   flex-direction: column;
   align-items: center;
   gap: 10px;
+  box-sizing: border-box;
+  max-width: min(440px, calc(100vw - var(--space-8)));
   padding: 28px 36px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
-  background: var(--color-surface);
+  background: var(--color-raised);
   box-shadow: var(--shadow-2);
+  text-align: center;
+}
+
+.connection-overlay__steps {
+  margin: 0;
+  padding-left: var(--space-5);
+  color: var(--color-text-muted);
+  font-size: 12px;
+  text-align: left;
 }
 
 .connection-overlay__spinner {
@@ -5732,7 +5708,7 @@ button.workspace-board-ref:focus-visible {
   padding: var(--space-2) var(--space-4);
   border: 1px solid var(--color-state-needs-input);
   border-radius: var(--radius-md);
-  background: var(--color-surface-elevated);
+  background: var(--color-raised);
   color: var(--color-text);
   box-shadow: var(--shadow-2);
   font-size: var(--type-xs);
@@ -5894,7 +5870,7 @@ button.workspace-board-ref:focus-visible {
 .task-card { padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-surface-elevated); }
 
 /* Issue 7643 (SPEC 7007 T-025): Themes screen. */
-.project-themes { display: flex; flex-direction: column; width: 100%; height: 100%; min-width: 0; min-height: 0; overflow-y: auto; overflow-x: hidden; overflow-wrap: anywhere; gap: var(--space-3); padding: var(--space-4) var(--space-5); color: var(--color-text); background: var(--color-surface); font-family: var(--font-body); font-size: var(--type-sm); }
+.project-themes { display: flex; flex-direction: column; width: 100%; height: 100%; min-width: 0; min-height: 0; overflow-y: auto; overflow-x: hidden; overflow-wrap: anywhere; gap: var(--space-3); padding: var(--space-4) var(--space-5); color: var(--color-text); background: var(--color-canvas); font-family: var(--font-body); font-size: var(--type-sm); }
 .project-themes :focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
 .project-themes button { max-width: 100%; padding: var(--space-1) var(--space-2); border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); color: var(--color-text); background: var(--color-surface); font: inherit; cursor: pointer; }
 .project-themes button:hover { background: var(--color-surface-elevated); }
@@ -5991,7 +5967,7 @@ button.workspace-board-ref:focus-visible {
 }
 
 /* Issue 7648 (SPEC 7007 T-030): Execution environments screen. */
-.exec-env { display: flex; flex-direction: column; width: 100%; height: 100%; min-width: 0; min-height: 0; overflow-y: auto; overflow-x: hidden; overflow-wrap: anywhere; gap: var(--space-3); padding: var(--space-4) var(--space-5); color: var(--color-text); background: var(--color-surface); font-family: var(--font-body); font-size: var(--type-sm); }
+.exec-env { display: flex; flex-direction: column; width: 100%; height: 100%; min-width: 0; min-height: 0; overflow-y: auto; overflow-x: hidden; overflow-wrap: anywhere; gap: var(--space-3); padding: var(--space-4) var(--space-5); color: var(--color-text); background: var(--color-canvas); font-family: var(--font-body); font-size: var(--type-sm); }
 .exec-env :focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
 .exec-env button { max-width: 100%; padding: var(--space-1) var(--space-2); border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); color: var(--color-text); background: var(--color-surface); font: inherit; cursor: pointer; }
 .exec-env button:hover { background: var(--color-surface-elevated); }

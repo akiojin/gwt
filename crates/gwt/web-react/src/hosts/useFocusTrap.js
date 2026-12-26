@@ -1,7 +1,8 @@
 import { useLayoutEffect, useRef } from "react";
 import { createFocusTrap } from "./createFocusTrap.js";
 
-// `focusDialog` starts on the dialog itself instead of its first button.
+// `focusDialog` starts on the dialog itself instead of its first button,
+// which is not the × in its head.
 export function useFocusTrap(active, container = null, { focusDialog = Boolean(container) } = {}) {
   const ref = useRef(null);
   const previous = useRef(null);
@@ -18,7 +19,7 @@ export function useFocusTrap(active, container = null, { focusDialog = Boolean(c
     previous.current ??= doc.activeElement;
     const release = createFocusTrap(dialog, { document: doc });
     if (focusDialog) dialog.focus({ preventScroll: true });
-    else dialog.querySelector("button")?.focus();
+    else (dialog.querySelector("button:not([data-sheet-close])") ?? dialog).focus();
     return release;
   }, [active, container, focusDialog]);
   useLayoutEffect(() => giveBack, []);
