@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createComposerFiles, withoutFiles } from "../composer-files.js";
+import { createUiStateStore } from "../ui-state-store.js";
 
 const settle = () => new Promise(resolve => setTimeout(resolve));
 
@@ -15,22 +16,25 @@ test("a sent message shows its words and the names of its files", () => {
 });
 
 test("files are added as they are chosen, and one that failed says why and can be tried again", async () => {
-  let files = [], error = Object.assign(new Error("HTTP 413"), { status: 413 });
+  // The page keeps them in a state store, which takes plain data only.
+  const store = createUiStateStore({ files: [] });
+  let error = Object.assign(new Error("HTTP 413"), { status: 413 });
   const urls = { made: 0, createObjectURL() { return `blob:${++this.made}`; }, revoked: [], revokeObjectURL(url) { this.revoked.push(url); } };
-  const composer = createComposerFiles({ urls, read: () => files, write: (_id, update) => { files = update(files); },
+  const composer = createComposerFiles({ urls, read: () => store.read().files, write: (_id, update) => store.update(({ files }) => ({ files: update(files) })),
     upload: async file => { if (file.name === "big.zip" && error) throw error; return { upload_id: file.name }; } });
-  const shown = () => files.map(({ name, state, error: reason }) => [name, state, reason]);
-  assert.equal(composer.choose("s", [{ name: "a.png", type: "image/png" }, { name: "big.zip", type: "" }]), "");
-  assert.deepEqual(files.map(({ state, preview }) => [state, preview]), [["adding", "blob:1"], ["adding", null]]);
+  const shown = () => store.read().files.map(({ name, state, error: reason }) => [name, state, reason]);
+  assert.equal(composer.choose("s", [new File(["a"], "a.png", { type: "image/png" }), new File(["b"], "big.zip")]), "");
+  assert.deepEqual(store.read().files.map(({ state, preview }) => [state, preview]), [["adding", "blob:1"], ["adding", null]]);
   await settle();
   assert.deepEqual(shown(), [["a.png", "ready", ""], ["big.zip", "failed", "This file is too large."]]);
   error = null;
-  composer.retry("s", files[0].id);
-  composer.retry("s", files[1].id);
+  composer.retry("s", store.read().files[0].id);
+  composer.retry("s", store.read().files[1].id);
   await settle();
   assert.deepEqual(shown(), [["a.png", "ready", ""], ["big.zip", "ready", ""]]);
   assert.match(composer.choose("s", Array.from({ length: 15 }, () => ({ name: "x" }))), /up to 16/);
-  assert.equal(files.length, 2);
-  composer.drop("s", files[0].id);
-  assert.deepEqual([files.length, urls.revoked], [1, ["blob:1"]]);
+  assert.equal(store.read().files.length, 2);
+  composer.drop("s", store.read().files[0].id);
+  composer.sweep(store.read().files);
+  assert.deepEqual([store.read().files.length, urls.revoked], [1, ["blob:1"]]);
 });
