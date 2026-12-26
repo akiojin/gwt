@@ -658,12 +658,12 @@ async fn a_phone_that_cannot_be_saved_is_not_allowed() {
     let request_id = line.prove_pairing(&phone).await;
     stage.pairing("waiting").await;
 
-    // The window's answer counts after the panel's own reply.
+    // The window's answer counts after the panel's own reply, which has no
+    // list of phones to show while the store is refused.
     let allow = || {
-        stage
+        let _ = stage
             .pc
-            .panel(json!({"action": "approve", "request_id": request_id}))
-            .unwrap();
+            .panel(json!({"action": "approve", "request_id": request_id}));
     };
     let status = || stage.pc.panel(json!({"action": "status"})).unwrap();
     // Found out before anything changed: the phone goes on waiting.
