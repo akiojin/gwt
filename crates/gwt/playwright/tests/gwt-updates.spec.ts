@@ -15,6 +15,7 @@ const ENTRIES = [
   { version: "9.62.0", date: "2026-12-23", sections: [
     section("Features", ["Show the record and plan of each agent, with the reason it waits and what it needs next", "Split notifications by what they need"]),
     section("Bug Fixes", ["Resume a paused session"]),
+    section("Documentation", ["Describe the update history"]), section("Miscellaneous Tasks", ["Sort the build steps", "Name the test shards"]),
   ] },
   { version: "9.61.0", date: "2026-12-20", sections: [section("Bug Fixes", ["Keep the window while the event loop lives"])] },
   { version: "9.60.0", date: "2026-12-14", sections: [section("Features", ["Add a list of themes"])] },
@@ -76,6 +77,9 @@ test("the screen shows the update and its notes, and fits every width", async ({
   const newest = screen.locator('.gwt-updates__release[data-version="9.62.0"]');
   await expect(newest.getByRole("button", { expanded: true })).toBeVisible();
   await expect(newest).toContainText("Split notifications by what they need");
+  // What only the builders of gwt can notice is there, and folded.
+  await expect(newest.getByText("Changes for the people who build gwt")).toBeVisible();
+  await expect(newest.getByText("Name the test shards")).toBeHidden();
   // The corner notice would say the same thing twice.
   await expect(page.locator("#update-cta")).toBeHidden();
 
@@ -209,5 +213,24 @@ test("the history is read at every width, and going back asks first", async ({ p
   await dialog.getByRole("button", { name: "Confirm downgrade" }).click();
   expect(kinds("set_auto_apply_updates")).toMatchObject([{ enabled: false }]);
   expect(kinds("apply_update_to_version")).toMatchObject([{ version: "9.60.0" }]);
+  expect(errors).toEqual([]);
+});
+
+// SPEC installer-and-update FR-108 (AC-123).
+test("an installed update that waits for Windows says what to do", async ({ page }, info) => {
+  const theme = info.project.name.includes("light") ? "light" : "dark";
+  const { errors, host, screen } = await openProject(page, theme);
+  host.status = { ...host.status, awaiting_os_restart: "9.62.0" };
+  host.send({ kind: "update_settings", project_root: "/fixture", status: host.status });
+  await expect(screen.locator("[data-updates-status]")).toHaveText("9.62.0 is installed");
+  await expect(screen.locator("[data-updates-os-restart]")).toContainText("Restart Windows to start using 9.62.0.");
+  await expect(screen.locator("[data-updates-apply]")).toHaveCount(0);
+  for (const [width, height] of [[1440, 1000], [390, 844]]) {
+    await page.setViewportSize({ width, height });
+    expect(await screen.evaluate(node => node.scrollWidth - node.clientWidth), `nothing scrolls sideways at ${width}px`).toBeLessThanOrEqual(0);
+    const path = info.outputPath(`gwt-updates-os-restart-${width}.png`);
+    await page.screenshot({ path });
+    await info.attach(`gwt-updates-os-restart-${width}`, { path, contentType: "image/png" });
+  }
   expect(errors).toEqual([]);
 });

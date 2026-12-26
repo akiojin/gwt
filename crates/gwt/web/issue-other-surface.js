@@ -227,7 +227,14 @@ function cleanupBlockedLabel(workspace) {
     : "Cleanup unavailable";
 }
 
-function cleanupBlockedTitle(reason) {
+// Why a piece of work cannot be closed now, from gwt's code for it.
+export function closeBlockedText(reason) {
+  return reason === "remote_environment_unknown"
+    ? "gwt cannot tell whether an agent on another computer still works on it."
+    : "An agent still works on it. Stop the agent first.";
+}
+
+export function cleanupBlockedTitle(reason) {
   return reason === "live_process"
     ? "Clean Up unavailable while a process is still using this worktree."
     : "Clean Up unavailable while an agent is still using this worktree.";
@@ -879,7 +886,7 @@ function workView(work, remoteOnly, isPending) {
     lifecycle: remoteOnly ? null : lifecycleOf(work.lifecycle_state),
     proceed: id && work.discarded !== true && lifecycle !== "discarded" ? { pending: isPending(`continue:${id}`) } : null,
     close: id && !over && (work.manual_close_allowed || work.close_blocked_reason)
-      ? { blocked: work.manual_close_allowed ? "" : work.close_blocked_reason } : null,
+      ? { blocked: work.manual_close_allowed ? "" : closeBlockedText(work.close_blocked_reason) } : null,
     // Of each agent only the newest conversation.
     agents: shown.map(agent => {
       const sessions = Array.isArray(agent.sessions) ? agent.sessions : [];

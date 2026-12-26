@@ -557,6 +557,11 @@ impl BoardDiscussionStore {
         self.questions.iter().filter(|q| q.closing.is_none())
     }
 
+    /// Every question put to another person, closed ones included.
+    pub fn person_questions(&self) -> impl Iterator<Item = &BoardQuestion> {
+        self.questions.iter().filter(|q| q.person.is_some())
+    }
+
     pub fn open_disagreements(&self) -> impl Iterator<Item = &BoardDisagreement> {
         self.disagreements.iter().filter(|d| d.closing.is_none())
     }

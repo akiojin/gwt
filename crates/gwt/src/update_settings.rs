@@ -22,6 +22,10 @@ pub struct Status {
     /// SPEC release-notes-window FR-030: the downloaded release of this install.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub staged_update: Option<StagedUpdate>,
+    /// installer-and-update FR-108: the version that is installed and starts
+    /// once Windows restarts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub awaiting_os_restart: Option<String>,
     /// When gwt may update by itself.
     #[serde(default)]
     pub update_hours: UpdateHours,
@@ -142,6 +146,10 @@ pub struct StagedUpdate {
     pub applies_on_next_start: bool,
 }
 
+pub fn awaiting_os_restart() -> Option<String> {
+    gwt_core::update::update_awaiting_os_restart().map(|marker| marker.to_version)
+}
+
 /// What the pending manifest says about this executable. A payload another
 /// executable staged belongs to that install and is not reported here.
 pub fn staged_update() -> Option<StagedUpdate> {
@@ -191,6 +199,7 @@ pub fn status(project_root: &Path) -> io::Result<Status> {
         update_drain,
         last_apply_result: gwt_core::update::load_update_apply_result(),
         staged_update: staged_update(),
+        awaiting_os_restart: awaiting_os_restart(),
         update_hours: hours(),
         history: gwt_core::update::load_own_update_history(HISTORY_ROWS),
     })

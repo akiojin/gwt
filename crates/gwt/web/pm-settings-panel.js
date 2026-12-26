@@ -121,7 +121,8 @@ function pmStateOf(state) {
   if (state?.received === false) return { kind: "loading", text: "Loading Project Manager status…" };
   if (!state?.available) return { kind: "unavailable", text: "Project Manager unavailable for this project." };
   if (state.isRunning) return { kind: "running", text: "Running" };
-  const block = state.startBlock;
+  // The reason may be a whole sentence with its own full stop.
+  const block = state.startBlock && { ...state.startBlock, reason: String(state.startBlock.reason || "").replace(/\.$/, "") };
   if (block && !block.restartClearsIt) {
     return { kind: "blocked", text: `The Project Manager cannot start: ${block.reason}. `
       + `Restarting will not clear this. ${block.requiredOperation}` };
