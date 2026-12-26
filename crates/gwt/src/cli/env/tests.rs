@@ -975,32 +975,13 @@ fn pm_settings_operations_reach_loopback_http_through_the_production_env() {
     let discussion = OperationIntent {
         operation: "discussion.create".into(),
         params: json!({"title":"Coordination","body":"Board updates",
-            "category":"General","sync_board":true}),
+            "category":"General"}),
     };
     let approval = approve(&discussion);
     let (code, output) = run(&mut env, &discussion, &approval.id).unwrap();
     assert_eq!(code, 0);
     let discussion_result: Value = serde_json::from_str(&output).unwrap();
-    assert_eq!(
-        discussion_result["before"],
-        json!({"provider":"local","github_discussion":null})
-    );
-    assert_eq!(
-        discussion_result["after"]["board_binding"]["status"],
-        "bound"
-    );
-    let config = gwt_config::ProjectBoardConfig::load_from_work_dir(
-        &gwt_core::paths::gwt_repo_local_work_dir(repo.path()),
-    );
-    let binding = config.github_discussion.unwrap();
-    assert_eq!(
-        (
-            binding.owner.as_str(),
-            binding.repo.as_str(),
-            binding.number
-        ),
-        ("akiojin", "gwt", 17)
-    );
+    assert_eq!(discussion_result["after"]["discussion"]["number"], 17);
 
     // Issue #8617: repository administration never reaches GitHub from here,
     // not even with a recorded approval, and leaves that approval unused.

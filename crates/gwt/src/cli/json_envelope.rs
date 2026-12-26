@@ -1527,7 +1527,6 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         | "actions.release_policy.rollback"
         | "actions.diagnostic.policy.add"
         | "actions.diagnostic.policy.rollback"
-        | "board.config.set"
         | "repository.required_checks.update"
         | "repository.settings.set"
         | "repository.branch_protection.update"

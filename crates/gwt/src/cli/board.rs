@@ -150,10 +150,10 @@ pub(super) fn run<E: CliEnv>(
                     }
                     serde_json::to_string_pretty(&report)
                 }
-                None => serde_json::to_string_pretty(
-                    &crate::board_discussion_sync::sync_now(env.repo_path())
-                        .map_err(|error| io_as_spec_ops_error(io::Error::other(error)))?,
-                ),
+                None => serde_json::to_string_pretty(&serde_json::json!({
+                    "status": "disabled",
+                    "message": "The Board stays on this computer. The user can share it in gwt's settings.",
+                })),
             };
             out.push_str(&rendered.map_err(|error| io_as_spec_ops_error(io::Error::other(error)))?);
             out.push('\n');

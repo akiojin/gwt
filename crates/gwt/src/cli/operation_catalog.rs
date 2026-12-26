@@ -134,7 +134,6 @@ pub const OPERATIONS: &[Operation] = &[
     op("agent.tool.auto_update.set", &[], Change, Machine, &["enabled"]),
     op("agent.tool.list", &[], Read, Machine, &[]),
     op("agent.tool.maintain", &[], Change, Machine, &["agent_id", "action"]),
-    op("board.config.set", &[], Change, Project, &[]),
     op("board.config.show", &["board.config-show"], Read, Project, &[]),
     op("board.post", &[], Change, Project, &["body", "kind"]),
     op("board.show", &[], Read, Project, &[]),

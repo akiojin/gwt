@@ -503,7 +503,6 @@ impl AppRuntime {
             resolved_channel: None,
             signed_in: false,
             message,
-            discussion: gwt::board_discussion_sync::view(path),
         }
     }
 
