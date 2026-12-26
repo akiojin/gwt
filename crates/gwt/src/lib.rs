@@ -48,6 +48,7 @@ mod environment_choice;
 pub mod error_report;
 pub mod execution_environments;
 pub mod first_run_setup;
+pub mod follow_up_task;
 pub mod github_apps;
 pub mod gui_single_instance;
 mod gwtctl;

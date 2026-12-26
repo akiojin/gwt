@@ -1230,6 +1230,7 @@ enum WorktreeFormProjection {
 
 mod execution_environments;
 mod finished_work;
+mod follow_up_task;
 mod issue_monitor_delivery_ack;
 mod issue_monitor_list;
 mod issue_monitor_profiles;
@@ -12317,6 +12318,7 @@ impl AppRuntime {
             | FrontendEvent::LoadSessionWork { .. }
             | FrontendEvent::LoadTaskNotes { .. }
             | FrontendEvent::StopTask { .. }
+            | FrontendEvent::AddFollowUpTask { .. }
             | FrontendEvent::ContinueSession { .. }
             | FrontendEvent::OpenActiveWorkLaunchWizard { .. }
             | FrontendEvent::RunWorkspaceCleanup { .. }
@@ -13759,6 +13761,11 @@ impl AppRuntime {
                 request_id,
                 issue_number,
             } => self.load_task_notes_events(context, client_id, request_id, issue_number),
+            FrontendEvent::AddFollowUpTask {
+                request_id,
+                issue_number,
+                text,
+            } => self.add_follow_up_task_events(context, client_id, request_id, issue_number, text),
             FrontendEvent::StopTask {
                 request_id,
                 issue_number,
