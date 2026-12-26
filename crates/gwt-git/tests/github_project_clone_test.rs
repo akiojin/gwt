@@ -132,6 +132,18 @@ fn clone_project_as_nested_bare_creates_workspace_home_without_default_worktree(
     assert_eq!(config.migrated_from, None);
 }
 
+/// A new computer has no folder for projects yet.
+#[test]
+fn clone_project_as_nested_bare_makes_the_folder_for_projects() {
+    let (_remote_temp, remote) = remote_repo("main", true);
+    let home = tempfile::tempdir().expect("home tempdir");
+    let parent = home.path().join("Workspace");
+
+    let outcome = clone_project_as_nested_bare(remote.to_str().unwrap(), &parent).expect("clone");
+
+    assert_eq!(outcome.workspace_home, parent.join("sample"));
+}
+
 #[test]
 fn clone_project_as_nested_bare_uses_default_branch_without_creating_develop() {
     // workspace-initialization FR-060 / FR-061 (AC-043). The hook proves that

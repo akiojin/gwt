@@ -283,7 +283,7 @@ impl AppRuntime {
                 }
                 let id = combined_window_id(&tab.id, &window.id);
                 let status = self.window_status(&id).unwrap_or(window.status);
-                if window.is_pm {
+                if self.window_is_pm(&tab.project_root, &id, window) {
                     pm_error |= status == WindowProcessStatus::Error;
                     continue;
                 }

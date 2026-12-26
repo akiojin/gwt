@@ -7082,6 +7082,9 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
   min-height: 0;
   margin: 0 auto;
 }
+/* The body of a project page is no flex column. Without a height the talk
+   grew past the screen and took the message box with it. */
+.split-pane__body .gwt-home { height: 100%; }
 
 .gwt-home__head {
   display: flex;
