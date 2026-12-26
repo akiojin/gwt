@@ -416,7 +416,7 @@ test.describe("Surface rail", () => {
     const frameResults = [];
     for (const suspended of [false, true]) {
       const result = await page.evaluate(async suspended => {
-        const host = document.getElementById("split-surfaces")!;
+        const host = document.querySelector<HTMLElement>(".split-pane")!;
         const before = host.dataset.catalogVersion;
         const originalFrame = window.requestAnimationFrame;
         let renders = 0;

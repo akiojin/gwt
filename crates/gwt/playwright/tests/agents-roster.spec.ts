@@ -332,7 +332,7 @@ test.describe("Agents approved baseline", () => {
       rosterModel.update(() => ({ members: [] }));
       activityModel.update(() => ({ agents: [], count: null }));
       windowCatalogModel.update(() => ({ catalog: { appState: {} } }));
-      return { missing, measured, retained, children: panel.childElementCount, pending: frames.size,
+      return { missing, measured, retained, children: surface.element.childElementCount, pending: frames.size,
         stats: surface.element.querySelectorAll(".roster-stats").length };
     });
     expect(result).toEqual({ missing: Array(4).fill("Not measured"), measured: ["3", "0", "2h", "5K"],

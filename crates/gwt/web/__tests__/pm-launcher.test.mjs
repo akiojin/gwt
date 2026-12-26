@@ -14,6 +14,7 @@ import { dirname, resolve } from "node:path";
 import { parseHTML } from "linkedom";
 
 import { shouldShowWindowWorktreeBadge } from "../window-worktree-form.js";
+import { createFooterInfo } from "../footer-info.js";
 import { createUiStateStore } from "../ui-state-store.js";
 import { projectManagerState } from "../pm-settings-panel.js";
 
@@ -160,7 +161,9 @@ test("FR-020: PM ウィンドウは左アクセント帯と塗り badge で識�
 });
 
 test("FR-021: PM starts absent in the shared footer", () => {
-  assert.equal(doc().getElementById("app-foot-pm").dataset.pmState, "absent");
+  const document = doc();
+  createFooterInfo({ document });
+  assert.equal(document.getElementById("app-foot-pm").dataset.pmState, "absent");
 });
 
 test("#3812 AC-5: paused autonomy remains separate from PM residency", () => {
@@ -168,7 +171,7 @@ test("#3812 AC-5: paused autonomy remains separate from PM residency", () => {
   const start = appJs.indexOf("      const pmLauncherModel = createUiStateStore(");
   const end = appJs.indexOf("      // A task opens on its own screen", start);
   assert.ok(start >= 0 && end > start);
-  const { update, setPaused, setStatus } = new Function("document", "createUiStateStore", "isWindowWithinViewport", "projectManagerState", `
+  const { update, setPaused, setStatus } = new Function("footerInfo", "createUiStateStore", "isWindowWithinViewport", "projectManagerState", `
     let pmWindowId = null;
     const readPmWindowState = () => ({ windows: {} });
     const applyPmDecisions = () => {};
@@ -179,7 +182,7 @@ test("#3812 AC-5: paused autonomy remains separate from PM residency", () => {
       setPaused: paused => pmLauncherModel.update(state => ({ ...state, paused })),
       setStatus: pmStatus => pmLauncherModel.update(state => ({ ...state, projectStatus: projectManagerState(pmStatus) })),
     };
-  `)(document, createUiStateStore, () => true, projectManagerState);
+  `)(createFooterInfo({ document }), createUiStateStore, () => true, projectManagerState);
   const entry = document.getElementById("app-foot-pm");
 
   setPaused(true);

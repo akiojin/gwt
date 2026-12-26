@@ -168,7 +168,8 @@ root_js_modules! {
     // SPEC-3015 — window runtime state normalization extracted from app.js.
     "window-runtime-state.js" => "normalizeWindowRuntimeState",
     // SPEC-6943 — the name, state and controls above a workspace window.
-    "window-header.js" => "createWindowHeader",
+    "workspace-window.js" => "createWorkspaceWindow",
+    "footer-info.js" => "createFooterInfo",
     // SPEC-3245 — semantic worktree form presentation of the window header.
     "window-worktree-form.js" => "windowWorktreeForm",
     // SPEC-3064 Phase 3 (E1) — provider usage & rate limits surface

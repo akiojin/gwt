@@ -551,11 +551,11 @@ body {
   line-height: 1.4;
   overflow-wrap: anywhere;
 }
-.workspace-window:not([hidden]):has(> .react-island > .window-reason) {
+.workspace-window:not([hidden]):has(> .window-reason) {
   display: flex;
   flex-direction: column;
 }
-.workspace-window:has(> .react-island > .window-reason) > .window-body {
+.workspace-window:has(> .window-reason) > .window-body {
   position: relative;
   top: auto;
   bottom: auto;
@@ -869,8 +869,7 @@ body {
 .index-search-root,
 .profile-root,
 .workspace-kanban-root,
-.workspace-overview-root,
-.mock-root {
+.workspace-overview-root {
   position: absolute;
   inset: 0;
   display: flex;
@@ -1267,8 +1266,7 @@ body {
   background: var(--color-surface-elevated);
 }
 
-.knowledge-heading,
-.mock-heading {
+.knowledge-heading {
   min-width: 0;
   font-family: var(--font-display);
   font-size: var(--type-xs);
@@ -1279,9 +1277,6 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-
-/* `.mock-scroll` is now layered on top of `.workspace-scroll` via an additive
-   class name. */
 
 .knowledge-search {
   width: min(320px, 100%);
@@ -4345,41 +4340,6 @@ summary.profile-group-title:focus-visible {
 }
 
 /* Empty states share `.workspace-empty-state` through additive class names. */
-
-.mock-section {
-  padding: 12px;
-  border-bottom: 1px solid var(--color-border);
-}
-
-.mock-label {
-  margin-bottom: 8px;
-  font-family: var(--font-display);
-  font-size: var(--type-xs);
-  font-weight: 600;
-  letter-spacing: var(--tracking-normal);
-  color: var(--color-text-muted);
-}
-
-.mock-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  min-height: 32px;
-  font-family: var(--font-body);
-  font-size: var(--type-sm);
-  color: var(--color-text);
-}
-
-.mock-chip {
-  padding: 4px 8px;
-  border-radius: var(--radius-pill);
-  background: color-mix(in oklab, var(--agent-codex) 18%, transparent);
-  color: var(--agent-codex);
-  font-family: var(--font-mono);
-  font-size: var(--type-xs);
-  letter-spacing: var(--tracking-mono);
-}
 
 /* SPEC-2008 FR-035: shared modal frame primitives. Surface modals
    (preset, branch-cleanup, launch wizard) compose `.modal-backdrop` +

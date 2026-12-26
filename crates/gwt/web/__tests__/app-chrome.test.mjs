@@ -5,6 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { createFooterInfo } from "../footer-info.js";
 import { parseHTML } from "linkedom";
 
 import { createAppChrome } from "../app-chrome.js";
@@ -335,8 +336,17 @@ test("AC-4: the project page moves the old top-bar entries into the shared heade
   const footer = document.querySelector("footer.app-foot");
   assert.equal(document.querySelectorAll(".project-shell > footer").length, 1);
   assert.equal(footer.firstElementChild.id, "app-foot-strip");
+  const pressed = [];
+  const info = createFooterInfo({ document, onVersion: () => pressed.push("version") });
   assert.deepEqual([...footer.querySelector(".app-foot__info").children].map(node => node.id), ["app-version", "update-check", "app-foot-pm"]);
   assert.equal(header.querySelector("#app-version"), null, "the version lives in the footer only");
+  const version = document.getElementById("app-version");
+  assert.equal(version.hidden, true, "a version that has not arrived shows nothing");
+  info.setVersion("v9.9.9 -> v9.9.10");
+  assert.deepEqual([version.hidden, version.textContent, version.title], [false, "v9.9.9 -> v9.9.10", "v9.9.9 -> v9.9.10"]);
+  version.click();
+  for (const key of ["Enter", " ", "a"]) version.dispatchEvent(Object.assign(new document.defaultView.Event("keydown", { bubbles: true, cancelable: true }), { key }));
+  assert.equal(pressed.length, 3, "a click, Enter and Space open the release notes");
 });
 
 test("AC-3: the header is one row that scrolls sideways when it must", async () => {

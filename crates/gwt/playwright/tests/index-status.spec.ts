@@ -1135,7 +1135,7 @@ async function openIndexHealthPanel(page, createWindow = true, live = false) {
   });
 
   const root = page.locator(live
-    ? ".workspace-window.surface-index.focused .index-search-root"
+    ? ".split-pane .workspace-window.surface-index .index-search-root"
     : ".index-search-root").first();
   await expect(root).toBeVisible({ timeout: 10_000 });
   await showIndexHealth(root);
