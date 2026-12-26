@@ -88,6 +88,20 @@ test("the details hold what the card leaves out, and a card without a recommenda
   assert.deepEqual(labels("b"), ["Impact", "Waiting"]);
 });
 
+// SPEC decision-queue FR-031 (AC-020).
+test("what speaks against the recommendation and what is unknown stand on the card", async () => {
+  const both = { against: "Two people use the old place.", unknowns: "None found." };
+  const { card, find, press } = await page({ decisions: [question("list", both), question("older")],
+    withdrawn: [question("gone", { ...both, withdrawal: { gone: "pr_merged", subject: "PR #9", reason: "It went in.", withdrawn_at: at(60) } })] });
+  const rows = node => [...node.querySelectorAll(".need-facts > div")].map(row => [...row.children].map(part => part.textContent));
+  const said = [["Speaks against it", both.against], ["Still unknown", both.unknowns]];
+  assert.deepEqual(rows(card("list")), said, "without opening the details");
+  assert.deepEqual(rows(card("older")), [], "a card from before says nothing it was not told");
+  const back = find('[data-need-taken-back="gone"]');
+  await press(back.querySelector("button"));
+  assert.deepEqual(rows(back).slice(-2), said);
+});
+
 test("a change the PM already made stands apart, with keep and undo", async () => {
   const { find, press, last } = await page({ decisions: [question("list"), undoCard] });
   const changed = find('[data-needs="changed"]');

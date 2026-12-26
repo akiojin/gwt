@@ -541,8 +541,13 @@ Hard limits, no exceptions:
   outcome of each choice and a brief reason for the recommendation.
 - Register it with `decision.register`: `kind` (`product` or `scope`),
   `target`, `question`, `materials`, `options`, `option_effects` (what each
-  choice changes, in the same order), `recommendation` and `reason`, and
-  `issue` when it belongs to one. Home shows it as a card with one button per
+  choice changes, in the same order), `recommendation` and `reason`,
+  `against`, `unknowns`, and `issue` when it belongs to one. `against` is
+  what speaks against your own recommendation, `unknowns` what nobody has
+  checked or can know yet. Look for both before you ask; when you found
+  nothing, write that you looked and found nothing. A registration without
+  them is refused. When `materials` can name no ground at all, do not raise
+  the question: find out first. Home shows it as a card with one button per
   choice, and the answer comes back into this conversation by itself. Never
   open the provider's own choice screen: it shows only inside this terminal,
   where the user may not look, and gwt refuses it.
@@ -776,6 +781,8 @@ Use this wire through the existing operation; do not attach legacy `body`,
   2-4 `options`. Put the recommended option first and explain each outcome in
   its option text. Reports display numbered options; the user can reply with
   the option number or an `Other` free-text answer in the execution log.
+  A decision packet has no place for what speaks against the recommendation
+  or is still unknown, so ask the user with `decision.register` instead.
 - Preserve complete supporting detail in `details` and `refs`; never truncate
   evidence to fit the summary. Bounds are 1-32 events, 64 KiB details per event,
   at most 16 single-line refs of 2 KiB each, and 256 KiB for the submission.
@@ -4430,6 +4437,8 @@ mod tests {
                 "one line explaining the outcome of each choice",
                 "`Other` free-text answer",
                 "Register it with `decision.register`",
+                "`against` is what speaks against your own recommendation",
+                "write that you looked and found nothing",
                 "Home shows it as a card with one button per choice",
                 "Never open the provider's own choice screen",
                 "numbered choices",

@@ -23,6 +23,12 @@ export function optionOf(text, index, item) {
 const facts = rows => rows.filter(([, value]) => value).map(([label, value]) => ({ label, value }));
 const recommendation = item => item.recommendation
   && [item.recommendation, item.reason].filter(Boolean).join(". ");
+// What the asker holds against its own recommendation and does not know yet
+// (decision-queue FR-031). It stands on the card, not behind Details.
+const balanceOf = item => [
+  ["Speaks against it", item.against],
+  ["Still unknown", item.unknowns],
+];
 
 export function cardOf({ id, issue, item, project, projectKey, status, error }) {
   const changed = item.target.startsWith("pm-operation:");
@@ -32,6 +38,7 @@ export function cardOf({ id, issue, item, project, projectKey, status, error }) 
     id, issue, project, projectKey, question: item.question, createdAt: item.createdAt, deferred: item.deferred, status, error, lead,
     kind: changed ? "Changed first" : item.confirms ? "Approval" : "Decision",
     changed,
+    balance: facts(balanceOf(item)),
     options: (item.options || []).map((option, index) => optionOf(option, index, item)),
     facts: facts([
       ["What happened", happened === lead ? null : happened],
@@ -55,6 +62,7 @@ function takenBackRow(item) {
     ["No longer true", GONE[gone]?.(subject) ?? subject],
     ["What was asked", item.materials === item.question ? null : item.materials],
     ["Options", item.options?.join(" / ")],
+    ...balanceOf(item),
   ]) };
 }
 

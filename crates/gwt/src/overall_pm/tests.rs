@@ -305,6 +305,8 @@ fn home_shows_the_question_the_overall_pm_asked_itself() {
             materials: Some("Both are ready.".into()),
             options: vec!["a".into(), "b".into()],
             recommendation: Some("a".into()),
+            against: Some("None found".into()),
+            unknowns: Some("None".into()),
             session_id: Some(PM.into()),
             from_pm: true,
             ..Default::default()
