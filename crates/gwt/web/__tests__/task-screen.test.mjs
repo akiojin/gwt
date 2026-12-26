@@ -23,7 +23,7 @@ function page({ windows = [agentWindow("w1")], launches = [], inbox = {}, answer
     sources: [model],
     send: message => { sent.push(message); return answer; },
     openTerminal: request => { terminals.push(request); return () => calls.push(`back ${request.id}`); },
-    onStop: (...args) => calls.push(["stop", ...args]), onOpen: () => calls.push("open"), onOpenIssue: number => calls.push(`issue ${number}`), onOpenTheme: number => calls.push(`theme ${number}`), onBack: () => calls.push("list"),
+    onStop: (...args) => calls.push(["stop", ...args]), onOpen: () => calls.push("open"), onOpenIssue: number => calls.push(`issue ${number}`), onOpenTheme: number => calls.push(`theme ${number}`), onBack: () => calls.push("list"), onAskPm: text => calls.push(`pm ${text}`),
   });
   const host = document.createElement("section");
   document.body.appendChild(host);
@@ -151,6 +151,9 @@ test("the question a task waits with is answered under its conversation", () => 
   notes({ question, error: "The messages could not be read." });
   assert.match(box().textContent, /Which tab comes first\?/);
   assert.match(box().querySelector('[data-home-option="1"]').textContent, /Recommended/);
+  at.click("[data-need-ask]");
+  assert.equal(at.calls.at(-1), "pm About “Which tab comes first?” (#7): ", "the PM can be asked first, and nothing is sent");
+  assert.deepEqual(asked(), []);
   at.click('[data-home-option="1"]');
   const { request_id, ...sent } = asked()[0];
   assert.deepEqual(sent, { kind: "answer_decision", id: "p", decision_id: "d1", answer: "2. Logs" });

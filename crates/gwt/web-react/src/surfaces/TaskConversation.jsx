@@ -314,7 +314,7 @@ function Question({ question, actions }) {
     <section className="task-talk__question" data-question={question.id} aria-label="Waiting for your answer">
       <h2>Waiting for your answer</h2>
       <p className="task-talk__plain">{question.question}</p>
-      <Answer key={question.id} card={question} busy={question.busy} actions={actions} />
+      <Answer key={question.id} card={question} busy={question.busy} onAsk={actions.askPmAbout ? () => actions.askPmAbout(question) : null} actions={actions} />
     </section>
   );
 }

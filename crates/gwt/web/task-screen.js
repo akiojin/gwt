@@ -12,8 +12,9 @@ import { createDetachedIslandContainer, mountIsland, placeIslandContainer, remov
 // `read` gives the page's own state as `taskOf` needs it. `openTerminal` puts an
 // agent's terminal into an element and returns how to give it back, and
 // `terminalActions` copies from it, attaches files to it and sends it keys.
+// `onAskPm` opens the PM's conversation with a text to go on with, not sent yet.
 // `project` is the page's own key: a decision is answered in its queue.
-export function createTaskScreen({ document, read, project, sources = [], send, openTerminal, terminalActions, onStop, onOpen, onOpenIssue, onOpenTheme, onBack, upload = uploadAttachmentFile }) {
+export function createTaskScreen({ document, read, project, sources = [], send, openTerminal, terminalActions, onStop, onOpen, onOpenIssue, onOpenTheme, onAskPm, onBack, upload = uploadAttachmentFile }) {
   const element = createDetachedIslandContainer(document);
   const place = createUiStateStore({ number: null, loneWindow: null, title: "", shown: false });
   const talk = createTaskConversation({
@@ -27,6 +28,7 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
   const props = { store: talk.store, actions: { ...talk.actions, ...terminalActions,
     replyTo: (noteId, text) => answers.reply(place.read().number, noteId, text),
     reportCheck: (check, works, note) => answers.reportCheck(place.read().number, check, works, note),
+    askPmAbout: onAskPm && (question => onAskPm(`About “${question.question}”${place.read().number ? ` (#${place.read().number})` : ""}: `)),
     readTokens, openIssue: () => onOpenIssue(place.read().number), openTask: onOpenIssue, openTheme: onOpenTheme }, openTerminal, onBack };
   let island = null, drawn = null, wanted = null, onTerminal = false;
   let drafted = null;

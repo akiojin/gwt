@@ -5777,6 +5777,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         onOpen: () => { requestAgentRoster(); projectThemes.loadHierarchy(); },
         onOpenIssue: issue => runIssueWindowHeaderAction("open-issue", { linked_issue_number: issue }),
         onOpenTheme: number => { openSurface("themes"); projectThemes.openTheme(number); },
+        onAskPm: projectChat && (text => projectChat.continueDraft(text)),
         onBack: () => openTasks(),
       });
       // A question that was asked or answered changes how many wait.
