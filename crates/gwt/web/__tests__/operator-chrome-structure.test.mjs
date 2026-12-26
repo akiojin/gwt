@@ -16,6 +16,7 @@ const { document } = shownPage();
 const operatorShellSource = readFileSync(resolve(here, "../operator-shell.js"), "utf8");
 const statusStripSource = readFileSync(resolve(here, "../../web-react/src/surfaces/StatusStrip.jsx"), "utf8");
 const appSource = readFileSync(resolve(here, "../app.js"), "utf8");
+const toastHostSource = readFileSync(resolve(here, "../toast-host.js"), "utf8");
 const runtimeCpuUnitsPattern =
   /aggregate CPU.*logical-core-normalized host share.*process rows.*1 core\s*=\s*100%/i;
 // Issue #3365 — the renderWorkspace key/skip lifecycle lives in this module.
@@ -498,7 +499,7 @@ test("Update CTA and alerts share one fixed bottom-right layout host", () => {
   );
   assert.match(updateCtaSource, /getElementById\(["']operator-notice-stack["']\)/);
   assert.match(appSource, /getElementById\(["']operator-notice-stack["']\)/);
-  assert.match(appSource, /alertsToasts\.mount\(/);
+  assert.match(toastHostSource, /stack\.mount\(parent\)/);
 
   const hostBlock = inlineStyle.match(/\.operator-notice-stack\s*\{[^}]*\}/)?.[0];
   assert.ok(hostBlock, "expected operator notice stack CSS");
@@ -1909,8 +1910,8 @@ test("FR-040 (安心): the corner cards drop their motion when the person asks f
 
 test("FR-040 refinement: toasts stack newest-on-top, share a fixed width", () => {
   // Newest toast on top + collapse-on-close are owned by the shared region.
-  assert.match(appSource, /newestOnTop:\s*true/, "alerts stack puts the freshest on top");
-  assert.match(appSource, /animateDismiss:\s*true/, "alerts stack collapses on close");
+  assert.match(toastHostSource, /newestOnTop:\s*true/, "alerts stack puts the freshest on top");
+  assert.match(toastHostSource, /animateDismiss:\s*true/, "alerts stack collapses on close");
   // Fixed width (not content-sized) so toasts line up.
   assert.match(
     inlineStyle,

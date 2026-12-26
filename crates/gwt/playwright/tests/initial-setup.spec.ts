@@ -263,6 +263,9 @@ test.describe("Opening a project", () => {
     }
     await page.setViewportSize(size);
     await open.getByRole("button", { name: "Start" }).click();
+    // FR-050.
+    await expect(open.locator('[data-open-steps] [aria-current="step"]')).toContainText("Copy the repository to this computer");
+    await picture(page, info, "open-starting");
     const started = await page.evaluate(() => (window as any).__sent.findLast((message: any) => message.kind === "clone_project_start"));
     expect(started.accounts).toEqual(["claude", "claude-2"]);
     expect(started.base_branch).toBe("release/next");

@@ -6818,7 +6818,7 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 .gwt-initial__card .gwt-open__steps { margin-block: var(--space-4) var(--space-1); }
 .gwt-open__steps [data-state="next"] { color: var(--color-text-muted); }
 .gwt-open__steps [data-state="done"] .task-mark { color: var(--color-state-done); }
-.gwt-open__list-title { margin: var(--space-4) 0 var(--space-2); color: var(--color-text-muted); font-size: var(--type-xs); font-weight: 600; }
+.gwt-initial__card .gwt-open__list-title { margin: var(--space-4) 0 var(--space-2); color: var(--color-text-muted); font-size: var(--type-xs); font-weight: 600; }
 .gwt-open__result span { color: var(--color-text-muted); font-size: var(--type-xs); }
 :is(.gwt-open__sources button, .gwt-open__result, .gwt-open__facts summary):focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: -2px; }
 .gwt-initial__text span[data-mono] { font-family: var(--font-mono); }

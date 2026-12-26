@@ -189,24 +189,25 @@ fn search_github_repositories(
     };
     let hub = gwt_core::process_console::global();
     let limit_str = limit.to_string();
+    // The GitHub API lists what the person can open, the last changed first.
+    let args: &[&str] = if own {
+        &["api", "user/repos?sort=pushed&per_page=100"]
+    } else {
+        &[
+            "search",
+            "repos",
+            trimmed,
+            "--json",
+            "fullName,description,url,defaultBranch,visibility,updatedAt",
+            "--limit",
+            limit_str.as_str(),
+        ]
+    };
     let output = gwt_core::process_console::spawn_logged_blocking_with_deadline(
         &hub,
         gwt_core::process_console::ProcessKind::Gh,
         "gh",
-        // The GitHub API lists what the person can open, the last changed first.
-        if own {
-            &["api", "user/repos?sort=pushed&per_page=100"]
-        } else {
-            &[
-                "search",
-                "repos",
-                trimmed,
-                "--json",
-                "fullName,description,url,defaultBranch,visibility,updatedAt",
-                "--limit",
-                limit_str.as_str(),
-            ]
-        },
+        args,
         gwt_core::process_console::SpawnOptions::new(name),
         Instant::now() + Duration::from_secs(15),
     )
