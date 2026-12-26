@@ -173,6 +173,37 @@ const computer = {
   pm: { saved: true, entries: [{ environment_id: "codex" }, { environment_id: "claude" }] },
 };
 
+// workspace-initialization FR-066 and AC-050.
+test("another branch to start from is looked at before the project opens on it", () => {
+  const { document, find, last, type, answer, socket, press } = fixture();
+  const branches = ["develop", "main", "release/next"];
+  type("library");
+  socket.deliver({ kind: "github_repository_search_results", query: "library", repositories: [{ full_name: "example/library-desk" }] });
+  press("[data-open-results] button");
+  answer({ ...found, base_branch: "develop", branches }, { clone_parent: "/home/dev/Workspace" });
+  const pick = () => find("[data-open-base]"), shown = () => pick().value, choose = name => {
+    const options = [...pick().querySelectorAll("option")];
+    for (const option of options) option.selected = false;
+    options.find(option => option.textContent === name).selected = true;
+    pick().dispatchEvent(new document.defaultView.Event("change", { bubbles: true }));
+  };
+  assert.deepEqual([...pick().querySelectorAll("option")].map(option => option.textContent), branches);
+  choose("release/next");
+  assert.equal(last("inspect_project").base_branch, "release/next");
+  assert.equal(pick().disabled, true);
+  assert.equal(find("[data-open-start]").disabled, true, "nothing starts before the answer");
+  answer(undefined, { error: "This repository has no branch named release/next." });
+  assert.match(find("[data-open-error]").textContent, /no branch named release\/next/);
+  assert.equal(shown(), "develop", "what was there stays");
+
+  choose("main");
+  answer({ ...found, base_branch: "main", branches });
+  assert.equal(Boolean(find("[data-open-error]")), false);
+  assert.equal(shown(), "main");
+  press("[data-open-start]");
+  assert.equal(last("clone_project_start").base_branch, "main");
+});
+
 test("the accounts a project uses are chosen before it opens", () => {
   const { find, last, type, answer, socket, press } = fixture("?view=open&from=folder");
   assert.ok(last("get_execution_environments"));

@@ -3088,7 +3088,7 @@ They work only from the registered PM session. Read `status` in the reply:
   for the user in their language:
   `pm.theme.delete {number}`, `pm.loop_interval.set {loop_interval_secs}`,
   `project.clone {url, parent_path}`, `project.environment_set.set {name}`,
-  `project.mark.set {mark}`,
+  `project.mark.set {mark}`, `project.base_branch.set {branch}` (`null` = automatic),
   `agent.tool.maintain {agent_id, action}`,
   `agent.tool.auto_update.set {enabled}`, `agent.custom.delete {agent_id}`,
   `agent.backend.delete {agent, id}`,
@@ -3112,6 +3112,7 @@ They work only from the registered PM session. Read `status` in the reply:
 - Read first: `settings.system.read`, `settings.autostart.read`,
   `settings.machine.read`, `settings.notifications.read`,
   `settings.board_auth.read`, `project.environment_set.read`,
+  `project.base_branch.read`,
   `settings.environment_set.list`, `pane.restart.candidates`, `container.list`,
   `agent.tool.list`, `agent.custom.list`, `agent.backend.list {agent}`,
   `update.restart_impact`, `repository.labels`, `repository.search {query}`,

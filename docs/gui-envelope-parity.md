@@ -217,6 +217,8 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `GetProjectEnvironmentSet` | 対応 | `project.environment_set.read` | プロジェクト設定に表示する環境変数セットの候補名と割り当てを取得する。 |
 | `SetProjectEnvironmentSet` | 対応 | `project.environment_set.set` | 次のエージェント起動に使う環境変数セットの割り当てを保存する（Issue #7651）。利用者の確認が要る。 |
 | `SetProjectMark` | 対応 | `project.mark.set` | 左の案内に出すプロジェクトの印を変える。null で自動の印に戻す。利用者の確認が要る。画像は人が画面で選ぶ時だけ付くので、operation は受け取らない。 |
+| `GetProjectBaseBranch` | 対応 | `project.base_branch.read` | 作業を始める元のブランチと、選べるブランチを取得する。 |
+| `SetProjectBaseBranch` | 対応 | `project.base_branch.set` | 作業を始める元のブランチを変える。null で自動の決め方に戻す。タスクが動いている間は断る。利用者の確認が要る。 |
 | `ListProjectPictures` | 読み取り | — | プロジェクトの印に使える画像の候補を、リポジトリの Git の中身から読む。 |
 | `AddExecutionEnvironment` | 後回し | — | アカウントと経由ツールの組をホストに登録する。実行環境の画面からの操作に限る（Issue #7741）。 |
 | `UpdateExecutionEnvironment` | 後回し | — | 実行環境の名前と実行時指定を変更する。実行環境の画面からの操作に限る（Issue #7741）。 |

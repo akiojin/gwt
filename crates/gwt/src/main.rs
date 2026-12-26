@@ -4718,6 +4718,7 @@ mod tests {
                 path: "/tmp/repo".to_string(),
                 request_id: None,
                 accounts: None,
+                base_branch: None,
             }
         ));
 
@@ -8312,6 +8313,7 @@ mod tests {
                     path: scratch.display().to_string(),
                     request_id: None,
                     accounts: None,
+                    base_branch: None,
                 },
             )
             .is_empty());

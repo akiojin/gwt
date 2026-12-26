@@ -59,6 +59,7 @@ pub const HOST_OPERATIONS: &[(&str, bool)] = &[
     ("pane.restart", true),
     ("pm.loop_interval.set", true),
     ("pm.theme.delete", true),
+    ("project.base_branch.set", true),
     ("project.clone", true),
     ("project.environment_set.set", true),
     ("project.mark.set", true),

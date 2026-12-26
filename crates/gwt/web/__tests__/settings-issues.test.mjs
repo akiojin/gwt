@@ -409,6 +409,40 @@ test("an explanation stays beside its control and clears the rail", t => {
   assert.ok(parseFloat(railPopup.style.left) + Math.min(360, parseFloat(railPopup.style.maxWidth)) <= 392);
 });
 
+// workspace-initialization FR-066 and AC-051.
+test("the branch changes are merged into can be chosen, and a refusal keeps what holds", async () => {
+  const { surface, body, show, sent } = createSettings();
+  show(body);
+  openTab(body, "issues");
+  surface.applyIssueSettingsStatus({ project_root: "/tmp/gwt", enabled: false });
+  assert.ok(sent.some(message => message.kind === "get_project_base_branch"));
+  const select = () => body.querySelector("[data-project-base]"), note = () => body.querySelector("[data-project-base-note]");
+  const options = () => [...select().querySelectorAll("option")].map(option => option.textContent);
+  assert.equal(select().disabled, true, "nothing can be chosen before the answer");
+  const branches = ["develop", "main", "release/next"];
+  surface.applyProjectBaseBranch({ branch: "develop", automatic: "develop", branches });
+  await settle();
+  assert.deepEqual(options(), ["Automatic (develop)", "main", "release/next"]);
+  choose(select(), "release/next");
+  assert.deepEqual(sent.at(-1), { kind: "set_project_base_branch", branch: "release/next" });
+  surface.applyProjectBaseBranch({ branch: "develop", automatic: "develop", branches, error: "Tasks are running. Change the branch after they finish." });
+  await settle();
+  assert.equal(note().textContent, "Tasks are running. Change the branch after they finish.");
+  assert.equal(chosen(select()), "");
+
+  choose(select(), "release/next");
+  surface.applyProjectBaseBranch({ branch: "release/next", automatic: "develop", branches });
+  await settle();
+  assert.equal(note().hidden, true);
+  assert.equal(chosen(select()), "release/next");
+  // Gone from GitHub: it is said, and stays until another one is chosen.
+  surface.applyProjectBaseBranch({ branch: "release/next", automatic: "develop", branches: ["develop", "main"] });
+  await settle();
+  assert.match(note().textContent, /release\/next is not on GitHub any more/);
+  choose(select(), "");
+  assert.deepEqual(sent.at(-1), { kind: "set_project_base_branch", branch: null });
+});
+
 test("a project's mark can be chosen, may not be another project's, and can go back to automatic", async () => {
   const mine = { key: "a", name: "gwt", icon: "GW", wideIcon: true, ownIcon: false, current: true };
   const sideStore = createUiStateStore({ projects: [mine, { key: "b", name: "game", icon: "GA", wideIcon: true, ownIcon: false, current: false }] });

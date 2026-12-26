@@ -641,6 +641,9 @@ pub enum FrontendEvent {
         /// What the project uses of this computer; saved before it opens.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         accounts: Option<Vec<String>>,
+        /// The branch its work starts from, when the person chose one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base_branch: Option<String>,
     },
     ReopenRecentProject {
         path: String,
@@ -649,6 +652,9 @@ pub enum FrontendEvent {
         /// What the project uses of this computer; saved before it opens.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         accounts: Option<Vec<String>>,
+        /// The branch its work starts from, when the person chose one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base_branch: Option<String>,
     },
     PreviewCloseProject {
         project_key: String,
@@ -1511,6 +1517,14 @@ pub enum FrontendEvent {
         #[serde(default)]
         picture: Option<String>,
     },
+    /// The branch this project's work starts from, and what it could be.
+    /// Answered by [`BackendEvent::ProjectBaseBranch`], like the change below.
+    GetProjectBaseBranch,
+    /// `None` goes back to the branch gwt takes by itself.
+    SetProjectBaseBranch {
+        #[serde(default)]
+        branch: Option<String>,
+    },
     /// The pictures in this project's repository that look like its icon.
     /// Answered by [`BackendEvent::ProjectPictures`].
     ListProjectPictures,
@@ -1557,6 +1571,9 @@ pub enum FrontendEvent {
         repository: Option<String>,
         #[serde(default)]
         path: Option<String>,
+        /// Read it with this branch as the one work starts from.
+        #[serde(default)]
+        base_branch: Option<String>,
     },
     /// Open the terminal that signs `gh` in to GitHub, or that adds the
     /// permissions a sign-in lacks. It is driven and closed like an account's
@@ -3842,6 +3859,18 @@ pub enum BackendEvent {
     /// Whether the mark of a project was saved. The mark itself comes with the
     /// list above, to every page.
     ProjectMark {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    ProjectBaseBranch {
+        /// The branch work starts from now; unset while nothing says so.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
+        /// What gwt takes without a choice.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        automatic: Option<String>,
+        branches: Vec<String>,
+        /// Why a change was refused; the rest is what holds.
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
@@ -6372,6 +6401,7 @@ impl BackendEvent {
             BackendEvent::MachineSettings { .. } => "machine_settings",
             BackendEvent::ProjectMark { .. } => "project_mark",
             BackendEvent::ProjectPictures { .. } => "project_pictures",
+            BackendEvent::ProjectBaseBranch { .. } => "project_base_branch",
             BackendEvent::BoardAuthStatus { .. } => "board_auth_status",
             BackendEvent::ProjectBoardConfig { .. } => "project_board_config",
             BackendEvent::SystemSettingsUpdated { .. } => "system_settings_updated",

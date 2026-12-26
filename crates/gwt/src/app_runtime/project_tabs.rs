@@ -289,6 +289,26 @@ fn prepare_project_switch(
     }))
 }
 
+/// What the person chose before the project opens. Saved first, so nothing
+/// starts on an account or a branch it does not use.
+#[derive(Debug, Default)]
+pub(crate) struct OpeningChoices {
+    pub(crate) accounts: Option<Vec<String>>,
+    pub(crate) base_branch: Option<String>,
+}
+
+impl OpeningChoices {
+    fn save(self, project_root: &Path) -> Result<(), String> {
+        if let Some(branch) = &self.base_branch {
+            gwt_git::choose_base_branch(project_root, Some(branch))
+                .map_err(|error| error.to_string())?;
+        }
+        self.accounts.map_or(Ok(()), |chosen| {
+            super::execution_environments::save_opening_accounts(project_root, chosen)
+        })
+    }
+}
+
 impl AppRuntime {
     /// Publish snapshots only to viewers of the explicitly selected project.
     pub(crate) fn project_snapshot_broadcasts(
@@ -418,7 +438,7 @@ impl AppRuntime {
                     events.extend(self.open_project_path_with_request_events(
                         path,
                         Some(format!("picker:{request_id}")),
-                        None,
+                        OpeningChoices::default(),
                     ));
                 }
                 selected
@@ -454,7 +474,7 @@ impl AppRuntime {
         self.request_project_open(
             path,
             ProjectNavigationSource::Open { request_id: None },
-            None,
+            OpeningChoices::default(),
         )
     }
 
@@ -504,7 +524,7 @@ impl AppRuntime {
         client_id: &str,
         url: &str,
         parent_path: &str,
-        accounts: Option<Vec<String>>,
+        choices: OpeningChoices,
     ) -> Vec<OutboundEvent> {
         let trimmed_url = url.trim();
         if trimmed_url.is_empty() {
@@ -574,12 +594,7 @@ impl AppRuntime {
                 .and_then(|outcome| {
                     // Before the project opens, so nothing starts on one it
                     // does not use.
-                    accounts.map_or(Ok(()), |chosen| {
-                        super::execution_environments::save_opening_accounts(
-                            &outcome.workspace_home,
-                            chosen,
-                        )
-                    })?;
+                    choices.save(&outcome.workspace_home)?;
                     Ok(outcome)
                 });
             match cloned {
@@ -607,7 +622,7 @@ impl AppRuntime {
         self.request_project_open(
             path,
             ProjectNavigationSource::Open { request_id: None },
-            None,
+            OpeningChoices::default(),
         )
     }
 
@@ -621,16 +636,16 @@ impl AppRuntime {
             project_key,
             path: path.clone(),
         };
-        self.request_project_open(path, source, None)
+        self.request_project_open(path, source, OpeningChoices::default())
     }
 
     pub(crate) fn open_project_path_with_request_events(
         &mut self,
         path: PathBuf,
         request_id: Option<String>,
-        accounts: Option<Vec<String>>,
+        choices: OpeningChoices,
     ) -> Vec<OutboundEvent> {
-        self.request_project_open(path, ProjectNavigationSource::Open { request_id }, accounts)
+        self.request_project_open(path, ProjectNavigationSource::Open { request_id }, choices)
     }
 
     pub(crate) fn handle_clone_project_done(
@@ -644,7 +659,7 @@ impl AppRuntime {
                 client_id: client_id.to_string(),
                 workspace_home: workspace_home.to_path_buf(),
             },
-            None,
+            OpeningChoices::default(),
         )
     }
 
@@ -670,14 +685,18 @@ impl AppRuntime {
 
     /// Create the overall PM's place when it is not there yet, and open it.
     pub(super) fn request_overall_pm_home(&mut self) -> Vec<OutboundEvent> {
-        self.request_project_open(PathBuf::new(), ProjectNavigationSource::OverallPm, None)
+        self.request_project_open(
+            PathBuf::new(),
+            ProjectNavigationSource::OverallPm,
+            OpeningChoices::default(),
+        )
     }
 
     fn request_project_open(
         &mut self,
         path: PathBuf,
         source: ProjectNavigationSource,
-        accounts: Option<Vec<String>>,
+        choices: OpeningChoices,
     ) -> Vec<OutboundEvent> {
         let request = self.reserve_project_navigation(source, None);
         tracing::info!(request_id = request.id, path = %path.display(), "project-open preparation started");
@@ -696,10 +715,8 @@ impl AppRuntime {
                     .map_err(|error| error.to_string())
                     .and_then(|home| prepare_project_open(home, sessions_dir))
             } else {
-                accounts
-                    .map_or(Ok(()), |chosen| {
-                        super::execution_environments::save_opening_accounts(&path, chosen)
-                    })
+                choices
+                    .save(&path)
                     .and_then(|()| prepare_project_open(path, sessions_dir))
             };
             let folder = explained

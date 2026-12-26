@@ -233,8 +233,8 @@ fn checked_git_output(worktree: &Path, args: &[&str]) -> Result<Vec<u8>, String>
 /// Fail-closed: without a resolvable base the committed branch work would
 /// silently vanish from the matrix, so derivation refuses instead.
 pub(crate) fn integration_merge_base(worktree: &Path) -> Option<String> {
-    for base_ref in ["origin/develop", "origin/main", "origin/HEAD"] {
-        if let Some(base) = git_lines(worktree, &["merge-base", base_ref, "HEAD"])
+    for base_ref in gwt_git::integration_base_candidates(worktree) {
+        if let Some(base) = git_lines(worktree, &["merge-base", &base_ref, "HEAD"])
             .into_iter()
             .next()
         {
@@ -255,7 +255,9 @@ fn changed_paths(worktree: &Path) -> Result<Vec<String>, TrivialReason> {
         .into_iter()
         .next()
         .unwrap_or_default();
-    if matches!(head_branch.as_str(), "develop" | "main" | "master") {
+    if matches!(head_branch.as_str(), "develop" | "main" | "master")
+        || gwt_git::chosen_base_branch(worktree).as_ref() == Some(&head_branch)
+    {
         return Err(TrivialReason::IntegrationBranch);
     }
     let base = integration_merge_base(worktree).ok_or(TrivialReason::MergeBaseUnavailable)?;

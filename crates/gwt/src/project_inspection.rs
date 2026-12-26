@@ -66,6 +66,9 @@ pub struct ProjectInspection {
     /// The branch work starts from (workspace-initialization FR-060).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub base_branch: Option<String>,
+    /// Branches work could start from instead (workspace-initialization FR-066).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub branches: Vec<String>,
     /// Checks GitHub requires before a change is merged into that branch.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub required_checks: Option<usize>,
@@ -129,15 +132,24 @@ impl SpaceReport {
 }
 
 /// Inspect `source`. An error is only what leaves nothing to show: a
-/// repository that does not exist or that this sign-in cannot see.
-pub fn inspect(source: &ProjectSource, probe: &Arc<Probe>) -> Result<ProjectInspection, String> {
+/// repository that does not exist or that this sign-in cannot see, or a `base`
+/// that it does not have.
+pub fn inspect(
+    source: &ProjectSource,
+    base: Option<&str>,
+    probe: &Arc<Probe>,
+) -> Result<ProjectInspection, String> {
     match source {
-        ProjectSource::Github(repository) => inspect_github(repository, probe),
-        ProjectSource::Folder(path) => inspect_folder(path, probe),
+        ProjectSource::Github(repository) => inspect_github(repository, base, probe),
+        ProjectSource::Folder(path) => inspect_folder(path, base, probe),
     }
 }
 
-fn inspect_folder(path: &Path, probe: &Arc<Probe>) -> Result<ProjectInspection, String> {
+fn inspect_folder(
+    path: &Path,
+    base: Option<&str>,
+    probe: &Arc<Probe>,
+) -> Result<ProjectInspection, String> {
     if !path.is_dir() {
         return Err("This folder no longer exists. Choose another one.".into());
     }
@@ -190,26 +202,45 @@ fn inspect_folder(path: &Path, probe: &Arc<Probe>) -> Result<ProjectInspection, 
         });
     }
     let root = gwt_git::worktree::main_worktree_root(path).unwrap_or_else(|_| path.to_path_buf());
-    report.base_branch = gwt_git::known_integration_base_branch(&root);
+    let chosen = base
+        .map(str::to_owned)
+        .or_else(|| gwt_git::chosen_base_branch(&root));
+    report.base_branch = chosen
+        .clone()
+        .or_else(|| gwt_git::automatic_base_branch(&root));
+    report.branches = gwt_git::base_branch_choices(&root);
     let repository = git(&["remote", "get-url", "origin"])
         .and_then(|url| crate::scheduler_worker::parse_github_remote_url(url.trim()));
     let Some((owner, name)) = repository else {
-        return Ok(report);
+        return match base {
+            Some(base) if !report.branches.iter().any(|branch| branch == base) => {
+                Err(no_branch(base))
+            }
+            _ => Ok(report),
+        };
     };
     let repository = format!("{owner}/{name}");
     // Offline, or without access: the folder itself still opens.
-    Ok(match inspect_github(&repository, probe) {
-        Ok(remote) => ProjectInspection {
-            base_branch: remote.base_branch.or(report.base_branch),
-            instructions: report.instructions,
-            folder: report.folder,
-            ..remote
+    Ok(
+        match inspect_github(&repository, chosen.as_deref(), probe) {
+            Ok(remote) => ProjectInspection {
+                base_branch: remote.base_branch.or(report.base_branch),
+                branches: if remote.branches.is_empty() {
+                    report.branches
+                } else {
+                    remote.branches
+                },
+                instructions: report.instructions,
+                folder: report.folder,
+                ..remote
+            },
+            Err(error) if base.is_some() => return Err(error),
+            Err(_) => ProjectInspection {
+                repository: Some(repository),
+                ..report
+            },
         },
-        Err(_) => ProjectInspection {
-            repository: Some(repository),
-            ..report
-        },
-    })
+    )
 }
 
 /// The folders `git worktree list --porcelain` marks as locked.
@@ -225,7 +256,15 @@ pub fn locked_worktrees(list: &str) -> Vec<String> {
         .collect()
 }
 
-fn inspect_github(repository: &str, probe: &Arc<Probe>) -> Result<ProjectInspection, String> {
+fn no_branch(name: &str) -> String {
+    format!("This repository has no branch named {name}.")
+}
+
+fn inspect_github(
+    repository: &str,
+    base: Option<&str>,
+    probe: &Arc<Probe>,
+) -> Result<ProjectInspection, String> {
     let well_formed = repository.split('/').count() == 2
         && repository.split('/').all(|part| {
             !part.is_empty()
@@ -254,18 +293,21 @@ fn inspect_github(repository: &str, probe: &Arc<Probe>) -> Result<ProjectInspect
         }
     }
     let can_write = answer.body["permissions"]["push"].as_bool();
-    let base_branch = match read("/branches/develop").map(|answer| answer.status) {
-        Some(200) => Some("develop".to_owned()),
+    let branch = base.unwrap_or("develop");
+    let base_branch = match read(&format!("/branches/{}", encoded(branch))).map(|a| a.status) {
+        Some(200) => Some(branch.to_owned()),
+        Some(404) if base.is_some() => return Err(no_branch(branch)),
         Some(404) => answer.body["default_branch"].as_str().map(str::to_owned),
-        // Not knowing whether `develop` exists is not its absence.
+        // Not knowing whether the branch exists is not its absence.
         _ => None,
     };
-    let (required_checks, (issues, instructions)) = std::thread::scope(|scope| {
+    let (required_checks, branches, (issues, instructions)) = std::thread::scope(|scope| {
         let checks = scope.spawn(|| {
             base_branch
                 .as_deref()
                 .and_then(|branch| required_checks(&read, branch))
         });
+        let branches = scope.spawn(|| branch_names(&read));
         let issues = scope.spawn(|| issue_summary(&read, can_write));
         let instructions = base_branch
             .as_deref()
@@ -273,6 +315,7 @@ fn inspect_github(repository: &str, probe: &Arc<Probe>) -> Result<ProjectInspect
             .and_then(|answer| github_instructions(&answer));
         (
             checks.join().ok().flatten(),
+            branches.join().unwrap_or_default(),
             (issues.join().ok().flatten(), instructions),
         )
     });
@@ -280,6 +323,7 @@ fn inspect_github(repository: &str, probe: &Arc<Probe>) -> Result<ProjectInspect
         repository: Some(repository.to_owned()),
         can_write,
         base_branch,
+        branches,
         required_checks,
         issues,
         instructions,
@@ -290,6 +334,22 @@ fn inspect_github(repository: &str, probe: &Arc<Probe>) -> Result<ProjectInspect
 fn github(probe: &Arc<Probe>, path: &str) -> Option<GithubAnswer> {
     let output = probe("gh", &["api", "--hostname", "github.com", "-i", path]).ok()?;
     GithubAnswer::parse(&output.stdout)
+}
+
+/// The branches to offer: one page of the GitHub API. The project settings know
+/// all of them once the project is here.
+fn branch_names(read: &impl Fn(&str) -> Option<GithubAnswer>) -> Vec<String> {
+    read("/branches?per_page=100")
+        .filter(|answer| answer.status == 200)
+        .map(|answer| {
+            array(&answer.body)
+                .iter()
+                .filter_map(|branch| branch["name"].as_str())
+                .filter(|name| gwt_git::offered_as_base(name))
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// A branch name as one part of a GitHub API path or query.

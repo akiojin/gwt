@@ -215,6 +215,23 @@ pub const TABLE: &[HostOperation] = &[
         snapshot: None,
         effect: "Deletes this theme by closing its GitHub Issue as not planned.",
     },
+    read(
+        "project.base_branch.read",
+        "GetProjectBaseBranch",
+        Reach::Project,
+        &[],
+        &["project_base_branch"],
+    ),
+    HostOperation {
+        name: "project.base_branch.set",
+        event: "SetProjectBaseBranch",
+        access: Access::Confirm,
+        reach: Reach::Project,
+        params: &["branch"],
+        replies: &["project_base_branch"],
+        snapshot: Some("project.base_branch.read"),
+        effect: "Changes the branch new tasks of this project start from and are merged into, or goes back to the one gwt takes by itself.",
+    },
     HostOperation {
         name: "project.clone",
         event: "CloneProjectStart",
@@ -766,6 +783,9 @@ pub fn validate(operation: &HostOperation, params: &Value) -> Result<(), String>
         "project.environment_set.set" if !params.contains_key("name") => {
             return Err("name is required; null clears the project's assignment".into())
         }
+        "project.base_branch.set" if !params.contains_key("branch") => {
+            return Err("branch is required; null goes back to the automatic branch".into())
+        }
         "project.mark.set" if !params.contains_key("mark") => {
             return Err("mark is required; null goes back to the automatic mark".into())
         }
@@ -1248,6 +1268,7 @@ mod tests {
             "project.clone" => {
                 json!({"url":"https://github.com/example/repo.git","parent_path":std::env::temp_dir()})
             }
+            "project.base_branch.set" => json!({"branch":"main"}),
             "project.mark.set" => json!({"mark":"GW"}),
             "pane.restart" => json!({"id":"tab-1::agent-1"}),
             "project.environment_set.set"
@@ -1373,6 +1394,7 @@ mod tests {
                 json!({"folder":"/work/one","action":"stop"}),
             ),
             ("project.environment_set.set", json!({})),
+            ("project.base_branch.set", json!({})),
             ("project.mark.set", json!({})),
             ("pane.restart", json!({"id":" "})),
             ("settings.environment_set.create", json!({"name":" "})),

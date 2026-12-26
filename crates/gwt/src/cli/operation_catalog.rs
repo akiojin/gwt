@@ -322,6 +322,8 @@ pub const OPERATIONS: &[Operation] = &[
     op("pr.reviews", &[], Read, Project, &["number"]),
     op("pr.update_branch", &["pr.update-branch"], Change, Project, &["number"]),
     op("pr.view", &[], Read, Project, &["number"]),
+    op("project.base_branch.read", &[], Read, Project, &[]),
+    op("project.base_branch.set", &[], Change, Project, &["branch"]),
     op("project.clone", &[], Change, Machine, &["url", "parent_path"]),
     op("project.environment_set.read", &[], Read, Project, &[]),
     op("project.environment_set.set", &[], Change, Project, &["name"]),

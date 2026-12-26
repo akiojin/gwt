@@ -1948,6 +1948,9 @@ pub fn fetch_pr_inventory_tracked(
 }
 
 fn unlanded_branch_base(repo_path: &Path) -> Result<String> {
+    if let Some(branch) = crate::chosen_base_branch(repo_path) {
+        return Ok(format!("origin/{branch}"));
+    }
     let worktrees = crate::WorktreeManager::new(repo_path);
     if worktrees.remote_branch_exists(UNLANDED_BRANCH_BASE_REF)? {
         return Ok(UNLANDED_BRANCH_BASE_REF.to_string());

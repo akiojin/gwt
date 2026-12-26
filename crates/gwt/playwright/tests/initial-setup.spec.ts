@@ -133,7 +133,7 @@ async function openHub(page: Page, info: TestInfo, search = "", needsSetup = tru
         if (message.kind === "start_first_run_setup") this.reply(view({ ...message.crew, created: true }, false));
         if (message.kind === "inspect_project") {
           this.reply({ kind: "project_inspected", request_id: message.request_id, clone_parent: "/home/dev/Workspace", inspection: {
-            repository: "example/library-desk", can_write: true, base_branch: "main", required_checks: 2,
+            repository: "example/library-desk", can_write: true, base_branch: message.base_branch ?? "main", branches: ["main", "release/next"], required_checks: 2,
             issues: { open: 9, more: false, outside: 0, unconfirmed: 0 }, instructions: ["AGENTS.md"],
           } });
         }
@@ -225,6 +225,12 @@ test.describe("Opening a project", () => {
     await picture(page, info, "open-confirm");
     await expect(open.getByRole("button", { name: "Start" })).toBeEnabled();
 
+    // workspace-initialization FR-066: another branch is looked at before Start.
+    const base = open.getByRole("combobox", { name: "Starts from" });
+    await base.selectOption("release/next");
+    await expect(base).toHaveValue("release/next");
+    await expect(open.getByRole("button", { name: "Start" })).toBeEnabled();
+
     // tools-and-accounts FR-032: which accounts it uses, before it opens.
     const accounts = open.locator('[data-open-row="accounts"]');
     await expect(accounts).toContainText("Same as this computer · 2 accounts");
@@ -243,6 +249,7 @@ test.describe("Opening a project", () => {
     await open.getByRole("button", { name: "Start" }).click();
     const started = await page.evaluate(() => (window as any).__sent.findLast((message: any) => message.kind === "clone_project_start"));
     expect(started.accounts).toEqual(["claude", "claude-2"]);
+    expect(started.base_branch).toBe("release/next");
   });
 });
 

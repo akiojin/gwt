@@ -107,6 +107,7 @@ impl AppRuntime {
         request_id: String,
         repository: Option<String>,
         path: Option<String>,
+        base_branch: Option<String>,
     ) -> Vec<OutboundEvent> {
         let last_used = self.last_used_project();
         let name = repository
@@ -149,7 +150,11 @@ impl AppRuntime {
             let result = ProjectSource::from_request(repository, path).and_then(|source| {
                 let home = gwt_config::home::user_home()
                     .ok_or("Could not find your home folder. Check the HOME setting.")?;
-                inspect(&source, &checks::host_probe(&config?, &home)?)
+                inspect(
+                    &source,
+                    base_branch.as_deref(),
+                    &checks::host_probe(&config?, &home)?,
+                )
                     .map(|found| (found, environments_chosen(&source)))
             });
             let (result, chosen) = match result {

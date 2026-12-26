@@ -43,6 +43,7 @@ const COPY = {
     noGit: "This folder is not under Git yet. The Project Manager and the agents divide the work with Git's records.",
     noGitNext: "Put it under Git first, then choose it again.",
     rows: { base: "Starts from", auto: "Moves on by itself", crew: "Project Manager and agents", place: "Goes into", accounts: "Accounts" },
+    baseNote: "New tasks start from this branch and are merged back into it.",
     crew: "The same as on this computer.",
     autoChecked: "Changes that pass the required checks are merged after the Project Manager confirms them.",
     autoUnchecked: "No check is required before a merge, so you are asked each time.",
@@ -61,6 +62,7 @@ const COPY = {
     locked: list => `Git has locked ${list}, so the layout cannot change. Unlock it with "git worktree unlock", then check again.`,
     accountsGone: "The accounts you chose for this project are gone. Choose again under Accounts.",
     unread: "Could not be read",
+    checkingBase: name => `Looking at ${name}…`,
   },
   offline: "The connection to gwt was lost. It continues when the connection is back.",
 };
@@ -104,6 +106,12 @@ function accountsToChoose({ environments, chosenBefore, accounts, accountsBefore
   return choice.rows.length > 1 || !choice.same ? choice : null;
 }
 
+// The branches work could start from. With a single one there is nothing to choose.
+function basesToChoose({ found, pendingBase }) {
+  const names = [...new Set([found.base_branch, ...(found.branches || [])].filter(Boolean))];
+  return names.length > 1 ? { busy: Boolean(pendingBase), value: pendingBase || found.base_branch || "", names: found.base_branch ? names : ["", ...names] } : null;
+}
+
 // What Start sends of the choice: nothing while the project uses the same
 // accounts as this computer. A choice whose accounts are gone cannot start.
 function chosenAccounts(state) {
@@ -126,8 +134,13 @@ function confirmView(state) {
   const blocked = short ? copy.noSpace(size(space.needed_bytes), size(space.free_bytes))
     : locked.length ? copy.locked(locked.join(", ")) : state.taken && place ? copy.taken(place)
       : accounts && !accounts.same && !accounts.rows.some(row => row.on) ? copy.accountsGone : "";
+  const bases = basesToChoose(state);
   const rows = noGit ? [] : [
-    { id: "base", label: copy.rows.base, value: found.base_branch || copy.unread, mono: Boolean(found.base_branch) },
+    {
+      id: "base", label: copy.rows.base,
+      value: state.pendingBase ? copy.checkingBase(state.pendingBase) : bases ? copy.baseNote : found.base_branch || copy.unread,
+      mono: Boolean(found.base_branch) && !bases, pick: bases,
+    },
     ...(target.path ? [] : [{ id: "place", label: copy.rows.place, value: place, mono: true, action: copy.change }]),
     ...(accounts ? [{
       id: "accounts", label: copy.rows.accounts, value: accounts.summary, action: state.showAccounts ? copy.close : copy.change,
@@ -152,7 +165,7 @@ function confirmView(state) {
     back: copy.back,
     start: state.opening ? state.progress || copy.starting : copy.start,
     again: short || locked.length || noGit ? copy.again : "",
-    canStart: !noGit && !blocked && !state.opening && state.connected && (Boolean(target.path) || Boolean(state.parent)),
+    canStart: !noGit && !blocked && !state.opening && !state.pendingBase && state.connected && (Boolean(target.path) || Boolean(state.parent)),
     showStart: !noGit,
     opening: state.opening,
     choosing: state.choosing,
@@ -186,6 +199,8 @@ const EMPTY = Object.freeze({
   choosing: false, target: null, requestId: null, found: null, parent: "", taken: false, opening: false, progress: "", error: "", existingUrl: "",
   // This computer's accounts, the ones chosen for the project (null: the same
   // as this computer), and what was chosen before that.
+  // `base` is the branch the person chose, once gwt has looked at it.
+  base: null, pendingBase: "",
   environments: null, chosenBefore: false, accounts: null, accountsBefore: null, showAccounts: false,
 });
 
@@ -200,9 +215,12 @@ export function createOpenProject({ document, send, events, definitions, chooseF
   function inspect(target) {
     const requestId = nextRequest();
     const same = state.read().target?.name === target.name;
-    set({ step: "check", target, requestId, found: null, error: "", existingUrl: "", opening: false, ...(!same && { accounts: null, accountsBefore: null, showAccounts: false }) });
+    set({ step: "check", target, requestId, found: null, error: "", existingUrl: "", opening: false, pendingBase: "", ...(!same && { accounts: null, accountsBefore: null, showAccounts: false, base: null }) });
+    look(target, requestId, same ? state.read().base : null);
+  }
+  function look(target, requestId, base) {
     send({
-      kind: "inspect_project", request_id: requestId,
+      kind: "inspect_project", request_id: requestId, ...(base && { base_branch: base }),
       ...(target.path ? { path: target.path } : { repository: target.repository }),
     });
   }
@@ -233,13 +251,22 @@ export function createOpenProject({ document, send, events, definitions, chooseF
     },
     choose,
     select: inspectRepository,
-    back: () => set({ step: "pick", target: null, requestId: null, found: null, error: "", existingUrl: "", opening: false }),
+    back: () => set({ step: "pick", target: null, requestId: null, found: null, error: "", existingUrl: "", opening: false, pendingBase: "", base: null }),
     again: () => inspect(state.read().target),
+    // Its checks and instructions can differ, so gwt looks again before Start.
+    useBase: base => {
+      const { found, target } = state.read();
+      if (!base || base === found.base_branch) return;
+      const requestId = nextRequest();
+      set({ pendingBase: base, requestId, error: "" });
+      look(target, requestId, base);
+    },
     showAccounts: () => set({ showAccounts: !state.read().showAccounts }),
     useAccounts: accounts => state.update(current => ({ ...current, accounts, accountsBefore: current.accounts || current.accountsBefore })),
     start: () => {
       const { target, parent } = state.read();
-      const chosen = chosenAccounts(state.read());
+      const { base } = state.read();
+      const chosen = { ...chosenAccounts(state.read()), ...(base && { base_branch: base }) };
       if (!model.read().confirm?.canStart) return;
       const requestId = nextRequest();
       set({ opening: true, progress: "", error: "", existingUrl: "", requestId });
@@ -265,6 +292,11 @@ export function createOpenProject({ document, send, events, definitions, chooseF
         if (current.searching && event.query === current.query) set({ searching: false, error: event.message || "The search failed." });
         break;
       case "project_inspected":
+        if (mine && current.pendingBase) {
+          set({ pendingBase: "", ...(event.inspection ? { found: event.inspection, base: current.pendingBase }
+            : { error: event.error || "gwt could not look inside." }) });
+          break;
+        }
         if (!mine || current.step !== "check") break;
         if (event.inspection) set({ step: "confirm", found: event.inspection, chosenBefore: Boolean(event.environments_chosen),
           parent: current.parent || event.clone_parent || "",
@@ -318,7 +350,7 @@ export function createOpenProject({ document, send, events, definitions, chooseF
     // A reply to a request in flight does not come after a lost connection.
     connectionLost() {
       const { step } = state.read();
-      set({ connected: false, searching: false, choosing: false, opening: false, ...(step === "check" && { step: "pick", target: null }) });
+      set({ connected: false, searching: false, choosing: false, opening: false, pendingBase: "", ...(step === "check" && { step: "pick", target: null }) });
     },
   };
 }

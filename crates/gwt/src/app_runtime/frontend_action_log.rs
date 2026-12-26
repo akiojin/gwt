@@ -912,6 +912,15 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
                 gwt::update_settings::UpdateHours::Night => "night",
             })
         }
+        FrontendEvent::SetProjectBaseBranch { branch } => {
+            FrontendUserActionLog::new("set_project_base_branch", "project").mode(
+                if branch.is_some() {
+                    "chosen"
+                } else {
+                    "automatic"
+                },
+            )
+        }
         FrontendEvent::SetProjectMark { mark, picture } => {
             FrontendUserActionLog::new("set_project_mark", "project").mode(if picture.is_some() {
                 "picture"
@@ -1067,6 +1076,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         | FrontendEvent::ClosePoolAccountLogin { .. }
         | FrontendEvent::GetProjectEnvironmentSet
         | FrontendEvent::ListProjectPictures
+        | FrontendEvent::GetProjectBaseBranch
         | FrontendEvent::SetProjectEnvironmentSet { .. }
         | FrontendEvent::GetFirstRunSetup { .. }
         | FrontendEvent::GetSetupChecks

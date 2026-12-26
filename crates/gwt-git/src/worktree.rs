@@ -342,15 +342,26 @@ impl WorktreeManager {
     }
 
     /// Refresh `origin` and return the remote-tracking branch new work starts
-    /// from: `origin/develop`, or the remote default branch without one.
+    /// from: the one chosen for this repository, else `origin/develop`, else the
+    /// remote default branch.
     ///
-    /// workspace-initialization FR-060 / FR-061: this writes nothing to the
+    /// workspace-initialization FR-060 / FR-061 / FR-066: this writes nothing to the
     /// remote. In particular it never creates `develop` there. The default
     /// branch it used is recorded as `origin/HEAD`, so later local reads
     /// ([`crate::integration_base_branch`]) give the same answer.
     pub fn prepare_start_work_base(&self) -> Result<String> {
         crate::migration::normalize_fetch_refspec(&self.repo_path)?;
         self.fetch_origin()?;
+        if let Some(branch) = crate::chosen_base_branch(&self.repo_path) {
+            let base = format!("origin/{branch}");
+            return if self.remote_branch_exists(&base)? {
+                Ok(base)
+            } else {
+                Err(GwtError::Git(format!(
+                    "the branch chosen for this project, {branch}, is not on GitHub any more. Choose another one in Project settings"
+                )))
+            };
+        }
         if self.remote_branch_exists("origin/develop")? {
             return Ok("origin/develop".to_string());
         }
@@ -428,6 +439,26 @@ impl WorktreeManager {
             "failed to resolve remote default branch: {}",
             command_stderr(&output)
         )))
+    }
+
+    /// Bring `branch` of `origin` here, or say that `origin` does not have it.
+    pub(crate) fn fetch_base_branch(&self, branch: &str) -> Result<()> {
+        let missing = || GwtError::Other(format!("This repository has no branch named {branch}."));
+        let known = gwt_core::process::run_git_logged(
+            &["check-ref-format", "--branch", branch],
+            Some(&self.repo_path),
+        )
+        .is_ok_and(|output| output.status.success());
+        if !known || branch.starts_with('-') {
+            return Err(missing());
+        }
+        crate::migration::normalize_fetch_refspec(&self.repo_path)?;
+        self.fetch_origin()?;
+        if self.remote_branch_exists(&format!("origin/{branch}"))? {
+            Ok(())
+        } else {
+            Err(missing())
+        }
     }
 
     fn fetch_remote_branch_tracking_ref(&self, branch: &str) -> Result<()> {

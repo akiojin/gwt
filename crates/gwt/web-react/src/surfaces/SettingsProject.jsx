@@ -126,9 +126,25 @@ function DeliveryLimits({ limits, actions }) {
   </>;
 }
 
+// workspace-initialization FR-066. It shows what holds, not what was pressed.
+function BaseBranch({ store, root, actions }) {
+  const base = useStoreSelector(store, selectState);
+  if (base.root !== root) return null;
+  const { branch = "", automatic = "", branches = [], pending, error } = base;
+  const chosen = branch !== automatic ? branch : "", gone = chosen && !pending && !branches.includes(chosen);
+  const note = error || (gone ? `${chosen} is not on GitHub any more, so no new task can start. Choose another branch.` : "");
+  return <SettingsRow title="Merge changes into" help="New tasks start from this branch and are merged back into it. You can change it while no task is running."
+    details={<Help className="settings-help settings-row-attention" data-project-base-note="" role="status" hidden={!note}>{note}</Help>}>
+    <SettingsSelect data-project-base="" aria-label="Merge changes into" disabled={pending || !(branch || branches.length)} value={chosen}
+      choices={[["", pending && !branch ? "Loading…" : automatic ? `Automatic (${automatic})` : "Automatic"],
+        ...branches.filter(name => name !== automatic).map(name => [name, name]), ...(gone ? [[chosen, `${chosen} (not found)`]] : [])]}
+      onChoose={name => actions.chooseBaseBranch(name || null)} />
+  </SettingsRow>;
+}
+
 // Issue #7728: monitoring has no switch of its own. It follows the one project
 // stop and start, shared with the Hub project list.
-function HowWorkRuns({ project, state, pmPaused, reportsNote, actions, mounts }) {
+function HowWorkRuns({ project, base, state, pmPaused, reportsNote, actions, mounts }) {
   const { status } = state;
   const autonomy = useMemo(() => ({ status, pmPaused }), [status, pmPaused]);
   return <div data-settings-issues-controls="">
@@ -148,6 +164,7 @@ function HowWorkRuns({ project, state, pmPaused, reportsNote, actions, mounts })
         <SettingsButton data-action="open-work-settings" onClick={actions.openWork}>Change the limit</SettingsButton>
       </SettingsRow>
       {status?.delivery_limits ? <DeliveryLimits limits={status.delivery_limits} actions={actions} /> : null}
+      {project.root ? <BaseBranch store={base} root={project.root} actions={actions} /> : null}
       <SettingsRow title="Folders of finished tasks" help="Whether gwt cleans them up for this project. Until you choose, it does what gwt settings say.">
         <SettingsButton data-action="open-branches" onClick={actions.openBranches}>Choose in Branches</SettingsButton>
       </SettingsRow>
@@ -186,7 +203,7 @@ export function SettingsProject({ windowId, active, project, reportsNote, stores
   return <>
     {project.root ? <Mark side={stores.side} store={stores.projectMark} pictures={stores.projectPictures} actions={actions} /> : null}
     {project.root ? <Place project={project} actions={actions} /> : null}
-    <HowWorkRuns project={project} state={state} pmPaused={paused} reportsNote={reportsNote} actions={actions} mounts={mounts} />
+    <HowWorkRuns project={project} base={stores.projectBase} state={state} pmPaused={paused} reportsNote={reportsNote} actions={actions} mounts={mounts} />
     {/* What the PM of this project always follows. */}
     <MountPoint mount={mounts.standingHere} active={active && Boolean(project.root)} />
     {/* Which GitHub identity this project uses. */}
