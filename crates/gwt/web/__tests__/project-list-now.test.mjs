@@ -64,3 +64,21 @@ test("the tasks at once need both the limit and the list, and never count below 
   now.receive({ kind: "machine_settings", worker_count: null });
   assert.equal(now.store.read().atOnce, null);
 });
+
+test("today is read again when a whole list comes without a task it had", () => {
+  const { now, sent } = fixture();
+  now.connected();
+  now.show(true);
+  const list = (full, ids, removed = []) => now.receive({ kind: "side_list", full, tasks: ids.map(id => ({ id })), removed });
+  list(true, ["a", "b"]);
+  assert.equal(sent.length, 1, "the first list takes nothing away");
+  list(false, ["c"]);
+  list(true, ["a", "b", "c"]);
+  assert.equal(sent.length, 1);
+  list(true, ["a", "b"]);
+  assert.equal(sent.length, 2, "the project of c was closed");
+  now.connectionLost();
+  now.connected();
+  list(true, ["a"]);
+  assert.equal(sent.length, 3, "a new connection reads it anyway");
+});

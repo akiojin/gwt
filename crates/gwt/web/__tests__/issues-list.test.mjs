@@ -287,6 +287,26 @@ test("a task that did not begin says where it stands, beside its neighbours in t
   assert.equal(page.body.querySelector(".issue-bridge-root").dataset.previewHidden, "true");
 });
 
+test("a task that is not ready says what to do about it, and leads there (scheduler FR-072)", async t => {
+  const asked = [], page = await mount({ surface: { askProjectManager: about => asked.push(about) } });
+  t.after(page.close);
+  page.surface.applySchedulerStatus({ enabled: true, state: "active", active_count: 0, max_active_agents: 2, terminal_queue: [1, 2].map(number => ({ number })) });
+  const waits = (code, message, link) => ({ start_waits: [{ code, message, detail: "no acceptance criteria heading found (the Issue body is scanned)", ...(link ? { link } : {}) }] });
+  const link = "https://github.com/o/r/settings/branches";
+  const entries = [{ ...issue(1, "not_ready"), ...waits("criteria_missing", "Nobody has written yet what counts as done.") },
+    { ...issue(2, "not_ready"), ...waits("branch_protection", "GitHub does not protect this project's base branch yet.", link) }];
+  page.show(entries);
+  const place = () => page.body.querySelector(".issue-place");
+  page.openDetail(entries[0]);
+  assert.match(place().textContent, /what counts as done/);
+  assert.doesNotMatch(place().textContent, /acceptance criteria heading/);
+  place().querySelector('[data-action="ask-for-criteria"]').click();
+  assert.deepEqual(asked, [{ number: 1, title: "Issue 1", request: "Please write what counts as done for this task." }]);
+  page.openDetail(entries[1]);
+  assert.match(place().textContent, /does not protect/);
+  assert.equal(place().querySelector('[data-action="open-branch-settings"]').getAttribute("href"), link);
+});
+
 test("a project without issues says how work starts and leads to Home", async t => {
   let home = 0;
   const page = await mount({ surface: { openHome: () => { home += 1; } } });

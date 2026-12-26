@@ -24,7 +24,7 @@ const COPY = {
   cancel: "Cancel",
   confirm: "Stop project",
   noticeTitle: "Start automatic work?",
-  noticeBody: "From this start on, agents in this project work through the queued issues without asking you first. A pull request still merges only when the repository's own checks allow it. When gwt itself has a problem, it files a short report in gwt's public GitHub repository without asking, and leaves out any text that you or an agent wrote. You can turn this off with Autonomous in Settings, under Issues. gwt tells you this once per project.",
+  noticeBody: "From this start on, agents in this project work through the queued issues without asking you first. A task starts only while GitHub protects the base branch with at least one required check, and a pull request merges only when those checks allow it. When gwt itself has a problem, it files a short report in gwt's public GitHub repository without asking, and leaves out any text that you or an agent wrote. You can turn this off with Autonomous in Settings, under Issues. gwt tells you this once per project.",
   noticeConfirm: "Start",
 };
 

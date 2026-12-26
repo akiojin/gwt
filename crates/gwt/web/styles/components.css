@@ -844,6 +844,21 @@ body {
   white-space: nowrap;
 }
 
+.side-row__icon--picture {
+  overflow: hidden;
+  border-color: var(--color-border);
+}
+
+.side-row[aria-current="page"] .side-row__icon--picture {
+  background: none;
+}
+
+.side-row__icon--picture img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
 .side-fold {
   min-height: 30px;
   font-size: var(--type-xs);
@@ -2403,6 +2418,13 @@ button.op-status-strip__cell {
 
 :is(#op-strip-needs-human, #op-strip-decision-waits) {
   white-space: nowrap;
+}
+
+/* The whole sentence is in the card's title. */
+#op-strip-decision-waits {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .op-status-strip__cell--issue-monitor .op-status-strip__value {

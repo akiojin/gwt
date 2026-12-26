@@ -114,6 +114,7 @@ pub mod project_memory;
 pub mod project_notifications;
 pub mod project_open_control;
 pub mod project_runtime;
+pub mod project_pictures;
 pub mod project_specs;
 pub mod project_store_maintenance;
 pub mod project_transport;

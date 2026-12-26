@@ -30,7 +30,7 @@ fn evaluate_bash_command_without_observation(
         .or_else(|| block_file_ops::evaluate_bash_command_in(command, worktree_root, relative_base))
         .or_else(|| block_git_dir_override::evaluate_bash_command_in(command, command_cwd))
         .or_else(|| evaluate_long_pr_ci_polling_sleep(command))
-        .or_else(|| evaluate_review_check_key_access(command))
+        .or_else(|| evaluate_gwt_key_access(command))
         .or_else(|| github_mutation_policy(command));
     if decision.is_none() {
         record_agent_gh_spend(command, &gwt_core::github_budget::BudgetLedger::global());
@@ -179,34 +179,54 @@ fn evaluate_github_workflow_cli(command: &str) -> Option<HookOutput> {
     None
 }
 
-/// Pure policy diagnosis shared by enforcement and external-skill advisories.
-/// It deliberately does not record budget spend or effect observations.
-/// Issue #8041 AC-3: the independent review check is signed with a GitHub App
-/// key the daemon reads from the Keychain. An agent that could read the key
-/// could pass its own review, so the `security` tool may neither name that
-/// item nor dump the Keychain.
-fn evaluate_review_check_key_access(command: &str) -> Option<HookOutput> {
-    let service = crate::scheduler_review_check::REVIEW_CHECK_KEYCHAIN_SERVICE;
-    executed_argvs(command)
-        .iter()
-        .any(|words| {
-            words
-                .first()
-                .is_some_and(|first| normalize_command_name(first) == "security")
-                && words[1..].iter().any(|word| {
-                    word == "dump-keychain" || word.to_ascii_lowercase().contains(service)
-                })
-        })
-        .then(|| {
-            HookOutput::pre_tool_use_permission(
-                "\u{1F6AB} The review check signing key is not readable by agents",
-                format!(
-                    "The `{service}` Keychain item signs the Independent Review check and belongs to the gwt daemon (Issue #8041). Agents do not read, change, or dump it.\n\nBlocked command: {command}"
-                ),
-            )
-        })
+/// The credential store items gwt keeps for itself: the key that signs the
+/// Independent Review check (Issue #8041 AC-3), and the keys and tokens of
+/// GitHub Apps and accounts.
+const GWT_KEY_SERVICES: &[&str] = &[
+    crate::scheduler_review_check::REVIEW_CHECK_KEYCHAIN_SERVICE,
+    crate::github_apps::keys::SERVICE,
+    crate::github_apps::keys::MODEL_KEY_SERVICE,
+    crate::account_homes::COPILOT_KEYCHAIN_SERVICE,
+];
+
+/// An agent works for one project with one account, so it neither reads,
+/// changes nor dumps those items, and does not ask `gwtd` for what they hold.
+/// `git` and `gh` ask by themselves.
+fn evaluate_gwt_key_access(command: &str) -> Option<HookOutput> {
+    let asks = |words: &Vec<String>| {
+        let Some((first, args)) = words.split_first() else {
+            return false;
+        };
+        match normalize_command_name(first).as_str() {
+            "security" => args.iter().any(|word| {
+                let word = word.to_ascii_lowercase();
+                word == "dump-keychain"
+                    || GWT_KEY_SERVICES
+                        .iter()
+                        .any(|service| word.contains(service))
+            }),
+            "gwtd" => {
+                args.first().is_some_and(|word| word == "__internal")
+                    && args.get(1).is_some_and(|word| {
+                        word == crate::github_apps::seat::CREDENTIAL_COMMAND
+                            || word == crate::github_apps::worker::COMMAND
+                    })
+            }
+            _ => false,
+        }
+    };
+    executed_argvs(command).iter().any(asks).then(|| {
+        HookOutput::pre_tool_use_permission(
+            "\u{1F6AB} gwt's own keys are not readable by agents",
+            format!(
+                "gwt keeps the key that signs the Independent Review check and the keys of accounts and GitHub Apps in the credential store. Agents do not read, change, or dump them; `git push` and `gh` get what they need by themselves.\n\nBlocked command: {command}"
+            ),
+        )
+    })
 }
 
+/// Pure policy diagnosis shared by enforcement and external-skill advisories.
+/// It deliberately does not record budget spend or effect observations.
 pub(crate) fn github_mutation_policy(command: &str) -> Option<HookOutput> {
     evaluate_github_workflow_cli(command).or_else(|| evaluate_github_mutation_sinks(command))
 }

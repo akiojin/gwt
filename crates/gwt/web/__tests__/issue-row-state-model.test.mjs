@@ -873,7 +873,7 @@ test("a task's own page dispatches every operation on it", async (t) => {
   assert.deepEqual(messages("issue_monitor_configure_issue"), [{ kind: "issue_monitor_configure_issue", issue_number: 42, linked_issue_kind: "spec" }]);
   const remove = openTask(fixture, 42).querySelector('[data-action="queue-remove"]');
   assert.equal(remove.textContent, "Remove from queue");
-  assert.equal(remove.getAttribute("aria-label"), "Remove from queue Issue #42");
+  assert.equal(remove.getAttribute("aria-label"), "Remove from queue task #42");
   remove.click();
   assert.deepEqual(messages("issue_monitor_queue_remove"), [{ kind: "issue_monitor_queue_remove", issue_numbers: [42] }]);
   press(44, "move-up");

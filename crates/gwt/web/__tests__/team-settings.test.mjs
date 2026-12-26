@@ -204,7 +204,7 @@ test("the other computers, one that cannot be read and a failed exchange are all
     work: [{ issue: 7, title: "Fix the login", state: "needs_person", doing: "Reading the log" }, { issue: 9, title: "Write the guide", state: "queued" }] },
   { name: "tablet", changed_at: "2026-12-25T01:10:00Z", requests: [], work: [] }],
     unreadable: [{ machine: "m-2", reason: "made by another version of gwt" }] });
-  assert.match(text(), /laptop1 request · 2 working on Issues · last change/);
+  assert.match(text(), /laptop1 request · 2 working on tasks · last change/);
   const [contents, ...more] = host.querySelectorAll("details");
   assert.equal(more.length, 0, "a computer without anything has nothing to open");
   assert.ok(!contents.hasAttribute("open"));

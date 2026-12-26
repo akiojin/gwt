@@ -1494,7 +1494,7 @@ fn app_runtime_legacy_issue_create_routes_to_issues_and_keeps_distinct_views() {
             .windows
         {
             assert_eq!(window.preset, WindowPreset::Issue);
-            assert_eq!(window.title, "Issues");
+            assert_eq!(window.title, "Tasks");
         }
     }
     let before = runtime

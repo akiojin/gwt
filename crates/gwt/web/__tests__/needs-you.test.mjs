@@ -192,6 +192,57 @@ test("a question answered here waits here again once its answer was taken back",
   assert.ok(card("a"));
 });
 
+test("a read from before an answer was taken back does not hide the question again", async () => {
+  const answered = [{ id: "a", issue: 42, question: "Question a?", can_take_back: true, answer: { text: "1. Keep it", by: "user", answered_at: at(1) } }];
+  const { chat, card, find, press, last } = await page({ decisions: [], answered });
+  chat.connected();
+  const early = last("load_home_conversation").request_id;
+  await press(find('[data-need-answered="a"] [data-need-reopen]'));
+  const back = question("a", { earlier: [{ answer: answered[0].answer, reopened_at: at(0) }] });
+  chat.receive({ kind: "decision_result", id: KEY, decision_id: "a", action: "reopen", ok: true, error: null,
+    request_id: last("home_reopen_decision").request_id, decisions: { waiting_count: 1, items: [back] } });
+  await settle();
+  assert.ok(card("a"));
+  chat.receive({ kind: "home_conversation", request_id: early, pm: null,
+    projects: [{ project_key: KEY, title: "Alpha", pm_available: true, waiting_count: 0, decisions: [], answered }] });
+  await settle();
+  assert.ok(card("a"), "the older read is dropped");
+});
+
+test("a question that waits again shows, also when its answer was deleted from the chat", async () => {
+  const { chat, card, press, last, deliver, host, document } = await page({ decisions: [question("a")] });
+  await press(card("a").querySelector('[data-home-option="0"]'));
+  chat.receive({ kind: "decision_result", id: KEY, decision_id: "a", action: "answer", ok: true, error: null,
+    request_id: last("home_answer_decision").request_id, decisions: { waiting_count: 0, items: [] } });
+  await settle();
+  chat.setHost("needs", null);
+  chat.setHost("chat", host("chat"));
+  await settle();
+  await press(document.querySelector("[data-home-remove]"));
+  await press(document.querySelector("[data-home-remove-confirm]"));
+  await deliver({ decisions: [] });
+  chat.setHost("chat", null);
+  chat.setHost("needs", host("needs"));
+  await deliver({ decisions: [question("a", { earlier: [{ answer: { text: "1. Keep it" }, reopened_at: at(0) }] })] });
+  assert.ok(card("a"));
+});
+
+test("what gwt tells the PM by itself leaves the draft alone", async () => {
+  const { chat, last, host } = await page({ decisions: [] });
+  chat.setHost("needs", null);
+  chat.setHost("chat", host("chat"));
+  await settle();
+  const draft = () => host("chat").querySelector(".gwt-home__draft");
+  draft()[Object.keys(draft()).find(key => key.startsWith("__reactProps$"))].onChange({ target: { value: "Half a message" } });
+  await settle();
+  chat.tell("I stopped the theme.");
+  const sent = last("home_pm_send");
+  assert.match(sent.text, /I stopped the theme/);
+  chat.receive({ kind: "pane_send_result", request_id: sent.request_id, ok: true, error: null });
+  await settle();
+  assert.equal(draft().value, "Half a message");
+});
+
 test("asking the PM opens the chat with the question in the draft, beside what was already typed", async () => {
   const { chat, card, press, type, host } = await page({ decisions: [question("a")] });
   const draft = () => host("chat").querySelector(".gwt-home__draft");

@@ -212,9 +212,14 @@ test("AC-24: + Task adds a task with its words, its theme and its place in the q
   submit();
   assert.equal(asked().length, 1);
   assert.ok(backdrop.classList.contains("open"), "it waits for the answer");
+  for (const name of ["title", "body", "theme", "queue"]) assert.ok(field(name).hasAttribute("disabled"), `${name} waits too`);
+  // Closed meanwhile, a refusal still reaches the person.
+  dialog.querySelector('[data-action="issue-new-cancel"]').click();
+  assert.equal(backdrop.classList.contains("open"), false);
 
   answer({ kind: "task_added", request_id: 1, error: "Theme #70 is closed, so no Issue was put under it." });
   assert.match(dialog.querySelector("[role=alert]").textContent, /is closed/);
+  assert.ok(backdrop.classList.contains("open"));
   assert.equal(field("body").value, "Find a word.", "a refusal loses nothing");
   submit();
   answer({ kind: "task_added", request_id: 1, task: { number: 11, title: "Old answer", warnings: [] } });
@@ -229,6 +234,15 @@ test("AC-24: + Task adds a task with its words, its theme and its place in the q
   dialog.querySelector('[data-action="issue-new-cancel"]').click();
   body.querySelector('[data-action="issue-new"]').click();
   assert.equal(field("title").value, "Half written", "closing it by mistake loses nothing");
+
+  surface.handleKnowledgeTransportChange(true);
+  submit();
+  surface.handleKnowledgeTransportChange(false);
+  assert.match(dialog.querySelector("[role=alert]").textContent, /connection to gwt was lost/);
+  assert.equal(field("title").value, "Half written");
+  surface.handleKnowledgeTransportChange(true);
+  submit();
+  assert.equal(asked().length, 4, "the person adds it again, not the page");
 });
 
 // --- T-034 / AC-24 ---------------------------------------------------------
@@ -538,25 +552,30 @@ test("Issue #8630: queue operations replace the autonomous label toggle", async 
   surface.renderKnowledgeBridge("win-1");
 
   const operations = () => body.querySelector(".issue-detail-operations");
-  assert.equal(operations().getAttribute("aria-label"), "Issue #11 operations");
+  assert.equal(operations().getAttribute("aria-label"), "Task #11 operations");
   const priority = operations().querySelector('[data-operation="priority"]');
   assert.match(priority.textContent, /Position 2 of 2 in the launch queue/);
   assert.deepEqual(
     [...priority.querySelectorAll("[data-action]")].map(node => [node.dataset.action, node.disabled]),
-    [["move-to-top", false], ["move-up", false], ["move-down", true]],
+    [["move-up", false], ["move-down", true]],
   );
+  // Each action has one button: "Move to top" stands in the band above.
+  assert.equal(body.querySelectorAll('.issue-detail-actions > [data-action="move-to-top"]').length, 1);
   priority.querySelector('[data-action="move-up"]').click();
   assert.deepEqual(sent.at(-1), { kind: "issue_monitor_queue_move", issue_number: 11, position: 0 });
 
   assert.ok(!operations().querySelector('[data-operation="autonomous"]'));
 
-  // An Issue outside the queue is offered the way in, in the same place.
+  // A task outside the queue is offered the way in once, in the band.
   selectDetail(state, 12);
   surface.renderKnowledgeBridge("win-1");
   assert.ok(!operations().querySelector('[data-action="set-autonomous-target"]'));
   const backlog = operations().querySelector('[data-operation="priority"]');
   assert.match(backlog.textContent, /Not in the launch queue/);
-  backlog.querySelector('[data-action="queue-push"]').click();
+  assert.equal(backlog.querySelector("[data-action]"), null);
+  const push = body.querySelectorAll('[data-action="queue-push"]');
+  assert.equal(push.length, 1);
+  push[0].click();
   assert.deepEqual(sent.at(-1), { kind: "issue_monitor_queue_push", issue_numbers: [12] });
 });
 
@@ -664,7 +683,7 @@ test("T-7a: current Issue controls explain themselves on focus and hover without
   assert.equal(heading.getAttribute("tabindex"), "0", "a static state is keyboard reachable");
   event(heading, "mouseover");
   assert.equal(popup.hidden, false);
-  assert.match(popup.textContent, /queued for the monitor to launch/i);
+  assert.match(popup.textContent, /scheduler starts it when a place is free/i);
   event(document, "scroll");
   assert.equal(popup.hidden, false, "scrolling the anchor into view keeps its explanation readable");
   event(heading, "mouseout", { relatedTarget: popup });
@@ -689,7 +708,7 @@ test("T-7a: current Issue controls explain themselves on focus and hover without
   event(popup, "mouseleave");
   assert.equal(popup.hidden, true);
   event(heading, "focusin");
-  assert.match(popup.textContent, /queued for the monitor to launch/i, "focus exposes the same explanation as hover");
+  assert.match(popup.textContent, /scheduler starts it when a place is free/i, "focus exposes the same explanation as hover");
   assert.equal(sent.length, before, "reading explanations sends no control messages");
   assert.match(root.querySelector(".issue-detail-provenance").getAttribute("aria-description"), /earlier version of gwt/i);
   event(heading, "focusout");

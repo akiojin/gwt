@@ -105,7 +105,9 @@ pub use start_gate::{
     ask_about_outside_issue, hold_until_first_order, propose_first_order, read_start_gate,
     refresh_start_gate, take_start_answers, IssueStartGate, StartGateView, StartQuestionState,
 };
-pub use start_wait::{grouping_issue_refusal, IssueStartWait, IssueStartWaitCode, GROUPS_ISSUES};
+pub use start_wait::{
+    grouping_issue_refusal, IssueStartWait, IssueStartWaitCode, GROUPS_ISSUES, NOTHING_READY,
+};
 mod work_settings;
 pub(crate) use tiers::record_work_done_landing;
 use tiers::RetiredTiers;
@@ -6131,6 +6133,13 @@ pub struct SchedulerState {
     /// Runtime identity of the repository actually read; never a saved approval.
     #[serde(skip)]
     source_repository: SchedulerSourceRepository,
+    /// `owner/repo` on GitHub, for the page where the owner sets things up.
+    #[serde(skip)]
+    repository_slug: Option<String>,
+    /// Why the last try to start an Issue found it not ready. The row itself
+    /// goes back to queued on every scan, until the start is tried again.
+    #[serde(skip)]
+    not_ready_reasons: BTreeMap<u64, String>,
     #[serde(default, skip)]
     queue_label_observation: Option<(SchedulerCandidateSource, BTreeSet<u64>)>,
     #[serde(default)]
@@ -6725,6 +6734,13 @@ pub enum EligibilityDecision {
     NeedsHuman(String),
 }
 
+/// How the two reasons about branch protection begin, so that a row kept with
+/// only its words is still told apart (scheduler FR-072).
+pub(crate) const BRANCH_PROTECTION_ABSENT: &str =
+    "branch protection absent or structurally insufficient";
+pub(crate) const BRANCH_PROTECTION_UNREADABLE: &str =
+    "branch protection could not be verified (permissions)";
+
 /// Pure autonomous-eligibility predicate (SPEC #3200 FR-003).
 ///
 /// Routing (the negatives matter as much as the positive):
@@ -6773,9 +6789,9 @@ pub fn autonomous_eligibility(
     if !protection.is_verified() {
         let reason = match protection {
             gwt_git::branch_protection::BranchProtectionStatus::Unreadable(detail) => {
-                format!("branch protection could not be verified (permissions): {detail}")
+                format!("{BRANCH_PROTECTION_UNREADABLE}: {detail}")
             }
-            _ => "branch protection absent or structurally insufficient: the base branch needs at least one required status check and force pushes disabled; the owner sets both on GitHub under Settings > Branches".to_string(),
+            _ => format!("{BRANCH_PROTECTION_ABSENT}: the base branch needs at least one required status check and force pushes disabled; the owner sets both on GitHub under Settings > Branches"),
         };
         return EligibilityDecision::NotReady(reason);
     }
@@ -9874,6 +9890,7 @@ impl SchedulerState {
     }
 
     pub fn set_source_repository(&mut self, repository: Option<(&str, &str)>) {
+        self.repository_slug = repository.map(|(owner, repo)| format!("{owner}/{repo}"));
         self.source_repository = match repository {
             Some((owner, repo))
                 if owner.eq_ignore_ascii_case("akiojin") && repo.eq_ignore_ascii_case("gwt") =>
@@ -9903,6 +9920,8 @@ impl SchedulerState {
             roster_machine_policy: None,
             places_for_others: 0,
             source_repository: SchedulerSourceRepository::Unresolved,
+            repository_slug: None,
+            not_ready_reasons: BTreeMap::new(),
             queue_label_observation: None,
             config,
             max_active_agents_mode: SchedulerMaxActiveMode::Manual,
@@ -18411,6 +18430,11 @@ impl SchedulerState {
         let since = self.agent_blackout_since.as_deref()?;
         let elapsed_secs = u64::try_from(rfc3339_elapsed_secs(since, now)?).ok()?;
         (elapsed_secs >= self.agent_blackout_after_secs()).then(|| {
+            // Checking the accounts does not help while the tasks themselves
+            // are not ready: say what does.
+            if let Some(reason) = self.not_ready_blackout() {
+                return reason;
+            }
             format!(
                 "No implementation agent has been running for {elapsed_secs}s while {backlog} \
                  issue(s) were runnable; the fleet has been down since {since}",
@@ -20144,6 +20168,7 @@ impl SchedulerState {
         );
         match &decision {
             EligibilityDecision::Eligible => {
+                self.not_ready_reasons.remove(&number);
                 self.capture_acceptance_snapshot(number, criteria.snapshot());
                 self.autonomous_record_mut(number)
                     .reconcile_cancelled_claim_phase();
@@ -20279,6 +20304,7 @@ impl SchedulerState {
     fn mark_autonomous_not_ready(&mut self, issue_number: u64, reason: String) {
         self.clear_provisional_implementation(issue_number);
         self.queue.retain(|queued| *queued != issue_number);
+        self.not_ready_reasons.insert(issue_number, reason.clone());
         revoke_uncommitted_claims_for_issue(
             &mut self.pending_effects,
             self.effect_authority_epoch,
@@ -33403,7 +33429,7 @@ mod tests {
                         ),
                         (
                             IssueStartWaitCode::WindowClosed,
-                            "Open the project window to start issues.",
+                            "Open the project to start tasks.",
                             None,
                         ),
                         (
@@ -33418,6 +33444,7 @@ mod tests {
                         until: until.map(Into::into),
                         blocked_by: Vec::new(),
                         detail: None,
+                        link: None,
                     })
                     .into(),
                     needs_human_reason: None,

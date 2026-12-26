@@ -81,6 +81,9 @@ test("AC-043: a task or a spec asked about starts the message to this project's 
   chat.ask({ spec: "gui/logs", title: "Logs" });
   await settle();
   assert.equal(typed(), "About issue #12 “Export fails”:\n\n\nAbout the spec gui/logs “Logs”:\n", "what was typed is kept");
+  chat.ask({ number: 13, title: "Import", request: "Please write what counts as done." });
+  await settle();
+  assert.ok(typed().endsWith("About issue #13 “Import”:\nPlease write what counts as done."), "the request stands ready to send");
   assert.deepEqual(sent.filter(message => message.kind === "home_pm_send"), []);
 });
 

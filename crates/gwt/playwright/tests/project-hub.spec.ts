@@ -341,7 +341,7 @@ test.describe("Project Hub and routes", () => {
     const view = page.locator("[data-hub-projects]");
     const row = view.locator(`[data-hub-list="open"] [data-project-row="${projectA.project_key}"]`);
     await expect(row.locator("a.gwt-hub__project")).toHaveText("Alpha");
-    await expect(row.getByRole("link", { name: "Issues of Alpha" })).toHaveAttribute("href", `/p/${projectA.project_key}?view=issues`);
+    await expect(row.getByRole("link", { name: "Tasks of Alpha" })).toHaveAttribute("href", `/p/${projectA.project_key}?view=issues`);
     await expect(row.getByRole("link", { name: "Settings of Alpha" })).toHaveAttribute("href", `/p/${projectA.project_key}?view=project-settings`);
     await expect(view.locator(`a[data-project-key="${projectA.project_key}"]`)).toHaveCount(1);
     await expect(view.locator('[data-hub-list="recent"] a')).toHaveText(["Beta"]);
