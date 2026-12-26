@@ -313,6 +313,7 @@ fn backend_scheduler_status_serializes_for_monitor_card() {
 #[test]
 fn backend_scheduler_inbox_and_toast_are_serializable() {
     let item = SchedulerInboxItem {
+        stuck: None,
         start_waits: Vec::new(),
         dependency: None,
         issue: SchedulerIssue {
@@ -419,6 +420,7 @@ fn backend_exclusion_states_and_reason_use_stable_wire_names() {
         ),
     ] {
         let item = SchedulerInboxItem {
+            stuck: None,
             start_waits: Vec::new(),
             dependency: None,
             issue: SchedulerIssue {
