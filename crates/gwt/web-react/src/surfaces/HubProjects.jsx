@@ -1,5 +1,4 @@
 import { useStoreSelector } from "../store/useStoreSelector.js";
-import { OpenProjectPathForm } from "./OpenProjectPath.jsx";
 import { ProjectAutonomy } from "./ProjectAutonomy.jsx";
 import { TaskMark } from "../components/TaskMark.jsx";
 
@@ -131,7 +130,7 @@ function Section({ id, title, list, copy, hidden, items, empty, row, children })
 }
 
 export function HubProjects({ store, side, now, actions }) {
-  const { shown, open, closed, orphans, search, choosing } = useStoreSelector(store, selectState);
+  const { shown, open, closed, orphans, search } = useStoreSelector(store, selectState);
   return (
     <section className="gwt-hub" data-hub-projects="" aria-labelledby="gwt-hub-title" hidden={!shown}>
       <header className="gwt-hub__header">
@@ -154,10 +153,7 @@ export function HubProjects({ store, side, now, actions }) {
         <h2 className="gwt-hub__section-title" id="gwt-hub-add-title">Add a project</h2>
         <div className="gwt-hub__actions">
           <button type="button" className="wizard-button primary" data-hub-action="open-project" onClick={actions.openProject}>Open a project…</button>
-          <button type="button" className="wizard-button" data-hub-action="open-folder" aria-busy={choosing} onClick={actions.chooseFolder}>{choosing ? "Choosing folder…" : "Open Folder…"}</button>
-          <button type="button" className="wizard-button" data-hub-action="clone" onClick={actions.clone}>Clone from GitHub…</button>
         </div>
-        <OpenProjectPathForm onOpen={actions.openPath} />
       </section>
     </section>
   );

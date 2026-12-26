@@ -62,7 +62,6 @@ const COPY = {
     next: "Next — Project",
     saving: "Saving…",
     needName: "Next becomes available once the new agent has a name.",
-    joins: "Setup also creates four team members for implementation, bug fixing, design and verification.",
   },
   project: {
     title: "Open a project",
@@ -150,7 +149,6 @@ function firstRunSetupView(state) {
       naming: !pm,
       nameValue: state.name,
       nameMax: state.view?.name_max_chars || 40,
-      note: !pm && !state.view?.members?.length ? COPY.pm.joins : "",
       canSave: chosen && !state.pending && state.connected,
       next: state.pending === "save" ? COPY.pm.saving : COPY.pm.next,
       reason: chosen ? "" : COPY.pm.needName,
@@ -167,7 +165,7 @@ function firstRunSetupView(state) {
   };
 }
 
-export function createFirstRunSetup({ document, send, onOpenFolder, onClone, onHome, onRequired = () => {} }) {
+export function createFirstRunSetup({ document, send, onAddProject, onHome, onRequired = () => {} }) {
   const state = createUiStateStore(EMPTY_STATE);
   const model = createUiStateStore(firstRunSetupView(state.read()));
   state.subscribe(current => current, current => model.update(() => firstRunSetupView(current)));
@@ -201,8 +199,8 @@ export function createFirstRunSetup({ document, send, onOpenFolder, onClone, onH
         if (send(message) === "unavailable") return;
         set({ pending: "save", error: "" });
       },
-      openFolder: () => onOpenFolder(),
-      clone: () => onClone(),
+      openFolder: () => onAddProject("folder"),
+      clone: () => onAddProject("github"),
       home: () => onHome(),
     },
   });

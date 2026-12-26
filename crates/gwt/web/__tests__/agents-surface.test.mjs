@@ -17,7 +17,7 @@ const members = [
     { session_id: "s0", role: "pm", name: "Recorded author", provider: "claude", model: "recorded-model", issue_number: 4000, title: "Earlier", result: "landed", started_at: "2026-10-20T00:00:00Z", ended_at: "2026-10-20T02:00:00Z" },
     { session_id: "s2", issue_number: 4600, title: "Later", result: null, started_at: "2026-10-22T00:00:00Z", ended_at: "2026-10-22T02:00:00Z" },
   ] },
-  { member_id: "m2", name: "Two", provider: null, model: null, created_at: null, issue_count: null, landed_count: null, active_seconds: null, tokens: null, history: [] },
+  { member_id: "m2", name: "Two", provider: null, model: null, created_at: null, last_issue_number: 4001, issue_count: null, landed_count: null, active_seconds: null, tokens: null, history: [] },
 ];
 const current = { window_id: "one", session_id: "s1", runtime_incarnation: 4, issue_number: 4777, is_pm: false };
 async function fixture({ onOpenWork = () => {}, onContinueSavedWork = () => {}, isContinuePending, schedule, switching, storage, unknownRoster = false } = {}) {
@@ -443,7 +443,7 @@ test("Agents batches shared updates, keeps stable member selection, and releases
   assert.match(f.surface.element.querySelector('.roster-row[data-member-id="m1"]').textContent, /Activity unavailable/);
   assert.equal(f.surface.element.querySelector('.roster-row[data-member-id="m1"] .roster-current, .roster-detail .roster-open'), null);
   assert.match(f.surface.element.querySelector(".roster-detail").textContent, /Activity unavailable/);
-  assert.match(f.surface.element.querySelector('.roster-row[data-member-id="m2"]').textContent, /Waiting for the next issue/);
+  assert.match(f.surface.element.querySelector('.roster-row[data-member-id="m2"]').textContent, /No task now/);
   const notice = () => f.surface.element.querySelector(".roster-detail p.roster-description");
   const original = notice();
   assert.equal(original.textContent, "Activity unavailable");
@@ -454,25 +454,27 @@ test("Agents batches shared updates, keeps stable member selection, and releases
 });
 
 
-test("legacy roster entries are waiting once work ends and retain their identity across readback", async () => {
+test("a member stays listed once work ends, one that never worked is not listed, and rows retain their identity across readback", async () => {
   const f = await fixture();
   f.surface.selectMember("m2");
   f.rosterModel.update(state => ({ ...state, capacity: 1, members: [
     ...state.members.map(member => member.member_id === "m1" ? { ...member, enabled: false } : member),
-    { member_id: "rested-idle", name: "Rested idle", enabled: false, assignment: null, history: [] },
+    { member_id: "rested-idle", name: "Rested idle", enabled: false, assignment: null, last_issue_number: 4100, history: [] },
+    { member_id: "never-used", name: "Never used", assignment: null, history: [] },
   ] })); f.flush();
   f.surface.selectMember("m1");
   assert.equal(f.surface.element.querySelector('.roster-row[data-member-id="m1"]')?.getAttribute("aria-selected"), "true");
   assert.match(f.surface.element.querySelector('.roster-row[data-member-id="m1"]').textContent, /Working/);
   const rested = f.surface.element.querySelector('.roster-row[data-member-id="rested-idle"]');
-  assert.ok(rested, "a legacy member remains registered without a live assignment");
-  assert.equal(rested.querySelector(".roster-state").textContent, "Waiting");
-  assert.match(rested.querySelector(".roster-purpose").textContent, /Waiting for the next issue/);
+  assert.ok(rested, "a member that worked stays listed without a live assignment");
+  assert.equal(rested.querySelector(".roster-state").textContent, "Not working");
+  assert.match(rested.querySelector(".roster-purpose").textContent, /No task now/);
   assert.deepEqual([...f.surface.element.querySelectorAll(".roster-row")].map(row => row.dataset.memberId), ["m1", "m2", "rested-idle"]);
+  assert.doesNotMatch(f.surface.element.querySelector(".roster-split").textContent, /Never used/);
   f.surface.element.querySelector(".roster-now button").click();
   assert.deepEqual(f.opened, [current]);
   f.activityModel.update(() => ({ agents: [], count: 0 })); f.flush();
-  assert.equal(f.surface.element.querySelector('.roster-row[data-member-id="m1"] .roster-state').textContent, "Waiting");
+  assert.equal(f.surface.element.querySelector('.roster-row[data-member-id="m1"] .roster-state').textContent, "Not working");
   assert.equal(f.surface.element.querySelector('.roster-row[data-member-id="m1"]').getAttribute("aria-selected"), "true");
   assert.match(f.surface.element.querySelector(".roster-detail").textContent, /Recorded author/);
   f.surface.selectMember("rested-idle");
