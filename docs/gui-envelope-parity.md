@@ -264,7 +264,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `UpdateAgentBackend` | 人だけ | — | 組み込みエージェント向けの外部バックエンド設定をホストで編集する。 |
 | `DeleteAgentBackend` | 対応 | `agent.backend.delete` | 外部バックエンド設定を削除する。利用者の確認が要る。 |
 | `TestAgentBackendConnection` | 人だけ | — | 選択されたエージェントと認証情報を使い、外部バックエンドへ接続する。 |
-| `StartMigration` | 人だけ | — | 対象タブを確認し、ディスク上のプロジェクト配置を移行する。 |
+| `StartMigration` | 人だけ | — | 対象タブを確認し、ディスク上のプロジェクト配置を移行する。途中で止まった移行を元に戻すこと、そのままにすることも同じ（`recover`）。 |
 | `SkipMigration` | GUI 内部 | — | 現在のタブを従来のレイアウトで開く。 |
 | `QuitMigration` | GUI 内部 | — | 移行ダイアログの判断からネイティブのアプリ終了経路へ進む。 |
 | `GetSystemSettings` | 対応 | `settings.system.read` | ホストの設定画面に表示する現在値を取得する。 |

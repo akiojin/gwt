@@ -356,7 +356,9 @@ export function createProjectShellSurface({
           // swallowed (so the user can't bypass migration), at the error
           // stage it dismisses the failure UI without flipping
           // migration_pending so the next Open Project re-presents Accept.
-          if (migrationModel.read().stage === "error") {
+          // Files that are not back yet are never dismissed that way (FR-065).
+          if (migrationModel.read().stage === "error"
+            && !["interrupted", "partial", "by_hand"].includes(migrationModel.read().recovery)) {
             migrationModel.update(current => ({
               ...current, open: false, stage: "confirm", message: "", recovery: "",
             }));

@@ -216,6 +216,8 @@ test.describe("Project open entry surfaces", () => {
       kind: "migration_error", tab_id: "tab-git", phase: "backup", recovery: "interrupted", message: "stopped",
     }));
     await expect(dialog.getByRole("button")).toHaveText(["Not now", "Leave as it is…", "Continue", "Put everything back"]);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeVisible();
     expect(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
     await page.screenshot({ animations: "disabled", path: testInfo.outputPath(`layout-stopped-phone-${theme}.png`) });
     await page.setViewportSize({ width: 1440, height: 900 });

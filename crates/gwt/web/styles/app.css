@@ -4416,12 +4416,6 @@ summary.profile-group-title:focus-visible {
   color: var(--agent-claude);
   margin: 0 0 12px;
 }
-#migration-modal .modal-footer {
-  flex-wrap: wrap;
-}
-#migration-modal .modal-footer .wizard-button {
-  white-space: nowrap;
-}
 #migration-modal .wizard-button:disabled {
   cursor: not-allowed;
   opacity: 0.55;
@@ -4529,6 +4523,12 @@ summary.profile-group-title:focus-visible {
   justify-content: flex-end;
   gap: var(--space-3);
   margin-top: 10px;
+}
+#migration-modal .modal-footer {
+  flex-wrap: wrap;
+}
+#migration-modal .modal-footer .wizard-button {
+  white-space: nowrap;
 }
 
 /* SPEC #6476 T-005lw/T-005md: every modal kept its 19-38px desktop control

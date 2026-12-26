@@ -278,6 +278,7 @@ mod tests {
                     title: "main".into(),
                     project_root: project.path("main"),
                     kind: ProjectKind::Git,
+                    migration_pending: false,
                 }],
                 legacy_active_tab_id: None,
                 recent_projects: Vec::new(),

@@ -2255,7 +2255,7 @@ pub(crate) struct PreparedMigrationSnapshot {
     pub(crate) has_dirty: bool,
     pub(crate) locked_worktrees: Vec<String>,
     pub(crate) has_submodules: bool,
-    pub(crate) has_backup: bool,
+    pub(crate) leftover: Box<gwt_core::migration::Leftover>,
 }
 
 #[derive(Debug, Clone)]
@@ -2813,6 +2813,8 @@ pub struct AppRuntime {
     /// matches this map, preventing a slower older request from rolling back
     /// the Settings UI after a newer request has completed.
     pub(crate) agent_backend_probe_generation: u64,
+    /// Projects whose layout is being changed right now, and how far it got.
+    pub(crate) migrations_running: HashMap<PathBuf, (gwt_core::migration::MigrationPhase, u8)>,
     pub(crate) agent_backend_latest_probe_generations:
         HashMap<(ClientId, gwt_agent::BuiltinAgentId), u64>,
 }
@@ -2822,15 +2824,21 @@ impl ProjectTabRuntime {
         tab: gwt::PersistedSessionTabState,
         workspace: gwt::PersistedWindowRegistry,
     ) -> Self {
+        let migration_pending = tab.kind == gwt::ProjectKind::Git
+            && (tab.migration_pending && tab.project_root.join(".git").is_dir()
+                || !matches!(
+                    gwt_core::migration::journal::leftover(&tab.project_root),
+                    gwt_core::migration::Leftover::None
+                ));
         Self {
             id: tab.id,
             title: tab.title,
             project_root: tab.project_root,
             kind: tab.kind,
             workspace: WindowRegistry::from_persisted(workspace),
-            // Re-detected at startup via resolve_project_target; persistence
-            // does not carry the flag.
-            migration_pending: false,
+            // A change that was put off, or that gwt did not live to finish,
+            // is still asked for (SPEC-1934 FR-057, FR-065).
+            migration_pending,
             main_worktree_root_cache: std::sync::Arc::new(std::sync::OnceLock::new()),
         }
     }
@@ -5818,6 +5826,7 @@ impl AppRuntime {
             usage_refresh: None,
             image_paste_sequence: std::sync::atomic::AtomicU64::new(0),
             agent_backend_probe_generation: 0,
+            migrations_running: HashMap::new(),
             agent_backend_latest_probe_generations: HashMap::new(),
         };
         app.rebuild_window_lookup();
@@ -12298,7 +12307,7 @@ impl AppRuntime {
                 .and_then(|context| self.project_state(context))
                 .and_then(|state| state.launch_wizard.as_ref())
                 .map(|wizard| wizard.tab_id.as_str()),
-            FrontendEvent::StartMigration { tab_id }
+            FrontendEvent::StartMigration { tab_id, .. }
             | FrontendEvent::SkipMigration { tab_id }
             | FrontendEvent::QuitMigration { tab_id } => Some(tab_id.as_str()),
             FrontendEvent::StartupTerminalReady { id, .. }
@@ -12953,7 +12962,7 @@ impl AppRuntime {
             | FrontendEvent::MoveAgentKanbanCard { id, board_id, .. } => {
                 owns_window(id) && owns_window(board_id)
             }
-            FrontendEvent::StartMigration { tab_id }
+            FrontendEvent::StartMigration { tab_id, .. }
             | FrontendEvent::SkipMigration { tab_id }
             | FrontendEvent::QuitMigration { tab_id } => tab_id == &context.tab_id,
             _ => true,
@@ -14464,7 +14473,9 @@ impl AppRuntime {
                 self.spawn_agent_backend_connection_probe(client_id, agent, base_url, api_key);
                 Vec::new()
             }
-            FrontendEvent::StartMigration { tab_id } => self.start_migration_events(&tab_id),
+            FrontendEvent::StartMigration { tab_id, recover } => {
+                self.start_migration_events(&tab_id, recover)
+            }
             FrontendEvent::SkipMigration { tab_id } => self.skip_migration_events(&tab_id),
             FrontendEvent::QuitMigration { tab_id } => self.quit_migration_events(&tab_id),
             FrontendEvent::GetUpdateSettings => vec![OutboundEvent::reply(
@@ -16068,6 +16079,7 @@ impl AppRuntime {
                         title: tab.title.clone(),
                         project_root: tab.project_root.clone(),
                         kind: tab.kind,
+                        migration_pending: tab.migration_pending,
                     })
                     .collect(),
                 // Issue #4535 AC-4: read-only legacy field — never written

@@ -94,6 +94,7 @@ fn tab(name: &str, root: PathBuf) -> PersistedSessionTabState {
         title: name.into(),
         project_root: root,
         kind: ProjectKind::Git,
+        migration_pending: false,
     }
 }
 

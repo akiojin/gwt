@@ -325,6 +325,8 @@ test("migration progress batches frames while modal lifecycle and actions stay s
   flush();
   assert.equal(shell.renders, errorRenders);
   controller.applyMigrationReceiveEvent({ kind: 'migration_error', tab_id: 'tab-1', phase: 'backup', recovery: 'interrupted' });
+  controller.handleMigrationModalEscape({ preventDefault() {} });
+  assert.ok(modalEl.classList.contains('open'), 'files that are not back yet are not dismissed with Esc');
   dialogEl.querySelector('.primary').click();
   assert.deepEqual(sent.at(-1), { kind: 'start_migration', tab_id: 'tab-1', recover: 'restore' });
   assert.match(dialogEl.textContent, /Putting everything back/);
