@@ -220,6 +220,40 @@ test("a tool whose conversation cannot be read shows its terminal alone", () => 
   page.close();
 });
 
+// agent-interruption-lifecycle FR-073.
+test("a text for an ended agent whose conversation cannot be read has a box until it was sent", () => {
+  const ended = task([agent("a", { tool: "Other tool", running: false, state: "stopped" })]);
+  const page = screen(ended);
+  const read = running => page.history("a", [], { running, conversation: { availability: "unsupported" }, continuation: { available: !running, keeps_conversation: false } });
+  const tab = () => page.container.querySelector("[data-task]").dataset.tab;
+  const box = () => page.container.querySelector(".task-talk__composer textarea");
+  read(false);
+  read(false);
+  assert.deepEqual([tab(), box()], ["terminal", null]);
+  page.model.actions.select("a", "conversation");
+  page.model.actions.continueDraft("P");
+  assert.equal(tab(), "conversation");
+  assert.ok(box());
+  assert.equal(page.model.store.read().composer.draft, "P");
+  page.model.actions.edit("");
+  assert.ok(box(), "it does not go away under the person's hands");
+  page.click('[data-view="terminal"]');
+  assert.equal(tab(), "terminal");
+  page.click('[data-view="conversation"]');
+  page.model.actions.edit("Please go on");
+  page.model.show(task([agent("b")], { key: "p:8" }));
+  page.model.show(ended);
+  read(false);
+  assert.equal(tab(), "conversation", "a text that was kept can be reached");
+  page.model.actions.submit();
+  assert.equal(page.last("continue_session").text, "Please go on");
+  page.model.receive({ kind: "session_continue_result", operation_id: page.last("continue_session").operation_id, outcome: "started" });
+  page.model.show(task([agent("a", { tool: "Other tool" })]));
+  read(true);
+  assert.deepEqual([tab(), box()], ["terminal", null], "the agent that started again shows its terminal");
+  page.close();
+});
+
 test("a terminal can be copied from, given files and sent the keys a phone lacks", () => {
   const done = [], terminalActions = Object.fromEntries(["copyOutput", "attachFiles", "sendKey"].map(name => [name, (...args) => done.push([name, ...args])]));
   const page = screen(task([agent("a")]), { terminalActions });

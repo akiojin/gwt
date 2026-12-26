@@ -220,7 +220,11 @@ function taskConversationView(state) {
   const selected = task.sessions.find(session => session.id === state.selected) ?? task.sessions[0] ?? null;
   const own = selected && (state.sessions[selected.id] ?? EMPTY_SESSION);
   const shown = shownSessions(state), several = shown.length > 1;
-  const readable = !task.sessions.length || task.sessions.some(({ id }) => !unsupported(state.sessions[id]));
+  const running = Boolean(own?.record ? own.record.running : selected?.running);
+  // What a person writes to an agent that ended has its box in the conversation,
+  // also when there is no conversation to read.
+  const written = !running && Boolean(state.writing || own?.draft || own?.files.length || own?.sending || followUpOf(state).draft);
+  const readable = !task.sessions.length || written || task.sessions.some(({ id }) => !unsupported(state.sessions[id]));
   // The conversation opens first, unless there is none to read.
   const tab = !selected ? "conversation" : !readable ? "terminal" : state.tab ?? "conversation";
   const names = new Map(shown.map(session => [session.id, session]));
@@ -248,7 +252,6 @@ function taskConversationView(state) {
   const reads = shown.map(({ id }) => state.sessions[id] ?? EMPTY_SESSION);
   const unread = read => !read.loaded && !read.error;
   const continuation = own?.record?.continuation;
-  const running = Boolean(own?.record ? own.record.running : selected?.running);
   // An agent still at work takes the text itself.
   const followUp = task.finished && !running && !task.sessions.some(session => session.running) ? followUpOf(state) : null;
   const refused = !running && own?.loaded && continuation && !continuation.available;
@@ -261,8 +264,8 @@ function taskConversationView(state) {
     writing: state.writing, items, typing, notes: task.notes || [],
     loading: reads.slice(0, task.sessions.length).some(unread), theme: task.theme ?? null, tokens: task.tokens ?? null, stop: task.stop ?? null, answered: task.answered ?? null,
     errors: [...new Set(reads.map(read => read.error).filter(Boolean))],
-    details: [...new Set(reads.filter(read => read.loaded && !["ready", "unsupported"].includes(read.conversation?.availability))
-      .map(read => read.conversation?.detail).filter(Boolean))],
+    details: [...new Set([...reads.filter(read => read.loaded && !["ready", "unsupported"].includes(read.conversation?.availability))
+      .map(read => read.conversation?.detail).filter(Boolean), ...(written && unsupported(own) ? [`gwt cannot read ${selected.tool}'s conversation yet.`] : [])])],
     hasOlder: reads.some(read => read.hasOlder) || shown.length < task.sessions.length + (task.earlier?.length ?? 0),
     loadingOlder: reads.some(read => read.loadingOlder) || reads.slice(task.sessions.length).some(unread),
     failure: task.failure ? { ...task.failure, retrying: state.retrying, error: state.retryError } : null,
