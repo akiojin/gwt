@@ -2,7 +2,7 @@
 id: release-flow
 title: リリースフロー — ビルド配布・/release プロセス・CI 自動化・健全性チェック
 area: release
-version: 14
+version: 15
 revision: 1
 status: current
 depends_on: []
@@ -80,17 +80,16 @@ gwt のリリースフローは、develop ブランチでのバージョン更�
 5. develop→main の一方通行は維持し、main→develop sync は行わない。
 6. `release.yml`（タグ・GitHub Release・5 プラットフォームビルド）は無改変。
 
-### US-2 追補: protected develop を経由して Release PR を準備する（2026-07-19 改訂、Issue #3268）
+### US-2 追補: develop の保護を残したまま Release PR を準備する（2026-07-19 改訂、Issue #3268。2026-12-26 改訂）
 
-開発者として、Prepare Release を一度起動すると、develop の branch protection を維持したまま release commit が required checks を通過し、develop→main Release PR が作成されることを期待する。背景：Prepare Release run #229 は version/changelog 検証まで成功した後、`GITHUB_TOKEN` で `develop` へ直接 push し、GH006（pull request 必須・9 required checks 未充足）で失敗した。repository の branch protection と workflow の直接 push 契約が矛盾していることが原因である。保護ルールの bypass 追加や admin credential による直接 push は、release 自動化だけを例外化して develop の品質ゲートを弱めるため採用しない。
+開発者として、Prepare Release を一度起動すると、版の番号と CHANGELOG の commit が develop に入り、その commit を固定した main 向けの Release PR ができることを期待する。背景：`GITHUB_TOKEN` の push は develop の保護に拒まれる（GH006、run #229）。2026-07-19 の改訂は、この commit を develop 向けの PR で運ぶ定めにした。その後の実装は、保護を越えられる `PERSONAL_ACCESS_TOKEN` で直接 push している（Issue #3428）。オーナーは 2026-12-26 に、この直接の push を続けると決めた。PR で運ぶと、検査を待つ間に develop が進み、昇格する RC が develop を覆わなくなって（FR-RC6）、準備をやり直すことになるためである。
 
-1. workflow は release commit を `develop` へ直接 push せず、run ごとに一意な一時 branch へ push する。
-2. workflow は一時 branch から develop への PR を作成し、9 required checks が成功した後だけ auto-merge する。checks の failure、PR close、merge conflict、timeout は PR URL と原因を表示して失敗する。
-3. develop への merge を確認した後にのみ、最新 develop から Closing/Related Issues を収集し、develop→main Release PR を作成または更新する。
-4. develop 向け preparation PR の CI を承認待ちにしないため、既存 `PERSONAL_ACCESS_TOKEN` は preparation PR の create/auto-merge API にだけ使用する。git push の develop bypass や最終 develop→main Release PR の作成には使用しない。
-5. token が未設定なら version file を変更する前に明示的な error で停止する。
-6. 最終 develop→main Release PR は `GITHUB_TOKEN` で作成し、既存の人間による review/merge 承認ゲートを維持する。
-7. `release.yml`、main→develop 非同期、最新タグ相対 version 算出、構造化 version 編集の契約は変更しない。
+1. workflow は、版の番号と CHANGELOG の commit を develop へ直接 push する。同じ push で `release/vX.Y.Z` を作る（FR-RS1）。
+2. 直接 push するのはこの commit だけとする。ほかの変更は、これまでどおり PR と required checks を通って develop に入る。develop の branch protection の設定は変えない。
+3. この commit の土台は、公開済みの最新の RC が覆っている（FR-RC6）。RC は Build と Test の検査に通ってから公開される（FR-RC11）。版の番号と CHANGELOG の commit 自身は、main 向けの Release PR の required checks で確かめる。
+4. token が未設定なら、version file を変更する前に明示的な error で停止する。
+5. main 向けの Release PR は Draft で作り、オーナーが Ready にすることを承認とする（FR-RA10）。
+6. main→develop 非同期、最新タグ相対 version 算出、構造化 version 編集の契約は変更しない。
 
 ### US-3: main マージで自動リリースされる（P0）
 
@@ -165,14 +164,14 @@ gwt のリリースフローは、develop ブランチでのバージョン更�
 - **FR-RA3**: バージョン編集後の検証ゲートに失敗した場合、commit/push を行わず workflow を失敗させる。
 - **FR-RA4**: `scripts/check-release-flow.sh` は `prepare-release.yml` の存在と、外部アクション非依存・main sync 非導入・`--bumped-version` 非使用・`compute_release_version.py` 使用を検証する。
 
-### Protected develop mediation（2026-07-19 改訂の追加要件、Issue #3268）
+### develop の保護と release commit（2026-07-19 改訂の追加要件、Issue #3268。2026-12-26 改訂）
 
-- **FR-RA5**: `prepare-release.yml` は `git push origin develop` を含まず、一意な release preparation branch を head とする develop 向け PR で release commit を搬送する。（食い違いの記録、2026-12-25：いまの `prepare-release.yml` は、保護を越えられる `PERSONAL_ACCESS_TOKEN` で develop へ直接 push しており、本行のとおりになっていない。仕様と実装のどちらへ合わせるかは決まっていない。決まるまで本行は現行の定めとして残す）
-- **FR-RA6**: develop PR は required status checks を通過して auto-merge され、workflow は merged state を bounded polling で確認してから Release PR 作成へ進む。（食い違いの記録、2026-12-25：いまの `prepare-release.yml` は、保護を越えられる `PERSONAL_ACCESS_TOKEN` で develop へ直接 push しており、本行のとおりになっていない。仕様と実装のどちらへ合わせるかは決まっていない。決まるまで本行は現行の定めとして残す）
-- **FR-RA7**: `PERSONAL_ACCESS_TOKEN` は develop 向け preparation PR の CI 起動と PR 操作に限定し、protected branch への直接 push credential または最終 Release PR の主体として使用しない。（食い違いの記録、2026-12-25：いまの `prepare-release.yml` は、保護を越えられる `PERSONAL_ACCESS_TOKEN` で develop へ直接 push しており、本行のとおりになっていない。仕様と実装のどちらへ合わせるかは決まっていない。決まるまで本行は現行の定めとして残す）
-- **FR-RA9**: 最終 develop→main Release PR は `GITHUB_TOKEN` で作成し、既存の手動 review/merge gate を迂回する auto-merge 対象にしない。
+- **FR-RA5**: `prepare-release.yml` は、release commit を develop へ直接 push する。この commit が変えるのは `Cargo.toml`、`Cargo.lock`、`CHANGELOG.md` だけとする。push の形は FR-RS1 のとおりとし、履歴を書き換える push はしない。
+- **FR-RA6**: `prepare-release.yml` は、release commit を作った後、push の直前にもう一度、その土台を最新の RC が覆っていることを確かめる。覆っていなければ、何も push せずに失敗する。
+- **FR-RA7**: `prepare-release.yml` は `PERSONAL_ACCESS_TOKEN` を、develop の checkout、release commit と `release/vX.Y.Z` の push、Release PR の作成と更新にだけ使う。未設定なら、version file を変更する前に失敗する。Release PR をこの token で作るのは、`GITHUB_TOKEN` で作った PR では required checks が始まらないためである。
+- **FR-RA9**: 最終の main 向け Release PR は、オーナーの承認（FR-RA10）を迂回する auto-merge の対象にしない。
 - **FR-RA10**: Release PR は Draft で作成する。オーナーが内容を確認して Ready にすることを、正式リリースの承認とする。Ready になった後は、他の PR と同じく必須 CI の成功で自動マージする。gwt、workflow、agent は、オーナーの承認なしに Ready にしない。中断したリリースの復旧で作る Release PR（FR-RA9 の対象）も同じとする。FR-RA9 のうち「auto-merge 対象にしない」はこの要件で置き換え、Draft の間だけ対象外とする。FR-RC6 の「main へマージする」操作は、Ready にする操作を指す。
-- **FR-RA8**: `scripts/check-release-flow.sh` は direct develop push の不在、一時 branch PR、auto-merge、merged-state gate、token preflight の契約を検証する。（食い違いの記録、2026-12-25：いまの `prepare-release.yml` は、保護を越えられる `PERSONAL_ACCESS_TOKEN` で develop へ直接 push しており、本行のとおりになっていない。仕様と実装のどちらへ合わせるかは決まっていない。決まるまで本行は現行の定めとして残す）
+- **FR-RA8**: 直接の push に使う credential、token の事前の確認、develop と `release/vX.Y.Z` の同時の push、Release PR の作り方は、`release_workflow_contract_test` で検証する。
 
 ### worktree の必須 Git hook materialization（Issue #4339）
 
@@ -221,7 +220,7 @@ FR-020 との関係：`release.yml` は main への push に加えて develop �
 - **AC-005**: `scripts/check-release-flow.sh` が全チェックをパスする。（検証方法：スクリプト実行。原典 SC-005）
 - **AC-006**: develop 以外の worktree からワークフロー起動だけで develop→main Release PR が作成される。（検証方法：ワークフロー実行。原典 SC-RA1）
 - **AC-007**: フォーマット不一致時に検証ゲートが workflow を失敗させ、壊れた bump コミットを作らない。（検証方法：ワークフロー実行。原典 SC-RA2）
-- **AC-008**: develop の pull request 必須・strict required checks を維持した状態で Prepare Release が release commit を develop に取り込み、develop→main Release PR を作成する。（検証方法：ワークフロー実行。原典 SC-RA3）
+- **AC-008**: develop の pull request 必須・strict required checks の設定を変えずに、Prepare Release が release commit を develop へ直接 push し、同じ commit を固定した `release/vX.Y.Z` から main 向けの Release PR を作成する。（検証方法：`release_workflow_contract_test` の `prepare_release_pushes_to_protected_develop_with_bypass_credentials` と `release_pr_freezes_the_pushed_develop_version`、ワークフロー実行。原典 SC-RA3）
 - **AC-009**: 空の `.husky/_` を持つ worktree の materialization 後に必須 hook が揃い、再実行が冪等である。（検証方法：テスト実行。原典 AC-HK1、原典ではチェック済み）
 - **AC-010**: 欠落検出・修復失敗診断と、他プロジェクトおよび正常 custom path を変更しないことを回帰テストで確認する。（検証方法：テスト実行。原典 AC-HK2、原典ではチェック済み）
 - **AC-011**: Issue #4339 AC-6 の tests／clippy と関連検証が成功する。（検証方法：テスト実行。原典 AC-HK3、原典では未チェック）
@@ -274,3 +273,4 @@ FR-020 との関係：`release.yml` は main への push に加えて develop �
 - v12 r1（2026-12-25、#8149）：意味変更。FR-005 を、コミットの書式を手元の commit-msg hook で強制し、CI では落とさない定めに変えた。`lint.yml` の検査は以前から失敗を無視する設定で、「CI で強制」は実装と合っていなかった。オーナーは develop の時点での書式の検査を不要とした（2026-12-24、`specs/ci/pr-ci-throughput.md` FR-023）。
 - v13 r1（2026-12-25、#8213）：意味変更。FR-RC5 に、RC の仕上げの最適化を正式リリースより軽くしてよいこと、正式リリースは `[profile.release]` のとおりに組み立てることを加えた。Mac の RC の組み立てが約 57 分から約 24 分になり、CPU の使い方の差は小さい。
 - v14 r1（2026-12-25、#8213）：FR-I04-1 の保管の手順を FR-I04-2・FR-I04-3 として足し、未整理の点の (2) を閉じた。保管の場所を Actions の成果物にしたのは、追加の権限も費用も要らず、利用者のダウンロードに混ざらないためである。
+- v15 r1（2026-12-26、#3428）：意味変更。US-2 追補、FR-RA5〜FR-RA9、AC-008 を、release commit を develop へ直接 push する今の実装に合わせた。2026-07-19 の改訂は PR で運ぶ定めだったが、実装は #3428 から直接 push しており、v10 で食い違いを記録していた。オーナーが 2026-12-26 に直接 push を続けると決めた。workflow と保護の設定は変えていない。
