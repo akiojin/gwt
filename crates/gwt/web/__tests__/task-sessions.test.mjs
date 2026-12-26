@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { notesOf, taskOf } from "../task-sessions.js";
 
 const window = (id, extra = {}) => ({ id, session_id: `s-${id}`, agent_id: "claude", agent_name: "Mika", preset: "agent", status: "running", linked_issue_number: 7, ...extra });
-function sources({ windows = [], launches = [], agents, members = [], inbox = {}, runtimeStates = {}, haltDetails = {}, telemetry = {} } = {}) {
-  return { projectKey: "p", catalog: { appState: { tabs: [{ project_key: "p", workspace: { windows, launches } }, { project_key: "other", workspace: { windows: [window("x")] } }] }, runtimeStates, haltDetails, waitingDetails: {} },
+function sources({ windows = [], launches = [], agents, members = [], inbox = {}, runtimeStates = {}, haltDetails = {}, telemetry = {}, not_resumed = [] } = {}) {
+  return { projectKey: "p", catalog: { appState: { tabs: [{ project_key: "p", workspace: { windows, launches, not_resumed } }, { project_key: "other", workspace: { windows: [window("x")] } }] }, runtimeStates, haltDetails, waitingDetails: {} },
     activity: { agents: agents ?? windows.map(item => ({ window_id: item.id, session_id: item.session_id, issue_number: 7 })), snapshot: { project_key: "p" } }, roster: { members }, inbox, telemetry };
 }
 const history = (id, started_at, extra = {}) => ({ session_id: id, issue_number: 7, provider: "codex", role: "implementation", started_at, ...extra });
@@ -129,6 +129,33 @@ test("a session says what it used and what keeps its work open", () => {
   const standIn = by => Object.fromEntries(taskOf(7, sources({ windows: [window("a")], telemetry: { by_window: { a: by } } })).sessions[0].facts).Model;
   assert.equal(standIn({ model: "sol", substituted_for: "astra" }), "sol (instead of astra)");
   assert.equal(standIn({ substituted_for: "astra" }), "Tool default (instead of astra)");
+});
+
+test("an agent says why its check waits, since when, and how the last one ended", () => {
+  const said = verification => {
+    const [session] = taskOf(7, sources({ windows: [window("a")], agents: [{ window_id: "a", session_id: "s-a", issue_number: 7, verification }] })).sessions;
+    return [Object.fromEntries(session.facts).Verification, Object.fromEntries(session.open).Checks];
+  };
+  const waiting_since = "2020-01-02T03:04:00Z", at = /2020-01-0\d \d\d:\d4/, [fact, open] = said({ state: "waiting", waiting_since, wait_reason: "host_admission", limit_seconds: 300 });
+  assert.match(fact, new RegExp(`^Waiting for its turn since ${at.source}$`));
+  assert.match(open, new RegExp(`^Waits for its turn since ${at.source}: every check slot of this computer is taken\\. It waits up to 5 minutes\\.$`));
+  assert.deepEqual(said({ state: "waiting" }), ["Waiting for its turn", "Waits for its turn."], "a wait that just began has no reason yet");
+  assert.match(said({ state: "deferred", waiting_since, wait_reason: "worktree_claim", limit_seconds: 60 })[1],
+    /^Its turn did not come within 1 minute, waiting since .*: another check runs in the same folder\. It has to run again\.$/);
+  assert.deepEqual(said({ state: "running", since: waiting_since }), ["Running", undefined]);
+  assert.match(said({ state: "passed", since: waiting_since })[0], new RegExp(`^Passed at ${at.source}$`));
+  assert.equal(said({ state: "passed" })[1], undefined, "a passed check keeps nothing open");
+  assert.equal(said({ state: "failed" })[1], "Failed.");
+  assert.equal(said({ state: "outdated" })[1], "The code changed while it ran, so it has to run again.");
+  assert.deepEqual(said({ state: "something_new" }), [undefined, undefined]);
+  assert.deepEqual(said(undefined), [undefined, undefined], "it never ran one");
+});
+
+test("an agent that did not go on when gwt was opened again says why, until it runs", () => {
+  const not_resumed = [{ session_id: "s-a", reason: "place_missing", message: "The folder this agent worked in no longer exists.", at: "2026-12-26T00:00:00Z" }];
+  const reason = status => taskOf(7, sources({ windows: [window("a", { status })], not_resumed, haltDetails: { a: "Stopped." } })).sessions[0].reason;
+  assert.equal(reason("stopped"), "It did not go on when gwt was opened again. The folder this agent worked in no longer exists.");
+  assert.equal(reason("running"), "Stopped.", "an agent at work has gone on");
 });
 
 test("another project's agents and activity are left out", () => {
