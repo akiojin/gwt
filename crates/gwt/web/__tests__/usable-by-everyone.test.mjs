@@ -96,6 +96,10 @@ test("a screen that takes another's place takes the keyboard when nothing else h
   surfaces.show("chat");
   await settle(80);
   assert.ok(document.activeElement === document.body, "a page that only opens leaves the keyboard at its start");
+  surfaces.show("branches");
+  await settle(80);
+  assert.ok(document.activeElement === document.body, "nobody uses the keyboard yet");
+  surfaces.show("chat");
   pressed.focus();
   surfaces.show("branches");
   await settle(80);

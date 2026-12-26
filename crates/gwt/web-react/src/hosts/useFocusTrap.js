@@ -13,7 +13,7 @@ export function useFocusTrap(active, container = null, { focusDialog = Boolean(c
     if (!opener) return;
     opener.focus?.();
     // What opened it may be gone, or was held back while it worked.
-    keepKeyboardOnScreen(opener.ownerDocument);
+    keepKeyboardOnScreen(opener.ownerDocument, true)();
   };
   useLayoutEffect(() => {
     const dialog = container ?? ref.current;

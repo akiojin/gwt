@@ -107,11 +107,11 @@ export function createSplitSurfaces({
 
   function show(surface) {
     if (!SURFACES[surface]) return false;
-    const before = active;
+    const before = active, keepKeyboard = keepKeyboardOnScreen(document);
     active = surface;
     activeWindowId = null;
     sync();
-    if (before && before !== surface) keepKeyboardOnScreen(document);
+    if (before && before !== surface) keepKeyboard();
     return true;
   }
 
@@ -119,11 +119,11 @@ export function createSplitSurfaces({
     const data = getWindows(windowCatalogModel.read().catalog).find(data => data.id === id);
     const surface = surfaceForWindow(data);
     if (!surface) return false;
-    const before = active;
+    const before = active, keepKeyboard = keepKeyboardOnScreen(document);
     active = surface;
     activeWindowId = HOSTED.includes(surface) ? null : id;
     sync();
-    if (before && before !== surface) keepKeyboardOnScreen(document);
+    if (before && before !== surface) keepKeyboard();
     return true;
   }
 

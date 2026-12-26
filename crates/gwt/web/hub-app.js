@@ -367,7 +367,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   const places = createScreenHistory({ window: win, show: place => showView(place.screen) });
 
   function showView(next) {
-    const before = placed;
+    const before = placed, keepKeyboard = keepKeyboardOnScreen(doc);
     said.update(state => state.needs ? { ...state, needs: "" } : state);
     placed = view = HUB_VIEWS.includes(next) ? next : "home";
     markView();
@@ -381,7 +381,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     if (view === "tasks") tasks.open();
     else tasks.dispose();
     if (view === "open" && before !== view) send({ kind: "get_execution_environments" });
-    if (before && before !== view) keepKeyboardOnScreen(doc);
+    if (before && before !== view) keepKeyboard();
     if (view !== "setup") initialSetup.leave();
     if (view === "environments" && before !== view) {
       environments.open("environments");

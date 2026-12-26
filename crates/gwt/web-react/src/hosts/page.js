@@ -52,14 +52,15 @@ export function nameMain(document, name) {
 }
 
 // Another screen has come. What was pressed often went with the old one, and
-// the next Tab would start over at the top of the page: the new screen takes
-// the keyboard then. Whatever took it already keeps it.
-export function keepKeyboardOnScreen(document, wait = run => setTimeout(run, 60)) {
-  wait(() => {
+// the next Tab would start over at the top of the page. Ask before the change,
+// and call the answer after it: the new screen takes the keyboard then, unless
+// something else has it, or nobody was using it.
+export function keepKeyboardOnScreen(document, held = document.activeElement !== document.body) {
+  return () => held && setTimeout(() => {
     const { activeElement: now, body } = document;
     if (now && now !== body && (now.checkVisibility?.() ?? true)) return;
     focusMain(document);
-  });
+  }, 60);
 }
 
 // What stands under a cover cannot be reached by keys either.

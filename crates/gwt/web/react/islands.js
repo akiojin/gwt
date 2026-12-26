@@ -2523,12 +2523,12 @@ function focusMain(document) {
 function nameMain(document, name) {
   mainOf(document)?.setAttribute("aria-label", name);
 }
-function keepKeyboardOnScreen(document, wait = (run) => setTimeout(run, 60)) {
-  wait(() => {
+function keepKeyboardOnScreen(document, held = document.activeElement !== document.body) {
+  return () => held && setTimeout(() => {
     const { activeElement: now, body } = document;
     if (now && now !== body && (now.checkVisibility?.() ?? true)) return;
     focusMain(document);
-  });
+  }, 60);
 }
 function setCovered(element, covered) {
   element?.toggleAttribute("inert", covered);
@@ -2841,7 +2841,7 @@ function useFocusTrap(active, container = null, { focusDialog = Boolean(containe
     previous.current = null;
     if (!opener) return;
     opener.focus?.();
-    (0, import_page.keepKeyboardOnScreen)(opener.ownerDocument);
+    (0, import_page.keepKeyboardOnScreen)(opener.ownerDocument, true)();
   };
   (0, import_react.useLayoutEffect)(() => {
     const dialog = container ?? ref.current;
