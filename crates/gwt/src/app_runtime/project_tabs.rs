@@ -236,10 +236,7 @@ fn prepare_migration_snapshot(target: &ProjectOpenTarget) -> Option<PreparedMigr
         has_dirty: detect_dirty(&target.project_root),
         locked_worktrees: detect_locked_worktrees(&target.project_root),
         has_submodules: target.project_root.join(".gitmodules").is_file(),
-        has_backup: target
-            .project_root
-            .join(gwt_core::migration::backup::BACKUP_DIR_NAME)
-            .is_dir(),
+        leftover: Box::new(gwt_core::migration::journal::leftover(&target.project_root)),
     })
 }
 
@@ -999,12 +996,12 @@ impl AppRuntime {
                     has_submodules: snapshot.has_submodules,
                 },
             ));
-            if snapshot.has_backup {
-                let tab = self.tab(&tab_id).expect("opened project tab");
-                events.push(OutboundEvent::project(
-                    context.project_key.clone(),
-                    self.migration_backup_error_event_for(tab),
-                ));
+            if let Some(event) = self.migration_state_event(
+                &tab_id,
+                &prepared.target.project_root,
+                &snapshot.leftover,
+            ) {
+                events.push(OutboundEvent::project(context.project_key.clone(), event));
             }
         }
         if let ProjectNavigationSource::Clone {
@@ -1110,28 +1107,45 @@ impl AppRuntime {
         }
     }
 
-    fn has_migration_backup(tab: &ProjectTabRuntime) -> bool {
-        tab.project_root
-            .join(gwt_core::migration::backup::BACKUP_DIR_NAME)
-            .is_dir()
-    }
-
-    fn migration_backup_error_event_for(&self, tab: &ProjectTabRuntime) -> BackendEvent {
-        let backup_path = tab
-            .project_root
-            .join(gwt_core::migration::backup::BACKUP_DIR_NAME);
-        BackendEvent::MigrationError {
-            tab_id: tab.id.clone(),
-            phase: gwt_core::migration::MigrationPhase::Backup
-                .as_str()
-                .to_string(),
-            message: format!(
-                "Previous migration backup found at {}. A migration may have been interrupted before cleanup; inspect or restore the backup before starting another migration.",
-                backup_path.display()
-            ),
-            recovery: recovery_state_label(gwt_core::migration::RecoveryState::Partial)
-                .to_string(),
+    /// What the page shows in place of the question about the layout: a change
+    /// that is running, or one that stopped half way (FR-065).
+    fn migration_state_event(
+        &self,
+        tab_id: &str,
+        project_root: &Path,
+        leftover: &gwt_core::migration::Leftover,
+    ) -> Option<BackendEvent> {
+        use gwt_core::migration::{Leftover, MigrationPhase};
+        if let Some((phase, percent)) = self.migrations_running.get(project_root) {
+            return Some(BackendEvent::MigrationProgress {
+                tab_id: tab_id.to_string(),
+                phase: phase.as_str().to_string(),
+                percent: *percent,
+            });
         }
+        let (message, recovery) = match leftover {
+            Leftover::None => return None,
+            Leftover::Interrupted(snapshot) => (
+                format!(
+                    "gwt stopped while it changed how this folder is laid out. The files are safe in {}. Nothing starts here until they are put back.",
+                    snapshot.backup_dir.display()
+                ),
+                "interrupted",
+            ),
+            Leftover::ByHand(backup) => (
+                format!(
+                    "gwt stopped while it changed how this folder is laid out, and cannot tell how to put it back. The files are safe in {}.",
+                    backup.display()
+                ),
+                "by_hand",
+            ),
+        };
+        Some(BackendEvent::MigrationError {
+            tab_id: tab_id.to_string(),
+            phase: MigrationPhase::Backup.as_str().to_string(),
+            message,
+            recovery: recovery.to_string(),
+        })
     }
 
     /// SPEC-1934 US-6.1 broadcast variant: used by `open_project_path_events`
@@ -1172,10 +1186,12 @@ impl AppRuntime {
     ) -> Vec<OutboundEvent> {
         self.tabs
             .iter()
-            .filter(|tab| {
-                tab.id == context.tab_id && tab.migration_pending && Self::has_migration_backup(tab)
+            .filter(|tab| tab.id == context.tab_id && tab.migration_pending)
+            .filter_map(|tab| {
+                let leftover = gwt_core::migration::journal::leftover(&tab.project_root);
+                self.migration_state_event(&tab.id, &tab.project_root, &leftover)
             })
-            .map(|tab| OutboundEvent::reply(client_id, self.migration_backup_error_event_for(tab)))
+            .map(|event| OutboundEvent::reply(client_id, event))
             .collect()
     }
 
