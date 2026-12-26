@@ -58,6 +58,7 @@ const ROOT_MODULES = new Set([
   // Issue #7731 — first-run setup host imported by hub-app.js and settings-surface.js.
   "first-run-setup.js",
   "initial-setup.js",
+  "setup-python.js",
   "open-project.js",
   "project-execution-environments.js",
   "projects-folder.js",

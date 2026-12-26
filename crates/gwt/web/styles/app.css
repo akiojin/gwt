@@ -2528,6 +2528,12 @@ body {
   align-items: flex-start;
 }
 
+/* The switch stands beside its words, and what the project does now below both. */
+[data-settings-launch-action="project-autonomy"] { flex-wrap: wrap; }
+[data-settings-launch-action="project-autonomy"] :is(.settings-row-control, .react-island) { display: contents; }
+[data-settings-launch-action="project-autonomy"] .settings-row-text { flex-basis: 0; min-width: 12rem; }
+[data-settings-launch-action="project-autonomy"] [data-project-execution-status] { flex: 1 0 100%; }
+
 .settings-card-error {
   padding: var(--space-2) var(--space-4);
 }

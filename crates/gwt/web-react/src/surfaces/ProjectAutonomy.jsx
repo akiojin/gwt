@@ -141,9 +141,10 @@ export function ProjectAutonomy({ autonomy, projectTitle = "", onSetRunning, swi
     <span className="project-autonomy" ref={rootRef} data-state={view.state}>
       {switchLabel ? (
         <>
-          {showState && <span className="project-autonomy__state" role="status" data-project-autonomy-state data-state={view.state}>
-            {view.label} <KeepRunning autonomy={autonomy} onSetRunning={onSetRunning} />
-          </span>}
+          {showState && <>
+            <span className="project-autonomy__state" role="status" data-project-autonomy-state data-state={view.state}>{view.label}</span>
+            <KeepRunning autonomy={autonomy} onSetRunning={onSetRunning} />
+          </>}
           <button type="button" role="switch" className="task-switch" aria-label={switchLabel} aria-checked={view.state === "running"}
             disabled={!main} title={view.label} data-project-autonomy-action={main?.kind} data-state={view.state} onClick={main?.run} />
           {overdueWork && <span className="project-autonomy__state" role="status">{overdueWork}</span>}

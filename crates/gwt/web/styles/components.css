@@ -2286,10 +2286,15 @@ button.need-head:hover { background: var(--color-surface-elevated); }
     flex-shrink: 0;
   }
 
-  .app-foot .op-status-strip__cell--issue-monitor .op-status-strip__value,
   .app-foot .op-status-strip__cell--runtime-health .op-status-strip__value,
   .app-foot .op-status-strip__sub {
     flex-shrink: 4;
+  }
+
+  /* The name stands still; whether it runs is what changes, so it stays. */
+  .app-foot .op-status-strip__cell--issue-monitor .op-status-strip__label {
+    flex-shrink: 40;
+    min-width: 2.8em;
   }
 
   .app-foot .op-status-strip__label,

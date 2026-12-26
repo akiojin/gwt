@@ -4,6 +4,7 @@ import { Help, SettingsRow } from "../components/SettingsRow.jsx";
 import { focusElement } from "../hosts/focus.js";
 import { MountPoint } from "../hosts/MountPoint.jsx";
 import { useStoreSelector } from "../store/useStoreSelector.js";
+import { pythonText } from "../../../web/setup-python.js";
 import { lastUpdateText, setupCheckText, shellChoices, updateBlocker } from "./settings-texts.js";
 
 const selectState = state => state;
@@ -128,7 +129,8 @@ function SetupChecks({ store, actions }) {
   const read = check => pending && !checks ? { text: "Checking…" } : setupCheckText(check);
   const find = id => checks?.find(check => check.id === id);
   const github = read(find("github"));
-  const tools = checks?.filter(check => check.id !== "github" && check.id !== "git") || [];
+  const tools = checks?.filter(check => !["github", "git", "python"].includes(check.id)) || [];
+  const python = find("python") && pythonText(find("python"));
   return <div className="settings-card" data-setup-checks>
     <SettingsRow title="GitHub" details={<>
       <Help data-setup-part="github" className={`settings-help${github.attention ? " settings-row-attention" : ""}`}>{github.text}</Help>
@@ -143,6 +145,12 @@ function SetupChecks({ store, actions }) {
       {tools.length ? tools.map(check => setupCheckText(check).text).join(" · ") : read(null).text}</Help>}>
       <SettingsButton data-action="manage-agent-tools" onClick={actions.manageTools}>Manage tools</SettingsButton>
     </SettingsRow>
+    {python ? <SettingsRow title="Python" details={<>
+      <Help data-setup-part="python" className="settings-help settings-row-attention">Only searching needs it. {python.needs} {python.next}</Help>
+      <code className="settings-value" data-setup-part="python-command" hidden={!python.command}>{python.command}</code>
+    </>}>
+      <SettingsButton data-setup-part="python-terminal" hidden={!python.command} onClick={actions.openTerminal}>Open a terminal</SettingsButton>
+    </SettingsRow> : null}
     <p className="settings-status settings-card-error" data-setup-part="error" role="alert">{error}</p>
   </div>;
 }

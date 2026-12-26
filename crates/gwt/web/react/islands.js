@@ -358,6 +358,21 @@ function createProjectPageMetadata({
 }
 });
 
+define("../web/setup-python.js", (module, require) => {
+var setup_python_exports = {};
+__export(setup_python_exports, {
+  pythonText: () => pythonText
+});
+module.exports = __toCommonJS(setup_python_exports);
+function pythonText({ versions, found = [], install_command: command = "" }) {
+  return {
+    command,
+    needs: `Needs ${versions}.${found.length ? ` Found, but not usable: ${found.join("; ")}.` : ""}`,
+    next: command ? "To install it, run this in a terminal, then press Check again." : "Install one of them with your system's package manager, then press Check again."
+  };
+}
+});
+
 define("../web/time-format.js", (module, require) => {
 var time_format_exports = {};
 __export(time_format_exports, {
@@ -8147,6 +8162,7 @@ function InitialSetup({ store, actions }) {
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "gwt-initial__list", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_ProjectsFolder.ProjectsFolder, { ...actions.folder, place: "setup" }) })
       ] }) : null,
       view.tools ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Checks, { part: "tools", group: view.tools, view, actions }) : null,
+      view.optional ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Checks, { part: "optional", group: view.optional, view, actions }) : null,
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-initial__go", children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { "data-setup-about": true, children: view.about }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-initial__nav", children: [
@@ -12539,9 +12555,8 @@ function ProjectAutonomy({ autonomy, projectTitle = "", onSetRunning, switchLabe
   const overdueWork = details.length > 0 && `Overdue · ${details.join(", ")}`;
   const control = /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "project-autonomy", ref: rootRef, "data-state": view.state, children: [
     switchLabel ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-      showState && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "project-autonomy__state", role: "status", "data-project-autonomy-state": true, "data-state": view.state, children: [
-        view.label,
-        " ",
+      showState && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "project-autonomy__state", role: "status", "data-project-autonomy-state": true, "data-state": view.state, children: view.label }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)(KeepRunning, { autonomy, onSetRunning })
       ] }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
@@ -15525,6 +15540,7 @@ var import_SettingsRow = require("src/components/SettingsRow.jsx");
 var import_focus = require("src/hosts/focus.js");
 var import_MountPoint = require("src/hosts/MountPoint.jsx");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
+var import_setup_python = require("../web/setup-python.js");
 var import_settings_texts = require("src/surfaces/settings-texts.js");
 const selectState = (state) => state;
 const FRAME = { frame: true };
@@ -15680,7 +15696,8 @@ function SetupChecks({ store, actions }) {
   const read = (check) => pending && !checks ? { text: "Checking…" } : (0, import_settings_texts.setupCheckText)(check);
   const find = (id) => checks?.find((check) => check.id === id);
   const github = read(find("github"));
-  const tools = checks?.filter((check) => check.id !== "github" && check.id !== "git") || [];
+  const tools = checks?.filter((check) => !["github", "git", "python"].includes(check.id)) || [];
+  const python = find("python") && (0, import_setup_python.pythonText)(find("python"));
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "settings-card", "data-setup-checks": true, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_SettingsRow.SettingsRow, { title: "GitHub", details: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { "data-setup-part": "github", className: `settings-help${github.attention ? " settings-row-attention" : ""}`, children: github.text }),
@@ -15691,6 +15708,15 @@ function SetupChecks({ store, actions }) {
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(GitIdentity, { git: find("git"), found: read(find("git")), pending, error, onSave: actions.checkSetup }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Agent tools", details: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { "data-setup-part": "tools", children: tools.length ? tools.map((check) => (0, import_settings_texts.setupCheckText)(check).text).join(" · ") : read(null).text }), children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsButton, { "data-action": "manage-agent-tools", onClick: actions.manageTools, children: "Manage tools" }) }),
+    python ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Python", details: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_SettingsRow.Help, { "data-setup-part": "python", className: "settings-help settings-row-attention", children: [
+        "Only searching needs it. ",
+        python.needs,
+        " ",
+        python.next
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { className: "settings-value", "data-setup-part": "python-command", hidden: !python.command, children: python.command })
+    ] }), children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsButton, { "data-setup-part": "python-terminal", hidden: !python.command, onClick: actions.openTerminal, children: "Open a terminal" }) }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "settings-status settings-card-error", "data-setup-part": "error", role: "alert", children: error })
   ] });
 }
