@@ -189,6 +189,18 @@ pub fn finished_work(project_root: &Path) -> io::Result<FinishedWork> {
     })
 }
 
+/// How many tasks landed since `start`.
+pub fn finished_since(
+    project_root: &Path,
+    start: gwt_core::timestamp::UtcTimestamp,
+) -> io::Result<usize> {
+    Ok(finished(&read(project_root)?)
+        .iter()
+        .filter_map(|task| gwt_core::timestamp::UtcTimestamp::parse_rfc3339(&task.landed_at))
+        .filter(|landed| *landed >= start)
+        .count())
+}
+
 fn finished(lines: &[Line]) -> Vec<FinishedTask> {
     let mut running: BTreeMap<u64, (&str, Option<&str>, &str)> = BTreeMap::new();
     let mut landed: Vec<FinishedTask> = Vec::new();

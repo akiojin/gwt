@@ -178,6 +178,73 @@ fn a_theme_is_described_stopped_and_started_again_from_the_screen() {
     assert_eq!(reply["view"]["ended"], serde_json::json!([]));
 }
 
+// SPEC gui/theme-management FR-025: the task is answered to the page that asked
+// first, then the queue is changed by the request the page itself would send.
+#[test]
+fn a_task_is_added_under_its_theme_and_then_queued() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut fixture = themes_fixture(temp.path(), true);
+    fixture
+        .client
+        .create_issue("Refresh", "Why.", &["gwt-theme".to_string()])
+        .unwrap();
+    let mut add = |event: serde_json::Value| {
+        let scope = ClientScope::Project(fixture.runtime.test_context().project_key.clone());
+        let immediate = fixture.runtime.handle_frontend_event_in_scope(
+            "themes".into(),
+            serde_json::from_value(event).expect("frontend event"),
+            &scope,
+        );
+        assert!(immediate.is_empty(), "GitHub is written off the event loop");
+        let task = fixture.tasks.lock().unwrap().remove(0);
+        task();
+        let mut replies = Vec::new();
+        let mut follow_ups = Vec::new();
+        for event in fixture.recorded.lock().unwrap().drain(..) {
+            let UserEvent::ProjectCompletion { event, .. } = event else {
+                panic!("bound to the project it was asked for");
+            };
+            match *event {
+                UserEvent::Dispatch(events) => replies.extend(
+                    events
+                        .into_iter()
+                        .map(|event| serde_json::to_value(&event.event).unwrap()),
+                ),
+                UserEvent::Frontend {
+                    client_id, event, ..
+                } => {
+                    assert_eq!(client_id, "themes");
+                    follow_ups.push(format!("{event:?}"));
+                }
+                _ => panic!("an answer and a request"),
+            }
+        }
+        assert_eq!(replies.len(), 1);
+        (replies.remove(0), follow_ups)
+    };
+
+    let (reply, follow_ups) = add(serde_json::json!({"kind": "add_task", "request_id": 4,
+        "title": "Search", "body": "Find a word.", "theme": 1, "queue": true}));
+    assert_eq!(reply["kind"], "task_added");
+    assert_eq!(reply["request_id"], 4);
+    assert_eq!(reply["task"]["number"], 2);
+    assert_eq!(reply["task"]["theme"], 1);
+    assert_eq!(
+        follow_ups,
+        ["SchedulerQueuePush { issue_numbers: [2], force: false }"]
+    );
+
+    let (_, follow_ups) =
+        add(serde_json::json!({"kind": "add_task", "request_id": 5, "title": "Later"}));
+    assert_eq!(follow_ups, ["ListScheduler"]);
+
+    let (reply, follow_ups) =
+        add(serde_json::json!({"kind": "add_task", "request_id": 6, "title": " ", "queue": true}));
+    assert!(reply["error"].as_str().unwrap().contains("title"));
+    assert!(follow_ups.is_empty(), "nothing was added");
+}
+
 // issue-window-sole-work-surface FR-065: the records are read when asked, off
 // the event loop, and the titles come from the project's Issue cache.
 #[test]
