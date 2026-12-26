@@ -842,11 +842,36 @@ pub fn is_managed_home(tool: &str, account_id: &str, home: &Path) -> bool {
 /// Read-only callers can still display legacy sessions from the default home.
 /// Never fall back to that home for a missing or invalid managed account.
 pub fn claude_session_home(session: &gwt_agent::Session) -> Option<PathBuf> {
-    let Some(account) = session.execution_account.as_ref() else {
+    if session.execution_account.is_none() {
         return gwt_core::usage::claude::claude_home();
-    };
+    }
+    account_session_home(
+        session,
+        "claude",
+        "CLAUDE_CONFIG_DIR",
+        ".claude",
+        "projects",
+    )
+}
+
+/// The home whose `sessions` hold the conversations of a Grok Build Session.
+pub fn grok_session_home(session: &gwt_agent::Session) -> Option<PathBuf> {
+    if session.execution_account.is_none() {
+        return gwt_core::usage::grok::grok_home();
+    }
+    account_session_home(session, "grok", "GROK_HOME", ".grok", "sessions")
+}
+
+fn account_session_home(
+    session: &gwt_agent::Session,
+    tool: &str,
+    env_key: &str,
+    usual: &str,
+    store: &str,
+) -> Option<PathBuf> {
+    let account = session.execution_account.as_ref()?;
     // A model server has no home of its own; the tool uses its usual one.
-    if !(account.env_key == "CLAUDE_CONFIG_DIR" || account.is_model_server())
+    if !(account.env_key == env_key || account.is_model_server())
         || account.account_id.trim().is_empty()
     {
         return None;
@@ -854,14 +879,14 @@ pub fn claude_session_home(session: &gwt_agent::Session) -> Option<PathBuf> {
     let Some(path) = account.credential_home.as_deref() else {
         // The enrolled default account uses the same HOME as sign_in_state.
         // On Windows the OS profile can differ from the launch environment.
-        return user_home().ok().map(|home| home.join(".claude"));
+        return user_home().ok().map(|home| home.join(usual));
     };
     let home = Path::new(path);
-    if !is_managed_home("claude", &account.account_id, home) {
+    if !is_managed_home(tool, &account.account_id, home) {
         return None;
     }
-    let projects = home.join("projects").symlink_metadata().ok()?;
-    (projects.is_dir() && !is_link(&projects)).then(|| home.to_owned())
+    let store = home.join(store).symlink_metadata().ok()?;
+    (store.is_dir() && !is_link(&store)).then(|| home.to_owned())
 }
 
 /// The opaque fingerprint of the Claude account signed in to the given
