@@ -665,7 +665,16 @@ fn gate_remediation_context(worktree_root: &Path) -> Option<String> {
         .autonomous_records
         .iter()
         .find(|record| record.issue_number == issue)?;
-    let reason = record.gate_remediation_reason()?;
+    // managed-hooks-v2 FR-065: criteria that changed under running work. A
+    // returned task already names the current ones.
+    let reason = record.gate_remediation_reason();
+    let change = record
+        .criteria_change
+        .as_ref()
+        .filter(|_| reason.is_none() && record.is_at_work());
+    if reason.is_none() && change.is_none() {
+        return None;
+    }
     let identity = gwt_agent::SessionExecutionIdentity::from_session(&session).ok()??;
     let kind = match identity.execution_binding.owner_kind.as_str() {
         "issue" => ExecutionOwnerKind::Issue,
@@ -695,14 +704,18 @@ fn gate_remediation_context(worktree_root: &Path) -> Option<String> {
             texts.sort();
         }
     }
-    let notice = serde_json::to_vec(&(
-        &identity.execution_binding.identity,
-        issue,
-        &record.reviewed_sha,
-        reason,
-        record.attempts,
-        snapshot,
-    ))
+    let binding = &identity.execution_binding.identity;
+    let notice = match change {
+        Some(change) => serde_json::to_vec(&(binding, issue, "criteria", &change.revision)),
+        None => serde_json::to_vec(&(
+            binding,
+            issue,
+            &record.reviewed_sha,
+            reason,
+            record.attempts,
+            snapshot,
+        )),
+    }
     .ok()?;
     let receipt_dir = gwt_core::paths::gwt_sessions_dir()
         .join("gate-remediation")
@@ -719,6 +732,10 @@ fn gate_remediation_context(worktree_root: &Path) -> Option<String> {
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return None,
         Err(error) => tracing::warn!(%error, issue, "remediation notification receipt unavailable"),
     }
+    if let Some(change) = change {
+        return Some(format!("The acceptance criteria of Issue #{issue} changed after this work started ({}).\nRead the current Issue through issue.view now, and work to its criteria as they are. Keep what still fits, and stop what is no longer wanted. If a criterion that changed cannot be met with the work at hand, say so to the Project Manager. This is an automated Monitor notice, not human approval.", change.describe()));
+    }
+    let reason = reason?;
     let ids = record
         .acceptance_snapshot
         .as_ref()
@@ -1920,6 +1937,20 @@ mod tests {
             gate_remediation_context(&worktree).is_none(),
             "delivered remediation has no notice"
         );
+        // managed-hooks-v2 FR-065: criteria that change under running work are
+        // told once for each change.
+        for revision in ["one", "two"] {
+            changed.autonomous_records[0].criteria_change = Some(
+                serde_json::from_value(serde_json::json!({
+                    "noticed_at": "2026-08-10T03:00:00Z", "revision": revision, "reworded": ["AC-1"]
+                }))
+                .unwrap(),
+            );
+            crate::scheduler::save_scheduler_prefs(&prefs_path, &changed).unwrap();
+            let told = gate_remediation_context(&worktree).unwrap();
+            assert!(told.contains("changed after this work started (reworded: AC-1)"));
+            assert!(gate_remediation_context(&worktree).is_none());
+        }
 
         let sessions = gwt_core::paths::gwt_sessions_dir();
         std::fs::copy(

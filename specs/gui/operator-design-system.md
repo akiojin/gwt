@@ -2,7 +2,7 @@
 id: operator-design-system
 title: Operator Design System — デザイントークン・テーマ・Living Telemetry・Operator 安心
 area: gui
-version: 8
+version: 9
 revision: 1
 status: current
 depends_on:
@@ -134,18 +134,18 @@ Fleet Minimap セル hover / switcher 行で `dynamic_title` と最終活動（l
 - **FR-017**: forced-colors: active で system colors にフォールバックする。
 - **FR-018**: Mission Briefing intro は起動セッションごとに 1 回だけ表示され、OPERATOR ONLINE 表示後 canvas に fade-in する。（廃止済み：2026-12-25、オーナー決定。始まりの画面は外した。起動したら、いつもの画面の枠を、読み込み中の表示のまま、すぐに出す：FR-073）
 - **FR-019**: bracket ornament (⌜⌟) / scan-grid 背景 / 補助 grain overlay を Operator chrome の補助意匠として整備する。
-- **FR-020**: Sidebar Layers (agents / git / hooks 等) の表示状態を切替・永続化できる。
+- **FR-020**: Sidebar Layers (agents / git / hooks 等) の表示状態を切替・永続化できる。（廃止、2026-12-26 に明記：左の帯（Layers、Quick、Active Work）は無い。どの画面でも同じ左の案内を使う。後継は specs/gui/gui-full-refresh.md の FR-009・FR-011。削除せず明記して残す）
 - **FR-021**: Sidebar (`op-sidebar`) は既定で auto-hide とし、画面左端の 4〜8px peek 帯への pointer hover / keyboard focus / pointer tap のいずれかで canvas の上に overlay として 240px 展開する (canvas は reflow しない)。Panel + peek 領域から pointer が離れて 200〜400ms 経過後に収納する。クリック型 `<<` / `>>` chip ボタンと `Cmd+\` hotkey、`localStorage["gwt:ui:sidebar-collapsed"]` の永続化機構は提供しない。Hotkey overlay の "Toggle sidebar / ⌘\" 行は削除する。（置き換え、2026-12-25 に明記：Sidebar を自動で隠し、端に触れて出す形は使わない。画面の移動は、全ページ共通の左の案内（オーナー決定 2026-12-25「この形で作る」）で行う。後継は specs/gui/gui-full-refresh.md FR-009。削除せず明記して残す）
 - **FR-022**: Bottom Window controls (Tile / Stack / Windows / Add window) は既定で auto-hide とし、canvas 内 bottom-right の peek 帯への pointer hover / keyboard focus / pointer tap のいずれかで canvas の上に overlay として展開する。Tile / Stack / Windows / Add window は一つの連続した hover 維持対象として配置し、peek 帯から Add window へ移動する途中で Palette / Zoom controls や空白を横断する必要がないようにする。Panel + peek 領域から pointer が離れて 200〜400ms 経過後に収納する。クリック型 `vv` / `^^` chip ボタンと `localStorage["gwt:ui:window-controls"]` 永続化機構は提供しない。Palette と Zoom controls は対象外として元位置で常時表示する。（廃止済み、2026-12-25 に明記：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。Tile、Stack、Windows、Add window の操作が無い。削除せず明記して残す）
-- **FR-023**: Sidebar は `Layers → Quick → Active Work` の順で表示し、伸縮する Active Work agent list が Quick 操作導線を画面外へ押し下げない。
+- **FR-023**: Sidebar は `Layers → Quick → Active Work` の順で表示し、伸縮する Active Work agent list が Quick 操作導線を画面外へ押し下げない。（廃止、2026-12-26 に明記：左の帯（Layers、Quick、Active Work）は無い。どの画面でも同じ左の案内を使う。後継は specs/gui/gui-full-refresh.md の FR-009・FR-011。削除せず明記して残す）
 - **FR-024**: テーマ切替 UI は AUTO / DARK / LIGHT を並列表示する 3 択 segmented control とする。サイクル方式は採用しない。各ボタンは `aria-pressed` を排他的に持ち、現在の preference を視覚的に明示する。`role="group"` でラップし、左右矢印キーで focus 移動、Enter/Space で確定する。AUTO 選択時は副次インジケータ（`▮` / `▯`）で effective theme を読み取れる。
 - **FR-025**: 全ペイント可能領域（Project Bar / Sidebar Layers / Quick / Active Work / Branches / Agent window chrome / Floating actions / Board / Dialog / Modal / Drawer / Toast / Hotkey overlay）は `var(--color-*)` トークン経由でのみ前景・背景を指定する。インラインや hex/rgb のハードコードは禁止し、harness の `REQUIRED_PAIRS` は当該コンポーネントが実際に使う前景・背景ペアを網羅する。（廃止済み：設計正本 #7007 項目 138,151 の決定「ホットキー参照カードは、いずれも作らない」により、この行のうち「ホットキー参照カード」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-026**: Light テーマは WCAG text contrast だけでなく、surface stack (`canvas` / `surface` / `surface-elevated`)、通常/強調 border、active tint の視覚分離を token-level regression test で保証する。既存 token 名は維持し、値の調整で改善する。
 - **FR-027**: Developer readability defaults として既存 Mona Sans / Hubot Sans / JetBrains Mono stack を維持しつつ、UI の最小 typography token は `--type-xs >= 0.75rem`、`--type-sm >= 0.875rem` とし、mono utility / counters / terminal の line-height は 1.4 以上（xterm は 1.25 以上）を既定にする。
 - **FR-028**: xterm.js terminal runtime は `var(--font-mono)` stack、`fontSize >= 14`、`lineHeight >= 1.25` を既定にし、theme toggle による Dark Operator palette 固定契約 (FR-013) は維持する。
 - **FR-029**: Hubot Sans condensed / display typography は見出し・chrome label 用途に限定し、開発作業で読む本文・説明・ID・path・log-like 情報は Mona Sans または JetBrains Mono の通常幅で描画する。
-- **FR-030**: Sidebar Layer ボタン (`.op-layer`) などサイドバー操作の `<button>` 要素は UA default chrome（border / background / appearance）を解除し、状態表現は `.op-layer__indicator` の active 色変化、label 色、および token 駆動の focus ring のみで完結させる。WebView2 / Chromium / WebKit のいずれの runtime でも灰色 UA chrome が描画されないことを構造テストで固定する。
-- **FR-031**: Sidebar / Window controls の hover-reveal は state machine `idle → opening → open → closing → idle` で表現される。`opening` への遷移は pointer hover / keyboard focus / pointer tap に対して open delay = 0ms、`closing` への遷移は panel + peek 領域からの pointer 離脱・focus-out 後 close delay 200〜400ms で起動する。Window controls では peek 帯と Tile / Stack / Windows / Add window の連続 control group のいずれかへ pointerenter / focusin した時点で close timer をキャンセルする。`prefers-reduced-motion: reduce` 環境では slide-in / slide-out アニメは instant snap (transition: none) に縮退する。
+- **FR-030**: Sidebar Layer ボタン (`.op-layer`) などサイドバー操作の `<button>` 要素は UA default chrome（border / background / appearance）を解除し、状態表現は `.op-layer__indicator` の active 色変化、label 色、および token 駆動の focus ring のみで完結させる。WebView2 / Chromium / WebKit のいずれの runtime でも灰色 UA chrome が描画されないことを構造テストで固定する。（廃止、2026-12-26 に明記：左の帯（Layers、Quick、Active Work）は無い。どの画面でも同じ左の案内を使う。後継は specs/gui/gui-full-refresh.md の FR-009・FR-011。削除せず明記して残す）
+- **FR-031**: Sidebar / Window controls の hover-reveal は state machine `idle → opening → open → closing → idle` で表現される。`opening` への遷移は pointer hover / keyboard focus / pointer tap に対して open delay = 0ms、`closing` への遷移は panel + peek 領域からの pointer 離脱・focus-out 後 close delay 200〜400ms で起動する。Window controls では peek 帯と Tile / Stack / Windows / Add window の連続 control group のいずれかへ pointerenter / focusin した時点で close timer をキャンセルする。`prefers-reduced-motion: reduce` 環境では slide-in / slide-out アニメは instant snap (transition: none) に縮退する。（廃止、2026-12-26 に明記：左の帯（Layers、Quick、Active Work）は無い。どの画面でも同じ左の案内を使う。後継は specs/gui/gui-full-refresh.md の FR-009・FR-011。削除せず明記して残す）
 - **FR-032**: 起動時に旧仕様の永続化キー `localStorage["gwt:ui:sidebar-collapsed"]` と `localStorage["gwt:ui:window-controls"]` を 1 回だけ `removeItem` で migration し、新仕様の auto-hide 既定に統合する。Hotkey overlay の "Toggle sidebar / ⌘\" 行と `wireGlobalHotkeys` の `Cmd+\` 登録、`<<` / `>>` / `vv` / `^^` chip ボタン (`op-sidebar-edge-toggle` / `op-window-controls-edge-toggle`) は廃止する。（廃止済み：設計正本 #7007 項目 138,151 の決定「ホットキー参照カードは、いずれも作らない」により、この行のうち「ホットキー参照カード」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 
 ### Text-First Addendum
@@ -161,10 +161,10 @@ Fleet Minimap セル hover / switcher 行で `dynamic_title` と最終活動（l
 
 - **FR-039**: `WaitingInput` を独立 telemetry 状態 `needs_input`（専用色＋pulse）として surface する。`window-runtime-state.js::mapAgentTelemetryState` の `waiting`→`idle` 潰しをやめる。status strip に WAITING セルを追加（`recomputeOperatorTelemetry`）、Fleet Minimap セルを loud pulse。（一部置き換え、2026-12-25 に明記：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。窓、窓のタブ、Fleet Minimap は無い。Fleet Minimap のセルは当てはまらない。入力待ちを idle と分けて示すことは有効。削除せず明記して残す）
 - **FR-040**: in-app attention トーストを needs_input/blocked/error/done で（在席中でも）出し、click で当該エージェントへ frame 移動。既存 desktop 通知ロジック（離席＋5 分）は維持。
-- **FR-041**: `stop_window`（新 protocol）— PTY を kill するが window/出力を保持。停止後は `stopped` 状態、再実行可能。window chrome に close（×）とは別の停止コントロールを追加。
+- **FR-041**: `stop_window`（新 protocol）— PTY を kill するが window/出力を保持。停止後は `stopped` 状態、再実行可能。window chrome に close（×）とは別の停止コントロールを追加。（読み替え、2026-12-26 に明記：窓の枠の操作は無い。止める、文を送る、もう一度始めるは、タスクの会話の画面で行う。後継は specs/gui/task-conversation-screen.md。削除せず明記して残す）
 - **FR-042**: 到達可能な「全停止」（command rail / palette / status strip）を確認付きで提供し `stop_all_runtimes` に接続。（廃止済み：設計正本 #7007 項目 259(2),179(5) の決定「全エージェント停止は廃止する」により、この行のうち「全エージェント停止 / Stop All」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
-- **FR-043**: `pane_send_input` を UI 配線し、focused/選択エージェントへ 1 行注入できる送信 affordance。
-- **FR-044**: error/stopped エージェントを同 preset/config で relaunch する「再実行」を window から提供（出力保持オプション）。
+- **FR-043**: `pane_send_input` を UI 配線し、focused/選択エージェントへ 1 行注入できる送信 affordance。（読み替え、2026-12-26 に明記：窓の枠の操作は無い。止める、文を送る、もう一度始めるは、タスクの会話の画面で行う。後継は specs/gui/task-conversation-screen.md。削除せず明記して残す）
+- **FR-044**: error/stopped エージェントを同 preset/config で relaunch する「再実行」を window から提供（出力保持オプション）。（読み替え、2026-12-26 に明記：窓の枠の操作は無い。止める、文を送る、もう一度始めるは、タスクの会話の画面で行う。後継は specs/gui/task-conversation-screen.md。削除せず明記して残す）
 - **FR-045**: 各 agent window の last activity（最終出力行/直近アクション）を軽量に projection し、Fleet Minimap tooltip / switcher 行 /（任意で）status strip に `dynamic_title`＋最終行を surface。（一部置き換え、2026-12-25 に明記：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。窓、窓のタブ、Fleet Minimap は無い。Fleet Minimap の tooltip と window switcher の行は当てはまらない。端末を開かずに担当の最後の活動が分かることは有効。削除せず明記して残す）
 - **FR-046**: Agent Kanban のレーンを状態駆動にする（`data-agent-state`→レーン自動移動、手動 drag は override）。needs_input/blocked は注意レーンへ自動。※ 2026-06-21 Phase 2 で drop（差異注記参照）。（廃止済み：設計正本 #7007 項目 37,116,127,137,139 の決定「課題カンバン／キューボード…は…入れない／作業画面（カンバン含む）は廃止し」により、この行のうち「課題カンバン／キューボード・作業カンバン」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-047**: mission 収束インジケータ（done/total・in-flight 時間）を status strip か Kanban ヘッダに表示。（廃止済み：設計正本 #7007 項目 37,116,127,137,139 の決定「課題カンバン／キューボード…は…入れない／作業画面（カンバン含む）は廃止し」により、この行のうち「課題カンバン／キューボード・作業カンバン」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
@@ -201,11 +201,11 @@ Fleet Minimap セル hover / switcher 行で `dynamic_title` と最終活動（l
 - **FR-060**: Branch, worktree, PR, version, and runtime identifiers are secondary metadata unless they are the current task's primary decision point.（原典 Quiet Work UI Rules 4。元は ID なし、転記時に付番）
 - **FR-061**: App-global UI must not be incorrectly modeled as project workspace state. gwt Release Notes are generated from the bundled gwt CHANGELOG and must remain available without an opened project.（原典 Quiet Work UI Rules 5。元は ID なし、転記時に付番）
 - **FR-062**: New or changed UI surfaces must add contract tests for structure, typography guardrails, scroll ownership, and Dark / Light contrast. User-visible work-surface changes must also have Playwright or equivalent live screenshot evidence.（原典 Quiet Work UI Rules 6。元は ID なし、転記時に付番）
-- **FR-063**: Workspace Overview switches from a Kanban board to a List + Detail model.（原典 Workspace First Wave 1。元は ID なし、転記時に付番）
-- **FR-064**: The list pane groups active workspace items and unassigned agents into compact rows with status, title, and secondary metadata.（原典 Workspace First Wave 2。元は ID なし、転記時に付番）
-- **FR-065**: The detail pane shows the selected workspace with structured sections for summary, agents, lifecycle, branch/worktree/PR, and latest coordination signals.（原典 Workspace First Wave 3。元は ID なし、転記時に付番）
-- **FR-066**: Long text is rendered as readable body content, not preformatted dumps.（原典 Workspace First Wave 4。元は ID なし、転記時に付番）
-- **FR-067**: Existing Workspace payload and WebSocket contracts remain unchanged.（原典 Workspace First Wave 5。元は ID なし、転記時に付番）
+- **FR-063**: Workspace Overview switches from a Kanban board to a List + Detail model.（原典 Workspace First Wave 1。元は ID なし、転記時に付番）（廃止、2026-12-26 に明記：Workspace Overview の画面は無い。動いているものはタスクの一覧で見る。後継は specs/gui/issue-window-sole-work-surface.md の FR-046。削除せず明記して残す）
+- **FR-064**: The list pane groups active workspace items and unassigned agents into compact rows with status, title, and secondary metadata.（原典 Workspace First Wave 2。元は ID なし、転記時に付番）（廃止、2026-12-26 に明記：Workspace Overview の画面は無い。動いているものはタスクの一覧で見る。後継は specs/gui/issue-window-sole-work-surface.md の FR-046。削除せず明記して残す）
+- **FR-065**: The detail pane shows the selected workspace with structured sections for summary, agents, lifecycle, branch/worktree/PR, and latest coordination signals.（原典 Workspace First Wave 3。元は ID なし、転記時に付番）（廃止、2026-12-26 に明記：Workspace Overview の画面は無い。動いているものはタスクの一覧で見る。後継は specs/gui/issue-window-sole-work-surface.md の FR-046。削除せず明記して残す）
+- **FR-066**: Long text is rendered as readable body content, not preformatted dumps.（原典 Workspace First Wave 4。元は ID なし、転記時に付番）（廃止、2026-12-26 に明記：Workspace Overview の画面は無い。動いているものはタスクの一覧で見る。後継は specs/gui/issue-window-sole-work-surface.md の FR-046。削除せず明記して残す）
+- **FR-067**: Existing Workspace payload and WebSocket contracts remain unchanged.（原典 Workspace First Wave 5。元は ID なし、転記時に付番）（廃止、2026-12-26 に明記：Workspace Overview の画面は無い。動いているものはタスクの一覧で見る。後継は specs/gui/issue-window-sole-work-surface.md の FR-046。削除せず明記して残す）
 - **FR-068**: Release Notes remains an app-global surface backed by bundled gwt `CHANGELOG.md` entries.（原典 Release Notes First Wave 1。元は ID なし、転記時に付番）
 - **FR-069**: It must open from the app version label and update CTA even when no project tab is open.（原典 Release Notes First Wave 2。元は ID なし、転記時に付番）
 - **FR-070**: It must use a reusable global floating-window chrome pattern with titlebar, close affordance, keyboard dismissal, focus handling, viewport-safe bounds, and shared typography / color tokens.（原典 Release Notes First Wave 3。元は ID なし、転記時に付番）
@@ -376,3 +376,4 @@ SPEC-1933 が GUI Settings にタブ構造を初めて導入する際、Settings
 - v5 r1（2026-12-25、#7007、#3340）：意味変更。キャンバスの窓、窓の操作、Fleet Minimap、Sidebar の自動の収納、MISSION セル、コマンドパレットを指す行に、廃止された部分と後継を明記した。元の文面は変えていない。
 - v7 r1（2026-12-26）：掲示板の画面を外したことに合わせ、FR-011 の ⌘B と AC-018 を廃止済みにした。
 - v8 r1（2026-12-26、全体のモックの反映）：意味変更。どの画面でも同じキーボードの組み合わせ、その一覧、案内の並びを隠す操作を、FR-074〜FR-077・AC-094〜AC-097 に足した。FR-011 の割り当てと AC-019 を置き換えた。
+- v9 r1（2026-12-26、#8149）：意味変更。左の帯、窓の操作、Workspace Overview の廃止と後継を明記した。文面は変えていない。

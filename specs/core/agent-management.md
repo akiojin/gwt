@@ -2,8 +2,8 @@
 id: agent-management
 title: エージェント管理 — 検出・起動プロファイル・起動の再現・Resume／Continue の継続性
 area: core
-version: 1
-revision: 2
+version: 2
+revision: 1
 status: current
 depends_on: []
 issues:
@@ -3319,7 +3319,7 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 
 - FR-7496-1: Successful catalog installations must explain that gwt's executable detection does not verify the user's terminal PATH. If the command is not found, show the detected executable directory and actionable persistent PATH setup for bash/zsh, fish, or Windows, plus a new-terminal version check. Reuse the existing maintenance result surface for all catalog agents.
 
-- FR-7496-2: Preserve installation/version detection and update behavior. Do not edit user startup files, infer external-shell PATH from gwt's hydrated PATH, or run interactive startup files to probe availability. Quote the detected absolute installation directory safely, independently of the terminal HOME. Keep raw installer/version redaction unchanged, protect trusted path guidance with process-console patterns and secret-env classification, and omit runnable placeholders when the directory contains protected data.
+- FR-7496-2: Preserve installation/version detection and update behavior. Do not edit user startup files, infer external-shell PATH from gwt's hydrated PATH, or run interactive startup files to probe availability. Quote the detected absolute installation directory safely, independently of the terminal HOME. Keep raw installer/version redaction unchanged, protect trusted path guidance with process-console patterns and secret-env classification, and omit runnable placeholders when the directory contains protected data.（一部置き換え、2026-12-26 に明記：ツールを入れた時は、足す行を入れる前に見せてから、利用者の起動ファイルへ PATH を 1 行足す。後継は specs/core/tools-and-accounts.md。画面の PATH から外のシェルの PATH を推し量らないことは変わらない。削除せず明記して残す）
 
 ## 受け入れ基準
 
@@ -3825,3 +3825,4 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 
 - v1 r1（2026-12-07、#8149）：Issue #1921 から転記。原典はコメント格納型（`artifact:spec` 6 分割、2026-11-17）で、index マップが指す版を現行形とした。原典の節を保ったまま、項目を ID の種類で固定見出しへ機械的に振り分けた。現行との食い違い 6 件を差異注記として記録し、内容は原文どおりとした。
 - v1 r2（2026-12-10、#8149）：位置づけを明記した（オーナー裁定：本ファイルは移行元の記録、正本は新仕様）。条文は変えていない。
+- v2 r1（2026-12-26、#8149）：意味変更。FR-7496-2 に、起動ファイルへの PATH の追記の置き換えを明記した。文面は変えていない。

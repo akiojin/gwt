@@ -48,6 +48,19 @@ fn paused_pm_retains_needs_human_and_fatal_deltas_for_one_resume_wake() {
     assert!(runtime
         .pm_wake_decision_at(&repo, &accumulated, "2026-08-10T02:00:00Z")
         .is_none());
+    // managed-hooks-v2 FR-065: the criteria of running work changed.
+    let mut changed = accumulated.clone();
+    changed[0].criteria_change = Some(
+        serde_json::from_value(serde_json::json!({
+            "noticed_at": "2026-08-10T03:00:00Z", "revision": "r", "added": ["AC-3"]
+        }))
+        .unwrap(),
+    );
+    let wake = runtime
+        .pm_wake_decision_at(&repo, &changed, "2026-08-10T03:00:00Z")
+        .expect("the change is news");
+    assert!(wake.prompt.contains("criteria_changed:41"));
+    assert!(wake.prompt.contains("added: AC-3"));
     write_pm_pause_fixture(&repo, true);
     assert!(runtime
         .pm_periodic_wake_decision_at(&repo, "2026-08-10T02:00:00Z")
