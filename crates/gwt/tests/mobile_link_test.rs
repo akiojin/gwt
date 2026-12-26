@@ -664,12 +664,13 @@ async fn a_phone_that_cannot_be_saved_is_not_allowed() {
             .pc
             .panel(json!({"action": "approve", "request_id": request_id}))
             .unwrap();
-        stage.pc.panel(json!({"action": "status"})).unwrap()
     };
+    let status = || stage.pc.panel(json!({"action": "status"})).unwrap();
     // Found out before anything changed: the phone goes on waiting.
     stage.pc.refuse_writes(true);
-    let view = allow();
+    allow();
     stage.pc.refuse_writes(false);
+    let view = status();
     assert_eq!(
         (&view["enabled"], &view["pairing"]["stage"]),
         (&json!(true), &json!("waiting"))
@@ -677,14 +678,15 @@ async fn a_phone_that_cannot_be_saved_is_not_allowed() {
     assert!(view["pairing"]["problem"].is_string());
 
     stage.pc.block_device_list(true);
-    let view = allow();
+    allow();
+    let view = status();
     assert_eq!(view["enabled"], false);
     assert_eq!(view["stopped"]["unsaved"], "allowed_phone");
     line.ended().await;
 
     stage.pc.block_device_list(false);
     stage.pc.turn_on().await;
-    let view = stage.pc.panel(json!({"action": "status"})).unwrap();
+    let view = status();
     assert_eq!(
         (&view["stopped"], &view["devices"]),
         (&Value::Null, &json!([]))
