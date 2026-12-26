@@ -561,6 +561,23 @@ test('attachment captures target before upload and refuses a replacement without
   });
 });
 
+test("the button above a terminal pastes what its own menu would, and only while the terminal is there", async () => {
+  await attachmentLifecycleFixture(async ({ bridge, root }) => {
+    const pasted = [], terminal = { hasSelection: () => false, focus() {}, paste: text => pasted.push(text) };
+    let text = 'cargo test';
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { clipboard: { read: async () => [], readText: async () => text } } });
+    assert.equal(await bridge.pasteIntoTerminal('agent'), false);
+    const cleanup = bridge.installTerminalContextMenuHandlers('agent', root, terminal);
+    assert.equal(await bridge.pasteIntoTerminal('agent'), true);
+    text = '';
+    assert.equal(await bridge.pasteIntoTerminal('agent'), false, 'an empty clipboard says so');
+    cleanup();
+    text = 'late';
+    assert.equal(await bridge.pasteIntoTerminal('agent'), false);
+    assert.deepEqual(pasted, ['cargo test']);
+  });
+});
+
 test('attachment send outcomes distinguish unavailable, ambiguous, and submitted disconnect without retry', async () => {
   for (const [result, label] of [['unavailable', /not sent/i], ['outcome_unknown', /Outcome unknown/], ['sent', /Queued/]]) {
     await attachmentLifecycleFixture(async f => {

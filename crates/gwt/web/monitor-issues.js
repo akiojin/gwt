@@ -55,6 +55,25 @@ export function startWaitHelp(wait) {
 }
 export const startWaitsOf = item => (Array.isArray(item?.start_waits) ? item.start_waits : []).filter(wait => wait?.message);
 
+// What a person can do about a reason, as an operation or a screen that exists
+// (task-conversation-screen FR-069). Nothing for one that lifts by itself.
+const ask = (label, request = "") => ({ kind: "ask", label, request });
+const go = (to, label) => ({ kind: "go", to, label });
+const START_WAIT_HELP = {
+  criteria_missing: ask("Ask the PM to write it", "Please write what counts as done for this task."),
+  not_ready: ask("Ask the PM about this"), groups_issues: ask("Ask the PM about this"), unassigned: ask("Ask the PM about this"),
+  first_order: go("needs", "Open Needs you"), source_review: go("needs", "Open Needs you"),
+  auto_start_stopped: go("tasks", "Turn it on in Tasks"), queued_under_other_name: go("tasks", "Open Tasks"),
+  settings_missing: go("accounts", "Open Tools and accounts"), tool_sign_in: go("accounts", "Open Tools and accounts"),
+  usage_limit: go("accounts", "Open Tools and accounts"), member_unavailable: go("accounts", "Open Tools and accounts"),
+  github_sign_in: go("github", "Sign in to GitHub"), slots_full: go("limit", "Change how many run at once"),
+};
+export function startWaitHelp({ code, link, blocked_by: numbers = [] }) {
+  if (code === "branch_protection") return link ? { kind: "link", label: "Open the branch settings on GitHub", href: link } : null;
+  if (["dependency", "bundled_with"].includes(code)) return numbers.length === 1 ? { kind: "task", label: `Open #${numbers[0]}`, number: numbers[0] } : null;
+  return Object.hasOwn(START_WAIT_HELP, code ?? "") ? START_WAIT_HELP[code] : null;
+}
+
 // What a stuck task waits for (work-item-model-unification FR-015): the kind in
 // words, and the reason beside it. A kind this page does not know, and a post
 // from before agents named one, keep the reason alone.
