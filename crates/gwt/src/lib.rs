@@ -39,6 +39,7 @@ pub mod conversation_move;
 pub(crate) mod conversation_renewal;
 pub mod custom_agents_dispatch;
 pub mod custom_agents_service;
+pub mod daily_tokens;
 pub mod daemon_publisher;
 pub mod daemon_runtime;
 pub mod daemon_subscriber;

@@ -416,6 +416,10 @@ pub struct Settings {
     /// Where this computer puts new projects. None follows the project used
     /// last. A project that is already here never moves.
     pub projects_folder: Option<PathBuf>,
+    /// Tell the person once a day when this computer used this many million
+    /// tokens. `None` tells nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub daily_tokens_millions: Option<u32>,
     /// What gwt shows when it is opened.
     pub open_screen: OpenScreen,
     /// Branches that cannot be deleted.
@@ -487,6 +491,7 @@ impl Default for Settings {
             update_channel: None,
             update_hours: None,
             projects_folder: None,
+            daily_tokens_millions: None,
             open_screen: OpenScreen::Home,
             protected_branches: vec![
                 "main".to_string(),

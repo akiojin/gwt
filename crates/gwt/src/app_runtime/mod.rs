@@ -15330,6 +15330,7 @@ impl AppRuntime {
                         project_key: self.project_key_for_tab(&tab.id)?.to_string(),
                         title: tab.title.clone(),
                         kind: tab.kind,
+                        path: tab.project_root.display().to_string(),
                     })
                 })
                 .collect(),
