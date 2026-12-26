@@ -2505,7 +2505,7 @@ body {
 }
 
 /* SPEC request-task-sharing: a repository address is long, and is read whole. */
-.own-computers-connect {
+:is(.own-computers-connect, .team-offer) {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
@@ -2515,6 +2515,15 @@ body {
 .own-computers-connect .settings-input {
   flex: 1 1 240px;
   min-width: 0;
+}
+
+.team-offer .settings-input {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+
+.team-offer .settings-help {
+  flex: 1 1 100%;
 }
 
 .own-computers .settings-row-title {

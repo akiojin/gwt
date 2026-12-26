@@ -16939,6 +16939,7 @@ __export(TeamSettings_exports, {
 });
 module.exports = __toCommonJS(TeamSettings_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
+var import_react = require("react");
 var import_SettingsRow = require("src/components/SettingsRow.jsx");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
 const selectState = (state) => state;
@@ -17043,7 +17044,57 @@ function questionsHelp(view) {
   if (!view.board_shared) return "Questions travel with the Board, and the Board is not shared on GitHub Discussions. gwt's README shows how to turn that on.";
   return `The PMs of two people can ask each other. After ${view.reply_limit} answers of agents in a row they stop, until a person comments in the Discussion.`;
 }
-function View({ view, pending, actions }) {
+function OfferActions({ offer, pending, actions }) {
+  const { issue, declined, from_this_machine: ours, to_this_person: mine } = offer;
+  if (declined) return null;
+  if (ours) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { disabled: !!pending, onClick: () => actions.withdraw(issue), children: "Take back" });
+  if (!mine) return null;
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { disabled: !!pending, onClick: () => actions.openTask(issue), children: "Open the task" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { disabled: !!pending, onClick: () => actions.decline(issue), children: "Say no" })
+  ] });
+}
+function OfferForm({ view, pending, error, actions }) {
+  const form = (0, import_react.useRef)(null), sent = (0, import_react.useRef)(false), [round, setRound] = (0, import_react.useState)(0);
+  (0, import_react.useEffect)(() => {
+    if (pending) return;
+    if (sent.current && !error) setRound((count2) => count2 + 1);
+    sent.current = false;
+  }, [pending, error]);
+  function offer(event) {
+    event.preventDefault();
+    const value = (name) => form.current.querySelector(`[name="${name}"]`).value.trim();
+    const issue = Number(value("issue").replace(/^#/, "")), to = value("to").replace(/^@/, "");
+    if (!Number.isSafeInteger(issue) || issue < 1 || !to) return;
+    sent.current = true;
+    actions.handOver(issue, to, value("branch"));
+  }
+  const field = { type: "text", className: "settings-input", autoComplete: "off", spellCheck: false, disabled: !!pending };
+  const readers = view.visibility === "PUBLIC" ? "everybody can read, because the repository is public" : "whoever can read the repository can read";
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", { ref: form, className: "team-offer", onSubmit: offer, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { ...field, name: "issue", "aria-label": "Issue number", placeholder: "Issue, like 123", required: true, pattern: "\\s*#?[0-9]+\\s*" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { ...field, name: "to", "aria-label": "GitHub account", placeholder: "GitHub account", required: true }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { ...field, name: "branch", "aria-label": "Branch to go on from", placeholder: "Branch (optional)" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "submit", className: "wizard-button", disabled: !!pending, children: pending === "change" ? "Asking GitHub…" : "Offer" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: `The offer is a comment on the Issue, which ${readers}.` })
+  ] }, round);
+}
+function OfferedWork({ view, pending, error, actions }) {
+  const offers = view.team.hand_overs;
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Section, { title: "Offered work", count: offers.length || null, children: [
+    offers.map((offer) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+      import_SettingsRow.SettingsRow,
+      {
+        title: `#${offer.issue} ${offer.title}`,
+        help: `${handOverText(offer)}${offer.declined ? "" : offer.to_this_person ? " To take it, start the task." : offer.to_this_person === null ? " GitHub did not say whether that is you." : ""}`,
+        children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(OfferActions, { offer, pending, actions })
+      },
+      offer.issue
+    )),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { stacked: true, title: "Offer a task to somebody", help: "For work that is stopped here. Only that person can start it for 24 hours. Push the branch first if they should go on from it.", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(OfferForm, { view, pending, error, actions }) })
+  ] });
+}
+function View({ view, pending, error, actions }) {
   const [title, help] = connection(view);
   const { team, questions } = view;
   const stale = team?.not_fresh ?? [];
@@ -17068,7 +17119,7 @@ function View({ view, pending, actions }) {
       )
     ] }),
     team ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Section, { title: "Working now", count: team.work.length, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(People, { team }) }) : null,
-    team?.hand_overs.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Section, { title: "Offered work", count: team.hand_overs.length, children: team.hand_overs.map((offer) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: `#${offer.issue} ${offer.title}`, help: handOverText(offer) }, offer.issue)) }) : null,
+    team ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(OfferedWork, { view, pending, error, actions }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Section, { title: "Questions between PMs", count: questions.length || null, children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
         import_SettingsRow.SettingsRow,
@@ -17088,7 +17139,7 @@ function TeamSettings({ store, actions }) {
   const { view, error, pending } = (0, import_useStoreSelector.useStoreSelector)(store, selectState);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "team-settings", children: [
     error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Attention, { children: error }) : null,
-    view ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(View, { view, pending, actions }) : error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { onClick: actions.refresh, children: "Try again" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { role: "status", children: "Asking GitHub…" })
+    view ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(View, { view, pending, error, actions }) : error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { onClick: actions.refresh, children: "Try again" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { role: "status", children: "Asking GitHub…" })
   ] });
 }
 });

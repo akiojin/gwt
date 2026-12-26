@@ -4381,7 +4381,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       const developerModeReplyModel = createUiStateStore(null);
       const developerMode = createDeveloperMode({ send, replies: developerModeReplyModel });
       const teamReplyModel = createUiStateStore(null);
-      const teamSettings = createTeamSettings({ send, replies: teamReplyModel });
+      const teamSettings = createTeamSettings({ send, replies: teamReplyModel, openTask: issue => openTask({ issue }) });
       const pmOverviewReplyModel = createUiStateStore(null);
       const pmOverview = createPmOverview({ send, replies: pmOverviewReplyModel, projectKey: routeProjectKey,
         changes: listener => sideListEvents.subscribe(event => event, listener),
