@@ -384,3 +384,75 @@ test("the theme and what the agent runs on stand under the name of the task", ()
   assert.equal(page.container.querySelector(".task-talk__glance"), null, "nothing measured takes no room");
   page.close();
 });
+
+const settle = () => new Promise(resolve => setTimeout(resolve));
+const chosen = (name, type = "text/plain") => ({ name, type });
+const chips = page => [...page.container.querySelectorAll(".task-talk__composer [data-file]")].map(node => [node.dataset.file, node.dataset.fileState]);
+
+test("a message goes with its files once each has its place in the agent's folder", async () => {
+  let finish;
+  const page = screen(task([agent("a")]), { upload: file => new Promise(resolve => { finish = () => resolve({ upload_id: `u-${file.name}`, filename: file.name, size: 3 }); }) });
+  const send = () => page.container.querySelector("[data-action=send]").disabled;
+  page.history("a", [words("m1", "assistant", "Hello.", 1)]);
+  assert.equal(send(), true);
+  page.model.actions.addFiles([chosen("build.log")]);
+  assert.deepEqual([chips(page), send()], [[["build.log", "adding"]], true]);
+  assert.match(page.text(".task-talk__composer p")[0], /once its files are added/);
+  finish();
+  await settle();
+  assert.deepEqual([chips(page), send()], [[["build.log", "ready"]], false], "a file alone is a message");
+
+  page.model.actions.edit("Why does it fail?");
+  page.model.actions.submit();
+  const staged = page.last("stage_session_files");
+  assert.deepEqual([staged.session_id, staged.files], ["a", [{ upload_id: "u-build.log", filename: "build.log", size: 3, source: "uploaded" }]]);
+  assert.equal(page.last("pane_send_input"), undefined, "the message waits for the place of its file");
+  const place = 'File: ".gwt/drop-files/0123456789abcdef0123456789abcdef-build.log"';
+  page.model.receive({ kind: "session_files", request_id: staged.request_id, session_id: "a", prompt: place });
+  const first = page.last("pane_send_input");
+  assert.equal(first.text, `Why does it fail?\n\n${place}\r`);
+  page.model.receive({ kind: "pane_send_result", request_id: first.request_id, ok: false, error: "The agent is busy." });
+  assert.deepEqual([page.model.store.read().composer.draft, chips(page)], ["Why does it fail?", [["build.log", "ready"]]], "nothing is lost");
+  page.model.actions.submit();
+  assert.equal(page.sent.filter(message => message.kind === "stage_session_files").length, 1, "a file that has its place is not put there twice");
+  page.model.receive({ kind: "pane_send_result", request_id: page.last("pane_send_input").request_id, ok: true });
+  assert.deepEqual([page.model.store.read().composer.draft, chips(page)], ["", []]);
+  assert.match(page.text("[data-sent]")[0], /Why does it fail\?build\.log$/);
+  page.history("a", [words("m1", "assistant", "Hello.", 1), words("m2", "user", `Why does it fail?\n\n${place}`, 2)]);
+  assert.equal(page.container.querySelector("[data-sent]"), null);
+  assert.deepEqual([page.text("[data-message=m2] .task-talk__plain"), page.text("[data-message=m2] [data-file]")], [["Why does it fail?"], ["build.log"]]);
+  page.close();
+});
+
+test("files that could not be placed keep the words, and the ended agent starts without them", async () => {
+  const page = screen(task([agent("a", { running: false, state: "stopped" })]), { upload: async file => ({ upload_id: file.name }) });
+  page.history("a", [words("m1", "assistant", "Hello.", 1)], { running: false, continuation: { available: true, keeps_conversation: true } });
+  page.model.actions.edit("Go on");
+  page.model.actions.addFiles([chosen("a.txt")]);
+  await settle();
+  page.model.actions.submit();
+  page.model.receive({ kind: "session_files", request_id: page.last("stage_session_files").request_id, session_id: "a", error: "This agent's work folder is gone." });
+  assert.equal(page.last("continue_session"), undefined);
+  assert.deepEqual([page.model.store.read().composer.draft, chips(page)], ["Go on", [["a.txt", "failed"]]]);
+  assert.match(page.text(".task-talk__composer p")[0], /work folder is gone/);
+  page.click('[aria-label="Remove a.txt"]');
+  page.model.actions.submit();
+  assert.equal(page.last("continue_session").text, "Go on");
+  page.close();
+});
+
+test("what was under way when the connection went is kept, and read again", () => {
+  const page = screen(task([agent("a")]));
+  const reads = () => page.sent.filter(message => message.kind === "load_session_history").length;
+  page.history("a", [words("m1", "assistant", "Hello.", 1)]);
+  page.model.actions.edit("Go on");
+  page.model.actions.submit();
+  page.model.refresh();
+  assert.equal(reads(), 2);
+  page.model.lost();
+  page.model.refresh();
+  assert.equal(reads(), 3, "a read that got no reply does not stand in the way");
+  assert.equal(page.model.store.read().composer.draft, "Go on");
+  assert.match(page.text(".task-talk__composer p")[0], /connection was lost/);
+  page.close();
+});

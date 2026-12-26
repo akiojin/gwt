@@ -38,6 +38,7 @@ async function openProject(page: Page, path = "") {
         const workspace = () => this.emit({ kind: "workspace_state", workspace: { app_version: "playwright", active_tab_id: "tab-1", recent_projects: [], tabs: [{
           id: "tab-1", title: "Output tabs", project_key: key, project_root: "/fixture", kind: "git",
           workspace: { viewport: { x: 0, y: 0, zoom: 1 }, windows: [{ ...agent }] } }] } });
+        (window as any).__taskScreenEmit = (event: object) => this.emit(event);
         (window as any).__taskScreenAgent = (change: object) => { Object.assign(agent, change); workspace(); };
         setTimeout(() => {
           this.readyState = 1;
@@ -63,6 +64,11 @@ async function openProject(page: Page, path = "") {
           : message.kind === "agent_roster" ? { kind: "agent_roster", roster: { project_key: key, revision: 1, revision_decimal: "1", members: (window as any).__taskScreenMembers ?? [],
             past_complete: true, past_contributors: [], error: null, by_session: { "session-mika": { model: "sonnet-5", provider: "Claude" } } } }
           : message.kind === "answer_decision" ? { kind: "decision_result", id: message.id, decision_id: message.decision_id, action: "answer", ok: true }
+          : message.kind === "stage_session_files" ? { kind: "session_files", prompt: `Files: [${message.files.map((file: any) => `".gwt/drop-files/0123456789abcdef0123456789abcdef-${file.filename}"`).join(", ")}]` }
+          : message.kind === "reply_to_task_note" ? { kind: "task_note_reply", issue_number: message.issue_number }
+          : message.kind === "report_merged_check" ? { kind: "pane_send_result", ok: true }
+          : message.kind === "load_merged_checks" ? { kind: "merged_checks", issue_number: message.issue_number, tasks: [{ issue_number: message.issue_number, title: "Split the output panel into tabs", pr_number: 412,
+            checks: (window as any).__taskScreenChecks ?? [] }] }
           : message.kind === "load_task_notes" ? { kind: "task_notes", issue_number: message.issue_number, ...(window as any).__taskScreenNotes ?? { entries: [] } } : null;
         if (message.kind === "defer_decision") (window as any).__taskScreenNotes.question.deferred_seq = 1;
         if (message.kind === "answer_decision") delete (window as any).__taskScreenNotes.question;
@@ -132,6 +138,72 @@ for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 
       expect((await sent(page)).filter(message => message.kind === "load_session_history").map(message => message.session_id)).toEqual(["session-mika", "session-before"]);
       expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
       await photo(page, info, "task-earlier-conversation");
+    });
+
+    test("sends files with a message, and says what is wrong with one", async ({ page }, info) => {
+      await page.addInitScript(() => {
+        (window as any).__gwtAttachmentUploader = async ({ file }: { file: File }) => {
+          if (file.name.endsWith(".zip") && !(window as any).__taskScreenRoom) throw Object.assign(new Error("HTTP 413"), { status: 413 });
+          return { upload_id: "6f1c0c7e-0000-4000-8000-000000000000", filename: file.name, size: file.size };
+        };
+      });
+      const screen = await openProject(page, "?issue=8231");
+      const send = screen.getByRole("button", { name: "Send", exact: true }), files = screen.getByRole("list", { name: "Files to send" }).getByRole("listitem");
+      const chooser = page.waitForEvent("filechooser");
+      await screen.getByRole("button", { name: "Attach files" }).click();
+      const picture = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
+      await (await chooser).setFiles([{ name: "panel-with-forty-commands.png", mimeType: "image/png", buffer: picture }, { name: "every-log-since-monday.zip", mimeType: "application/zip", buffer: Buffer.from("zip") }]);
+      await expect(files).toHaveCount(2);
+      await expect(files.nth(1)).toContainText("This file is too large.");
+      await screen.getByRole("textbox", { name: "Message to Claude Code" }).fill("The tabs run over the edge here.");
+      await expect(send).toBeDisabled();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+      await photo(page, info, "task-files");
+      await screen.getByRole("button", { name: "Remove every-log-since-monday.zip" }).click();
+      await send.click();
+      await expect(screen.locator("[data-sent]")).toContainText("panel-with-forty-commands.png");
+      await expect(files).toHaveCount(0);
+      expect((await sent(page)).find(message => message.kind === "pane_send_input")).toMatchObject({
+        text: 'The tabs run over the edge here.\n\nFiles: [".gwt/drop-files/0123456789abcdef0123456789abcdef-panel-with-forty-commands.png"]\r' });
+      await photo(page, info, "task-files-sent");
+    });
+
+    test("takes a reply to what agents wrote, and the checks after the merge", async ({ page }, info) => {
+      await page.addInitScript(() => {
+        const at = "2026-12-25T01:05:00Z";
+        (window as any).__taskScreenNotes = { entries: [
+          { id: "n1", kind: "question", title: "Which edge do the tabs follow?", body: "The side list ends at 8 px, the panel at 12 px.", author: "Codex", author_kind: "agent", origin_agent_name: "Codex", related_owners: ["#8231"], created_at: at, updated_at: at },
+          { id: "n2", kind: "status", body: "The side list, so both line up.", author: "Claude Code", author_kind: "agent", origin_agent_name: "Claude Code", parent_id: "n1", related_owners: [], created_at: at, updated_at: at }] };
+        (window as any).__taskScreenChecks = [
+          { id: "AC-2", text: "The tabs are easy to tell apart with forty commands open", by: "user", done: false },
+          { id: "AC-3", text: "The panel opens on Windows", by: "other_computer", verifier: "the office PC", done: false, evidence: "The tabs were cut off on the right." },
+          { id: "AC-4", text: "Switching tabs takes less than 100 ms", by: "measurement", done: true }];
+      });
+      const screen = await openProject(page, "?issue=8231");
+      const note = screen.locator("[data-note=n1]");
+      await note.getByRole("button").first().click();
+      await note.getByRole("textbox", { name: "Your reply" }).fill("The side list. Use 8 px everywhere.");
+      await page.evaluate(() => (window as any).__taskScreenEmit({ kind: "issue_monitor_inbox", items: [{
+        issue: { number: 8231, title: "Split the output panel into tabs", labels: [], state: "open" }, state: "awaiting_verification",
+        claim_id: null, blocked_by_owner: null, claim_expires_at: null, launched_window_id: null }] }));
+      const checks = screen.getByRole("region", { name: "Checks after the merge" });
+      await expect(checks.getByRole("listitem")).toHaveCount(3);
+      await expect(checks.locator("[data-check=AC-3]")).toContainText("Checked on another computer · the office PC");
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+      await note.scrollIntoViewIfNeeded();
+      await photo(page, info, "task-reply");
+      await note.getByRole("button", { name: "Reply", exact: true }).click();
+      await expect(note.getByRole("textbox", { name: "Your reply" })).toHaveValue("");
+      expect((await sent(page)).find(message => message.kind === "reply_to_task_note")).toMatchObject({ issue_number: 8231, note_id: "n1", text: "The side list. Use 8 px everywhere." });
+
+      await checks.getByRole("button", { name: "It does not" }).click();
+      await checks.getByRole("textbox", { name: "What does not work?" }).fill("The last tab is hidden behind the close button.");
+      await checks.scrollIntoViewIfNeeded();
+      await photo(page, info, "task-checks");
+      await checks.getByRole("button", { name: "Tell the PM" }).click();
+      await expect(checks.locator("[data-check=AC-2]")).toContainText("You said it does not work.");
+      expect((await sent(page)).find(message => message.kind === "report_merged_check")).toMatchObject({ issue_number: 8231, criterion_id: "AC-2", works: false, note: "The last tab is hidden behind the close button." });
+      await photo(page, info, "task-checks-answered");
     });
 
     test("opens on its conversation, and its terminal is the agent's own", async ({ page }, info) => {

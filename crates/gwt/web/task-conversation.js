@@ -1,6 +1,7 @@
 import { conversationHistory } from "./home-conversation.js";
 import { createLaunchOperationId } from "./launch-pending-controller.js";
 import { createUiStateStore } from "./ui-state-store.js";
+import { createComposerFiles, withoutFiles } from "./composer-files.js";
 
 // The screen of one task: its conversation first, the raw terminal beside it.
 // The host names the task and its agents with `show`, passes every message
@@ -18,11 +19,12 @@ import { createUiStateStore } from "./ui-state-store.js";
 //     theme: { number, title } | null,
 //     failure: { stopped, reason, detail, nextAt, automatic, others, kept, canRetry } | null,
 //     question: a card of `needs-you.js` with `busy` | null,
+//     checks: what the merged change waits for, from `task-answers.js` | null,
 //     notes: [{ id, kind, title, text, at, author, replies }] }
 
 const EMPTY_SESSION = Object.freeze({
   stale: true, loaded: false, loading: false, loadingOlder: false, error: "", record: null, conversation: null, history: [],
-  historyLimit: 0, hasOlder: false, work: [], opened: {}, output: null, sent: [], draft: "", sending: null, sendError: "",
+  historyLimit: 0, hasOlder: false, work: [], opened: {}, output: null, sent: [], draft: "", files: [], staged: null, sending: null, sendError: "",
 });
 // `reached` counts the earlier agents whose conversation was asked for.
 const EMPTY = Object.freeze({ task: null, reached: 0, selected: null, tab: null, sessions: {}, retrying: false, retryError: "" });
@@ -94,9 +96,20 @@ function withWorkReply(session, workId, event) {
 
 function withSent(session, ok, message) {
   if (!session.sending) return session;
-  return ok ? { ...session, sending: null, sendError: "", draft: session.draft === session.sending.text ? "" : session.draft,
+  return ok ? { ...session, sending: null, sendError: "", draft: session.draft === session.sending.draft ? "" : session.draft, files: [], staged: null,
     sent: [...session.sent, session.sending], stale: true }
     : { ...session, sending: null, sendError: message || "The text did not reach the agent. It is kept here." };
+}
+
+// Where the files of this very message were put, for sending it once more.
+const stagedFor = ({ staged, files }) => staged && staged.ids.length === files.length && files.every(({ id }, index) => staged.ids[index] === id) ? staged.prompt : null;
+
+// A message as the person wrote it, once per message: the same one keeps its
+// object, so its line is not drawn again.
+const written = new WeakMap();
+function writtenOf(message) {
+  if (!written.has(message)) written.set(message, withoutFiles(message.text));
+  return written.get(message);
 }
 
 function withSession(current, id, session) {
@@ -133,7 +146,7 @@ function sessionFeed(session, identity) {
   addWork(null);
   for (const message of session.history) {
     const kind = message.author === "gwt" ? "brief" : message.role === "user" ? "person" : "agent";
-    add({ kind, key: `${identity.id}:${message.id}`, message }, message.timestamp);
+    add({ kind, key: `${identity.id}:${message.id}`, message, ...(kind === "person" ? { attached: writtenOf(message) } : {}) }, message.timestamp);
     addWork(message.id);
   }
   return items;
@@ -183,7 +196,7 @@ function taskConversationView(state) {
     previous = speaker;
   }
   for (const { id } of task.sessions) for (const text of state.sessions[id]?.sent || []) {
-    items.push({ kind: "sent", key: `sent:${text.id}`, sessionId: id, agent: names.get(id), text: text.text });
+    items.push({ kind: "sent", key: `sent:${text.id}`, sessionId: id, agent: names.get(id), text: text.text, attached: writtenOf(text) });
   }
   const reads = shown.map(({ id }) => state.sessions[id] ?? EMPTY_SESSION);
   const unread = read => !read.loaded && !read.error;
@@ -203,19 +216,20 @@ function taskConversationView(state) {
     hasOlder: reads.some(read => read.hasOlder) || shown.length < task.sessions.length + (task.earlier?.length ?? 0),
     loadingOlder: reads.some(read => read.loadingOlder) || reads.slice(task.sessions.length).some(unread),
     failure: task.failure ? { ...task.failure, retrying: state.retrying, error: state.retryError } : null,
-    question: task.question ?? null,
+    question: task.question ?? null, checks: task.checks ?? null,
     output: running ? { state: "live" } : own?.output ?? { state: "loading" },
     composer: !selected ? null : {
       sessionId: selected.id, name: selected.name, draft: own.draft, sending: own.sending !== null, error: own.sendError,
       blocked: refused ? continuation.unavailable : own.loaded || selected.running ? null : own.error ? "unread" : "loading",
       // Without its earlier conversation the agent starts from the record.
       fresh: !running && Boolean(continuation?.available) && !continuation.keeps_conversation,
-      resumes: !running,
+      resumes: !running, files: own.files,
+      ready: !refused && (own.loaded || selected.running) && own.sending === null && Boolean(own.draft.trim() || own.files.length) && own.files.every(file => file.state === "ready"),
     },
   };
 }
 
-export function createTaskConversation({ send, onRetry = () => "unavailable", onStop = () => {}, onAnswer = () => {}, makeId = () => createLaunchOperationId("message"), requestsAfter = 0, scheduleFrame } = {}) {
+export function createTaskConversation({ send, onRetry = () => "unavailable", onStop = () => {}, onAnswer = () => {}, upload = async () => { throw new Error("no upload"); }, makeId = () => createLaunchOperationId("message"), requestsAfter = 0, scheduleFrame } = {}) {
   const state = createUiStateStore(EMPTY, { scheduleFrame });
   const store = createUiStateStore(null, { scheduleFrame });
   // Requests this screen is still waiting for. A reply nobody waits for, such
@@ -231,6 +245,23 @@ export function createTaskConversation({ send, onRetry = () => "unavailable", on
     waiting.set(id, expected);
     return true;
   };
+
+  const files = createComposerFiles({ upload, read: id => sessionOf(id).files,
+    // Files that arrive after their task left the screen have no place.
+    write(id, update) { if (state.read().sessions[id]) change(id, session => ({ ...session, files: update(session.files) })); } });
+
+  // The words go into the terminal of a running agent, and start an ended one.
+  function deliver(sessionId) {
+    const { sending, record } = sessionOf(sessionId), identity = state.read().task.sessions.find(({ id }) => id === sessionId);
+    let asked;
+    if (record ? record.running : identity?.running) asked = ask({ kind: "pane_send_input", session_id: sessionId, text: `${sending.text}\r` }, { kind: "pane_send_result", sessionId });
+    else {
+      asked = send({ kind: "continue_session", operation_id: sending.id, session_id: sessionId, text: sending.text }) !== "unavailable";
+      if (asked) waiting.set(sending.id, { kind: "session_continue_result", sessionId });
+    }
+    if (!asked) change(sessionId, session => withSent(session, false, LOST));
+  }
+  const withPlaces = (draft, prompt) => [draft.trimEnd(), prompt].filter(Boolean).join("\n\n");
 
   function readHistory(sessionId, output) {
     const asked = ask({ kind: "load_session_history", session_id: sessionId, ...(output ? { include_output: true } : {}) }, { kind: "session_history", sessionId, output });
@@ -309,16 +340,29 @@ export function createTaskConversation({ send, onRetry = () => "unavailable", on
     select(id, tab) { look(tab ? { selected: id, tab } : { selected: id }); },
     showTerminal(sessionId) { look({ selected: sessionId, tab: "terminal" }); },
     edit(text) { const id = store.read()?.composer?.sessionId; if (id) change(id, session => ({ ...session, draft: text, sendError: "" })); },
+    addFiles(chosen) {
+      const id = store.read()?.composer?.sessionId;
+      if (!id || sessionOf(id).sending || !chosen.length) return;
+      const refused = files.choose(id, chosen);
+      change(id, session => ({ ...session, sendError: refused }));
+    },
+    retryFile(fileId) { const id = store.read()?.composer?.sessionId; if (id) files.retry(id, fileId); },
+    removeFile(fileId) {
+      const id = store.read()?.composer?.sessionId;
+      if (!id) return;
+      files.remove(id, fileId);
+      change(id, session => ({ ...session, sendError: "" }));
+    },
     submit() {
       const { composer } = store.read() ?? {};
-      if (!composer || composer.blocked || composer.sending || !composer.draft.trim()) return;
-      const { sessionId, draft: text, resumes } = composer, id = makeId();
-      change(sessionId, session => ({ ...session, sending: { id, text }, sendError: "" }));
-      let asked;
-      if (resumes) {
-        asked = send({ kind: "continue_session", operation_id: id, session_id: sessionId, text }) !== "unavailable";
-        if (asked) waiting.set(id, { kind: "session_continue_result", sessionId });
-      } else asked = ask({ kind: "pane_send_input", session_id: sessionId, text: `${text}\r` }, { kind: "pane_send_result", sessionId });
+      if (!composer?.ready) return;
+      const { sessionId, draft } = composer, session = sessionOf(sessionId), prompt = stagedFor(session);
+      const placed = !session.files.length || prompt !== null;
+      change(sessionId, session => ({ ...session, sendError: "", sending: { id: makeId(), draft, text: prompt === null ? draft : withPlaces(draft, prompt) } }));
+      if (placed) { deliver(sessionId); return; }
+      // The files go first: the message names the place each of them has.
+      const asked = ask({ kind: "stage_session_files", session_id: sessionId, files: session.files.map(({ uploaded }) => ({ ...uploaded, source: "uploaded" })) },
+        { kind: "session_files", sessionId });
       if (!asked) change(sessionId, session => withSent(session, false, LOST));
     },
     loadOlder() {
@@ -364,6 +408,29 @@ export function createTaskConversation({ send, onRetry = () => "unavailable", on
     defer() { const { question } = state.read().task ?? {}; if (question) onAnswer(question, null); },
   };
 
+  function receiveFiles(sessionId, event) {
+    const { sending } = sessionOf(sessionId);
+    if (!sending) return;
+    if (event.prompt) {
+      change(sessionId, session => ({ ...session, staged: { ids: session.files.map(file => file.id), prompt: event.prompt },
+        sending: { ...sending, text: withPlaces(sending.draft, event.prompt) } }));
+      deliver(sessionId);
+      return;
+    }
+    // What was added is used up by the try, so each has to be added again.
+    change(sessionId, session => ({ ...withSent(session, false, event.error || "The files could not be added. Nothing was sent."),
+      files: session.files.map(file => ({ ...file, state: "failed", error: "Not sent.", uploaded: null })) }));
+  }
+
+  // A reply that was under way when the connection went never comes.
+  function lost() {
+    waiting.clear();
+    state.update(current => ({ ...current, sessions: Object.fromEntries(Object.entries(current.sessions).map(([id, session]) => [id, {
+      ...withSent(session, false, "The connection was lost while this was sent. Look whether it arrived before you send it again."), loading: false, loadingOlder: false,
+      opened: Object.fromEntries(Object.entries(session.opened).map(([work, details]) => [work, { ...details, loading: false, stale: details.stale || details.loading }])),
+    }])) }));
+  }
+
   // A receive only commits state; what follows from it is asked for above.
   function receive(event) {
     const continued = event?.kind === "continue_work_outcome";
@@ -373,6 +440,10 @@ export function createTaskConversation({ send, onRetry = () => "unavailable", on
     // How this one ended comes with the work's own outcome.
     if (event.outcome === "continuing") return true;
     waiting.delete(id);
+    if (event.kind === "session_files") {
+      receiveFiles(expected.sessionId, event);
+      return true;
+    }
     state.update(current => {
       const session = current.sessions[expected.sessionId];
       if (!session) return current;
@@ -385,5 +456,5 @@ export function createTaskConversation({ send, onRetry = () => "unavailable", on
     return true;
   }
 
-  return { store, actions, show, receive, refresh, dispose() { for (const stop of unsubscribe) stop(); waiting.clear(); state.dispose(); store.dispose(); } };
+  return { store, actions, show, receive, refresh, lost, dispose() { for (const stop of unsubscribe) stop(); waiting.clear(); state.dispose(); store.dispose(); } };
 }
