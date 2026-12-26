@@ -1072,6 +1072,9 @@ pub(crate) fn assignment_belongs_to(root: &Path, assignment: &AgentMemberAssignm
         .is_none_or(|key| key == gwt_core::paths::project_scope_hash(root).as_str())
 }
 
+/// Every place that could take the work has some already.
+pub(crate) const NO_IDLE_MEMBER: &str = "No idle Agent member is available";
+
 /// Resolve a retained Session through its exact source, without changing its
 /// bytes. `None` is a session without a registered member, whether or not it
 /// recorded an id: that is no reason to refuse it (work-slots FR-021).
@@ -2161,6 +2164,11 @@ pub(crate) fn reserve_review_member(
 
 fn session_belongs_to_project(root: &Path, session: &gwt_agent::Session) -> bool {
     let expected = gwt_core::paths::project_scope_hash(root);
+    if session.project_state_root.is_none() && !session.worktree_path.exists() {
+        // A worktree that was cleaned up cannot be asked any more, so what was
+        // recorded while it was there decides alone.
+        return session.repo_hash.as_deref() == Some(expected.as_str());
+    }
     session
         .repo_hash
         .as_deref()
@@ -2523,7 +2531,7 @@ fn reserve_project_member_inner(
                         .position(|member| matches_tool(member) && member.assignment.is_none() && !pinned_elsewhere(&member.agent_member_id))
                 })
         }
-        .ok_or_else(|| std::io::Error::other("No idle Agent member is available"))?;
+        .ok_or_else(|| std::io::Error::other(NO_IDLE_MEMBER))?;
         if !matches_tool(&roster.members[index]) {
             return Err(std::io::Error::other("Selected Agent has a different registered person or fixed tool; waiting for its exact registered profile"));
         }
