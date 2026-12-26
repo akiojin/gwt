@@ -26,12 +26,12 @@
 //! (see SPEC-2077 plan.md Phase H1-H4).
 
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashSet, VecDeque},
     fs, io,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
-        Arc,
+        Arc, Mutex,
     },
     time::{Duration, Instant},
 };
@@ -566,6 +566,8 @@ impl OwnerDaemonFixture {
             capacity_override: None,
             #[cfg(test)]
             grant_override: None,
+            #[cfg(test)]
+            evidence_observer: None,
             #[cfg(test)]
             control_retry_observer: None,
             #[cfg(test)]
@@ -1658,6 +1660,9 @@ type SchedulerStateObserver = dyn Fn(&crate::SchedulerState) + Send + Sync;
 
 #[derive(Clone, Default)]
 struct SchedulerWorkerTestHooks {
+    /// Runs where the worker reads the Sessions, before it does.
+    #[cfg(test)]
+    evidence_observer: Option<Arc<dyn Fn() + Send + Sync>>,
     #[cfg(test)]
     control_retry_observer: Option<Arc<dyn Fn(u64, u64) + Send + Sync>>,
     #[cfg(any(test, feature = "test-gh-guard"))]
@@ -2477,6 +2482,7 @@ fn spawn_scheduler_worker(
         // scan like the timer does, so cached reads remain acceptable.
         let working_set_wake = scheduler_working_set_wake(&scope.project_root);
         let mut in_flight_scan: Option<InFlightSchedulerScan> = None;
+        let mut in_flight_evidence: Option<tokio::task::JoinHandle<ExecutionEvidence>> = None;
         let mut scan_retry_at: Option<Instant> = None;
         let mut admission_requested = false;
         let mut in_flight_admission: Option<InFlightSchedulerScan> = None;
@@ -3039,10 +3045,42 @@ fn spawn_scheduler_worker(
                     }
                 }
                 (captured_revision, captured_authority_epoch, captured_deadline, scan_result) = wait_for_scheduler_scan(&mut in_flight_scan) => {
-                    in_flight_scan = None;
+                    let (evidence, watchdog_fired) = in_flight_scan
+                        .take()
+                        .map_or((None, false), |scan| (scan.evidence, scan.watchdog_fired));
                     match scan_result {
+                        Ok(Ok(scanned_monitor)) if evidence.is_none()
+                            && captured_revision == revision
+                            && Instant::now() < captured_deadline =>
+                        {
+                            // The lane stays taken while the evidence is read
+                            // beside this loop; the watchdog still covers it.
+                            let slot = EvidenceSlot::default();
+                            let read = slot.clone();
+                            let reading = spawn_execution_evidence(
+                                scope.project_root.clone(),
+                                evidence_owners(&monitor, Some(&scanned_monitor)),
+                                captured_deadline,
+                                test_hooks.clone(),
+                            );
+                            in_flight_scan = Some(InFlightSchedulerScan {
+                                revision: captured_revision,
+                                authority_epoch: captured_authority_epoch,
+                                handle: tokio::spawn(async move {
+                                    let evidence = reading.await.ok();
+                                    *read.lock().unwrap_or_else(|error| error.into_inner()) = evidence;
+                                    Ok(scanned_monitor)
+                                }),
+                                deadline: captured_deadline,
+                                watchdog_fired,
+                                evidence: Some(slot),
+                            });
+                        }
                         Ok(Ok(scanned_monitor)) => {
-                            let acceptance = accept_completed_full_scheduler_scan(
+                            let evidence = evidence.and_then(|slot| {
+                                slot.lock().unwrap_or_else(|error| error.into_inner()).take()
+                            });
+                            let acceptance = while_others_run(|| accept_completed_full_scheduler_scan(
                                     &scope.project_root,
                                     &prefs_path,
                                     &mut monitor,
@@ -3051,7 +3089,8 @@ fn spawn_scheduler_worker(
                                     revision,
                                     captured_authority_epoch,
                                     captured_deadline,
-                            );
+                                    evidence,
+                            ));
                             if let ScanAcceptance::SaveLater(kept) = acceptance {
                                 // The scan keeps its lane, revision, authority and
                                 // deadline: a control or another writer that wins
@@ -3066,6 +3105,7 @@ fn spawn_scheduler_worker(
                                     }),
                                     deadline: captured_deadline,
                                     watchdog_fired: false,
+                                    evidence: None,
                                 });
                             } else if matches!(acceptance, ScanAcceptance::Committed) {
                                 let Some(next_revision) = revision.checked_add(1) else {
@@ -3339,6 +3379,34 @@ fn spawn_scheduler_worker(
                 _ = working_set_wake.notified() => {
                     periodic_scan_requested = true;
                 }
+                evidence = wait_for_execution_evidence(&mut in_flight_evidence) => {
+                    in_flight_evidence = None;
+                    match evidence {
+                        Ok(evidence) if !pending_authority_controls
+                            .as_ref()
+                            .is_some_and(PendingSchedulerAuthorityControls::front_is_authorizing) =>
+                        {
+                            if while_others_run(|| expire_daemon_windowless_launches(
+                                &prefs_path,
+                                &mut monitor,
+                                &scope.project_root,
+                                &evidence.observations,
+                            )) {
+                                let Some(next_revision) = revision.checked_add(1) else {
+                                    tracing::error!("Issues revision exhausted; stopping worker");
+                                    break;
+                                };
+                                revision = next_revision;
+                                publish_scheduler_payloads(&hub, &mut monitor, &project_store);
+                            }
+                            periodic_scan_requested |= scheduler_needs_periodic_scan(&monitor, &prefs_path);
+                        }
+                        Ok(_) => {}
+                        Err(error) => {
+                            tracing::warn!(%error, "reading the Sessions of started Issues failed");
+                        }
+                    }
+                }
                 _ = interval.tick() => {
                     if !pending_authority_controls
                         .as_ref()
@@ -3346,13 +3414,13 @@ fn spawn_scheduler_worker(
                     {
                         // Deadline recovery cannot depend on a remote scan
                         // completing: it must also run while that lane is stuck.
-                        if expire_daemon_windowless_launches(&prefs_path, &mut monitor, &scope.project_root) {
-                            let Some(next_revision) = revision.checked_add(1) else {
-                                tracing::error!("Issues revision exhausted; stopping worker");
-                                break;
-                            };
-                            revision = next_revision;
-                            publish_scheduler_payloads(&hub, &mut monitor, &project_store);
+                        if in_flight_evidence.is_none() {
+                            in_flight_evidence = Some(spawn_execution_evidence(
+                                scope.project_root.clone(),
+                                evidence_owners(&monitor, None),
+                                Instant::now() + SCHEDULER_SCAN_TIMEOUT,
+                                test_hooks.clone(),
+                            ));
                         }
                         periodic_scan_requested |= scheduler_needs_periodic_scan(&monitor, &prefs_path);
                         // A timed-out blocking scan retains single-flight ownership.
@@ -3402,6 +3470,7 @@ fn spawn_scheduler_worker(
                     ),
                     deadline,
                     watchdog_fired: false,
+                    evidence: None,
                 });
             }
 
@@ -3437,6 +3506,7 @@ fn spawn_scheduler_worker(
                     ),
                     deadline,
                     watchdog_fired: false,
+                    evidence: None,
                 });
             }
 
@@ -3895,6 +3965,71 @@ struct InFlightSchedulerScan {
     >,
     deadline: Instant,
     watchdog_fired: bool,
+    /// Set while the lane reads the evidence a finished scan is judged by.
+    evidence: Option<EvidenceSlot>,
+}
+
+/// What the Sessions of `owners` showed at `observed_at`.
+struct ExecutionEvidence {
+    owners: BTreeSet<u64>,
+    observations: BTreeMap<u64, crate::scheduler::SchedulerExecutionObservation>,
+    observed_at: String,
+}
+
+type EvidenceSlot = Arc<Mutex<Option<ExecutionEvidence>>>;
+
+fn read_execution_evidence(project_root: &Path, owners: BTreeSet<u64>) -> ExecutionEvidence {
+    let asked = owners.iter().copied().collect::<Vec<_>>();
+    ExecutionEvidence {
+        observations: crate::scheduler_worker::read_execution_observations(project_root, &asked),
+        observed_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+        owners,
+    }
+}
+
+/// The owners the live state or a finished scan asks about.
+fn evidence_owners(
+    monitor: &crate::SchedulerState,
+    scanned: Option<&crate::SchedulerState>,
+) -> BTreeSet<u64> {
+    monitor
+        .execution_settlement_issue_numbers()
+        .into_iter()
+        .chain(
+            scanned
+                .into_iter()
+                .flat_map(|scan| scan.execution_settlement_issue_numbers()),
+        )
+        .collect()
+}
+
+/// Reading every Session can take a minute on a project with long
+/// conversations, so the worker keeps answering controls meanwhile.
+fn spawn_execution_evidence(
+    project_root: PathBuf,
+    owners: BTreeSet<u64>,
+    deadline: Instant,
+    test_hooks: SchedulerWorkerTestHooks,
+) -> tokio::task::JoinHandle<ExecutionEvidence> {
+    spawn_blocking_with_caller_env(move || {
+        #[cfg(test)]
+        if let Some(observe) = &test_hooks.evidence_observer {
+            observe();
+        }
+        #[cfg(not(test))]
+        let _ = test_hooks;
+        let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(deadline);
+        read_execution_evidence(&project_root, owners)
+    })
+}
+
+async fn wait_for_execution_evidence(
+    in_flight: &mut Option<tokio::task::JoinHandle<ExecutionEvidence>>,
+) -> Result<ExecutionEvidence, tokio::task::JoinError> {
+    match in_flight.as_mut() {
+        Some(handle) => handle.await,
+        None => std::future::pending().await,
+    }
 }
 
 async fn wait_for_scheduler_deadline(deadline: Option<Instant>) {
@@ -8977,14 +9112,14 @@ fn expire_daemon_windowless_launches(
     prefs_path: &Path,
     monitor: &mut crate::SchedulerState,
     project_root: &Path,
+    observations: &BTreeMap<u64, crate::scheduler::SchedulerExecutionObservation>,
 ) -> bool {
-    let _observation_deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
-        gwt_core::operation_deadline::now() + SCHEDULER_SCAN_TIMEOUT,
-    );
-    crate::scheduler_worker::refresh_scheduler_execution_observations(monitor, project_root);
     let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
         gwt_core::operation_deadline::now() + scheduler_prefs_timeout(),
     );
+    crate::scheduler_worker::apply_process_holds(monitor, observations);
+    // The panes may have been reported again since the Sessions were read.
+    monitor.observe_restore_candidates(project_root);
     let recovery_baseline = monitor.prefs();
     let mut current = monitor.clone();
     match try_mutate_daemon_prefs_with_wait_subjects(
@@ -9398,20 +9533,20 @@ fn accept_completed_full_scheduler_scan(
     current_revision: u64,
     captured_authority_epoch: u64,
     captured_deadline: Instant,
+    evidence: Option<ExecutionEvidence>,
 ) -> ScanAcceptance {
     let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(captured_deadline);
     // The live refresh and the commit read the same evidence moments apart:
     // observe every owner either of them asks about once, for both.
-    let live = monitor.execution_settlement_issue_numbers();
-    let owners = live
-        .iter()
-        .copied()
-        .chain(scanned.execution_settlement_issue_numbers())
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .collect::<Vec<_>>();
-    let observations = crate::scheduler_worker::read_execution_observations(project_root, &owners);
-    let observed_at = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
+    let live = evidence_owners(monitor, None);
+    let owners = evidence_owners(monitor, Some(&scanned));
+    let ExecutionEvidence {
+        observations,
+        observed_at,
+        ..
+    } = evidence
+        .filter(|evidence| owners.is_subset(&evidence.owners))
+        .unwrap_or_else(|| read_execution_evidence(project_root, owners));
     let live_observations = observations
         .iter()
         .filter(|(owner, _)| live.contains(owner))
@@ -14276,6 +14411,7 @@ mod scan_failure_contract_tests {
             handle: tokio::spawn(std::future::pending()),
             deadline: std::time::Instant::now(),
             watchdog_fired: false,
+            evidence: None,
         });
         assert!(super::expire_scheduler_scan_at_watchdog(
             &mut in_flight,
@@ -20335,6 +20471,122 @@ exit 0
         assert!(
             !probe.overlap_observed(),
             "strict refusal must not create another scan"
+        );
+    }
+
+    /// Reading the Sessions a finished scan is judged by takes as long as
+    /// the conversations are; it holds the scan's lane, not the worker.
+    #[test]
+    fn controls_are_answered_while_the_sessions_are_read() {
+        let _env = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _prefs_budget = pin_prefs_hang_guard();
+        let temp = TempDir::new().expect("fixture");
+        let home = temp.path().join("home");
+        fs::create_dir_all(&home).expect("isolated home");
+        let _home = ScopedGwtHome::set(&home);
+        let repo = temp.path().join("repo");
+        fs::create_dir_all(&repo).expect("repo");
+        init_git_repo(&repo);
+        commit_initial_branch(&repo);
+        git_remote_add_origin(&repo, "https://github.com/example/repo.git");
+        let scope = RuntimeScope::new(
+            "abcdef0123456789",
+            "feedfacecafebeef",
+            repo,
+            RuntimeTarget::Host,
+        )
+        .expect("scope");
+        crate::save_scheduler_prefs(
+            &crate::scheduler_prefs_path_for_repo_path(&scope.project_root),
+            &crate::SchedulerPrefs {
+                enabled: true,
+                ..Default::default()
+            },
+        )
+        .expect("prefs");
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
+        let scan_entered = entered.clone();
+        let scan_release = release.clone();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let (started, receipt, joined) = runtime.block_on(async {
+            let hub = BroadcastHub::new();
+            let shutdown = Arc::new(DaemonShutdown::new());
+            let worker = super::spawn_scheduler_worker_with_config_timeout_and_hooks(
+                scope,
+                hub.clone(),
+                shutdown.clone(),
+                crate::SchedulerConfig {
+                    poll_interval_secs: 30,
+                    ..Default::default()
+                },
+                HANG_GUARD,
+                super::SchedulerWorkerTestHooks {
+                    scan_override: Some(Arc::new(Ok)),
+                    evidence_observer: Some(Arc::new(move || {
+                        scan_entered.notify_one();
+                        let (lock, released) = &*scan_release;
+                        let mut ready = lock
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        while !*ready {
+                            ready = released
+                                .wait(ready)
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        }
+                    })),
+                    admission_override: Some(Arc::new(Ok)),
+                    ..Default::default()
+                },
+            );
+            // test-hygiene: allow-wall-clock-deadline Bound arrival of the actual blocked Session reader.
+            let started = tokio::time::timeout(HANG_GUARD, entered.notified())
+                .await
+                .is_ok();
+            // test-hygiene: allow-wall-clock-deadline Bound the real serialized control receipt while the Session reader remains blocked.
+            let receipt = tokio::time::timeout(
+                HANG_GUARD,
+                hub.publish_scheduler_control(DaemonFrame::Event {
+                    channel: crate::runtime_daemon_events::SCHEDULER_CONTROL_CHANNEL.into(),
+                    payload: crate::runtime_daemon_events::scheduler_payload(
+                        "control",
+                        serde_json::json!({"scan_now_if_idle":{}}),
+                        std::process::id(),
+                    ),
+                }),
+            )
+            .await;
+            // Release/join before any contract assertion, including the expected RED.
+            let (lock, released) = &*release;
+            *lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+            released.notify_all();
+            shutdown.request();
+            // test-hygiene: allow-wall-clock-deadline Join the actual canonical worker after releasing its blocking scan hook before any assertion.
+            let joined = tokio::time::timeout(HANG_GUARD, worker).await;
+            (started, receipt, joined)
+        });
+        drop(runtime);
+        drop(_home);
+        drop(_prefs_budget);
+        drop(_env);
+        assert!(
+            joined.is_ok_and(|joined| joined.is_ok()),
+            "the canonical worker must drain"
+        );
+        assert!(started, "a finished scan reads the Sessions");
+        assert_eq!(
+            receipt
+                .expect("bounded receipt")
+                .err()
+                .map(|error| error.message()),
+            Some(crate::runtime_daemon_events::SCHEDULER_CONTROL_SCAN_ALREADY_IN_FLIGHT_ERROR)
         );
     }
 
@@ -27839,6 +28091,7 @@ exit 1
             handle,
             deadline,
             watchdog_fired: false,
+            evidence: None,
         });
         let mut canonical = test_monitor_with_prefs(crate::SchedulerConfig::default(), initial);
 
@@ -27964,6 +28217,7 @@ exit 1
                 7,
                 // test-hygiene: allow-wall-clock-deadline The operation deadline only bounds a stuck fixture; nothing asserts on elapsed time.
                 Instant::now() + Duration::from_secs(30),
+                None,
             ),
             super::ScanAcceptance::Committed
         ));
@@ -28024,6 +28278,7 @@ exit 1
                 9,
                 7,
                 gwt_core::test_support::hang_deadline(),
+                None,
             )
         };
         let lock = scheduler_prefs_lock_for_test(&prefs_path);
