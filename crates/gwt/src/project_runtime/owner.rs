@@ -12635,6 +12635,7 @@ impl OwnerState {
                     && gwt_core::usage::detect_provider_api_error(&evidence).is_none()
             });
         let preset = Self::policy_preset(runtime);
+        let is_pm = runtime_uses_pm_worktree(runtime);
         let outcome = super::runtime_events::classify_exit(
             &mut runtime.policy,
             super::runtime_events::ExitPolicyInput {
@@ -12642,7 +12643,7 @@ impl OwnerState {
                 preset,
                 agent_id: agent_id.as_deref(),
                 has_agent_session: runtime.agent.is_some(),
-                is_pm: runtime_uses_pm_worktree(runtime),
+                is_pm,
                 raw_status,
                 hook_state: runtime.hook_status,
                 exit_confirmed,
