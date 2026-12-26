@@ -1094,7 +1094,7 @@ mod tests {
 
     #[test]
     fn the_reason_for_a_place_states_the_limit_that_applies() {
-        let _node = gwt_core::test_support::ScopedEnvVar::unset("NODE_OPTIONS");
+        let _node = gwt_core::test_support::ScopedEnvOverride::unset("NODE_OPTIONS");
         let node = "node --test scripts/coverage-summary.test.mjs";
         let limit = verification_lease::short_non_cargo_timeout(node).unwrap();
         assert!(
