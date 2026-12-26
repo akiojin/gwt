@@ -17579,6 +17579,18 @@ function Stalled({ notes }) {
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("small", { children: "Nothing new was said in two rounds, so it waits for a decision." })
   ] }) : null;
 }
+function Paused({ asked }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "task-talk__paused", role: "status", "data-paused": "", children: [
+    "Paused to answer ",
+    asked.asked_by || "another agent",
+    asked.about ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+      ": “",
+      asked.about,
+      "”"
+    ] }) : ".",
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("small", { children: "It goes on with this task once it has answered." })
+  ] });
+}
 function StopState({ stop, actions }) {
   const act = (id, label, options) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button is-compact", "data-action": id, disabled: stop.busy, onClick: () => options ? actions.stop(options) : actions.putBack(), children: label });
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-talk__stopped", "data-stop": stop.state, role: "status", children: [
@@ -17845,6 +17857,7 @@ function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal, onBack
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: session.name }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Status, { session })
     ] }, session.id)) }) : null,
+    selected?.paused ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Paused, { asked: selected.paused }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Stalled, { notes: view.notes }),
     selected?.reason ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-talk__quiet", "data-reason": "", children: selected.reason }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-talk__body", children: [
