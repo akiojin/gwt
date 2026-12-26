@@ -1997,10 +1997,12 @@ impl AgentRosterRefreshPacer {
         AgentRosterRefreshAdmission::Now
     }
 
-    /// Let a refresh that took this long run for a hundredth of the time.
+    /// Let a refresh that took this long run for a three-hundredth of the time:
+    /// a host with tens of thousands of past Sessions spent a third of its idle
+    /// load on this one view. A seat that opens or closes doesn't wait for it.
     fn measured(&mut self, project_root: &Path, took: std::time::Duration) {
         if let Some(project) = self.projects.get_mut(project_root) {
-            let share = (AGENT_ROSTER_REFRESH_INTERVAL / 100).as_nanos();
+            let share = (AGENT_ROSTER_REFRESH_INTERVAL / 300).as_nanos();
             let pace = took.as_nanos().div_ceil(share);
             project.pace = u32::try_from(pace)
                 .unwrap_or(u32::MAX)
@@ -5559,12 +5561,12 @@ mod tests {
         let start = std::time::Instant::now();
         let mut pacer = crate::AgentRosterRefreshPacer::default();
         assert_eq!(pacer.admit(root, seats(&["a"]), start), Now);
-        pacer.measured(root, interval / 100);
+        pacer.measured(root, interval / 300);
         assert_eq!(pacer.admit(root, seats(&["a"]), start), Defer(interval));
         assert_eq!(pacer.admit(root, seats(&["a"]), start + interval), Now);
 
-        // Three hundredths of an interval: every third interval.
-        pacer.measured(root, interval * 3 / 100);
+        // Three times that share: every third interval.
+        pacer.measured(root, interval / 300 * 3);
         let at = start + interval + interval / 2;
         assert_eq!(
             pacer.admit(root, seats(&["a"]), at),
