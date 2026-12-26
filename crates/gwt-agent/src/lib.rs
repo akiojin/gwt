@@ -108,7 +108,7 @@ pub use session::{
     remove_session_if_execution_identity_matches_with, reset_runtime_state_dir,
     reset_runtime_state_dir_for_pid, rotate_session_execution_capability,
     runtime_state_dir_for_pid, runtime_state_path, runtime_state_path_for_pid,
-    session_active_launch_handshake_matches_under_lease,
+    session_active_launch_handshake_matches_under_lease, session_continues,
     session_manual_handoff_matches_under_lease, sessions_dir_from_runtime_path, update_session,
     update_session_if_changed, update_session_if_matches_with, update_session_if_unchanged_with,
     update_session_with_wait, validate_docker_runtime_worktree_path,
