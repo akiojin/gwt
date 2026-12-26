@@ -252,9 +252,9 @@ impl DispatchCollector {
     ) {
         self.developer_mode = self.developer_mode.max(super::developer::stage());
         super::developer::record_event(event, elapsed);
-        let Some(sender) = self.sender.as_ref() else {
+        if self.sender.is_none() {
             return;
-        };
+        }
         if elapsed > SLOW_HANDLER {
             let value = (elapsed.as_secs_f64() * 1_000.0, pending);
             if let Some(samples) = self.handlers.get_mut(event) {
@@ -277,6 +277,9 @@ impl DispatchCollector {
             dropped_windows: self.dropped_windows,
             developer_mode: self.developer_mode.take(),
             ended_at: gwt_core::timestamp::UtcTimestamp::now(),
+        };
+        let Some(sender) = self.sender.as_ref() else {
+            return;
         };
         // Never wait for a slow filesystem/subscriber or for worker shutdown.
         match sender.try_send(batch) {
