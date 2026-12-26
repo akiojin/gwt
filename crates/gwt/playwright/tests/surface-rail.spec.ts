@@ -181,8 +181,13 @@ test.describe("Surface rail", () => {
     await expect(main.locator('[data-id="shell-window"]')).toBeVisible();
     await openTasks(page);
     await main.getByRole("list", { name: "One-off tasks", exact: true }).locator('[data-window-id="agent-one"] button').click();
-    await expect(main.locator('[data-id="agent-one"]')).toBeVisible();
-    await openTasks(page);
+    // It opens as every task does, without an Issue.
+    const task = page.locator(".split-pane .task-talk");
+    await expect(task.getByRole("group", { name: "View" })).toHaveText("ConversationTerminal");
+    await task.locator('[data-view="terminal"]').click();
+    await expect(task.locator('.terminal-root[data-window-id="agent-one"]')).toBeVisible();
+    await page.screenshot({ path: test.info().outputPath("one-off-task.png") });
+    await task.locator('[data-action="back"]').click();
     await terminals.getByRole("button", { name: /^Close / }).click();
     await expect.poll(async () => (await sentMessages(page)).filter(message => message.kind === "close_window")).toEqual([{ kind: "close_window", id: "shell-window" }]);
     expect(errors).toEqual([]);
@@ -310,6 +315,39 @@ test.describe("Surface rail", () => {
         .toEqual(["2. Undo — the PM rolls the change back"]);
       await needs.locator('[data-home-topic$=":list"] [data-need-ask]').click();
       await expect(page.locator(".gwt-home__draft")).toHaveValue("About “Where should the task list stand?” (#42): ");
+      expect(errors).toEqual([]);
+    });
+  }
+
+  // SPEC pm-conversation-home FR-042 (AC-041).
+  for (const width of [1440, 390]) {
+    test(`the PM tab says why the PM does not answer and puts it right at ${width}px`, async ({ page }, testInfo) => {
+      const errors: string[] = [];
+      page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+      page.on("pageerror", error => errors.push(String(error)));
+      await page.setViewportSize({ width, height: 900 });
+      await installSurfaceAssets(page);
+      await installSurfaceRailBackend(page);
+      const hold = { decisions: [], pm_hold: { why: "stopped", block: { kind: "launch_failed", restart_clears_it: true,
+        reason: "Claude Code was not found on this computer.", required_operation: "Retry it." } } };
+      await page.addInitScript(queue => { (window as any).__needsYouQueue = queue; }, hold);
+      await page.goto(surfaceAppUrl);
+      await chooseInNavigation(page, '.project-screens [data-surface="chat"]');
+      const chat = page.locator("[data-home]");
+      const notice = chat.locator('[data-chat-notice="pm"]');
+      await expect(notice).toContainText("Claude Code was not found on this computer.");
+      await expect(chat.locator(".gwt-home__composer-status")).toContainText("nothing can be sent");
+      expect(await chat.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+      await page.screenshot({ path: testInfo.outputPath(`pm-stopped-${width}.png`) });
+      await notice.getByRole("button", { name: "Try again" }).click();
+      await expect.poll(async () => (await sentMessages(page)).filter(message => message.kind === "restart_pm_agent").length).toBe(1);
+      await expect(notice.getByRole("button", { name: "Starting…" })).toBeDisabled();
+      await page.evaluate(() => (window as any).__surfaceRailSocket().emit({ kind: "pm_restart_rejected",
+        project_key: location.pathname.split("/").filter(Boolean).at(-1), message: "Restart request declined. The project is stopped." }));
+      await expect(notice).toContainText("The project is stopped.");
+      await page.screenshot({ path: testInfo.outputPath(`pm-start-refused-${width}.png`) });
+      await notice.getByRole("button", { name: "Open PM settings" }).click();
+      await expect(page.getByRole("region", { name: "Main pane", exact: true })).toHaveAttribute("data-surface", "settings");
       expect(errors).toEqual([]);
     });
   }
@@ -677,7 +715,7 @@ test.describe("Surface rail", () => {
       await expect(entry(surface)).toHaveAttribute("title", /\S/);
     }
     await expect(page.locator("#op-notifications-button")).toHaveAttribute("title", /\S/);
-    await expect(entry("issues")).toHaveAttribute("title", /⌘G/);
+    await expect(entry("issues")).toHaveAttribute("title", /⌘3/);
 
     // The retired picker/list/kill-switch do not leave hidden controls behind.
     await expect(page.locator('#window-list-button, #window-list-panel, #op-rail, #add-button, #preset-modal, [data-cmd="stop-all-windows"]')).toHaveCount(0);

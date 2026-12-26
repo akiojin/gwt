@@ -2,9 +2,9 @@ import { useEffect, useRef } from "react";
 import { scrollIntoContainer, scrollToTopOf } from "../hosts/scroll.js";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 
-// The Branches screen of a project: its local branches, its worktrees with
-// what keeps each one, and a read-only look into their files
-// (specs/gui/repository-browser-window.md FR-077 to FR-093). The store carries
+// The Branches screen of a project: its local branches, those that are only on
+// GitHub, its worktrees with what keeps each one, and a read-only look into
+// their files (specs/gui/repository-browser-window.md FR-077 to FR-097). The store carries
 // the view; the backend decided every reason shown here.
 const selectView = state => state;
 const FIRST_ROWS = 50;
@@ -34,6 +34,16 @@ const COPY = {
     updated: at => `Last commit ${at}`,
     view: name => `Show the files of ${name}`,
     issue: number => `Open issue #${number}`,
+  },
+  github: {
+    title: "On GitHub only",
+    lead: "Pushed by someone else or from another computer. You can carry on from where they are.",
+    check: "Check GitHub",
+    checking: "Checking GitHub…",
+    checked: at => `Last checked ${at}.`,
+    unknown: "It is not known when GitHub was last checked.",
+    empty: "GitHub has no other branches, as far as gwt knows.",
+    merged: "Merged",
   },
   worktrees: {
     title: "Worktrees",
@@ -92,6 +102,12 @@ function shortDate(value) {
   const at = new Date(String(value || "").replace(/^(\S+) (\S+) ([+-]\d\d):?(\d\d)$/, "$1T$2$3:$4"));
   if (Number.isNaN(at.getTime())) return value || "";
   return at.toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" });
+}
+
+function shortTime(value) {
+  const at = new Date(value);
+  if (Number.isNaN(at.getTime())) return value;
+  return at.toLocaleString("en-US", { year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 }
 
 function ShowAll({ rows, open, onOpen }) {
@@ -180,6 +196,58 @@ function Branches({ view, actions, onView }) {
         </div>
       ) : <p className="repo-screen__empty">{copy.empty}</p>}
       <ShowAll rows={rows} open={view.showAll.branches} onOpen={() => actions.showAll("branches")} />
+    </section>
+  );
+}
+
+function GithubRow({ branch, actions }) {
+  const copy = COPY.branches;
+  const last = [branch.author, branch.updated && copy.updated(shortDate(branch.updated))].filter(Boolean).join(" · ");
+  return (
+    <li className="repo-screen__row repo-screen__row--github" data-repo-github={branch.name}>
+      <span className="repo-screen__cell-name">
+        <span className="repo-screen__line">
+          <span className="repo-screen__mono repo-screen__name">{branch.name}</span>
+          {branch.merged ? <span className="repo-screen__pill">{COPY.github.merged}</span> : null}
+        </span>
+        {last ? <span className="repo-screen__faint">{last}</span> : null}
+      </span>
+      <span className="repo-screen__cell-issue">
+        {branch.issue
+          ? <button type="button" className="repo-screen__link" aria-label={copy.issue(branch.issue)} onClick={() => actions.openIssue(branch.issue)}>{`#${branch.issue}`}</button>
+          : null}
+      </span>
+      <span className="repo-screen__cell-action">
+        <button type="button" data-repo-start onClick={() => actions.start(branch.name)}>{copy.start}</button>
+      </span>
+    </li>
+  );
+}
+
+// What was on GitHub at the last fetch. Only the button asks GitHub again.
+function OnGithub({ view, actions }) {
+  const { github: rows, github_checked_at: checkedAt, auto_cleanup: cleanup } = view.view;
+  if (!cleanup.repository_known) return null;
+  const copy = COPY.github;
+  const { checking, error } = view.github;
+  return (
+    <section className="repo-screen__section repo-screen__github" aria-label={copy.title}>
+      <div className="repo-screen__bar">
+        <div>
+          <h2>{copy.title}<span className="repo-screen__count">{rows.length}</span></h2>
+          <p className="repo-screen__lead">{copy.lead} {checkedAt ? copy.checked(shortTime(checkedAt)) : copy.unknown}</p>
+        </div>
+        <div className="repo-screen__buttons">
+          <button type="button" data-repo-check-github disabled={checking} onClick={actions.checkGithub}>{checking ? copy.checking : copy.check}</button>
+        </div>
+      </div>
+      {error ? <p className="repo-screen__error" role="alert">{error}</p> : null}
+      {rows.length ? (
+        <ul className="repo-screen__table">{firstRows(rows, view.showAll.github).map(branch => (
+          <GithubRow key={branch.name} branch={branch} actions={actions} />
+        ))}</ul>
+      ) : <p className="repo-screen__empty">{copy.empty}</p>}
+      <ShowAll rows={rows} open={view.showAll.github} onOpen={() => actions.showAll("github")} />
     </section>
   );
 }
@@ -442,6 +510,7 @@ export function RepositoryScreen({ store, actions }) {
       {view.view ? (
         <>
           <Branches view={view} actions={actions} onView={onView} />
+          <OnGithub view={view} actions={actions} />
           <Worktrees view={view} actions={actions} onView={onView} />
           <Files view={view} actions={actions} sectionRef={filesRef} viewerRef={viewerRef} />
         </>
