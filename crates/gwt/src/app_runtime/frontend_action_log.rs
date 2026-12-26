@@ -448,6 +448,13 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
             FrontendUserActionLog::new("reply_to_task_note", "workspace")
                 .target(issue_number.to_string())
         }
+        FrontendEvent::ReportMergedCheck {
+            issue_number,
+            works,
+            ..
+        } => FrontendUserActionLog::new("report_merged_check", "workspace")
+            .target(issue_number.to_string())
+            .mode(if *works { "works" } else { "fails" }),
         FrontendEvent::StageSessionFiles {
             session_id, files, ..
         } => FrontendUserActionLog::new("stage_session_files", "workspace")
@@ -978,6 +985,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         | FrontendEvent::LoadSessionHistory { .. }
         | FrontendEvent::LoadSessionWork { .. }
         | FrontendEvent::LoadTaskNotes { .. }
+        | FrontendEvent::LoadMergedChecks { .. }
         | FrontendEvent::LoadDecisionCounts { .. }
         | FrontendEvent::LoadFinishedWork { .. }
         | FrontendEvent::LoadThemes { .. }

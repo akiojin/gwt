@@ -1268,6 +1268,25 @@ pub enum FrontendEvent {
         note_id: String,
         text: String,
     },
+    /// What delivered tasks still wait for: all of them, or one task's.
+    LoadMergedChecks {
+        request_id: u64,
+        #[serde(default)]
+        issue_number: Option<u64>,
+    },
+    /// The user made one of these checks. The words go to the Project Manager,
+    /// which certifies the criterion or adds a task for the fix; the reply is
+    /// [`BackendEvent::PaneSendResult`].
+    ReportMergedCheck {
+        request_id: u64,
+        issue_number: u64,
+        criterion_id: String,
+        /// The check as the user read it.
+        text: String,
+        works: bool,
+        #[serde(default)]
+        note: String,
+    },
     /// Put uploaded files where the agent of this Session can read them. The
     /// words that name them come back, for the message that goes with them.
     StageSessionFiles {
@@ -4347,6 +4366,15 @@ pub enum BackendEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    /// Client-scoped reply to [`FrontendEvent::LoadMergedChecks`].
+    MergedChecks {
+        request_id: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        issue_number: Option<u64>,
+        tasks: Vec<crate::merged_checks::MergedTaskView>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// Client-scoped reply to [`FrontendEvent::StageSessionFiles`].
     SessionFiles {
         request_id: u64,
@@ -5438,6 +5466,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
     BackendEventPolicy::new(
+        "merged_checks",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
         "task_notes_changed",
         BackendEventDeliveryClass::IdempotentLatest,
         BackendEventBackpressurePolicy::LatestWins,
@@ -5820,6 +5853,7 @@ impl BackendEvent {
             BackendEvent::TaskNotes { .. } => "task_notes",
             BackendEvent::TaskNotesChanged {} => "task_notes_changed",
             BackendEvent::TaskNoteReply { .. } => "task_note_reply",
+            BackendEvent::MergedChecks { .. } => "merged_checks",
             BackendEvent::SessionFiles { .. } => "session_files",
             BackendEvent::SessionContinueResult { .. } => "session_continue_result",
             BackendEvent::WorkspaceResumeAgentStarted { .. } => "workspace_resume_agent_started",

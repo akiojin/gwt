@@ -550,3 +550,60 @@ fn files_for_an_agent_are_put_in_its_work_folder() {
         );
     }
 }
+
+/// SPEC issue-completion-settlement FR-031, FR-032: a page reads what a
+/// delivered task waits for, and the user's own check goes to the PM.
+#[test]
+fn a_page_reads_the_checks_after_a_merge_and_sends_the_users_own() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut at = fixture(temp.path());
+    let ask = |issue: Option<u64>| serde_json::json!({"kind": "load_merged_checks", "request_id": 2, "issue_number": issue});
+    let unknown = at.send(ask(None));
+    assert!(unknown[0]["error"].as_str().unwrap().contains("not known"));
+
+    let item = |number: u64, state: &str| -> gwt::IssueMonitorInboxItem {
+        serde_json::from_value(serde_json::json!({
+            "issue": {"number": number, "title": "List", "labels": [], "state": "open",
+                "body": "## Acceptance Criteria\n- [ ] AC-1: reads well (visual)\n"},
+            "state": state,
+        }))
+        .unwrap()
+    };
+    at.runtime.remember_issue_monitor_inbox(
+        &at.repo,
+        &[
+            item(7, "awaiting_verification"),
+            item(8, "awaiting_verification"),
+            item(9, "queued"),
+        ],
+    );
+    let all = at.reply(ask(None), "merged_checks");
+    assert_eq!(all["tasks"].as_array().unwrap().len(), 2, "{all}");
+    let one = at.reply(ask(Some(7)), "merged_checks");
+    assert_eq!(one["request_id"], 2);
+    assert_eq!(one["issue_number"], 7);
+    assert_eq!(one["tasks"][0]["checks"][0]["by"], "user");
+    assert_eq!(one["tasks"][0]["checks"][0]["text"], "reads well");
+    let none = at.send(ask(Some(9)));
+    assert_eq!(none[0]["tasks"], serde_json::json!([]));
+    assert!(none[0].get("error").is_none());
+
+    let report = |text: &str| {
+        serde_json::json!({"kind": "report_merged_check", "request_id": 5, "issue_number": 7,
+            "criterion_id": "AC-1", "text": text, "works": true})
+    };
+    for (text, says) in [
+        ("reads badly", "changed"),
+        ("reads well", "Project Manager"),
+    ] {
+        let refused = at.send(report(text));
+        assert_eq!(refused[0]["kind"], "pane_send_result");
+        assert_eq!(refused[0]["request_id"], 5);
+        assert_eq!(refused[0]["ok"], false);
+        assert!(
+            refused[0]["error"].as_str().unwrap().contains(says),
+            "{refused:?}"
+        );
+    }
+}

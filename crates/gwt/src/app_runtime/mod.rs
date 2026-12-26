@@ -1258,6 +1258,7 @@ mod home_conversation;
 mod home_sessions;
 mod launch_errors;
 mod loaders;
+mod merged_checks;
 mod migration;
 mod native_project_picker;
 pub(crate) mod overall_pm;
@@ -12315,6 +12316,8 @@ impl AppRuntime {
             | FrontendEvent::LoadSessionWork { .. }
             | FrontendEvent::LoadTaskNotes { .. }
             | FrontendEvent::ReplyToTaskNote { .. }
+            | FrontendEvent::LoadMergedChecks { .. }
+            | FrontendEvent::ReportMergedCheck { .. }
             | FrontendEvent::StageSessionFiles { .. }
             | FrontendEvent::ContinueSession { .. }
             | FrontendEvent::OpenActiveWorkLaunchWizard { .. }
@@ -13771,6 +13774,36 @@ impl AppRuntime {
                 note_id,
                 text,
             ),
+            FrontendEvent::LoadMergedChecks {
+                request_id,
+                issue_number,
+            } => self.merged_checks_events(context, client_id, request_id, issue_number),
+            FrontendEvent::ReportMergedCheck {
+                request_id,
+                issue_number,
+                criterion_id,
+                text,
+                works,
+                note,
+            } => match self.merged_check_report(
+                context,
+                issue_number,
+                &criterion_id,
+                &text,
+                works,
+                &note,
+            ) {
+                Ok(words) => self.home_pm_send_events(
+                    client_id,
+                    context.project_key.as_str(),
+                    &words,
+                    request_id,
+                    Vec::new(),
+                ),
+                Err(error) => {
+                    home_conversation::home_send_refusal(&client_id, request_id, &error)
+                }
+            },
             FrontendEvent::StageSessionFiles {
                 request_id,
                 session_id,
