@@ -555,6 +555,9 @@ test("Issue #5321 responsive summary and on-demand preview", async ({ page }, in
   await page.setViewportSize({ width: 900, height: 1000 });
   await openView(page, '[data-issue-view="split"]');
   await expect(root).toHaveAttribute("data-view-mode", "split");
+  await expect(detail, "the terminals have the whole width until an Issue is opened").toBeHidden();
+  await root.locator(".issue-split-header").first().click();
+  await expect(detail).toBeVisible();
   const splitList = (await pane.boundingBox())!;
   const splitDetail = (await detail.boundingBox())!;
   expect(splitList.x + splitList.width, "narrow Split keeps its interactive list beside the detail pane").toBeLessThanOrEqual(splitDetail.x + 1);
