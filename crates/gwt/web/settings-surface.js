@@ -89,6 +89,8 @@ export function createSettingsSurface({
   mountMessageStorage,
   // The open projects with their marks (side-list.js).
   sideStore = createUiStateStore({ projects: [] }),
+  // Draws a chosen image as the mark of a project.
+  draw = drawPicture,
   getThemeManager = null,
   projectEnvironmentSetsModel = createUiStateStore({}),
   // Issue #7728: the PM half of the project stop/start state.
@@ -606,7 +608,7 @@ export function createSettingsSurface({
       cleanMark,
       setProjectMark: chosen => setProjectMark(project.root, chosen),
       listPictures: () => listProjectPictures(project.root),
-      drawPicture: source => drawPicture(body.ownerDocument.defaultView, source),
+      drawPicture: source => draw(body.ownerDocument.defaultView, source),
     };
   }
 

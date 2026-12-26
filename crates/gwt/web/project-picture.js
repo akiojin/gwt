@@ -41,14 +41,35 @@ export async function readImage(window, address) {
 }
 
 const load = (window, address) => new Promise((resolve, reject) => {
-  const image = window.document.createElement("img");
+  const image = new window.Image();
   image.addEventListener("load", () => resolve(image));
   image.addEventListener("error", () => reject(new Error(UNREADABLE)));
   image.src = address;
 });
 
-// The picture as a small square PNG, as a `data:` address. `source` is a file, or the
-// `data:` address of one. Rejects with a sentence for the reader.
+// A browser refuses to give back some images it can show, so this can throw.
+async function draw(window, image) {
+  const { naturalWidth: width, naturalHeight: height } = image;
+  if (!width || !height) throw new Error(UNREADABLE);
+  const canvas = new window.OffscreenCanvas(SIDE, SIDE);
+  const context = canvas.getContext("2d", { willReadFrequently: true });
+  context.imageSmoothingQuality = "high";
+  const place = room => {
+    const scale = room / Math.max(width, height);
+    context.drawImage(image, (SIDE - width * scale) / 2, (SIDE - height * scale) / 2, width * scale, height * scale);
+  };
+  place(SIDE);
+  const ground = groundFor(context.getImageData(0, 0, SIDE, SIDE).data);
+  if (ground) {
+    context.fillStyle = ground === "light" ? "white" : "black";
+    context.fillRect(0, 0, SIDE, SIDE);
+    place(SIDE * 0.78);
+  }
+  return readAsAddress(window, await canvas.convertToBlob({ type: "image/png" }));
+}
+
+// The picture as a small square PNG, as a `data:` address. `source` is a file,
+// or the `data:` address of one. Rejects with a sentence for the reader.
 export async function drawPicture(window, source) {
   let address = source;
   if (typeof source !== "string") {
@@ -57,22 +78,5 @@ export async function drawPicture(window, source) {
     address = await readAsAddress(window, source);
   }
   const image = await load(window, address);
-  const { naturalWidth: width, naturalHeight: height } = image;
-  if (!width || !height) throw new Error(UNREADABLE);
-  const canvas = window.document.createElement("canvas");
-  canvas.width = canvas.height = SIDE;
-  const context = canvas.getContext("2d", { willReadFrequently: true });
-  context.imageSmoothingQuality = "high";
-  const draw = room => {
-    const scale = room / Math.max(width, height);
-    context.drawImage(image, (SIDE - width * scale) / 2, (SIDE - height * scale) / 2, width * scale, height * scale);
-  };
-  draw(SIDE);
-  const ground = groundFor(context.getImageData(0, 0, SIDE, SIDE).data);
-  if (ground) {
-    context.fillStyle = ground === "light" ? "white" : "black";
-    context.fillRect(0, 0, SIDE, SIDE);
-    draw(SIDE * 0.78);
-  }
-  return canvas.toDataURL("image/png");
+  try { return await draw(window, image); } catch { throw new Error(UNREADABLE); }
 }

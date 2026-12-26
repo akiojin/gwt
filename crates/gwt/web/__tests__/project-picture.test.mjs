@@ -28,3 +28,31 @@ test("a kept image is read for the browser tab, and a missing one is none", asyn
   assert.equal(await readImage(window, "/project-pictures/1.png"), "data:image/png;base64,bytes");
   assert.equal(await readImage(window, "/project-pictures/2.png"), null);
 });
+
+test("an image is drawn whole into a small square, on a ground when it needs one", async () => {
+  const drawn = [];
+  const fake = ({ pixels, width = 200, height = 100, broken = false }) => ({
+    Image: class extends EventTarget {
+      naturalWidth = width; naturalHeight = height;
+      set src(address) { queueMicrotask(() => this.dispatchEvent(new Event(broken ? "error" : "load"))); }
+    },
+    OffscreenCanvas: class {
+      constructor(width, height) { drawn.length = 0; drawn.push([width, height]); }
+      getContext() {
+        return { drawImage: (image, ...place) => drawn.push(place), getImageData: () => ({ data: pixels }),
+          set fillStyle(colour) { drawn.push(colour); }, fillRect() {} };
+      }
+      async convertToBlob({ type }) { return type; }
+    },
+    FileReader: class extends EventTarget {
+      readAsDataURL(blob) { this.result = `data:${blob}`; queueMicrotask(() => this.dispatchEvent(new Event("load"))); }
+    },
+  });
+  assert.equal(await drawPicture(fake({ pixels: drawing(90, 0) }), "data:image/png;base64,one"), "data:image/png");
+  assert.deepEqual(drawn, [[128, 128], [0, 32, 128, 64]]);
+  await drawPicture(fake({ pixels: drawing(30, 0), height: 200 }), "data:image/png;base64,lines");
+  assert.deepEqual(drawn.map(String), ["128,128", "0,0,128,128", "white", "14.079999999999998,14.079999999999998,99.84,99.84"]);
+  for (const unreadable of [{ broken: true }, { width: 0 }, { pixels: null }]) {
+    await assert.rejects(drawPicture(fake(unreadable), "data:image/png;base64,no"), /could not be read as an image/);
+  }
+});

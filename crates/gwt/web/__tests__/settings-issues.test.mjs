@@ -448,17 +448,11 @@ test("a project's mark can be chosen, may not be another project's, and can go b
 test("an image of the repository or of this computer can be the mark", async () => {
   const mine = { key: "a", name: "gwt", icon: "G", wideIcon: false, picture: null, ownIcon: false, current: true };
   const sideStore = createUiStateStore({ projects: [mine] });
-  const { surface, body, show, sent, window } = createSettings({ sideStore });
-  // What drawPicture needs of a browser: every image draws as one colour.
-  const createElement = document.createElement.bind(document);
-  document.createElement = name => {
-    if (name === "canvas") return { toDataURL: () => "data:image/png;base64,DRAWN",
-      getContext: () => ({ drawImage() {}, getImageData: () => ({ data: new Uint8ClampedArray(16).fill(255) }) }) };
-    const element = createElement(name);
-    if (name === "img") Object.defineProperties(element, { naturalWidth: { value: 8 }, naturalHeight: { value: 8 },
-      src: { set: address => queueMicrotask(() => element.dispatchEvent(new window.Event(address.includes("broken") ? "error" : "load"))) } });
-    return element;
+  const draw = async (window, source) => {
+    if (source.includes("broken")) throw new Error("This file could not be read as an image. Choose another one.");
+    return "data:image/png;base64,DRAWN";
   };
+  const { surface, body, show, sent, window } = createSettings({ sideStore, draw });
   show(body);
   openTab(body, "issues");
   const mark = () => body.querySelector("[data-settings-mark]");
