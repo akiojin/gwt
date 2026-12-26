@@ -19676,7 +19676,7 @@ fn run_impl<E: CliEnv>(
         Some(session_id) => session_id,
         None if recovery_operation.is_some() => {
             out.push_str(&format!(
-                "execution: {} refused — {}\n",
+                "execution: {} refused — execution recovery scope is invalid: {}\n",
                 recovery_operation.expect("protected recovery operation"),
                 crate::cli::session_identity::missing(
                     "execution recovery",
