@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { focusWithoutScroll } from "../hosts/focus.js";
 import { useSecretInput } from "../hosts/secret-input.js";
 import { useStoreSelector } from "../store/useStoreSelector.js";
@@ -21,7 +21,7 @@ function Status({ state }) {
   const text = error
     || (saving && "Saving environment variable set…")
     || (loading && "Loading environment variable sets…")
-    || `Device default: ${snapshot?.active_profile || "default"} · ${plural(snapshot?.profiles?.length || 0, "set")}`;
+    || `For this computer's own work: ${snapshot?.active_profile || "default"} · ${plural(snapshot?.profiles?.length || 0, "set")}`;
   const tone = error ? " error" : loading || saving ? " info" : "";
   return <div className={`profile-status${tone}`} role="status">{text}</div>;
 }
@@ -35,7 +35,7 @@ function SetRow({ profile, selected, waiting, actions }) {
       onClick={() => actions.selectSet(name)}>
       <span className="profile-row-header">
         <span className="profile-row-title">{name}</span>
-        {profile.is_active && <span className="profile-chip active">Device default</span>}
+        {profile.is_active && <span className="profile-chip active">For this computer&apos;s own work</span>}
         {profile.is_default && <span className="profile-chip">Built-in</span>}
       </span>
       {description && <span className="profile-row-copy">{description}</span>}
@@ -46,11 +46,11 @@ function SetRow({ profile, selected, waiting, actions }) {
       ].join(" · ")}</span>
     </button>
     <div className="profile-row-actions">
-      {!profile.is_active && <Button action="activate-profile" label={`Use ${name} as device default`}
-        disabled={waiting} onClick={() => actions.activateSet(name)}>Use as device default</Button>}
+      {!profile.is_active && <Button action="activate-profile" label={`Use ${name} for this computer's own work`}
+        disabled={waiting} onClick={() => actions.activateSet(name)}>Use for own work</Button>}
       {!profile.is_default && <Button action="delete-profile" label={`Delete ${name}`}
         disabled={waiting || Boolean(profile.is_active)}
-        title={profile.is_active ? "Choose another device default before deleting this set." : undefined}
+        title={profile.is_active ? "Choose another set for this computer's own work before deleting this one." : undefined}
         onClick={() => actions.deleteSet(name)}>Delete</Button>}
     </div>
   </div>;
@@ -60,7 +60,7 @@ function SetList({ state, actions }) {
   const { snapshot, loading, saving, selectedProfile, newSetName } = state;
   const profiles = snapshot?.profiles || [];
   return <div className="profile-card profile-list-pane">
-    <p className="profile-group-help">Group variables under a name and pass them to agents. Each project can use its own set.</p>
+    <p className="profile-group-help">Group variables under a name and pass them to agents. Each project can use its own set. One of them is for this computer's own work: the Project Managers, and checking, installing and updating the tools.</p>
     <div className="profile-list">
       {!loading && !profiles.length && <p className="profile-empty-copy">No environment variable sets yet. Name one below to start.</p>}
       {profiles.map(profile => <SetRow key={profile.name} profile={profile} selected={profile.name === selectedProfile}
@@ -153,12 +153,18 @@ function NotPassedGroup({ state, actions, nameRef, onChanged }) {
 // Rows, and with them the values, enter the page only while it is open.
 function ComputerGroup({ state, actions, summaryRef, onSet, onSkip }) {
   const { computerOpen, shownComputerValues, rows: { computer } } = state;
+  const [sought, seek] = useState("");
+  const words = sought.trim().toLowerCase();
+  const found = words ? computer.filter(({ key }) => key.toLowerCase().includes(words)) : computer;
   return <details className="profile-group profile-computer" open={computerOpen}
     onToggle={event => actions.openComputer(event.currentTarget.open)}>
     <summary ref={summaryRef} className="profile-group-title">{`From this computer · ${plural(computer.length, "variable")}`}</summary>
     <p className="profile-group-help">Passed as they are, unless this set gives them a value or leaves them out.</p>
+    {computerOpen && computer.length > 8 ? <input type="search" className="profile-computer-search" autoComplete="off" spellCheck={false} placeholder="Find by name"
+      aria-label="Find a variable of this computer by its name" value={sought} onChange={event => seek(event.target.value)} /> : null}
     <div className="profile-env-list">
-      {computerOpen && computer.map(({ key, value }) => {
+      {computerOpen && words && !found.length ? <p className="profile-empty-copy">No variable of this computer has that in its name.</p> : null}
+      {computerOpen && found.map(({ key, value }) => {
         const shown = shownComputerValues.includes(key);
         return <div key={key} className="profile-env-row is-use_os" data-env-kind="os" data-env-key={key}>
           <KeyCell name={key} />

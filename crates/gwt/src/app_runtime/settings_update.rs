@@ -611,7 +611,7 @@ impl AppRuntime {
     pub(super) fn system_settings_update_events(
         &self,
         client_id: ClientId,
-        language: String,
+        language: Option<String>,
         codex_trust_managed_hooks: Option<bool>,
         board_provider: Option<String>,
         agent_resource: Option<gwt::protocol::AgentResourceSettings>,
@@ -645,6 +645,21 @@ impl AppRuntime {
                 Some(change) => gwt::machine_settings::update_event(&path, last_used, &change),
                 None => gwt::machine_settings::get_event(&path, last_used),
             };
+            proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
+                client_id, event,
+            )]));
+        });
+        Vec::new()
+    }
+
+    pub(super) fn projects_folder_look_events(
+        &self,
+        client_id: ClientId,
+        folder: String,
+    ) -> Vec<OutboundEvent> {
+        let proxy = self.proxy.clone();
+        self.blocking_tasks.spawn(move || {
+            let event = gwt::machine_settings::look_at_folder(folder);
             proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
                 client_id, event,
             )]));

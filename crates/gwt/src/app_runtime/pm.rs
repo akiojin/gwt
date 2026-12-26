@@ -214,6 +214,14 @@ impl PmPeriodicWakeSkip {
 }
 
 impl PmWakeDecision {
+    /// A wake that was held is thrown away, so the PM never saw what it was
+    /// for and still has to look.
+    fn was_dropped(&self) {
+        if self.periodic_input.is_some() {
+            gwt::pm_quiet::missed(&self.project_root);
+        }
+    }
+
     fn periodic_input_matches(
         &self,
         runtime: Option<&super::WindowRuntime>,
@@ -311,6 +319,14 @@ impl std::fmt::Debug for PmWakeDelivery {
     }
 }
 
+/// The Session `agents.json` names as the project's PM.
+pub(super) fn registered_session(project_root: &Path) -> Option<String> {
+    pm_registry::load_pm_prefs(&pm_registry::pm_prefs_path_for_repo_path(project_root))
+        .ok()?
+        .registration
+        .map(|registration| registration.session_id)
+}
+
 /// Issue #8526: a row that waits for a decision to start is the PM's own. When
 /// the work fails, the row leaves this state while it runs and returns to it,
 /// so each new wait is a new signal.
@@ -369,23 +385,24 @@ fn pm_wake_signals(inbox: &[gwt::SchedulerInboxItem]) -> std::collections::BTree
     signals
 }
 
-pub(crate) use gwt::project_runtime::pm_delivery::has_open_board_escalations;
-
-pub(super) fn pm_has_standing_durable_work(project_root: &Path) -> bool {
-    if has_open_board_escalations(project_root) {
-        return true;
-    }
-    match gwt_core::concern::has_unresolved_concerns(project_root) {
-        Ok(has_concerns) => has_concerns,
+/// The open questions of agents and the open concerns that wait for the PM.
+pub(super) fn pm_standing_durable_work(project_root: &Path) -> std::collections::BTreeSet<String> {
+    let mut waiting: std::collections::BTreeSet<String> =
+        gwt::project_runtime::pm_delivery::open_board_escalation_ids(project_root)
+            .into_iter()
+            .collect();
+    match gwt_core::concern::unresolved_concern_ids(project_root) {
+        Ok(concerns) => waiting.extend(concerns),
         Err(error) => {
             tracing::warn!(
                 %error,
                 project_root = %project_root.display(),
                 "PM periodic wake retained after Concern store read failure"
             );
-            true
+            waiting.insert("concerns could not be read".into());
         }
     }
+    waiting
 }
 
 /// An actively-looping PM picks new events up in its own next cycle, and a PM
@@ -733,7 +750,11 @@ impl AppRuntime {
                     Self::record_pm_start_block(
                         &project_root,
                         pm_registry::PmStartBlockKind::RegistrationReview,
-                        format!("{error} Use Repair PM registration in Settings, under PM."),
+                        if gwt::overall_pm::is_home(&project_root) {
+                            error.to_string()
+                        } else {
+                            format!("{error} Choose the conversation again in Settings, under PM.")
+                        },
                     );
                     return Vec::new();
                 }
@@ -1090,12 +1111,14 @@ impl AppRuntime {
         // below defers itself on every tick until a human closes that window.
         if let Some(state) = self.project_state_mut(context) {
             state.pending_pm_launches.remove(window_id);
+            state.failed_pm_windows.insert(window_id.to_owned());
         }
+        let raw = detail;
         let detail = Self::user_facing_launch_error_detail(detail);
         tracing::error!(
             project_root = %context.project_root.display(),
             window_id,
-            error = %detail,
+            error = %raw,
             "Project Manager failed to start; this project has no running PM"
         );
         Self::record_pm_start_block(
@@ -1746,7 +1769,7 @@ impl AppRuntime {
         })
     }
 
-    fn restart_pm(
+    pub(super) fn restart_pm(
         &mut self,
         context: &super::ProjectContext,
         new_conversation: bool,
@@ -1792,7 +1815,7 @@ impl AppRuntime {
             }
             Ok(Some(_)) => {
                 return refuse(
-                    "Use Repair PM registration in Settings, under PM, before restarting.",
+                    "Choose the conversation again in Settings, under PM, before restarting.",
                 )
             }
             Err(error) => {
@@ -1813,7 +1836,7 @@ impl AppRuntime {
                     )
                 })
             {
-                return refuse(&format!("Cannot clear PM registration: {error} Use Repair PM registration in Settings, under PM, before retrying."));
+                return refuse(&format!("Cannot clear PM registration: {error} Choose the conversation again in Settings, under PM, before retrying."));
             }
             self.sync_pm_session_cache(&project_root, None);
             if let Some(window_id) = self.live_pm_window_id(&registration.session_id) {
@@ -2175,9 +2198,13 @@ impl AppRuntime {
             .get(&window_id)
             .is_some_and(|wake| wake.wake_id != loop_state.last_wake_id && !wake.unconfirmed)
         {
-            self.project_state_mut(&context)?
+            let dropped = self
+                .project_state_mut(&context)?
                 .pending_pm_wakes
                 .remove(&window_id);
+            if let Some(dropped) = dropped {
+                dropped.was_dropped();
+            }
         }
         // A real busy turn must finish; the old stuck-Running override is not
         // permission to inject a new Agent idle notification into that turn.
@@ -3145,7 +3172,8 @@ impl AppRuntime {
             return;
         }
         match self.write_pm_wake_prompt(&decision) {
-            Ok(PmWakeWrite::Queued | PmWakeWrite::Discarded) => {}
+            Ok(PmWakeWrite::Queued) => {}
+            Ok(PmWakeWrite::Discarded) => decision.was_dropped(),
             Ok(PmWakeWrite::Injected) => {
                 tracing::info!(
                     window_id,
@@ -3392,6 +3420,25 @@ impl AppRuntime {
         }
     }
 
+    /// Whether a window holds the project's Project Manager: the running one,
+    /// one that starts or could not start, or the one saved from last time.
+    pub(super) fn window_is_pm(
+        &self,
+        project_root: &Path,
+        id: &str,
+        window: &gwt::PersistedWindowState,
+    ) -> bool {
+        let Some(state) = self.project_state_for_root(project_root) else {
+            return false;
+        };
+        state.pending_pm_launches.contains_key(id)
+            || state.failed_pm_windows.contains(id)
+            || window.session_id.as_ref().is_some_and(|session| {
+                state.pm_sessions.get(project_root) == Some(session)
+                    || state.saved_pm_session.as_ref() == Some(session)
+            })
+    }
+
     pub(super) fn pm_session_for_root(&self, project_root: &Path) -> Option<&String> {
         self.project_state_for_root(project_root)?
             .pm_sessions
@@ -3493,6 +3540,21 @@ impl AppRuntime {
             events.extend(self.ensure_pm_agent_for_tab(&context.tab_id, PmEnsureTrigger::Explicit));
         }
         events
+    }
+
+    /// The next start takes the place of the ones that failed.
+    fn close_failed_pm_windows(&mut self, context: &super::ProjectContext) -> Vec<OutboundEvent> {
+        let Some(state) = self.project_state_mut(context) else {
+            return Vec::new();
+        };
+        let failed = std::mem::take(&mut state.failed_pm_windows)
+            .into_iter()
+            .filter(|id| !state.pending_pm_launches.contains_key(id))
+            .collect::<Vec<_>>();
+        failed
+            .into_iter()
+            .flat_map(|id| self.close_window_events(&id))
+            .collect()
     }
 
     fn pm_window_ids(&self, tab_id: &str) -> HashSet<String> {
@@ -3791,6 +3853,7 @@ impl AppRuntime {
             Ok(spawned) => {
                 self.mark_new_pm_windows(tab_id, &before, project_root);
                 events.extend(spawned);
+                events.extend(self.close_failed_pm_windows(&context));
                 if !carried_on {
                     Self::record_new_conversation(project_root, fallback.or(left_behind));
                 }

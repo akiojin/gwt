@@ -1659,9 +1659,9 @@ body cannot hold `plan` / `tasks` sections.
   by JSON operations; legacy frontend inputs and saved values are ignored and
   never persisted. `effective_launch_profile` says a switch is
   in force and why: `refused_provider`, `refused_at`, the `refusal` wording,
-  and the candidate launches use instead. Holds never admit timed probes or
-  use usage readings to infer recovery. When all candidates are held and at
-  least one reset is known, wait for the earliest reset and resume automatically.
+  and the candidate launches use instead. Holds never use usage
+  readings to infer recovery. When all candidates are held and at least one
+  reset is known, wait for the earliest reset and resume automatically.
   `provider_usage` is where you confirm it: one row per provider with
   `state`, `windows[*].used_percent`, and `fetched_at`. A row whose `state`
   is `not_observed`, `stale`, `disabled`, `no_data`, or `unavailable` carries
@@ -1669,7 +1669,9 @@ body cannot hold `plan` / `tasks` sections.
   gwt window is open — so never read a missing reading as a healthy account.
   `needs_human_fleet` with kind `launch_candidates_exhausted` means every
   candidate refused and every reset is unknown: report it immediately, like
-  `agent_blackout`, with the providers and resets its `reason` lists.
+  `agent_blackout`, with the providers its `reason` lists. gwt tries one of
+  them again by itself after 30 minutes, then at doubling intervals up to 4
+  hours; `reason` names the next one and its time.
   An element that names only `agent_id` keeps the settings already saved for
   that provider (model / reasoning / version / permissions / Docker / shell),
   so a plain reorder changes nothing else; a provider that is new to the pool
@@ -1765,6 +1767,10 @@ drive them.
   the agent why on the Board as well; a fresh declaration from it
   supersedes the invalidation.
 
+- `board.show` with `params.discussion` set to true and `params.owner` lists
+  what the agents of an Issue concluded together. Only `agreed` was checked
+  by another agent. Report an `alone` one as what one agent says, and a
+  `disputed` one as undecided.
 - `board.show` with `params.all` set to true returns the project-wide
   Board, where agents post their own milestones, blockers, and handoffs.
   Read it before you read scrollback: it is the surface agents write for
@@ -2702,6 +2708,9 @@ quota:
   every kept worktree with its reason; rerun with `dry_run:false` (optionally
   `branches:[...]`) to remove them with their local branches. The agent's own
   records (`tasks/`, `.gwt/`) are copied out first, and the reply names the copy.
+- When uncommitted work went missing with a worktree, read JSON operation
+  `worktree.saved_work` (optionally `branch`): a forced clean-up sets such work
+  aside first, and each row has the command that brings it back as a new branch.
 - gwt removes the worktree of a completed task by itself only when the user has
   switched on `[worktree_cleanup]` in `~/.gwt/config.toml` (off by default).
   `scheduler.status` lists the results under `worktree_cleanup`. Never
@@ -2718,7 +2727,8 @@ quota:
   relaunch the owner or escalate. Neither is a no-change cycle.
 - Classes and default actions:
   - `READY_TO_PROMOTE`: mark the Draft Ready (see below)
-  - `MERGE-CANDIDATE`: mark Ready if draft, otherwise propose merge
+  - `MERGE-CANDIDATE`: propose merge; a Draft stays a Draft until its
+    `ready_to_promote_blocker` is gone
   - `AUTO-MERGE-STALLED`: mergeable, green and `CLEAN` with auto-merge
     armed, yet still open after more than one cycle. The native flag only
     records the intent; the `Auto Merge PR` workflow performs the merge,
@@ -2778,9 +2788,14 @@ do not recheck them:
 - `mergeable` is `MERGEABLE` and the PR is not `BEHIND`,
 - no unresolved review thread, and CodeRabbit has reviewed the current
   head,
+- nobody turned it back into a Draft since it was last Ready,
 - the body records `Agent Visual Check: pass` or `n/a (no UI surface)`.
 
 Draft PRs are prohibited; do not create one or demote a Ready PR.
+Turning a PR back into a Draft is how a merge is held. Leave such a PR a
+Draft, and one whose body or comments, or whose owner in conversation, says to
+hold it, until a person marks it Ready or tells you to. After that, promote it
+only when the row is `READY_TO_PROMOTE` again.
 `User Verification Result: deferred (autonomous execution)` is not a refusal.
 The `deferred_user_verification` field is diagnostic, not an owner request.
 User Verification Result is optional unless the owner explicitly requests
@@ -2801,6 +2816,9 @@ Draft that did not qualify, so a row never leaves you guessing why:
 - `unresolved_review_threads`: the owner answers review threads, not you.
 - `review_threads_unknown`: the probe is
   bounded to a few PRs per read, so the rest resolve next cycle. Wait.
+- `held_as_draft`: the PR was turned back into a Draft to hold the merge.
+  Do not run `pr.ready`; report it once and wait for a person to release it.
+- `draft_hold_unknown`: the same bounded probe has not read this yet. Wait.
 - `agent_visual_check_unknown`: the body was not hydrated, or the agent
   recorded no verdict. Never promote on an unknown UI state.
 - `agent_visual_check_failed` is the owner's work, never yours: a UI
@@ -2866,7 +2884,7 @@ measure; never leave a column out and never guess one.
 - `default_action_operation` names the operation that performs
   `default_action` when it needs one: `pr.update_branch` for `BEHIND`,
   only when the base policy requires synchronization, and `pr.ready` for
-  a Draft `MERGE-CANDIDATE`. A row with no
+  `READY_TO_PROMOTE`. A row with no
   `default_action_operation` is advice you act on, not a call you make.
   Never invent an operation for a row that names none.
 <!-- gwt only -->
@@ -3160,7 +3178,7 @@ They work only from the registered PM session. Read `status` in the reply:
   for the user in their language:
   `pm.theme.delete {number}`, `pm.loop_interval.set {loop_interval_secs}`,
   `project.clone {url, parent_path}`, `project.environment_set.set {name}`,
-  `project.mark.set {mark}`,
+  `project.mark.set {mark}`, `project.base_branch.set {branch}` (`null` = automatic),
   `agent.tool.maintain {agent_id, action}`,
   `agent.tool.auto_update.set {enabled}`, `agent.custom.delete {agent_id}`,
   `agent.backend.delete {agent, id}`,
@@ -3188,6 +3206,7 @@ They work only from the registered PM session. Read `status` in the reply:
 - Read first: `settings.system.read`, `settings.autostart.read`,
   `settings.machine.read`, `settings.notifications.read`,
   `settings.board_auth.read`, `project.environment_set.read`,
+  `project.base_branch.read`,
   `project.container_use.read`,
   `settings.environment_set.list`, `pane.restart.candidates`, `container.list`,
   `agent.tool.list`, `agent.custom.list`, `agent.backend.list {agent}`,
@@ -5356,7 +5375,7 @@ mod tests {
         for phrase in [
             "`default_action_operation` names the operation that performs `default_action`",
             "`pr.update_branch` for `BEHIND`",
-            "`pr.ready` for a Draft `MERGE-CANDIDATE`",
+            "`pr.ready` for `READY_TO_PROMOTE`",
             "Never invent an operation for a row that names none",
             "refuses a PR whose base would conflict and reports `CONFLICTED`",
             "never resolve a conflict yourself",
@@ -5381,6 +5400,9 @@ mod tests {
             "evidence belonging to another session does not by itself refuse the registered PM",
             "`ready_to_promote_blocker` names the one condition still missing",
             "`agent_visual_check_failed` is the owner's work, never yours",
+            "nobody turned it back into a Draft since it was last Ready",
+            "until a person marks it Ready or tells you to",
+            "`held_as_draft`: the PR was turned back into a Draft to hold the merge",
         ] {
             assert!(body.contains(phrase), "missing `{phrase}`");
         }

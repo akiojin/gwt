@@ -1,5 +1,7 @@
+import { SheetClose } from "../components/SheetClose.jsx";
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { createFocusTrap } from "../hosts/createFocusTrap.js";
 import { focusElement } from "../hosts/focus.js";
 import { ProjectExecutionStatus } from "./ProjectExecutionStatus.jsx";
 
@@ -21,9 +23,14 @@ const COPY = {
   start: "Start",
   resume: "Keep running",
   dialogTitle: "Stop this project?",
-  dialogBody: "New assignments and the Project Manager patrol stop now. Agents that are already working finish their current work first (Stop pending), then the project is Stopped. Until then, Keep running takes the stop back.",
+  dialogBody: "New assignments and the Project Manager patrol stop now.",
   cancel: "Cancel",
   confirm: "Stop project",
+  ways: {
+    label: "What becomes of the work",
+    finish: ["Let the agents finish first", "Each one ends the task it is on. Until then, Keep running takes the stop back."],
+    now: ["Stop everything now", "Commands that run are stopped too, and changes not recorded stay in their folders. Each task goes back to the front of the queue."],
+  },
   noticeTitle: "Run automatically?",
   noticeBody: "From this start on, agents in this project work through the queued issues without asking you first. A task starts only while GitHub protects the base branch with at least one required check, and a pull request merges only when those checks allow it. When gwt itself has a problem, it files a short report in gwt's public GitHub repository without asking, and leaves out any text that you or an agent wrote. To have them ask you again, turn off \"Work without asking\" in Project settings. gwt tells you this once per project.",
   noticeConfirm: "Start",
@@ -64,6 +71,7 @@ export function ProjectAutonomy({ autonomy, projectTitle = "", onSetRunning, swi
   const bodyId = useId();
   const [confirming, setConfirming] = useState(false);
   const [noticing, setNoticing] = useState(false);
+  const [way, setWay] = useState("finish");
   const drain = view.state === "stop_pending" ? autonomy.drain : null;
   const deadline = drain?.deadline_ms;
   const [elapsed, setElapsed] = useState(null);
@@ -105,7 +113,9 @@ export function ProjectAutonomy({ autonomy, projectTitle = "", onSetRunning, swi
     };
     const document = dialogRef.current.ownerDocument;
     document.addEventListener("keydown", onKeyDown);
+    const release = createFocusTrap(dialogRef.current, { document });
     return () => {
+      release();
       document.removeEventListener("keydown", onKeyDown);
       focusElement(actionRef.current);
     };
@@ -125,7 +135,7 @@ export function ProjectAutonomy({ autonomy, projectTitle = "", onSetRunning, swi
     actions.push({ kind: "resume", label: COPY.resume, run: () => onSetRunning?.(true) });
   }
   if (stoppable) {
-    actions.push({ kind: "stop", label: COPY.stop, run: event => { actionRef.current = event.currentTarget; setConfirming(true); } });
+    actions.push({ kind: "stop", label: COPY.stop, run: event => { actionRef.current = event.currentTarget; setWay("finish"); setConfirming(true); } });
   }
 
   for (const target of targets) {
@@ -162,10 +172,20 @@ export function ProjectAutonomy({ autonomy, projectTitle = "", onSetRunning, swi
         <div className="modal-backdrop open" {...{ [notice ? "data-project-start-dialog" : "data-project-stop-dialog"]: "" }}
           onClick={event => { if (event.target === event.currentTarget) close(); }}>
           <div className="modal-shell" role="dialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={bodyId} ref={dialogRef}>
-            <div className="modal-header"><h2 id={titleId}>{notice ? COPY.noticeTitle : force ? "Force stop this agent?" : COPY.dialogTitle}</h2></div>
+            <div className="modal-header"><h2 id={titleId}>{notice ? COPY.noticeTitle : force ? "Force stop this agent?" : COPY.dialogTitle}</h2><SheetClose onClose={close} /></div>
             <div className="modal-body">
               {projectTitle ? <p className="project-stop-subject">{projectTitle}</p> : null}
               <p id={bodyId}>{notice ? COPY.noticeBody : force ? `Stop ${work(force)} immediately? Unfinished work may be lost. Other agents will continue finishing their work.` : COPY.dialogBody}</p>
+              {notice || force || !(autonomy.active_agents > 0) ? null : (
+                <div className="account-choice__modes" role="radiogroup" aria-label={COPY.ways.label}>
+                  {["finish", "now"].map(id => (
+                    <label key={id} className="account-choice__mode">
+                      <input type="radio" name={`${titleId}-way`} data-project-stop-way={id} value={id} checked={way === id} onChange={() => setWay(id)} />
+                      <span><b>{COPY.ways[id][0]}</b> <span>{COPY.ways[id][1]}</span></span>
+                    </label>
+                  ))}
+                </div>
+              )}
             </div>
             <div className="modal-footer">
               <button type="button" className="text-button" data-project-stop-cancel onClick={close}>{COPY.cancel}</button>
@@ -176,7 +196,7 @@ export function ProjectAutonomy({ autonomy, projectTitle = "", onSetRunning, swi
                 </button>
               ) : (
                 <button type="button" className="wizard-button destructive" data-project-stop-confirm
-                  onClick={() => { close(); onSetRunning?.(false, force ? confirming : undefined); }}>
+                  onClick={() => { close(); onSetRunning?.(false, force ? confirming : undefined, undefined, !force && way === "now"); }}>
                   {force ? "Force stop" : COPY.confirm}
                 </button>
               )}

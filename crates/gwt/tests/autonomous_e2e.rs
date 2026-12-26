@@ -93,6 +93,7 @@ fn mergeable_pr() -> gwt_git::pr_status::PrMergeReadback {
         state: "OPEN".to_string(),
         mergeability: gwt_git::pr_status::PrMergeability::Mergeable,
         changes_requested: false,
+        auto_merge_enabled: true,
     }
 }
 
@@ -506,6 +507,7 @@ mod idle_windows {
                         dead_holder_hosts: Default::default(),
                         held_holder_session_id: None,
                         exited_holder_session_id: None,
+                        person_pause: Default::default(),
                     },
                 )
             })

@@ -28,11 +28,13 @@ export async function launchWizardHarness({ sendResult = "sent" } = {}) {
   };
   window.HTMLElement.prototype.attachEvent = window.HTMLElement.prototype.detachEvent = () => {};
   const { createLaunchWizardSurface } = await import("../launch-wizard-surface.js");
-  const harness = { document, sent: [], options: [], searches: [], sendResult };
+  const harness = { document, sent: [], options: [], searches: [], opened: [], project: "/one", sendResult };
   const surface = createLaunchWizardSurface({
     document,
     sendWizardAction: (action, options) => { harness.sent.push(action); harness.options.push(options); return harness.sendResult; },
     requestWorkAdvisory: request => harness.searches.push(request),
+    similarWork: { opens: result => Boolean(result.target?.issue_number), open: result => harness.opened.push(result.title) },
+    currentProject: () => harness.project,
   });
   const event = (type, extra) => Object.assign(new window.Event(type, { bubbles: true, cancelable: true }), extra);
   const props = node => node[Object.keys(node).find(key => key.startsWith("__reactProps"))];

@@ -62,6 +62,9 @@ pub(crate) struct RecentProjectKeysResolved {
     /// folder that is not there only stands for its path.
     pub(crate) keys: Vec<(PathBuf, gwt_core::repo_hash::ProjectKey, bool)>,
     pub(crate) route: Option<ProjectRouteRequest>,
+    /// The closed projects whose folder was moved or deleted, when they were
+    /// all looked at.
+    pub(crate) gone: Option<HashSet<PathBuf>>,
 }
 
 #[derive(Debug, Default)]
@@ -69,6 +72,7 @@ pub(crate) struct ProjectRouteState {
     /// Recent path → ProjectKey, filled by the resolution worker and by every
     /// committed open.
     recent_keys: HashMap<PathBuf, gwt_core::repo_hash::ProjectKey>,
+    gone: HashSet<PathBuf>,
     /// Control-open callers keyed by their project navigation request id.
     open_waiters: Vec<(u64, ProjectOpenReply)>,
 }
@@ -108,6 +112,10 @@ impl AppRuntime {
         self.project_route.recent_keys.insert(path, key);
     }
 
+    pub(crate) fn recent_folder_is_gone(&self, path: &Path) -> bool {
+        self.project_route.gone.contains(path)
+    }
+
     fn recent_paths_missing_keys(&self) -> Vec<PathBuf> {
         self.recent_projects
             .iter()
@@ -141,15 +149,42 @@ impl AppRuntime {
                 })
                 .collect();
             proxy.send(UserEvent::RecentProjectKeysResolved(
-                RecentProjectKeysResolved { keys, route },
+                RecentProjectKeysResolved {
+                    keys,
+                    route,
+                    gone: None,
+                },
             ));
         });
         true
     }
 
-    /// Hub hydration: Recent links need keys, so resolve the missing ones.
+    /// Hub hydration: Recent links need keys, so resolve the missing ones, and
+    /// say which folders are not there any more.
     pub(crate) fn ensure_recent_project_keys(&self) {
         self.spawn_recent_project_key_resolution(None);
+        let paths: Vec<_> = self
+            .recent_projects
+            .iter()
+            .map(|entry| entry.path.clone())
+            .collect();
+        if paths.is_empty() {
+            return;
+        }
+        let proxy = self.proxy.clone();
+        self.blocking_tasks.spawn(move || {
+            let gone = paths
+                .into_iter()
+                .filter(|path| crate::runtime_support::recent_project_was_deleted(path))
+                .collect();
+            proxy.send(UserEvent::RecentProjectKeysResolved(
+                RecentProjectKeysResolved {
+                    keys: Vec::new(),
+                    route: None,
+                    gone: Some(gone),
+                },
+            ));
+        });
     }
 
     /// `frontend_ready` from a `/p/<hash>` client whose Project is not open.
@@ -175,6 +210,13 @@ impl AppRuntime {
         &mut self,
         resolved: RecentProjectKeysResolved,
     ) -> Vec<OutboundEvent> {
+        if let Some(gone) = resolved.gone {
+            if gone == self.project_route.gone {
+                return Vec::new();
+            }
+            self.project_route.gone = gone;
+            return vec![self.hub_state_broadcast()];
+        }
         for (path, key, read) in resolved.keys {
             if read {
                 if let Some(entry) = self

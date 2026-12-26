@@ -663,6 +663,20 @@ pub(super) fn transcripts_listed_by(
     all
 }
 
+/// The transcripts of the subagents that a conversation started.
+pub(super) fn subagent_transcripts(transcript: &Path) -> Vec<ListedFile> {
+    let Ok(files) = fs::read_dir(transcript.with_extension("").join("subagents")) else {
+        return Vec::new();
+    };
+    let mut all: Vec<_> = files
+        .flatten()
+        .filter(|file| file.path().extension().is_some_and(|end| end == "jsonl"))
+        .filter_map(|file| ListedFile::of(file.path(), &file))
+        .collect();
+    sort_newest_first(&mut all);
+    all
+}
+
 /// Read per-session usage for a Claude session id from its transcript.
 pub fn read_claude_session(home: &Path, session_id: &str) -> Option<SessionUsage> {
     let path = transcript_for_session(home, session_id)?;

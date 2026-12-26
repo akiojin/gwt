@@ -63,14 +63,21 @@ test("the WebSocket scope comes from the route, never from query or fragment", (
   assert.equal(routeWebSocketUrl("https://host/", null), "wss://host/ws");
 });
 
-test("not-found view is path-free and links to the Hub", () => {
+test("not-found view is path-free and leads to Projects, a new project and Home", () => {
   const { document } = parseHTML(indexHtml);
   renderRouteNotFound(document);
   assert.equal(document.title, "gwt — Project not found");
   assert.equal(document.getElementById("app"), null, "no workspace remains");
-  assert.equal(document.querySelector("[data-route-not-found] a").getAttribute("href"), "/");
+  const ways = page => [...page.querySelectorAll("[data-route-not-found] a")].map(link => [link.textContent, link.getAttribute("href")]);
+  const expected = [["Go to Projects", "/?view=projects"], ["Open a project…", "/?view=open"], ["Go to Home", "/"]];
+  assert.deepEqual(ways(document), expected);
+  assert.equal(document.querySelector('[data-destination="open"]').hasAttribute("aria-disabled"), false);
+  // The server's own answer says the same, and takes the whole frame from here.
+  assert.deepEqual(ways(parseHTML(notFoundHtml).document), expected);
+  assert.match(notFoundHtml, /import \{ renderRouteNotFound \} from "\/frontend-route\.js"/);
   for (const html of [document.body.innerHTML, notFoundHtml]) {
     assert.match(html, /Project not found/);
+    assert.doesNotMatch(html, /\bHub\b/, "no screen has that name");
     assert.doesNotMatch(html, /\/Users\/|\/home\/|[A-Z]:\\/);
   }
 });

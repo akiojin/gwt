@@ -142,7 +142,7 @@ test.describe("Issue #4433 branch cleanup reconnect", () => {
       { timeout: 15_000 },
     );
     await expect(modal).toContainText("Cleanup result");
-    await expect(modal).toContainText("success 1");
+    await expect(modal).toContainText("1 cleaned up");
     await expect(modal).toContainText("Deleted local branch and worktree");
 
     await expect(dialog).toHaveAttribute("aria-busy", "false");
@@ -170,7 +170,7 @@ test.describe("Issue #4433 branch cleanup reconnect", () => {
       (window as any).__cleanupFixture.emit({ kind: "branch_error", id: "workspace-window-1", message });
     }, literal);
     await expect(modal.locator("h2")).toHaveText("Cleanup result");
-    await expect(modal).toContainText("success 0 · partial 0 · failed 1");
+    await expect(modal).toContainText("1 failed");
     await expect(modal).toContainText(literal);
     await expect(modal.locator("img")).toHaveCount(0);
     expect(await page.evaluate(() => (window as any).__branchErrorExecuted)).toBeUndefined();

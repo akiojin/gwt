@@ -1,4 +1,4 @@
-import type { Page } from "@playwright/test";
+import { expect, type Page } from "@playwright/test";
 
 /** The parts of a `Notice` of `notices.rs` that a test names. The project is the page's own unless given. */
 export type ToldNotice = {
@@ -58,4 +58,15 @@ export async function tellNotices(page: Page, ...notices: ToldNotice[]): Promise
     })();
     state.__toldNotices(notices);
   }, notices);
+}
+
+/**
+ * Waits for the notice of a `ui_trace_error` that was sent last. The page takes
+ * messages in order, so everything sent before it has been taken in by then.
+ */
+export async function expectTraceNotice(page: Page, message: string): Promise<void> {
+  const notice = page.locator(".toast-alerts__item").filter({ hasText: `UI trace error: ${message}` });
+  await expect(notice).toBeVisible();
+  await notice.locator(".toast-alerts__dismiss").click();
+  await expect(notice).toHaveCount(0);
 }

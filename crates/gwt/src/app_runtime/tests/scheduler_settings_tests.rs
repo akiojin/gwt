@@ -1549,8 +1549,8 @@ fn app_runtime_scheduler_start_without_an_account_says_so_and_changes_nothing() 
     assert!(events.iter().any(|event| {
         matches!(
             &event.event,
-            BackendEvent::SchedulerToast { message, level, .. }
-                if message.starts_with("No account on this computer") && level == "error"
+            BackendEvent::ProjectStartRefused { message, needs_account: true }
+                if message.starts_with("No account on this computer")
         )
     }));
     assert!(
@@ -1653,6 +1653,88 @@ fn app_runtime_scheduler_auto_launch_prefers_saved_profile() {
             .any(|context| context.scheduler_issue_number == Some(3165)),
         "saved-profile auto launch errors must be wired back to Issues"
     );
+}
+
+/// launch-profile-candidate-pool AC-019, and the tool of AC-011: whichever tool
+/// did the work, its review starts on the other one.
+#[test]
+fn a_review_starts_on_another_tool_than_the_work_it_reviews() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    // Without a list of Codex's own, the models that ship with gwt count.
+    let _codex_home = ScopedEnvOverride::set("CODEX_HOME", temp.path().join("codex-home"));
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).expect("create repo");
+    init_repo_with_initial_commit(&repo);
+    gwt::execution_environments::ensure_accounts(&["codex".into(), "claude".into()]).unwrap();
+
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let (spawner, _never_run) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let mut agent_options = sample_agent_options();
+    agent_options.push(gwt::AgentOption {
+        id: "claude".to_string(),
+        name: "Claude Code".to_string(),
+        available: true,
+        installed_version: Some("latest".to_string()),
+        custom_agent: None,
+    });
+    runtime.launch_wizard_cache =
+        LaunchWizardMemoryCache::load_with_agent_options(&runtime.sessions_dir, agent_options);
+    gwt::agent_names::mutate_project_roster(
+        &repo,
+        &runtime.sessions_dir,
+        gwt::agent_names::AgentRosterAction::Resize { size: 2 },
+        None,
+    )
+    .unwrap();
+    let started = |issue: u64, tool: &str| {
+        serde_json::json!({
+            "issue_number": issue, "at": "2026-12-25T01:00:00Z", "event": "started", "tool": tool,
+        })
+        .to_string()
+    };
+    fs::write(
+        gwt::scheduler_prefs_path_for_repo_path(&repo).with_file_name("work-results.jsonl"),
+        [started(41, "codex"), started(42, "claude")].join("\n"),
+    )
+    .unwrap();
+    let reviewed_sha = git_stdout(&repo, &["rev-parse", "HEAD"]);
+
+    for (issue_number, reviewer) in [(41, "claude"), (42, "codex")] {
+        let events = runtime.auto_dispatch_scheduler_review_events_for_project(
+            &repo,
+            gwt::AutonomousReviewDispatch {
+                issue_number,
+                pr_number: issue_number + 100,
+                reviewed_sha: reviewed_sha.clone(),
+                required_criteria: vec!["AC-1".to_string()],
+                criterion_texts: Vec::new(),
+                diff: "diff --git a/x b/x".to_string(),
+                merged_evidence: None,
+                linked_issue_kind: LinkedIssueKind::Issue,
+                slice: None,
+                design: None,
+                bundle: Vec::new(),
+            },
+        );
+        let review = runtime.tabs[0]
+            .workspace
+            .persisted()
+            .windows
+            .iter()
+            .find(|window| window.linked_issue_number == Some(issue_number))
+            .unwrap_or_else(|| panic!("the review of #{issue_number} starts: {events:?}"));
+        assert_eq!(
+            review.agent_id.as_deref(),
+            Some(reviewer),
+            "the reviewer of #{issue_number}"
+        );
+    }
 }
 
 #[test]
@@ -2266,6 +2348,100 @@ fn a_github_limit_reaches_every_page_once_and_answers_launch_now() {
     fs::remove_dir_all(ledger.dir()).expect("GitHub answers again");
     let over = runtime.scheduler_daemon_status_events(&repo, status());
     assert_eq!(limits(&over), [None]);
+}
+
+/// github-api-budget FR-012: every page hears once that the person has to sign
+/// in to GitHub again, and once that it is over. The daemon's tick is enough.
+#[test]
+fn an_ended_github_sign_in_reaches_every_page_once() {
+    use gwt_core::github_sign_in::{accepted, record, SignInProblem};
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).expect("create repo");
+    init_repo_with_initial_commit(&repo);
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let ledger = gwt_core::github_budget::BudgetLedger::global();
+    let mut tick = || -> Vec<Option<SignInProblem>> {
+        runtime
+            .retry_pm_wake_for_cached_inbox_events(&repo)
+            .into_iter()
+            .filter_map(|event| match (event.target, event.event) {
+                (DispatchTarget::Hub, BackendEvent::HubState { hub }) => Some(hub.github_sign_in),
+                _ => None,
+            })
+            .collect()
+    };
+    assert!(tick().is_empty());
+    record(&ledger, Some(SignInProblem::SignedOut));
+    assert_eq!(tick(), [Some(SignInProblem::SignedOut)]);
+    assert!(tick().is_empty());
+    accepted(&ledger);
+    assert_eq!(tick(), [None]);
+}
+
+/// github-identity-separation FR-053: the projects that write with the App
+/// hear once why it stopped, and once that it writes again.
+#[test]
+fn a_stopped_github_app_reaches_every_page_once() {
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).expect("create repo");
+    init_repo_with_initial_commit(&repo);
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let path = gwt::github_apps::ledger_path();
+    fs::create_dir_all(path.parent().expect("parent")).expect("create state folder");
+    // `written` stands for a later moment than the writes before it.
+    let write = |used: bool, stop: serde_json::Value, written: u64| {
+        let mut ledger =
+            serde_json::to_value(gwt::github_apps::AppLedger::default()).expect("json");
+        ledger["apps"] = serde_json::json!([{
+            "record_id": "r", "account": "octo", "repository": "octo/tool", "proposed_name": "gwt-octo",
+            "app": { "app_id": 77, "name": "gwt-octo", "slug": "gwt-octo", "account": "octo" },
+            "key": "stored",
+            "repositories": { "octo/tool": { "installed": true, "checked_at": 1 } },
+            "write_stop": stop,
+        }]);
+        if used {
+            ledger["projects"] = serde_json::json!({ "project-1": { "repository": "octo/tool" } });
+        }
+        fs::write(&path, serde_json::to_vec(&ledger).expect("json")).expect("write ledger");
+        let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_800_000_000 + written);
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|file| file.set_modified(at))
+            .expect("set the time");
+    };
+    let mut tick = || -> Vec<Option<gwt::github_apps::StoppedApp>> {
+        runtime
+            .retry_pm_wake_for_cached_inbox_events(&repo)
+            .into_iter()
+            .filter_map(|event| match (event.target, event.event) {
+                (DispatchTarget::Hub, BackendEvent::HubState { hub }) => Some(hub.github_app_stop),
+                _ => None,
+            })
+            .collect()
+    };
+    let stop = serde_json::json!({ "reason": "GitHub answered 503.", "retry_at": 1_800_000_060 });
+    assert!(tick().is_empty());
+    write(false, stop.clone(), 1);
+    assert!(tick().is_empty(), "no project writes with it");
+    write(true, stop, 2);
+    assert_eq!(
+        tick(),
+        [Some(gwt::github_apps::StoppedApp {
+            reason: "GitHub answered 503.".into(),
+            retry_at: 1_800_000_060,
+            projects: vec!["project-1".into()],
+        })]
+    );
+    assert!(tick().is_empty());
+    write(true, serde_json::Value::Null, 3);
+    assert_eq!(tick(), [None]);
 }
 
 /// Issue #3628 AC-3/AC-6: the GUI recovery for a row whose launch is gone.
@@ -3156,6 +3332,15 @@ fn app_runtime_scheduler_launch_now_uses_owner_delivery_prompt() {
     run_git(&repo, &["add", "fix.rs"]);
     run_git(&repo, &["commit", "-qm", "undelivered fix"]);
     run_git(&repo, &["switch", "develop"]);
+    // issue-window-sole-work-surface FR-072: the note goes with the start, once.
+    assert!(!equal.contains("The user left the note"), "{equal}");
+    gwt::start_note::save(
+        &repo,
+        3165,
+        "Keep the old shortcut.",
+        gwt_core::timestamp::UtcTimestamp::MIN,
+    )
+    .unwrap();
     runtime.handle_frontend_event(
         "client-1".to_string(),
         FrontendEvent::SchedulerLaunchNow {
@@ -3169,8 +3354,14 @@ fn app_runtime_scheduler_launch_now_uses_owner_delivery_prompt() {
         .launch_wizard
         .as_ref()
         .expect("ahead branch launch wizard")
-        .wizard
-        .initial_prompt;
+        .wizard;
+    assert!(ahead.start_note.is_empty(), "the prompt carries it already");
+    let ahead = &ahead.initial_prompt;
+    assert_eq!(
+        ahead.matches("Keep the old shortcut.").count(),
+        1,
+        "{ahead}"
+    );
     assert!(
         ahead.contains("verify.run, a pull request, and its merge into develop"),
         "{ahead}"
@@ -3234,6 +3425,7 @@ fn app_runtime_project_autonomy_stops_and_starts_monitor_and_pm_together() {
         FrontendEvent::SetProjectAutonomy {
             automatic: false,
             force_stop: None,
+            now: false,
             project_key: Some(other_key.clone()),
             running: false,
         },
@@ -3256,6 +3448,7 @@ fn app_runtime_project_autonomy_stops_and_starts_monitor_and_pm_together() {
         FrontendEvent::SetProjectAutonomy {
             automatic: false,
             force_stop: None,
+            now: false,
             project_key: Some(other_key.clone()),
             running: true,
         },
@@ -3269,6 +3462,7 @@ fn app_runtime_project_autonomy_stops_and_starts_monitor_and_pm_together() {
         FrontendEvent::SetProjectAutonomy {
             automatic: false,
             force_stop: None,
+            now: false,
             project_key: None,
             running: true,
         },
@@ -3303,13 +3497,15 @@ fn app_runtime_project_autonomy_start_without_an_account_keeps_pm_stopped() {
         FrontendEvent::SetProjectAutonomy {
             automatic: false,
             force_stop: None,
+            now: false,
             project_key: None,
             running: true,
         },
     );
     assert!(events.iter().any(|event| matches!(
         &event.event,
-        BackendEvent::SchedulerToast { message, .. } if message.starts_with("No account on this computer")
+        BackendEvent::ProjectStartRefused { message, needs_account: true }
+            if message.starts_with("No account on this computer")
     )));
     assert!(
         gwt::pm_registry::load_pm_prefs(&gwt::pm_registry::pm_prefs_path_for_repo_path(&repo))
@@ -3833,6 +4029,7 @@ fn app_runtime_project_start_without_a_launch_list_uses_the_accounts() {
         FrontendEvent::SetProjectAutonomy {
             automatic: true,
             force_stop: None,
+            now: false,
             project_key: None,
             running: true,
         },
@@ -3891,6 +4088,7 @@ fn app_runtime_project_start_turns_automatic_work_on_after_one_notice() {
             FrontendEvent::SetProjectAutonomy {
                 automatic,
                 force_stop: None,
+                now: false,
                 project_key: None,
                 running,
             },

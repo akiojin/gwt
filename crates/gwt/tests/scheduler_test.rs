@@ -397,10 +397,14 @@ fn legacy_scheduler_state_without_exclusion_reason_preserves_runtime_contract() 
         .next_launch_request("2026-08-05T00:01:00Z")
         .is_none());
 
-    assert_eq!(restored.requeue_window("tab::agent-42"), Some(42));
+    assert_eq!(
+        restored.requeue_window_at("tab::agent-42", "2026-08-05T00:02:00Z"),
+        Some(42)
+    );
     assert_eq!(restored.active_count(), 0);
+    // A requeued Issue waits for its retry time first.
     let second = restored
-        .next_launch_request("2026-08-05T00:02:00Z")
+        .next_launch_request("2026-08-05T02:00:00Z")
         .expect("next queued candidate launches after requeue frees the slot");
     // The explicit terminal order survives serialization and remains the
     // admission order when a launched issue returns to pending.
@@ -2878,6 +2882,8 @@ fn migration_preserves_windows_needs_human_and_all_unrelated_prefs() {
         acceptance_snapshot: None,
         criteria_change: None,
         review_criteria: None,
+        bundle_reviews: Vec::new(),
+        person_pause: None,
         retry_not_before: None,
         retry_hold_reason: None,
         retry_hold_provider: None,

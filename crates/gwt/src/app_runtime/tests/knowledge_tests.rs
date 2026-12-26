@@ -1715,6 +1715,7 @@ fn app_runtime_routes_restored_opened_and_queued_logs_by_project_scope() {
     );
 
     let context_a = runtime.project_context("tab-a").unwrap();
+    gwt_core::update::log_update_event("fail", &[("reason", "no space left")]);
     let global_entries = runtime
         .handle_frontend_event_for_project(
             &context_a,
@@ -1734,6 +1735,12 @@ fn app_runtime_routes_restored_opened_and_queued_logs_by_project_scope() {
     assert!(global_entries
         .iter()
         .any(|entry| { entry.message == "snapshot-global" && entry.project_scope.is_none() }));
+    assert!(
+        global_entries
+            .iter()
+            .any(|entry| entry.message == "Update fail: no space left"),
+        "what the updater wrote is in gwt's own log"
+    );
     assert!(global_entries.iter().all(|entry| {
         entry.message != "snapshot-project-a" && entry.message != "snapshot-project-b"
     }));

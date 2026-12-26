@@ -23,7 +23,7 @@ const LEFT = {
   installation_may_remain: false, delete_url: "https://github.com/settings/apps/gwt-octo/advanced", can_keep: true,
 };
 
-function page({ hostname = "127.0.0.1", send = () => "sent", popup = true, post } = {}) {
+function page({ hostname = "127.0.0.1", send = () => "sent", popup = true, post, localStorage } = {}) {
   const { document, window } = parseHTML("<!doctype html><html><body><main></main></body></html>");
   const previous = { document: globalThis.document, window: globalThis.window };
   Object.assign(globalThis, { document, window });
@@ -35,7 +35,7 @@ function page({ hostname = "127.0.0.1", send = () => "sent", popup = true, post 
   const apps = createGithubApps({
     document,
     window: {
-      location: { hostname, href: `http://${hostname}:1234/p/k` },
+      location: { hostname, href: `http://${hostname}:1234/p/k` }, localStorage,
       addEventListener: (name, run) => { listeners[name] = run; },
       setTimeout: run => timers.push(run), clearTimeout: () => { timers.length = 0; },
       open: () => {
@@ -114,7 +114,7 @@ test("one App stands for everyone, and later is one press away", async () => {
   assert.match(at.text(), /name and number in a secret gist of yours/);
   assert.match(at.text(), /does not let you approve your own/);
   assert.match(at.text(), /Create GitHub App/);
-  assert.match(at.text(), /install it on a repository from its project's settings/);
+  assert.match(at.text(), /install it on the repository of each project/);
   assert.match(at.text(), /Only under octo/);
   assert.equal(at.find(".modal-footer button").textContent, "Later");
   at.actions();
@@ -149,11 +149,24 @@ test("AC-024: the App is made without a project, from the first setup", async ()
   await at.answer(own("waiting"), { open: "/github-app/new?ticket=t" });
   assert.equal(at.tabs[0].location.href, "http://127.0.0.1:1234/github-app/new?ticket=t");
   await at.answer(own("created", MADE));
-  assert.match(at.find("[role=dialog]").textContent, /gwt-octo\[bot\].*No repository yet/s);
+  assert.match(at.find("[role=dialog]").textContent, /Ready to install.*gwt-octo\[bot\].*No repository yet/s);
   await at.press("Close");
-  assert.match(at.main.textContent, /gwt writes as gwt-octo\[bot\]/);
+  assert.match(at.main.textContent, /gwt-octo\[bot\] is ready\. Once it is installed on a project's repository, you can approve/);
   assert.equal(at.find("[data-github-app-start]"), null);
   assert.deepEqual(ready, [false, true]);
+  at.restore();
+});
+
+test("AC-026: a computer that cannot keep a key goes on without the App", async () => {
+  const at = page();
+  const settled = [];
+  at.apps.mountSetup(at.main, { onReady: (...value) => settled.push(value) });
+  await at.answer({ ...own(), unavailable: "This computer has no credential store." });
+  assert.deepEqual(at.messages(), [["read", false]], "nothing is looked for that could not be used");
+  assert.match(at.main.textContent, /This computer has no credential store\. gwt writes with your own login\./);
+  assert.equal(at.find("[data-github-app-start]"), null);
+  assert.equal(at.find("[data-github-app-by-id]"), null);
+  assert.deepEqual(settled, [[false, true], [true, false]]);
   at.restore();
 });
 
@@ -469,6 +482,82 @@ test("AC-016: an App stays listed until the person says what became of it", asyn
   await at.answer({ ...VIEW, leftovers: [{ ...LEFT, can_keep: false, installation_may_remain: true }] });
   assert.match(at.main.textContent, /not possible.*Deleting the registration uninstalls it too/s);
   assert.equal([...at.document.querySelectorAll("button")].some(item => item.textContent === "Keep the registration"), false);
+  at.restore();
+});
+
+test("AC-027: a project whose repository lacks the App offers to install it, without asking GitHub", async () => {
+  const kept = new Map();
+  const localStorage = { getItem: key => kept.get(key) ?? null, setItem: (key, value) => kept.set(key, value) };
+  const at = page({ localStorage });
+  const heard = [];
+  const guide = at.apps.guide("p1", value => heard.push(value));
+  at.apps.reconnected();
+  assert.deepEqual(at.messages(), [["read", false]]);
+  await at.answer(view("not_installed", MADE));
+  assert.deepEqual(heard.at(-1), { repository: "octo/tool" });
+  assert.deepEqual(at.messages(), [], "GitHub is not asked");
+  assert.equal(at.find("[role=dialog]"), null, "nothing opens by itself");
+
+  guide.open();
+  await at.settle();
+  assert.match(at.find("[role=dialog]").textContent, /Not installed on this repository/);
+  await at.answer(view("not_installed", MADE));
+  await at.press("Install on GitHub");
+  assert.deepEqual(at.actions().at(-1), { kind: "set_up" });
+  await at.answer(view("ready", MADE, { identity: { kind: "app" } }));
+  assert.deepEqual(heard.at(-1), { done: "gwt-octo[bot]" });
+
+  await at.answer(view("not_installed", MADE));
+  guide.dismiss();
+  assert.equal(heard.at(-1), null);
+  at.restore();
+  const again = page({ localStorage });
+  const later = [];
+  again.apps.guide("p1", value => later.push(value));
+  const other = [];
+  again.apps.guide("p2", value => other.push(value));
+  await again.answer(view("not_installed", MADE));
+  assert.deepEqual([later.at(-1), other.at(-1)], [null, { repository: "octo/tool" }], "remembered for each project");
+  again.restore();
+});
+
+test("AC-027: nothing is offered where installing would not help or is not the person's to do", async () => {
+  for (const [name, answered, options] of [
+    ["the App is not made", VIEW],
+    ["somebody else's repository", view("not_installed", { ...MADE, record_id: null, account: "company", repository: "company/tool" }, { mine: mine("created", MADE) })],
+    ["the project uses the App already", view("not_installed", MADE, { identity: { kind: "app" } })],
+    ["the App is installed", view("ready", MADE)],
+    ["no place for a key", view("not_installed", MADE, { unavailable: "This computer has no credential store." })],
+    ["a browser on another computer", view("not_installed", MADE), { hostname: "gwt.example" }],
+    ["no repository", own("created", MADE)],
+  ]) {
+    const at = page(options);
+    let heard = null;
+    at.apps.guide("p1", value => { heard = value; });
+    await at.answer(answered);
+    assert.equal(heard, null, name);
+    at.restore();
+  }
+});
+
+test("AC-028: a check from the chat says that it asks, then what came of it", async () => {
+  let online = true;
+  const at = await opened(VIEW, { send: () => (online ? "sent" : "unavailable") });
+  await at.answer();
+  at.sent.length = 0;
+  const heard = [];
+  const check = () => at.apps.recheck(answer => heard.push(answer));
+  check();
+  check();
+  assert.deepEqual(at.actions(), [{ kind: "check" }], "one check at a time");
+  await at.answer(view("write_stopped", MADE, { identity: { kind: "app" } }));
+  assert.deepEqual(heard, [{ asking: true }, { error: "GitHub still does not let the App write here." }]);
+  check();
+  await at.answer(view("ready", MADE, { identity: { kind: "app" } }));
+  assert.deepEqual(heard.at(-1), { error: "" });
+  online = false;
+  check();
+  assert.match(heard.at(-1).error, /Not connected to gwt/);
   at.restore();
 });
 

@@ -85,6 +85,20 @@ impl ExitCell {
     }
 }
 
+/// End a seat that started although its launch is reported as failed. Nobody
+/// will see its agent, and its host would keep the exit status for an owner
+/// that never comes. The folder can already belong to the next launch.
+fn end_unseen_seat(dir: &Path, host_pid: u32, child_pid: u32) {
+    let ended = SeatRecord::load(dir)
+        .ok()
+        .filter(|record| record.host_pid == host_pid)
+        .is_some_and(|record| super::end_unusable_seat(dir, &record).is_ok());
+    if !ended {
+        // Dropping the captured group ends it.
+        drop(ProcessGroup::attach(child_pid));
+    }
+}
+
 impl SeatHostConnection {
     /// Start a host for a new seat and attach to it.
     pub fn launch(launch: &SeatHostLaunch, config: SpawnConfig) -> Result<Self, SeatHostError> {
@@ -158,6 +172,7 @@ impl SeatHostConnection {
         // seat that starts after that has nobody to see it, so it is ended.
         let settled = Arc::new(AtomicBool::new(false));
         let answered = Arc::clone(&settled);
+        let dir = launch.dir.clone();
         let (sender, receiver) = std::sync::mpsc::channel();
         thread::spawn(move || {
             let reply = BufReader::new(stdout).lines().find_map(|line| match line {
@@ -169,8 +184,12 @@ impl SeatHostConnection {
             if !answered.swap(true, Ordering::SeqCst) {
                 let _ = sender.send(reply.transpose());
             } else if let Some(Ok(line)) = reply {
-                if let Ok(LaunchReply::Ready { child_pid, .. }) = serde_json::from_str(&line) {
-                    drop(ProcessGroup::attach(child_pid));
+                if let Ok(LaunchReply::Ready {
+                    host_pid,
+                    child_pid,
+                }) = serde_json::from_str(&line)
+                {
+                    end_unseen_seat(&dir, host_pid, child_pid);
                 }
             }
         });
@@ -186,23 +205,20 @@ impl SeatHostConnection {
             return Err(unavailable("seat host ended before its start".into()));
         };
         match serde_json::from_str(&line) {
-            Ok(LaunchReply::Ready { .. }) => {}
+            Ok(LaunchReply::Ready {
+                host_pid,
+                child_pid,
+            }) => Self::attach(&launch.dir).inspect_err(|_| {
+                // The caller will treat this launch as failed.
+                end_unseen_seat(&launch.dir, host_pid, child_pid);
+            }),
             Ok(LaunchReply::Failed { reason, attempted }) => {
-                return Err(SeatHostError::Refused { reason, attempted })
+                Err(SeatHostError::Refused { reason, attempted })
             }
-            Err(error) => {
-                return Err(SeatHostError::Failed(format!(
-                    "decode seat host start: {error}"
-                )))
-            }
+            Err(error) => Err(SeatHostError::Failed(format!(
+                "decode seat host start: {error}"
+            ))),
         }
-        Self::attach(&launch.dir).inspect_err(|_| {
-            // The caller will treat this launch as failed, so its child must
-            // not go on running unseen. Dropping the captured group ends it.
-            if let Ok(record) = SeatRecord::load(&launch.dir) {
-                drop(ProcessGroup::attach(record.child_pid));
-            }
-        })
     }
 
     /// Attach to the seat recorded in `dir`.

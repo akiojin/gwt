@@ -1821,6 +1821,25 @@ fn decision_answer_is_delivered_to_the_waiting_session_without_a_pm() {
         .item;
     queue::answer(&repo, &second.id, "Newest first", queue::AnsweredBy::Pm).unwrap();
     assert_eq!(queue::pending_deliveries(&repo).unwrap().len(), 1);
+    // Not while the agent asks something else, or while a person is typing.
+    let screen = std::mem::replace(
+        &mut runtime.runtimes.get_mut(&window_id).unwrap().screen,
+        "Do you want to proceed?\n❯ 1. Yes\n  2. No\n\nEsc to cancel".into(),
+    );
+    runtime.scan_decision_answers();
+    drain_decision_queue(&mut runtime);
+    assert_eq!(queue::pending_deliveries(&repo).unwrap().len(), 1);
+    runtime.runtimes.get_mut(&window_id).unwrap().screen = screen;
+    let typing = |runtime: &AppRuntime, typing| {
+        runtime.runtimes[&window_id]
+            .has_unsent_user_input
+            .store(typing, std::sync::atomic::Ordering::Release)
+    };
+    typing(&runtime, true);
+    runtime.scan_decision_answers();
+    drain_decision_queue(&mut runtime);
+    assert_eq!(queue::pending_deliveries(&repo).unwrap().len(), 1);
+    typing(&runtime, false);
     runtime.scan_decision_answers();
     drain_decision_queue(&mut runtime);
     assert!(queue::pending_deliveries(&repo).unwrap().is_empty());

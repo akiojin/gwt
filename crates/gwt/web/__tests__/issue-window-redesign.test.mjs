@@ -72,7 +72,7 @@ async function makeFixture(options = {}) {
     focusWindowLocally() {},
     sendWindowFocus() {},
     focusOrSpawnPreset() {},
-    openIssueLaunchWizard() {},
+    startByHand() {},
     launchPending: {},
     reportSurfaceError: (error) => reported.push(error),
     resolveSurfaceError: (key) => resolved.push(key),
@@ -227,6 +227,11 @@ test("AC-24: + Task adds a task with its words, its theme and its place in the q
   answer({ kind: "task_added", request_id: 2, task: { number: 12, title: "Search the logs", theme: 70, warnings: ["A warning."] } });
   assert.equal(backdrop.classList.contains("open"), false);
   assert.equal(body.querySelector(".issue-queue-feedback").textContent, "Added #12 to “Refresh”. A warning.");
+  // The new task opens, and its number in the list opens it again.
+  const opened = () => sent.filter(({ kind }) => kind === "select_knowledge_bridge_entry").map(({ number }) => number);
+  assert.deepEqual(opened(), [12]);
+  body.querySelector(".tasks-screen .issue-queue-feedback button").click();
+  assert.deepEqual(opened(), [12, 12]);
 
   body.querySelector('[data-action="issue-new"]').click();
   assert.equal(field("title").value, "", "the dialog opens empty again");
@@ -542,6 +547,46 @@ function selectDetail(state, number, extra = {}) {
   state.detail = { number, title: `Issue ${number}`, state: "open", labels: [], sections: [], related_works: [], ...extra };
 }
 
+test("a task says how it runs, and only the PM changes it", async (t) => {
+  const asked = [];
+  const agent = { id: "agent-11", preset: "agent", status: "running", session_id: "session-11", linked_issue_number: 11 };
+  const agentActivityModel = createUiStateStore({ byIssue: { 11: [{ window_id: agent.id, session_id: agent.session_id }] } });
+  const { body, surface, state } = await makeFixture({
+    windows: [agent],
+    surface: { agentActivityModel, askProjectManager: ask => asked.push(ask), agentAccount: id => id === "agent-11" ? "me@example.com" : null,
+      toolName: id => ({ codex: "Codex" })[id], formatTime: value => ({ text: `at ${value}`, title: value }) },
+  });
+  t.after(() => { surface.clearKnowledgeBridgeState("win-1"); agentActivityModel.dispose(); });
+  state.entries = [entry(10, "queued", { queue_position: 1 }), entry(11, "launched"), entry(12, null)];
+  state.baseEntries = state.entries.slice();
+  const show = (number, extra) => {
+    selectDetail(state, number, extra);
+    surface.renderKnowledgeBridge("win-1");
+    return [...body.querySelectorAll("[data-run-fact]")].map(row => [...row.querySelectorAll("span")].map(part => part.textContent));
+  };
+  const undecided = { level: "level_2", reasoning: "standard", level_decided: false, reasoning_decided: false };
+  assert.deepEqual(show(10, { work: { ...undecided, kind: null } }), [
+    ["Kind", "The PM decides it before the task starts.", "Not decided"],
+    ["Level", "The first level of this kind of task. The PM raises it when the work is returned.", "Level 2"],
+    ["Reasoning", "Decided by the kind of task.", "Standard"],
+    ["Account", "gwt picks the one with room when the task starts."],
+  ]);
+  const decided = { kind: "bug_fix", level: "level_3", reasoning: "high", level_decided: true, reasoning_decided: false, decided_by: "pm", decided_at: "9:00" };
+  assert.deepEqual(show(12, { work: { ...decided, tool: "codex" } }).slice(1), [
+    ["Level", "The PM decided it · at 9:00", "Level 3"],
+    ["Reasoning", "Decided by the kind of task.", "High"],
+    ["Account", "The PM picked Codex. At its limit, gwt uses another one."],
+  ]);
+  assert.deepEqual(show(11, { work: decided }).at(-1), ["Account", "me@example.com"], "the account it runs on now");
+  body.querySelector('[data-action="ask-for-change"]').click();
+  assert.equal(asked[0].number, 11);
+  assert.match(asked[0].request, /change how this task runs/);
+  assert.deepEqual(show(11, {}), [], "nothing is said while the settings are unread");
+  assert.deepEqual(show(11, { state: "closed", work: { ...undecided, kind: null } }), [], "a closed task that nobody decided on says nothing");
+  assert.equal(show(11, { state: "closed", work: decided }).length, 4);
+  assert.ok(![...body.querySelectorAll("button")].some(button => button.textContent === "Settings"));
+});
+
 test("Issue #8630: queue operations replace the autonomous label toggle", async (t) => {
   const { body, sent, surface, state } = await makeFixture();
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));
@@ -601,7 +646,9 @@ test("Issue #7729 AC-2: the detail opens the current terminal and reaches past s
   surface.renderKnowledgeBridge("win-1");
 
   const sessions = body.querySelector('.issue-detail-operations [data-operation="sessions"]');
-  const open = sessions.querySelector('[data-action="open-terminal"]');
+  // The agent has the button in its own row, so it does not stand here again.
+  assert.equal(sessions.querySelector('[data-action="open-terminal"]'), null);
+  const open = body.querySelector('.issue-detail-agents [data-action="open-agent-terminal"]');
   assert.equal(body.querySelectorAll('.knowledge-detail-pane [data-action="open-window"]').length, 1,
     "the action band keeps the only open-window control");
   assert.equal(open.textContent, "Open terminal");
@@ -801,98 +848,6 @@ test("T-7a: two Issue windows keep independent explanation identities and cleanu
   assert.match(document.getElementById(secondId)?.textContent, /return to the list/i);
 });
 
-test("T-7b.2a: a task's page shows only reported minimums and agent failures with attempt history", async (t) => {
-  const { body, surface, state } = await makeFixture();
-  t.after(() => surface.clearKnowledgeBridgeState("win-1"));
-  state.entries = [entry(11, "queued"), entry(12, "queued"), entry(13, "queued")];
-  surface.applySchedulerStatus({ ...STATUS, tier_facts: [
-    { issue_number: 11, recorded_launch_tier: 0, history_floor: 2, minimum_tier_override: 0,
-      agent_failures: 2, next_minimum_tier: 2 },
-    { issue_number: 12, history_floor: 2, minimum_tier_override: 1, agent_failures: 9, next_minimum_tier: 2 },
-    { issue_number: 13, recorded_landing_tier: 0, history_floor: 1, agent_failures: 1 },
-  ] });
-  const chips = number => {
-    selectDetail(state, number);
-    surface.renderKnowledgeBridge("win-1");
-    return [...body.querySelectorAll(".issue-detail-tier .knowledge-monitor-chip")];
-  };
-  const [minimum, failures] = chips(11);
-  assert.deepEqual([minimum.textContent, failures.textContent], ["Min tier 0", "2 agent failures"]);
-  assert.match(minimum.getAttribute("aria-description"), /zero-based.*not a profile lock.*availability.*higher/i);
-  assert.match(failures.getAttribute("aria-description"), /Failures do not increase reasoning effort/);
-  assert.equal(chips(12).length, 0, "override and counters alone do not prove launch-attempt history");
-  assert.deepEqual(chips(13).map(node => node.textContent), ["1 agent failure"], "no invented next tier or Fixed from history floor");
-  surface.applySchedulerStatus({ ...STATUS });
-  assert.ok(!body.querySelector(".issue-detail-tier"), "omitted facts clear stale chips");
-});
-
-test("Issue #4499: next tier and per-Issue raise use confirmed selection and CAS without inventing history", async (t) => {
-  const { body, surface, state, sent } = await makeFixture();
-  t.after(() => surface.clearKnowledgeBridgeState("win-1"));
-  state.entries = [entry(11, "queued"), entry(12, "queued")];
-  state.selectedNumber = 11;
-  state.previewHidden = false;
-  state.detail = { number: 11, title: "Issue 11", labels: [], sections: [
-    { title: "Description", content: { type: "markdown", body: "Issue body" } },
-    { title: "Acceptance criteria", content: { type: "markdown", body: "- [ ] AC-1: expected behavior" } },
-  ] };
-  const facts = { issue_number: 11, tier_count: 3, next_minimum_tier: 0,
-    next_launch: { tier: 1, agent_id: "claude", model: "sonnet", reasoning: "medium" } };
-  const report = value => surface.applySchedulerStatus({ ...STATUS, tier_config_token: "observed-config", tier_facts: [value] });
-  report(facts);
-  const preview = () => body.querySelector(".issue-detail-tier");
-  assert.match(preview()?.textContent || "", /claude.*sonnet.*medium/);
-  assert.match(preview().textContent, /launch-time checks/i);
-  preview().querySelector('[data-action="raise-issue-tier"]').click();
-  assert.deepEqual(sent.at(-1), { kind: "set_issue_monitor_tier", issue_number: 11, tier: 2, expected_config_token: "observed-config" });
-  assert.match(preview().textContent, /Next tier 1/, "sending does not optimistically change the selected tier");
-  const readingBody = body.querySelector(".issue-detail-body");
-  readingBody.scrollTop = 90;
-  const acceptance = [...readingBody.querySelectorAll("details")].at(-1);
-  acceptance.open = true;
-  report({ ...facts, minimum_tier_override: 2, next_launch: { ...facts.next_launch, tier: 2 } });
-  assert.ok(body.querySelector(".issue-detail-body") === readingBody, "tier confirmation retains the connected body");
-  assert.equal(acceptance.open, true);
-  assert.equal(readingBody.scrollTop, 90);
-  assert.match(preview().textContent, /Next tier 2/, "unchanged detail rerenders after confirmed tier changes");
-  assert.equal(preview().querySelector('[data-action="raise-issue-tier"]').disabled, true);
-  assert.match(preview().textContent, /Highest configured tier/i);
-  surface.renderKnowledgeBridge("win-1");
-  assert.match(preview().textContent, /Next tier 2/, "Output keeps the same tier controls");
-  report({ ...facts, next_launch: undefined, next_launch_unavailable_reason: "Every provider is held" });
-  assert.match(preview().textContent, /Every provider is held/);
-  assert.equal(preview().querySelector('[data-action="raise-issue-tier"]').disabled, true);
-});
-
-test("Issue #4499: running profile is separate from next-tier overrides in both preview tabs", async (t) => {
-  const agent = { id: "agent-11", session_id: "session-11", status: "running", linked_issue_number: 11 };
-  const agentActivityModel = createUiStateStore({ byIssue: { 11: [{ window_id: agent.id, session_id: agent.session_id }] } },
-    { scheduleFrame: run => { run(); return () => {}; } });
-  const windowCatalogModel = createUiStateStore({ catalog: {
-    appState: { tabs: [{ workspace: { windows: [agent, { id: "win-1" }] } }] }, runtimeStates: {},
-  } }, { scheduleFrame: run => { run(); return () => {}; } });
-  const { body, surface, state } = await makeFixture({ surface: { windowCatalogModel, agentActivityModel } });
-  t.after(() => { surface.clearKnowledgeBridgeState("win-1"); windowCatalogModel.dispose(); agentActivityModel.dispose(); });
-  state.entries = [entry(11, "launched")]; state.selectedNumber = 11; state.previewHidden = false;
-  state.detail = { number: 11, title: "Issue 11", labels: [], sections: [] };
-  surface.applySchedulerStatus({ ...STATUS, tier_config_token: "config", tier_facts: [{ issue_number: 11, tier_count: 3,
-    next_launch: { tier: 1, agent_id: "claude", model: "sonnet", reasoning: "medium" },
-    confirmed_launch: { tier: 0, window_id: agent.id, delivery_id: "delivery-11",
-      profile: { agent_id: "codex", model: "gpt-6-luna", reasoning: "low" } },
-  }] });
-  for (const view of ["issue", "output"]) {
-    state.issueDetailView = view; surface.renderKnowledgeBridge("win-1");
-    assert.match(body.querySelector(".issue-detail-tier")?.textContent || "", /Running tier 0.*codex.*gpt-6-luna.*low/);
-    assert.match(body.querySelector(".issue-detail-tier").textContent, /next launch/i);
-  }
-  agentActivityModel.update(() => ({ byIssue: {} }));
-  assert.doesNotMatch(body.querySelector(".issue-detail-tier").textContent, /Running tier|gpt-6-luna/,
-    "a stale running window without current activity cannot prove a running tier");
-  agentActivityModel.update(() => ({ byIssue: { 11: [{ window_id: agent.id, session_id: agent.session_id }] } }));
-  windowCatalogModel.update(model => ({ catalog: { ...model.catalog, runtimeStates: { [agent.id]: "stopped" } } }));
-  assert.doesNotMatch(body.querySelector(".issue-detail-tier").textContent, /Running tier|gpt-6-luna/);
-});
-
 test("Issues list bursts render once while controls and notifications stay synchronous", async (t) => {
   const frames = new Set();
   let renders = 0;
@@ -908,10 +863,7 @@ test("Issues list bursts render once while controls and notifications stay synch
   renders = 0;
   for (let i = 0; i < 50; i++) {
     surface.applySchedulerStatus({ ...STATUS, enabled: false, queue_len: i,
-      last_error: i === 0 ? "Transient error" : "", tier_facts: [{ issue_number: 11,
-        recorded_launch_tier: 0, minimum_tier_override: i,
-      }],
-    });
+      last_error: i === 0 ? "Transient error" : "" });
     surface.applySchedulerInbox([{ issue: { number: 11 }, state: i % 2 ? "launched" : "queued" }]);
   }
   assert.equal(surface.schedulerModel.read().status.queue_len, 49);
@@ -951,9 +903,6 @@ test("Issue catalog bursts render the latest snapshot once and cancel on close",
   } });
   t.after(() => { surface.clearKnowledgeBridgeState("win-1"); model.dispose(); });
   state.entries = [entry(11, "launched")];
-  surface.applySchedulerStatus({ ...STATUS, tier_facts: [{ issue_number: 11,
-    confirmed_launch: { tier: 0, window_id: "agent-11", delivery_id: "delivery-11" },
-  }] });
   const previous = model.read();
   const row = body.querySelector(".knowledge-row");
   drawn = 0;
@@ -977,55 +926,6 @@ test("Issue catalog bursts render the latest snapshot once and cancel on close",
   surface.clearKnowledgeBridgeState("win-1");
   assert.equal(frames.size, 0, "closing cancels the pending frame");
   assert.equal(surface.knowledgeBridgeStateMap.has("win-1"), false);
-});
-
-test("T-7b.2b.2: Running tier follows exact confirmation and raw catalog runtime", async (t) => {
-  const agent = { id: "agent-11", status: "running", linked_issue_number: 11 };
-  const windowCatalogModel = createUiStateStore({ catalog: {
-    appState: { tabs: [{ workspace: { windows: [agent, { id: "win-1", z_index: 1 }] } }] }, runtimeStates: {},
-  } }, { scheduleFrame: run => { run(); return () => {}; } });
-  const { body, surface, state } = await makeFixture({ surface: { windowCatalogModel } });
-  t.after(() => surface.clearKnowledgeBridgeState("win-1"));
-  state.entries = [entry(11, "launched")];
-  selectDetail(state, 11);
-  const facts = { issue_number: 11, confirmed_launch: { tier: 0, window_id: agent.id, delivery_id: "delivery-11" } };
-  const report = value => surface.applySchedulerStatus({ ...STATUS, tier_facts: [value] });
-  const running = () => body.querySelector(".issue-detail-tier")?.textContent.match(/Running tier \d/)?.[0] ?? null;
-  report(facts);
-  assert.equal(running(), "Running tier 0", "confirmation itself proves a launch, without recorded history");
-  const selectedRow = body.querySelector(".knowledge-row-select");
-  windowCatalogModel.update(model => ({ catalog: { ...model.catalog, focusedId: "win-1", version: 1 } }));
-  assert.ok(body.querySelector(".knowledge-row-select") === selectedRow, "focusing the Issues window must preserve the click target");
-  windowCatalogModel.update(model => ({ catalog: { ...model.catalog,
-    appState: { tabs: [{ workspace: { windows: [agent, { id: "win-1", z_index: 2 }] } }] },
-  } }));
-  assert.ok(body.querySelector(".knowledge-row-select") === selectedRow, "the server focus response must preserve the pressed row");
-  report({ ...facts, recorded_launch_tier: 2 });
-  assert.equal(running(), "Running tier 0", "history never replaces exact tier");
-  for (const status of ["stopped", "unknown", "", "starting", "idle", "waiting", "error"]) {
-    windowCatalogModel.update(model => ({ catalog: { ...model.catalog, runtimeStates: { [agent.id]: status } } }));
-    assert.equal(running(), null, `${status || "empty"} raw state overrides persisted running`);
-  }
-  windowCatalogModel.update(model => ({ catalog: { ...model.catalog, runtimeStates: { [agent.id]: "running" } } }));
-  assert.equal(running(), "Running tier 0");
-  report({ ...facts, confirmed_launch: { ...facts.confirmed_launch, window_id: "different-agent" } });
-  assert.equal(running(), null, "another running window for this issue cannot prove the confirmation");
-  report({ ...facts, confirmed_launch: { ...facts.confirmed_launch, delivery_id: "" } });
-  assert.equal(running(), null, "incomplete confirmation fails closed");
-  report(facts);
-  windowCatalogModel.update(model => ({ catalog: { ...model.catalog,
-    appState: { tabs: [{ workspace: { windows: [{ ...agent, linked_issue_number: 12 }] } }] },
-  } }));
-  assert.equal(running(), null, "a replaced issue identity clears Running");
-  windowCatalogModel.update(model => ({ catalog: { ...model.catalog,
-    appState: { tabs: [{ workspace: { windows: [] } }] },
-  } }));
-  assert.equal(running(), null, "removed windows cannot remain Running");
-  surface.applySchedulerStatus(STATUS);
-  assert.equal(running(), null);
-  surface.clearKnowledgeBridgeState("win-1");
-  windowCatalogModel.update(model => ({ catalog: { ...model.catalog, runtimeStates: {} } }));
-  assert.equal(surface.knowledgeBridgeStateMap.has("win-1"), false, "catalog subscription is disposed with the window");
 });
 
 test("T-7a: explanation styling extends the shared popover with Operator tokens", () => {

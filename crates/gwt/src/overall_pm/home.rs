@@ -106,6 +106,9 @@ pub struct HomeOverallView {
     /// The overall PM waits for its provider's quota.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pm_limit: Option<crate::pm_limit::PmLimit>,
+    /// Any other reason why it does not answer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pm_hold: Option<crate::pm_hold::PmHold>,
     pub replying: bool,
     /// When the overall PM went on without its earlier conversation, and why.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -171,6 +174,7 @@ pub fn read(
     let mut view = HomeOverallView {
         pm_state,
         pm_limit: None,
+        pm_hold: None,
         replying,
         new_conversations: new_conversations(),
         messages: Vec::new(),
