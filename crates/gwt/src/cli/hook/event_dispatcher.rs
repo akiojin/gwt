@@ -1112,11 +1112,13 @@ fn append_pm_standing_context(
     }
     // Reload the machine-local source at every PM intent boundary; Board
     // reminder throttling must never hide a newly recorded user instruction.
-    let text = gwt_core::user_instruction::standing_context(worktree_root).unwrap_or_else(|_| {
-        "Standing user instructions unavailable: the machine-local store could not be read. \
-         Do not assume there are no standing instructions."
-            .into()
-    });
+    let overall = crate::overall_pm::standing_instructions_for(worktree_root);
+    let text = gwt_core::user_instruction::standing_context(worktree_root, overall.as_deref())
+        .unwrap_or_else(|_| {
+            "Standing user instructions unavailable: the machine-local store could not be read. \
+             Do not assume there are no standing instructions."
+                .into()
+        });
     let output = append_additional_context(output, event, (!text.is_empty()).then_some(text));
     let peer = crate::cli::pm::peer_context(worktree_root).unwrap_or_else(|_| {
         "Peer PM messages unavailable: the machine-local store could not be read. Do not assume there are no pending requests.".into()

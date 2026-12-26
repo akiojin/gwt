@@ -8,6 +8,7 @@ import { expect, test } from "@playwright/test";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { gotoLiveGwt } from "./_helpers/live-gwt";
 import { chooseInNavigation } from "./_helpers/navigation";
+import { openSettingsTab } from "./_helpers/settings";
 
 const liveUrl = process.env.GWT_PLAYWRIGHT_BASE_URL;
 
@@ -389,7 +390,7 @@ test.describe("Execution environment definitions", () => {
     test.skip(Boolean(liveUrl), "uses the deterministic fixture backend");
     const errors = captureUsageErrors(page);
     await open(page, true);
-    await page.locator('[data-settings-tab="issues"]').click();
+    await openSettingsTab(page, "issues");
     const list = page.locator("[data-project-accounts]");
     await expect(list).toContainText("Same as this computer · 2 accounts");
     await page.screenshot({ path: info.outputPath("project-accounts.png"), fullPage: true });
@@ -417,7 +418,7 @@ test.describe("Execution environment definitions", () => {
     test.skip(Boolean(liveUrl), "uses the deterministic fixture backend");
     const errors = captureUsageErrors(page);
     await open(page, true);
-    await page.locator('[data-settings-tab="issues"]').click();
+    await openSettingsTab(page, "issues");
     const settings = page.locator("[data-settings-environments]");
     const service = settings.getByLabel("Docker service for Codex 1");
     const lifecycle = settings.getByLabel("Docker lifecycle for Codex 1");
@@ -487,7 +488,7 @@ test.describe("Execution environment definitions", () => {
   test("the Project Manager's settings lead to the accounts, which say what it uses", async ({ page }) => {
     const errors = captureUsageErrors(page);
     await open(page, true);
-    await page.locator('[data-settings-tab="pm"]').click();
+    await openSettingsTab(page, "pm");
     await page.locator('[data-settings-panel="pm"]').getByRole("button", { name: "Open accounts", exact: true }).click();
     await expect(surface(page).getByRole("heading", { level: 1, name: "Accounts", exact: true })).toBeVisible();
     expect(errors).toEqual([]);

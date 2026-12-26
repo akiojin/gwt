@@ -803,6 +803,16 @@ pub enum FrontendEvent {
     LoadDecisionCounts {
         request_id: u64,
     },
+    /// How every PM of this computer is, for Settings > PM.
+    LoadPmOverview {
+        request_id: u64,
+    },
+    /// Read the standing instructions for the settings, add one or withdraw one.
+    StandingInstructions {
+        request_id: u64,
+        #[serde(flatten)]
+        request: crate::standing_instructions::StandingRequest,
+    },
     /// Issue #7639: send one message from Home to the PM of an open project.
     /// The host resolves the PM pane from the project; the client never names
     /// a session or a window. Without a project it is for the overall PM.
@@ -869,6 +879,16 @@ pub enum FrontendEvent {
         request_id: u64,
         #[serde(flatten)]
         change: crate::containers::ContainerChange,
+    },
+    /// SPEC lessons-semantic-search FR-036: read what this project's agents
+    /// learned, after the `change` the person made to it, if any.
+    ProjectMemory {
+        request_id: u64,
+        #[serde(default)]
+        query: String,
+        limit: usize,
+        #[serde(default)]
+        change: Option<gwt_core::project_memory::MemoryChange>,
     },
     /// Read the current project's bounded landed-PR observation.
     LoadLandedMetric {
@@ -2224,6 +2244,37 @@ pub struct SideProjectView {
     pub error: bool,
     /// Its backend cannot be reached now.
     pub disconnected: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PmCondition {
+    Running,
+    Starting,
+    /// It asks in its terminal.
+    Waiting,
+    /// It waits for its provider's quota.
+    Limit,
+    /// It could not start.
+    Blocked,
+    Stopped,
+}
+
+/// One PM in Settings > PM (settings-and-profiles FR-039).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PmRow {
+    pub project_key: String,
+    pub name: String,
+    pub state: PmCondition,
+    /// What it asks for, or why it could not start.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// What the person can do about a start that failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_step: Option<String>,
+    /// When its quota is back, if the provider said so.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub returns_at: Option<gwt_core::timestamp::UtcTimestamp>,
 }
 
 /// What a task in the navigation is doing, the most pressing first.
@@ -3677,6 +3728,23 @@ pub enum BackendEvent {
         request_id: u64,
         projects: Vec<DecisionCountView>,
     },
+    /// Reply to [`FrontendEvent::LoadPmOverview`].
+    PmOverview {
+        request_id: u64,
+        overall_on: bool,
+        /// Omitted while the overall PM is off or has no place to run yet.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        overall: Option<PmRow>,
+        projects: Vec<PmRow>,
+    },
+    /// Reply to [`FrontendEvent::StandingInstructions`].
+    StandingInstructions {
+        request_id: u64,
+        lists: Vec<crate::standing_instructions::StandingList>,
+        /// Why the change was not made.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// PM status, request themes and decisions. The report ledger never expires
     /// and no surface lists it, so it is not sent (SPEC #5016 AC-016).
     PmReports {
@@ -3950,6 +4018,15 @@ pub enum BackendEvent {
         message: String,
         /// The spec that was asked for is not in the commit that was read.
         missing: bool,
+    },
+    /// The one answer to a [`FrontendEvent::ProjectMemory`]. `forgotten` is
+    /// what the change took out, so that the person can put it back.
+    ProjectMemory {
+        request_id: u64,
+        view: Option<gwt_core::project_memory::MemoryView>,
+        forgotten: Option<gwt_core::project_memory::ForgottenMemory>,
+        change_error: Option<String>,
+        error: Option<String>,
     },
     /// Issue #7731: the first-run setup as its screen shows it.
     FirstRunSetup {
@@ -4694,6 +4771,8 @@ pub enum BackendEvent {
         measurement_enabled: bool,
         /// Zero keeps every record.
         measurement_retention_days: u32,
+        /// What happens to the worktree of a completed task.
+        worktree_cleanup: gwt_config::WorktreeCleanupMode,
         /// How many tasks run at once, once gwt has decided the first number.
         #[serde(skip_serializing_if = "Option::is_none")]
         worker_count: Option<usize>,
@@ -4951,6 +5030,16 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
     BackendEventPolicy::new(
+        "pm_overview",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
+        "standing_instructions",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
         "themes",
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
@@ -4988,6 +5077,12 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
     ),
     BackendEventPolicy::new(
         "specs_error",
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
+    ),
+    // Issue #5016 AC-14: a request reply must survive a lossy flood.
+    BackendEventPolicy::new(
+        "project_memory",
         BackendEventDeliveryClass::Error,
         BackendEventBackpressurePolicy::FailOpenError,
     ),
@@ -5768,6 +5863,8 @@ impl BackendEvent {
             BackendEvent::HomeMessageResult { .. } => "home_message_result",
             BackendEvent::HomeSessions { .. } => "home_sessions",
             BackendEvent::DecisionCounts { .. } => "decision_counts",
+            BackendEvent::PmOverview { .. } => "pm_overview",
+            BackendEvent::StandingInstructions { .. } => "standing_instructions",
             BackendEvent::PmRequestTask { .. } => "pm_request_task",
             BackendEvent::DecisionResult { .. } => "decision_result",
             BackendEvent::PaneSyncComplete { .. } => "pane_sync_complete",
@@ -5796,6 +5893,7 @@ impl BackendEvent {
             BackendEvent::Specs { .. } => "specs",
             BackendEvent::SpecDetail { .. } => "spec_detail",
             BackendEvent::SpecsError { .. } => "specs_error",
+            BackendEvent::ProjectMemory { .. } => "project_memory",
             BackendEvent::FirstRunSetup { .. } => "first_run_setup",
             BackendEvent::ProjectInspected { .. } => "project_inspected",
             BackendEvent::SetupChecks { .. } => "setup_checks",
