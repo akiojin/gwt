@@ -23,9 +23,9 @@ use serde::{Deserialize, Serialize};
 use time::Duration;
 
 use super::{
-    load_pm_delivery_operation_receipts_unlocked, load_pm_delivery_receipts_unlocked,
-    sync_parent_directory, validated_pm_delivery_operation, with_pm_prefs_lock, PmDeliveryReceipt,
-    PmDeliveryReceiptStatus, PM_DELIVERY_LOOKUP_ANSWER,
+    durable_atomic_write, load_pm_delivery_operation_receipts_unlocked,
+    load_pm_delivery_receipts_unlocked, sync_parent_directory, validated_pm_delivery_operation,
+    with_pm_prefs_lock, PmDeliveryReceipt, PmDeliveryReceiptStatus, PM_DELIVERY_LOOKUP_ANSWER,
 };
 
 /// The same grace an owner handoff gets to save its state.
@@ -33,6 +33,8 @@ pub const PM_MESSAGE_REPLY_TIMEOUT_SECS: u64 = 15 * 60;
 pub const PM_MESSAGE_REPLY_TIMEOUT_RANGE: std::ops::RangeInclusive<u64> = 60..=86_400;
 /// The most messages one `pm.message.read` page returns.
 pub const PM_MESSAGE_MAX_PAGE: usize = 100;
+/// What gwt answers a message for no pane, when its sender is the project's PM.
+pub const PM_SENDER_IS_PM: &str = "sender_is_pm";
 const EXCERPT_CHARS: usize = 200;
 const REASON_CHARS: usize = 500;
 /// The most one kept message may hold, and the most that is handed over at
@@ -661,9 +663,10 @@ fn cancel(
             reason,
             recorded_at: now,
         });
-        if let Some(issue) = message.held_for {
-            remove_text(receipt_path, issue, operation_id)?;
-        }
+    }
+    // Also when it was cancelled before: the text may have outlived that.
+    if let Some(issue) = message.held_for {
+        remove_text(receipt_path, issue, operation_id)?;
     }
     message.settle(receipt.as_ref(), now);
     Ok(message)
@@ -760,13 +763,16 @@ pub fn hold_pm_message(
                 now,
             )?;
         }
-        // The text first: without its row it is never handed over.
-        fs::create_dir_all(texts_dir(receipt_path))?;
-        gwt_core::atomic_file::write_atomic(
+        // The text first, and on the disk: a row never names a text that a
+        // crash took.
+        let texts = texts_dir(receipt_path);
+        fs::create_dir_all(&texts)?;
+        sync_parent_directory(&texts)?;
+        durable_atomic_write(
             &text_path(receipt_path, issue, &request.operation_id),
             request.text.as_bytes(),
         )?;
-        append(
+        let kept = append(
             receipt_path,
             now,
             vec![(
@@ -778,8 +784,19 @@ pub fn hold_pm_message(
                     replaces: request.replaces.clone(),
                 },
             )],
-        )?;
-        let mut message = find(receipt_path, &request.operation_id)?;
+        );
+        let mut message = match (find(receipt_path, &request.operation_id), kept) {
+            // An error after the row was written: it is kept all the same.
+            (Ok(message), _) => message,
+            (Err(error), Err(cause)) => {
+                // No row names the text, so nothing would ever remove it.
+                if error.kind() == io::ErrorKind::NotFound {
+                    remove_text(receipt_path, issue, &request.operation_id)?;
+                }
+                return Err(cause);
+            }
+            (Err(error), Ok(())) => return Err(error),
+        };
         message.settle(None, now);
         Ok(message)
     })
@@ -788,11 +805,13 @@ pub fn hold_pm_message(
 /// Hand the messages kept for `issue` to the agent of `session_id`, oldest
 /// first. What is returned is recorded as handed over before anybody sees it,
 /// so neither another session nor a restarted gwt gives it a second time. What
-/// does not fit into one hand-over stays for the next.
+/// does not fit into one hand-over stays for the next. `may_take` is asked last,
+/// right before they are recorded: the session may have lost the Issue since.
 pub fn take_held_pm_messages(
     receipt_path: &Path,
     issue: u64,
     session_id: &str,
+    may_take: impl FnOnce() -> bool,
     now: UtcTimestamp,
 ) -> io::Result<Vec<HeldPmMessage>> {
     if !issues_with_held_pm_messages(receipt_path)?.contains(&issue) {
@@ -840,10 +859,30 @@ pub fn take_held_pm_messages(
                 reply_timeout_secs,
             });
         }
-        if !rows.is_empty() {
-            append(receipt_path, now, rows)?;
+        if !taken.is_empty() && !may_take() {
+            return Ok(Vec::new());
         }
-        remove_settled_texts(receipt_path)?;
+        if !rows.is_empty() {
+            if let Err(error) = append(receipt_path, now, rows) {
+                // Rows that made it into the log are spent: nobody else gets
+                // these messages, so this session does.
+                let messages = load(receipt_path)?;
+                taken.retain(|taken| {
+                    messages.iter().any(|message| {
+                        message.operation_id == taken.operation_id && message.handed_over.is_some()
+                    })
+                });
+                if taken.is_empty() {
+                    return Err(error);
+                }
+                tracing::warn!(%error, issue, "PM messages were handed over with a late error");
+            }
+        }
+        // They are recorded as handed over, so a text that stays behind must
+        // not keep them from the agent. The next hand-over removes it.
+        if let Err(error) = remove_settled_texts(receipt_path) {
+            tracing::warn!(%error, issue, "texts of settled PM messages were not removed");
+        }
         Ok(taken)
     })
 }
@@ -1323,7 +1362,7 @@ mod tests {
     fn a_kept_message_reaches_the_next_agent_of_its_issue_once() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("pm-delivery-receipts.jsonl");
-        assert!(take_held_pm_messages(&path, 7, "agent", at(0))
+        assert!(take_held_pm_messages(&path, 7, "agent", || true, at(0))
             .unwrap()
             .is_empty());
         let text = "Rebase\nthen run the tests";
@@ -1339,16 +1378,18 @@ mod tests {
         assert!(!read_pm_message(&path, FIRST, at(9_000)).unwrap().overdue);
         let elsewhere = dir.path().join("other/pm-delivery-receipts.jsonl");
         for (path, issue) in [(&path, 70), (&elsewhere, 7)] {
-            assert!(take_held_pm_messages(path, issue, "stranger", at(5))
-                .unwrap()
-                .is_empty());
+            assert!(
+                take_held_pm_messages(path, issue, "stranger", || true, at(5))
+                    .unwrap()
+                    .is_empty()
+            );
         }
 
-        let taken = take_held_pm_messages(&path, 7, "agent", at(10)).unwrap();
+        let taken = take_held_pm_messages(&path, 7, "agent", || true, at(10)).unwrap();
         assert_eq!(taken.len(), 1);
         assert_eq!(taken[0].text, text);
         for session in ["agent", "next-agent"] {
-            assert!(take_held_pm_messages(&path, 7, session, at(11))
+            assert!(take_held_pm_messages(&path, 7, session, || true, at(11))
                 .unwrap()
                 .is_empty());
         }
@@ -1379,7 +1420,7 @@ mod tests {
         hold(&path, 7, FIRST, &"a".repeat(PM_HELD_MESSAGE_CHARS)).unwrap();
         hold(&path, 7, SECOND, "b").unwrap();
         for id in [FIRST, SECOND] {
-            let taken = take_held_pm_messages(&path, 7, "agent", at(10)).unwrap();
+            let taken = take_held_pm_messages(&path, 7, "agent", || true, at(10)).unwrap();
             assert_eq!(taken.len(), 1);
             assert_eq!(taken[0].operation_id, id);
         }
@@ -1404,12 +1445,42 @@ mod tests {
         assert_eq!(state(&path, THIRD), PmMessageState::Held);
         assert_eq!(issues_with_held_pm_messages(&path).unwrap(), [9]);
         for issue in [7, 8] {
-            assert!(take_held_pm_messages(&path, issue, "agent", at(7))
+            assert!(take_held_pm_messages(&path, issue, "agent", || true, at(7))
                 .unwrap()
                 .is_empty());
         }
         let waiting = list_pm_messages(&path, PmMessageFilter::Undelivered, 10, at(8)).unwrap();
         assert_eq!(waiting.total, 1);
         assert_eq!(waiting.messages[0].operation_id, THIRD);
+    }
+
+    /// Issue #9163: what is recorded as handed over is given to the agent, and
+    /// what is not stays kept.
+    #[test]
+    fn a_kept_message_is_neither_lost_nor_given_to_a_session_that_lost_the_issue() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pm-delivery-receipts.jsonl");
+        hold(&path, 7, FIRST, "rebase").unwrap();
+        assert!(take_held_pm_messages(&path, 7, "replaced", || false, at(5))
+            .unwrap()
+            .is_empty());
+        assert_eq!(state(&path, FIRST), PmMessageState::Held);
+
+        // A text that cannot be removed: a folder stands in its place.
+        hold(&path, 8, SECOND, "cancelled").unwrap();
+        let stuck = text_path(&path, 8, SECOND);
+        fs::remove_file(&stuck).unwrap();
+        fs::create_dir(&stuck).unwrap();
+        fs::write(stuck.join("in the way"), "").unwrap();
+        assert!(cancel_pm_message(&path, SECOND, "changed my mind", at(6)).is_err());
+        let taken = take_held_pm_messages(&path, 7, "agent", || true, at(7)).unwrap();
+        assert_eq!(taken.len(), 1);
+        assert_eq!(state(&path, FIRST), PmMessageState::AwaitingReply);
+
+        // Cancelling again also removes the text that outlived the first time.
+        fs::remove_dir_all(&stuck).unwrap();
+        fs::write(&stuck, "cancelled").unwrap();
+        cancel_pm_message(&path, SECOND, "changed my mind", at(8)).unwrap();
+        assert!(!stuck.exists());
     }
 }

@@ -124,7 +124,7 @@ fn handle_with_observation(
                     IntentBoundaryEvent::SessionStart | IntentBoundaryEvent::UserPromptSubmit
                 )
             ) {
-                let kept = crate::pm_held_messages::hand_over(worktree_root);
+                let kept = crate::pm_held_messages::hand_over(worktree_root, event);
                 append_additional_context(output, intent_event, kept)
             } else {
                 output
@@ -144,7 +144,7 @@ fn handle_with_observation(
             append_boundary_advisory(
                 output,
                 event,
-                crate::pm_held_messages::hand_over(worktree_root),
+                crate::pm_held_messages::hand_over(worktree_root, event),
             )
         } else {
             output
@@ -1961,7 +1961,9 @@ mod tests {
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let _runtime = ScopedEnvOverride::unset(GWT_SESSION_RUNTIME_PATH_ENV);
         let _forward = ScopedEnvOverride::unset("GWT_HOOK_FORWARD_URL");
-        let session = bound_issue_session(&worktree, 9163);
+        // A slow machine spends the prompt's time limit before it gets here.
+        let _clock = gwt_core::operation_deadline::ScopedOperationClock::set(Instant::now());
+        let mut session = bound_issue_session(&worktree, 9163);
         let _session = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session.id);
         let receipts = crate::cli::message_receipts_path(&worktree);
         let now = gwt_core::timestamp::UtcTimestamp::from_unix_seconds(1_800_000_000).unwrap();
@@ -1984,7 +1986,7 @@ mod tests {
         );
         {
             let _other = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, "another-session");
-            assert!(crate::pm_held_messages::hand_over(&worktree).is_none());
+            assert!(crate::pm_held_messages::hand_over(&worktree, "UserPromptSubmit").is_none());
         }
         let text = |event: &str, input: &str| match handle_with_input(
             event,
@@ -2019,6 +2021,56 @@ mod tests {
         let read = r#"{"tool_name":"Read","tool_input":{"file_path":"README.md"}}"#;
         assert!(text("PreToolUse", read).contains("Then run the tests"));
         assert!(!text("PreToolUse", read).contains("Then run the tests"));
+
+        // Another project may have an Issue of that number.
+        keep(9163, "44444444-4444-4444-8444-444444444444", "Now rest");
+        let elsewhere = home.path().join("other");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        init_git_repo(&elsewhere);
+        let theirs = crate::cli::message_receipts_path(&elsewhere);
+        assert_ne!(theirs, receipts);
+        let request = PmMessageRequest {
+            operation_id: "55555555-5555-4555-8555-555555555555".into(),
+            target_window_id: String::new(),
+            text: "for the other project".into(),
+            reply_timeout_secs: None,
+            replaces: None,
+        };
+        hold_pm_message(&theirs, 9163, &request, now).unwrap();
+        assert!(crate::pm_held_messages::hand_over(&elsewhere, "UserPromptSubmit").is_none());
+
+        // An agent that shows no context at a tool gets it with a prompt.
+        session.agent_id = AgentId::OpenCode;
+        session.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
+        for event in ["SessionStart", "PreToolUse"] {
+            assert!(crate::pm_held_messages::hand_over(&worktree, event).is_none());
+        }
+
+        // Once the Issue closed, nobody gets it, though the cache keeps only a
+        // note of the Issue by then.
+        let note = gwt_github::IssueSnapshot {
+            number: gwt_github::IssueNumber(9163),
+            author_login: None,
+            title: "Task".into(),
+            body: String::new(),
+            labels: Vec::new(),
+            state: gwt_github::IssueState::Closed,
+            updated_at: gwt_github::UpdatedAt::new("t1"),
+            comments: Vec::new(),
+        };
+        gwt_github::Cache::new(
+            crate::issue_cache::issue_cache_root_for_repo_path_or_detached(&worktree),
+        )
+        .release_closed_if_generation(&note, None)
+        .unwrap()
+        .unwrap();
+        assert!(crate::pm_held_messages::hand_over(&worktree, "UserPromptSubmit").is_none());
+        assert_eq!(
+            read_pm_message(&receipts, "44444444-4444-4444-8444-444444444444", now)
+                .unwrap()
+                .state,
+            crate::pm_registry::messages::PmMessageState::NotNeeded
+        );
     }
 
     #[test]

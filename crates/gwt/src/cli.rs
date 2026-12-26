@@ -325,16 +325,7 @@ pub enum PaneCommand {
     /// authority; `project_root` selects a view as in `pm.status`.
     PmSend {
         project_root: Option<String>,
-        id: String,
-        text: String,
-        operation_id: Option<String>,
-        reply_timeout_secs: Option<u64>,
-        replaces: Option<String>,
-    },
-    /// `pm.message.send` with `issue` (Issue #9163): to the agent at work on
-    /// that Issue, or kept for its next one.
-    PmSendToIssue {
-        issue: u64,
+        to: pane::PmMessageTarget,
         text: String,
         operation_id: Option<String>,
         reply_timeout_secs: Option<u64>,

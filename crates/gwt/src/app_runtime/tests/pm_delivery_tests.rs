@@ -349,6 +349,44 @@ fn transcript_overlay_reports_failed_pane_and_pm_ack_without_staging_body() {
     .expect("ordinary delivery recovers after the overlay closes");
 }
 
+/// A message sent from a conversation never answers a question on the screen.
+#[test]
+fn a_message_waits_while_the_screen_asks_a_question() {
+    use gwt::project_runtime::events::OwnerCommand;
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let fixture = pm_delivery_owner_fixture(temp.path());
+    let target = &fixture.target;
+    let show = |screen: &[u8]| target.pane.lock().unwrap().process_bytes(screen);
+    let say = |text: &str| {
+        owner_fixture_block_on(fixture.owner.command(OwnerCommand::SendInput {
+            id: target.id.clone(),
+            incarnation: target.incarnation,
+            text: text.into(),
+        }))
+    };
+    show("\x1b[2J\x1b[HWhich storage?\r\n› 1. JSON\r\n  2. SQLite\r\n".as_bytes());
+    let revision = target.pty.ordinary_input_revision();
+    let refused = say("Please use SQLite\r").expect_err("the question is not answered");
+    assert!(refused.contains("Answer it in the terminal"), "{refused}");
+    assert_eq!(
+        target.pty.ordinary_input_revision(),
+        revision,
+        "nothing reached the program"
+    );
+    owner_fixture_block_on(fixture.owner.command(OwnerCommand::Input {
+        id: target.id.clone(),
+        incarnation: target.incarnation,
+        data: b"2".to_vec(),
+    }))
+    .expect("the terminal still answers it");
+    show("\x1b[2J\x1b[H› Ask Codex to do anything".as_bytes());
+    say("Please go on\r").expect("the composer takes messages again");
+}
+
 /// Monitor readiness checks must not commit a still-cancellable PM delivery.
 #[test]
 fn authenticated_pm_send_cancel_before_monitor_fence_stays_uncommitted() {
@@ -401,6 +439,38 @@ fn authenticated_pm_send_cancel_before_monitor_fence_stays_uncommitted() {
     assert!(matches!(reply,
         BackendEvent::PmMessageSendResult { status, .. } if status == "failed"));
     assert!(writer.pm_delivery_replay.lock().unwrap().is_none());
+}
+
+/// Issue #9163: before gwtd keeps a message for a later agent, gwt says whether
+/// the sender is the PM. No pane gets anything.
+#[test]
+fn gwt_vouches_for_the_pm_that_sends_to_no_pane() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let fixture = pm_delivery_owner_fixture(temp.path());
+    let ask = |caller| {
+        let (responder, result, _cancellation) = AgentPmSendResponder::channel();
+        fixture.send_as(
+            caller,
+            "who-sends".into(),
+            &uuid::Uuid::new_v4().to_string(),
+            "",
+            "\r",
+            Some(responder),
+        );
+        match result.blocking_recv().expect("terminal PM result") {
+            BackendEvent::PmMessageSendResult { status, .. } => status,
+            other => panic!("unexpected answer: {other:?}"),
+        }
+    };
+    assert_eq!(
+        ask(&fixture.pm),
+        gwt::pm_registry::messages::PM_SENDER_IS_PM
+    );
+    assert_eq!(ask(&fixture.target), "failed");
 }
 
 /// SPEC-3431 FR-111 (T-206): the server-side PM principal gate for pane
