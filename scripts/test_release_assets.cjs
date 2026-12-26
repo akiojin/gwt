@@ -419,7 +419,7 @@ run("Nightly CI proves the Rust suites with default parallelism three times", ()
   assert.deepStrictEqual(
     loopCommands,
     [
-      "cargo test -p gwt --lib --bin gwt --all-features",
+      "cargo test -p gwt --lib --bin gwt --all-features --no-fail-fast",
       "cargo test -p gwt-core --lib --all-features",
     ],
     "the timed loops must run exactly these targets under Windows default parallelism"

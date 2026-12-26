@@ -503,6 +503,7 @@ fn app_runtime_active_work_projection_attaches_registry_sessions() {
 fn attach_registry_sessions_caps_total_agents_on_the_wire() {
     let agents: Vec<gwt::ActiveWorkAgentView> = (0..12)
         .map(|index| gwt::ActiveWorkAgentView {
+            stuck: None,
             session_id: format!("rec-{index:02}"),
             window_id: None,
             agent_id: format!("custom-agent-{index:02}"),
@@ -589,6 +590,7 @@ fn attach_registry_sessions_keeps_latest_entry_per_agent_identity() {
         conversation: &str,
     ) -> gwt::ActiveWorkAgentView {
         gwt::ActiveWorkAgentView {
+            stuck: None,
             session_id: session_id.to_string(),
             window_id: None,
             agent_id: String::new(),
@@ -1109,6 +1111,7 @@ fn attach_registry_sessions_recomputes_agent_counters_after_identity_collapse() 
         updated_at: &str,
     ) -> gwt::ActiveWorkAgentView {
         gwt::ActiveWorkAgentView {
+            stuck: None,
             session_id: session_id.to_string(),
             window_id: None,
             agent_id: String::new(),
@@ -1212,6 +1215,7 @@ fn attach_registry_sessions_recomputes_agent_counters_after_identity_collapse() 
 fn attach_registry_sessions_drops_ghost_agents_without_identity_or_sessions() {
     fn bare_agent(session_id: &str, display_name: &str) -> gwt::ActiveWorkAgentView {
         gwt::ActiveWorkAgentView {
+            stuck: None,
             session_id: session_id.to_string(),
             window_id: None,
             agent_id: String::new(),
@@ -1338,6 +1342,7 @@ fn attach_registry_sessions_dedupes_agents_sharing_a_conversation() {
             "claude"
         };
         gwt::ActiveWorkAgentView {
+            stuck: None,
             session_id: session_id.to_string(),
             window_id: None,
             agent_id: agent_id.to_string(),
@@ -1449,6 +1454,7 @@ fn attach_registry_sessions_filters_agents_from_other_workspace_rows() {
         conversation: &str,
     ) -> gwt::ActiveWorkAgentView {
         gwt::ActiveWorkAgentView {
+            stuck: None,
             session_id: session_id.to_string(),
             window_id: None,
             agent_id: display_name.to_ascii_lowercase().replace(' ', "-"),
@@ -1797,6 +1803,7 @@ fn active_works_are_sorted_by_latest_update_descending() {
     // The mid row carries a fresher ledger session than its record stamp, so
     // it must outrank the 06-10 09:00 row.
     works[2].agents.push(gwt::ActiveWorkAgentView {
+        stuck: None,
         session_id: "sess-fresh".to_string(),
         window_id: None,
         agent_id: "claude".to_string(),
@@ -3681,6 +3688,38 @@ fn resume_workspace_agent_replies_started_ack_to_requesting_client() {
         }
         other => panic!("expected started ack, got {other:?}"),
     }
+}
+
+/// A Claude Code conversation resumes only under the account its saved Session
+/// recorded, and the launch reads that account from the Session it continues.
+#[test]
+fn saved_session_resume_names_the_session_its_conversation_came_from() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).expect("create repo");
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let mut session =
+        gwt_agent::Session::new(&repo, "feature/resume", gwt_agent::AgentId::ClaudeCode);
+    session.agent_session_id = Some("saved-conversation".into());
+
+    let config = runtime
+        .saved_session_resume_config(&session, true, None)
+        .expect("resume configuration");
+
+    assert_eq!(config.session_mode, gwt_agent::SessionMode::Resume);
+    assert_eq!(
+        config.resume_session_id.as_deref(),
+        Some("saved-conversation")
+    );
+    assert_eq!(
+        config.predecessor_session_id.as_deref(),
+        Some(session.id.as_str())
+    );
 }
 
 /// Close-latency root fix (2026-06-12): stopping an agent window records the
