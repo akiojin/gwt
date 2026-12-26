@@ -118,6 +118,8 @@ fn ask_seats_of_a_stopping_project(root: &Path, sessions: &Path) -> io::Result<(
         let stop = gwt::issue_monitor::AgentSwitchStop {
             reason: "The Project is stopping".into(),
             project_deadline_ms: prefs.stop_deadline_ms,
+            by: None,
+            next: gwt::issue_monitor::TaskStopNext::Hold,
         };
         if let Err(error) =
             gwt::issue_monitor::request_save_before_stop(root, sessions, issue_number, stop)
@@ -892,7 +894,7 @@ fn drive_switch(
                                 }
                                 Some(stop) => {
                                     let saved = intent.checkpoint.as_ref().map_or("", |saved| saved.verified_head.as_str());
-                                    monitor.stop_only_with_settlement(&target, &format!("{} (work saved in commit {saved})", stop.reason), &now, gwt::IssueMonitorExecutionSettlement::Active)
+                                    monitor.stop_saved_task(&target, stop, saved, &now)
                                 }
                             },
                         };

@@ -2224,6 +2224,8 @@ mod stop_tests {
                     crate::issue_monitor::AgentSwitchStop {
                         reason: "The Project is stopping".into(),
                         project_deadline_ms: Some(1),
+                        by: None,
+                        next: crate::issue_monitor::TaskStopNext::Hold,
                     },
                 )
                 .unwrap()
@@ -2337,6 +2339,54 @@ mod stop_tests {
                 std::thread::sleep(Duration::from_millis(100));
             }
             assert!(!is_process_alive(*child_pid));
+        });
+    }
+
+    /// issue-monitor-autonomous-mode AC-183: a person's stop ends exactly the
+    /// runtime of that task, takes it out of the queue and says who did it.
+    #[test]
+    fn a_task_stopped_by_a_person_ends_and_stays_out_of_the_queue() {
+        use crate::issue_monitor::{TaskStopActor, TaskStopHow, TaskStopNext};
+        with_stop_fixture(|fixture| {
+            let StopFixture { project, entry, .. } = fixture;
+            let root = project.path().to_path_buf();
+            let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
+            let window = "closed-tab::holder";
+            let mut monitor = crate::IssueMonitorState::with_prefs(
+                crate::IssueMonitorConfig::default(),
+                crate::IssueMonitorPrefs {
+                    enabled: true,
+                    launched_issues: vec![crate::issue_monitor::IssueMonitorLaunchedIssue {
+                        issue_number: 4168,
+                        window_id: window.into(),
+                    }],
+                    ..Default::default()
+                },
+            );
+            monitor.terminal_queue_push(&[4168], "pm", "2026-12-26T00:00:00Z");
+            crate::save_issue_monitor_prefs(&path, &monitor.prefs()).unwrap();
+            let stop = |number| {
+                crate::cli::stop_task_launch(
+                    &root,
+                    number,
+                    TaskStopHow::Now,
+                    TaskStopNext::Hold,
+                    Some("wrong plan"),
+                )
+            };
+            assert_eq!(stop(4169), Ok(false), "no launch of the queue runs it");
+            assert_eq!(stop(4168), Ok(true));
+
+            let monitor = crate::IssueMonitorState::with_prefs(
+                crate::IssueMonitorConfig::default(),
+                crate::load_issue_monitor_prefs(&path).unwrap(),
+            );
+            assert!(monitor.local_terminal_queue_numbers().is_empty());
+            let [stopped] = monitor.task_stop_views().try_into().unwrap();
+            assert_eq!(stopped.by, Some(TaskStopActor::Person));
+            assert_eq!(stopped.reason.as_deref(), Some("wrong plan"));
+            assert!(super::stop_requested_runtimes(&root, std::slice::from_ref(entry)).unwrap());
+            assert!(entry.handle.try_wait().unwrap().is_some());
         });
     }
 
