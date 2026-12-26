@@ -56,6 +56,14 @@ test("a task is finished once its issue is closed or its change is in", () => {
   assert.equal(finished(undefined, { finishedOf: number => number === 7 }), true, "the lists know it when the queue does not");
 });
 
+test("agents that disagree are named as such, and as stuck once they repeat themselves", () => {
+  const post = (id, minute, extra = {}) => ({ id, kind: "status", author: "Codex", body: id, related_owners: ["7"], created_at: `2026-12-25T01:0${minute}:00Z`, ...extra });
+  const open = { discussion: { type: "open_disagreement", finding_ids: ["l", "r"] } };
+  const kinds = disagreements => notesOf(7, [post("a", 1, open), post("a1", 2, { parent_id: "a" }), post("b", 3, open), post("plain", 4)], disagreements).map(({ id, kind }) => [id, kind]);
+  assert.deepEqual(kinds([{ entry_id: "a", stalled: true }, { entry_id: "b", stalled: false }, { entry_id: "gone", stalled: true }]), [["a", "stalled"], ["b", "disagreement"]]);
+  assert.deepEqual(kinds([]), [["a", "settled"], ["b", "settled"]]);
+});
+
 test("a task that could not start, or stopped part-way, says why and can be put back", () => {
   const failed = state => taskOf(7, sources({ inbox: { 7: { state, error_message: "The disk is full.", issue: { state: "open" } } } })).failure;
   assert.deepEqual(failed("launch_failed"), { stopped: false, reason: "The disk is full.", automatic: false, canRetry: true });
@@ -91,14 +99,18 @@ test("a queued task names everything it waits for, until an agent is at work", (
 test("a session says what it used and what keeps its work open", () => {
   const given = { ...sources({ windows: [window("a")], telemetry: { by_window: { a: { kind: "bug_fix", branch: "work/7", ahead_of_develop: 2, input_tokens: 12_300, output_tokens: 40,
     tokens_per_minute: [0, 5, 0, 0], last_action: "status" } } } }),
-    works: [{ managed_hook_health: { status: "ready" }, works: [{ agents: [{ session_id: "s-a" }],
-      execution_diagnosis: { blocked_reason: "Waits for #5", verification_state: "failed", open_obligations: ["user_answer"] } }] }],
+    works: [{ managed_hook_health: { status: "ready" }, progress_summary: "The parser reads both forms.", next_action: "Run the import tests", works: [{ agents: [{ session_id: "s-a" }],
+      execution_diagnosis: { blocked_reason: "Waits for #5", verification_state: "failed", open_obligations: ["user_answer"],
+        available_recoveries: ["verify.plan", "verify.run", "execution.reopen", "workspace.update"] } }] }],
     status: { autonomous_issues: [{ issue_number: 7, attempts: 2, gate_hold: { reason: "Checks are running" } }] } };
   const [session] = taskOf(7, given).sessions, facts = Object.fromEntries(session.facts);
   assert.deepEqual([facts.Kind, facts.Branch, facts.Tokens, facts.Activity, facts["Last action"]],
     ["Bug fix", "work/7 · 2 ahead of develop", "12.3K in · 40 out", "Active 2 minutes ago", "status"]);
   assert.deepEqual(session.open, [["Blocked by", "Waits for #5"], ["Verification state", "Failed"], ["Merge waits for", "Checks are running"],
-    ["Still open", "User answer"], ["Tries", "2 automatic tries"]]);
+    ["Still open", "User answer"], ["What fixes it", "The agent runs the checks again. The agent goes on with the task"], ["Tries", "2 automatic tries"]]);
+  assert.deepEqual(session.progress, [["Now", "The parser reads both forms."], ["Next", "Run the import tests"]]);
+  given.works[0].works[0].execution_diagnosis.blocked_reason = null;
+  assert.equal(taskOf(7, given).sessions[0].open.some(([label]) => label === "What fixes it"), false, "nothing is broken, so nothing is to be fixed");
   assert.deepEqual(taskOf(7, sources({ windows: [window("a")] })).sessions[0].open, []);
   const standIn = by => Object.fromEntries(taskOf(7, sources({ windows: [window("a")], telemetry: { by_window: { a: by } } })).sessions[0].facts).Model;
   assert.equal(standIn({ model: "sol", substituted_for: "astra" }), "sol (instead of astra)");

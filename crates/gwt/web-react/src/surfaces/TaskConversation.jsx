@@ -23,6 +23,7 @@ const EMPTY_ACTIONS = Object.freeze({});
 const MARKS = { starting: "running", running: "running", waiting: "waiting", error: "error", interrupted: "error", stopped: "stopped", exited: "stopped", idle: "idle", ready: "idle" };
 const TABS = { conversation: "Conversation", terminal: "Terminal" };
 const NOTES = { decision: "Decided", handover: "Handed over", question: "Checking", resolved: "Answered", escalated: "Passed on for a decision", withdrawn: "Withdrawn",
+  disagreement: "Agents disagree", stalled: "Stuck", settled: "Settled",
   finding: "Found", blocked: "Blocked", notice: "Notice" };
 const STEP_KINDS = { shell: "Command", read: "Read", edit: "Change", search: "Search", web: "Web", agent: "Agent", other: "Step" };
 const STEP_STATES = { open: "Running", failed: "Failed", done: "" };
@@ -247,6 +248,20 @@ function Stop({ session, number, actions, onClose }) {
   );
 }
 
+// How far the agent is and what comes next, in its own words.
+function Progress({ session }) {
+  if (!session?.progress?.length) return null;
+  return <dl className="task-talk__progress" aria-label="How far it is">{session.progress.map(([label, value]) => (
+    <div key={label} data-progress={label}><dt>{label}</dt><dd title={value}>{value}</dd></div>))}</dl>;
+}
+
+// Agents that only repeat themselves need somebody who decides.
+function Stalled({ notes }) {
+  const stuck = notes.filter(note => note.kind === "stalled");
+  return stuck.length ? <p className="task-talk__stalled" role="status">Agents disagree about “{stuck[0].title || said(stuck[0].text)}”{stuck.length > 1 ? ` and ${stuck.length - 1} more` : ""}.
+    <small>Nothing new was said in two rounds, so it waits for a decision.</small></p> : null;
+}
+
 // How far the stop is, or who stopped it, and what can be done from there.
 function StopState({ stop, actions }) {
   const act = (id, label, options) => <button type="button" className="wizard-button is-compact" data-action={id} disabled={stop.busy} onClick={() => options ? actions.stop(options) : actions.putBack()}>{label}</button>;
@@ -423,12 +438,14 @@ export function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal,
           onClick={() => setStopping(selected.id)}>Stop…</button> : null}
       </header>
       <Glance view={view} actions={actions} />
+      {view.followUp ? null : <Progress session={selected} />}
       {view.stop && (view.stop.line || view.stop.busy || view.stop.error) ? <StopState stop={view.stop} actions={actions} /> : null}
       {selected?.running && stopping === selected.id ? <Stop key={selected.id} session={selected} number={view.number} actions={actions} onClose={() => setStopping(null)} /> : null}
       {view.sessions.length > 1 ? <div className="task-talk__agents" role="group" aria-label="Agents on this task">{view.sessions.map(session => (
         <button type="button" key={session.id} data-session={session.id} aria-pressed={session.id === selected.id} onClick={() => actions.select(session.id)}>
           <b>{session.name}</b>
           <Status session={session} /></button>))}</div> : null}
+      <Stalled notes={view.notes} />
       {selected?.reason ? <p className="task-talk__quiet" data-reason="">{selected.reason}</p> : null}
       <div className="task-talk__body">
         {view.tab === "terminal" ? <Terminal view={view} actions={actions} openTerminal={openTerminal} /> : <Conversation key={view.key} view={view} actions={actions} />}

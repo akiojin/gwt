@@ -2736,6 +2736,15 @@ pub struct ActiveWorkspaceWorkView {
     pub updated_at: String,
 }
 
+/// Two findings about a task that cannot both hold
+/// (multi-agent-discussion-mode FR-017).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct TaskDisagreement {
+    pub entry_id: String,
+    /// Two round trips without new evidence (FR-060).
+    pub stalled: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ActiveWorkItemView {
     /// Complete Issue association, independent of paginated Knowledge results.
@@ -4377,6 +4386,9 @@ pub enum BackendEvent {
         /// What waits for the user's answer about this task.
         #[serde(skip_serializing_if = "Option::is_none")]
         question: Option<Box<gwt_core::decision_queue::DecisionItem>>,
+        /// The ones of `entries` that opened a disagreement nobody has ended.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        disagreements: Vec<TaskDisagreement>,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },

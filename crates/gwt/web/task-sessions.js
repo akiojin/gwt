@@ -52,9 +52,27 @@ const QUIET_HOOKS = new Set(["", "ready", "self_healed", "waiting_for_first_hook
 const plain = value => starting(String(value || "").replaceAll("_", " ").trim());
 
 // What an agent's record still lacks: why its work is not finished.
-function openOf(sessionId, works, automatic) {
+// The place an agent works in, and its own work there.
+function workOf(sessionId, works) {
   const owns = work => work.agents?.some(agent => agent.session_id === sessionId);
-  const row = works.find(work => owns(work) || work.works?.some(owns)), child = row?.works?.find(owns);
+  const row = works.find(work => owns(work) || work.works?.some(owns));
+  return { row, child: row?.works?.find(owns) };
+}
+// How far the agent says it is, and what it does next.
+function progressOf(sessionId, works) {
+  const { row } = workOf(sessionId, works);
+  return [["Now", text(row?.progress_summary)], ["Next", text(row?.next_action)]].filter(([, value]) => value);
+}
+// What can be done about it, in the order gwt offers it. An operation without
+// words here says nothing to a person.
+const RECOVERIES = {
+  "gwt-execute": "The agent goes on with the task", "execution.continue": "The agent goes on with the task", "execution.reopen": "The agent goes on with the task",
+  "execution.adopt": "The agent that works here now takes the task over",
+  "execution.repair": "gwt repairs the record of this work", "execution.rebind": "gwt repairs the record of this work",
+  "verify.plan": "The agent runs the checks again", "verify.run": "The agent runs the checks again", relaunch: "Start the task again",
+};
+function openOf(sessionId, works, automatic) {
+  const { row, child } = workOf(sessionId, works);
   const diagnosis = child?.execution_diagnosis || {}, hooks = row?.managed_hook_health;
   const broken = ["stale", "host_unreachable", "corrupt"].includes(diagnosis.binding_state);
   return [["Blocked by", diagnosis.blocked_reason], ["Missing check", diagnosis.missing_verification],
@@ -64,6 +82,8 @@ function openOf(sessionId, works, automatic) {
     ["Repair", diagnosis.repair?.outcome && plain(diagnosis.repair.outcome)],
     ["Still open", (diagnosis.open_obligations || []).map(plain).join(", ")],
     ["Hooks", !QUIET_HOOKS.has(String(hooks?.status || "")) && [plain(hooks.status), ...(hooks.issues || [])].filter(Boolean).join(": ")],
+    ["What fixes it", diagnosis.blocked_reason || diagnosis.missing_verification || broken
+      ? [...new Set((diagnosis.available_recoveries || []).map(name => RECOVERIES[name]).filter(Boolean))].join(". ") : ""],
     ["Tries", automatic?.attempts > 1 && `${automatic.attempts} automatic tries`]].filter(([, value]) => value);
 }
 
@@ -118,7 +138,7 @@ export function taskOf(number, { projectKey, title = "", loneWindow = null, cata
       reason: text((status === "waiting" ? catalog.waitingDetails : catalog.haltDetails)?.[window.id]),
       launch: launch && { stage: launch.stage, failure: launch.failure ?? null },
       facts: factsOf({ measured: telemetry?.by_window?.[window.id], record, member, branch: window.branch, sessionId }),
-      open: openOf(sessionId, works, review ? null : automatic),
+      open: openOf(sessionId, works, review ? null : automatic), progress: progressOf(sessionId, works),
     } }];
   });
   let sessions = open.map(item => item.session).filter(Boolean);
@@ -162,7 +182,7 @@ export const questionFrom = queued => {
 
 const NOTED = { decision: "decision", handoff: "handover", question: "question", blocked: "blocked", impact: "finding" };
 
-export function notesOf(number, entries) {
+export function notesOf(number, entries, disagreements = []) {
   const owned = entry => (entry.related_owners || []).some(owner => String(owner).trim().replace(/^#/, "") === String(number));
   const byId = new Map(entries.map(entry => [entry.id, entry]));
   const rootOf = entry => {
@@ -173,9 +193,12 @@ export function notesOf(number, entries) {
   // A thread in which any post names the task is shown whole.
   const about = new Set(entries.filter(owned).map(entry => rootOf(entry).id));
   const threads = new Map();
+  // Agents that disagree: still open, or open and with nothing new to say.
+  const opened = new Map(entries.filter(entry => entry.discussion?.type === "open_disagreement").map(entry => [rootOf(entry).id, "settled"]));
+  for (const { entry_id: id, stalled } of disagreements) if (byId.has(id)) opened.set(rootOf(byId.get(id)).id, stalled ? "stalled" : "disagreement");
   for (const entry of entries) {
     const root = rootOf(entry);
-    if (NOTED[root.kind] && about.has(root.id)) threads.set(root.id, [...(threads.get(root.id) || []), entry]);
+    if ((NOTED[root.kind] || opened.has(root.id)) && about.has(root.id)) threads.set(root.id, [...(threads.get(root.id) || []), entry]);
   }
   // Closing a question is a post of its own, on the thread or beside it, and
   // says how it ended: resolved, escalated or withdrawn.
@@ -186,6 +209,6 @@ export function notesOf(number, entries) {
     const replies = posts.filter(entry => entry.id !== id);
     if (end && !replies.includes(end)) replies.push(end);
     replies.sort((left, right) => Date.parse(left.created_at) - Date.parse(right.created_at));
-    return { id, kind: end ? end.discussion.ending : NOTED[root.kind], title: text(root.title), ...said(root), replies: replies.map(said) };
+    return { id, kind: opened.get(id) ?? (end ? end.discussion.ending : NOTED[root.kind]), title: text(root.title), ...said(root), replies: replies.map(said) };
   });
 }
