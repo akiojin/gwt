@@ -60905,6 +60905,7 @@ mod tests {
                         met: true,
                         evidence: "PR #7".into(),
                         owner_approval: None,
+                        measured_by: None,
                         delivery: Some(crate::scheduler_settlement::ProvenDelivery {
                             pr_number: 7,
                             reviewed_sha: "aaa".into(),
@@ -60987,6 +60988,7 @@ mod tests {
                         met,
                         evidence: "PR #7".into(),
                         owner_approval: None,
+                        measured_by: None,
                         delivery: None,
                         handed_to: None,
                     }],

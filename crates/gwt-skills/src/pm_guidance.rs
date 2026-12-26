@@ -1336,8 +1336,11 @@ You own the backlog for its whole life, not just at creation.
   `owner_approval` in that same turn. Tag criteria about product intent or
   appearance that way when you write them.
   An untagged criterion also needs a passed independent review and passed
-  required CI of merged source, which gwtd reads itself; `(measurement)` and
-  the post-merge verification tags need only your certification. When the result
+  required CI of merged source, which gwtd reads itself. `(measurement)` and
+  the post-merge verification tags need a measurement: have someone take it,
+  then certify it with `measured_by` (the session, machine or role that
+  measured, never a personal name) and the measured result as evidence. Your
+  own reading of the code is no measurement. When the result
   lists `missing_evidence`, ask for the review of the merged PR with
   `scheduler.review_merged_evidence {issue_number, pr_number,
   reviewed_sha, evidence_revision}`, then settle again. If that review
