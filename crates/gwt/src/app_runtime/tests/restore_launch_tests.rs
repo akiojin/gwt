@@ -1700,6 +1700,109 @@ fn owner_restarts_restore_both_cohabiting_seats_under_their_reservations() {
     assert_eq!(restore_fixture_seats(&project, &sessions), holders);
 }
 
+/// agent-seat-and-conversation AC-008 (FR-018): two agents work in one
+/// worktree and one of them leaves. The other keeps running, and what nobody
+/// has committed yet stays where it is.
+#[test]
+fn one_of_two_cohabiting_agents_leaves_without_touching_the_other() {
+    use gwt::project_runtime::events::OwnerCommand;
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let project = temp.path().join("repo");
+    pane_control_tests::control_init_repo(&project);
+    let worktree = temp.path().join("shared");
+    let git = |directory: &Path, args: &[&str]| {
+        let output = gwt_core::process::hidden_command("git")
+            .args(args)
+            .current_dir(directory)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let path = worktree.to_str().unwrap();
+    git(
+        &project,
+        &["worktree", "add", "-q", "-b", "work/issue-42", path],
+    );
+    let runner = pane_control_tests::control_custom_agent();
+    persist_owner_fixture_agent(runner.command, runner.default_args);
+    let sessions = gwt_core::paths::gwt_sessions_dir();
+    resize_restore_fixture_roster(&project, &sessions, 2);
+    let seats = ["seat-a", "seat-b"];
+    for seat in seats {
+        let mut source = gwt_agent::Session::new(
+            &worktree,
+            "work/issue-42",
+            gwt_agent::AgentId::Custom("fixture".into()),
+        );
+        source.id = seat.into();
+        source.agent_name = Some(format!("Fixture {seat}"));
+        source.project_state_root = Some(project.clone());
+        source.agent_session_id = Some(format!("conversation-{seat}"));
+        source.linked_issue_number = Some(42);
+        source.restore_window_on_startup = true;
+        source.update_status(gwt_agent::AgentStatus::Stopped);
+        source.save(&sessions).unwrap();
+        assign_restore_fixture_seat(&project, &sessions, seat, seat, 42);
+    }
+    let windows = seats.map(|seat| (seat.to_string(), seat.to_string()));
+    let tab = restore_fixture_tab("tab-1", &project, &windows);
+    save_workspace_state(&workspace_state_path(&project), tab.workspace.persisted()).unwrap();
+
+    let owner = owner_fixture_block_on(production_owner_fixture(&project));
+    let [leaving, staying] = seats.map(|seat| {
+        let source = gwt_agent::Session::load(&sessions.join(format!("{seat}.toml"))).unwrap();
+        let receipt = owner_fixture_block_on(owner.command(OwnerCommand::RestoreSavedSession {
+            id: owner.pane_id(seat),
+            operation_id: format!("start-{seat}"),
+            source_session_id: seat.into(),
+            expected_source: Box::new(source),
+            origin: gwt_agent::SessionLaunchOrigin::AutomaticRestore,
+            cols: 80,
+            rows: 24,
+        }))
+        .unwrap();
+        let incarnation = receipt["incarnation"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("{seat} did not start: {receipt}"));
+        owner_fixture_block_on(owner.probe(&owner.pane_id(seat), incarnation)).unwrap()
+    });
+    let alive = |pane: &gwt::project_runtime::test_support::OwnerRuntimeProbe| {
+        gwt::process::host_process_start_time(pane.pty.process_id().unwrap()).is_some()
+    };
+    assert!(alive(&leaving) && alive(&staying));
+    fs::write(worktree.join("new.rs"), "from the one who stays").unwrap();
+    fs::write(worktree.join("staged.rs"), "ready to be committed").unwrap();
+    git(&worktree, &["add", "staged.rs"]);
+    let changes = git(&worktree, &["status", "--porcelain"]);
+    assert!(
+        changes.contains("new.rs") && changes.contains("staged.rs"),
+        "{changes}"
+    );
+
+    pane_control_tests::control_close(&owner, &leaving);
+
+    assert!(
+        !alive(&leaving),
+        "the one who leaves takes its process along"
+    );
+    assert!(alive(&staying));
+    let still = owner_fixture_block_on(owner.probe(&staying.id, staying.incarnation)).unwrap();
+    assert_eq!(still.pty.process_id(), staying.pty.process_id());
+    assert_eq!(git(&worktree, &["status", "--porcelain"]), changes);
+    assert_eq!(
+        fs::read_to_string(worktree.join("new.rs")).unwrap(),
+        "from the one who stays"
+    );
+    assert!(git(&project, &["worktree", "list", "--porcelain"]).contains("work/issue-42"));
+    assert!(restore_fixture_seats(&project, &sessions).contains_key("seat-b"));
+    owner_fixture_block_on(owner.shutdown());
+}
+
 /// Issue #4441 AC-3: a row the operator stopped with `issue.monitor.stop` does
 /// not come back as a restored window on the next startup.
 ///
