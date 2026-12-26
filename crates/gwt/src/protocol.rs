@@ -2157,6 +2157,9 @@ pub struct ProfileEntryView {
     pub is_active: bool,
     #[serde(default)]
     pub assigned_project_count: usize,
+    /// Names of those projects, as far as gwt still lists them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assigned_projects: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -8870,6 +8873,7 @@ mod tests {
                     is_default: true,
                     is_active: true,
                     assigned_project_count: 0,
+                    assigned_projects: Vec::new(),
                 }],
                 os_env: vec![ProfileEnvEntryView {
                     key: "PATH".to_string(),
