@@ -234,7 +234,7 @@ function taskConversationView(state) {
     tabs: readable && selected ? ["conversation", "terminal"] : [],
     sessions: task.sessions, selected,
     unreadable: Boolean(selected && unsupported(own)),
-    items,
+    items, notes: task.notes || [],
     loading: reads.slice(0, task.sessions.length).some(unread), theme: task.theme ?? null, stop: task.stop ?? null, answered: task.answered ?? null,
     errors: [...new Set(reads.map(read => read.error).filter(Boolean))],
     details: [...new Set(reads.filter(read => read.loaded && !["ready", "unsupported"].includes(read.conversation?.availability))

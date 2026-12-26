@@ -7,8 +7,8 @@ use std::collections::{HashMap, HashSet};
 
 use gwt_core::{
     coordination::{
-        AuthorKind, BoardDiscussionAct, BoardEntry, BoardEntryDraft, BoardEntryKind, BoardMention,
-        BoardMentionTargetKind,
+        AuthorKind, BoardDiscussionAct, BoardDiscussionStore, BoardEntry, BoardEntryDraft,
+        BoardEntryKind, BoardMention, BoardMentionTargetKind,
     },
     timestamp::UtcTimestamp,
 };
@@ -25,7 +25,7 @@ impl AppRuntime {
         request_id: u64,
         issue_number: u64,
     ) -> Vec<OutboundEvent> {
-        let reply = move |entries, question, error| {
+        let reply = move |entries, question, disagreements, error| {
             OutboundEvent::reply(
                 &client_id,
                 BackendEvent::TaskNotes {
@@ -33,6 +33,7 @@ impl AppRuntime {
                     issue_number,
                     entries,
                     question,
+                    disagreements,
                     error,
                 },
             )
@@ -59,13 +60,23 @@ impl AppRuntime {
                     None
                 }
             };
+            let disagreements = match gwt_core::coordination::load_discussion_store(&project_root) {
+                Ok(store) => open_disagreements(&store, &entries),
+                Err(failed) => {
+                    error.get_or_insert_with(|| failed.to_string());
+                    Vec::new()
+                }
+            };
             proxy.send(UserEvent::Dispatch(vec![worker_reply(
-                entries, question, error,
+                entries,
+                question,
+                disagreements,
+                error,
             )]));
         });
         match spawn {
             Ok(()) => Vec::new(),
-            Err(error) => vec![reply(Vec::new(), None, Some(error.to_string()))],
+            Err(error) => vec![reply(Vec::new(), None, Vec::new(), Some(error.to_string()))],
         }
     }
 
@@ -202,10 +213,24 @@ fn task_entries(entries: &[BoardEntry], issue_number: u64) -> Vec<BoardEntry> {
         .collect()
 }
 
+fn open_disagreements(
+    store: &BoardDiscussionStore,
+    entries: &[BoardEntry],
+) -> Vec<gwt::TaskDisagreement> {
+    store
+        .open_disagreements()
+        .filter(|item| entries.iter().any(|entry| entry.id == item.entry_id))
+        .map(|item| gwt::TaskDisagreement {
+            entry_id: item.entry_id.clone(),
+            stalled: item.is_stalled(),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gwt_core::coordination::{AuthorKind, BoardEntryKind, QuestionEnding};
+    use gwt_core::coordination::{AuthorKind, BoardEntryKind, DisagreementEnding, QuestionEnding};
 
     fn post(id: &str, owner: Option<&str>, parent: Option<&str>) -> BoardEntry {
         let mut entry = BoardEntry::new(
@@ -257,5 +282,48 @@ mod tests {
             ]
         );
         assert!(task_entries(&entries, 70).is_empty());
+    }
+
+    #[test]
+    fn a_task_names_its_disagreements_until_somebody_ends_them() {
+        let said = |id: &str, author: &str, parent: Option<&str>, act| {
+            let mut entry = post(id, Some("#7"), parent);
+            entry.author = author.into();
+            entry.discussion = act;
+            entry
+        };
+        let opening = |id| {
+            let act = BoardDiscussionAct::OpenDisagreement {
+                finding_ids: ["left".into(), "right".into()],
+            };
+            said(id, "a", None, Some(act))
+        };
+        let mut entries = vec![
+            opening("stuck"),
+            said("1", "b", Some("stuck"), None),
+            said("2", "a", Some("stuck"), None),
+            said("3", "b", Some("stuck"), None),
+            said("4", "a", Some("stuck"), None),
+            opening("fresh"),
+            opening("ended"),
+        ];
+        entries.push(said(
+            "end",
+            "b",
+            Some("ended"),
+            Some(BoardDiscussionAct::CloseDisagreement {
+                disagreement_id: "ended".into(),
+                ending: DisagreementEnding::Corrected,
+                evidence: vec!["the log".into()],
+            }),
+        ));
+        let store = BoardDiscussionStore::from_entries(&entries);
+        let mut found: Vec<_> = open_disagreements(&store, &entries)
+            .into_iter()
+            .map(|item| (item.entry_id, item.stalled))
+            .collect();
+        found.sort();
+        assert_eq!(found, [("fresh".into(), false), ("stuck".into(), true)]);
+        assert!(open_disagreements(&store, &[]).is_empty());
     }
 }

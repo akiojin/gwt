@@ -46,6 +46,9 @@ async function openProject(page: Page, path = "") {
           workspace();
           this.emit({ kind: "issue_monitor_inbox", items: [{ state: "merged", issue: { number: 8231, title: "Split the output panel into tabs", state: "open", labels: [], url: "https://github.com/example/repo/issues/8231" } }] });
         };
+        (window as any).__taskScreenProgress = () => this.emit({ kind: "active_work_projection", projection: { id: "p", active_works: [{ id: "w1", title: "work/8231", status_category: "active", status_text: "",
+          progress_summary: "Tabs open and close, and each keeps its scroll position.", next_action: "Add the keyboard, then run the whole browser test of the output panel on a phone and on a desktop.",
+          agents: [{ session_id: "session-mika" }], works: [{ id: "c1", agents: [{ session_id: "session-mika" }] }] }] } });
         (window as any).__taskScreenEmit = (event: object) => this.emit(event);
         (window as any).__taskScreenAgent = (change: object) => { Object.assign(agent, change); workspace(); };
         setTimeout(() => {
@@ -136,6 +139,25 @@ for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 
       await photo(page, info, "task-answered");
       expect((await sent(page)).filter(message => message.kind === "answer_decision")).toMatchObject([
         { id: APP_PROJECT_KEY, decision_id: "d1", answer: "1. Keep it until it is closed" }]);
+    });
+
+    test("says how far it is, and what its agents cannot settle", async ({ page }, info) => {
+      await page.addInitScript(() => {
+        const post = (id: string, author: string, minute: number, body: string, extra = {}) => ({ id, kind: "impact", title: "", body, author, author_kind: "agent",
+          related_owners: ["#8231"], created_at: `2026-12-25T01:1${minute}:00Z`, updated_at: `2026-12-25T01:1${minute}:00Z`, ...extra });
+        (window as any).__taskScreenNotes = { entries: [
+          post("d1", "Codex", 0, "The tabs cannot keep the old output and stay fast.", { title: "Keep the old output, or stay fast", discussion: { type: "open_disagreement", finding_ids: ["a", "b"] } }),
+          post("d2", "Claude Code", 1, "They can: the output is cut at 5,000 lines.", { parent_id: "d1" })], disagreements: [{ entry_id: "d1", stalled: true }] };
+      });
+      const screen = await openProject(page);
+      await chooseInNavigation(page, '[data-side-task="t1"]');
+      await page.evaluate(() => (window as any).__taskScreenProgress());
+      await expect(screen.locator("[data-progress=Now] dd")).toHaveText("Tabs open and close, and each keeps its scroll position.");
+      await expect(screen.locator("[data-progress=Next] dd")).toContainText("Add the keyboard");
+      await expect(screen.locator(".task-talk__stalled")).toContainText("Keep the old output, or stay fast");
+      await expect(screen.locator("[data-note=d1]")).toContainText("Stuck");
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+      await photo(page, info, "task-progress");
     });
 
     test("is stopped after its work is saved, or now, and says who stopped it", async ({ page }, info) => {
