@@ -589,6 +589,36 @@ test("Issue #5603 GitHub API read limit says why the queue waits, then clears", 
   await expect(failure).toBeHidden();
 });
 
+// issue-monitor-autonomous-mode FR-098 (3): a stop is taken back where the
+// screen says who still finishes, and by the switch itself.
+test("a stop of the queue is taken back while agents finish", async ({ page }, info) => {
+  const run = page.locator(".task-run");
+  const keep = run.getByRole("button", { name: "Keep running" });
+  const toggle = run.getByRole("switch", { name: "Run automatically" });
+  const sent = () => page.evaluate(() => (window as any).__queueMessages.filter((message: any) => message.kind === "set_project_autonomy"));
+  await reportPm(page, true);
+  await page.evaluate(() => (window as any).__queueStatus({ enabled: false, state: "idle", active_count: 2 }));
+  await expect(run.locator('[data-role="run-note"]')).toHaveText("Stopping. 2 agents finish their work first.");
+  await expect(toggle).toHaveAttribute("aria-checked", "false");
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(keep).toBeVisible();
+    const [bar, button] = [(await run.boundingBox())!, (await keep.boundingBox())!];
+    expect(button.x + button.width).toBeLessThanOrEqual(bar.x + bar.width);
+    if (width === 390) expect(button.height).toBeGreaterThanOrEqual(44);
+    const path = info.outputPath(`queue-stopping-${width}-${info.project.name}.png`);
+    await page.screenshot({ path });
+    await info.attach(`queue-stopping-${width}-${info.project.name}`, { path, contentType: "image/png" });
+  }
+  await keep.click();
+  await toggle.click();
+  expect(await sent()).toEqual(Array(2).fill({ kind: "set_project_autonomy", running: true }));
+  await reportPm(page, false);
+  await page.evaluate(() => (window as any).__queueStatus({ enabled: true, active_count: 2 }));
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
+  await expect(keep).toHaveCount(0);
+});
+
 test("Issue #5396 lazy preview retains DOM across unchanged list and detail replies", async ({ page }, info) => {
   const detail = page.locator(".knowledge-detail-pane");
   expect(await page.evaluate(() => (window as any).__queueMessages.filter((message: any) =>
@@ -645,7 +675,7 @@ test("Issue #7728 Settings stops and starts the project through the shared confi
   await project.getByRole("button", { name: "Stop…" }).click();
   await expect(dialog).toBeVisible();
   await expect(dialog).toContainText("New assignments and the Project Manager patrol stop now");
-  await expect(dialog).toContainText("A stop cannot be cancelled");
+  await expect(dialog).toContainText("Until then, Keep running takes the stop back");
   await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
   const path = info.outputPath(`project-stop-settings-${info.project.name}.png`);
   await page.screenshot({ path });
@@ -658,10 +688,12 @@ test("Issue #7728 Settings stops and starts the project through the shared confi
   await expect(dialog).toHaveCount(0);
   expect(await sent()).toEqual([{ kind: "set_project_autonomy", running: false }]);
 
-  // Stop pending is one-way; the project settles as Stopped once agents finish.
+  // Stop pending can be taken back; without that the project settles as Stopped
+  // once agents finish.
   await page.evaluate(event => { (window as any).__queueStatus({ enabled: false, active_count: 1 }); (window as any).__queueEvent(event); }, pm(true));
   await expect(state).toHaveText("Stop pending · 1 agent finishing");
-  await expect(project.getByRole("button")).toHaveCount(0);
+  await project.getByRole("button", { name: "Keep running" }).click();
+  expect((await sent()).at(-1)).toEqual({ kind: "set_project_autonomy", running: true });
   await page.evaluate(() => (window as any).__queueStatus({ enabled: false, active_count: 0 }));
   await expect(state).toHaveText("Stopped");
   await project.getByRole("button", { name: "Start" }).click();
