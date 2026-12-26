@@ -234,7 +234,14 @@ fn an_event_moved_away_by_recovery_is_in_the_history_once() {
     let project = Project::new();
     write_shard(&project.repo, "evt-main", "work-main");
     let linked = project.worktree("linked", "work/linked");
-    let line = |id| portable_line(id, "work-linked", "work/linked");
+    // Recovery moves only what gwt itself wrote, byte for byte.
+    let line = |id| {
+        let event = serde_json::from_str(&portable_line(id, "work-linked", "work/linked")).unwrap();
+        let bytes =
+            gwt_core::workspace_projection::canonical_workspace_work_event_bytes(&event, &linked)
+                .unwrap();
+        String::from_utf8(bytes).unwrap().trim_end().to_string()
+    };
     write_shard_line(&linked, "evt-read", &line("evt-read"));
     project.pass();
     write_shard_line(&linked, "evt-unread", &line("evt-unread"));
