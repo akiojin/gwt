@@ -1734,7 +1734,7 @@ pub fn inspect_startup_active_generation_ledgers(
     worktrees: &[PathBuf],
 ) -> StartupActiveGenerationScan {
     let mut scan = StartupActiveGenerationScan::default();
-    let bound = bind_worktrees(worktrees, &mut scan);
+    let (bound, _) = bind_worktrees(worktrees, &mut scan);
     inspect_owner_ledgers(&bound, &mut scan);
     scan
 }
@@ -1744,10 +1744,12 @@ pub fn inspect_startup_active_generation_ledgers(
 type BoundWorktrees =
     std::collections::BTreeMap<PathBuf, std::collections::BTreeMap<String, PathBuf>>;
 
+/// The files that rename bindings, as they were before they were read.
+type MovesStamps = std::collections::BTreeMap<PathBuf, Option<AuthorityFileStamp>>;
+
 /// What one project's last full pass listed.
 struct ListedWorktrees {
-    /// The file that renames bindings, as the pass read it.
-    moves: Option<AuthorityFileStamp>,
+    moves: MovesStamps,
     bound: std::sync::Arc<BoundWorktrees>,
     /// Bindings a generation named and no listed worktree had.
     absent: std::collections::BTreeSet<String>,
@@ -1774,20 +1776,24 @@ pub fn inspect_project_active_generation_ledgers(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     };
-    let trusted_root = crate::cli::trusted_store::trusted_dir_for_worktree(project_root)
-        .and_then(|directory| directory.parent().map(Path::to_path_buf));
-    let moves = trusted_root
-        .as_deref()
-        .and_then(|root| AuthorityFileStamp::read(relocation::moves_path(root)));
-    let known = trusted_root.as_ref().and_then(|root| {
-        let listings = listings();
-        let listed = listings.get(root).filter(|listed| {
-            listed.moves == moves
-                && now.saturating_duration_since(listed.listed_at) < RESTING_OWNER_INTERVAL
-        })?;
-        Some((std::sync::Arc::clone(&listed.bound), listed.absent.clone()))
-    });
-    if let Some((bound, absent)) = known {
+    // Keyed by the project itself: a workspace home is not a repository, so
+    // only its worktrees tell where the owners are kept.
+    let known = listings()
+        .get(project_root)
+        .filter(|listed| now.saturating_duration_since(listed.listed_at) < RESTING_OWNER_INTERVAL)
+        .map(|listed| {
+            (
+                std::sync::Arc::clone(&listed.bound),
+                listed.absent.clone(),
+                listed.moves.clone(),
+            )
+        })
+        .filter(|(_, _, moves)| {
+            moves
+                .iter()
+                .all(|(path, stamp)| AuthorityFileStamp::read(path.clone()) == *stamp)
+        });
+    if let Some((bound, absent, _)) = known {
         let mut scan = StartupActiveGenerationScan::default();
         let missing = inspect_owner_ledgers(&bound, &mut scan);
         if missing.is_subset(&absent)
@@ -1801,31 +1807,33 @@ pub fn inspect_project_active_generation_ledgers(
     }
     let listed = list();
     let mut scan = StartupActiveGenerationScan::default();
-    let bound = match &listed {
+    let (bound, moves) = match &listed {
         Some(worktrees) => bind_worktrees(worktrees, &mut scan),
         None => bind_worktrees(&[project_root.to_path_buf()], &mut scan),
     };
     let absent = inspect_owner_ledgers(&bound, &mut scan);
-    if let Some(root) = trusted_root {
-        if listed.is_some() {
-            listings().insert(
-                root,
-                ListedWorktrees {
-                    moves,
-                    bound: std::sync::Arc::new(bound),
-                    absent,
-                    listed_at: now,
-                },
-            );
-        } else {
-            listings().remove(&root);
-        }
+    if listed.is_some() {
+        listings().insert(
+            project_root.to_path_buf(),
+            ListedWorktrees {
+                moves,
+                bound: std::sync::Arc::new(bound),
+                absent,
+                listed_at: now,
+            },
+        );
+    } else {
+        listings().remove(project_root);
     }
     scan
 }
 
-fn bind_worktrees(worktrees: &[PathBuf], scan: &mut StartupActiveGenerationScan) -> BoundWorktrees {
+fn bind_worktrees(
+    worktrees: &[PathBuf],
+    scan: &mut StartupActiveGenerationScan,
+) -> (BoundWorktrees, MovesStamps) {
     let mut worktrees_by_owner_root = BoundWorktrees::new();
+    let mut moves_stamps = MovesStamps::new();
     // The worktrees of a repository share one trusted root.
     let mut moves_by_root = std::collections::BTreeMap::new();
 
@@ -1858,7 +1866,11 @@ fn bind_worktrees(worktrees: &[PathBuf], scan: &mut StartupActiveGenerationScan)
         let owners_root = trusted_root.join("execution-owners");
         let moves = moves_by_root
             .entry(trusted_root.to_path_buf())
-            .or_insert_with(|| relocation::read_moves(trusted_root));
+            .or_insert_with(|| {
+                let path = relocation::moves_path(trusted_root);
+                moves_stamps.insert(path.clone(), AuthorityFileStamp::read(path));
+                relocation::read_moves(trusted_root)
+            });
         let binding = match moves {
             Ok(moves) => relocation::binding_among(moves, &canonical).map_err(|e| e.to_string()),
             Err(error) => Err(error.to_string()),
@@ -1882,7 +1894,7 @@ fn bind_worktrees(worktrees: &[PathBuf], scan: &mut StartupActiveGenerationScan)
             }
         }
     }
-    worktrees_by_owner_root
+    (worktrees_by_owner_root, moves_stamps)
 }
 
 /// Look at every owner once, and return the bindings that `bound` has no
@@ -23545,11 +23557,17 @@ mod tests {
         let _session_env = unset_live_session_env();
         let temp = tempfile::tempdir().unwrap();
         let root = dunce::canonicalize(temp.path()).unwrap();
-        let main = root.join("main");
-        fs::create_dir(&main).unwrap();
-        crate::cli::trusted_store::init_git_repo_with_origin(&main);
+        let source = root.join("source");
+        fs::create_dir(&source).unwrap();
+        crate::cli::trusted_store::init_git_repo_with_origin(&source);
+        // A workspace home: a folder that is no repository itself and holds
+        // the bare one and the worktrees side by side.
+        let project = root.join("project");
+        fs::create_dir(&project).unwrap();
+        fs::rename(source.join(".git"), project.join("project.git")).unwrap();
+        let bare = project.join("project.git");
         let git = |args: &[&str]| {
-            let status = gwt_core::test_support::fixture_git_command(&main)
+            let status = gwt_core::test_support::fixture_git_command(&bare)
                 .args(args)
                 .status()
                 .unwrap();
@@ -23563,9 +23581,9 @@ mod tests {
         let listings = std::cell::Cell::new(0);
         let pass = |minute: u64| {
             let now = started + std::time::Duration::from_secs(60 * minute);
-            let scan = inspect_project_active_generation_ledgers(&main, now, || {
+            let scan = inspect_project_active_generation_ledgers(&project, now, || {
                 listings.set(listings.get() + 1);
-                crate::worktree_inventory::worktree_paths(&main).ok()
+                crate::worktree_inventory::worktree_paths(&project).ok()
             });
             scan.candidates
                 .iter()
@@ -23573,14 +23591,15 @@ mod tests {
                 .collect::<Vec<_>>()
         };
 
-        let first = root.join("first");
+        git(&["config", "core.bare", "true"]);
+        let first = project.join("first");
         git(&["worktree", "add", "-q", "-b", "first", "../first"]);
         startup_reaper_active_fixture(&first, owner(1), "listing-first");
         assert_eq!(pass(0), std::slice::from_ref(&first));
         assert_eq!(pass(1), std::slice::from_ref(&first));
         assert_eq!(listings.get(), 1, "the first listing still answers");
 
-        let second = root.join("second");
+        let second = project.join("second");
         git(&["worktree", "add", "-q", "-b", "second", "../second"]);
         assert_eq!(pass(2), std::slice::from_ref(&first));
         assert_eq!(listings.get(), 1, "no ledger names the new worktree yet");
