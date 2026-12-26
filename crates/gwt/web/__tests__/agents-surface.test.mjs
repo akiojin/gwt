@@ -408,7 +408,7 @@ test("Issue #4777 AC-HO1/AC-HO2: Past names its project and separates another re
   f.flush();
   assert.equal(panel.querySelector("[data-history-scope]").textContent, "Project Alpha · acme/alpha");
   assert.equal(f.surface.element.querySelector(".agent-history [data-history-scope]").textContent, "Project Alpha · acme/alpha");
-  assert.equal(panel.querySelector('td[data-label="Issues"]').textContent, "#4000, #4000 (another repository)");
+  assert.equal(panel.querySelector('td[data-label="Tasks"]').textContent, "#4000, #4000 (another repository)");
 });
 
 test("Past keeps a contributor row across updates and releases the panel contents on disposal", async () => {

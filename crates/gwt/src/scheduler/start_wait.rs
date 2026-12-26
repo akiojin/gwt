@@ -364,12 +364,12 @@ impl SchedulerState {
         if !self.config.enabled {
             waits.push(IssueStartWait::new(
                 Code::AutoStartStopped,
-                "Issues are not started automatically, because it is turned off.",
+                "Tasks do not start by themselves, because Run automatically is off.",
             ));
         } else if !self.gui_connected {
             waits.push(IssueStartWait::new(
                 Code::WindowClosed,
-                "Open the project window to start issues.",
+                "Open the project to start tasks.",
             ));
         }
         if !self.has_launch_profile() {
@@ -394,7 +394,7 @@ impl SchedulerState {
             waits.push(
                 IssueStartWait::new(
                     Code::GithubLimit,
-                    "GitHub's request limit is reached. Issues start again when it resets.",
+                    "GitHub's request limit is reached. Tasks start again when it resets.",
                 )
                 .until(Some(until.to_rfc3339_seconds())),
             );
@@ -402,13 +402,13 @@ impl SchedulerState {
         if self.update_drain().is_some() {
             waits.push(IssueStartWait::new(
                 Code::UpdatePending,
-                "gwt is about to update. Issues start again after it.",
+                "gwt is about to update. Tasks start again after it.",
             ));
         }
         if self.agent_capacity.memory_critical && self.agent_capacity.is_fresh() {
             waits.push(IssueStartWait::new(
                 Code::MemoryLow,
-                "This computer is running out of memory. Issues start again when it has more.",
+                "This computer is running out of memory. Tasks start again when it has more.",
             ));
         }
         if let Some(hold) = self.provider_quota_hold_at(now) {

@@ -201,7 +201,7 @@ test("the other computers, one that cannot be read and a failed exchange are all
   const { host, sent, text, answer } = ownComputers();
   await answer({ ...ON, waiting: 1, computers: [{ name: "laptop", changed_at: "2026-12-25T01:10:00Z", requests: 1, work: 2 }],
     unreadable: [{ machine: "m-2", reason: "made by another version of gwt" }] });
-  assert.match(text(), /laptop1 request · 2 working on Issues · last change/);
+  assert.match(text(), /laptop1 request · 2 working on tasks · last change/);
   assert.match(text(), /cannot be readmade by another version/);
   assert.match(text(), /1 change asked of another computer/);
   assert.doesNotMatch(text(), /No other computer yet/);

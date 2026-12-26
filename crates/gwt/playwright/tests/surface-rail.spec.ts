@@ -152,7 +152,7 @@ test.describe("Surface rail", () => {
       expect(box.height, `strip stays on one line at ${width}px`).toBeLessThan(box.line * 2);
       await expect(page.locator("#op-strip-idle")).toBeHidden();
     }
-    await expect(page.locator("#op-strip-issue-monitor")).toHaveAttribute("title", /starts agents on queued Issues automatically/);
+    await expect(page.locator("#op-strip-issue-monitor")).toHaveAttribute("title", /starts agents on queued tasks automatically/);
     await expect(page.locator(".op-status-strip__cell--error .op-status-strip__label")).toHaveText("Agent errors");
     await page.setViewportSize({ width: 1278, height: 900 });
     const load = page.locator("#op-strip-runtime-health-value");

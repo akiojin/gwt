@@ -332,14 +332,14 @@ fn scan_went_on(text: &str) -> bool {
 
 fn failure_message(text: &str) -> String {
     let problem = if text.starts_with("Issues scan stalled") {
-        "The Issues scan stalled."
+        "The scheduler's scan stalled."
     } else if text.to_ascii_lowercase().contains("scan failed") {
-        "The Issues scan failed."
+        "The scheduler's scan failed."
     } else {
-        "An Issues request failed."
+        "A request to the scheduler failed."
     };
     format!(
-        "{problem} Issue information may be out of date. Check Issues before starting more work."
+        "{problem} The tasks may be out of date. Check Tasks before starting more work."
     )
 }
 

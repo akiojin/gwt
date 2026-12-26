@@ -640,7 +640,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     if (result.kind === "project_opened") showNotice(result);
     else if (result.kind === "orphan_daemon_result") showError(result.message);
     else if (result.kind === "issue_monitor_toast") {
-      showError("An Issues request failed. Issue information may be out of date. Open the project and check Issues.");
+      showError("A request to the scheduler failed. The tasks may be out of date. Open the project and check Tasks.");
     } else if (/not a git repository/i.test(result.message)) {
       showError("Home could not open this folder. It is not a Git repository. Choose a folder containing a Git repository.");
     } else {

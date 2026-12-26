@@ -211,7 +211,7 @@ test("Issue #5287: a failed Issue renderer displays and reports the cause, then 
   failRow = true;
   assert.throws(() => surface.applyKnowledgeReceiveEvent({ kind: "knowledge_entries", id: "win-1", knowledge_kind: "issue",
     request_id: load.request_id, entries: [knowledgeEntry(1, "queued")], refresh_enabled: true }), /Issue card renderer failed/);
-  assert.match(body.querySelector('.knowledge-list .knowledge-notification-badge')?.textContent || "", /Issue rendering failed.*Details/);
+  assert.match(body.querySelector('.knowledge-list .knowledge-notification-badge')?.textContent || "", /The task could not be drawn.*Details/);
   assert.doesNotMatch(body.textContent, /Issue card renderer failed/);
   assert.ok(sent.some(event => event.kind === "report_knowledge_error" && event.stage === "render" &&
     event.message === "Issue card renderer failed"));
@@ -240,7 +240,7 @@ for (const stage of ["load", "render"]) {
         detail: { number: 5287, title: "Detail", state: "open", labels: [],
           sections: [{ title: "Description", body: "Markdown" }], related_works: [] } }), /detail specs failed/);
     }
-    assert.match(body.querySelector('.knowledge-detail-pane .knowledge-notification-badge')?.textContent || "", /Issue .* failed.*Details/);
+    assert.match(body.querySelector('.knowledge-detail-pane .knowledge-notification-badge')?.textContent || "", /The task could not be .*Details/);
     assert.doesNotMatch(body.querySelector(".knowledge-detail-pane").textContent, /detail .* failed/);
     assert.ok(reports.some(report => report.key === `issue-window:win-1:${stage}` && report.message.includes("detail")));
     body.querySelector('.knowledge-detail-pane .knowledge-notification-badge').click();
@@ -264,7 +264,7 @@ test("Issue #5287: a body React cannot draw says so in its place, and the next a
   read({ body_tree: [{ type: "paragraph", children: "not a list" }] });
   await new Promise(resolve => setTimeout(resolve));
   const pane = body.querySelector(".knowledge-detail-pane");
-  assert.match(pane.textContent, /^Issue rendering failed · Details$/);
+  assert.match(pane.textContent, /^The task could not be drawn · Details$/);
   assert.ok(reports.some(report => report.key === "issue-window:win-1:render" && /map is not a function/.test(report.message)));
   assert.equal(sent.filter(message => message.kind === "report_knowledge_error" && message.stage === "render").length, 1);
   read({ body: "Readable again" });
@@ -793,7 +793,7 @@ test("Issue #3620: capacity details open in the center without generating passiv
   await new Promise(resolve => setTimeout(resolve));
   body.querySelector(".knowledge-monitor-capacity-badge").click();
   assert.deepEqual(opened, ["issue-monitor:capacity"]);
-  assert.match(notices[0].details, /0 monitor workers.*4 implementation agents.*5 total including PM/);
+  assert.match(notices[0].details, /0 agents for tasks.*4 implementation agents.*5 total including PM/);
   assert.match(notices[0].details, /Machine budget: 6.*Machine live: 5.*This project: 3.*PM: 1.*Other projects: 2/);
   assert.match(notices[0].details, /GUI CPU reserved: 0\.375 cores/);
   assert.match(notices[0].details, /CPU: 6.*limiting.*GUI CPU reserved/);
@@ -816,9 +816,9 @@ test("Issue #3620: capacity badges follow confirmed manual and automatic limits"
   assert.equal(notices.length, noticeCount, "the request fits the machine worker recommendation of five");
   surface.applySchedulerStatus({ ...sharedManual,
     agent_capacity: { ...sharedManual.agent_capacity, measurement_complete: false } });
-  assert.equal(badge().textContent, "Capacity pending · Details", "Manual remains configured when the project receives fewer workers");
+  assert.equal(badge().textContent, "Measuring the limit · Details", "Manual remains configured when the project receives fewer workers");
   assert.equal(notices.at(-1).level, "info");
-  assert.match(notices.at(-1).message, /Capacity pending.*Manual limit 5.*no action needed/);
+  assert.match(notices.at(-1).message, /Your limit of 5 stays; no action needed/);
   surface.applySchedulerStatus(capacityStatus());
   surface.applySchedulerStatus({ max_active_agents: 3, max_active_agents_override: null });
   assert.equal(badge(), null, "omitted capacity cannot retain a stale badge");
@@ -836,14 +836,14 @@ test("Issue #5284: capacity uses one keyed notice with unique center-only diagno
     ] };
   surface.applySchedulerStatus(status);
   const badge = body.querySelector(".knowledge-monitor-capacity-badge");
-  assert.equal(badge.textContent, "Capacity pending · Details");
+  assert.equal(badge.textContent, "Measuring the limit · Details");
   assert.doesNotMatch(body.textContent, /inventory_complete|own_pm|child_identity|\/Users\//);
   assert.equal(body.querySelector(".knowledge-monitor-capacity-warning"), null);
   assert.equal(body.querySelector(".knowledge-monitor-capacity"), null);
   assert.equal(notices.length, 1);
   assert.equal(notices[0].key, "issue-monitor:capacity");
   assert.equal(notices[0].level, "info");
-  assert.match(notices[0].message, /Capacity pending.*manual limit 9.*no action needed/i);
+  assert.match(notices[0].message, /Your limit of 9 stays; no action needed/);
   assert.match(notices[0].details, /Machine budget: unknown[\s\S]*Disk: unknown/);
   assert.ok(notices[0].details.includes("/Users/example/target"));
   assert.equal(notices[0].details.split(diskReason).length - 1, 1);
@@ -854,12 +854,12 @@ test("Issue #5284: capacity uses one keyed notice with unique center-only diagno
   assert.equal(opened.at(-1), "issue-monitor:capacity");
   surface.applySchedulerStatus({ ...status, max_active_agents_override: null, max_active_agents: 9 });
   assert.equal(notices.at(-1).level, "info");
-  assert.match(notices.at(-1).message, /Auto limit 9 retained/);
+  assert.match(notices.at(-1).message, /automatic limit of 9 stays/);
   surface.applySchedulerStatus({ ...status, max_active_agents_override: null, max_active_agents: 0 });
   assert.equal(badge.dataset.tone, "warning");
   assert.equal(notices.at(-1).key, notices[0].key);
   assert.equal(notices.at(-1).level, "warn");
-  assert.match(notices.at(-1).message, /Wait or set Max active manually/);
+  assert.match(notices.at(-1).message, /Wait, or set Max active yourself/);
 });
 
 test("Issue #3620: the Operator strip preserves a zero effective worker cap", () => {
@@ -1032,7 +1032,7 @@ test("FR-017: Issue window load errors report to the center without a red status
   assert.equal(body.querySelector(".knowledge-status"), null, "no red band");
   assert.doesNotMatch(body.querySelector(".tasks-screen").textContent, /github_rate_limited/, "and no error text in the surface");
   assert.deepEqual(spies.reported, [
-    { key: "issue-window:win-1:load", title: "Issue window", message: "gh issue list: github_rate_limited (resets 09:30Z)" },
+    { key: "issue-window:win-1:load", title: "Tasks", message: "gh issue list: github_rate_limited (resets 09:30Z)" },
   ]);
 
   // A successful reload resolves the window's error automatically.
@@ -1094,7 +1094,7 @@ test("A fleet outage is shown even while a per-issue error occupies the error li
   t.after(() => removed.surface.clearKnowledgeBridgeState("win-1"));
   removed.surface.applySchedulerStatus({ enabled: true, state: "error", queue_len: 9, agent_blackout: "no agent for 1800s" });
   removed.body.querySelector('[data-action="monitor-diagnostics"]').click();
-  assert.deepEqual(spies.reported.at(-1), { key: "issue-monitor:agent_blackout", title: "Issues", message: "no agent for 1800s", details: undefined },
+  assert.deepEqual(spies.reported.at(-1), { key: "issue-monitor:agent_blackout", title: "Scheduler", message: "no agent for 1800s", details: undefined },
     "a person who removed gwt's row can still read it");
 });
 
@@ -1125,7 +1125,7 @@ test("A failed task offers a requeue that returns it to the queue without launch
   for (const number of [3628, 3629, 3632]) {
     const requeue = openTask(page, number).querySelector('[data-action="requeue-issue"]');
     assert.ok(requeue, `#${number}, which waits outside the queue, must offer the recovery`);
-    assert.equal(requeue.getAttribute("aria-label"), `Return to the queue Issue #${number}`,
+    assert.equal(requeue.getAttribute("aria-label"), `Return to the queue task #${number}`,
       "the control must say it requeues rather than launches");
     requeue.click();
     assert.deepEqual(sent.at(-1), { kind: "issue_monitor_requeue", issue_number: number });
@@ -1223,17 +1223,17 @@ test("Issue #4499 queue receipts show accepted changes and exact server refusal 
   assert.deepEqual(sent.at(-1), {kind:"issue_monitor_queue_push",issue_numbers:[1]});
   surface.applySchedulerQueueResult({ kind:"issue_monitor_queue_result", operation:"push", issue_numbers:[1],
     error:"Queue change rejected: queue is unavailable" });
-  assert.match(body.querySelector(".issue-queue-feedback").textContent, /Issue #1.*Queue change rejected: queue is unavailable/);
+  assert.match(body.querySelector(".issue-queue-feedback").textContent, /Task #1.*Queue change rejected: queue is unavailable/);
   assert.ok(body.querySelector('[data-group="backlog"][data-issue-number="1"]'));
   surface.applySchedulerQueueResult({ kind:"issue_monitor_queue_result", operation:"push", issue_numbers:[1], error:null });
-  assert.match(body.querySelector(".issue-queue-feedback").textContent, /Issue #1.*added to.*queue/i);
+  assert.match(body.querySelector(".issue-queue-feedback").textContent, /Task #1.*added to.*queue/i);
   assert.ok(body.querySelector('[data-group="backlog"][data-issue-number="1"]'), "the receipt does not invent membership");
   surface.applySchedulerStatus({terminal_queue:[{number:1,queued_by:"operator"}]});
   setFilter(body, "waiting");
   assert.ok(body.querySelector('[data-group="queued"][data-issue-number="1"]'));
   assert.match(body.querySelector(".issue-queue-feedback").textContent, /added to.*queue/i, "projection updates retain the result");
   surface.applySchedulerQueueResult({ kind:"issue_monitor_queue_result", operation:"remove", issue_numbers:[1], error:null });
-  assert.match(body.querySelector(".issue-queue-feedback").textContent, /Issue #1.*removed from.*queue/i);
+  assert.match(body.querySelector(".issue-queue-feedback").textContent, /Task #1.*removed from.*queue/i);
 });
 
 test("terminal queue broadcasts control membership and confirmed order", async (t) => {

@@ -23,7 +23,7 @@ export function connectionText({ last_success: success, last_error: error }) {
 }
 
 export function computerText({ requests, work, changed_at: changed }) {
-  return `${plural(requests, "request")} · ${work} working on Issues · last change ${when(changed)}`;
+  return `${plural(requests, "request")} · ${work} working on tasks · last change ${when(changed)}`;
 }
 
 function Connected({ view, pending, actions }) {
