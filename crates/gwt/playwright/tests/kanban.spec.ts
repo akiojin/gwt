@@ -32,7 +32,7 @@ test("Issue #6211: repository labels never widen a row, and settings offer none"
   await surface.locator('[data-action="monitor-settings"]').click();
   const settings = page.locator('.workspace-window[data-preset="settings"]');
   const issues = settings.locator('[data-settings-panel="issues"]');
-  await expect(issues.getByRole("switch", { name: "Autonomous", exact: true })).toBeVisible();
+  await expect(issues.getByRole("switch", { name: "Work without asking", exact: true })).toBeVisible();
   // Labels describe an Issue; the Project Manager decides what starts.
   await expect(issues).not.toContainText(/labels/i);
   await page.screenshot({ path: info.outputPath(`repository-labels-${theme}.png`) });
@@ -55,7 +55,7 @@ test("Issue #3165: Open Issues is pointer and keyboard navigation only", async (
   await expect(issues).toHaveCount(1);
   const monitor = page.locator("#op-strip-issue-monitor");
   await expect(monitor).toHaveAccessibleName("Open Issues: Off");
-  await expect(monitor).toHaveAttribute("title", "Open Issues | Auto-run: Off | Auto-run starts agents on queued Issues automatically.");
+  await expect(monitor).toHaveAttribute("title", "Open Issues | Run automatically: Off | While it is on, tasks start in the PM's order as places open.");
   const messageCursor = await page.evaluate(() => window.__knowledgeLoadMessages.length);
   for (const activation of ["click", "Enter", "Space"]) {
     await chooseInNavigation(page, '.project-screens [data-surface="settings"]');
@@ -89,7 +89,7 @@ test("Issue #3165: Open Issues is pointer and keyboard navigation only", async (
   expect(errors, "zero console/page errors").toEqual([]);
 });
 
-test("Issue #3165: missing settings are explained and Issues follows the project start", async ({ page }, info) => {
+test("Issue #3165: a project without saved settings asks for none, and Issues follows the project start", async ({ page }, info) => {
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
   page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
@@ -100,20 +100,18 @@ test("Issue #3165: missing settings are explained and Issues follows the project
   await page.goto(base ? new URL("/p/0123456789abcdef", base).href : APP_URL);
   await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
   const surface = page.locator(".surface-knowledge");
-  const guidance = surface.locator(".task-run__setup");
+  const limit = surface.locator('[data-action="monitor-settings"]');
   const run = surface.getByRole("switch", { name: "Run automatically", exact: true });
   // Observe the bootstrap status before injecting scenario status, so a late
-  // initial saved-profile reply cannot overwrite the missing-settings state.
+  // initial saved-profile reply cannot overwrite the state without one.
   await expect(surface.locator('[data-action="monitor-settings"]')).toHaveAttribute("title", /Saved: codex \/ host/);
-  await expect(guidance).toBeHidden();
   const status = { enabled: false, state: "disabled", active_count: 0, queue_len: 3, max_active_agents: 2 };
   for (const source of ["default", "last_settings"]) {
     await page.evaluate(status => window.__issueBridgeFixtureSocket.emit({ kind: "issue_monitor_status", status }),
       { ...status, launch_profile_source: source });
-    await expect(guidance).toBeVisible();
-    await expect(guidance).toHaveAttribute("role", "status");
-    await expect(guidance).toHaveText(
-      "No agent settings are saved yet. Save them in Settings, then turn this on.");
+    // Nothing has to be saved first: the switch starts with the accounts.
+    await expect(limit).toHaveAttribute("title", /^Tasks start with your accounts/);
+    await expect(surface.locator(".task-run")).not.toContainText("settings");
   }
   // Issue #7728 AC-2: the switch is the one stop/start of the project, so it
   // reads both the queue and the Project Manager.
@@ -125,13 +123,11 @@ test("Issue #3165: missing settings are explained and Issues follows the project
   await info.attach(`monitor-setup-${theme}`, { body: await surface.screenshot(), contentType: "image/png" });
   await page.evaluate(status => window.__issueBridgeFixtureSocket.emit({ kind: "issue_monitor_status", status }),
     { ...status, launch_profile_source: "saved" });
-  await expect(guidance).toBeHidden();
   await expect(run).toHaveAttribute("aria-checked", "false");
   await page.evaluate(status => window.__issueBridgeFixtureSocket.emit({ kind: "issue_monitor_status", status }),
     { ...status, launch_profile_source: "saved", enabled: true, state: "idle" });
   await pm(false);
   await expect(run).toHaveAttribute("aria-checked", "true");
-  await expect(guidance).toBeHidden();
   await info.attach(`monitor-saved-start-${theme}`, { body: await surface.screenshot(), contentType: "image/png" });
   expect(errors, "zero console/page errors").toEqual([]);
 });

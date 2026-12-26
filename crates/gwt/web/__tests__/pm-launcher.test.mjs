@@ -189,7 +189,7 @@ test("#3812 AC-5: paused autonomy remains separate from PM residency", () => {
   update({ windows: [] });
   assert.equal(entry.dataset.pmState, "absent");
   assert.equal(entry.dataset.pmPaused, "true");
-  assert.match(entry.title, /autonomous loop paused/i);
+  assert.match(entry.title, /patrol paused/i);
   assert.equal(entry.textContent, "PM: Not running", "the state is written, not only colored");
 
   update({ windows: [{ id: "pm", is_pm: true, status: "running" }] });
@@ -198,7 +198,7 @@ test("#3812 AC-5: paused autonomy remains separate from PM residency", () => {
   setPaused(false);
   assert.equal(entry.dataset.pmState, "running");
   assert.equal(entry.dataset.pmPaused, "false");
-  assert.doesNotMatch(entry.title, /autonomous loop paused/i);
+  assert.doesNotMatch(entry.title, /patrol paused/i);
   // Issue #8511: once pm_status arrives it decides running, like Agents does.
   setStatus({ project_key: "p", available: true, paused: false, auto_start: true, loop_interval_secs: 60, is_running: false });
   assert.equal(entry.dataset.pmState, "stopped", "a running pane with a stopped PM is not shown as running");

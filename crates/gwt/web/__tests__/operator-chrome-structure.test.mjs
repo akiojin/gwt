@@ -3102,7 +3102,7 @@ test("Status strip stays on one line, ellipsizes long values and hides secondary
   for (const id of ["op-strip-idle", "op-strip-branches", "op-strip-clock"]) {
     assert.ok(document.getElementById(id).closest(".op-status-strip__cell").classList.contains("op-status-strip__cell--secondary"), id);
   }
-  assert.match(document.getElementById("op-strip-issue-monitor").getAttribute("title"), /starts agents on queued Issues automatically/);
+  assert.match(document.getElementById("op-strip-issue-monitor").getAttribute("title"), /tasks start in the PM's order/);
 });
 
 test("a failed attachment's message wraps instead of being cut off", () => {

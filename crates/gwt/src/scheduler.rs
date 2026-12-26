@@ -19389,9 +19389,9 @@ impl SchedulerState {
     }
 
     /// Whether the user's next Start turns autonomous mode on: it was never
-    /// set in this project, and the project is ready to start.
+    /// set in this project.
     pub fn start_turns_automatic_on(&self) -> bool {
-        !self.autonomous_mode && !self.autonomous_mode_set && self.has_launch_profile()
+        !self.autonomous_mode && !self.autonomous_mode_set
     }
 
     fn capture_legacy_update_drain_origin(&mut self, automatic: bool) {

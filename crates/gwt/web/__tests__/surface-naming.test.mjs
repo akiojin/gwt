@@ -24,7 +24,7 @@ const appSource = readFileSync(resolve(here, "../app.js"), "utf8");
 
 test("the status strip uses the Issues label and navigation name", () => {
   const { document } = operatorPage();
-  assert.equal(document.querySelector('[aria-label="Open Issues: Off"] .op-status-strip__label').textContent, "Auto-run");
+  assert.equal(document.querySelector('[aria-label="Open Issues: Off"] .op-status-strip__label').textContent, "Run automatically");
 });
 
 function presetRoleLabels() {

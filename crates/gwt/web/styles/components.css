@@ -1125,7 +1125,7 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 .task-run__text b { font-weight: 600; }
 .task-run__text span { color: var(--color-text-muted); font-size: var(--type-xs); line-height: 1.6; }
 .task-run__note { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--space-3); font-size: var(--type-xs); }
-.task-run__text :is([data-held], [data-stopped], .task-run__setup) { color: var(--color-state-needs-input); }
+.task-run__text :is([data-held], [data-stopped]) { color: var(--color-state-needs-input); }
 
 .task-run__counts {
   display: flex;
@@ -2211,7 +2211,7 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   flex-shrink: 1;
 }
 
-/* Keep Load units visible until the Auto-run card needs the space. */
+/* Keep Load units visible until the "Run automatically" card needs the space. */
 @container status-strip (max-width: 1000px) {
   .op-status-strip__cell--runtime-health {
     flex-shrink: 1;

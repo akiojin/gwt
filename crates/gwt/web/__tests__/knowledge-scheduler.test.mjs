@@ -106,7 +106,7 @@ const reasonOf = row => row.querySelector('[data-key="reason"]')?.textContent;
 const running = () => ({ autonomy: { monitor_enabled: true, pm_paused: false, active_agents: 0 } });
 
 // SPEC #5016 AC-HS1: the strip reads only the derived operator summary, which the
-// app feeds from the Issues model. Return its Auto-run cell.
+// app feeds from the Issues model. Return its "Run automatically" cell.
 async function stripFromDerivedSummary(t, document, monitorModel) {
   const { createProjectPageMetadata } = await import("../project-page-metadata.js");
   const operator = createProjectPageMetadata({ project: false, send() {},
@@ -120,23 +120,17 @@ async function stripFromDerivedSummary(t, document, monitorModel) {
   return document.getElementById("op-strip-issue-monitor");
 }
 
-test("Issue #3165: missing saved settings explain why nothing has started", async (t) => {
+test("a project without a saved launch list asks for no settings before it runs", async (t) => {
   const { body, surface } = await makeFixture();
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));
-  const guidance = () => body.querySelector(".task-run__setup");
-  assert.equal(guidance(), null, "unknown profile status makes no launch claim");
-  const status = { enabled: false, state: "disabled", active_count: 0, queue_len: 3 };
+  const limit = () => body.querySelector('[data-action="monitor-settings"]').title;
   for (const source of ["default", "last_settings"]) {
-    surface.applySchedulerStatus({ ...status, launch_profile_source: source });
-    assert.equal(guidance().getAttribute("role"), "status");
-    assert.equal(guidance().textContent, "No agent settings are saved yet. Save them in Settings, then turn this on.");
+    surface.applySchedulerStatus({ enabled: false, state: "disabled", active_count: 0, queue_len: 3, launch_profile_source: source });
+    assert.doesNotMatch(body.querySelector(".task-run").textContent, /settings|Save/);
+    assert.match(limit(), /^Tasks start with your accounts/);
   }
-  surface.applySchedulerStatus({ ...status, launch_profile_source: "saved" });
-  assert.equal(guidance(), null, "saving settings clears the recovery text");
-  surface.applySchedulerStatus({ ...status, launch_profile_source: "default", active_count: 1 });
-  assert.equal(guidance(), null, "do not claim no launch while an agent is active");
-  surface.applySchedulerStatus({ ...status, launch_profile_source: "default", enabled: true });
-  assert.equal(guidance(), null, "do not claim stopped while the project runs");
+  surface.applySchedulerStatus({ enabled: false, launch_profile_source: "saved", launch_profile_summary: "codex / host" });
+  assert.equal(limit(), "Agent settings Saved: codex / host");
 });
 
 test("#8521: the shared Monitor snapshot releases an omitted drain even with active agents", async t => {

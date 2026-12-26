@@ -1268,11 +1268,19 @@ mod pm_chat;
 mod profile;
 pub(crate) mod project_execution_policy;
 
-/// Issues can assign work only with a saved launch profile.
-fn scheduler_has_launch_profile(project_root: &Path) -> bool {
-    gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(project_root))
-        .ok()
-        .is_some_and(|prefs| !prefs.launch_profile_pool().is_empty())
+/// Work can start only with a launch list. A project that never saved one gets
+/// this computer's accounts, without asking anything.
+fn fill_scheduler_launch_profiles(project_root: &Path) -> std::io::Result<bool> {
+    let path = gwt::scheduler_prefs_path_for_repo_path(project_root);
+    let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
+        std::time::Instant::now() + std::time::Duration::from_millis(250),
+    );
+    gwt::mutate_scheduler_prefs_recovering(
+        &path,
+        &gwt::SchedulerPrefs::recovery_default(),
+        gwt::SchedulerPrefs::fill_launch_profile_pool,
+    )
+    .map(|(_, ready)| ready)
 }
 mod pm_overview;
 mod project_memory;
@@ -13918,35 +13926,10 @@ impl AppRuntime {
                 self.handle_launch_wizard_action_for_client(context, Some(&client_id), action)
             }
             FrontendEvent::SetSchedulerEnabled { enabled } => {
-                if enabled && !scheduler_has_launch_profile(&context.project_root) {
-                    let project_root = Some(context.project_root.clone());
-                    let mut events =
-                        self.open_scheduler_configure_profile_wizard_events(context, &client_id);
-                    if let Some(project_root) = project_root {
-                        let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&project_root);
-                        let prefs = gwt::load_scheduler_prefs(&prefs_path)
-                            .unwrap_or_else(|_| gwt::SchedulerPrefs::recovery_default());
-                        let mut monitor =
-                            gwt::SchedulerState::with_prefs(gwt::SchedulerConfig::default(), prefs);
-                        gwt::scheduler_worker::bind_scheduler_source_repository(
-                            &mut monitor,
-                            &project_root,
-                        );
-                        let mut status = monitor.status_view();
-                        self.apply_scheduler_launch_profile_status(
-                            &mut status,
-                            Some(project_root.as_path()),
-                        );
-                        self.fill_update_drain_blocking(&mut status, &monitor);
-                        self.remember_scheduler_status(Some(&project_root), &status);
-                        events.push(OutboundEvent::reply(
-                            client_id.clone(),
-                            BackendEvent::SchedulerStatus {
-                                status: Box::new(status),
-                            },
-                        ));
+                if enabled {
+                    if let Some(message) = self.scheduler_start_refusal(context) {
+                        return self.scheduler_start_refused_events(context, &client_id, message);
                     }
-                    return events;
                 }
                 let publication = self.publish_project_scheduler_control(
                     context,
@@ -14998,10 +14981,14 @@ impl AppRuntime {
             self.invalidate_scheduler_list(&context.project_root);
             return self.project_force_stop_worker(context, client_id, Some(force));
         }
-        let assignment_ready = !running || scheduler_has_launch_profile(&context.project_root);
-        if assignment_ready {
-            events.extend(self.set_pm_paused_events(context, !running));
+        if running {
+            // Nothing starts by halves: without an account the project stays
+            // stopped, and the PM with it.
+            if let Some(message) = self.scheduler_start_refusal(context) {
+                return self.scheduler_start_refused_events(context, &client_id, message);
+            }
         }
+        events.extend(self.set_pm_paused_events(context, !running));
         if running {
             if automatic && self.start_turns_automatic_on(context) {
                 events.extend(self.handle_frontend_event_for_project(
@@ -15036,6 +15023,71 @@ impl AppRuntime {
         }
         events.push(self.hub_state_broadcast());
         events
+    }
+
+    /// Why work cannot start in this project yet. `None` once it has a launch
+    /// list to start with.
+    fn scheduler_start_refusal(&self, context: &ProjectContext) -> Option<String> {
+        let root = context.project_root.as_path();
+        let saved = gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(root));
+        if saved.is_ok_and(|prefs| !prefs.launch_profile_pool().is_empty()) {
+            return None;
+        }
+        let tab = self.tab(&context.tab_id);
+        if tab.is_some_and(|tab| tab.kind != gwt::ProjectKind::Git) {
+            return Some("Tasks need a Git project.".to_string());
+        }
+        if tab.is_some_and(|tab| tab.migration_pending) {
+            return Some("Finish the project migration first, then turn this on.".to_string());
+        }
+        match fill_scheduler_launch_profiles(root) {
+            Ok(true) => None,
+            Ok(false) => Some(
+                "No account on this computer can work on tasks yet. Add one in Tools and accounts, then turn this on."
+                    .to_string(),
+            ),
+            Err(error) => Some(format!("The project could not start: {error}")),
+        }
+    }
+
+    /// Say why the project did not start, and put the switch back.
+    fn scheduler_start_refused_events(
+        &mut self,
+        context: &ProjectContext,
+        client_id: &str,
+        message: String,
+    ) -> Vec<OutboundEvent> {
+        let project_root = context.project_root.as_path();
+        let prefs = gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(
+            project_root,
+        ))
+        .unwrap_or_else(|_| gwt::SchedulerPrefs::recovery_default());
+        let mut monitor = gwt::SchedulerState::with_prefs(gwt::SchedulerConfig::default(), prefs);
+        gwt::scheduler_worker::bind_scheduler_source_repository(&mut monitor, project_root);
+        let mut status = monitor.status_view();
+        self.apply_scheduler_launch_profile_status(&mut status, Some(project_root));
+        self.fill_update_drain_blocking(&mut status, &monitor);
+        self.remember_scheduler_status(Some(project_root), &status);
+        vec![
+            OutboundEvent::reply(
+                client_id,
+                BackendEvent::SchedulerToast {
+                    host_notice: false,
+                    notification_transition: None,
+                    notification_transition_id: None,
+                    level: "error".to_string(),
+                    message,
+                    issue_number: None,
+                },
+            )
+            .with_error_project_root(project_root),
+            OutboundEvent::reply(
+                client_id,
+                BackendEvent::SchedulerStatus {
+                    status: Box::new(status),
+                },
+            ),
+        ]
     }
 
     /// Read again at the press, so a mode the user set meanwhile stays.

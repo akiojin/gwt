@@ -39,7 +39,7 @@ test("Issue #5333: Issues naming across Issues, Settings and notifications (isol
 
   await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
   await expect(page.locator('.workspace-window[data-preset="issue"]')).toBeVisible({ timeout: 30_000 });
-  await expect(page.locator("#op-strip-issue-monitor")).toHaveAttribute("title", /^Open Issues \| Auto-run:/);
+  await expect(page.locator("#op-strip-issue-monitor")).toHaveAttribute("title", /^Open Issues \| Run automatically:/);
   await capture("issues");
 
   await chooseInNavigation(page, '.project-screens [data-surface="settings"]');

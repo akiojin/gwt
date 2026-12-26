@@ -81,14 +81,14 @@ function HowWorkRuns({ project, state, pmPaused, reportsNote, actions, mounts })
     {project.root ? null : <Help>Open a project first.</Help>}
     <h3 className="settings-card-title">How work runs</h3>
     <fieldset className="settings-card settings-project-work" aria-label="How work runs" disabled={!status}>
-      {mounts.autonomy ? <SettingsRow title="Project" help="Stopping starts nothing new. Agents already working finish first." stacked data-settings-launch-action="project-autonomy">
+      {mounts.autonomy ? <SettingsRow title="Run automatically" help="Tasks start in the PM's order as places open. Turned off, nothing new starts, and agents already working finish first." data-settings-launch-action="project-autonomy">
         <DrawnBy className="react-island" start={mounts.autonomy} value={autonomy} {...explainedProps(PROJECT)} />
       </SettingsRow> : null}
-      <SettingsRow title="Autonomous" help="Eligible issues start without waiting for your approval." data-settings-launch-action="monitor-autonomous">
+      <SettingsRow title="Work without asking" help="Agents go on without waiting for your approval." data-settings-launch-action="monitor-autonomous">
         {/* It shows what the server confirmed, not what was pressed. */}
-        <SettingsSwitch data-action="monitor-autonomous" aria-label="Autonomous" disabled={!status} checked={status?.autonomous_mode === true} onSwitch={actions.setAutonomous}
+        <SettingsSwitch data-action="monitor-autonomous" aria-label="Work without asking" disabled={!status} checked={status?.autonomous_mode === true} onSwitch={actions.setAutonomous}
           {...explainedProps({ key: "settings-monitor-autonomous",
-            text: `Allow eligible issues to run without waiting for human approval. ${reportsNote} Sending needs a GitHub token in GH_TOKEN or GITHUB_TOKEN; GitHub CLI sign-in alone keeps the reports unsent. This is separate from Auto capacity.` })} />
+            text: `Agents start eligible tasks and go on without waiting for your approval. ${reportsNote} Sending needs a GitHub token in GH_TOKEN or GITHUB_TOKEN; GitHub CLI sign-in alone keeps the reports unsent. This is separate from Auto capacity.` })} />
       </SettingsRow>
       <SettingsRow title="At the same time" help={projectCapacityNote(status)} data-project-capacity="">
         <SettingsButton data-action="open-work-settings" onClick={actions.openWork}>Change the limit</SettingsButton>
