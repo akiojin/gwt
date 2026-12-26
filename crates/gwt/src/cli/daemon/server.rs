@@ -93,14 +93,15 @@ const SCHEDULER_PREFS_BUDGET: gwt_core::deadline_budget::DeadlineBudget =
         Duration::from_millis(250),
     );
 const SCHEDULER_STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
-/// What one startup authority retry may spend (Issue #7483).
+/// What the startup lease and one startup authority retry may spend
+/// (Issue #7483).
 ///
-/// The first attempt runs before the endpoint binds and keeps the short prefs
-/// budget. A retry runs off the async worker, so it can wait out the other
-/// daemons a GUI start launches at the same moment: they all serialize on the
-/// shared Agent registry lock, and an attempt that gives up mid-way only
-/// spends that lock without leaving progress behind. The startup-wide timeout
-/// above still bounds every attempt.
+/// The first authority attempt runs before the endpoint binds and keeps the
+/// short prefs budget. A retry runs off the async worker, so it can wait out
+/// the other daemons a GUI start launches at the same moment: they all
+/// serialize on the shared Agent registry lock, and an attempt that gives up
+/// mid-way only spends that lock without leaving progress behind. The
+/// startup-wide timeout above still bounds every attempt.
 const SCHEDULER_STARTUP_ATTEMPT_BUDGET: gwt_core::deadline_budget::DeadlineBudget =
     gwt_core::deadline_budget::DeadlineBudget::new(
         "ISSUE_MONITOR_STARTUP_ATTEMPT",
@@ -1347,11 +1348,16 @@ fn periodic_scan_guard_keeps_late_cleanup_but_skips_idle_unknown_disk_state() {
     assert!(!scheduler_needs_periodic_scan(&monitor, &prefs_path));
 }
 
+/// Reserve the project for this daemon before it binds.
+///
+/// The store lock is only ever held for one short transaction, so a start
+/// waits it out. A daemon that already owns the project holds the lifetime
+/// lock instead, and that one is refused at once.
 fn acquire_daemon_startup_lease(
     scope: &RuntimeScope,
 ) -> Result<crate::SchedulerAuthorityLease, SpecOpsError> {
     let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
-        gwt_core::operation_deadline::now() + scheduler_prefs_timeout(),
+        gwt_core::operation_deadline::now() + SCHEDULER_STARTUP_ATTEMPT_BUDGET.resolve(),
     );
     crate::scheduler::acquire_scheduler_daemon_lease(&crate::scheduler_prefs_path_for_repo_path(
         &scope.project_root,
@@ -26714,6 +26720,37 @@ exit 1
         assert!(!socket.exists());
         let _replacement = super::acquire_daemon_startup_lease(&scope)
             .expect("failed descriptor publication releases the project lease");
+    }
+
+    /// runtime-daemon AC-076: another gwtd that is briefly in the project
+    /// store delays a start; it does not make the start fail.
+    #[test]
+    fn project_daemon_start_waits_for_a_short_store_transaction() {
+        let temp = TempDir::new().expect("tempdir");
+        let _home = ScopedGwtHome::set(temp.path().join("home"));
+        let project = temp.path().join("project");
+        fs::create_dir_all(&project).expect("project");
+        let scope = RuntimeScope::from_project_root(&project, RuntimeTarget::Host).expect("scope");
+        let lock_path = crate::scheduler_prefs_path_for_repo_path(&project).with_extension("lock");
+        fs::create_dir_all(lock_path.parent().expect("store")).expect("store");
+        // The transaction outlives the prefs budget, whatever this host's speed.
+        let _start = gwt_core::deadline_budget::ScopedDeadlineBudget::pin(
+            &super::SCHEDULER_STARTUP_ATTEMPT_BUDGET,
+            HANG_GUARD,
+        );
+        let _prefs = gwt_core::deadline_budget::ScopedDeadlineBudget::pin(
+            &super::SCHEDULER_PREFS_BUDGET,
+            Duration::from_millis(1),
+        );
+        let transaction =
+            gwt_core::operation_deadline::NamedFileLock::acquire(&lock_path, "other gwtd")
+                .expect("transaction");
+        let other = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            transaction.unlock().expect("transaction ends");
+        });
+        let _lease = super::acquire_daemon_startup_lease(&scope).expect("the start waited");
+        other.join().expect("other gwtd");
     }
 
     #[tokio::test]
