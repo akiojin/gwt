@@ -87,11 +87,17 @@ export function createWorkspaceResumePickerController({
       return;
     }
     if (typeof send === "function") {
-      send({
+      const sent = send({
         kind: "resume_workspace_agent",
         operation_id: operationId,
         session_id: agent.session_id,
       });
+      if (sent === "unavailable") {
+        launchPending?.release(`session:${agent.session_id}`);
+        state.error = "gwt is not connected, so nothing was started. Try again once it is connected.";
+        render();
+        return;
+      }
     }
     state.pendingSessionId = agent.session_id;
     state.pendingOperationId = operationId;

@@ -493,3 +493,21 @@ test("a Resume that was accepted and then failed is told, once", () => {
   assert.equal(dispatcher.handleOutcome(outcome("resume-3", "continued_conversation")), null);
   assert.equal(dispatcher.handleOutcome(outcome("somebody-else", "failed")), null);
 });
+
+// launch-flow-responsiveness AS-6.1c: a start that never left the page is not
+// waited for, and the next press asks for the same start.
+test("a Continue work that could not be sent frees the button and keeps its operation", () => {
+  const cleared = [];
+  const launchPending = createLaunchPendingController({ setTimeoutFn: () => 1, clearTimeoutFn: timer => cleared.push(timer) });
+  const sent = [];
+  let answer = "unavailable", made = 0;
+  const dispatcher = createContinueWorkDispatcher({ launchPending, createOperationId: () => `operation-${++made}`,
+    send: message => { sent.push(message); return answer; } });
+  assert.equal(dispatcher.dispatch("work-1"), false);
+  assert.equal(launchPending.pendingCount(), 0);
+  assert.deepEqual(cleared, [1]);
+  answer = "sent";
+  assert.equal(dispatcher.dispatch("work-1"), true);
+  assert.equal(launchPending.pendingCount(), 1);
+  assert.deepEqual(sent.map(message => message.operation_id), ["operation-1", "operation-1"]);
+});

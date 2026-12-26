@@ -2,7 +2,7 @@
 id: issue-monitor-autonomous-mode
 title: Issue Monitor Autonomous Mode（強自動ゲートによる無人解決）
 area: monitor
-version: 24
+version: 25
 revision: 1
 status: current
 depends_on: []
@@ -268,7 +268,7 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 - FR-062: Current-state semantics: Autonomous control は現在状態であることが文言から明確な英語ラベルを表示し、toggle button の `aria-pressed` を canonical status の真偽値に一致させる。Start / Stop control も `aria-pressed` で現在の enabled state を公開する。
 - FR-063: Server-authoritative rendering: Issue Monitor status snapshot を唯一の確定状態とする。click handler は確定状態を反転せず、要求対象を pending としてのみ保持する。
 - FR-064: Pending and duplicate suppression: control frame が transport へ書き込まれた後は、次の canonical status snapshot が届くまで対象 control を pending / disabled として表示し、同一状態に対する重複操作を抑止する。pending 表示は現在の確定状態を上書きしない。
-- FR-065: Fail-closed transport behavior: WebSocket が未接続、close race、または同期送信例外の場合、safety-critical toggle frame を reconnect queue に残さない。確定表示を変更せず、送信できなかったことを既存 error surface に表示する。
+- FR-065: Fail-closed transport behavior: WebSocket が未接続、close race、または同期送信例外の場合、safety-critical toggle frame を reconnect queue に残さない。確定表示を変更せず、送信できなかったことを既存 error surface に表示する。同じ扱いにするのは、作業を始める・止める・並べる・外す操作と、作業が自分で始まるようにする切り替えの全部（プロジェクトの開始と停止、「Work without asking」、待ち列の出し入れと順番、続きの開始、担当や窓の停止、PM の開始と見回りの設定、片付け）で、正本は `crates/gwt/web/connection-overlay.js` の一覧（2026-12-27、#8153）。
 - FR-066: Canonical settlement: backend が成功後の新状態または拒否後の旧状態を status snapshot として返した時点で pending を解消し、その snapshot をそのまま描画する。後続の外部 status 更新も常にローカル要求より優先する。
 
 ### Phase 11 addendum: deterministic daemon readiness and scan ownership（#3558）
@@ -536,7 +536,7 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 - AC-077:（原典シナリオ 48）scheduled と non-Unix compatibility path が同じ二相 contract を守る。Given 同じ candidate、profile、capacity、probe outcome、deadline fixture がある／When scheduled fallback と non-Unix local scan をそれぞれ実行する／Then probe frontier、deadline failure、identity rebase、commit budget の判断が一致し、どちらも partial proposal や全件 probe を行わない
 - AC-078:（原典シナリオ 49）accessible current state。Autonomous mode が OFF / ON の各 canonical snapshot を受け取ると、visible label が現在状態を明示し、`aria-pressed` がそれぞれ false / true、visual state も同じ値を示す。
 - AC-079:（原典シナリオ 50）pending before confirmation。OFF 状態で ON 要求が transport に書き込まれると、表示上の確定状態は OFF のまま対象 button が pending / disabled になり、ON の canonical snapshot を受け取った後だけ ON 表示へ確定する。
-- AC-080:（原典シナリオ 51）transport failure rollback。OFF 状態で ON 要求を送信できない場合、frame は reconnect queue へ残らず、button は OFF / non-pending に戻り、error surface が失敗を通知する。
+- AC-080:（原典シナリオ 51）transport failure rollback。OFF 状態で ON 要求を送信できない場合、frame は reconnect queue へ残らず、button は OFF / non-pending に戻り、error surface が失敗を通知する。つながり直した後も、その要求は送られない。待ち列、続きの開始、窓の停止、片付けも同じ（検証方法：`socket-project-scope.test.mjs`、`hub-app.test.mjs`、`launch-pending-controller.test.mjs`）。
 - AC-081:（原典シナリオ 52）server state wins。pending 中に backend が拒否または別 writer の更新を表す snapshot を返すと、pending を解消し、その snapshot の enabled / autonomous state が表示を上書きする。Start / Stop control も同じ契約に従う。
 - AC-082:（原典シナリオ 53）watchdog kill 後の stale scan owner。Given a scan process was killed after publishing its owner but before cleanup, when a later sequential scan starts, then the stale owner is reclaimed without reporting overlap; a concurrently live owner still reports overlap.
 - AC-083:（原典シナリオ 54）socket-ready より遅い Issue Monitor projection。Given the daemon socket accepts a client while the Issue Monitor worker is still Starting, when the client requests status, then the request waits for startup resolution and returns the projection published before Ready; RecoveryBlocked or Closed remains fail-closed.
@@ -735,3 +735,4 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 - v23 r2（2026-12-26、#7007）FR-177 に、画面の場所を書いた。
 - v23 r3（2026-12-26、#7007）FR-084 に、画面での 2 つの名前を書いた。動きは変えていない。
 - v24 r1（2026-12-26、#3200）意味変更。始める前に保護を確かめるブランチを、作業を取り込む先のブランチと明記した（FR-003 (iv)、AC-004）。
+- v25 r1（2026-12-27、#8153）意味変更。切れている時に押した操作を、つながり直した後に送らない範囲を、作業を始める・止める・並べる・外す操作の全部に広げた（FR-065、AC-080）。

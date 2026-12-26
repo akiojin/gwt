@@ -973,7 +973,9 @@ export function createIssueOtherSurface({ activeWorkspace, agentStatusLabel, get
       resume(sessionId, conversation) {
         const operationId = createLaunchOperationId("resume");
         if (launchPending && !launchPending.begin(`session:${sessionId}`, "Open session", operationId)) return;
-        send({ kind: "resume_workspace_agent", operation_id: operationId, session_id: sessionId, agent_session_id: conversation || null });
+        if (send({ kind: "resume_workspace_agent", operation_id: operationId, session_id: sessionId, agent_session_id: conversation || null }) === "unavailable") {
+          launchPending?.release(`session:${sessionId}`);
+        }
         renderWindows();
       },
     };

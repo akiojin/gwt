@@ -1,5 +1,6 @@
 import { createCloseProjectController } from "./close-project-confirm-modal.js";
 import { createChatNotices, noticeMark } from "./chat-notices.js";
+import { NOT_SENT, whileDisconnected } from "./connection-overlay.js";
 import { projectAutonomyOperation } from "./project-autonomy.js";
 import { createDetachedIslandContainer, createPageMain, focusTerminal, focusWhenShown, markPageView, mountIsland, placeIslandContainer, replacePage, writeTerminal } from "./react/islands.js";
 // The page served at `/` (Issue #4538 AC-3, Issue #7639). It has three views
@@ -514,9 +515,13 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   }
 
   function send(message) {
-    if (message.kind === "set_project_autonomy" && message.force_stop) {
-      if (socket?.readyState !== win.WebSocket.OPEN) return "unavailable";
-      try { socket.send(JSON.stringify(message)); return "sent"; } catch { return "unavailable"; }
+    const offline = whileDisconnected(message);
+    if (offline !== "wait") {
+      if (socket?.readyState === win.WebSocket.OPEN) {
+        try { socket.send(JSON.stringify(message)); return "sent"; } catch { /* the connection just closed */ }
+      }
+      if (offline === "refuse-aloud") showError(NOT_SENT);
+      return "unavailable";
     }
     if (socket && socket.readyState === win.WebSocket.OPEN) {
       socket.send(JSON.stringify(message));

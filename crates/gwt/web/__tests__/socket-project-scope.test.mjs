@@ -9,6 +9,7 @@ import { createPmWindowModel } from "../pm-chat.js";
 import { createUiStateStore } from "../ui-state-store.js";
 import { createAgentSwitchModel } from "../agent-activity-model.js";
 import { createReleaseNotesWindow } from "../release-notes-window.js";
+import { whileDisconnected } from "../connection-overlay.js";
 import { loadProfileWindowSurface } from "./profile-window-fixture.mjs";
 
 const source = readFileSync(new URL("../app.js", import.meta.url), "utf8");
@@ -136,6 +137,9 @@ function fixture({ routeProjectKey = null } = {}) {
   if (source.includes("function requestSocketSnapshots(")) vm.runInContext(functionSource("requestSocketSnapshots"), context);
   if (source.includes("function resyncSocketSurfaces(")) vm.runInContext(functionSource("resyncSocketSurfaces"), context);
   if (source.includes("function closeSocketInputHandoff(")) vm.runInContext(functionSource("closeSocketInputHandoff"), context);
+  context.notSent = 0;
+  context.reportNotSent = () => { context.notSent += 1; };
+  context.whileDisconnected = whileDisconnected;
   if (source.includes("function sendOnSocket(")) vm.runInContext(functionSource("sendOnSocket"), context);
   const select = (key) => { context.appState = { active_tab_id: key, tabs: [{ id: key, project_key: key }] }; context.connectSocket(); };
   return { context, sockets, select, opened };
@@ -1154,4 +1158,38 @@ test("#8891 replacing an unstable Project connection keeps the extended retry de
   retry();
   context.socket.close();
   assert.equal(context.reconnectDelays.at(-1), 8000);
+});
+
+// issue-monitor-autonomous-mode AC-080, AC-122: what starts, stops or orders
+// work is refused on a lost connection, and never sent by the next one.
+test("a press that changes what runs is refused while disconnected and never replayed", () => {
+  const { context, sockets } = fixture({ routeProjectKey: "0123456789abcdef" });
+  const presses = [
+    { kind: "set_issue_monitor_autonomous_mode", enabled: true },
+    { kind: "set_project_autonomy", running: true },
+    { kind: "issue_monitor_queue_push", issue_numbers: [7] },
+    { kind: "stop_window", id: "pane-a" },
+    { kind: "close_window", id: "pane-a" },
+  ];
+  context.connectSocket();
+  const project = sockets.at(-1); project.open();
+  for (const press of presses) assert.equal(context.send(press), "sent");
+  assert.equal(context.notSent, 0);
+  // The connection closes under the press.
+  const { send } = project;
+  project.send = () => { throw new Error("closing"); };
+  assert.equal(context.send(presses[0]), "unavailable");
+  project.send = send;
+  project.close();
+  for (const press of presses) assert.equal(context.send(press), "unavailable");
+  assert.equal(context.notSent, 6, "the person is told each time");
+  assert.equal(context.send({ kind: "run_branch_cleanup", id: "pane-a", branches: ["work/issue-1"] }), "unavailable");
+  assert.equal(context.send({ kind: "set_project_autonomy", running: false, force_stop: {} }), "unavailable");
+  assert.equal(context.notSent, 6, "these say it on their own screens");
+  assert.equal(context.send({ kind: "load_logs", id: "pane-a" }), "queued");
+  context.connectSocket();
+  const next = sockets.at(-1); next.open();
+  const kinds = next.sent.map(message => message.kind);
+  assert.ok(kinds.includes("load_logs"));
+  for (const press of presses) assert.ok(!kinds.includes(press.kind), press.kind);
 });

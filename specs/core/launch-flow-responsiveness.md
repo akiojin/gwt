@@ -2,7 +2,7 @@
 id: launch-flow-responsiveness
 title: Launch フロー open/switch のメインスレッドブロック解消
 area: core
-version: 10
+version: 11
 revision: 1
 status: current
 depends_on: []
@@ -203,6 +203,7 @@ gwt GUI の Launch フロー（wizard open／project open／project switch）で
   - AS-6.1a（US-6）: Given close confirmation modal が開いている、When ユーザーが Close Window を確定する、Then 対象 id は全 tab を含む frontend app state、canvas、window list、telemetry から次の browser paint までに消え、backend cleanup の完了を待たない。
   - AS-6.1b（US-6）: Given optimistic close 後に同じ connection generation の古い `workspace_state` が queue 済み、When authoritative `window_closed` が到着する、Then socket dispatcher は barrier 前の coalesced state を先に適用してから target-instance delta を適用し、対象 `(id, instance_token)` は再表示されない。barrier 後の新しい state は通常どおり適用され、同じ id で別 token の将来の再openを隠さない。
   - AS-6.1c（US-6）: Given pending close 中に WebSocket が切断する、When 新しい connection が open する、Then frontend は先に `frontend_ready` を送り、最初の authoritative `workspace_state.window_instances` で同じ `(id, instance_token)` が存在する tombstone だけを同じ `request_id` でgenerationごとに最大1回直接再送し、その後 generic pending messagesをflushする。対象が不在または別tokenならtombstoneを解決して再送しない。`close_window` は generic `pendingMessages` に入らない。
+    - 変更注記（2026-12-27、#8153）: 切れている間に押した閉じる操作は、残して再送せず、送らなかったことをその場で知らせて断る（issue-monitor-autonomous-mode FR-065）。上の tombstone と再送は作らない。`close_window` を generic `pendingMessages` に入れない点は同じ。
   - AS-6.1d（US-6）: Given backend が close を受理した、When PTY/process/session cleanup が遅延または失敗する、Then backend は in-memory authoritative state mutation と `window_closed` broadcast を先に返し、windowを復元せず、kill/join/session/projection/Issue Monitor workをevent loop外で実行する。processが残存し得る失敗はexactly oneのsticky alertとstructured logになる。
   - AS-6.1e（US-6）: Given 10以上のwindowとinjected slow cleanup/projection/Issue Monitor、When `CloseWindow` をdispatchする、Then first outbound eventは`window_closed`であり、full `app_state_view`、pane lock/kill、thread join、session/disk/git I/O、projection/Issue Monitor scanはreturn前に呼ばれず、controlled real-machine timingで30ms slow-warning threshold未満になる。
   - AS-6.1f（US-6）: Given 同じbackendへ2 clientが接続しactive tabが異なる、When 一方がwindowを閉じる、Then broadcast `window_closed` により両clientが全tabから同じidを除去する。eventを失ったclientは次の`frontend_ready` full stateで自己修復する。
@@ -373,3 +374,4 @@ Issue #4816 の picker 契約（2026-10-01）: Picker requests は client identi
 - v8 r1（2026-12-25、#3170）：始めてから動き出すまでの段階の知らせ方（FR-106〜FR-109、AC-111〜AC-113）を足した。FR-006〜FR-008、AC-068、`docker-devcontainer-ui` の FR-001・FR-014、`launch-wizard` の FR-091〜FR-093 を、いまの作り（窓の一覧と `launch_progress`）で満たすための具体化である。任された範囲での決定であり、後から変えられる。
 - v9 r1（2026-12-25、#7007）：意味変更。キャンバスの視点と窓の切り替えを定めた FR-042・AC-019・AC-078 に、廃止された部分を明記した。元の文面は変えていない。
 - v10 r1（2026-12-25、#7007）：意味変更。待っても戻らない失敗を画面へ伝える FR-110 と AC-114 を足し、FR-100 に補足を付けた。意味の検索が壊れていても「0 件」と同じに見えていたため。
+- v11 r1（2026-12-27、#8153）：意味変更。AS-6.1c の、切れている間に閉じる操作の再送をやめ、その場で断って知らせることにした。

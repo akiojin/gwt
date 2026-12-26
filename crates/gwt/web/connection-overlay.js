@@ -11,6 +11,29 @@ import { createIslandContainer, mountIsland, removeIslandContainer } from "./rea
 
 export const CONNECTION_OVERLAY_GRACE_MS = 1500;
 
+// Presses that start, stop, order or remove work, and the switches that let
+// work start by itself. Held back until the page is connected again, they would
+// act on a state the person has not seen, so they are refused instead
+// (issue-monitor-autonomous-mode FR-065, launch-flow-responsiveness AS-6.1c).
+const LIVE_ONLY = new Set([
+  "set_project_autonomy", "set_issue_monitor_autonomous_mode", "set_issue_monitor_delivery_limits", "set_issue_monitor_tier",
+  "issue_monitor_queue_push", "issue_monitor_queue_remove", "issue_monitor_queue_move", "issue_monitor_queue_adopt",
+  "reorder_issue_monitor_issues", "issue_monitor_launch_now", "issue_monitor_requeue",
+  "continue_work", "resume_workspace_agent", "close_work",
+  "stop_window", "close_window", "restart_window", "restart_pm_agent", "set_pm_auto_start", "set_pm_loop_interval",
+  "run_branch_cleanup", "run_workspace_cleanup",
+]);
+// The screens of these say themselves that nothing was sent.
+const SAID_THERE = new Set(["restart_pm_agent", "run_branch_cleanup", "run_workspace_cleanup"]);
+export const NOT_SENT = "gwt is not connected, so nothing changed. Try again once it is connected.";
+
+// What to do with `message` on a lost connection: "refuse", "refuse-aloud"
+// (nobody else tells the person) or "wait".
+export function whileDisconnected(message) {
+  if (!LIVE_ONLY.has(message.kind)) return "wait";
+  return SAID_THERE.has(message.kind) || message.force_stop ? "refuse" : "refuse-aloud";
+}
+
 export function createConnectionOverlay({
   document: documentRef,
   setTimeoutFn = (callback, ms) => setTimeout(callback, ms),
