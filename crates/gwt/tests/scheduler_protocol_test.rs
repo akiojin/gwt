@@ -249,6 +249,7 @@ fn backend_scheduler_status_serializes_for_monitor_card() {
             active_count: 1,
             drain: None,
             needs_human_count: Some(0),
+            decision_waits: None,
             max_active_agents: 3,
             total_candidates: 8,
             active_issue_number: Some(42),

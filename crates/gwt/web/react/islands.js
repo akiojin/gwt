@@ -96,6 +96,7 @@ define("../web/project-page-metadata.js", (module, require) => {
 var project_page_metadata_exports = {};
 __export(project_page_metadata_exports, {
   createProjectPageMetadata: () => createProjectPageMetadata,
+  decisionWaitsView: () => decisionWaitsView,
   monitorPresentation: () => monitorPresentation,
   projectAgentSummary: () => projectAgentSummary,
   projectDisplayName: () => projectDisplayName,
@@ -103,6 +104,7 @@ __export(project_page_metadata_exports, {
 });
 module.exports = __toCommonJS(project_page_metadata_exports);
 var import_ui_state_store = require("../web/ui-state-store.js");
+var import_time_format = require("../web/time-format.js");
 function projectDisplayName(project, fallback = "Untitled project") {
   const title = project?.title?.trim();
   return title && title !== project.project_key && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(title) ? title : fallback;
@@ -194,6 +196,18 @@ function projectOperationStatus(pm, paused, monitor, execution) {
   const detail = pm.kind === "loading" ? "" : [`PM: ${pm.text}`, patrol].filter(Boolean).join(" · ");
   return Object.freeze({ ...pm, paused, state, label, patrol, detail, monitorState: auto.state, quotaHold: auto.quotaHold });
 }
+function decisionWaitsView(waits, pmKind, options) {
+  if (!waits?.count) return null;
+  const stopped = ["stopped", "blocked", "unavailable"].includes(pmKind);
+  const one = waits.count === 1, at = (0, import_time_format.formatClockTime)(waits.since, options);
+  const since = at.title ? one ? ` since ${at.text}` : `, the first one since ${at.text}` : "";
+  return {
+    count: waits.count,
+    since: waits.since,
+    stopped,
+    text: `${one ? "1 task waits" : `${waits.count} tasks wait`} for the Project Manager's decision${since}.${stopped ? ` The Project Manager is not running, so ${one ? "it does" : "they do"} not start.` : ""}`
+  };
+}
 const DEFAULT_MONITOR_COUNTS = Object.freeze({ queue: 0, active: 0, maxActive: 1 });
 const text = (value) => typeof value === "string" ? value : "";
 function deriveOperatorSummary({ aggregate = {}, monitor = null, projectStatus, stuck = "" } = {}) {
@@ -211,7 +225,8 @@ function deriveOperatorSummary({ aggregate = {}, monitor = null, projectStatus, 
       state: status.state ?? null,
       quota_hold: status.quota_hold ?? null,
       last_error: status.last_error ?? null,
-      needs_human_count: status.needs_human_count ?? null
+      needs_human_count: status.needs_human_count ?? null,
+      ...status.decision_waits && { decision_waits: Object.freeze({ ...status.decision_waits }) }
     }),
     awaitingDecision: Object.freeze({
       count: Number.isInteger(decision?.count) && decision.count >= 0 ? decision.count : null,
@@ -340,6 +355,66 @@ function createProjectPageMetadata({
     acknowledge();
   });
   return { setProjectName, update, resetConnection, reportAttention, summary, applyMonitor, applyStuck };
+}
+});
+
+define("../web/time-format.js", (module, require) => {
+var time_format_exports = {};
+__export(time_format_exports, {
+  formatClockTime: () => formatClockTime,
+  formatElapsed: () => formatElapsed,
+  formatObservedTime: () => formatObservedTime,
+  shortIdentifier: () => shortIdentifier
+});
+module.exports = __toCommonJS(time_format_exports);
+const MINUTE = 6e4, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
+function parts(date, timeZone) {
+  const values = Object.fromEntries(new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23"
+  }).formatToParts(date).map((part) => [part.type, part.value]));
+  return values;
+}
+function dayKey(values) {
+  return `${values.year}-${values.month}-${values.day}`;
+}
+function formatObservedTime(value, { now = /* @__PURE__ */ new Date(), timeZone } = {}) {
+  const time = typeof value === "string" && value ? Date.parse(value) : NaN;
+  if (!Number.isFinite(time)) return { text: "Not observed", title: "" };
+  const date = new Date(time), elapsed = Math.max(0, now.getTime() - time);
+  const relative = elapsed < MINUTE ? "just now" : elapsed < HOUR ? `${Math.floor(elapsed / MINUTE)} min ago` : elapsed < DAY ? `${Math.floor(elapsed / HOUR)} h ago` : `${Math.floor(elapsed / DAY)} days ago`;
+  return { text: `${relative} (${localTime(date, now, timeZone)})`, title: value };
+}
+function localTime(date, now, timeZone) {
+  const at = parts(date, timeZone), today = parts(now, timeZone);
+  const day = (offset) => dayKey(parts(new Date(now.getTime() + offset), timeZone));
+  const clock = `${at.hour}:${at.minute}`;
+  return dayKey(at) === dayKey(today) ? `today ${clock}` : dayKey(at) === day(-DAY) ? `yesterday ${clock}` : dayKey(at) === day(DAY) ? `tomorrow ${clock}` : `${at.month} ${at.day}${at.year === today.year ? "" : `, ${at.year}`}, ${clock}`;
+}
+function formatElapsed(value, now = /* @__PURE__ */ new Date()) {
+  const time = typeof value === "string" && value ? Date.parse(value) : NaN;
+  if (!Number.isFinite(time)) return "";
+  const elapsed = Math.max(0, now.getTime() - time);
+  if (elapsed < MINUTE) return "under 1 min";
+  if (elapsed < HOUR) return `${Math.floor(elapsed / MINUTE)} min`;
+  if (elapsed < DAY) return `${Math.floor(elapsed / HOUR)} h`;
+  const days = Math.floor(elapsed / DAY);
+  return days === 1 ? "1 day" : `${days} days`;
+}
+function formatClockTime(value, { now = /* @__PURE__ */ new Date(), timeZone } = {}) {
+  const time = typeof value === "string" && value ? Date.parse(value) : NaN;
+  if (!Number.isFinite(time)) return { text: "when it resets", title: "" };
+  return { text: localTime(new Date(time), now, timeZone), title: value };
+}
+function shortIdentifier(value) {
+  const full = String(value ?? "");
+  const body = full.includes(":") ? full.slice(full.lastIndexOf(":") + 1) : full;
+  return { text: body.length > 8 ? body.slice(0, 8) : body, title: full };
 }
 });
 
@@ -2390,7 +2465,7 @@ __export(useClock_exports, {
 });
 module.exports = __toCommonJS(useClock_exports);
 var import_react = require("react");
-function useClock(view) {
+function useClock(view, every = 1e3) {
   const [time, setTime] = (0, import_react.useState)(null);
   (0, import_react.useLayoutEffect)(() => {
     const { document } = view;
@@ -2401,7 +2476,7 @@ function useClock(view) {
       if (document.hidden) return;
       const now = new view.Date();
       setTime([now.getHours(), now.getMinutes(), now.getSeconds()]);
-      timer = view.setTimeout(tick, 1e3 - now.getMilliseconds());
+      timer = view.setTimeout(tick, every - now.getTime() % every);
     };
     document.addEventListener("visibilitychange", tick);
     tick();
@@ -2409,7 +2484,7 @@ function useClock(view) {
       document.removeEventListener("visibilitychange", tick);
       if (timer !== null) view.clearTimeout(timer);
     };
-  }, [view]);
+  }, [view, every]);
   return time;
 }
 });
@@ -15421,7 +15496,12 @@ function Counts({ store }) {
     ] })
   ] });
 }
-function AutoRun({ store, onOpen }) {
+function DecisionWaits({ waits, view, formatElapsed }) {
+  (0, import_useClock.useClock)(view, 6e4);
+  const lasted = formatElapsed(waits.since, new view.Date());
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-status-strip__sub", id: "op-strip-decision-waits", "aria-hidden": "true", children: [`${waits.count} ${waits.count === 1 ? "waits" : "wait"} for the PM`, lasted].filter(Boolean).join(" · ") });
+}
+function AutoRun({ store, view, formatElapsed, onOpen }) {
   const monitor = (0, import_useStoreSelector.useStoreSelector)(store, selectMonitor);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
     "button",
@@ -15436,7 +15516,8 @@ function AutoRun({ store, onOpen }) {
       children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-status-strip__label", children: "Auto-run" }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-status-strip__value", id: "op-strip-issue-monitor-value", "aria-label": "Auto-run status", children: monitor.value }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-status-strip__sub", id: "op-strip-needs-human", hidden: !monitor.needsHuman, children: monitor.needsHuman })
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-status-strip__sub", id: "op-strip-needs-human", hidden: !monitor.needsHuman, children: monitor.needsHuman }),
+        monitor.waits ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(DecisionWaits, { waits: monitor.waits, view, formatElapsed }) : null
       ]
     }
   );
@@ -15561,7 +15642,7 @@ function Clock({ view }) {
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: seconds })
   ] });
 }
-function StatusStrip({ store, view, onOpenAutoRun, onSort, onFocusWindow, onAskRestart, onCancelRestart, onConfirmRestart }) {
+function StatusStrip({ store, view, formatElapsed, onOpenAutoRun, onSort, onFocusWindow, onAskRestart, onCancelRestart, onConfirmRestart }) {
   const connected = (0, import_useStoreSelector.useStoreSelector)(store, selectConnected);
   const { body } = view.document;
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: `op-status-strip${connected ? "" : " op-status-strip--offline"}`, id: "op-status-strip", role: "status", "aria-live": "polite", "aria-label": "Operator status strip", children: [
@@ -15571,7 +15652,7 @@ function StatusStrip({ store, view, onOpenAutoRun, onSort, onFocusWindow, onAskR
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Owner, { store, body, onAsk: onAskRestart, onCancel: onCancelRestart, onConfirm: onConfirmRestart }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Counts, { store }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(AutoRun, { store, onOpen: onOpenAutoRun }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(AutoRun, { store, view, formatElapsed, onOpen: onOpenAutoRun }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Load, { store, body, onSort, onFocus: onFocusWindow }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Cell, { kinds: ["secondary"], "aria-hidden": "true", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Clock, { view }) })
   ] });
@@ -16210,6 +16291,7 @@ function RunBar({ run, autonomy, actions }) {
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { role: "status", "data-role": "run-note", "data-held": run.held || void 0, children: run.note }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_ProjectAutonomy.KeepRunning, { ...autonomy })
       ] }),
+      run.waits ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "task-run__waits", role: "status", "data-role": "decision-waits", "data-stopped": run.waits.stopped || void 0, children: run.waits.text }) : null,
       run.setup ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "task-run__setup", role: "status", children: run.setup }) : null
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-run__counts", children: [

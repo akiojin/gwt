@@ -42,8 +42,8 @@ pub use schedule::{
     mutate_project_agent_schedule, AgentAssignmentDecider, AgentAssignmentDecision,
     AgentAssignmentWait, AgentAssignmentWaitCause, AgentIssueReservation, AgentIssueSchedule,
     AgentMemberSchedule, AgentQueuedWork, AgentScheduleAction, AgentScheduleReason,
-    AgentScheduleSnapshot, AgentScheduledIssue, IssueStartDecision, ASSIGNMENT_REQUIRED,
-    MEMBER_CHOICE_NOT_USED,
+    AgentScheduleSnapshot, AgentScheduledIssue, DecisionWaits, IssueStartDecision,
+    ASSIGNMENT_REQUIRED, MEMBER_CHOICE_NOT_USED,
 };
 pub use switch::{
     mutate_project_agent_switch, AgentSwitchAction, AgentSwitchCheckpoint, AgentSwitchDisposition,
@@ -4666,6 +4666,9 @@ pub struct SchedulerStatusView {
     /// Missing on older publishers and null when coverage is unavailable.
     #[serde(default)]
     pub needs_human_count: Option<usize>,
+    /// The queued tasks that wait for the PM's decision, and since when.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision_waits: Option<DecisionWaits>,
     pub max_active_agents: usize,
     #[serde(default)]
     pub max_active_agents_override: Option<usize>,
@@ -17578,6 +17581,7 @@ impl SchedulerState {
             drain: self.project_drain(),
             task_stops: self.task_stop_views(),
             needs_human_count,
+            decision_waits: self.decision_waits(),
             max_active_agents: self.effective_max_active_agents(),
             max_active_agents_override: self.max_active_agents_policy().0,
             max_active_last_change: self.max_active_agents_policy().1,

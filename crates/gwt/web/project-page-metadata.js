@@ -1,4 +1,5 @@
 import { createUiStateStore } from "./ui-state-store.js";
+import { formatClockTime } from "./time-format.js";
 
 // A route key can also arrive as the title when project metadata is incomplete.
 export function projectDisplayName(project, fallback = "Untitled project") {
@@ -104,6 +105,18 @@ export function projectOperationStatus(pm, paused, monitor, execution) {
   return Object.freeze({ ...pm, paused, state, label, patrol, detail, monitorState: auto.state, quotaHold: auto.quotaHold });
 }
 
+// The tasks that wait for the PM's decision (launch-resolver FR-006). gwt never
+// decides for the PM, so while the PM is not running they stay where they are.
+export function decisionWaitsView(waits, pmKind, options) {
+  if (!waits?.count) return null;
+  const stopped = ["stopped", "blocked", "unavailable"].includes(pmKind);
+  const one = waits.count === 1, at = formatClockTime(waits.since, options);
+  const since = at.title ? one ? ` since ${at.text}` : `, the first one since ${at.text}` : "";
+  return { count: waits.count, since: waits.since, stopped,
+    text: `${one ? "1 task waits" : `${waits.count} tasks wait`} for the Project Manager's decision${since}.${
+      stopped ? ` The Project Manager is not running, so ${one ? "it does" : "they do"} not start.` : ""}` };
+}
+
 const DEFAULT_MONITOR_COUNTS = Object.freeze({ queue: 0, active: 0, maxActive: 1 });
 const text = (value) => (typeof value === "string" ? value : "");
 
@@ -128,6 +141,7 @@ function deriveOperatorSummary({ aggregate = {}, monitor = null, projectStatus, 
       quota_hold: status.quota_hold ?? null,
       last_error: status.last_error ?? null,
       needs_human_count: status.needs_human_count ?? null,
+      ...(status.decision_waits && { decision_waits: Object.freeze({ ...status.decision_waits }) }),
     }),
     awaitingDecision: Object.freeze({
       count: Number.isInteger(decision?.count) && decision.count >= 0 ? decision.count : null,
