@@ -6148,6 +6148,12 @@ button.project-specs__dependency:hover { border-color: var(--color-accent); colo
 .issue-body-form__note { margin: 0; color: var(--color-text-muted); font-size: var(--type-caption); }
 .issue-body-edit { justify-self: start; margin: var(--space-2) 0; }
 .issue-new-similar:empty { display: none; }
+.issue-new-pm { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-surface-elevated); }
+.issue-new-pm > p { flex: 1 1 16rem; margin: 0; color: var(--color-text-muted); font-size: var(--type-sm); }
+textarea.issue-new-title { width: 100%; box-sizing: border-box; resize: vertical; }
+select.issue-new-title { max-width: 100%; }
+.issue-new-check { font-family: var(--font-body); font-size: var(--type-sm); letter-spacing: normal; }
+.issue-new-error { margin: 0; color: var(--color-state-blocked); font-size: var(--type-sm); }
 .issue-new-similar { display: grid; justify-items: start; gap: var(--space-1); padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-md); }
 .issue-new-similar > p { margin: 0; color: var(--color-text-muted); font-size: var(--type-caption); }
 .issue-new-similar > button { max-width: 100%; text-align: start; overflow-wrap: anywhere; }

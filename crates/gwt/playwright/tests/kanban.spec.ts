@@ -1087,7 +1087,11 @@ test.describe("Issue Bridge load recovery", () => {
     await popover.locator('[data-role="issue-new-title"]').fill(
       "Investigate flaky release gate",
     );
-    await popover.locator('[data-action="issue-new-register-launch"]').click();
+    await popover.locator('[data-role="issue-new-queue"]').uncheck();
+    await popover.locator('[data-action="issue-new-register"]').click();
+    await page.evaluate(() => window.__issueBridgeFixtureSocket.emit({
+      kind: "task_added", request_id: 1, task: { number: 4001, title: "Investigate flaky release gate", theme: null, warnings: [] },
+    }));
     await expect(popover).toHaveCount(0);
 
     const messages = await page.evaluate(() => window.__knowledgeLoadMessages);
@@ -1108,9 +1112,7 @@ test.describe("Issue Bridge load recovery", () => {
     await expect(page.locator('.workspace-window[data-preset="settings"] [data-settings-tab="issues"]')).toHaveAttribute("aria-selected", "true");
     expect(messages.filter(message => message.kind === "create_window")).toEqual([]);
     expect(messages).toContainEqual({
-      kind: "quick_register_issue",
-      title: "Investigate flaky release gate",
-      launch: true,
+      kind: "add_task", request_id: 1, title: "Investigate flaky release gate", body: "", theme: null, queue: false,
     });
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
@@ -1300,10 +1302,20 @@ test.describe("Issue Bridge load recovery", () => {
     await expect(dialog).toHaveCount(0);
     await issueSurface.locator('[data-action="issue-new"]').click();
     await dialog.locator('[data-role="issue-new-title"]').fill("Ship the popover");
+    await dialog.locator('[data-role="issue-new-body"]').fill("The popover opens from the list. Done when it closes with Escape.");
     // Issue #7729 AC-1: auto-merge is the PR-side mark, not a registration option.
-    await expect(dialog.locator('input[type="checkbox"]')).toHaveCount(0);
     await expect(dialog).not.toContainText(/auto-merge/i);
+    await page.screenshot({ path: testInfo.outputPath("task-new.png") });
     await dialog.locator('[data-action="issue-new-register"]').click();
+    await expect(dialog.locator('[data-action="issue-new-register"]')).toBeDisabled();
+    // A task that was refused keeps what was written, with the reason.
+    await page.evaluate(() => window.__issueBridgeFixtureSocket.emit({
+      kind: "task_added", request_id: 1, error: "GitHub refused the request: Issues are disabled for this repository.",
+    }));
+    await expect(dialog.getByRole("alert")).toContainText("Issues are disabled");
+    await expect(dialog.locator('[data-role="issue-new-title"]')).toHaveValue("Ship the popover");
+    await page.screenshot({ path: testInfo.outputPath("task-new-refused.png") });
+    await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
 
     // AC-24: an error shows "Issues details" and adds no row to the toolbar.
@@ -1338,17 +1350,9 @@ test.describe("Issue Bridge load recovery", () => {
       position: 0,
     });
     expect(messages).toContainEqual({
-      kind: "quick_register_issue",
-      title: "Ship the popover",
-      launch: false,
+      kind: "add_task", request_id: 1, title: "Ship the popover",
+      body: "The popover opens from the list. Done when it closes with Escape.", theme: null, queue: true,
     });
-    // A registration that failed gives the title back.
-    await page.evaluate(() => window.__issueBridgeFixtureSocket.emit({
-      kind: "issue_monitor_toast", level: "error", message: "The Issue could not be registered.", issue_number: null,
-    }));
-    await issueSurface.locator('[data-action="issue-new"]').press("Enter");
-    await expect(dialog.locator('[data-role="issue-new-title"]')).toHaveValue("Ship the popover");
-    await page.screenshot({ path: testInfo.outputPath("issue-title-returned.png") });
     expect(consoleErrors).toEqual([]);
     expect(pageErrors).toEqual([]);
   });

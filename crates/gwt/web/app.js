@@ -493,6 +493,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       const poolLoginEventModel = createUiStateStore(null);
       // Issue #7643: the last answer to a Themes screen request.
       const themeRepliesModel = createUiStateStore({ reply: null });
+      const taskAddedModel = createUiStateStore({ reply: {} });
       const finishedWorkReplies = createUiStateStore({ reply: null });
       const finishedWork = createFinishedWork({ send, repliesModel: finishedWorkReplies });
       const repositoryRepliesModel = createUiStateStore({ reply: null });
@@ -970,7 +971,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         // Never replay an unacknowledged write after reconnect.
         if (["add_pool_account", "sign_in_pool_account", "save_copilot_account", "move_pool_account", "use_pool_account", "delete_pool_account",
               "resume_next_pool_account", "pool_account_login_input", "close_pool_account_login"].includes(message.kind) ||
-            ["confirm_close_project", "cancel_close_project", "preview_close_project", "project_view_ready", "restart_wedged_owner", "cancel_pm_request_task", "reopen_pm_request_task", "answer_decision", "defer_decision", "delete_theme", "change_theme", "edit_issue_subtask", "github_apps", "continue_session", "load_session_history", "load_session_work", "load_task_notes"].includes(message.kind) ||
+            ["confirm_close_project", "cancel_close_project", "preview_close_project", "project_view_ready", "restart_wedged_owner", "cancel_pm_request_task", "reopen_pm_request_task", "answer_decision", "defer_decision", "delete_theme", "change_theme", "add_task", "edit_issue_subtask", "github_apps", "continue_session", "load_session_history", "load_session_work", "load_task_notes"].includes(message.kind) ||
             message.kind === "repair_pm_registration" || message.kind === "bug_report" || message.kind === "developer_mode" || message.kind === "team" || message.kind === "own_machines" || (message.kind === "set_project_autonomy" && message.force_stop) ||
             (message.kind === "agent_switch" && message.action.kind !== "read") ||
             (message.kind === "agent_roster" && message.action.kind !== "read") || message.kind === "set_pm_launch_profile" || message.kind === "set_agent_execution_environments" ||
@@ -3594,7 +3595,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         applyIssueMonitorQueueResult,
         applyKnowledgeCacheRevision,
         applyIssueMonitorStatus: applyKnowledgeIssueMonitorStatus,
-        applyIssueRegistrationResult,
         applyRepositoryLabels,
         applyIssueMonitorInbox: applyKnowledgeIssueMonitorInbox,
         applyPmDecisions,
@@ -3613,6 +3613,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         openWindow: id => openAgentWindow(id),
         openReports: () => bugReport.open(),
         loadIssueThemes: () => loadIssueThemes(),
+        reloadIssueThemes: () => projectThemes.reload(),
+        taskAddedModel,
         currentProjectRoot: () => activeProjectTab()?.project_root,
         sendKnowledgeSemanticSearchNow,
         windowMap,
@@ -3667,6 +3669,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         reportSurfaceNotice: (notice) => notificationCenter.recordSurfaceNotice({ category: "info", condition: true, target: ISSUES_SCREEN, ...notice, projectRoot: activeProjectTab()?.project_root }),
         openSurfaceNotice: (key) => notificationCenter.open(key, activeProjectTab()?.project_root),
         openHome: () => window.location.assign(HUB_URL_PATH),
+        openPmChat: () => openSurface("chat"),
         openDecisions: () => openSurface("needs"),
         askProjectManager: issue => projectChat?.ask(issue),
         openTheme: number => {
@@ -4780,9 +4783,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         const id = notificationCenter.record({ kind: "issue-monitor", category: event?.notice_category, ...notice, identity: monitorNoticeIdentity(event?.message) });
         announceMonitorNotice(id, notice);
       });
-      issueMonitorNotificationModel.subscribe(event => event, event => {
-        if (event) applyIssueRegistrationResult(event);
-      });
 
       // SPEC-2356 Anshin Addendum (FR-040): the always-on, in-app counterpart.
       const agentAttentionToaster = createAgentAttentionToaster({
@@ -5031,6 +5031,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             break;
           case "project_environment_set":
             projectEnvironmentSetsModel.update(state => ({ ...state, [event.project_root]: event }));
+            break;
+          case "task_added":
+            taskAddedModel.update(() => ({ reply: event }));
             break;
           case "finished_work":
             finishedWorkReplies.update(() => ({ reply: event }));
