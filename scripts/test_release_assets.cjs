@@ -75,6 +75,109 @@ run("windows MSI packages the progress and result dialogs", () => {
   assert.match(release, /wix build .* -ext WixToolset\.UI\.wixext\/\$env:WIX_VERSION .*wix\/main\.wxs/);
 });
 
+// The installer definition without its comments, so that a commented-out
+// element does not count.
+function installerDefinition() {
+  return fs
+    .readFileSync(path.join(__dirname, "..", "wix", "main.wxs"), "utf8")
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/\s+/g, " ");
+}
+
+function wixAttributes(wix, tag, marker) {
+  const element = (wix.match(new RegExp(`<${tag}\\b[^>]*>`, "g")) || []).find((found) =>
+    found.includes(marker)
+  );
+  assert.ok(element, `wix/main.wxs must hold <${tag} ${marker}>`);
+  return Object.fromEntries(
+    [...element.matchAll(/([\w.]+)="([^"]*)"/g)].map(([, name, value]) => [
+      name,
+      value.replace(/&quot;/g, '"'),
+    ])
+  );
+}
+
+// SPEC installer-and-update AC-010, AC-067, AC-068
+run("the windows MSI installs for one user with PATH, shortcut, icon and a clean removal", () => {
+  const wix = installerDefinition();
+  assert.equal(wixAttributes(wix, "Package", 'Name="GWT"').Scope, "perUser");
+  assert.match(
+    wix,
+    /<StandardDirectory Id="LocalAppDataFolder"> <Directory Id="GwtProgramsFolder" Name="Programs"> <Directory Id="INSTALLFOLDER" Name="GWT" \/> <\/Directory> <\/StandardDirectory>/,
+    "GWT must be installed in %LOCALAPPDATA%\\Programs\\GWT"
+  );
+  assert.match(wix, /<ComponentGroup Id="ProductComponents" Directory="INSTALLFOLDER">/);
+  assert.equal(wixAttributes(wix, "File", 'Id="GwtExecutable"').Name, "gwt.exe");
+  assert.equal(wixAttributes(wix, "File", 'Id="GwtdExecutable"').Name, "gwtd.exe");
+
+  const { Id, ...userPath } = wixAttributes(wix, "Environment", 'Name="PATH"');
+  assert.deepEqual(
+    userPath,
+    // No System="yes": the PATH of this user. No Permanent="yes": the
+    // uninstall takes it out again.
+    { Name: "PATH", Value: "[INSTALLFOLDER]", Action: "set", Part: "last" },
+    `${Id} must add the install folder to the end of the user's PATH`
+  );
+
+  assert.match(
+    wix,
+    /<StandardDirectory Id="ProgramMenuFolder"> <Directory Id="ApplicationProgramsFolder"/
+  );
+  assert.match(wix, /<ComponentGroup Id="ShortcutComponents" Directory="ApplicationProgramsFolder">/);
+  const shortcut = wixAttributes(wix, "Shortcut", 'Id="GwtStartMenuShortcut"');
+  assert.equal(shortcut.Name, "GWT");
+  assert.equal(shortcut.Target, "[#GwtExecutable]");
+
+  assert.equal(
+    wixAttributes(wix, "Icon", `Id="${shortcut.Icon}"`).SourceFile,
+    "assets/icons/icon.ico"
+  );
+  assert.equal(wixAttributes(wix, "Property", 'Id="ARPPRODUCTICON"').Value, shortcut.Icon);
+  assert.ok(fs.existsSync(path.join(__dirname, "..", "assets", "icons", "icon.ico")));
+
+  assert.deepEqual(
+    [...wix.matchAll(/<ComponentGroupRef Id="([^"]+)"/g)].map(([, id]) => id).sort(),
+    ["ProductComponents", "ShortcutComponents"],
+    "the files and the shortcut must both be installed"
+  );
+  const removal = wixAttributes(wix, "RemoveFolder", 'Directory="ApplicationProgramsFolder"');
+  assert.equal(removal.On, "uninstall");
+  assert.doesNotMatch(wix, /Permanent="yes"/, "nothing may stay after an uninstall");
+});
+
+// SPEC installer-and-update AC-011, AC-068, AC-073
+run("the windows MSI stops beside a per-machine GWT unless the updater replaces it", () => {
+  const wix = installerDefinition();
+  assert.match(
+    wix,
+    /<Property Id="GWT_LEGACY_PER_MACHINE_EXE"> <DirectorySearch [^>]*Path="\[ProgramFiles6432Folder\]GWT"[^>]*> <FileSearch [^>]*Name="gwt\.exe" \/> <\/DirectorySearch> <\/Property>/,
+    "the MSI must look for the per-machine gwt.exe in Program Files"
+  );
+  const launch = wixAttributes(wix, "Launch", "Condition=");
+  assert.equal(
+    launch.Condition,
+    'NOT GWT_LEGACY_PER_MACHINE_EXE OR GWT_ALLOW_LEGACY_MIGRATION = "1"',
+    "an MSI opened by hand must stop while the per-machine GWT is there"
+  );
+  for (const guidance of [
+    "Program Files",
+    "Uninstall the existing GWT from Windows Settings",
+    "run this installer again",
+  ]) {
+    assert.ok(launch.Message.includes(guidance), `the stop must say: ${guidance}`);
+  }
+
+  // Only the updater lets it go on, with the property this definition reads.
+  const migration = wixAttributes(wix, "Property", 'Id="GWT_ALLOW_LEGACY_MIGRATION"');
+  assert.equal(migration.Secure, "yes", "the updater's value must reach the installation");
+  assert.equal(migration.Value, undefined, "an MSI opened by hand must not allow it by itself");
+  const updater = fs.readFileSync(
+    path.join(__dirname, "..", "crates", "gwt-core", "src", "update.rs"),
+    "utf8"
+  );
+  assert.ok(updater.includes('"GWT_ALLOW_LEGACY_MIGRATION=1".to_string()'));
+});
+
 run("release workflow packages gwtd alongside gwt", () => {
   const workflow = fs.readFileSync(
     path.join(__dirname, "..", ".github", "workflows", "release.yml"),

@@ -1122,6 +1122,55 @@ mod tests {
         );
     }
 
+    /// core/scheduler AC-002: the PM starts an implementation agent by handing
+    /// the Issue to the scheduler; no other operation starts one.
+    #[test]
+    fn only_the_scheduler_offers_the_pm_a_start_of_an_implementation_agent() {
+        const STARTS: &[&str] = &[
+            "launch", "spawn", "start", "restart", "resume", "continue", "dispatch",
+        ];
+        const SEATS: &[&str] = &["agent", "pane", "window", "session", "worker"];
+        const OPENS: &[&str] = &["add", "create", "new", "open", "run"];
+        let has = |name: &str, words: &[&str]| {
+            name.split(['.', '_', '-'])
+                .any(|segment| words.contains(&segment))
+        };
+        let starting: BTreeSet<_> = OPERATIONS
+            .iter()
+            .filter(|operation| operation.class == Class::Change)
+            .map(|operation| operation.name)
+            .filter(|name| has(name, STARTS) || (has(name, SEATS) && has(name, OPENS)))
+            .collect();
+        // An operation that lands here must not start a new agent by itself:
+        // it asks the scheduler, or the scheduler is what it belongs to.
+        assert_eq!(
+            starting,
+            BTreeSet::from([
+                "actions.dispatch",     // a GitHub workflow
+                "build.start",          // the caller's own work
+                "daemon.start",         // gwt's own process
+                "execution.continue",   // the caller's own work
+                "pane.restart",         // the same agent, once the user approved
+                "plan.start",           // the caller's own work
+                "pm.agent.add",         // registers a name
+                "pm.auto_start.set",    // the PM itself
+                "pm.resume",            // the PM itself
+                "pm.theme.restart",     // a theme's state
+                "register.start",       // the caller's own work
+                "scheduler.launch_now", // the scheduler
+            ]),
+        );
+        // Nor may the PM press the buttons that start one for the user.
+        for operation in crate::host_operations::TABLE {
+            assert!(
+                !operation.event.contains("Launch") && !operation.event.contains("StartWork"),
+                "{} starts an agent outside the scheduler",
+                operation.name
+            );
+        }
+        assert!(find("scheduler.queue.push").is_some());
+    }
+
     /// Aliases resolve, so they belong in the drift check, but suggesting one
     /// would teach the caller the spelling gwt does not print anywhere else.
     #[test]

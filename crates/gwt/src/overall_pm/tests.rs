@@ -173,6 +173,102 @@ fn the_overall_pm_gets_a_repository_that_may_run_without_a_window() {
     assert_eq!(names, ["a"], "its place is no project");
 }
 
+/// AC-022 (FR-031): what the projects' PMs keep, and what the overall PM keeps
+/// itself, is the same to the byte after it was turned on and off again.
+#[test]
+fn turning_it_on_and_off_again_changes_only_the_switch() {
+    use crate::pm_planning;
+    use gwt_core::{decision_queue, pm_report};
+
+    fn files_below(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+        let mut files = std::collections::BTreeMap::new();
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                files.extend(files_below(&path));
+            } else {
+                let bytes = std::fs::read(&path).unwrap();
+                files.insert(path, bytes);
+            }
+        }
+        files
+    }
+
+    let fixture = Fixture::on(&["a"]);
+    conversation::say("Hello", None).unwrap();
+    let root = fixture.root("a");
+    let ledger = pm_registry::pm_prefs_path_for_repo_path(&root);
+    pm_registry::try_register_pm(
+        &ledger,
+        pm_registry::PmRegistration {
+            session_id: "pm-a".into(),
+            agent_id: "claude".into(),
+            worktree_path: root.display().to_string(),
+            created_at: None,
+            consecutive_crashes: 0,
+            next_not_before: None,
+        },
+        |_| false,
+    )
+    .unwrap();
+    decision_queue::register(
+        &root,
+        &decision_queue::Registration {
+            issue: Some(1),
+            kind: Some("product".into()),
+            target: Some("storage".into()),
+            question: Some("Which storage?".into()),
+            materials: Some("Both work.".into()),
+            options: vec!["Keep".into(), "Change".into()],
+            recommendation: Some("Keep".into()),
+            against: Some("None found".into()),
+            unknowns: Some("None".into()),
+            session_id: Some("pm-a".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    pm_report::post_report(
+        &root,
+        pm_report::PmReportKind::Progress,
+        "Half of it is done.",
+        None,
+    )
+    .unwrap();
+    let plan = pm_planning::planning_state_path_for_repo(&root);
+    pm_planning::mutate_planning_state(&plan, 0, |_| Ok(())).unwrap();
+    for kept in [
+        ledger,
+        decision_queue::queue_path(&root),
+        pm_report::reports_path(&root),
+        plan,
+    ] {
+        assert!(kept.is_file(), "{}", kept.display());
+    }
+
+    let kept = || {
+        let mut files = files_below(fixture.home.path());
+        files.remove(&state_path());
+        files.remove(&state_path().with_extension("lock"));
+        files
+    };
+    set_enabled(false).unwrap();
+    let (files, state) = (kept(), load().unwrap());
+    for on in [true, false] {
+        set_enabled(on).unwrap();
+        assert!(kept() == files, "another file changed: on = {on}");
+        let now = load().unwrap();
+        assert_eq!(now.enabled, on);
+        let but_for_the_switch = OverallPmState {
+            enabled: state.enabled,
+            revision: state.revision,
+            changed_at: state.changed_at.clone(),
+            ..now
+        };
+        assert_eq!(but_for_the_switch, state);
+    }
+}
+
 #[test]
 fn an_unreadable_switch_is_an_error_and_never_on() {
     let _fixture = Fixture::on(&["a"]);

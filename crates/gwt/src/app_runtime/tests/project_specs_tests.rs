@@ -80,3 +80,86 @@ fn the_specs_screen_reads_the_list_and_one_spec_of_its_project() {
         (&"specs_error".into(), &true.into())
     );
 }
+
+/// spec-progress-view AC-003 (FR-008): the progress is made from the Issues
+/// kept on this computer. GitHub is neither asked nor written to, however often
+/// the spec is shown.
+#[test]
+fn the_progress_of_a_spec_is_shown_without_a_word_to_github() {
+    fn files_below(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+        let mut files = std::collections::BTreeMap::new();
+        for entry in fs::read_dir(dir).expect("kept Issues") {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                files.extend(files_below(&path));
+            } else {
+                let bytes = fs::read(&path).expect("kept file");
+                files.insert(path, bytes);
+            }
+        }
+        files
+    }
+
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(repo.join("specs/core")).expect("specs");
+    init_repo_with_initial_commit(&repo);
+    fs::write(
+        repo.join("specs/core/alpha.md"),
+        "---\nid: alpha\ntitle: Alpha\narea: core\nversion: 1\nrevision: 1\nstatus: current\nissues: [7]\n---\n\n## 受け入れ基準\n\n- **AC-001**: first\n",
+    )
+    .expect("spec");
+    run_git(&repo, &["add", "specs"]);
+    run_git(&repo, &["commit", "-m", "spec"]);
+    // As fetched from GitHub, whose repository the project belongs to.
+    run_git(
+        &repo,
+        &["update-ref", "refs/remotes/origin/develop", "HEAD"],
+    );
+    let kept = issue_cache_root(&repo);
+    Cache::new(kept.clone())
+        .write_snapshot(&sample_issue_snapshot(
+            7,
+            "Take on the criterion",
+            &[],
+            "Spec: specs/core/alpha.md AC-001\n",
+            "2026-12-27T00:00:00Z",
+        ))
+        .expect("keep the Issue");
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let (mut runtime, recorded) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+
+    // Every call to GitHub starts `gh`, at the latest for the credentials.
+    let fake_gh = write_fake_gh_issue_list(temp.path());
+    let asked = temp.path().join("gh-called");
+    let _path = prepend_fake_gh_to_path(&fake_gh);
+    let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+    let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "ok");
+    let _marker = ScopedEnvOverride::set("GWT_FAKE_GH_MARKER", &asked);
+    let before = files_below(&kept);
+    assert!(!before.is_empty());
+
+    for request in [
+        serde_json::json!({"kind": "load_specs", "request_id": 1}),
+        serde_json::json!({"kind": "load_specs", "request_id": 2, "spec": "alpha"}),
+        serde_json::json!({"kind": "load_specs", "request_id": 3, "spec": "alpha"}),
+    ] {
+        let detail = request.get("spec").is_some();
+        let reply = specs_reply(&mut runtime, &recorded, &tasks, request);
+        if detail {
+            let criterion = &reply["view"]["sections"][0]["entries"][0];
+            assert_eq!(criterion["id"], "AC-001", "{reply}");
+            assert_eq!(criterion["progress"]["state"], "open");
+            assert_eq!(criterion["progress"]["issues"][0]["number"], 7);
+        }
+    }
+
+    assert!(!asked.exists(), "GitHub was asked");
+    assert!(
+        files_below(&kept) == before,
+        "the kept Issues are only read"
+    );
+}
