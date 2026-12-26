@@ -35,7 +35,39 @@ impl AppRuntime {
         only: Option<&str>,
         history: std::collections::BTreeMap<String, String>,
         all_before: Option<String>,
+        answers: gwt_core::decision_queue::AnswerSearch,
     ) -> Vec<OutboundEvent> {
+        let proxy = self.proxy.clone();
+        let reply_client = client_id.clone();
+        self.read_home_conversation(
+            request_id,
+            only,
+            history,
+            all_before,
+            answers,
+            move |event| {
+                proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
+                    &reply_client,
+                    event,
+                )]));
+            },
+        )
+        .map(|event| OutboundEvent::reply(&client_id, event))
+        .into_iter()
+        .collect()
+    }
+
+    /// Read it on a worker and hand it to `reply`. A read that cannot start
+    /// returns what is known without it.
+    pub(super) fn read_home_conversation(
+        &self,
+        request_id: u64,
+        only: Option<&str>,
+        history: std::collections::BTreeMap<String, String>,
+        all_before: Option<String>,
+        answers: gwt_core::decision_queue::AnswerSearch,
+        reply: impl FnOnce(BackendEvent) + Send + 'static,
+    ) -> Option<BackendEvent> {
         let tabs = || {
             self.listed_tabs().filter(|tab| {
                 only.is_none_or(|only| {
@@ -74,13 +106,11 @@ impl AppRuntime {
                     tab.project_root.clone(),
                     pm_available,
                     (pm_window, pm_limit, pm_hold),
-                    reader,
+                    (reader, self.own_checks_of(&tab.project_root)),
                 ))
             })
             .collect();
         let sessions_dir = self.sessions_dir.clone();
-        let proxy = self.proxy.clone();
-        let reply_client = client_id.clone();
         let spawn = self.blocking_tasks.try_spawn(move || {
             let mut projects: Vec<_> = projects
                 .into_iter()
@@ -91,20 +121,26 @@ impl AppRuntime {
                         root,
                         pm_available,
                         (pm_window, pm_limit, pm_hold),
-                        reader,
+                        (reader, checks),
                     )| {
                         let mut project = gwt::HomeProjectConversationView::from_queue(
                             project_key,
                             title,
                             pm_available,
-                            gwt::pm_current::load_decisions(&root)
+                            gwt::pm_current::load_decisions_with(&root, &answers)
                                 .ok_or_else(|| QUEUE_UNREADABLE.to_string()),
                         );
                         // Home reads every open project and draws neither list.
                         if !in_project {
                             project.withdrawn = Vec::new();
                             project.answered = Vec::new();
+                        } else {
+                            project.pm_present = gwt::pm_current::PmPresent::read(
+                                &root,
+                                gwt_core::timestamp::UtcTimestamp::now(),
+                            );
                         }
+                        project.checks = checks;
                         project.pm_window_id = pm_window;
                         project.pm_limit = pm_limit;
                         project.pm_hold = pm_hold;
@@ -157,39 +193,48 @@ impl AppRuntime {
                 .collect();
             read_held(&mut projects);
             let all = overall.map(|request| Box::new(request.read(&mut projects)));
-            proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
-                &reply_client,
-                BackendEvent::HomeConversation {
-                    request_id,
-                    pm: home_pm(&open_projects).ok(),
-                    projects,
-                    all,
-                },
-            )]));
+            reply(BackendEvent::HomeConversation {
+                request_id,
+                pm: home_pm(&open_projects).ok(),
+                projects,
+                all,
+            });
         });
-        match spawn {
-            Ok(()) => Vec::new(),
-            // The read never started: answer with what is known without it, so
-            // the client is not left waiting on this request.
-            Err(error) => vec![OutboundEvent::reply(
-                &client_id,
-                BackendEvent::HomeConversation {
-                    request_id,
-                    pm: None,
-                    projects: tabs()
-                        .filter_map(|tab| {
-                            Some(gwt::HomeProjectConversationView::from_queue(
-                                self.project_key_for_tab(&tab.id)?.to_string(),
-                                tab.title.clone(),
-                                self.pm_session_for_root(&tab.project_root).is_some(),
-                                Err(error.clone()),
-                            ))
-                        })
-                        .collect(),
-                    all: None,
-                },
-            )],
-        }
+        // A read that never started: answer with what is known without it, so
+        // the client is not left waiting on this request.
+        spawn.err().map(|error| BackendEvent::HomeConversation {
+            request_id,
+            pm: None,
+            projects: tabs()
+                .filter_map(|tab| {
+                    Some(gwt::HomeProjectConversationView::from_queue(
+                        self.project_key_for_tab(&tab.id)?.to_string(),
+                        tab.title.clone(),
+                        self.pm_session_for_root(&tab.project_root).is_some(),
+                        Err(error.clone()),
+                    ))
+                })
+                .collect(),
+            all: None,
+        })
+    }
+
+    /// The merged tasks of a project that wait for the person's own checks.
+    fn own_checks_of(&self, root: &Path) -> Vec<gwt::OwnChecksView> {
+        let Some(state) = self.project_state_for_root(root) else {
+            return Vec::new();
+        };
+        let inbox = state.scheduler_inbox_cache.borrow();
+        inbox
+            .iter()
+            .flatten()
+            .filter(|item| item.own_checks > 0)
+            .map(|item| gwt::OwnChecksView {
+                issue_number: item.issue.number,
+                title: item.issue.title.clone(),
+                count: item.own_checks,
+            })
+            .collect()
     }
 
     /// Why the PM of this project does not answer, when it is not its quota.
@@ -240,6 +285,7 @@ impl AppRuntime {
                 Some((
                     self.project_key_for_tab(&tab.id)?.to_string(),
                     tab.project_root.clone(),
+                    self.own_checks_of(&tab.project_root).len(),
                 ))
             })
             .collect();
@@ -248,8 +294,9 @@ impl AppRuntime {
         let spawn = self.blocking_tasks.try_spawn(move || {
             let projects = projects
                 .into_iter()
-                .map(|(project_key, root)| gwt::DecisionCountView {
+                .map(|(project_key, root, checks_count)| gwt::DecisionCountView {
                     project_key,
+                    checks_count,
                     waiting_count: gwt::pm_current::waiting_decisions(&root),
                 })
                 .collect();

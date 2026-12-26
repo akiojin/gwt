@@ -26,7 +26,9 @@ const COPY = {
     scheduled: version => `${version} is about to be installed`,
     applying: version => (version ? `Updating to ${version}…` : "Updating…"),
     error: "Update failed",
+    osRestart: version => `${version} is installed`,
   },
+  osRestart: version => `Restart Windows to start using ${version}. gwt does not restart Windows by itself.`,
   nextStart: "Updates when gwt next opens",
   checked: time => `Last checked: ${time}`,
   auto: "Update automatically",
@@ -62,6 +64,7 @@ const COPY = {
   stopsAutomatic: "Automatic updates turn off, so that gwt does not update again by itself. You can turn them on again on this screen.",
   goBack: version => `Go back to ${version}`,
   changes: "What changed",
+  builders: "Changes for the people who build gwt",
   changesLead: "Open a version to read the details.",
   loading: "Loading release notes…",
   changelog: "Open the full changelog",
@@ -107,6 +110,7 @@ function Icon({ name }) {
 function statusOf(overview) {
   const { phase, version, check, checking, noAsset, checkedAt } = overview;
   if (checking) return { icon: "refresh", text: COPY.phase.checking };
+  if (overview.awaitingOsRestart) return { icon: "clock", tone: "accent", text: COPY.phase.osRestart(overview.awaitingOsRestart) };
   if (phase === "error") return { icon: "alert", tone: "error", text: COPY.phase.error };
   if (phase !== "idle" && typeof COPY.phase[phase] === "function") {
     return { icon: phase === "draining" || phase === "scheduled" ? "clock" : "up", tone: "accent", text: COPY.phase[phase](version) };
@@ -119,7 +123,8 @@ function statusOf(overview) {
 
 function Actions({ overview, nextStart, actions }) {
   const { phase, version, checking } = overview;
-  if (phase === "scheduled") return null;
+  // Nothing else can be installed before Windows restarts.
+  if (phase === "scheduled" || overview.awaitingOsRestart) return null;
   if (phase === "idle" || !version) {
     return (
       <button type="button" className="gwt-updates__button" data-updates-check disabled={checking} onClick={actions.check}>
@@ -169,7 +174,8 @@ function WaitingFor({ rows, open }) {
 }
 
 function Notices({ overview, actions }) {
-  const { phase, check, error, failure, noAsset, readyReason, waitingFor = [], remainingSeconds, cancelling, checking } = overview;
+  const { phase, check, error, failure, noAsset, readyReason, waitingFor = [], remainingSeconds, cancelling, checking, awaitingOsRestart } = overview;
+  if (awaitingOsRestart) return <Notice icon="refresh"><span data-updates-os-restart>{COPY.osRestart(awaitingOsRestart)}</span></Notice>;
   return (
     <>
       {phase === "scheduled" ? (
@@ -271,29 +277,54 @@ function DowngradeConfirm({ version, stopsAutomatic, cancel, apply }) {
   );
 }
 
-function ReleaseAction({ version, currentVersion, apply, confirm }) {
+function ReleaseAction({ version, currentVersion, blocked, apply, confirm }) {
   if (!currentVersion) return null;
   const comparison = compareVersions(version, currentVersion);
   const disabled = comparison === null || comparison === 0;
   const action = comparison === -1 ? "Downgrade" : "Update";
   return (
     <button type="button" className={`release-notes-update-action is-${disabled ? "current" : action.toLowerCase()}`}
-      disabled={disabled} onClick={() => (comparison === -1 ? confirm(version) : apply(version))}>
+      disabled={disabled || blocked} onClick={() => (comparison === -1 ? confirm(version) : apply(version))}>
       {comparison === 0 ? "Current version" : disabled ? "Unavailable" : `${action} to v${version}`}
     </button>
   );
 }
 
+// What a person who uses gwt can notice comes first, in this order. The kinds
+// of work on gwt itself are folded. A kind that is on neither list may matter
+// to anyone, so it stays in view.
+const FOR_USERS = ["security", "upgrade notes", "features", "bug fixes", "performance", "revert"];
+const FOR_BUILDERS = new Set(["documentation", "refactor", "styling", "testing", "ci", "build", "miscellaneous tasks", "merge", "version"]);
+function byReader({ sections }) {
+  const kind = section => String(section.heading || "").trim().toLowerCase();
+  // Text without a heading is a note written for everyone, and stands on top.
+  const rank = section => !section.heading ? -1 : FOR_USERS.includes(kind(section)) ? FOR_USERS.indexOf(kind(section)) : FOR_USERS.length;
+  const users = sections.filter(section => !FOR_BUILDERS.has(kind(section))).sort((left, right) => rank(left) - rank(right));
+  return { users, builders: sections.filter(section => !users.includes(section)) };
+}
+
+function Section({ section }) {
+  return (
+    <section>
+      {section.heading ? <h3>{section.heading}</h3> : null}
+      {section.content ? <MarkdownTree nodes={section.content.nodes} />
+        : section.items?.length ? <ul>{section.items.map((item, i) => <li key={i}>{item}</li>)}</ul> : null}
+    </section>
+  );
+}
+
 // What a closed row can say truthfully: how many changes of each kind it has.
 function countsOf(entry) {
-  return entry.sections.filter(section => section.items?.length)
+  const { users, builders } = byReader(entry);
+  return [...users, ...builders].filter(section => section.items?.length)
     .map(section => `${section.heading || "Changes"} ${section.items.length}`).join(" · ");
 }
 
-const Release = memo(function Release({ entry, open, focus, currentVersion, toggle, apply, confirm }) {
+const Release = memo(function Release({ entry, open, focus, currentVersion, blocked, toggle, apply, confirm }) {
   const row = useRef(null);
   const comparison = compareVersions(entry.version, currentVersion);
   const detailId = `release-${entry.version}`;
+  const { users, builders } = byReader(entry);
   useEffect(() => { if (focus) revealBlock(row.current); }, [focus]);
   return (
     <li ref={row} className="gwt-updates__release" data-version={entry.version}>
@@ -308,14 +339,14 @@ const Release = memo(function Release({ entry, open, focus, currentVersion, togg
       </button>
       {open ? (
         <div className="gwt-updates__detail" id={detailId}>
-          {entry.sections.map((section, index) => (
-            <section key={index}>
-              {section.heading ? <h3>{section.heading}</h3> : null}
-              {section.content ? <MarkdownTree nodes={section.content.nodes} />
-                : section.items?.length ? <ul>{section.items.map((item, i) => <li key={i}>{item}</li>)}</ul> : null}
-            </section>
-          ))}
-          <ReleaseAction version={entry.version} currentVersion={currentVersion} apply={apply} confirm={confirm} />
+          {users.map((section, index) => <Section key={index} section={section} />)}
+          {builders.length ? (
+            <details className="gwt-updates__builders" open={!users.length}>
+              <summary>{COPY.builders}</summary>
+              {builders.map((section, index) => <Section key={index} section={section} />)}
+            </details>
+          ) : null}
+          <ReleaseAction version={entry.version} currentVersion={currentVersion} blocked={blocked} apply={apply} confirm={confirm} />
         </div>
       ) : null}
     </li>
@@ -358,7 +389,7 @@ function History({ rows, currentVersion, busy, apply, confirm }) {
 }
 
 // Releases do not change while the countdown ticks, so they are not redrawn.
-const Changes = memo(function Changes({ notes, currentVersion, toggle, apply, confirm }) {
+const Changes = memo(function Changes({ notes, currentVersion, blocked, toggle, apply, confirm }) {
   return (
     <section className="gwt-updates__changes" aria-labelledby="gwt-updates-changes">
       <h2 id="gwt-updates-changes">{COPY.changes}</h2>
@@ -374,7 +405,7 @@ const Changes = memo(function Changes({ notes, currentVersion, toggle, apply, co
           {notes.entries.map(entry => (
             <Release key={entry.version} entry={entry} open={notes.open.includes(entry.version)}
               focus={notes.focus?.version === entry.version ? notes.focus.serial : null}
-              currentVersion={currentVersion} toggle={toggle} apply={apply} confirm={confirm} />
+              currentVersion={currentVersion} blocked={blocked} toggle={toggle} apply={apply} confirm={confirm} />
           ))}
         </ul>
       ) : null}
@@ -395,8 +426,8 @@ export function ReleaseNotesWindow({ notes, overview, currentVersion, checkedAt,
           <p className="gwt-updates__meta">{COPY.lead}</p>
         </header>
         <VersionCard overview={overview} currentVersion={currentVersion} checkedAt={checkedAt} actions={actions} />
-        <History rows={history} currentVersion={currentVersion} busy={overview.phase === "applying"} apply={actions.apply} confirm={setDowngrade} />
-        <Changes notes={notes} currentVersion={currentVersion} toggle={actions.toggle} apply={actions.apply} confirm={setDowngrade} />
+        <History rows={history} currentVersion={currentVersion} busy={overview.phase === "applying" || Boolean(overview.awaitingOsRestart)} apply={actions.apply} confirm={setDowngrade} />
+        <Changes notes={notes} currentVersion={currentVersion} blocked={Boolean(overview.awaitingOsRestart)} toggle={actions.toggle} apply={actions.apply} confirm={setDowngrade} />
       </div>
       {downgrade ? createPortal(
         <DowngradeConfirm version={downgrade} stopsAutomatic={overview.autoUpdate === true} cancel={() => setDowngrade(null)}

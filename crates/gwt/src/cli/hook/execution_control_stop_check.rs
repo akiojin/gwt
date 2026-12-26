@@ -111,14 +111,18 @@ pub fn handle_with_input(
 }
 
 /// Whether the producing Stop gates let this Session end its turn with its work
-/// open: it declared a wait, or it was asked to save and end, which gwt can
-/// only tell an agent whose turn has ended.
+/// open: it declared a wait, the user asked it to pause, or it was asked to save
+/// and end, which gwt can only tell an agent whose turn has ended.
 pub(super) fn may_pause(
     worktree: &Path,
     current_session: Option<&str>,
     expected_owner: Option<u64>,
 ) -> bool {
     active_monitor_wait(worktree, current_session, expected_owner)
+        || current_session.is_some_and(|session| {
+            let root = gwt_core::paths::resolve_current_worktree_root(worktree);
+            crate::cli::action_obligation::paused_since(&root, session.trim()).is_some()
+        })
         || current_session.is_some_and(crate::conversation_renewal::save_request_waits)
 }
 

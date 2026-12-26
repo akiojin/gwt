@@ -245,7 +245,9 @@ operation is refused on permission, immutability, or authority grounds
 (for example `execution.reopen` on a completed record, or
 `workspace.ensure` with a mismatched authority), and when you settle the
 execution with `execution.blocked`, whose `params.reason` becomes the
-escalation and whose optional `params.waits_for` is that kind. Add the context gwt could not know; do not post a second
+escalation and whose optional `params.waits_for` is that kind. When the
+project's design is what stops you, pass `params.design_items` too: the ids
+from its design catalog, or `[]` when no item covers it. Add the context gwt could not know; do not post a second
 escalation for the same operation.
 
 When the blocker clears, close the escalation explicitly - nothing else
@@ -276,6 +278,14 @@ settle it with `{"type":"close_disagreement","disagreement_id":"<id>",
 is reported as `stalled`: register a decision instead of arguing on.
 `board.show` with `{"discussion":true,"owner":"2338"}` lists both.
 
+To call one agent into the discussion, mention its `session:<id>` or
+`branch:<name>` in the post that opens the thread or in a reply. It is told
+during its turn, interrupts its implementation, answers under `params.parent`
+and goes back to its work; `awaiting` names whoever has not answered yet.
+`agent:<id>` only notifies and interrupts nobody. Call an agent only when your
+work needs its word. When you are called yourself, answer first and leave your
+uncommitted work as it is.
+
 ### Decisions: register them in the gwtd decision queue
 
 When the work needs a decision you cannot make yourself, register it in
@@ -293,19 +303,24 @@ If the topic is already there, wait on it with `decision.attach`
 (`params.id`). Otherwise register it:
 
     gwtd <<'JSON'
-    {"schema_version":1,"operation":"decision.register","params":{"issue":2338,"kind":"scope","target":"export format","question":"Should the export include archived rows?","materials":"Archived rows double the file size; the spec does not mention them.","options":["Include them","Exclude them"],"option_effects":["Everything is in one file, twice the size","The file stays small; archived rows need their own export"],"recommendation":"Exclude them","reason":"Matches the current list view"}}
+    {"schema_version":1,"operation":"decision.register","params":{"issue":2338,"kind":"scope","target":"export format","question":"Should the export include archived rows?","materials":"Archived rows double the file size; the spec does not mention them.","options":["Include them","Exclude them"],"option_effects":["Everything is in one file, twice the size","The file stays small; archived rows need their own export"],"recommendation":"Exclude them","reason":"Matches the current list view","against":"Two users asked for a full export last month.","unknowns":"How many projects have archived rows."}}
     JSON
 
 `issue`, `kind`, `target`, `question` and `materials` are always required.
 `kind` is `product` or `scope` (these reach the user and also require at
-least two `options` and a `recommendation`; `option_effects` says in one
-line each what choosing that option changes) or `technical` or `process`
-(the PM closes these). A registration missing a required field is
+least two `options`, a `recommendation`, `against` and `unknowns`;
+`option_effects` says in one line each what choosing that option changes) or `technical` or `process`
+(the PM closes these). `against` is what speaks against your own
+recommendation, `unknowns` what is not known yet: look for both, and when you
+found nothing, write that. A registration missing a required field is
 refused. Registering the same issue, kind and target again returns the
 existing decision and attaches you to it instead of creating a second
 one. After registering, end the turn and wait: the answer arrives as input
 in this session. When what you asked about is gone, the decision is
 withdrawn and you get that and the reason instead; do not wait on.
+Write an answer into its Issue, and into the spec when it changes one, then
+say where with `decision.record` (`id`, `place`; or `unneeded` with the
+reason when nothing has to be written).
 `decision.answer`, `decision.merge`, `decision.defer` and
 `decision.withdraw` belong to the PM and the user.
 
@@ -524,17 +539,17 @@ gwtd binary:
 
 There is no standalone `gwt-search` executable.
 
-## Delivery: Ready PRs only, always auto-merge
+## Delivery: Ready PRs only
 
 **Draft PRs are prohibited (owner ruling, 2026-10-23).** Create
 every PR non-draft. Never open a Draft, and mark
-any Draft you inherit ready with `pr.ready`. "It is still in progress, so keep
+any Draft you inherit ready with `pr.ready`, unless a person made it a Draft to
+hold the merge. "It is still in progress, so keep
 it a Draft" is no longer a valid state.
 
-**Never enable auto-merge yourself**, at PR creation or afterwards. The
-repository's merge automation enables it. A PR under independent review is
-armed by gwt Issues only after a PASS verdict for its head is recorded; a PR
-armed earlier is merged by required CI before the verdict.
+**Never enable auto-merge yourself**, at PR creation or afterwards, and never
+disable it. Merging belongs to the repository: its CI, its protection rules and
+its own merge automation decide. Not being able to enable it is not a blocker.
 
 CI is therefore the only delivery gate. That makes PR scope the thing to get
 right: cut each PR so it is independently shippable, and when work remains,
@@ -848,7 +863,9 @@ Board は流れ、pane は閉じれば transcript ごと消えるためです。
 immutability / authority 由来で operation が拒否された場合（例: 完了済み
 record への `execution.reopen`、authority 不整合の `workspace.ensure`）と、
 `execution.blocked` で execution を終端させた場合（`params.reason` が
-escalation 本文になります。`params.waits_for` で種類を渡せます）。gwt が知り得ない文脈を補足し、同じ operation
+escalation 本文になります。`params.waits_for` で種類を渡せます。プロジェクトの設計の決まりが理由で
+止まる時は、`params.design_items` に、妨げになった項目の番号の一覧も渡します。
+当てはまる項目が無ければ `[]` です）。gwt が知り得ない文脈を補足し、同じ operation
 について二重に起票しないでください。
 
 blocker が解消したら、必ず明示的に escalation を閉じます（他の投稿では
@@ -879,6 +896,14 @@ blocker が解消したら、必ず明示的に escalation を閉じます（他
 `stalled` になるので、議論を続けずに判断キューへ登録します。一覧は
 `board.show` の `{"discussion":true,"owner":"2338"}` で読めます。
 
+特定の担当を議論に呼ぶときは、開く投稿か返信で、その担当の
+`session:<id>` か `branch:<name>` を mention します。呼ばれた担当は作業の
+途中で知らされ、実装を中断し、`params.parent` でスレッドに答えてから元の
+作業へ戻ります。まだ答えていない担当は `awaiting` に出ます。`agent:<id>`
+は知らせるだけで、だれの作業も中断しません。呼ぶのは、その担当の答えが
+要るときだけにします。自分が呼ばれたら、未コミットの変更はそのままにして、
+先に答えます。
+
 ### 判断: gwtd の判断キューへ登録する
 
 自分では決められない判断が必要になったら、判断キューへ登録します。キュー
@@ -895,17 +920,21 @@ blocker が解消したら、必ず明示的に escalation を閉じます（他
 無ければ登録します:
 
     gwtd <<'JSON'
-    {"schema_version":1,"operation":"decision.register","params":{"issue":2338,"kind":"scope","target":"export format","question":"Should the export include archived rows?","materials":"Archived rows double the file size; the spec does not mention them.","options":["Include them","Exclude them"],"option_effects":["Everything is in one file, twice the size","The file stays small; archived rows need their own export"],"recommendation":"Exclude them","reason":"Matches the current list view"}}
+    {"schema_version":1,"operation":"decision.register","params":{"issue":2338,"kind":"scope","target":"export format","question":"Should the export include archived rows?","materials":"Archived rows double the file size; the spec does not mention them.","options":["Include them","Exclude them"],"option_effects":["Everything is in one file, twice the size","The file stays small; archived rows need their own export"],"recommendation":"Exclude them","reason":"Matches the current list view","against":"Two users asked for a full export last month.","unknowns":"How many projects have archived rows."}}
     JSON
 
 `issue` / `kind` / `target` / `question` / `materials` は常に必須です。
 `kind` は `product` / `scope`（ユーザーへ上がる。`options` 2 件以上と
-`recommendation` も必須。`option_effects` に、選ぶと何が変わるかを選択肢ごとに
-1 行で書く）または `technical` / `process`（PM が閉じる）です。
+`recommendation`、`against`、`unknowns` も必須。`option_effects` に、選ぶと何が変わるかを選択肢ごとに
+1 行で書く）または `technical` / `process`（PM が閉じる）です。`against` には自分の推奨に
+反対する材料、`unknowns` にはまだ分かっていないことを書きます。どちらも探し、
+見つからなかったときは、見つからなかったと書きます。
 必須項目が欠けた登録は拒否されます。同じ issue・kind・target の再登録は
 新規に作らず、既存の判断を返してそこへぶら下げます。登録後は turn を終えて
 待ちます。回答はこの session への入力として届きます。尋ねた前提が消えたときは
-判断が取り下げられ、その旨と理由が届くので、待ち続けません。`decision.answer` /
+判断が取り下げられ、その旨と理由が届くので、待ち続けません。届いた答えは課題に、
+仕様が変わるときは仕様にも書き、書いた場所を `decision.record`（`id`、`place`）で
+知らせます。書くことが無いときは、`place` の代わりに `unneeded` に理由を書きます。`decision.answer` /
 `decision.merge` / `decision.defer` / `decision.withdraw` は PM とユーザーの
 操作です。
 
@@ -1202,10 +1231,7 @@ Choose the reference for the current action; read only the relevant sections.
 const REFERENCE_SECTIONS: &[(&str, &str)] = &[
     ("board.md", "# gwt Coordination"),
     ("work.md", "## Work (current state)"),
-    (
-        "delivery.md",
-        "## Delivery: Ready PRs only, always auto-merge",
-    ),
+    ("delivery.md", "## Delivery: Ready PRs only"),
     ("history.md", "## Persisted Work files"),
 ];
 
@@ -1310,31 +1336,69 @@ mod tests {
         read_contract(skill_path(&dir.path().join(".claude/skills"))).unwrap()
     }
 
-    /// Issue #7697 AC-5: an agent told to enable auto-merge arms a PR before
-    /// its independent review verdict, and required CI then merges it.
+    /// issue-monitor-autonomous-mode FR-018: merging is the repository's. The
+    /// coordination contract and the PR skill must say the same thing, and
+    /// name no account: every project gets both.
     #[test]
-    fn issue_7697_generated_coordination_contract() {
+    fn coordination_contract_leaves_merging_to_the_repository() {
         let contract = render_contract();
         assert!(contract.contains("**Never enable auto-merge yourself**"));
-        assert!(contract
-            .contains("armed by gwt Issues only after a PASS verdict for its head is recorded"));
+        assert!(contract.contains("Merging belongs to the repository"));
+        assert!(!contract.contains("armed by gwt Issues"));
         assert!(!contract.contains("enable `auto-merge` on it"));
     }
 
     #[test]
-    fn delivery_flow_enables_auto_merge_at_creation() {
+    fn pr_skills_leave_merging_to_the_repository() {
         let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         for provider in [".claude", ".codex"] {
+            for (skill, files) in [
+                (
+                    "gwt-manage-pr",
+                    &[
+                        "create.md",
+                        "create-flow.md",
+                        "deliver.md",
+                        "deliver-flow.md",
+                        "pr-body-template.md",
+                        "ready-gate.md",
+                        "routing-preflight.md",
+                    ][..],
+                ),
+                ("gwt-execute", &["verification-delivery.md"][..]),
+            ] {
+                for file in files {
+                    let path = workspace_root
+                        .join(provider)
+                        .join("skills")
+                        .join(skill)
+                        .join("references")
+                        .join(file);
+                    let text = std::fs::read_to_string(&path).expect("PR reference");
+                    for retired in [
+                        "akiojin",
+                        "enable auto-merge at creation",
+                        "Convert to Draft",
+                        "Use Draft only to pause merging",
+                    ] {
+                        assert!(!text.contains(retired), "{}: {retired}", path.display());
+                    }
+                }
+            }
             let flow = std::fs::read_to_string(
                 workspace_root
                     .join(provider)
                     .join("skills/gwt-manage-pr/references/deliver-flow.md"),
             )
             .expect("deliver flow");
-            assert!(flow.contains("enable auto-merge at creation"));
-            assert!(!flow.contains("nor the agent enables auto-merge"));
-            assert!(!flow.contains("gwt Issues only after a PASS verdict for its head is recorded"));
-            assert!(!flow.contains("arms the merge"));
+            for required in [
+                "Merging belongs to the repository",
+                "never enable or disable\nauto-merge yourself",
+                "You cannot pause a merge",
+                "stop the project in gwt",
+            ] {
+                assert!(flow.contains(required), "deliver flow: {required}");
+            }
         }
     }
 

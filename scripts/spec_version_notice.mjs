@@ -13,7 +13,8 @@ import { fileURLToPath } from "node:url";
 import { parseFrontMatter, withoutFences } from "./validate-specs.mjs";
 
 const SPEC_PATH = /^specs\/[^/]+\/[^/]+\.md$/;
-const DEFINITION = /^\s*[-*]\s+\*\*((?:FR|AC|NF|NFR|INV)-[A-Za-z0-9][A-Za-z0-9-]*)\*\*/;
+// A title may stand with the ID: `**FR-074（execution lifecycle）**`.
+const DEFINITION = /^\s*[-*]\s+\*\*((?:FR|AC|NF|NFR|INV)-[A-Za-z0-9][A-Za-z0-9-]*)(?:\s*(?:（[^*]*）|\([^*]*\))|\s*[:：])?\*\*/;
 // The line that takes on criteria: issue-completion-settlement FR-028, read
 // the same way as crates/gwt/src/spec_assignments.rs.
 const CLAIM_LINE = /^\s*(?:[-*]\s+)?\**(?:[Ss]pecs?|仕様)\**\s*[:：]\**\s*(.+)$/;

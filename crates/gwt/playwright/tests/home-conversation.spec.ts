@@ -38,6 +38,7 @@ type Backend = {
   recent?: unknown[];
   conversation: Array<{
     project_key: string; title: string; pm_available: boolean; decisions: unknown[]; error?: string;
+    checks?: { issue_number: number; title: string; count: number }[];
     pm_limit?: { returns_at: string | null }; held?: unknown[]; new_conversations?: unknown[];
     conversation?: Conversation;
   }>;
@@ -540,6 +541,7 @@ test.describe("Home conversation with the Project Manager", () => {
       const [first] = twoProjects.conversation[1].decisions as any[];
       await openHome(page, themeOf(testInfo.project.name), { ...twoProjects, conversation: [twoProjects.conversation[0], {
         ...twoProjects.conversation[1], decisions: [{ ...first, option_effects: ["The import goes on tonight.", "Nothing is imported until you say so."] }],
+        checks: [{ issue_number: 412, title: "Split the output panel into tabs", count: 2 }],
       }] });
       await page.goto(new URL("/?view=decisions", page.url()).href);
       const home = page.locator("[data-home]");
@@ -554,6 +556,13 @@ test.describe("Home conversation with the Project Manager", () => {
       await expect(card.locator(".need-facts")).toContainText("Only this project is affected.");
       expect(await home.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
       await page.screenshot({ path: testInfo.outputPath(`needs-you-all-${width}.png`) });
+      // issue-completion-settlement FR-034 (AC-024): a merged task that only
+      // the person can check.
+      const check = home.locator('[data-need-check="412"]');
+      await expect(check.locator(".need-head")).toContainText("Split the output panel into tabs");
+      await expect(check.locator(".need-head small")).toHaveText("Merged. 2 things are left for you to check · Beta · #412");
+      await check.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: testInfo.outputPath(`needs-you-check-${width}.png`) });
       await card.getByRole("button", { name: "Answer in your own words", exact: true }).click();
       const own = card.getByRole("textbox", { name: "Your answer" });
       await expect(own).toBeFocused();
@@ -561,7 +570,7 @@ test.describe("Home conversation with the Project Manager", () => {
       await page.screenshot({ path: testInfo.outputPath(`needs-you-own-words-${width}.png`) });
       await card.getByRole("button", { name: "Send answer", exact: true }).click();
       await expect(cards).toHaveCount(2);
-      await expect(home.locator("[data-home-waitjump]")).toHaveText("2 decisions waiting");
+      await expect(home.locator("[data-home-waitjump]")).toHaveText("2 decisions waiting · 1 merged task to check");
       expect(await page.evaluate(() => (window as any).__homeSent.map((message: any) => [message.kind, message.project_key, message.answer])))
         .toEqual([["home_answer_decision", beta.project_key, "Fix it, then ask me before the import"]]);
       expect(errors).toEqual([]);
@@ -799,9 +808,10 @@ test.describe("Home conversation with the Project Manager", () => {
     await expect(home.locator("[data-home-send]")).toBeDisabled();
     await page.screenshot({ path: testInfo.outputPath("home-empty.png"), fullPage: true });
     await home.getByRole("button", { name: /Clone from a URL/ }).click();
-    const clone = page.getByRole("dialog", { name: "Clone Project" });
-    await expect(clone).toBeVisible();
-    await expect(clone.locator("#clone-project-url-input")).toBeVisible();
+    const open = page.locator("[data-open-project]");
+    await expect(open).toBeVisible();
+    await expect(open.locator('[data-open-source="url"]')).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator("#clone-project-modal.open")).toHaveCount(0);
     expect(errors).toEqual([]);
   });
 

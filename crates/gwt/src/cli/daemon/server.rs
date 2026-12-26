@@ -2010,6 +2010,60 @@ fn scheduler_queue_wake(project_root: &Path) -> Arc<Notify> {
     project_wake(&WAKES, project_root)
 }
 
+/// How long the head of the queue may stay unread with no failure told.
+const SCHEDULER_UNREAD_HEAD_LIMIT: Duration = SCHEDULER_WORKING_SET_INTERVAL.saturating_mul(3);
+
+/// What the reader last told of a project, for the scans that wait for it.
+#[derive(Default)]
+struct WorkingSetReading {
+    waiting: Option<(u64, Instant)>,
+    failure: Option<String>,
+}
+
+impl WorkingSetReading {
+    fn of<T>(project_root: &Path, change: impl FnOnce(&mut Self) -> T) -> T {
+        static READINGS: std::sync::Mutex<std::collections::BTreeMap<PathBuf, WorkingSetReading>> =
+            std::sync::Mutex::new(std::collections::BTreeMap::new());
+        change(
+            READINGS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .entry(project_root.to_path_buf())
+                .or_default(),
+        )
+    }
+
+    /// `Ok(None)` left the work to another reader and says nothing new.
+    fn passed(&mut self, pass: &Result<Option<crate::issue_cache::MonitorWorkingSetPass>, String>) {
+        match pass {
+            Ok(Some(pass)) => self.failure = pass.failures.first().cloned(),
+            Ok(None) => {}
+            Err(error) => self.failure = Some(error.clone()),
+        }
+    }
+
+    /// Why the unread head is a failure to show. A head that was only just
+    /// queued, or whose evidence ran out, is being read: nothing went wrong.
+    fn unread_head_error(&mut self, head: Option<u64>, now: Instant) -> Option<String> {
+        let Some(number) = head else {
+            self.waiting = None;
+            return None;
+        };
+        let since = match self.waiting {
+            Some((waiting, since)) if waiting == number => since,
+            _ => now,
+        };
+        self.waiting = Some((number, since));
+        if let Some(failure) = &self.failure {
+            return Some(format!(
+                "Issue #{number} could not be read from GitHub: {failure}"
+            ));
+        }
+        (now.saturating_duration_since(since) >= SCHEDULER_UNREAD_HEAD_LIMIT)
+            .then(|| format!("Issue #{number}: waiting for current working-set evidence"))
+    }
+}
+
 /// What the reader's evidence is bound to besides the Issues: the queue and
 /// its order. `None` when the settings cannot be read just now.
 fn scheduler_queue_version(project_root: &Path) -> Option<String> {
@@ -2072,7 +2126,9 @@ fn spawn_scheduler_working_set_reader(
             let mut read_version = None;
             match spawn_blocking_with_caller_env(move || {
                 let version = scheduler_queue_version(&project_root);
-                (version, run_scheduler_working_set_pass(&project_root))
+                let pass = run_scheduler_working_set_pass(&project_root);
+                WorkingSetReading::of(&project_root, |reading| reading.passed(&pass));
+                (version, pass)
             })
             .await
             {
@@ -2137,11 +2193,15 @@ fn run_scheduler_working_set_pass(
     };
     let mut state = crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs);
     state.refresh_agent_capacity(project_root);
-    let targets = state.monitor_working_set_targets(&crate::process::current_hostname());
+    let repository = format!("{owner}/{repo}");
+    let absent = crate::issue_cache::load_monitor_working_set(&cache_root, &repository)
+        .map(|set| set.absent)
+        .unwrap_or_default();
+    let targets = state.monitor_working_set_targets(&crate::process::current_hostname(), &absent);
     let pass = crate::issue_cache::refresh_monitor_working_set(
         project_root,
         &cache_root,
-        &format!("{owner}/{repo}"),
+        &repository,
         &state.prefs(),
         &targets,
         &mut |_| scheduler_working_set_wake(project_root).notify_one(),
@@ -3957,6 +4017,8 @@ enum SchedulerControl {
     TerminalQueuePush(Vec<u64>),
     /// SPEC #3165 TQ-9: remove Issues from this terminal's explicit queue.
     TerminalQueueRemove(Vec<u64>),
+    /// Take over the queue saved under another name of a computer.
+    TerminalQueueAdopt(String),
     TerminalQueueMove {
         issue_number: u64,
         position: usize,
@@ -5270,6 +5332,13 @@ fn apply_routine_scheduler_control(
             monitor.terminal_queue_push(
                 &issue_numbers,
                 "operator",
+                &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+            );
+            true
+        }
+        SchedulerControl::TerminalQueueAdopt(terminal) => {
+            monitor.adopt_terminal_queue(
+                &terminal,
                 &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
             );
             true
@@ -8636,6 +8705,11 @@ fn decode_scheduler_control_in_repo(
                     .collect::<Option<Vec<_>>>()?;
                 return Some(SchedulerControl::TerminalQueuePush(issue_numbers));
             }
+            if let Some(adopt) = payload.get("terminal_queue_adopt") {
+                return Some(SchedulerControl::TerminalQueueAdopt(
+                    adopt.get("terminal")?.as_str()?.to_string(),
+                ));
+            }
             if let Some(move_entry) = payload.get("terminal_queue_move") {
                 return Some(SchedulerControl::TerminalQueueMove {
                     issue_number: move_entry.get("issue_number")?.as_u64()?,
@@ -9199,8 +9273,10 @@ fn try_commit_scheduler_scan(
                         return Ok(Err(ScanDiscard::WorkingSetUnavailable));
                     };
                     let now = gwt_core::timestamp::UtcTimestamp::now();
-                    let targets =
-                        scanned.monitor_working_set_targets(&crate::process::current_hostname());
+                    let targets = scanned.monitor_working_set_targets(
+                        &crate::process::current_hostname(),
+                        &set.absent,
+                    );
                     let current = crate::scheduler_worker::CandidateSnapshot::select(
                         Some(&set),
                         &targets,
@@ -11004,6 +11080,11 @@ fn scan_scheduler_from_source(
                 }
             }
         }
+        // A hook of the seat itself asks for a save, and only the GUI looks for
+        // such requests by itself. The owner may have no GUI.
+        if let Some(owner) = native_owner.filter(|_| disk.waits_to_ask_a_seat()) {
+            owner.drive_agent_switch();
+        }
         monitor.rebase_daemon_driver_prefs(&disk);
     }
     timing.next("capacity-refresh");
@@ -11365,11 +11446,11 @@ fn scan_scheduler_from_source(
     }
     timing.next("claim-preparation");
     if let Some(snapshot) = snapshot {
-        if let Some(number) = snapshot.deferred {
-            monitor.record_scan_error(
-                &now,
-                format!("Issue #{number}: waiting for current working-set evidence"),
-            );
+        let unread = WorkingSetReading::of(&scope.project_root, |reading| {
+            reading.unread_head_error(snapshot.deferred, Instant::now())
+        });
+        if let Some(error) = unread {
+            monitor.record_scan_error(&now, error);
         }
         if monitor.config.enabled && gui_connected && monitor.has_launch_profile() {
             let active_cap = monitor.effective_max_active_agents();
@@ -20063,6 +20144,10 @@ exit 0
                 .is_some(),
             "Kanban control reaches daemon"
         );
+        assert_eq!(
+            decoded(serde_json::json!({"terminal_queue_adopt":{"terminal":"old-mac"}})),
+            Some(SchedulerControl::TerminalQueueAdopt("old-mac".into()))
+        );
         assert!(
             decoded(serde_json::json!({"terminal_queue_auto_refill":{"enabled":true,"limit":5}}))
                 .is_none(),
@@ -21250,6 +21335,61 @@ exit 0
         );
     }
 
+    /// agent-seat-and-conversation FR-037: a hook of the seat asks for a save,
+    /// and without a window nobody else tells the owner.
+    #[test]
+    fn a_scan_has_the_owner_ask_the_seat_that_waits_for_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let root = temp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&root);
+        let ask = |stage: &str| {
+            let mut prefs = crate::SchedulerPrefs::default();
+            prefs.agent_switch_intents.insert(
+                "renew".into(),
+                serde_json::from_value(serde_json::json!({
+                    "request": { "operation_id": "renew", "member_id": "member",
+                        "expected_roster_revision": 1, "disposition": "save_and_return" },
+                    "source": { "assignment": { "reservation_id": "reservation",
+                            "session_id": "session", "issue_number": 41, "spec_number": null,
+                            "delivery_id": "delivery", "host_id": "host",
+                            "host_pid": 1, "host_started_at": 1 },
+                        "window_id": "window", "claim_id": "claim",
+                        "confirmation": { "window_id": "window", "claim_id": "claim",
+                            "delivery_id": "delivery", "confirmed_at": "2026-12-26T00:00:00Z" } },
+                    "stage": stage
+                }))
+                .unwrap(),
+            );
+            crate::save_scheduler_prefs(&prefs_path, &prefs).unwrap();
+            let (owner, sent) = crate::project_runtime::owner::OwnerHandle::without_owner();
+            // The folder has no remote, so the scan ends right after.
+            let _ = super::scan_scheduler_from_source(
+                RuntimeScope::new(
+                    "abcdef0123456789",
+                    "feedfacecafebeef",
+                    root.clone(),
+                    RuntimeTarget::Host,
+                )
+                .unwrap(),
+                test_monitor_with_prefs(Default::default(), prefs),
+                false,
+                Some(&owner),
+                false,
+            );
+            let asked = sent.try_iter().any(|message| {
+                matches!(
+                    message,
+                    crate::project_runtime::owner::OwnerMessage::DriveAgentSwitch
+                )
+            });
+            asked
+        };
+        assert!(ask("requested"));
+        assert!(!ask("failed"));
+    }
+
     #[test]
     fn issue_8651_cold_and_ready_candidate_scans_never_read_github() {
         // The verdict is what survives the fence, not how fast the prefs write ran.
@@ -21721,6 +21861,37 @@ exit 0
             &super::scheduler_working_set_wake(&repo),
             &super::scheduler_working_set_wake(&repo)
         ));
+    }
+
+    /// scheduler FR-8651-13: a head that is being read is no failure; one that
+    /// cannot be read, or stays unread, is.
+    #[test]
+    fn an_unread_head_is_a_failure_only_when_reading_it_fails_or_takes_too_long() {
+        let mut reading = super::WorkingSetReading::default();
+        let start = Instant::now();
+        let limit = super::SCHEDULER_UNREAD_HEAD_LIMIT;
+        assert_eq!(reading.unread_head_error(Some(44), start), None);
+        let just_before = start + limit - Duration::from_secs(1);
+        assert_eq!(reading.unread_head_error(Some(44), just_before), None);
+        let late = reading.unread_head_error(Some(44), start + limit).unwrap();
+        assert!(late.contains("#44"), "{late}");
+        // Another head, and one that was read meanwhile, start over.
+        assert_eq!(reading.unread_head_error(Some(45), start + limit), None);
+        assert_eq!(reading.unread_head_error(None, start + limit), None);
+        assert_eq!(reading.unread_head_error(Some(45), start + limit * 2), None);
+
+        reading.passed(&Err("no network".into()));
+        reading.passed(&Ok(None));
+        let failed = reading.unread_head_error(Some(46), start).unwrap();
+        assert!(failed.contains("#46") && failed.contains("no network"));
+        reading.passed(&Ok(Some(crate::issue_cache::MonitorWorkingSetPass {
+            failures: vec!["fill #46: HTTP 502".into()],
+            ..Default::default()
+        })));
+        let failed = reading.unread_head_error(Some(46), start).unwrap();
+        assert!(failed.contains("HTTP 502"), "{failed}");
+        reading.passed(&Ok(Some(Default::default())));
+        assert_eq!(reading.unread_head_error(Some(46), start), None);
     }
 
     /// A changed queue leaves no Issue with a permission to start until the

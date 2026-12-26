@@ -16,11 +16,11 @@ function tokensToday(consumption) {
   return AMOUNT.format(known.reduce((sum, { today }) => sum + (today.input || 0) + (today.output || 0) + (today.cached || 0), 0));
 }
 
-function nowView({ tokens, today, limit, running }) {
+function nowView({ tokens, daily, today, limit, running }) {
   const count = Number(running);
   return {
     today: [
-      ["tokens", tokens, "tokens"],
+      ["tokens", tokens, daily ? `of ${AMOUNT.format(daily * 1_000_000)} tokens` : "tokens"],
       ["finished", today && atLeast(today.finished), today?.finished.count === 1 && !today.finished.unread_projects ? "task finished" : "tasks finished"],
       ["landed", today && atLeast(today.landed), today?.landed.count === 1 && !today.landed.unread_projects ? "pull request landed" : "pull requests landed"],
     ].filter(([, value]) => value !== null).map(([kind, value, label]) => ({ kind, value, label })),
@@ -30,9 +30,11 @@ function nowView({ tokens, today, limit, running }) {
 }
 
 export function createProjectListNow({ send }) {
-  let known = { tokens: null, today: null, limit: null, running: null };
+  let known = { tokens: null, daily: null, today: null, limit: null, running: null };
   const store = createUiStateStore(nowView(known));
   let request = 0, shown = false, connected = false;
+  // The tasks of the navigation, once the whole list came.
+  let tasks = null;
   const know = change => {
     known = { ...known, ...change };
     const next = nowView(known);
@@ -51,7 +53,7 @@ export function createProjectListNow({ send }) {
       load();
     },
     connected() { connected = true; load(); },
-    connectionLost() { connected = false; },
+    connectionLost() { connected = false; tasks = null; },
     // The projects of the navigation, whole after every change.
     setProjects({ loaded, projects }) {
       know({ running: loaded ? projects.reduce((sum, project) => sum + project.running, 0) : null });
@@ -62,13 +64,20 @@ export function createProjectListNow({ send }) {
           if (event.request_id === request) know({ today: event });
           break;
         case "side_list":
-          if (event.removed?.length) load();
+        {
+          const ids = (event.tasks || []).map(task => task.id);
+          // A whole list names nothing that left: what is not in it did.
+          const left = event.full ? (tasks ? [...tasks].filter(id => !ids.includes(id)) : []) : event.removed || [];
+          tasks = event.full ? new Set(ids) : tasks && new Set([...tasks, ...ids].filter(id => !left.includes(id)));
+          if (left.length) load();
           break;
+        }
         case "provider_usage":
           know({ tokens: tokensToday(event.consumption) });
           break;
         case "machine_settings":
-          know({ limit: Number.isSafeInteger(event.worker_count) && event.worker_count > 0 ? event.worker_count : null });
+          know({ limit: Number.isSafeInteger(event.worker_count) && event.worker_count > 0 ? event.worker_count : null,
+            daily: Number.isSafeInteger(event.daily_tokens_millions) && event.daily_tokens_millions > 0 ? event.daily_tokens_millions : null });
           break;
       }
     },

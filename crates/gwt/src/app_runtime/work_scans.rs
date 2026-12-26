@@ -7,18 +7,27 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc, Mutex, PoisonError,
+        Arc, Mutex, PoisonError, RwLock,
     },
-    time::SystemTime,
+    time::{Duration, Instant, SystemTime},
 };
 
 use notify::Watcher;
 use sha2::{Digest, Sha256};
 
+/// Watches kept beside the first one before all roots share one again. Each
+/// is a thread of its own.
+const MAX_ADDED_WATCHES: usize = 16;
+
 #[derive(Default)]
 pub(super) struct WorkScanInputs {
     roots: Option<WatchRoots>,
-    watcher: Option<notify::RecommendedWatcher>,
+    /// The first covers the roots of its time; every worktree that came later
+    /// has its own. Replacing a watch would lose what happens meanwhile, and
+    /// with it every verdict taken under it.
+    watchers: Vec<notify::RecommendedWatcher>,
+    /// `roots` as the callbacks of all watches read them.
+    watched: Arc<RwLock<Option<Arc<WatchRoots>>>>,
     revision: Arc<AtomicU64>,
     healthy: Arc<AtomicBool>,
     external: Option<ExternalGitInputs>,
@@ -75,12 +84,23 @@ impl StatusChanges {
 #[derive(Default)]
 pub(super) struct WorktreeStatusCache(HashMap<PathBuf, StatusVerdict>);
 
+/// How long a verdict counts without a notice. It is long, because a scan looks
+/// at every change it is told of; each worktree has its own, so that they do not
+/// all fall due in one scan.
+fn verdict_lifetime(worktree: &Path) -> Duration {
+    const HOUR: u64 = 60 * 60;
+    let digest = Sha256::digest(worktree.as_os_str().as_encoded_bytes());
+    let spread = u64::from(u16::from_be_bytes([digest[0], digest[1]])) % (6 * HOUR);
+    Duration::from_secs(6 * HOUR + spread)
+}
+
 struct StatusVerdict {
     /// The watch it was measured under; another watch numbers changes anew.
     changes: Arc<Mutex<StatusChanges>>,
     position: u64,
     head: Option<String>,
     dirty: bool,
+    due: Option<Instant>,
 }
 
 impl WorktreeStatusCache {
@@ -95,7 +115,8 @@ impl WorktreeStatusCache {
             return measure();
         };
         if let Some(known) = self.0.get(&worktree) {
-            if Arc::ptr_eq(&known.changes, &inputs.changes)
+            if known.due.is_some_and(|due| Instant::now() < due)
+                && Arc::ptr_eq(&known.changes, &inputs.changes)
                 && !inputs.status_changes().moved_since(
                     &worktree,
                     known.head.as_deref(),
@@ -109,6 +130,7 @@ impl WorktreeStatusCache {
         let head = inputs.checked_out_branch(&worktree);
         let dirty = measure()?;
         if let Some(head) = head {
+            let due = Instant::now().checked_add(verdict_lifetime(&worktree));
             self.0.insert(
                 worktree,
                 StatusVerdict {
@@ -116,6 +138,7 @@ impl WorktreeStatusCache {
                     position,
                     head,
                     dirty,
+                    due,
                 },
             );
         }
@@ -124,8 +147,13 @@ impl WorktreeStatusCache {
 
     /// Forget worktrees that are no longer scanned.
     pub(super) fn retain_watched(&mut self, inputs: &WorkScanInputs) {
-        self.0
-            .retain(|_, verdict| Arc::ptr_eq(&verdict.changes, &inputs.changes));
+        let watched = |worktree: &PathBuf| {
+            let roots = inputs.roots.as_ref();
+            roots.is_some_and(|roots| roots.worktrees.contains(worktree))
+        };
+        self.0.retain(|worktree, verdict| {
+            Arc::ptr_eq(&verdict.changes, &inputs.changes) && watched(worktree)
+        });
     }
 }
 
@@ -152,11 +180,12 @@ impl WorkScanInputs {
                 .filter(|path| **path != repository)
                 .cloned(),
         );
-        if !self
+        // A worktree that came or went leaves what the others read as it was.
+        let followed = self
             .external
-            .as_ref()
-            .is_some_and(|inputs| inputs.contexts == contexts && inputs.is_current())
-        {
+            .as_mut()
+            .is_some_and(|inputs| inputs.follow(&contexts, roots));
+        if !followed {
             let Some(inputs) = ExternalGitInputs::discover(contexts, roots) else {
                 self.clear();
                 return None;
@@ -202,50 +231,108 @@ impl WorkScanInputs {
             self.clear();
             return None;
         };
-        if self.roots.as_ref() != Some(&roots) || self.watcher_revision().is_none() {
+        let watched = self.watcher_revision().is_some();
+        if watched && self.roots.as_ref() == Some(&roots) {
+            return self.watcher_revision();
+        }
+        if !(watched && self.follow(&roots)) {
             self.clear();
             self.revision.fetch_add(1, Ordering::SeqCst);
             // A late callback from the previous subscription must not poison
             // the replacement watch's health.
             self.healthy = Arc::new(AtomicBool::new(true));
             self.changes = Arc::default();
-            let changes = Arc::clone(&self.changes);
-            let revision = Arc::clone(&self.revision);
-            let healthy = Arc::clone(&self.healthy);
-            let watched = roots.clone();
-            let watcher = notify::recommended_watcher(move |event| {
-                if let Some(scopes) = record_change(event, &watched, &revision, &healthy) {
-                    changes
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .note(scopes);
-                }
-            });
-            let Ok(mut watcher) = watcher else {
+            self.watched = Arc::new(RwLock::new(Some(Arc::new(roots.clone()))));
+            let paths = roots.stamps.iter().map(|stamp| stamp.path.as_path());
+            let Some(watcher) = self.watch(&outermost(paths)) else {
                 self.clear();
                 return None;
             };
-            for stamp in &roots.stamps {
-                // A parent recursive watch already covers nested Git dirs.
-                if roots
-                    .stamps
-                    .iter()
-                    .any(|other| other.path != stamp.path && stamp.path.starts_with(&other.path))
-                {
-                    continue;
-                }
-                if watcher
-                    .watch(&stamp.path, notify::RecursiveMode::Recursive)
-                    .is_err()
-                {
-                    self.clear();
-                    return None;
-                }
-            }
             self.roots = Some(roots);
-            self.watcher = Some(watcher);
+            self.watchers = vec![watcher];
         }
         self.watcher_revision()
+    }
+
+    /// Take over `roots` without giving up the watches on what stays. `false`
+    /// when something that stays was replaced, so that all has to start again.
+    fn follow(&mut self, roots: &WatchRoots) -> bool {
+        let Some(known) = &self.roots else {
+            return false;
+        };
+        let stamps_of = |roots: &WatchRoots| -> HashMap<PathBuf, RootStamp> {
+            let stamps = roots.stamps.iter().cloned();
+            stamps.map(|stamp| (stamp.path.clone(), stamp)).collect()
+        };
+        let before = stamps_of(known);
+        let kept = |stamp: &RootStamp| before.get(&stamp.path).is_none_or(|old| old == stamp);
+        let same_git_dir = |(worktree, git_dir): (&PathBuf, &PathBuf)| {
+            let before = known.git_dirs.get(worktree);
+            before.is_none_or(|before| before == git_dir)
+        };
+        if known.common != roots.common
+            || !roots.stamps.iter().all(kept)
+            || !roots.git_dirs.iter().all(same_git_dir)
+        {
+            return false;
+        }
+        // Everything in the common Git directory is watched from the start.
+        let added = roots
+            .stamps
+            .iter()
+            .map(|stamp| stamp.path.as_path())
+            .filter(|path| !before.contains_key(*path) && !path.starts_with(&roots.common));
+        let added = outermost(added);
+        if !added.is_empty() && self.watchers.len() > MAX_ADDED_WATCHES {
+            return false;
+        }
+        let new_worktrees = roots
+            .worktrees
+            .iter()
+            .filter(|worktree| !known.worktrees.contains(worktree))
+            .map(|worktree| StatusScope::Worktree(worktree.clone()))
+            .collect();
+        // First the roots, so that no notice of the new watch is misread.
+        *self.watched.write().unwrap_or_else(PoisonError::into_inner) =
+            Some(Arc::new(roots.clone()));
+        if !added.is_empty() {
+            let Some(watcher) = self.watch(&added) else {
+                return false;
+            };
+            self.watchers.push(watcher);
+        }
+        // It may have been scanned before, with nobody looking since.
+        self.status_changes().note(new_worktrees);
+        self.revision.fetch_add(1, Ordering::SeqCst);
+        self.roots = Some(roots.clone());
+        true
+    }
+
+    fn watch(&self, paths: &[&Path]) -> Option<notify::RecommendedWatcher> {
+        let changes = Arc::clone(&self.changes);
+        let revision = Arc::clone(&self.revision);
+        let healthy = Arc::clone(&self.healthy);
+        let watched = Arc::clone(&self.watched);
+        let mut watcher = notify::recommended_watcher(move |event| {
+            let roots = watched
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            let Some(roots) = roots else {
+                return;
+            };
+            if let Some(scopes) = record_change(event, &roots, &revision, &healthy) {
+                changes
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .note(scopes);
+            }
+        })
+        .ok()?;
+        for path in paths {
+            watcher.watch(path, notify::RecursiveMode::Recursive).ok()?;
+        }
+        Some(watcher)
     }
 
     pub(super) fn current_revision(&self) -> Option<u64> {
@@ -261,15 +348,29 @@ impl WorkScanInputs {
 
     fn watcher_revision(&self) -> Option<u64> {
         let revision = self.revision.load(Ordering::SeqCst);
-        (self.watcher.is_some() && self.healthy.load(Ordering::SeqCst)).then_some(revision)
+        (!self.watchers.is_empty() && self.healthy.load(Ordering::SeqCst)).then_some(revision)
     }
 
     fn clear(&mut self) {
         self.healthy.store(false, Ordering::SeqCst);
-        self.watcher = None;
+        self.watchers.clear();
         self.roots = None;
         self.external = None;
     }
+}
+
+/// The paths that no other one contains: a recursive watch covers the rest.
+fn outermost<'a>(paths: impl Iterator<Item = &'a Path>) -> Vec<&'a Path> {
+    let paths: Vec<_> = paths.collect();
+    let covered = |path: &Path| {
+        let mut others = paths.iter().filter(|other| **other != path);
+        others.any(|other| path.starts_with(other))
+    };
+    paths
+        .iter()
+        .copied()
+        .filter(|path| !covered(path))
+        .collect()
 }
 
 /// Git discovers its own includes and path interpolation once. Subsequent
@@ -277,7 +378,7 @@ impl WorkScanInputs {
 struct ExternalGitInputs {
     contexts: Vec<PathBuf>,
     environment: Vec<(OsString, OsString)>,
-    files: Vec<(PathBuf, Option<[u8; 32]>)>,
+    files: Vec<FileFingerprint>,
 }
 
 impl ExternalGitInputs {
@@ -316,31 +417,44 @@ impl ExternalGitInputs {
         }
         // Branch-name includeIf rules and newly created worktree configs can
         // introduce external inputs even if no previous section named them.
-        for root in &roots.git {
-            paths.extend([
-                root.join("HEAD"),
-                root.join("config"),
-                root.join("config.worktree"),
-            ]);
-        }
-        let mut confirmed_paths = paths.clone();
-        discover_all_config_inputs(&contexts, &mut paths)?;
-        let files = paths
-            .iter()
-            .map(|path| file_fingerprint(path).map(|fingerprint| (path.clone(), fingerprint)))
-            .collect::<Option<_>>()?;
-        // A config may introduce a new include between the first query and
-        // the byte capture. Confirm the dependency graph before trusting it.
-        discover_all_config_inputs(&contexts, &mut confirmed_paths)?;
-        if paths != confirmed_paths {
-            return None;
-        }
+        paths.extend(roots.git_input_files());
+        let files = discover_files(&contexts, paths)?;
         let inputs = Self {
             contexts,
             environment,
             files,
         };
         inputs.is_current().then_some(inputs)
+    }
+
+    /// Whether these are still the inputs, now of `contexts`. Only what a new
+    /// worktree adds is looked up; the others read what they did before.
+    fn follow(&mut self, contexts: &[PathBuf], roots: &WatchRoots) -> bool {
+        if !self.is_current() {
+            return false;
+        }
+        if self.contexts == contexts {
+            return true;
+        }
+        let added: Vec<_> = contexts
+            .iter()
+            .filter(|context| !self.contexts.contains(context))
+            .cloned()
+            .collect();
+        if !added.is_empty() {
+            let known: BTreeSet<_> = self.files.iter().map(|(path, _)| path).collect();
+            let paths = roots
+                .git_input_files()
+                .filter(|path| !known.contains(path))
+                .collect();
+            let Some(mut files) = discover_files(&added, paths) else {
+                return false;
+            };
+            files.retain(|(path, _)| !known.contains(path));
+            self.files.extend(files);
+        }
+        self.contexts = contexts.to_vec();
+        self.is_current()
     }
 
     fn is_current(&self) -> bool {
@@ -350,6 +464,25 @@ impl ExternalGitInputs {
                 .iter()
                 .all(|(path, previous)| file_fingerprint(path).as_ref() == Some(previous))
     }
+}
+
+type FileFingerprint = (PathBuf, Option<[u8; 32]>);
+
+/// `paths` and every file the configuration of `contexts` names, as they are.
+fn discover_files(
+    contexts: &[PathBuf],
+    mut paths: BTreeSet<PathBuf>,
+) -> Option<Vec<FileFingerprint>> {
+    let mut confirmed_paths = paths.clone();
+    discover_all_config_inputs(contexts, &mut paths)?;
+    let files = paths
+        .iter()
+        .map(|path| file_fingerprint(path).map(|fingerprint| (path.clone(), fingerprint)))
+        .collect::<Option<_>>()?;
+    // A config may introduce a new include between the first query and
+    // the byte capture. Confirm the dependency graph before trusting it.
+    discover_all_config_inputs(contexts, &mut confirmed_paths)?;
+    (paths == confirmed_paths).then_some(files)
 }
 
 fn discover_all_config_inputs(contexts: &[PathBuf], paths: &mut BTreeSet<PathBuf>) -> Option<()> {
@@ -429,11 +562,58 @@ fn input_path(repository: &Path, value: &str) -> PathBuf {
 }
 
 fn file_fingerprint(path: &Path) -> Option<Option<[u8; 32]>> {
-    match fs::read(path) {
-        Ok(bytes) => Some(Some(Sha256::digest(bytes).into())),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(None),
-        Err(_) => None,
+    let name = path.file_name().and_then(|name| name.to_str());
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        // No packed branch is no packed branch, with the file or without it.
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound && name == Some("packed-refs") =>
+        {
+            Vec::new()
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(None),
+        Err(_) => return None,
+    };
+    let read = match name {
+        Some("config") => without_branch_sections(&bytes),
+        Some("packed-refs") => local_packed_branches(&bytes),
+        _ => bytes,
+    };
+    Some(Some(Sha256::digest(read).into()))
+}
+
+/// A Git configuration without `[branch "…"]`: which branch follows which is no
+/// input of `git status --porcelain=v1`, and every new branch adds a section.
+/// What is not certain to be such a section is kept.
+fn without_branch_sections(config: &[u8]) -> Vec<u8> {
+    let mut kept = Vec::with_capacity(config.len());
+    let (mut in_branch, mut continued) = (false, false);
+    for line in config.split_inclusive(|byte| *byte == b'\n') {
+        let text = line.trim_ascii();
+        if !continued && text.starts_with(b"[") {
+            in_branch = text.starts_with(b"[branch \"")
+                && text.ends_with(b"\"]")
+                && text.iter().filter(|byte| **byte == b'[').count() == 1;
+        }
+        continued = text.ends_with(b"\\");
+        if !in_branch {
+            kept.extend_from_slice(line);
+        }
     }
+    kept
+}
+
+/// The packed tips a worktree can be on. A fetch that drops a remote branch
+/// writes the whole file again.
+fn local_packed_branches(packed: &[u8]) -> Vec<u8> {
+    let lines = packed.split_inclusive(|byte| *byte == b'\n');
+    let local = |line: &&[u8]| {
+        let mut fields = line.splitn(2, |byte| *byte == b' ').skip(1);
+        fields
+            .next()
+            .is_some_and(|name| name.starts_with(b"refs/heads/"))
+    };
+    lines.filter(local).flatten().copied().collect()
 }
 
 fn git_input_environment() -> Vec<(OsString, OsString)> {
@@ -539,6 +719,16 @@ impl WatchRoots {
         })
     }
 
+    /// Files of the Git directories that `git status` reads and whose content
+    /// every scan compares, whatever the watch says.
+    fn git_input_files(&self) -> impl Iterator<Item = PathBuf> + '_ {
+        let of_each = self
+            .git
+            .iter()
+            .flat_map(|root| ["HEAD", "config", "config.worktree"].map(|name| root.join(name)));
+        of_each.chain(["packed-refs", "info/exclude"].map(|name| self.common.join(name)))
+    }
+
     /// The `git status` answers that a change at `path`, which is `relevant`,
     /// can alter. Whatever is not known to be local counts for all of them.
     fn status_scopes(&self, path: &Path) -> Vec<StatusScope> {
@@ -579,7 +769,14 @@ impl WatchRoots {
             .iter()
             .any(|directory| relative.starts_with(directory))
                 || matches!(relative.as_str(), "FETCH_HEAD" | "ORIG_HEAD")
-                || relative.starts_with("gwt-worktree-inventory");
+                // Compared by what they say; see `git_input_files`.
+                || matches!(
+                    relative.as_str(),
+                    "config" | "packed-refs" | "packed-refs.new" | "info/exclude"
+                )
+                // What gwt keeps here itself, such as who holds a lock.
+                || relative.starts_with("gwt-")
+                || relative.starts_with(".gwt-");
             return if unrelated {
                 Vec::new()
             } else {
@@ -597,9 +794,10 @@ impl WatchRoots {
             // Git status creates and removes index.lock even when its input
             // and final index are unchanged. Atomic updates still notify the
             // destination (index, packed-refs or a ref), which remains relevant.
-            return !path
-                .file_name()
-                .is_some_and(|name| name.to_string_lossy().ends_with(".lock"));
+            return !path.file_name().is_some_and(|name| {
+                let name = name.to_string_lossy();
+                name.ends_with(".lock") || name.ends_with(".lock.holder.json")
+            });
         }
         self.worktrees.iter().any(|root| {
             if root.starts_with(path) {
@@ -785,6 +983,90 @@ mod tests {
         );
     }
 
+    /// The watch that saw the verdicts of the others stays when a worktree
+    /// comes or goes; one that was away in between is measured again.
+    #[test]
+    fn a_worktree_that_comes_or_goes_keeps_the_verdicts_of_the_others() {
+        let temp = tempfile::tempdir().unwrap();
+        let _gwt_home = ScopedGwtHome::set(temp.path());
+        let repo = repository(temp.path());
+        let [one, two] = linked_worktrees(temp.path(), &repo);
+        let mut inputs = WorkScanInputs::default();
+        let mut cache = WorktreeStatusCache::default();
+        let mut scan = |worktrees: &[&PathBuf]| {
+            let paths: Vec<_> = worktrees.iter().map(|path| (*path).clone()).collect();
+            inputs.observe_roots(&repo, &paths).expect("watch");
+            inputs.external.get_or_insert_with(|| ExternalGitInputs {
+                contexts: Vec::new(),
+                environment: Vec::new(),
+                files: Vec::new(),
+            });
+            cache.retain_watched(&inputs);
+            let mut measured = Vec::new();
+            for worktree in worktrees {
+                let answer = cache.dirty(&inputs, worktree, || {
+                    measured.push(worktree.file_name().unwrap().to_owned());
+                    Ok(false)
+                });
+                answer.unwrap();
+            }
+            measured
+        };
+        assert_eq!(scan(&[&one]), ["one"]);
+        assert_eq!(scan(&[&one, &two]), ["two"]);
+        assert!(scan(&[&two]).is_empty());
+        assert_eq!(scan(&[&one, &two]), ["one"]);
+
+        // A root that was replaced is another one, watched by nobody.
+        fs::rename(&two, temp.path().join("old")).unwrap();
+        fs::create_dir(&two).unwrap();
+        fs::copy(temp.path().join("old/.git"), two.join(".git")).unwrap();
+        assert_eq!(scan(&[&one, &two]), ["one", "two"]);
+    }
+
+    #[test]
+    fn a_verdict_is_measured_again_once_it_is_due() {
+        let temp = tempfile::tempdir().unwrap();
+        let _gwt_home = ScopedGwtHome::set(temp.path());
+        let repo = repository(temp.path());
+        let mut inputs = WorkScanInputs::default();
+        inputs.observe_roots(&repo, std::slice::from_ref(&repo));
+        inputs.external = Some(ExternalGitInputs {
+            contexts: Vec::new(),
+            environment: Vec::new(),
+            files: Vec::new(),
+        });
+        let mut cache = WorktreeStatusCache::default();
+        assert!(!cache.dirty(&inputs, &repo, || Ok(false)).unwrap());
+        assert!(!cache.dirty(&inputs, &repo, || Ok(true)).unwrap());
+        for verdict in cache.0.values_mut() {
+            verdict.due = Some(Instant::now());
+        }
+        assert!(cache.dirty(&inputs, &repo, || Ok(true)).unwrap());
+        assert_ne!(
+            verdict_lifetime(Path::new("one")),
+            verdict_lifetime(Path::new("two"))
+        );
+    }
+
+    #[test]
+    fn a_new_branch_or_a_pruned_remote_is_no_input_of_a_status() {
+        let config = b"[core]\n\tbare = false\n[branch \"work/one\"]\n\tremote = origin\n\tmerge = refs/heads/work/one\n[submodule \"x\"]\n\tignore = all\n";
+        let without = b"[core]\n\tbare = false\n[submodule \"x\"]\n\tignore = all\n";
+        assert_eq!(without_branch_sections(config), without);
+        // Whatever may be something else stays.
+        for unclear in [
+            &b"[branch \"a\"] [core]\n\tbare = true\n"[..],
+            b"[branch]\n\tautoSetupMerge = true\n",
+            b"[core]\n\tpager = a \\\n[branch \"a\"]\n\tx = y\n",
+            b"[branch \"a\"] remote = origin\n",
+        ] {
+            assert_eq!(without_branch_sections(unclear), unclear);
+        }
+        let packed = b"# pack-refs with: peeled fully-peeled sorted \naa refs/heads/one\nbb refs/remotes/origin/one\n^cc\ndd refs/tags/v1\n";
+        assert_eq!(local_packed_branches(packed), b"aa refs/heads/one\n");
+    }
+
     #[test]
     fn refs_linked_index_and_worktree_edits_invalidate_the_revision() {
         let temp = tempfile::tempdir().unwrap();
@@ -888,7 +1170,7 @@ mod tests {
             notice(path.clone());
             assert!(scan(&inputs).is_empty(), "{path:?}");
         }
-        notice(repo.join(".git/config"));
+        notice(repo.join(".git/info/attributes"));
         assert_eq!(scan(&inputs).len(), 2);
 
         // Another watch cannot vouch for what happened before it.
@@ -939,9 +1221,12 @@ mod tests {
             (git.join("objects/ab/cdef"), Vec::new()),
             (git.join("refs/remotes/origin/develop"), Vec::new()),
             (git.join("worktrees/unwatched/index"), Vec::new()),
-            (git.join("config"), vec![StatusScope::Everywhere]),
-            (git.join("info/exclude"), vec![StatusScope::Everywhere]),
-            (git.join("packed-refs"), vec![StatusScope::Everywhere]),
+            // Every scan compares these by what they say.
+            (git.join("config"), Vec::new()),
+            (git.join("info/exclude"), Vec::new()),
+            (git.join("packed-refs"), Vec::new()),
+            (git.join("gwt-pm-session.json"), Vec::new()),
+            (git.join("info/attributes"), vec![StatusScope::Everywhere]),
             (git.join("index"), vec![StatusScope::Everywhere]),
             (git.clone(), vec![StatusScope::Everywhere]),
         ] {

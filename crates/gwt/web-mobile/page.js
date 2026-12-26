@@ -1,9 +1,9 @@
 // The phone's page (Issue #6476): pair once by the computer's code, then
 // connect by itself whenever it is opened.
 
-import { LinkFailure, connect, createDeviceKey, readPairingCode } from "./link.js";
-import { forgetComputer, loadComputer, saveComputer } from "./store.js";
-import { scan } from "./camera.js";
+import { LinkFailure, connect, createDeviceKey, readPairingCode, returning } from "./link.js";
+import { forgetAsked, forgetComputer, loadAsked, loadComputer, saveAsked, saveComputer } from "./store.js";
+import { readPicture, scan } from "./camera.js";
 
 const root = document.getElementById("page");
 /// Tries in a row before the person is asked, and the pause before each.
@@ -11,6 +11,8 @@ const RETRY_MS = [0, 2_000, 5_000];
 
 let attempt = null;
 let session = null;
+// What the person typed and has not sent, for as long as the page is open.
+let kept = null;
 
 function element(name, properties = {}, ...children) {
   const node = Object.assign(document.createElement(name), properties);
@@ -64,7 +66,8 @@ function stop() {
   if (session) {
     session.connection.onEnd = () => {};
     session.connection.close();
-    session.view?.dispose();
+    session.asks.end();
+    session.view.dispose();
     session = null;
   }
 }
@@ -94,6 +97,7 @@ function askToInstall() {
 
 function askToScan() {
   stop();
+  forgetAsked().catch(() => {});
   screen({
     mark: "▦",
     title: "Scan the code on your computer",
@@ -152,32 +156,117 @@ function openPaste() {
     text: "On your computer, choose Copy code under the QR code and send it to this phone. It works once, for a few minutes, so do not share it with anyone.",
     actions: [
       ["Connect", () => field.value.trim() && pairWith(field.value)],
+      ["Choose a picture of the code", choosePicture, true],
       ["Back", askToScan, true],
     ],
   });
   root.querySelector("main").append(field);
 }
 
+/// For a computer that is only on this phone's own screen: its code cannot be
+/// photographed, but a screenshot of it can be read.
+function choosePicture() {
+  const picker = element("input", { type: "file", accept: "image/*" });
+  picker.onchange = async () => {
+    const [file] = picker.files;
+    if (!file) return;
+    const text = await readPicture(file, isCode).catch(() => null);
+    if (text) return pairWith(text);
+    screen({
+      tone: "warn",
+      mark: "!",
+      title: "No gwt code in this picture",
+      text: "Choose a sharp picture that shows the whole code.",
+      actions: [
+        ["Choose another picture", choosePicture],
+        ["Back", openPaste, true],
+      ],
+    });
+  };
+  picker.click();
+}
+
+/// The person decides on the computer, by the number both screens show.
+function showNumber(code) {
+  screen({
+    tone: "run",
+    mark: "…",
+    title: "Allow this phone on your computer",
+    text: [
+      "gwt on your computer now shows this phone. Allow it only if both show the same number.",
+      "If you need this phone for that, leave this page and come back once you have allowed it.",
+    ],
+    checks: [
+      ["done", "Code", "Read"],
+      ["done", "Your computer", "Answered"],
+      ["now", "Number on both screens", `${code.slice(0, 3)} ${code.slice(3)}`],
+    ],
+    actions: [["Cancel", askToScan, true]],
+  });
+}
+
+/// The connection broke before the person's answer. Ask the computer again
+/// until it lets this phone in, refuses it, or the code's time is over.
+async function comeBack(asked) {
+  stop();
+  const control = (attempt = new AbortController());
+  showNumber(asked.code);
+  let failure;
+  // At least once: the answer may have come just before the time was over.
+  do {
+    // A page that was stopped lost its half-made connection: start afresh.
+    const turn = new AbortController();
+    const again = () => document.visibilityState === "visible" && turn.abort();
+    document.addEventListener("visibilitychange", again);
+    control.signal.addEventListener("abort", () => turn.abort(), { once: true });
+    try {
+      const computer = returning(asked.computer, asked.deviceId);
+      const { connection } = await connect(computer, { signal: turn.signal });
+      if (control.signal.aborted) return connection.close();
+      await saveComputer(computer);
+      await forgetAsked().catch(() => {});
+      return await enter(computer, connection);
+    } catch (error) {
+      if (control.signal.aborted) return;
+      failure = error;
+      if (["ended", "invalid"].includes(error?.kind)) break;
+      if (!turn.signal.aborted) await new Promise(resolve => setTimeout(resolve, 1_000));
+    } finally {
+      document.removeEventListener("visibilitychange", again);
+    }
+    if (control.signal.aborted) return;
+  } while (Date.now() < asked.until * 1000);
+  // Only GitHub's or the computer's own word ends it. Otherwise the person may
+  // have allowed this phone, and it tries again when they ask.
+  if (!["ended", "invalid"].includes(failure?.kind)) return explain(failure);
+  await forgetAsked().catch(() => {});
+  explain(failure.kind === "invalid" ? failure : new LinkFailure("declined"), true);
+}
+
 async function pairWith(text) {
   stop();
   const control = (attempt = new AbortController());
   let computer;
+  let asked = null;
   try {
     computer = { ...readPairingCode(text), key: await createDeviceKey(), name: await phoneName() };
-    const progress = (step, code) => {
+    const progress = (step, code, back) => {
       if (control.signal.aborted) return;
-      const waiting = step === "approve";
+      if (step === "approve") {
+        const { secret: _spent, ...known } = computer;
+        asked = { computer: known, code, ...back };
+        // The phone may even forget this page while it is not in front.
+        saveAsked(asked).catch(() => {});
+        return showNumber(code);
+      }
       screen({
         tone: "run",
         mark: "…",
-        title: waiting ? "Allow this phone on your computer" : "Connecting to your computer",
-        text: waiting
-          ? "gwt on your computer now shows this phone. Allow it only if both show the same number."
-          : "Keep this page open.",
+        title: "Connecting to your computer",
+        text: "Keep this page open.",
         checks: [
           ["done", "Code", "Read"],
           [step === "finding" ? "now" : "done", "Your computer", step === "finding" ? "Waiting for it to answer" : "Answered"],
-          ...(waiting ? [["now", "Number on both screens", `${code.slice(0, 3)} ${code.slice(3)}`]] : []),
         ],
         actions: [["Cancel", askToScan, true]],
       });
@@ -189,9 +278,14 @@ async function pairWith(text) {
     });
     const paired = { ...computer, deviceId, expiresAt };
     await saveComputer(paired);
+    await forgetAsked().catch(() => {});
     await enter(paired, connection);
   } catch (error) {
-    if (!control.signal.aborted) explain(error, true);
+    if (control.signal.aborted) return;
+    // Everything but a refusal leaves the person's answer open.
+    if (asked && !["declined", "invalid"].includes(error?.kind)) return comeBack(asked);
+    if (asked) await forgetAsked().catch(() => {});
+    explain(error, true);
   }
 }
 
@@ -199,6 +293,9 @@ async function pairWith(text) {
 async function resume(tries = RETRY_MS) {
   stop();
   const control = (attempt = new AbortController());
+  const asked = await loadAsked().catch(() => null);
+  if (control.signal.aborted) return;
+  if (asked) return comeBack(asked);
   const computer = await loadComputer().catch(() => null);
   if (control.signal.aborted) return;
   if (!computer) return isApple() && !isInstalled() ? askToInstall() : askToScan();
@@ -247,18 +344,34 @@ function rest() {
 }
 
 async function enter(computer, connection) {
-  const { TerminalScreen } = await import("./terminal.js");
-  const view = new TerminalScreen(root, connection, element);
-  session = { connection, view };
+  const [{ TerminalScreen }, { Asks, ProjectScreen, keptWords }] = await Promise.all([
+    import("./terminal.js"),
+    import("./project.js"),
+  ]);
+  if (kept?.computer !== computer.hostId) kept = { computer: computer.hostId, words: keptWords() };
+  const asks = new Asks(frame => connection.send(frame));
+  let view;
+  const project = new ProjectScreen(element, {
+    ask: ask => asks.ask(ask),
+    openTerminal: window => (window ? view?.show(window) : view?.resize()),
+    kept: kept.words,
+  });
+  root.replaceChildren(project.node);
+  view = new TerminalScreen(project.terminal, connection, element);
+  session = { connection, asks, view };
   connection.onEvent = event => {
+    if (event.kind === "mobile_project") return project.receive(event);
+    if (event.kind === "mobile_ask_result") return asks.receive(event);
     view.receive(event);
     const title = event.kind === "workspace_state" && event.workspace.tabs[0]?.title;
+    if (title) project.title.textContent = title;
     if (title && title !== computer.title) {
       computer.title = title;
       saveComputer(computer).catch(() => {});
     }
   };
   connection.onEnd = () => {
+    asks.end();
     view.dispose();
     session = null;
     // A phone in a pocket reconnects when it is looked at again.
@@ -266,6 +379,7 @@ async function enter(computer, connection) {
     else rest();
   };
   connection.start();
+  connection.send({ type: "project_open" });
 }
 
 const FAILURES = {

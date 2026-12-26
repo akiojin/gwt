@@ -984,6 +984,7 @@ fn attach_named_monitor_launches(project_root: &Path, output: &mut serde_json::V
     let Some(rows) = output["inbox"].as_array_mut() else {
         return;
     };
+    let discussions = crate::discussion_call::recorded(project_root);
     let mut details = Vec::new();
     for row in rows {
         let Some(number) = row["issue_number"]
@@ -992,8 +993,8 @@ fn attach_named_monitor_launches(project_root: &Path, output: &mut serde_json::V
         else {
             continue;
         };
-        let window_id = row["launched_window_id"].as_str();
-        let Some(session_id) = monitor_target_session(project_root, number, window_id)
+        let window_id = row["launched_window_id"].as_str().map(str::to_string);
+        let Some(session_id) = monitor_target_session(project_root, number, window_id.as_deref())
             .ok()
             .flatten()
         else {
@@ -1004,6 +1005,17 @@ fn attach_named_monitor_launches(project_root: &Path, output: &mut serde_json::V
         ) else {
             continue;
         };
+        if session.linked_issue_number != Some(number) || session.review_dispatch {
+            continue;
+        }
+        // agent-seat-and-conversation FR-042: its implementation is interrupted.
+        let waiting = discussions
+            .as_ref()
+            .map(|store| crate::discussion_call::waiting_for(store, &session))
+            .unwrap_or_default();
+        if !waiting.is_empty() {
+            row["interrupted_for"] = serde_json::json!(waiting);
+        }
         let Some(name) = session
             .agent_name
             .as_deref()
@@ -1011,9 +1023,6 @@ fn attach_named_monitor_launches(project_root: &Path, output: &mut serde_json::V
         else {
             continue;
         };
-        if session.linked_issue_number != Some(number) || session.review_dispatch {
-            continue;
-        }
         details.push(serde_json::json!({
             "issue_number": number, "kind": "issue", "window_id": window_id,
             "session_id": session_id, "agent_name": name, "provider": session.display_name,
@@ -2392,6 +2401,21 @@ fn run_monitor_queue_push<E: CliEnv>(
         } else {
             None
         };
+        // It would never start, and the claim would stay on a finished Issue.
+        if snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.state == IssueState::Closed)
+        {
+            outcomes.push(QueuePushOutcome {
+                number: *number,
+                accepted: false,
+                refusal_code: Some(QUEUE_PUSH_REFUSAL_CLOSED),
+                refusal_detail: Some(format!(
+                    "issue #{number} is closed; reopen it, or queue an open Issue for what is left"
+                )),
+            });
+            continue;
+        }
         if let Some(reason) = snapshot.as_ref().and_then(|snapshot| {
             crate::scheduler::grouping_issue_refusal(
                 &monitor_issue_from_snapshot(*number, Some(snapshot)),
@@ -2738,6 +2762,7 @@ impl QueuePushOutcome {
 const QUEUE_PUSH_REFUSAL_CLAIMED_BY_OTHER_OWNER: &str = "claimed_by_other_owner";
 const QUEUE_PUSH_REFUSAL_NOT_IN_QUEUE_AFTER_WRITE: &str = "not_in_queue_after_write";
 const QUEUE_PUSH_REFUSAL_UNTRUSTED_SOURCE: &str = "untrusted_issue_source";
+const QUEUE_PUSH_REFUSAL_CLOSED: &str = "issue_closed";
 /// Scheduler FR-040: the Issue only groups other Issues.
 const QUEUE_PUSH_REFUSAL_GROUPS_ISSUES: &str = crate::scheduler::GROUPS_ISSUES;
 
@@ -3466,7 +3491,18 @@ fn monitor_launch_admission_hold(
                 // An unreadable fence matters only to a project with a drain.
                 Err(_) => None,
             };
-            let candidate_prefs = crate::load_scheduler_prefs(&path).map_err(io_as_api_error)?;
+            let candidate_prefs = match crate::load_scheduler_prefs(&path) {
+                Ok(prefs) => prefs,
+                Err(error) if gwt_core::operation_deadline::is_deadline_expired(&error) => {
+                    return Err(io_as_api_error(error))
+                }
+                // One project's broken settings must not stop the others.
+                Err(error) => {
+                    tracing::warn!(path = %path.display(), %error,
+                        "launch admission skipped a project whose settings cannot be read");
+                    continue;
+                }
+            };
             let Some(candidate) = candidate_prefs.effective_update_drain().cloned() else {
                 continue;
             };
@@ -5843,6 +5879,10 @@ fn apply_monitor_config_set(
         caller_is_resident_pm,
     )?;
     refuse_person_stop(prefs, enabled, autonomous_mode)?;
+    if enabled == Some(true) {
+        // Without an account the status names what is missing.
+        prefs.fill_launch_profile_pool();
+    }
     let mut candidate =
         crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
     if let Some(enabled) = enabled {
@@ -8123,6 +8163,7 @@ fn run_issue_settle<E: CliEnv>(
         settlement::render_issue_delivery_warning(
             number,
             "精算前検査",
+            &gwt_git::integration_base_branch(env.repo_path()),
             settlement::fetched_issue_owner_delivery(env.repo_path(), number),
         )
     } else {
@@ -9511,6 +9552,7 @@ mod tests {
     ) -> crate::scheduler::SchedulerInboxSummary {
         crate::scheduler::SchedulerInboxSummary {
             stuck: None,
+            own_checks: 0,
             criteria_change: None,
             start_waits: Vec::new(),
             needs_human_reason: None,
@@ -13404,6 +13446,61 @@ mod tests {
         );
     }
 
+    /// Another project whose settings cannot be read holds nothing here, with
+    /// or without an update waiting.
+    #[test]
+    fn a_project_with_broken_settings_does_not_hold_the_others() {
+        use crate::project_runtime::installation::prepare_host_update_drain_launch_hold;
+        let tmp = TempDir::new().unwrap();
+        let _home = ScopedGwtHome::set(tmp.path().join("home"));
+        let (broken, drained) = (tmp.path().join("broken"), tmp.path().join("drained"));
+        let mut leases = Vec::new();
+        for repo in [&broken, &drained] {
+            std::fs::create_dir(repo).unwrap();
+            let path = crate::scheduler_prefs_path_for_repo_path(repo);
+            leases.push(
+                crate::establish_scheduler_authority_fence(
+                    &path,
+                    &crate::SchedulerAuthorityFence::current_process(),
+                    |_| true,
+                )
+                .unwrap(),
+            );
+            let prefs = crate::SchedulerPrefs {
+                enabled: true,
+                autonomous_mode: true,
+                update_drain: Some(crate::SchedulerUpdateDrain {
+                    version: "99.0.0".into(),
+                    since: "2026-11-08T18:38:00Z".into(),
+                    reason: crate::SchedulerUpdateDrainReason::Auto,
+                    automatic: Some(true),
+                    blocking: Vec::new(),
+                }),
+                ..Default::default()
+            };
+            crate::save_scheduler_prefs(&path, &prefs).unwrap();
+        }
+        // A directory in place of the file: no fallback generation helps.
+        let path = crate::scheduler_prefs_path_for_repo_path(&broken);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(crate::load_scheduler_prefs(&path).is_err());
+
+        let hold = |roots: &[std::path::PathBuf]| prepare_host_update_drain_launch_hold(roots);
+        assert_eq!(hold(std::slice::from_ref(&broken)), Ok(None));
+        issue_6899_stage_update(tmp.path());
+        assert_eq!(hold(std::slice::from_ref(&broken)), Ok(None));
+        assert!(
+            hold(&[broken, drained]).unwrap().is_some(),
+            "the drain of a readable project still holds"
+        );
+        assert!(
+            monitor_launch_admission_hold(None, &crate::SchedulerPrefs::default())
+                .unwrap()
+                .is_some()
+        );
+    }
+
     #[test]
     fn issue_7851_admission_reads_only_projects_with_a_live_authority() {
         let tmp = TempDir::new().unwrap();
@@ -15004,6 +15101,41 @@ mod tests {
         }
     }
 
+    /// A closed Issue is refused before a claim is written on it.
+    #[test]
+    fn queue_push_refuses_a_closed_issue() {
+        let tmp = TempDir::new().expect("tempdir");
+        let _home = ScopedGwtHome::set(tmp.path().join("home"));
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).expect("repo dir");
+        let mut env = crate::cli::TestEnv::new(repo.clone());
+        queue_push_issue(&mut env, 4803, None);
+        env.client.seed(gwt_github::IssueSnapshot {
+            author_login: None,
+            number: IssueNumber(4901),
+            title: "done".into(),
+            body: String::new(),
+            labels: Vec::new(),
+            state: IssueState::Closed,
+            updated_at: UpdatedAt::new("2026-12-24T09:00:00Z"),
+            comments: Vec::new(),
+        });
+
+        let (code, payload) = run_queue_push(&mut env, vec![4901, 4803], false);
+
+        assert_eq!(code, 1);
+        assert_eq!(payload["accepted"], serde_json::json!([4803]));
+        let refusal = payload["results"][0].to_string();
+        assert!(refusal.contains("issue_closed"), "{refusal}");
+        assert!(refusal.contains("reopen it"), "{refusal}");
+        let gwt_github::client::FetchResult::Updated(closed) =
+            env.client.fetch(IssueNumber(4901), None).unwrap()
+        else {
+            panic!("snapshot")
+        };
+        assert!(closed.comments.is_empty() && closed.labels.is_empty());
+    }
+
     /// Scheduler FR-040 / AC-007: an Issue that only groups others is refused
     /// with the reason, before anything is written to GitHub.
     #[test]
@@ -16434,6 +16566,7 @@ mod tests {
             released: Vec::new(),
             inbox: vec![crate::scheduler::SchedulerInboxSummary {
                 stuck: None,
+                own_checks: 0,
                 criteria_change: None,
                 start_waits: Vec::new(),
                 needs_human_reason: None,
@@ -16593,6 +16726,7 @@ mod tests {
                 released: Vec::new(),
                 inbox: vec![crate::scheduler::SchedulerInboxSummary {
                     stuck: None,
+                    own_checks: 0,
                     criteria_change: None,
                     start_waits: Vec::new(),
                     needs_human_reason: None,
@@ -16842,7 +16976,25 @@ mod tests {
             {"issue_number":42,"state":"launched","launched_window_id":"tab::current"},
             {"issue_number":43,"state":"launched","launched_window_id":"tab::absent"}
         ]});
+        let mut ask = gwt_core::coordination::BoardEntry::new(
+            gwt_core::coordination::AuthorKind::Agent,
+            "codex",
+            gwt_core::coordination::BoardEntryKind::Question,
+            "Which folder?",
+            None,
+            None,
+            vec![],
+            vec![],
+        );
+        ask.discussion = Some(gwt_core::coordination::BoardDiscussionAct::AskQuestion);
+        ask.mentions = vec!["branch:work/issue-42".parse().unwrap()];
+        let thread = ask.id.clone();
+        gwt_core::coordination::post_entry(&repo, ask).unwrap();
         attach_named_monitor_launches(&repo, &mut output);
+        assert_eq!(
+            output["inbox"][0]["interrupted_for"][0]["thread_id"],
+            thread
+        );
         assert_eq!(output["inbox"][0]["agent_name"], "ミオ");
         assert!(output["inbox"][1]["agent_name"].is_null());
         assert_eq!(output["active_launch_details"][0]["agent_name"], "ミオ");
@@ -21576,6 +21728,7 @@ command = "my-agent-cli"
             released: Vec::new(),
             inbox: vec![crate::scheduler::SchedulerInboxSummary {
                 stuck: None,
+                own_checks: 0,
                 criteria_change: None,
                 start_waits: Vec::new(),
                 needs_human_reason: None,

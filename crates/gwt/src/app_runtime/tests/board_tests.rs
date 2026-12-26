@@ -540,7 +540,7 @@ fn the_logs_screen_lists_the_messages_between_agents() {
     runtime.blocking_tasks = spawner;
     let id = combined_window_id("tab-1", "logs-1");
     let load = |scope| {
-        runtime.load_logs_scoped_events("client-1", &id, scope);
+        runtime.load_logs_scoped_events("client-1", &id, scope, None);
         for task in std::mem::take(&mut *tasks.lock().unwrap()) {
             task();
         }

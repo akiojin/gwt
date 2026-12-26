@@ -326,8 +326,8 @@ the tray menu:
 - **Projects** — opens a project URL from the open projects followed by Recent,
   with running and error counts. The tray icon shows an error badge while an
   open project has an agent error.
-- **Open Project…** — opens the Hub and starts its folder picker directly.
-- **Clone from GitHub…** — opens the Hub with its Clone Project dialog.
+- **Open Project…** — opens **Open a project** and starts its folder picker directly.
+- **Clone from GitHub…** — opens **Open a project** with GitHub chosen.
 - **Quit** — gracefully shuts the tray icon, embedded server, and
   GUI-managed project daemons and their PTY children down, including background
   Continue work. A daemon shared with another connected GUI or started
@@ -337,7 +337,7 @@ Project browser tabs show agent counts in plain words in their titles (for
 example `gwt — 3 running · 1 blocked — gwt`) and a status favicon. Blocked
 includes waiting, stopped, and error states; shell windows are excluded. The
 status strip (Running / Idle / Blocked / Errors) shows the same counts as the
-tab title. The strip's Auto-run cell reads like
+tab title. The strip's **Run automatically** cell reads like
 `Running · 9 queued · 3 of 6 active`. An unread marker clears when the project tab is visible
 and focused. Hub metadata stays fixed.
 
@@ -361,9 +361,8 @@ chosen its own; a new agent joins the ledger when the Project Manager first
 starts in a project. Opening a project is optional. Every step can be opened
 again from **Settings → System → Review first-run setup**.
 
-**Projects** in the header opens the project list: Open Folder, Clone from
-GitHub, Recent projects, and the currently open projects, with a search by
-name. `http://127.0.0.1:<port>/?view=projects` opens it directly. Every project
+**Projects** in the header opens the project list: the currently open
+projects, the closed ones, and **Open a project…**, with a search by name. `http://127.0.0.1:<port>/?view=projects` opens it directly. Every project
 has its own URL, `http://127.0.0.1:<port>/p/<project-hash>`, and project links
 open in a new browser tab, so one browser tab shows one project. Different
 projects keep their windows and launch dialogs separate; two browser tabs on
@@ -390,7 +389,7 @@ unknown).
 
 - **Home** (`/`) — the conversation with the Project Manager, described above.
   It shows no project contents.
-- **Projects** — Open Folder…, Clone from GitHub…, a search box, and the
+- **Projects** — **Open a project…**, a search box, and the
   **Open**, **Recent**, and **Projects awaiting shutdown** lists. A project
   opens in a new browser tab.
 - **Project page** (`/p/<project-hash>`) — the rail selects **Themes**,
@@ -464,10 +463,13 @@ and gwt runs none for you:
 - The first time, the PC shows a QR code, the phone reads it, and you allow
   the phone on the PC. The phone never signs in to GitHub. Later connections
   need neither.
+- The phone shows the one project it is connected to: the talk with its PM, the
+  questions that need you, the tasks and the terminals. Questions that let gwt
+  act or publish something are answered on the PC.
 
 It is turned off by default and lives in Settings > Phone connection. It has
-**not been verified on physical phones yet**, and it cannot be turned on on
-Windows.
+**not been verified on physical phones yet**. On Windows, the first connection
+may bring up a question from the Windows firewall.
 `--bind` changes the listening address; it does not enable these protections.
 Keep the existing browser server on loopback or a trusted network.
 
@@ -484,7 +486,7 @@ example Host ID, coordinator origin and project key with independently
 verified values. They must match the Host configuration described below.
 The GUI keeps access disabled and does not contact the coordinator.
 A live registration or a store already in use prevents replacement.
-Windows private storage is unsupported.
+On Windows, only you, SYSTEM and Administrators may have access to that storage.
 
 ```sh
 echo '{"schema_version":1,"operation":"mobile.restore_disabled","params":{"binding":{"host_id":"11111111-1111-4111-8111-111111111111","coordinator_origin":"https://coordinator.example"},"project":"0123456789abcdef"}}' | gwtd
@@ -525,7 +527,7 @@ home outside repositories, with non-replaceable ancestors. Provision
 owned by your OS user with mode `0700`. Symlinks and macOS extended ACL entries
 are rejected. Inspect existing permissions and explicitly repair them when
 needed; the command does not create directories or change permissions.
-Windows private storage is not supported yet.
+The coordinator does not run on Windows.
 
 Send one JSON request, at most 16 KiB, on stdin:
 
@@ -652,8 +654,8 @@ issuance identity and run `inspect` before deciding recovery; do not automatical
 retry, delete the copy or reissue credentials. Correct an invalid configuration,
 private-storage prerequisite or clock explicitly, then inspect again. Neither
 operation opens a network connection or proves current registry issuance,
-revocation status or successful registration. Windows private storage remains
-unsupported. `--help` describes the request and storage requirements.
+revocation status or successful registration. On Windows, only you, SYSTEM and
+Administrators may have access to the files and directories. `--help` describes the request and storage requirements.
 
 ### `gwt serve` removal
 
@@ -1105,11 +1107,11 @@ Common windows include:
   or unavailable. The setting is global and persisted under `[ai].language`
   in `~/.gwt/config.toml`. UI labels stay English (see SPEC-1933 NFR-005).
   Application settings and project settings are labeled separately. Open
-  `This project` for Autonomous, Start / Stop, the
+  `This project` for **Run automatically**, **Work without asking**, the
   accounts the project uses, and its environment variables. The PM decides what runs next, and gwt picks a tool and an account that has room.
   Settings has grouped Application/Project navigation and names the target project.
   `System > Auto-apply updates` applies across all projects
-  when at least one open project has Autonomous enabled. Legacy project
+  when at least one open project has **Work without asking** on. Legacy project
   values migrate once: any enabled value enables the application setting.
   System shows the saved and effective values and pending-update blockers.
   Change the preference in the GUI or ask the PM to use `update.settings.set`
@@ -1204,18 +1206,20 @@ To recover a retired host's queued work, call `scheduler.queue.adopt` with
 `{"terminal":"old-host"}`. It moves pending entries to this host and releases
 their old schedule reservations for replanning; work already claiming, launching,
 or running stays with its existing owner. Other host queues are left alone.
+Tasks names the tasks that wait under another computer name, and **Move them to this
+computer** does the same.
 
 Issues under **Running** have an agent process observed on this terminal;
 two agents on one Issue produce one row. The bottom strip counts the running agents. Historical activity is marked **Recorded work**, and a foreign
 claim is marked **Claimed elsewhere**; neither proves a local live agent.
 
 Search and the Kanban / Split switch share one row. The row above it
-holds Autonomous, **Issues settings**, whether gwt assigns queued issues, the time of the
+holds **Run automatically**, **Issues settings**, whether gwt assigns queued issues, the time of the
 last scan, and a linked capacity notice. The bottom strip shows the state, the queue and
 the agent slots, and Monitor shows what holds new work. The switches show the server-confirmed On / Off state.
 A current failure adds **Issues details**, which opens it in the notification center.
 Use **Issues settings** to open **Settings → Project → This project**.
-**How work runs** holds Start / Stop and Autonomous. The PM decides what runs next. Issues and Settings have independent views; moving between them
+**How work runs** holds **Run automatically** and **Work without asking**. The PM decides what runs next. Issues and Settings have independent views; moving between them
 preserves Issue search/selection and unfinished settings edits.
 Auto-apply updates is in **System**.
 Project settings does not edit how many tasks run at once: that is one number for the computer, in **Settings → Work**.
@@ -1231,16 +1235,16 @@ after its Issue closes or its work is confirmed complete. Missing or inconclusiv
 blocker information allows scheduling; cycles show a warning and ignore
 only the cyclic links. Removing the marker also removes the wait on the next scan.
 
-The Kanban board starts at full width. Select a card to open its preview and use
-**Issue / Output** to switch between the body and acceptance criteria and the
-agent's read-only output. With automatic tiers enabled, cards show the running
-tier or the current next-tier selection. The preview shows provider, model and
-effort in both tabs. **Raise one tier** raises only this Issue's minimum for its
+**Tasks** starts as a full-width list. Select a task to open it in the place of
+the list. Once an agent has worked on it, **Conversation / Terminal / Issue**
+switch between what was said, the agent's terminal, and the body with its
+acceptance criteria. With automatic tiers enabled, the Issue shows the running
+tier or the current next-tier selection with its provider, model and effort.
+**Raise one tier** raises only this Issue's minimum for its
 next launch; a running agent keeps its profile. Changes appear after the server
 accepts them, and the highest tier explains why it cannot be raised. Next-tier
-previews remain subject to launch-time checks. **Windowize** opens the agent in its native terminal.
-**Close preview** or Escape restores the full board. At narrow widths the preview overlays the
-board; columns scroll horizontally instead of shrinking. The legacy
+previews remain subject to launch-time checks. **Open window** opens the agent in its native terminal.
+**‹ Tasks** or Escape returns to the same place in the list. The legacy
 `issue_monitor` preset opens this same Issue surface.
 
 How many tasks run at once is one number for this computer, shared by all projects. Its default **Auto** policy reflects CPU,
@@ -1565,10 +1569,12 @@ Autonomous mode runs the whole loop unattended: eligible issue → auto-launch �
 implementation → independent review → strong automated gate → auto-merge. It
 takes two steps:
 
-1. Press **Start** on the project. The first time, gwt tells you that this also
-   turns `Autonomous` on, and starts nothing if you cancel. Once the mode was
-   set in a project, Start leaves it as it is. Change it with the `Autonomous`
-   toggle in Project Settings.
+1. Turn **Run automatically** on in the project. The first time, gwt tells you
+   that agents then also work without asking you, and starts nothing if you
+   cancel. A project without a launch list starts with the accounts in
+   **Tools and accounts**, in their order. Once the mode was set in a project,
+   this leaves it as it is. Change it with **Work without asking** in Project
+   Settings.
 2. Put each issue you want handled in the queue, yourself or through the Project
    Manager. Labels do not decide which issues start.
 
@@ -1580,7 +1586,7 @@ not exhausted. Anything else stays on the human-gated path unchanged.
 Safety model in one line: the merge decision never belongs to the
 implementing agent — an independent review plus a strong automated gate must
 pass first, failures escalate to a visible `NeedsHuman` state, and the
-`Autonomous` toggle is a kill switch that actively cancels any auto-merge the
+**Work without asking** switch is a kill switch that actively cancels any auto-merge the
 monitor armed. The full gate design and threat model live in SPEC
 [#3200](https://github.com/akiojin/gwt/issues/3200).
 
@@ -1648,7 +1654,7 @@ With Autonomous off, unchecked criteria retain the `NeedsHuman` state with a
 `merge 済み・未達 AC あり` comment. A `gwt-spec` Issue
 is closed only after every task phase is complete. Delegating remaining criteria
 does not bypass the unchecked checklist. Auto-close follows the
-`Autonomous` toggle by default; `scheduler.config.set` with
+**Work without asking** switch by default; `scheduler.config.set` with
 `auto_close_merged_issues=true|false` overrides it, and when it is off the
 monitor only records a `merge 済み・close 待ち` comment. An Issue a human
 reopened is never closed again by the same merge.
@@ -2338,7 +2344,7 @@ a pull request that breaks a rule without a recorded reason. The result is
 written on the pull request. Ask the Project Manager to write a first one, or
 start from `design.catalog.starter`. A project without the file works as before.
 
-With **Autonomous ON** in Project Settings, `feedback.create` returns immediately
+With **Work without asking** on in Project Settings, `feedback.create` returns immediately
 and a hidden worker sends safe structured feedback to `akiojin/gwt` without
 consent, preview, authentication or failure dialogs, browsers or a worker console.
 This uses the existing setting, requires no extra opt-in and is separate from
@@ -2542,17 +2548,16 @@ For isolation and repeatable agent sessions, gwt can manage each project as a
 ```
 
 `gwt` auto-creates this layout when you choose `Clone from GitHub…` from
-the Hub or system tray. The clone modal accepts a GitHub HTTPS/SSH URL or lets you search
-repositories through `gh search repos`, then asks for a destination parent
-folder. The new project is created at `<parent>/<project>/`, with a bare
+the system tray, or GitHub or URL in **Open a project**. Search repositories
+through `gh search repos` or paste a GitHub HTTPS/SSH URL. gwt looks inside
+first and shows what it found, where the copy goes, and what starts; nothing
+changes until you press **Start**. The new project is created at `<parent>/<project>/`, with a bare
 `<project>.git/` repository and an initial worktree on `develop` when it
 exists, otherwise on the remote default branch.
 
-Clone reserves a browser tab when you submit and opens the project's URL there
-after success, keeping the Hub available. If popups are blocked or you close
-that tab, use the completion link in the Hub. Failure closes the reserved tab
-and shows the reason. If the repository is already registered in Open or
-Recent, cloning is refused and **Open existing project** opens its existing URL.
+After the copy, the same tab goes to the project. A failure shows its reason
+and keeps what you chose. If the repository is already registered in Open or
+Recent, copying is refused and **Open it** goes to its existing URL.
 
 Existing Normal Git repositories (`.git/` directly under the project
 directory) are recognised so a migration to the Nested Bare + Worktree layout
@@ -2561,11 +2566,12 @@ can be run on demand. The migration safely backs up the original tree to
 and rolls back automatically if any phase fails. Tracking work is captured in
 [GitHub Issue #1934 (SPEC-1934)](https://github.com/akiojin/gwt/issues/1934).
 
-To migrate an existing Normal Git project, open it from gwt's project
-picker (or via `Reopen Recent`). gwt detects the layout and shows a
-Migrate confirmation modal.
+To migrate an existing Normal Git project, open it from **Open a project** or
+the project list. gwt detects the layout and asks before it changes anything.
+**Not now** leaves the folder as it is and goes back to the list; gwt asks
+again the next time you open the project, and no agent starts there until then.
 
-Choose **Migrate** to run the migration now. Progress is streamed phase by
+Choose **Change the layout** to run the migration now. Progress is streamed phase by
 phase (Validate -> Backup -> Bareify -> Worktrees -> Submodules -> Tracking ->
 Cleanup -> Done). On success the project tab reloads onto the new branch
 worktree without restarting the app.

@@ -1,5 +1,4 @@
 import { useStoreSelector } from "../store/useStoreSelector.js";
-import { OpenProjectPathForm } from "./OpenProjectPath.jsx";
 import { ProjectAutonomy } from "./ProjectAutonomy.jsx";
 import { TaskMark } from "../components/TaskMark.jsx";
 
@@ -8,7 +7,7 @@ const selectState = state => state;
 // What the page says above its views: a lost connection, a project that
 // opened, and what went wrong.
 export function HubNotices({ store }) {
-  const { offline, opened, error } = useStoreSelector(store, selectState);
+  const { offline, opened, error, needs } = useStoreSelector(store, selectState);
   return (
     <>
       <p className="gwt-hub__offline" role="status" hidden={!offline}>{offline}</p>
@@ -16,6 +15,7 @@ export function HubNotices({ store }) {
         <span>Opened {opened.name}. </span>
         <a className="gwt-hub__notice-link" href={opened.href} data-project-key={opened.key}>Go to the project</a>
       </> : null}</p>
+      <p className="gwt-hub__notice" role="status" data-hub-needs-project="" hidden={!needs}>{needs}</p>
       <p className="gwt-hub__error" role="alert" hidden={!error}>{error}</p>
     </>
   );
@@ -90,7 +90,7 @@ function OpenRow({ project, actions }) {
         <span data-project-autonomy={key}><ProjectAutonomy autonomy={autonomy} projectTitle={name} onSetRunning={(...how) => actions.setRunning(key, ...how)} /></span>
       </span>
       <span className="gwt-hub__screens">
-        {screen("issues", "Issues")}{screen("project-settings", "Settings")}
+        {screen("issues", "Tasks")}{screen("project-settings", "Settings")}
         <button type="button" className="text-button" data-close-project={key} onClick={() => actions.close(key)}>Close Project</button>
       </span>
       <p className="gwt-hub__facts" data-project-facts={key}>{facts.map(([kind, text]) => <span className="gwt-hub__fact" key={kind} data-fact={kind}>{text}</span>)}</p>
@@ -130,7 +130,7 @@ function Section({ id, title, list, copy, hidden, items, empty, row, children })
 }
 
 export function HubProjects({ store, side, now, actions }) {
-  const { shown, open, closed, orphans, search, choosing } = useStoreSelector(store, selectState);
+  const { shown, open, closed, orphans, search } = useStoreSelector(store, selectState);
   return (
     <section className="gwt-hub" data-hub-projects="" aria-labelledby="gwt-hub-title" hidden={!shown}>
       <header className="gwt-hub__header">
@@ -153,10 +153,7 @@ export function HubProjects({ store, side, now, actions }) {
         <h2 className="gwt-hub__section-title" id="gwt-hub-add-title">Add a project</h2>
         <div className="gwt-hub__actions">
           <button type="button" className="wizard-button primary" data-hub-action="open-project" onClick={actions.openProject}>Open a project…</button>
-          <button type="button" className="wizard-button" data-hub-action="open-folder" aria-busy={choosing} onClick={actions.chooseFolder}>{choosing ? "Choosing folder…" : "Open Folder…"}</button>
-          <button type="button" className="wizard-button" data-hub-action="clone" onClick={actions.clone}>Clone from GitHub…</button>
         </div>
-        <OpenProjectPathForm onOpen={actions.openPath} />
       </section>
     </section>
   );

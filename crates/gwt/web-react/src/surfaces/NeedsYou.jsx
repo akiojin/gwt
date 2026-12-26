@@ -18,7 +18,15 @@ const COPY = {
   unknownHint: "Some questions could not be read, so this list may be incomplete.",
   changed: "The PM changed these first",
   toCheck: count => `${count} to check`,
+  checks: "Merged, ready for you to check",
   answered: "Answered",
+  find: "Find an earlier answer",
+  findHint: "Words from the question or the answer, or #42",
+  found: count => count === 1 ? "1 answer" : `${count} answers`,
+  notFound: "No earlier answer has these words.",
+  more: "Show older answers",
+  unrecorded: count => `${count} not written down yet`,
+  unrecordedHint: "The PM or the agent writes an answer into the task's Issue or the spec, so that later work finds it.",
   takenBack: "Taken back by the PM",
   deferred: "Decide later",
   own: "Answer in your own words",
@@ -35,6 +43,9 @@ const COPY = {
   decideHint: "The question waits for you again, and whoever went on without it is told to wait.",
   openTask: number => `Open task #${number}`,
 };
+
+// A short list needs no search.
+const FIND_FROM = 5;
 
 const Chevron = ({ open = null }) => (
   <svg className="task-chevron" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d={open === null ? "M6 4l4 4-4 4" : open ? "M4 10l4-4 4 4" : "M4 6l4 4 4-4"} /></svg>
@@ -75,6 +86,7 @@ export function Answer({ card, busy, onAsk, actions }) {
     <div className="need-card__body">
       {card.deferred && !card.status ? <span className="need-pill">{COPY.deferred}</span> : null}
       {card.lead ? <p className="need-card__lead">{card.lead}</p> : null}
+      {card.balance.length ? <Facts facts={card.balance} /> : null}
       <DecisionOptions options={card.options} busy={busy} onAnswer={index => actions.answer(card.id, index)} />
       {writing ? (
         <form className="need-own" onSubmit={send}>
@@ -130,8 +142,24 @@ function Answered({ row, busy, actions }) {
         {row.canReopen ? <button type="button" className="text-button" data-need-reopen disabled={busy} title={COPY.takeBackHint}
           aria-label={`${COPY.takeBack}: ${row.question}`} onClick={() => actions.reopen(row.projectKey, row.id)}>{COPY.takeBack}</button> : null}
       </div>
+      {row.record ? <p className={`need-record${row.record.waits ? " need-record--waits" : ""}`} data-need-record title={row.record.waits ? COPY.unrecordedHint : undefined}>{row.record.text}</p> : null}
       <Outcome row={row} />
     </div>
+  );
+}
+
+// The queue keeps every answer; the page shows the newest, and finds the rest.
+function EarlierAnswers({ rows, find, busy, actions }) {
+  const [words, setWords] = useState(find.words);
+  const searching = words.trim() !== "";
+  return (
+    <Section id="answered" title={COPY.answered} count={find.unrecorded ? COPY.unrecorded(find.unrecorded) : searching ? COPY.found(find.count) : find.count}>
+      {searching || find.count > FIND_FROM ? <input type="search" className="settings-input need-find" aria-label={COPY.find} placeholder={COPY.findHint} value={words}
+        onInput={event => { setWords(event.currentTarget.value); actions.findAnswers(event.currentTarget.value); }} /> : null}
+      <div className="need-rows">{rows.map(row => <Answered key={row.id} row={row} busy={busy} actions={actions} />)}</div>
+      {searching && !rows.length ? <p className="gwt-home__note" role="status">{COPY.notFound}</p> : null}
+      {find.count > rows.length && rows.length ? <button type="button" className="text-button" data-need-more onClick={actions.moreAnswers}>{COPY.more}</button> : null}
+    </Section>
   );
 }
 
@@ -177,14 +205,16 @@ export function NeedsYou({ view, actions }) {
       </header>
       {view.notices.map(notice => <p className="gwt-home__note gwt-home__note--error" role="alert" key={notice}>{notice}</p>)}
       {needs.waiting.length ? <div className="need-cards" aria-label={COPY.waiting}>{cards(needs.waiting)}</div>
-        : view.loaded && !needs.changed.length ? <div className="task-empty" data-needs-empty>
+        : view.loaded && !needs.changed.length && !needs.checks.length ? <div className="task-empty" data-needs-empty>
           <h2>{view.waiting === null ? COPY.unknown : COPY.empty}</h2>
           <p>{view.waiting === null ? COPY.unknownHint : COPY.emptyHint}</p>
         </div> : null}
-      {needs.changed.length ? <Section id="changed" title={COPY.changed} count={COPY.toCheck(needs.changed.length)}><div className="need-cards">{cards(needs.changed)}</div></Section> : null}
-      {needs.answered.length ? <Section id="answered" title={COPY.answered} count={needs.answered.length}>
-        <div className="need-rows">{needs.answered.map(row => <Answered key={row.id} row={row} busy={busy} actions={actions} />)}</div>
+      {needs.checks.length ? <Section id="checks" title={COPY.checks} count={needs.checks.length}>
+        <div className="need-rows">{needs.checks.map(row => <div className="need-answered" key={row.id} data-need-check={row.issue}>
+          <Head row={row} mark={<TaskMark state="waiting" />} note={row.note} actions={actions} /></div>)}</div>
       </Section> : null}
+      {needs.changed.length ? <Section id="changed" title={COPY.changed} count={COPY.toCheck(needs.changed.length)}><div className="need-cards">{cards(needs.changed)}</div></Section> : null}
+      {needs.answered.length || needs.find.words ? <EarlierAnswers rows={needs.answered} find={needs.find} busy={busy} actions={actions} /> : null}
       {needs.takenBack.length ? <Section id="taken-back" title={COPY.takenBack} count={needs.takenBack.length}>
         <div className="need-rows">{needs.takenBack.map(row => <TakenBack key={row.id} row={row} busy={busy} actions={actions} />)}</div>
       </Section> : null}

@@ -33,6 +33,7 @@ struct Saved {
     signed_in: Vec<&'static str>,
     /// `(tool, id, name, signed in)`.
     added: Vec<(&'static str, &'static str, &'static str, bool)>,
+    python_missing: Option<Vec<String>>,
 }
 
 impl Known for Saved {
@@ -57,6 +58,9 @@ impl Known for Saved {
                 name: added.2.to_owned(),
             })
             .collect()
+    }
+    fn python_missing(&self) -> Option<Vec<String>> {
+        self.python_missing.clone()
     }
 }
 
@@ -116,6 +120,28 @@ fn a_ready_machine_has_nothing_to_do() {
     assert!(checks.iter().all(SetupCheck::is_ready), "{checks:?}");
     assert_eq!(checks[2].account.as_deref(), Some("octo"));
     assert_eq!(checks[3].email.as_deref(), Some("me@example.com"));
+    assert!(can_continue(&checks, true));
+}
+
+// setup-prerequisites-discoverability FR-001 and AC-003: only the search needs
+// Python, so a machine without it can start all the same.
+#[test]
+fn a_missing_python_is_named_and_holds_nothing_back() {
+    let found = vec!["/usr/bin/python3 is Python 3.9.6".to_owned()];
+    let checks = run(
+        &["claude", "codex"],
+        machine(&ready_machine()),
+        Arc::new(Saved {
+            python_missing: Some(found.clone()),
+            ..Saved::default()
+        }),
+    );
+    let python = checks.last().unwrap();
+    assert_eq!(python.id, "python");
+    assert_eq!(python.reason, Some(CheckReason::NotInstalled));
+    assert_eq!(python.versions.as_deref(), Some("Python 3.10 to 3.14"));
+    assert_eq!(python.found, found);
+    assert!(python.tool.is_none());
     assert!(can_continue(&checks, true));
 }
 

@@ -1204,6 +1204,31 @@ fn settings_say_where_posts_would_go_before_the_switch_is_on() {
     assert_eq!(view.visibility.as_deref(), Some("PUBLIC"));
 }
 
+/// A task's conversation marks its own notes, and only while they are shared.
+#[test]
+fn notes_that_github_does_not_hold_are_named_while_the_switch_is_on() {
+    let home = tempfile::tempdir().unwrap();
+    let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+    let repo = tempfile::tempdir().unwrap();
+    let outbox = Outbox::at(outbox::directory(repo.path()));
+    let [ours, _theirs] = ["ours", "theirs"].map(|body| {
+        let entry = Machine::draft(BoardEntryKind::Decision, body, None)
+            .finalize()
+            .unwrap();
+        outbox.file_post(&entry).unwrap();
+        entry
+    });
+    let notes = std::slice::from_ref(&ours);
+    assert_eq!(unsent(repo.path(), notes), [], "nothing is on its way");
+
+    let config = Settings::global_config_path().unwrap();
+    crate::system_settings::write_board_discussions(&config, Some(true), None).unwrap();
+    assert_eq!(
+        serde_json::to_value(unsent(repo.path(), notes)).unwrap(),
+        serde_json::json!([{ "entry_id": ours.id, "state": "queued" }])
+    );
+}
+
 #[test]
 fn a_waiting_post_never_goes_to_another_repository() {
     let (old, new, a) = (GitHub::default(), GitHub::default(), Machine::new());

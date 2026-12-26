@@ -197,6 +197,7 @@ fn terminal_convergence_grace_candidate_resets_and_closes_the_exact_window() {
             session_id: "session-1".to_string(),
             lifecycle_generation: Some(generation),
             eligibility,
+            without_work: false,
         }]
     };
     let eligible = TerminalCloseEligibility::Eligible(TerminalCloseReason::SettledExecution);
@@ -298,6 +299,65 @@ fn terminal_convergence_grace_candidate_resets_and_closes_the_exact_window() {
         1,
         "the terminal close queues exactly one detached finalizer"
     );
+}
+
+/// agent-seat-and-conversation FR-038 and FR-039: a released seat is looked at
+/// with the idle ones, and its window goes once its Issue has ended.
+#[test]
+fn a_released_seat_closes_when_its_issue_ends() {
+    use crate::app_runtime::terminal_convergence::{
+        TerminalCloseEligibility, TerminalCloseReason, TerminalWindowObservation,
+    };
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut tab = sample_project_tab_with_window(
+        "tab-1",
+        "agent-1",
+        WindowPreset::Agent,
+        WindowProcessStatus::Idle,
+    );
+    tab.workspace
+        .set_session_id("agent-1", Some("session-1".into()));
+    tab.workspace.set_released("agent-1");
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let window_id = combined_window_id("tab-1", "agent-1");
+    let (spawner, scans) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let scans = || std::mem::take(&mut *scans.lock().unwrap()).len();
+    let start = Instant::now();
+
+    runtime.terminal_convergence_tick_events_at(start);
+    assert_eq!(scans(), 1);
+    runtime.terminal_convergence_scan_in_flight = false;
+    runtime.terminal_convergence_tick_events_at(start + Duration::from_secs(15));
+    assert_eq!(scans(), 0, "seats at rest are not read on every tick");
+    runtime.terminal_convergence_tick_events_at(start + gwt::idle_seats::CHECK_EVERY);
+    assert_eq!(scans(), 1);
+
+    let mut observe = |session_id: &str, eligibility| {
+        runtime.terminal_convergence_observed_events_at(
+            Duration::from_secs(60),
+            vec![TerminalWindowObservation {
+                window_id: window_id.clone(),
+                session_id: session_id.into(),
+                lifecycle_generation: None,
+                eligibility,
+                without_work: false,
+            }],
+            start,
+        );
+        runtime.window_lookup.contains_key(&window_id)
+    };
+    let ended = TerminalCloseEligibility::Eligible(TerminalCloseReason::ClosedIssue);
+    assert!(observe(
+        "session-1",
+        TerminalCloseEligibility::Ineligible("not_terminal")
+    ));
+    assert!(observe("another-session", ended));
+    assert!(!observe("session-1", ended));
 }
 
 /// Issue #5078 AC-4: a restored Completed holder with no Workspace identity
@@ -629,6 +689,7 @@ fn completed_restore_reaches_exact_close(bookkeeping_warning: bool) {
             &runtime.sessions_dir,
             snapshots,
             Duration::from_secs(5),
+            None,
         );
     });
     assert_eq!(
@@ -696,6 +757,7 @@ fn completed_restore_reaches_exact_close(bookkeeping_warning: bool) {
             &runtime.sessions_dir,
             runtime.terminal_window_snapshots(),
             Duration::from_secs(5),
+            None,
         );
         assert_eq!(
             latest[0].eligibility,
@@ -876,6 +938,7 @@ fn terminal_convergence_observer_settles_monitor_owned_delivery_before_eligibili
             snapshot("tab-1::agent-7", "session-manual"),
         ],
         Duration::from_secs(5),
+        None,
     );
     assert_eq!(
         observations[0].eligibility,
@@ -1681,6 +1744,56 @@ fn bootstrap_leaves_the_update_of_another_install_until_it_is_abandoned() {
     assert_eq!(toasts[0].0, "info", "not a failure of this install");
 }
 
+/// installer-and-update FR-108: the installer finished and Windows still has
+/// to restart. gwt says so on every start, offers no other update, and lets
+/// the projects it held go on.
+#[test]
+fn bootstrap_asks_for_a_windows_restart_instead_of_reporting_a_failure() {
+    let home = tempdir().unwrap();
+    let _gwt_home = ScopedGwtHome::set(home.path().join("gwt-home"));
+    let (worktree, mut runtime) = update_resume_fixture(home.path(), "work/update-os-restart");
+    let marker = gwt_core::update::UpdateResumeMarker {
+        started_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+        os_restart_required: true,
+        ..update_resume_marker_for(&worktree, "9.999.0")
+    };
+    gwt_core::update::persist_update_resume_marker(&marker).unwrap();
+
+    runtime.bootstrap();
+    assert!(!update_drain_is_raised(&worktree));
+    assert_eq!(gwt_core::update::load_update_resume_marker(), Some(marker));
+    assert!(gwt_core::update::load_update_apply_result().is_none());
+    let events = handle_startup_auto_resume_ready(&mut runtime, "client-1");
+    let toasts = update_resume_toasts(&events);
+    assert_eq!(toasts.len(), 1);
+    assert_eq!(
+        (toasts[0].0.as_str(), toasts[0].1.as_str()),
+        (
+            "warn",
+            "gwt v9.999.0 is installed. Restart Windows to start using it."
+        )
+    );
+    let status = gwt::update_settings::status(&worktree).unwrap();
+    assert_eq!(status.awaiting_os_restart.as_deref(), Some("9.999.0"));
+
+    let available = gwt_core::update::UpdateState::Available {
+        current: env!("CARGO_PKG_VERSION").into(),
+        latest: "9.999.0".into(),
+        release_url: String::new(),
+        asset_url: Some("https://example.invalid/gwt.msi".into()),
+        checked_at: gwt_core::timestamp::UtcTimestamp::now(),
+    };
+    assert!(crate::record_update_available(&mut runtime, available.clone()).is_empty());
+    assert_eq!(runtime.pending_update, None);
+    let (admitted, refused) = crate::admit_update_download(&mut runtime, &available, "client-1");
+    assert!(!admitted);
+    assert!(matches!(
+        &refused[0].event,
+        BackendEvent::UpdateApplyError { message: Some(message), .. }
+            if message.contains("Restart Windows")
+    ));
+}
+
 #[test]
 fn bootstrap_reports_a_failed_update_already_settled_by_the_cli() {
     let home = tempdir().unwrap();
@@ -1695,6 +1808,7 @@ fn bootstrap_reports_a_failed_update_already_settled_by_the_cli() {
         attempt: 1,
         helper_pid: None,
         target_exe: None,
+        os_restart_required: false,
     };
     gwt_core::update::persist_update_resume_marker(&marker).unwrap();
     let cli_result = gwt_core::update::settle_cli_update_resume_marker(

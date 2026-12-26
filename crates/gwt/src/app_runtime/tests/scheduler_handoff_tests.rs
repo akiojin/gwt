@@ -1413,6 +1413,7 @@ fn assert_monitor_fresh_terminal_predecessor_materializes_usable_successor_work(
                 &fixture.sessions_dir,
                 fixture.runtime.terminal_window_snapshots(),
                 Duration::from_secs(60),
+                None,
             );
         let now = Instant::now();
         fixture.runtime.terminal_convergence_observed_events_at(
@@ -2460,7 +2461,7 @@ fn assert_monitor_resume_if_safe_provider_conversation(
     }
     let fresh_reason = events.iter().find_map(|event| match &event.event {
         BackendEvent::SchedulerToast { message, .. }
-            if message.starts_with("Issues started a fresh session because ") =>
+            if message.starts_with("The scheduler started a fresh session because ") =>
         {
             Some(message.as_str())
         }
@@ -5460,12 +5461,14 @@ fn app_runtime_monitor_launch_preflight_refuses_unauthenticated_provider() {
             .handle_monitor_preflight_rejected(completion),
     );
     let prefs = gwt::load_scheduler_prefs(&prefs_path).expect("read rejected delivery");
+    assert!(prefs.pending_launch_deliveries.is_empty());
     assert!(
-        prefs
-            .failed_issues
-            .iter()
-            .any(|failed| failed.issue_number == 3165),
-        "prepared rejection must claim the exact delivery before recording its failure"
+        prefs.failed_issues.is_empty()
+            && prefs
+                .autonomous_records
+                .iter()
+                .any(|record| record.issue_number == 3165 && record.retry_not_before.is_some()),
+        "a signed-out tool makes the Issue wait; it is not a failed try (scheduler FR-046)"
     );
     let message = events
         .iter()
@@ -5635,7 +5638,7 @@ fn app_runtime_scheduler_configure_recovers_malformed_prefs_without_launching() 
         matches!(
             &event.event,
             BackendEvent::SchedulerToast { message, issue_number, .. }
-                if message == "Issues settings opened" && *issue_number == Some(3165)
+                if message == "Scheduler settings opened" && *issue_number == Some(3165)
         )
     }));
     let view = events
@@ -5736,7 +5739,7 @@ fn app_runtime_scheduler_configure_recovers_malformed_prefs_without_launching() 
             matches!(
                 &event.event,
                 BackendEvent::SchedulerToast { message, issue_number, .. }
-                    if message == "Issues settings saved" && *issue_number == Some(3165)
+                    if message == "Scheduler settings saved" && *issue_number == Some(3165)
             )
         }),
         "profile recovery save must commit successfully: {saved_events:?}"
@@ -6345,7 +6348,7 @@ fn app_runtime_scheduler_profile_save_switches_the_pool_head() {
         events.iter().any(|event| matches!(
             &event.event,
             BackendEvent::SchedulerToast { message, level, .. }
-                if message == "Issues settings saved" && level == "info"
+                if message == "Scheduler settings saved" && level == "info"
         )),
         "profile save must commit successfully: {events:?}"
     );
@@ -6500,7 +6503,7 @@ fn app_runtime_scheduler_configure_issue_previews_the_pool_head_replacement() {
         saved_events.iter().any(|event| matches!(
             &event.event,
             BackendEvent::SchedulerToast { message, level, .. }
-                if message == "Issues settings saved" && level == "info"
+                if message == "Scheduler settings saved" && level == "info"
         )),
         "profile preview save must commit successfully: {saved_events:#?}"
     );

@@ -710,7 +710,10 @@ fn stage_graceful_update_apply_with_ops<T>(
             &gwt_core::update::pending_update_dir(),
         )?;
         if gwt_core::update::update_awaits_restart(UtcTimestamp::now()) {
-            return Err("An update is already awaiting restart.".to_string());
+            return Err(gwt_core::update::update_awaiting_os_restart().map_or_else(
+                || "An update is already awaiting restart.".to_string(),
+                |waiting| gwt_core::update::os_restart_notice(&waiting.to_version),
+            ));
         }
         if respect_defer {
             let current = gwt_core::update::load_pending_update_manifest().ok_or_else(|| {
@@ -865,6 +868,7 @@ fn apply_pending_manifest_and_exit(
         attempt: 1,
         helper_pid: None,
         target_exe: gwt_core::update::update_resume_target(),
+        os_restart_required: false,
     };
     stage_graceful_update_apply(manifest, &marker, true, || {
         retirement.retire(|| {}, || false)
@@ -1510,6 +1514,7 @@ mod poll_state_tests {
             attempt: 1,
             helper_pid: None,
             target_exe: None,
+            os_restart_required: false,
         }
     }
 

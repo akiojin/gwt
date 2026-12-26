@@ -449,7 +449,10 @@ pub(super) fn prepare_open_project_window_restores(
         .windows
         .iter()
         .filter(|window| {
-            window.preset.requires_process() && window.status == WindowProcessStatus::Stopped
+            window.preset.requires_process()
+                && window.status == WindowProcessStatus::Stopped
+                // A seat without work comes back when the person restarts it.
+                && !window.released
         })
         .filter_map(|window| {
             if crate::runtime_support::window_is_agent_pane(window) {
@@ -2745,6 +2748,16 @@ impl AppRuntime {
         let Some(settlement) =
             gwt_core::update::settle_update_resume_marker(env!("CARGO_PKG_VERSION"), now)
         else {
+            if let Some(marker) = gwt_core::update::update_awaiting_os_restart() {
+                // The apply is over for gwt, so its projects go on meanwhile.
+                self.update_drain_released_projects =
+                    self.release_update_drain_holds(&marker.projects);
+                self.pending_update_resume_notice = Some((
+                    "warn".to_string(),
+                    gwt_core::update::os_restart_notice(&marker.to_version),
+                ));
+                return;
+            }
             if let Some(result) = gwt_core::update::take_cli_update_resume_notice() {
                 let level = match result.outcome {
                     gwt_core::update::UpdateApplyOutcome::Success => "info",
@@ -2913,7 +2926,10 @@ impl AppRuntime {
 
     /// SPEC-2970: wire the usage poller's refresh handle so frontend toggles
     /// can request an immediate re-poll.
-    pub(crate) fn set_usage_refresh(&mut self, refresh: std::sync::Arc<tokio::sync::Notify>) {
+    pub(crate) fn set_usage_refresh(
+        &mut self,
+        refresh: std::sync::Arc<crate::usage_poller::UsageRefresh>,
+    ) {
         self.usage_refresh = Some(refresh);
     }
 }

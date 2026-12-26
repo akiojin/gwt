@@ -151,9 +151,12 @@ struct ConversationKey {
 }
 
 impl ConversationKey {
-    fn from_session(session: &Session) -> Result<Self, PmConversationSnapshot> {
+    /// `with_work`: for an agent's Session. A PM on Grok Build keeps its
+    /// terminal view, because its requests are taken in from the hooks.
+    fn from_session(session: &Session, with_work: bool) -> Result<Self, PmConversationSnapshot> {
         let id = session.exact_resume_session_id();
         let supported = matches!(session.agent_id, AgentId::ClaudeCode | AgentId::Codex)
+            || (with_work && session.agent_id == AgentId::GrokBuild)
             || (recorded::is_recorded(&session.agent_id)
                 && recorded::directory(&session.worktree_path).is_some());
         if !supported || session.runtime_target != gwt_agent::LaunchRuntimeTarget::Host {
@@ -186,6 +189,7 @@ impl ConversationKey {
                 .as_ref()
                 .map(|root| root.path.clone())
                 .or_else(gwt_core::usage::codex::codex_home),
+            AgentId::GrokBuild => crate::account_homes::grok_session_home(session),
             _ => recorded::directory(&session.worktree_path),
         };
         Ok(Self {
@@ -201,6 +205,16 @@ impl ConversationKey {
         match self.agent {
             AgentId::ClaudeCode => gwt_core::usage::claude::transcript_for_session(home, &self.id),
             AgentId::Codex => gwt_core::usage::codex::rollout_for_session(home, &self.id),
+            // Its summary names the worktree; the records name only the id.
+            AgentId::GrokBuild => {
+                use gwt_core::usage::grok::{
+                    resumable_session_summary, GrokSessionStoreAvailability::Present,
+                };
+                match resumable_session_summary(home, &self.id, &self.cwd) {
+                    Ok(Present(summary)) => Some(summary.with_file_name("updates.jsonl")),
+                    _ => None,
+                }
+            }
             _ => Some(recorded::file(home, &self.id)).filter(|path| path.is_file()),
         }
     }
@@ -451,7 +465,7 @@ impl PmConversationReader {
         limit: usize,
         before: Option<&str>,
     ) -> HomeConversationPage {
-        let key = match ConversationKey::from_session(session) {
+        let key = match ConversationKey::from_session(session, self.with_work) {
             Ok(key) => key,
             Err(snapshot) => {
                 self.cached = None;
@@ -542,8 +556,12 @@ impl PmConversationReader {
             message_indices: HashMap::new(),
             identity_seen: false,
             skipped_records: false,
-            work: (self.with_work && matches!(key.agent, AgentId::ClaudeCode | AgentId::Codex))
-                .then(session::WorkLog::default),
+            work: (self.with_work
+                && matches!(
+                    key.agent,
+                    AgentId::ClaudeCode | AgentId::Codex | AgentId::GrokBuild
+                ))
+            .then(session::WorkLog::default),
         });
         let parsed = file
             .seek(SeekFrom::Start(cached.offset))
@@ -870,9 +888,10 @@ pub(crate) fn internal_prompt(text: &str) -> bool {
 
 fn single_internal_prompt(text: &str) -> bool {
     use crate::pm_registry::{
-        PM_AGENT_IDLE_WAKE_PREFIX, PM_CYCLE_REPORTING_CLAUSE, PM_ESCALATION_PROMPT_PREFIX,
-        PM_GWTD_EXECUTION_WAKE_CLAUSE, PM_PERIODIC_WAKE_INSTRUCTION, PM_REQUEST_TASK_WAKE_CLAUSE,
-        PM_STEERING_WAKE_CLAUSE,
+        PM_AGENT_IDLE_WAKE_PREFIX, PM_CYCLE_REPORTING_CLAUSE, PM_DUE_WAKE_PREFIX,
+        PM_DUE_WAKE_SUFFIX, PM_ESCALATION_PROMPT_PREFIX, PM_GWTD_EXECUTION_WAKE_CLAUSE,
+        PM_PERIODIC_WAKE_INSTRUCTION, PM_REQUEST_TASK_WAKE_CLAUSE, PM_STEERING_WAKE_CLAUSE,
+        PM_STILL_WAKE_INSTRUCTION,
     };
     let text = text.trim();
     // Provider task completion is delivered as a user-role message, but is
@@ -930,7 +949,13 @@ fn single_internal_prompt(text: &str) -> bool {
         let task_suffix = format!(" {PM_REQUEST_TASK_WAKE_CLAUSE}");
         let body = body.strip_suffix(&task_suffix).unwrap_or(body);
         // Keep the exact historical form readable without broadening human matching.
-        if body == PM_PERIODIC_WAKE_INSTRUCTION || body == "[gwt] Scheduled supervision tick: reconcile now — read a fresh `issue.monitor.status` snapshot and inventory open PRs with `pr.list` (stale / SUPERSEDED / owner-Issue-closed rows: digest escalations, never auto-close)." { return true; }
+        if body == PM_PERIODIC_WAKE_INSTRUCTION || body == PM_STILL_WAKE_INSTRUCTION || body == "[gwt] Scheduled supervision tick: reconcile now — read a fresh `issue.monitor.status` snapshot and inventory open PRs with `pr.list` (stale / SUPERSEDED / owner-Issue-closed rows: digest escalations, never auto-close)." { return true; }
+        if let Some(names) = body
+            .strip_prefix(PM_DUE_WAKE_PREFIX)
+            .and_then(|body| body.strip_suffix(PM_DUE_WAKE_SUFFIX))
+        {
+            return !names.is_empty() && !names.contains(['\r', '\n']);
+        }
         if let Some(reasons) = body.strip_prefix("[gwt] Monitor activity while the PM was idle (")
             .and_then(|body| body.strip_suffix("). Reconcile now: fresh `issue.monitor.status`, triage new items, inventory PRs with `pr.list` (stale/SUPERSEDED/owner-closed rows: digest, never auto-close).")) {
             return !reasons.is_empty() && !reasons.contains(['\r', '\n']);

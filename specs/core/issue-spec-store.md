@@ -2,7 +2,7 @@
 id: issue-spec-store
 title: GitHub Issue ベース SPEC ストア — issue.spec 操作と Issue キャッシュ
 area: core
-version: 5
+version: 6
 revision: 1
 status: current
 depends_on: []
@@ -412,7 +412,7 @@ Issue キャッシュの厳密な lookup（Issue #1714 のキャッシュ部分�
 
 - GitHub Issue を SPEC の正本とする。レビュー履歴・ラベル・コメント・リモートでの協働状態を保てるためである。
 - `~/.gwt/cache/issues/` のローカルキャッシュは投影であり、コンテキストの節約・オフライン読み取り・UI 描画・Chroma の索引に使う。キャッシュは破棄と修復ができ、書き込みの正本として扱わない。
-- フェーズの状態は GitHub ラベル 1 つ（`phase/draft`／`phase/planning`／`phase/implementation`／`phase/review`／`phase/done`）で持つ。一覧の絞り込みはこのラベルで行い、遷移時は前のラベルを外してから次を付ける。
+- フェーズの状態は GitHub ラベル 1 つ（`phase/draft`／`phase/planning`／`phase/implementation`／`phase/review`／`phase/done`）で持つ。一覧の絞り込みはこのラベルで行い、遷移時は前のラベルを外してから次を付ける。（廃止、2026-12-26 に明記：仕様の段階をラベルで持たない（裁定69）。削除せず明記して残す）
 - セクションの置換は artifact の境界で atomic に行う。任意セクションの欠落は空として扱う。`spec` セクションは計画・実装に進む前に必須とする。
 - 読み書きの境界は `crates/gwt-github/src/` の `spec_ops.rs`・`cache.rs`・`sections.rs`・`body.rs` に限る（原典 tasks T-002）。
 - GUI は SPEC の描画のために GitHub を直接呼ばず、キャッシュ済みの Issue の投影を使う。
@@ -426,3 +426,4 @@ Issue キャッシュの厳密な lookup（Issue #1714 のキャッシュ部分�
 - v3 r1（2026-12-09、#8149）：原典に同じ ID の無い行を含む全 151 行を原典の箇条と突き合わせ、本文が原典の切り詰めだった 4 件（AC-005、AC-007、FR-056、FR-065）を原典の全文に差し替えた。振る舞いのエッジケース 2 項目（Issue の転送・番号付け替え、マイグレーション後の旧 SPEC-N 参照）と、対象外 3 項目（GitHub Projects、楽観ロック、CI/bot 投稿）の落ちていた語句を原典どおりに戻した。追加はない。ほかの行は変えていない。（追加 0 件、差し替え 4 件）
 - v4 r1（2026-12-16、#8632）：旧 SPEC ラベルの読み書きとフェーズ管理を廃止した。
 - v5 r1（2026-12-25、#8149）：意味変更。SPEC の閲覧は読むだけとする裁定22、正本は `specs/` のファイルとする決定、控えを期限で読み直す形（裁定33、cache-freshness-contract）に合わせ、FR-018・FR-019b・FR-030・FR-040〜FR-045・FR-053、AC-015〜AC-021・AC-027・AC-033・AC-034・AC-042・AC-045 に、廃止・置き換え・読み替えを明記した。`issue.spec.audit`・`rename`・`lint`・`inspection.complete` の契約を FR-071〜FR-074・AC-077〜AC-079 として足し、差異注記 (2)(3) を決着にした。
+- v6 r1（2026-12-26、#8149）：意味変更。フェーズの状態を `phase/*` ラベルで持つ設計の行に、廃止を明記した。文面は変えていない。

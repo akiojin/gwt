@@ -59,6 +59,7 @@ pub const HOST_OPERATIONS: &[(&str, bool)] = &[
     ("pm.loop_interval.set", true),
     ("pm.theme.delete", true),
     ("project.clone", true),
+    ("project.container_use.set", true),
     ("project.environment_set.set", true),
     ("project.mark.set", true),
     ("settings.agent_resource.set", true),

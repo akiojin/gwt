@@ -11,6 +11,7 @@ import {
   connect,
   createDeviceKey,
   readPairingCode,
+  returning,
   sdpFingerprint,
   toBase64Url,
 } from "../link.js";
@@ -118,8 +119,9 @@ async function computer(change = {}) {
       this.channel = {
         readyState: "connecting",
         send: text => {
-          seen.frames.push(JSON.parse(text));
-          change.onFrame?.(JSON.parse(text), this.channel);
+          const frame = JSON.parse(text);
+          seen.frames.push(frame);
+          if (frame.type === "pair_request") this.askThePerson(frame);
         },
         close: () => this.close(),
       };
@@ -131,6 +133,7 @@ async function computer(change = {}) {
       setTimeout(async () => {
         this.channel.readyState = "open";
         this.channel.onopen?.();
+        if (change.pairing) return;
         const payload = JSON.stringify([
           "gwt-mobile-auth-v2", "pc-host", "mobile-client", { host_id: HOST_ID, coordinator_origin: ORIGIN },
           "epoch", "device-1", await hex(key.publicKey), change.project ?? PROJECT, seen.offers.at(-1).connection_id,
@@ -140,7 +143,20 @@ async function computer(change = {}) {
         this.challenge = payload;
       });
     }
+    async askThePerson({ name, project }) {
+      const payload = JSON.stringify([
+        "gwt-mobile-pair-v1", "pc-host", "mobile-client", { host_id: HOST_ID, coordinator_origin: ORIGIN },
+        "epoch", await hex(key.publicKey), name, project, seen.offers.at(-1).connection_id,
+        HOST_PRINT.toLowerCase(), OWN_PRINT.toLowerCase(), "ef".repeat(32), "request-1", 100, Math.floor(Date.now() / 1_000) + 300,
+      ]);
+      this.channel.onmessage({ data: JSON.stringify({ type: "pair_challenge", request_id: "request-1", signing_payload: payload }) });
+    }
+    becomes(state) {
+      this.connectionState = state;
+      this.dispatchEvent(new Event("connectionstatechange"));
+    }
     close() {
+      this.closed = true;
       this.connectionState = "closed";
       this.channel.onclose?.();
     }
@@ -150,12 +166,15 @@ async function computer(change = {}) {
     hostFingerprint: change.pinned ?? (await hex(hostKey)),
     hostId: HOST_ID,
     project: PROJECT,
-    deviceId: "device-1",
-    expiresAt: 5_000,
     key,
+    ...(change.pairing ? { secret: new Uint8Array(32), name: "Phone" } : { deviceId: "device-1", expiresAt: 5_000 }),
   };
-  const start = () => connect(stored, { fetch, PeerConnection, origin: ORIGIN, stun: [], onStage: stage => seen.stages.push(stage) });
-  return { start, seen, key, peer: () => peer };
+  const onStage = (stage, ...told) => {
+    seen.stages.push(stage);
+    if (stage === "approve") change.pairing(peer, ...told);
+  };
+  const start = () => connect(stored, { fetch, PeerConnection, origin: ORIGIN, stun: [], onStage });
+  return { start, seen, key, stored, peer: () => peer };
 }
 
 test("reconnects with its key, only to GitHub's API, and signs for this connection", async () => {
@@ -182,6 +201,29 @@ test("reconnects with its key, only to GitHub's API, and signs for this connecti
   const typed = seen.frames.slice(1);
   assert.deepEqual(typed.map(frame => frame.sequence), ["0", "1"]);
   assert.equal(typed.map(frame => frame.data).join(""), "😀".repeat(2_001));
+});
+
+test("a connection that breaks before the person's answer leaves the question open", async () => {
+  let back;
+  const broken = await computer({
+    pairing(peer, code, told) {
+      assert.match(code, /^\d{6}$/);
+      back = told;
+      peer.becomes("failed");
+    },
+  });
+  await assert.rejects(broken.start(), failsAs("away"));
+  // Closing would withdraw the question on the computer.
+  assert.equal(broken.peer().closed, undefined);
+  assert.equal(back.deviceId, "request-1");
+  const known = returning(broken.stored, back.deviceId, 0);
+  assert.equal(known.deviceId, "request-1");
+  assert.equal(known.key, broken.stored.key);
+  assert.equal("secret" in known, false, "the code's own secret opens nothing any more");
+
+  // The computer closes only after a refusal or at the end of the time.
+  const refused = await computer({ pairing: peer => peer.close() });
+  await assert.rejects(refused.start(), failsAs("declined"));
 });
 
 test("trusts no answer but the paired computer's", async () => {

@@ -304,8 +304,8 @@ area、Linux は StatusNotifierItem 対応 DE のシステムトレイ) にア�
 - **Projects**: 開いているプロジェクト、Recent の順に表示し、選んだプロジェクトの
   URL を開きます。実行中・エラー件数を表示し、開いているプロジェクトに
   エージェントのエラーがある間はトレイアイコンにエラーバッジが付きます。
-- **Open Project…**: Hub を開き、フォルダ選択を直接開始します。
-- **Clone from GitHub…**: Clone Project ダイアログを開いた状態で Hub を表示します。
+- **Open Project…**: **Open a project** を開き、フォルダ選択を直接開始します。
+- **Clone from GitHub…**: GitHub を選んだ状態で **Open a project** を開きます。
 - **Quit**: tray アイコン、埋込サーバー、GUI 管理のプロジェクト daemon と PTY 子プロセスを
   停止します。背景で継続中の作業も対象です。他の GUI が接続中の daemon や、独立起動した
   daemon は動作を維持します。
@@ -314,7 +314,7 @@ area、Linux は StatusNotifierItem 対応 DE のシステムトレイ) にア�
 `gwt — 3 running · 1 blocked — gwt`）と状態別 favicon を表示します。Blocked は
 待機・停止・エラーを含み、シェルは集計しません。ステータスバー（Running / Idle /
 Blocked / Errors）は、タブタイトルと同じ件数を表示します。
-ステータスバーの Auto-run 欄は `Running · 9 queued · 3 of 6 active` のように表示します。
+ステータスバーの **Run automatically** 欄は `Running · 9 queued · 3 of 6 active` のように表示します。
 未読マーカーは、そのタブが可視かつフォーカスされたときに消えます。
 Hub のタイトルと favicon は固定です。
 
@@ -338,8 +338,8 @@ folder、Clone from a URL を案内します。
 台帳へ加わります。プロジェクトを開く手順は任意です。各ステップは **Settings →
 System → Review first-run setup** からいつでも開き直せます。
 
-ヘッダーの **Projects** でプロジェクト一覧を開きます。Open Folder、Clone from
-GitHub、Recent projects、開いているプロジェクトの一覧を表示し、名前で検索できます。
+ヘッダーの **Projects** でプロジェクト一覧を開きます。開いているプロジェクト、
+閉じたプロジェクト、**Open a project…** を表示し、名前で検索できます。
 `http://127.0.0.1:<port>/?view=projects` で直接開けます。各プロジェクトは
 固有の URL `http://127.0.0.1:<port>/p/<project-hash>` を持ち、プロジェクトへの
 リンクは新しいブラウザタブで開くため、1 つのブラウザタブには 1 つのプロジェクトが
@@ -367,7 +367,7 @@ GitHub、Recent projects、開いているプロジェクトの一覧を表示�
 
 - **Home**（`/`） — 上で説明した Project Manager との会話です。プロジェクトの内容は
   表示しません。
-- **Projects** — Open Folder…、Clone from GitHub…、検索欄、**Open**・**Recent**・
+- **Projects** — **Open a project…**、検索欄、**Open**・**Recent**・
   **Projects awaiting shutdown** の一覧があります。プロジェクトは新しいブラウザタブで
   開きます。
 - **プロジェクトのページ**（`/p/<project-hash>`） — レールで **Themes**、
@@ -435,9 +435,13 @@ gwt の開発元も持ちません。
 - 最初の 1 回は、PC に出した QR をスマートフォンで読み、PC で許可します。
   スマートフォンで GitHub にサインインする必要はありません。2 回目からは、QR も
   PC での操作も要りません。
+- スマートフォンに出るのは、つないだ 1 つのプロジェクトの、PM との会話、あなたの答えを
+  待つ質問、タスク、端末です。gwt に操作を実行させる質問と、公開の場へ送る質問には、
+  PC で答えます。
 
 最初は無効で、Settings > Phone connection にあります。**スマートフォンの実機では、
-まだ確認していません**。Windows では有効にできません。`--bind` は待受アドレスを
+まだ確認していません**。Windows では、最初の接続でファイアウォールの確認が出る
+ことがあります。`--bind` は待受アドレスを
 変更するだけで、これらの保護を有効にしません。既存ブラウザサーバーは loopback または信頼できる
 ネットワーク内で利用してください。
 
@@ -452,7 +456,8 @@ echo '{"schema_version":1,"operation":"mobile.disable","params":{}}' | gwtd
 同じ PC で既存の私有端末ストアを復元するには、例の Host ID、coordinator の origin、
 Project キーを別途確認した値に置き換えます。後述の Host 設定と一致する必要があります。
 GUI は接続を無効に保ち、coordinator と通信しません。登録中や端末ストアの使用中は
-置き換えを拒否します。Windows の私有保存には未対応です。
+置き換えを拒否します。Windows では、保存場所を開けるのが自分、SYSTEM、
+Administrators だけでなければ拒否します。
 
 ```sh
 echo '{"schema_version":1,"operation":"mobile.restore_disabled","params":{"binding":{"host_id":"11111111-1111-4111-8111-111111111111","coordinator_origin":"https://coordinator.example"},"project":"0123456789abcdef"}}' | gwtd
@@ -489,7 +494,7 @@ repository 外のユーザー home を使ってください。`$HOME/.gwt`、`$H
 `$HOME/.gwt/mobile/coordinator` は、OS ユーザーが所有する mode `0700` の directory として
 事前に用意します。symlink と macOS の拡張 ACL entry は拒否します。既存の権限を確認し、
 必要な場合だけ明示的に修復してください。コマンドは directory 作成や権限変更を行いません。
-Windows の私有保存には未対応です。
+coordinator は Windows では動きません。
 
 最大 16 KiB の JSON request を一つ、標準入力へ渡します。
 
@@ -606,7 +611,8 @@ printf '%s\n' '{"schema_version":1,"command":{"operation":"inspect","binding":{"
 発行 identity を明示設定して `inspect` を実行し、結果を見て復旧を判断してください。
 自動再試行・copy 削除・再発行は行いません。不正な設定・私有保存の前提・時計は明示的に
 修復してから再点検します。両操作とも通信を開始せず、現在の台帳上の発行・失効状態や
-登録成功を証明しません。Windows の私有保存には未対応です。`--help` でも request と
+登録成功を証明しません。Windows では、ファイルとディレクトリーを開けるのが自分、
+SYSTEM、Administrators だけであることが条件です。`--help` でも request と
 保存条件を確認できます。
 
 ### `gwt serve` 廃止について
@@ -1028,11 +1034,11 @@ signal で停止できます。
   バック)。設定はグローバルで `~/.gwt/config.toml` の `[ai].language` に保存
   されます。UI 文言は引き続き英語固定です (SPEC-1933 NFR-005)。
   アプリ全体とプロジェクトごとの設定は区別して表示します。`This project` では
-  Autonomous、開始と停止、許可ラベル、使うアカウント、環境変数を編集できます。
+  **Run automatically**、**Work without asking**、使うアカウント、環境変数を編集できます。
   次に進める作業は PM が決め、ツールと、枠に余裕のあるアカウントは gwt が選びます。
   Settings は Application / Project の左ナビと右の内容ペインに分かれ、編集対象の名前を表示します。
   `System > Auto-apply updates` は全プロジェクト共通で、開いて
-  いるプロジェクトの少なくとも1つで Autonomous が有効なときに適用します。
+  いるプロジェクトの少なくとも1つで **Work without asking** がオンのときに適用します。
   旧プロジェクトの値は一度だけ移行し、どれか1つが ON なら全体を ON にします。
   System には保存値・有効値と、更新の保留理由も表示します。GUI で変更するか、
   PM に `update.settings.set` の `auto_apply_updates` で変更を依頼できます。
@@ -1118,6 +1124,7 @@ ID はプロセスごとに一度取得するため、マシン名の変更後�
 旧ホストのキューを復旧するには、`scheduler.queue.adopt` に `{"terminal":"old-host"}` を渡します。
 未実行の項目を自ホストへ移し、旧スケジュール予約を解放して再計画します。
 claim 取得中・起動中・実行中の作業は既存の所有者に残し、他のホストのキューは変更しません。
+別の名前の下に残ったタスクは「Tasks」の上に名前と件数で出て、「Move them to this computer」で同じ引き取りができます。
 
 前提 Issue の完了を待つには、Issue 本文に `Blocked-by: #123 #456` のような行を追加します。
 Monitor はキュー内の位置を維持し、**Blocked by dependency** と未解決の Issue 番号を
@@ -1131,12 +1138,12 @@ Monitor はキュー内の位置を維持し、**Blocked by dependency** と未�
 過去の活動は **Recorded work**、別の担当者の claim は **Claimed elsewhere** と表示し、
 いずれもローカルで動くエージェントには数えません。
 
-検索と Kanban / Split の切り替えは同じ行に並びます。その上の行には、Autonomous、
+検索と Kanban / Split の切り替えは同じ行に並びます。その上の行には、**Run automatically**、
 **Issues settings**、順番の課題を割り当てているか、最後の走査の時刻、容量通知へのリンクを置きます。
 状態、順番の件数、エージェントの枠は下の帯に、新しい作業が止まっている理由は Monitor に出ます。
 スイッチの On / Off はサーバーで確定した状態を示します。今の障害がある時だけ **Issues details** が出て、
 通知センターの詳細を開きます。**Issues settings** から **Settings → Project → This project** を開き、
-**How work runs** で、開始と停止、Autonomous を設定します。次に進める作業は PM が決めます。
+**How work runs** で、**Run automatically** と **Work without asking** を設定します。次に進める作業は PM が決めます。
 Issues と Settings は独立した面で、行き来しても Issue の検索・選択と設定の編集中入力を保持します。
 Auto-apply updates は **System** で設定します。
 Project settings では、同時に進める数を変えません。端末に 1 つの数で、**Settings → Work** にあります。
@@ -1144,15 +1151,14 @@ Project settings では、同時に進める数を変えません。端末に 1 
 キューに入れるのは PM か人の操作だけです。
 空のキューから新しい作業は起動せず、実行中の作業は継続します。
 
-Kanban は既定で全幅です。カードを選ぶとプレビューが開き、**Issue / Output** で
-本文・受け入れ基準とエージェントの読み取り専用出力を切り替えます。
-段の自動選択が有効な場合、カードには実行中の段、または現在の次回段の候補を表示します。
-両タブのプレビューで provider・model・effort を確認でき、**Raise one tier** は
-その Issue の次回起動の最低段だけを一段上げます。実行中のエージェントの設定は変わりません。
+**Tasks** は、全幅の一覧から始まります。タスクを選ぶと、一覧の場所に開きます。
+担当がいたタスクでは、**Conversation / Terminal / Issue** で、会話、担当の端末、
+本文と受け入れ基準を切り替えます。
+段の自動選択が有効な場合、Issue には実行中の段、または次回段の候補と、provider・model・effort を表示します。
+**Raise one tier** は、その Issue の次回起動の最低段だけを一段上げます。実行中のエージェントの設定は変わりません。
 変更はサーバーで受理された後に反映され、最上段では上げられない理由を表示します。
 次回段の候補は起動時の検証で変わることがあります。
-**Windowize** でエージェントをネイティブ端末に開けます。**Close preview** または Escape で
-全幅に戻ります。狭い幅ではプレビューをボードの上に重ね、列は縮めず横スクロールします。
+**Open window** でエージェントをネイティブ端末に開けます。**‹ Tasks** または Escape で、一覧の元の位置に戻ります。
 従来の `issue_monitor` preset も同じ Issue サーフェスを開きます。
 
 同時に進めるタスクの数は、この端末に 1 つで、全プロジェクトで共通です。既定の **Auto** は CPU、空きメモリとディスク、
@@ -1428,9 +1434,11 @@ Windows では対象窓を起動する前に `CODEX_HOME` を明示してくだ�
 Autonomous モードはループ全体を無人で実行します: 適格 Issue → 自動起動 → 実装 →
 独立レビュー → 強い自動ゲート → 自動マージ。次の 2 つで使えます:
 
-1. プロジェクトの **Start** を押す。最初の 1 回は、`Autonomous` もオンになることを
-   gwt が知らせ、やめると何も始めません。一度設定したプロジェクトでは、Start は
-   この設定を変えません。Project Settings の `Autonomous` トグルで変えられます。
+1. プロジェクトの **Run automatically** をオンにする。最初の 1 回は、担当が確認を
+   取らずに進むことも gwt が知らせ、やめると何も始めません。起動の設定が無い
+   プロジェクトは、**Tools and accounts** のアカウントの順で始まります。確認を
+   取らずに進むかを一度設定したプロジェクトでは、その設定を変えません。Project
+   Settings の **Work without asking** で変えられます。
 2. 自律処理したい各 Issue を、自分で、または Project Manager に頼んで、キューに
    入れる。どの Issue を始めるかは、ラベルでは決まりません。
 
@@ -1441,7 +1449,7 @@ Autonomous モードはループ全体を無人で実行します: 適格 Issue 
 
 安全モデルを一行で: マージ判断を実装エージェント自身には決して委ねません —
 独立レビューと強い自動ゲートの通過が必須で、失敗は可視の `NeedsHuman` 状態に
-エスカレーションし、`Autonomous` トグルは monitor が arm した auto-merge を
+エスカレーションし、**Work without asking** のスイッチは monitor が arm した auto-merge を
 能動的に解除する kill switch として機能します。ゲート設計と脅威モデルの全体は
 SPEC [#3200](https://github.com/akiojin/gwt/issues/3200) を参照してください。
 
@@ -1502,7 +1510,7 @@ Autonomous が off の場合は `merge 済み・未達 AC あり` とコメン�
 従来どおり `NeedsHuman` にします。`gwt-spec` Issue は
 全 Phase の tasks が完了したときだけ close します。残りの基準を別 Issue に
 委譲しても、未チェックの項目があれば close しません。auto-close は既定で
-`Autonomous` トグルに連動し、`scheduler.config.set` の
+**Work without asking** に連動し、`scheduler.config.set` の
 `auto_close_merged_issues=true|false` で上書きできます（off のときは
 `merge 済み・close 待ち` コメントの記録のみ）。人間が reopen した Issue を同じ
 merge で再度 close することはありません。
@@ -2109,7 +2117,7 @@ Bundled workflow skills は active worktree の `.claude/skills`、
 最初の 1 つは PM に頼むか、`design.catalog.starter` から作れます。ファイルが無い
 プロジェクトは、今までどおりに動きます。
 
-Project Settings の **Autonomous ON** では、`feedback.create` は即座に返り、
+Project Settings の **Work without asking** がオンの時は、`feedback.create` は即座に返り、
 hidden worker が安全な構造化報告を `akiojin/gwt` へ送信します。同意・preview・
 認証・失敗 dialog/browser/worker console は開きません。既存設定を使用し、
 追加 opt-in は不要です。容量計算の Auto とは別です。保存・送信する情報は固定
@@ -2296,18 +2304,17 @@ Agent session の隔離と再現性のため、gwt は各プロジェクトを�
 └── .gwt/project.toml       # gwt が管理するプロジェクトメタデータ
 ```
 
-Hub またはシステムトレイの `Clone from GitHub…` から clone を開始できます。
-clone modal では GitHub HTTPS / SSH URL を直接入力するか、`gh search repos`
-による repository 検索から候補を選択し、保存先の親フォルダを指定します。新しい
+システムトレイの `Clone from GitHub…`、または **Open a project** の GitHub か URL
+から始めます。`gh search repos` による検索から選ぶか、GitHub HTTPS / SSH URL を
+貼り付けます。gwt は先に中を見て、分かったこと、置く場所、始まることを示し、
+**Start** を押すまで何も変えません。新しい
 プロジェクトは `<parent>/<project>/` に作成され、`<project>.git/` bare リポジトリ
 と initial worktree が配置されます。remote に `develop` が存在する場合は
 `develop` worktree を作成し、存在しない場合は remote default branch を使います。
 
-Clone を実行するとブラウザタブを確保し、成功後にそのタブでプロジェクトの URL を
-開きます。Hub はそのまま残ります。ポップアップがブロックされた場合や確保した
-タブを閉じた場合は、Hub の完了リンクから開けます。失敗時は確保したタブを閉じて
-理由を表示します。同じリポジトリが Open または Recent に登録済みなら clone を
-拒否し、**Open existing project** から既存の URL を開けます。
+取り込みが終わると、同じタブでそのプロジェクトへ進みます。失敗した時は理由を
+表示し、選んだ内容は残ります。同じリポジトリが Open または Recent に登録済みなら
+取り込みを断り、**Open it** から既存の URL を開けます。
 
 既存の Normal Git リポジトリ（プロジェクト直下に `.git/` がある通常レイアウト）
 は検出され、要望に応じて Nested Bare + Worktree 構成へマイグレーションできます。
@@ -2318,11 +2325,12 @@ bare リポジトリを作り直し、各 worktree を新レイアウトに再�
 [GitHub Issue #1934 (SPEC-1934)](https://github.com/akiojin/gwt/issues/1934)
 で管理しています。
 
-既存の Normal Git プロジェクトを移行するには、gwt のプロジェクトピッカーまたは
-`Reopen Recent` から開きます。gwt がレイアウトを検出すると、Migrate 確認
-モーダルが表示されます。
+既存の Normal Git プロジェクトを移行するには、**Open a project** またはプロジェクトの
+一覧から開きます。gwt がレイアウトを検出し、変える前に確認します。**Not now** を
+選ぶとフォルダーはそのままで一覧へ戻ります。次に開いた時にもう一度確認し、変える
+までそのプロジェクトで Agent は始まりません。
 
-**Migrate** を選ぶと即座にマイグレーションを実行します。進捗はフェーズ単位で
+**Change the layout** を選ぶと即座にマイグレーションを実行します。進捗はフェーズ単位で
 ストリーミング (Validate -> Backup -> Bareify -> Worktrees -> Submodules ->
 Tracking -> Cleanup -> Done) され、成功時はアプリを再起動せずに新しいブランチ
 worktree にプロジェクトタブが切り替わります。
@@ -2532,7 +2540,7 @@ Workspace Overview は List + Detail の作業サーフェス、Release Notes �
 test で検証されます。
 左の案内の **Report a gwt bug** では、gwt の不具合を自分で報告できます。`akiojin/gwt` に
 載る題名と本文を、伏せ字にした後の形でそのまま見せ、**Send this report** を押すまで
-何も送りません（Autonomous がオンでも同じです）。**History** には、自分・担当・自動の
+何も送りません（**Work without asking** がオンでも同じです）。**History** には、自分・担当・自動の
 報告が並びます。届いたか分からない報告は、送り直す前に GitHub で確かめられます。
 `prefers-reduced-motion: reduce` を有効にすると Living Telemetry
 の pulse rim・Status Strip の ticking が静止表現に縮退します。

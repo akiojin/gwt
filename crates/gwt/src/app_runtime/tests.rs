@@ -840,6 +840,7 @@ fn sample_window(
         session_id: None,
         linked_issue_number: None,
         runtime_started_at_ms: None,
+        released: false,
         surface_owner: None,
         is_pm: false,
         pm_activity: None,
@@ -2129,6 +2130,7 @@ fn sample_runtime_with_events(
         project_open_started: None,
         pending_startup_pm_tabs: Vec::new(),
         pending_pm_launch_retry_tabs: Vec::new(),
+        pm_tabs_without_a_tool: Vec::new(),
         pending_frontend_ready_snapshots: Vec::new(),
         gui_slice_continue_queued: false,
         deferred_scheduler_launches: None,
@@ -2184,6 +2186,7 @@ fn sample_runtime_with_events(
         scheduler_review_dispatch_windows: HashSet::new(),
         terminal_close_candidates: HashMap::new(),
         terminal_convergence_scan_in_flight: false,
+        idle_seats_checked_at: None,
         update_drain_scan_in_flight: false,
         update_hours: Default::default(),
         project_marks: Default::default(),
@@ -2213,6 +2216,7 @@ fn sample_runtime_with_events(
         work_events_ingest_queue: Arc::new(
             crate::work_events_ingest::WorkEventsIngestQueue::default(),
         ),
+        work_ai_summaries_due: Default::default(),
         last_work_pr_titles_scan: std::cell::RefCell::new(HashMap::new()),
         local_worktree_branches: std::cell::RefCell::new(HashMap::new()),
         window_pty_statuses: HashMap::new(),
@@ -12022,6 +12026,7 @@ fn commit_pm_worktree_change(worktree: &Path, file: &str, contents: &str, messag
 fn pm_wake_inbox_item(number: u64, state: gwt::MonitorInboxState) -> gwt::SchedulerInboxItem {
     gwt::SchedulerInboxItem {
         stuck: None,
+        own_checks: 0,
         criteria_change: None,
         start_waits: Vec::new(),
         dependency: None,
@@ -12828,6 +12833,7 @@ fn update_resume_marker_for(
         attempt: 1,
         helper_pid: None,
         target_exe: None,
+        os_restart_required: false,
     }
 }
 
@@ -12835,7 +12841,9 @@ fn update_resume_toasts(events: &[OutboundEvent]) -> Vec<(String, String)> {
     events
         .iter()
         .filter_map(|event| match &event.event {
-            BackendEvent::SchedulerToast { level, message, .. } if message.contains("Updat") => {
+            BackendEvent::SchedulerToast { level, message, .. }
+                if message.contains("Updat") || message.contains("Restart Windows") =>
+            {
                 Some((level.clone(), message.clone()))
             }
             _ => None,

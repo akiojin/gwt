@@ -59,6 +59,7 @@ const COPY = {
     noSpace: (needed, free) => `Changing the layout needs ${needed} for the backup, and ${free} is free. Free some space, then check again.`,
     taken: path => `${path} already exists. Choose another place, or open that folder instead.`,
     locked: list => `Git has locked ${list}, so the layout cannot change. Unlock it with "git worktree unlock", then check again.`,
+    accountsGone: "The accounts you chose for this project are gone. Choose again under Accounts.",
     unread: "Could not be read",
   },
   offline: "The connection to gwt was lost. It continues when the connection is back.",
@@ -95,15 +96,16 @@ function factsOf(found) {
 }
 
 // Which accounts of this computer the project uses. With a single one there is
-// nothing to choose, and a project that was open before keeps its own choice.
+// nothing to choose, unless it was left out by a choice made here, and a
+// project that was open before keeps its own choice.
 function accountsToChoose({ environments, chosenBefore, accounts, accountsBefore }) {
   if (!environments || chosenBefore) return null;
   const choice = accountChoice(environments, accounts, accountsBefore);
-  return choice.rows.length > 1 ? choice : null;
+  return choice.rows.length > 1 || !choice.same ? choice : null;
 }
 
 // What Start sends of the choice: nothing while the project uses the same
-// accounts as this computer.
+// accounts as this computer. A choice whose accounts are gone cannot start.
 function chosenAccounts(state) {
   const choice = accountsToChoose(state);
   const ids = choice && !choice.same ? choice.rows.filter(row => row.on).map(row => row.id) : [];
@@ -120,9 +122,10 @@ function confirmView(state) {
   const short = shape === "checkout" && space && space.free_bytes < space.needed_bytes;
   const locked = (shape === "checkout" && found.folder.locked) || [];
   const place = target.path ? "" : `${state.parent}/${target.name}`;
-  const blocked = short ? copy.noSpace(size(space.needed_bytes), size(space.free_bytes))
-    : locked.length ? copy.locked(locked.join(", ")) : state.taken && place ? copy.taken(place) : "";
   const accounts = accountsToChoose(state);
+  const blocked = short ? copy.noSpace(size(space.needed_bytes), size(space.free_bytes))
+    : locked.length ? copy.locked(locked.join(", ")) : state.taken && place ? copy.taken(place)
+      : accounts && !accounts.same && !accounts.rows.some(row => row.on) ? copy.accountsGone : "";
   const rows = noGit ? [] : [
     { id: "base", label: copy.rows.base, value: found.base_branch || copy.unread, mono: Boolean(found.base_branch) },
     ...(target.path ? [] : [{ id: "place", label: copy.rows.place, value: place, mono: true, action: copy.change }]),
@@ -209,6 +212,8 @@ export function createOpenProject({ document, send, events, definitions, chooseF
     inspect({ name: clean.split(/[/\\]/).at(-1) || clean, path: clean || path });
   };
 
+  const choose = () => { if (chooseFolder()) set({ choosing: true, error: "" }); };
+
   const actions = {
     source: source => set({ source, error: "" }),
     // Typing keeps the results of the last search until the next one.
@@ -226,7 +231,7 @@ export function createOpenProject({ document, send, events, definitions, chooseF
         inspectFolder(path.trim());
       }
     },
-    choose: () => { if (chooseFolder()) set({ choosing: true, error: "" }); },
+    choose,
     select: inspectRepository,
     back: () => set({ step: "pick", target: null, requestId: null, found: null, error: "", existingUrl: "", opening: false }),
     again: () => inspect(state.read().target),
@@ -308,6 +313,7 @@ export function createOpenProject({ document, send, events, definitions, chooseF
       }
     },
     show(source) { if (SOURCES.includes(source)) set({ source }); },
+    chooseFolder: choose,
     connected: () => set({ connected: true }),
     // A reply to a request in flight does not come after a lost connection.
     connectionLost() {

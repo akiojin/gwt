@@ -56,12 +56,13 @@ const COPY = {
   sendReply: "Reply",
   project: "Send to project",
   chooseProject: "Choose a project…",
+  noProject: "Open a project first. Its Project Manager reads what you write here.",
   needProject: "Choose the project this is for, or name it with @Project name.",
   noPm: project => `No Project Manager is running for ${project}. Open the project to start one.`,
   guide: {
     github: { label: "Import from GitHub", hint: "Pick a repository and it becomes a project." },
     folder: { label: "Open a folder", hint: "Use a folder on this computer as a project." },
-    clone: { label: "Clone from a URL", hint: "Paste a Git URL to clone and open it." },
+    url: { label: "Clone from a URL", hint: "Paste the address of a GitHub repository." },
   },
   projects: "Open Projects",
   passedTo: "Passed to",
@@ -72,6 +73,7 @@ const COPY = {
   passOn: count => (count > 1 ? `Pass on to ${count} projects` : "Pass on"),
   cancelMessage: "Cancel message",
   report: project => `Open ${project} report`,
+  present: { next: "Then", ask: "Needs from you", updated: "Updated" },
 };
 // More projects than this are offered as one list instead of buttons.
 const maxRouteButtons = 3;
@@ -92,6 +94,23 @@ function PmFace({ avatar }) {
 
 function Lines({ lines }) {
   return lines.map((line, index) => <p key={index}>{line}</p>);
+}
+
+// What the PM is on, as one line under its name; the rest opens below it.
+function PmPresent({ present: { items: [first, ...others], next, ask, stale, updatedAt } }) {
+  return <details className="pm-present" data-pm-present="">
+    <summary>
+      <span className="pm-present__line"><b>{first.label}</b> {first.text} <Time iso={first.since} /></span>
+      {others.length ? <span className="pm-present__more">+{others.length}</span> : null}
+      {stale ? <span className="pm-present__stale" data-pm-present-stale="">{stale}</span> : null}
+      {ask ? <span className="pm-present__ask" data-pm-present-ask=""><b>{COPY.present.ask}</b> {ask}</span> : null}
+    </summary>
+    <dl>
+      {others.map(({ label, text, since }, index) => <div key={index}><dt>{label}</dt><dd>{text} <Time iso={since} /></dd></div>)}
+      <div><dt>{COPY.present.next}</dt><dd>{next}</dd></div>
+      <div><dt>{COPY.present.updated}</dt><dd><Time iso={updatedAt} /></dd></div>
+    </dl>
+  </details>;
 }
 
 // What is wrong with gwt right now, as one small line in the chat. It asks for
@@ -369,7 +388,7 @@ export function HomeConversation({ store, actions, drafts }) {
     : mentioned ?? projects.find(project => project.key === chosenProject) ?? (projects.length === 1 ? projects[0] : null);
   const needsProject = !composer.replyTo && !target && projects.length > 1 && draft.trim() !== "";
   // The answer to a decision goes to the project's queue, which needs no PM.
-  const pmHint = answering || !target ? "" : target.hint || (target.pmAvailable ? "" : COPY.noPm(target.title));
+  const pmHint = answering ? "" : !projects.length ? (draft.trim() && !view.overall ? COPY.noProject : "") : !target ? "" : target.hint || (target.pmAvailable ? "" : COPY.noPm(target.title));
   const reachable = answering || Boolean(target?.pmAvailable && target.sendable);
   const canSend = Boolean(draft.trim()) && Boolean(target) && !view.busy && reachable && !uploading;
   const canAttach = !answering && !view.busy && !uploading;
@@ -465,6 +484,7 @@ export function HomeConversation({ store, actions, drafts }) {
         {view.terminal ? <button type="button" className="text-button gwt-home__terminal" data-home-terminal disabled={!view.terminal.windowId}
           title={view.terminal.windowId ? undefined : COPY.noTerminal} onClick={actions.openTerminal}>{COPY.terminal}</button> : null}
       </header>
+      {view.present ? <PmPresent present={view.present} /> : null}
 
       <div className="gwt-home__timeline" role="log" aria-label={COPY.conversation} ref={logRef} tabIndex={0} onScroll={scrollTimeline}>
         {view.resolved.length ? (
@@ -512,8 +532,8 @@ export function HomeConversation({ store, actions, drafts }) {
           <p>{view.greeting}</p>
           {view.guide ? (
             <div className="gwt-home__guide">
-              {[["github", actions.importFromGitHub], ["folder", actions.openFolder], ["clone", actions.clone]].map(([id, run]) => (
-                <button type="button" className="gwt-home__entry" key={id} data-home-entry={id} onClick={run}>
+              {["github", "folder", "url"].map(id => (
+                <button type="button" className="gwt-home__entry" key={id} data-home-entry={id} onClick={() => actions.addProject(id)}>
                   <span>{COPY.guide[id].label}</span>
                   <small>{COPY.guide[id].hint}</small>
                 </button>

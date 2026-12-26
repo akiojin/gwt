@@ -798,6 +798,9 @@ pub enum FrontendEvent {
         /// Read this project alone, for its own page (FR-031).
         #[serde(default)]
         project_key: Option<String>,
+        /// Which earlier answers that page shows.
+        #[serde(default)]
+        answers: gwt_core::decision_queue::AnswerSearch,
     },
     /// The owner sends a message of the overall PM's chat to other projects.
     HomeMessageMove {
@@ -1093,6 +1096,19 @@ pub enum FrontendEvent {
         id: String,
         #[serde(default)]
         scope: LogScopeSelection,
+        /// Another open project whose log is read; the page's own without it.
+        #[serde(default)]
+        project_key: Option<String>,
+    },
+    /// The records of one list as a file, with the values that open an account
+    /// or name a person taken out. Answered with [`BackendEvent::LogsExport`].
+    ExportLogs {
+        id: String,
+        request_id: u64,
+        #[serde(default)]
+        scope: LogScopeSelection,
+        #[serde(default)]
+        project_key: Option<String>,
     },
     CheckKnowledgeRevision {
         id: String,
@@ -1499,12 +1515,18 @@ pub enum FrontendEvent {
     SetUpdateHours {
         hours: crate::update_settings::UpdateHours,
     },
-    /// The mark of this project in the navigation; none goes back to the one
-    /// from its name. Answered by [`BackendEvent::ProjectMark`].
+    /// The mark of this project in the navigation: letters, or a picture as a
+    /// PNG in Base64. Neither goes back to the one from its name. Answered by
+    /// [`BackendEvent::ProjectMark`].
     SetProjectMark {
         #[serde(default)]
         mark: Option<String>,
+        #[serde(default)]
+        picture: Option<String>,
     },
+    /// The pictures in this project's repository that look like its icon.
+    /// Answered by [`BackendEvent::ProjectPictures`].
+    ListProjectPictures,
     /// Read the current project's complete saved launch profile pool.
     #[serde(rename = "get_issue_monitor_profiles")]
     GetSchedulerProfiles,
@@ -1740,6 +1762,12 @@ pub enum FrontendEvent {
     #[serde(rename = "issue_monitor_queue_remove")]
     SchedulerQueueRemove {
         issue_numbers: Vec<u64>,
+    },
+    /// The person says that `terminal` was this computer's earlier name, or is
+    /// gone: its queued Issues move into this computer's queue.
+    #[serde(rename = "issue_monitor_queue_adopt")]
+    SchedulerQueueAdopt {
+        terminal: String,
     },
     #[serde(rename = "issue_monitor_queue_move")]
     SchedulerQueueMove {
@@ -2333,6 +2361,10 @@ pub struct SideProjectView {
     /// The mark a person chose; none is made from the title.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mark: Option<String>,
+    /// Where the picture a person chose is. The letters stand in for it when
+    /// it cannot be shown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picture: Option<String>,
     /// Tasks at work, not agents: several agents can share one task.
     pub running: usize,
     /// A task of it failed.
@@ -2474,6 +2506,17 @@ impl From<&gwt_core::coordination::BoardEntry> for LogMessageView {
 pub struct DecisionCountView {
     pub project_key: String,
     pub waiting_count: Option<usize>,
+    /// Merged tasks with a check that only the person makes.
+    pub checks_count: usize,
+}
+
+/// A merged task with checks that only the person makes
+/// (issue-completion-settlement FR-034).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OwnChecksView {
+    pub issue_number: u64,
+    pub title: String,
+    pub count: usize,
 }
 
 /// Issue #7639: what one open project contributes to the Home conversation.
@@ -2498,6 +2541,9 @@ pub struct HomeProjectConversationView {
     /// Why the PM does not answer, when it is not the quota.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pm_hold: Option<crate::pm_hold::PmHold>,
+    /// What the PM says it is on. Only a project's own page reads it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pm_present: Option<crate::pm_current::PmPresent>,
     /// When the PM went on without its earlier conversation, and why.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub new_conversations: Vec<crate::pm_registry::PmNewConversation>,
@@ -2507,12 +2553,17 @@ pub struct HomeProjectConversationView {
     /// The queue's own waiting count; Home never recounts the items.
     pub waiting_count: usize,
     pub decisions: Vec<gwt_core::decision_queue::DecisionItem>,
+    /// Merged tasks that wait for the person's own checks.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<OwnChecksView>,
     /// Cards the PM took back, with when and why. Not waiting.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub withdrawn: Vec<gwt_core::decision_queue::DecisionItem>,
     /// The latest answers. Only a project's own page reads the two lists.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub answered: Vec<gwt_core::decision_queue::AnsweredDecision>,
+    pub answered_count: usize,
+    pub unrecorded_count: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub conversation: Option<crate::pm_conversation::HomeConversationPage>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2546,16 +2597,49 @@ impl HomeProjectConversationView {
             pm_interrupted: false,
             pm_limit: None,
             pm_hold: None,
+            pm_present: None,
             new_conversations: Vec::new(),
             held: Vec::new(),
             waiting_count: queue.waiting_count,
             decisions: queue.items,
+            checks: Vec::new(),
             withdrawn: queue.withdrawn,
             answered: queue.answered,
+            answered_count: queue.answered_count,
+            unrecorded_count: queue.unrecorded_count,
             conversation: None,
             error,
         }
     }
+}
+
+/// How the folder of a project was found when the project did not open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectFolderState {
+    /// Moved, renamed or deleted: the place that held it is there without it.
+    Gone,
+    /// The place that held it is not there either, or is empty, as after a
+    /// disk was unplugged.
+    Unreachable,
+    /// The system does not let gwt read it.
+    NoAccess,
+    /// It is there, and the project did not open for another reason.
+    Failed,
+    /// gwt was asked for another project before this one was ready.
+    Superseded,
+}
+
+/// The folder of a closed project whose page was opened. Only the pages at
+/// that project's own address receive it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectFolderView {
+    pub title: String,
+    pub path: String,
+    pub state: ProjectFolderState,
+    /// What went wrong, when the folder itself was there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 /// Lightweight project catalog. No workspace, terminal, or agent payloads.
@@ -2569,6 +2653,9 @@ pub struct HubProjectView {
     pub project_key: String,
     pub title: String,
     pub kind: ProjectKind,
+    /// Only for the search of the list, which finds a project by its place.
+    /// The page never shows it (project-list-screen FR-004).
+    pub path: String,
 }
 
 /// Public projection contains no daemon credentials or process identity.
@@ -3800,6 +3887,11 @@ pub enum BackendEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    ProjectPictures {
+        pictures: Vec<crate::project_pictures::RepositoryPicture>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// The notices of the open projects and of this machine, for every page:
     /// everything once, then only what changed (notification-toast-center
     /// FR-034). The newest `latest_at` comes first.
@@ -3814,8 +3906,14 @@ pub enum BackendEvent {
     },
     /// Issue #4538 AC-1: a `/p/<hash>` client whose hash resolves to neither
     /// an open Project nor a Recent entry. Carries the hash only, never a path.
+    /// A project gwt knows but could not open also carries its `folder`, and
+    /// one that now has another address says so in `moved_to`.
     ProjectNotFound {
         project_key: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder: Option<ProjectFolderView>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        moved_to: Option<String>,
     },
     /// SPEC-2359 US-66 (T-527): canonical Rust name is Work-based; the wire
     /// `kind` stays `workspace_state` as the legacy adapter spelling so no
@@ -4451,8 +4549,22 @@ pub enum BackendEvent {
     /// messages could not be read; the ones already shown stay.
     LogMessages {
         id: String,
+        /// The project they were read from, when it is not the page's own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project_key: Option<String>,
         messages: Vec<LogMessageView>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Client-scoped reply to [`FrontendEvent::ExportLogs`]: what the file
+    /// holds, for the page to show and to save, or why there is none.
+    LogsExport {
+        id: String,
+        request_id: u64,
+        file_name: String,
+        text: String,
+        records: usize,
+        #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
     /// Issue #5016 AC-14: this client's queue dropped one or more
@@ -4691,6 +4803,10 @@ pub enum BackendEvent {
         /// The ones of `entries` that opened a disagreement nobody has ended.
         #[serde(skip_serializing_if = "Vec::is_empty")]
         disagreements: Vec<TaskDisagreement>,
+        /// The ones of `entries` that are not on GitHub, while the Board is
+        /// shared there.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        unsent: Vec<crate::board_discussions::WaitingPost>,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
@@ -5033,6 +5149,9 @@ pub enum BackendEvent {
         measurement_retention_days: u32,
         /// What happens to the worktree of a completed task.
         worktree_cleanup: gwt_config::WorktreeCleanupMode,
+        /// The amount of tokens a day the person is told about, in millions.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        daily_tokens_millions: Option<u32>,
         /// How many tasks run at once, once gwt has decided the first number.
         #[serde(skip_serializing_if = "Option::is_none")]
         worker_count: Option<usize>,
@@ -5653,10 +5772,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
+    // Said once: a dropped one is never repaired.
     BackendEventPolicy::new(
         "issue_monitor_toast",
-        BackendEventDeliveryClass::EphemeralStatus,
-        BackendEventBackpressurePolicy::BestEffort,
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
     ),
     // Issue #3315: attachment progress is a lossless latest-state snapshot
     // coalesced per operation (`operation_id`), not a droppable ephemeral
@@ -5916,10 +6036,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventDeliveryClass::Streamed,
         BackendEventBackpressurePolicy::PreserveOrder,
     ),
+    // Said once: a dropped one is never repaired.
     BackendEventPolicy::new(
         "update_ready",
-        BackendEventDeliveryClass::EphemeralStatus,
-        BackendEventBackpressurePolicy::BestEffort,
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
     ),
     BackendEventPolicy::new(
         "update_download_status",
@@ -5928,15 +6049,17 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventDeliveryClass::Error,
         BackendEventBackpressurePolicy::FailOpenError,
     ),
+    // Said once: a dropped one is never repaired.
     BackendEventPolicy::new(
         "update_auto_apply",
-        BackendEventDeliveryClass::EphemeralStatus,
-        BackendEventBackpressurePolicy::BestEffort,
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
     ),
+    // Said once: a dropped one is never repaired.
     BackendEventPolicy::new(
         "update_apply_pending_persisted",
-        BackendEventDeliveryClass::EphemeralStatus,
-        BackendEventBackpressurePolicy::BestEffort,
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
     ),
     BackendEventPolicy::new(
         "update_apply_error",
@@ -6007,10 +6130,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventDeliveryClass::Error,
         BackendEventBackpressurePolicy::FailOpenError,
     ),
+    // Said once: a dropped one is never repaired.
     BackendEventPolicy::new(
         "migration_detected",
-        BackendEventDeliveryClass::EphemeralStatus,
-        BackendEventBackpressurePolicy::BestEffort,
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
     ),
     BackendEventPolicy::new(
         "migration_progress",
@@ -6207,6 +6331,7 @@ impl BackendEvent {
             BackendEvent::LogEntries { .. } => "log_entries",
             BackendEvent::LogEntryAppended { .. } => "log_entry_appended",
             BackendEvent::LogMessages { .. } => "log_messages",
+            BackendEvent::LogsExport { .. } => "logs_export",
             BackendEvent::LogStreamGap {} => "log_stream_gap",
             BackendEvent::KnowledgeEntries { .. } => "knowledge_entries",
             BackendEvent::KnowledgeRevision { .. } => "knowledge_revision",
@@ -6290,6 +6415,7 @@ impl BackendEvent {
             BackendEvent::SystemSettings { .. } => "system_settings",
             BackendEvent::MachineSettings { .. } => "machine_settings",
             BackendEvent::ProjectMark { .. } => "project_mark",
+            BackendEvent::ProjectPictures { .. } => "project_pictures",
             BackendEvent::BoardAuthStatus { .. } => "board_auth_status",
             BackendEvent::ProjectBoardConfig { .. } => "project_board_config",
             BackendEvent::SystemSettingsUpdated { .. } => "system_settings_updated",
@@ -7662,6 +7788,8 @@ mod tests {
                 missing: vec!["workflow".into()],
                 install_command: None,
                 needs_first: None,
+                versions: None,
+                found: Vec::new(),
                 tool: None,
             }],
             can_continue: false,
@@ -7778,6 +7906,7 @@ mod tests {
                 items: vec![item],
                 withdrawn: Vec::new(),
                 answered: Vec::new(),
+                ..Default::default()
             }),
         );
         let event = BackendEvent::HomeConversation {
@@ -9357,6 +9486,7 @@ mod tests {
             FrontendEvent::LoadLogs {
                 id,
                 scope: LogScopeSelection::Project,
+                ..
             } if id == "logs-legacy"
         ));
     }
@@ -9375,6 +9505,7 @@ mod tests {
             FrontendEvent::LoadLogs {
                 id,
                 scope: LogScopeSelection::Global,
+                ..
             } if id == "logs-global"
         ));
     }

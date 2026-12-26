@@ -2,7 +2,7 @@
 id: provider-rate-limit-reset
 title: プロバイダ側レートリミット・リセットを gwt から実行する
 area: usage
-version: 3
+version: 4
 revision: 1
 status: current
 depends_on:
@@ -54,6 +54,7 @@ gwt は自分が記録している hold を消すこと（`issue.monitor.quota_h
 - **FR-008**: Resolve the target window effective authentication root (CODEX_HOME), show it in the consent prompt, and refuse with a missing-information diagnostic when unresolved. Persist the authentication root path and source (HOST / PROFILE / CALLER_ENV) in Session at launch. Never persist secrets. The helper authentication root must match the target window root. Refuse when equality cannot be proven; include the proof in the audit.（元は ID なし、転記時に付番。原典 AC-12〜AC-14 の規範内容）
 - **FR-009**: 承認・実行・結果が監査可能な形で記録される。最終監査の失敗がリセット成功と hold 解除の後に起きた場合は、成功を保持し監査警告を分けて返す（元は ID なし、転記時に付番。原典 AC-9 の規範内容）。
 - **FR-010**: PM への指示に、提案から結果までの進め方を書く。hold ができた時に `provider.reset.proposals` を 1 回読み、無料で戻せるかもしれないことを人に 1 回だけ伝え、確かめるかを選んでもらう。人が選んだ時だけ `provider.reset` を呼ぶ。会話での選択、任せるという指示、自動の作業は、gwt が動いているパソコンでの確認の代わりにならないと書く。成功した時は `quota_hold.clear` を呼ばず、失敗した時は理由を伝え、人に頼まれるまでやり直さない。Claude の有料の追加利用は勧めない。
+- **FR-011**: Codex の上限で待っていて、戻るまで 1 日以上あるか、いつ戻るか分からない時、タスクの一覧の待つ理由と、PM との会話の「Every chosen account is at its limit」の知らせに、無料で戻せることがあるので PM に頼めることを 1 文で添える。画面から戻す操作は置かない。Claude だけの時と、1 日以内に戻る時は出さない。この知らせのために、使用量を取りに行かない。
 
 ## 受け入れ基準
 
@@ -72,6 +73,7 @@ gwt は自分が記録している hold を消すこと（`issue.monitor.quota_h
 - **AC-013**: 認証ルートのパスと出所（HOST / PROFILE / CALLER_ENV）を launch 時に Session へ永続する。秘密は決して永続しない（検証方法：原典 AC-13）。
 - **AC-014**: helper の認証ルートが対象 window のルートと一致しなければならない。一致を証明できない場合は拒否し、証明を監査に含める（検証方法：原典 AC-14）。認証証明を持たない legacy Session は fail closed とする。
 - **AC-015**: PM への指示に、FR-010 の進め方が書いてある（検証方法：指示の文の自動テスト）。
+- **AC-016**: Codex の上限で、戻るまで 1 日以上ある時と、時刻が分からない時に、FR-011 の文が出る。1 日以内の時と、Claude の時は出ない（検証方法：frontend の自動テスト）。
 
 ## 非機能要件
 
@@ -92,4 +94,5 @@ gwt は自分が記録している hold を消すこと（`issue.monitor.quota_h
 - v1 r1（2026-12-04）：初版。Issue #4813 から転記（#8148 第12弾）。
 - 束ね記録（2026-12-04、#8148 第37弾）: Issue #4797（プロバイダ側のレートリミット・リセットを gwt から実行する SPEC 原案）を本仕様へ束ねた。根拠は #4797 のクローズコメント（2026-09-30、「#4813 として再登録した（本 Issue は重複としてクローズする）」「内容は本 Issue の本文をそのまま引き継いでいる」）で、クローズ理由は不採用ではなく重複による再登録である。#4797 は `issue.spec.create` の HTTP 500 障害のため plain Issue として登録され spec セクションを持たなかったもので、要件（AC-1〜AC-10：実機観測・経路選定・実行 operation・承認必須・PM の検出と提案・実行後の hold 自動解除・失敗時の hold 残存・監査記録・回帰テスト）は #4813 の spec へそのまま引き継がれ、以降の改訂（AC の追加、対象を無料リセットのみとする 2026-10-01 裁定など）は #4813 側の変更として本ファイルに記録済みである。
 - v2 r1（2026-12-08、#8149）：原典（Issue #4813 の本文）と箇条単位で照合した。原典 AC-12〜AC-14 をまとめた規範形で AC-14 の「include the proof in the audit」が落ちていた FR-008 を、原典 AC-12〜AC-14 の全文（英文）へ差し替えた。差し替え 1 件、追加 0 件。
+- v4 r1（2026-12-26、#4813）：意味変更。上限で待つ時の画面の知らせ（FR-011、AC-016）を足した。
 - v3 r1（2026-12-26、#4813）：操作はあるのに、PM への指示にその使い方が無かったので、FR-010 と AC-015 を足した。画面での知らせは含まない。

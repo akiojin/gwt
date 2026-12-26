@@ -844,6 +844,21 @@ body {
   white-space: nowrap;
 }
 
+.side-row__icon--picture {
+  overflow: hidden;
+  border-color: var(--color-border);
+}
+
+.side-row[aria-current="page"] .side-row__icon--picture {
+  background: none;
+}
+
+.side-row__icon--picture img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
 .side-fold {
   min-height: 30px;
   font-size: var(--type-xs);
@@ -994,6 +1009,10 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 .need-answered__line > .need-head { flex: 1 1 0; width: auto; min-width: 0; }
 .need-answered__line > .text-button { flex: none; margin-right: var(--space-4); }
 .need-answered > p { padding: 0 var(--space-4) var(--space-3) calc(var(--space-4) + 16px + var(--space-3)); }
+.need-answered > .need-record { margin: 0; color: var(--color-text-muted); font-size: var(--type-xs); overflow-wrap: anywhere; }
+.need-answered > .need-record--waits { color: var(--color-state-needs-input); }
+.need-find { box-sizing: border-box; width: 100%; }
+.need-section > .text-button { justify-self: start; }
 
 .need-card__body {
   display: grid;
@@ -1126,7 +1145,7 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 .task-run__text b { font-weight: 600; }
 .task-run__text span { color: var(--color-text-muted); font-size: var(--type-xs); line-height: 1.6; }
 .task-run__note { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--space-3); font-size: var(--type-xs); }
-.task-run__text :is([data-held], .task-run__setup) { color: var(--color-state-needs-input); }
+.task-run__text :is([data-held], [data-stopped]) { color: var(--color-state-needs-input); }
 
 .task-run__counts {
   display: flex;
@@ -1813,9 +1832,40 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   color: var(--color-state-needs-input);
 }
 
+/* A mark, not an alarm: work of this project is shared through GitHub. */
+.app-head__sharing {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--color-text-muted);
+  font: inherit;
+  font-size: var(--type-xs);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.app-head__sharing:hover {
+  color: var(--color-text-strong);
+}
+
+.app-head__sharing[data-project-sharing="paused"] {
+  border-style: dashed;
+}
+
+.app-head__sharing .app-head__icon {
+  width: 14px;
+  height: 14px;
+}
+
 /* The entries need the width first; the page names its project too. */
 @media (max-width: 1099px) {
-  .app-head__project > .app-head__project-state {
+  .app-head__project > .app-head__project-state,
+  .app-head__sharing-label {
     display: none;
   }
 }
@@ -1856,6 +1906,10 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   .project-switch__button:focus-visible {
     outline: 2px solid var(--color-focus-ring);
     outline-offset: -2px;
+  }
+
+  .app-head__sharing {
+    min-height: 44px;
   }
 
   .project-switch__button svg {
@@ -2214,7 +2268,7 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   flex-shrink: 1;
 }
 
-/* Keep Load units visible until the Auto-run card needs the space. */
+/* Keep Load units visible until the "Run automatically" card needs the space. */
 @container status-strip (max-width: 1000px) {
   .op-status-strip__cell--runtime-health {
     flex-shrink: 1;
@@ -2229,7 +2283,7 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   }
 }
 
-/* Share the available width even when Auto-run has an attention count. */
+/* Share the available width even when Run automatically has an attention count. */
 @container status-strip (max-width: 899px) {
   .app-foot .op-status-strip__cell {
     gap: var(--space-0-5);
@@ -2251,10 +2305,15 @@ button.need-head:hover { background: var(--color-surface-elevated); }
     flex-shrink: 0;
   }
 
-  .app-foot .op-status-strip__cell--issue-monitor .op-status-strip__value,
   .app-foot .op-status-strip__cell--runtime-health .op-status-strip__value,
   .app-foot .op-status-strip__sub {
     flex-shrink: 4;
+  }
+
+  /* The name stands still; whether it runs is what changes, so it stays. */
+  .app-foot .op-status-strip__cell--issue-monitor .op-status-strip__label {
+    flex-shrink: 40;
+    min-width: 2.8em;
   }
 
   .app-foot .op-status-strip__label,
@@ -2362,8 +2421,15 @@ button.op-status-strip__cell {
   color: var(--color-state-blocked);
 }
 
-#op-strip-needs-human {
+:is(#op-strip-needs-human, #op-strip-decision-waits) {
   white-space: nowrap;
+}
+
+/* The whole sentence is in the card's title. */
+#op-strip-decision-waits {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .op-status-strip__cell--issue-monitor .op-status-strip__value {
@@ -5977,7 +6043,6 @@ button.workspace-board-ref:focus-visible {
   font-weight: 600;
 }
 
-.issue-preview-mode { grid-column: 1 / -1; color: var(--color-text-muted); font-size: var(--type-xs); }
 
 /* Keep persistence diagnostics in the shell layout, above every workspace surface. */
 #app:has(> .react-island > .workspace-state-notice) {

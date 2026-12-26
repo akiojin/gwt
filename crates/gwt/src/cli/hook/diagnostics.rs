@@ -208,6 +208,8 @@ fn normalized_handler(value: &str) -> &'static str {
         "pm-loop-reset" => "pm-loop-reset",
         "pm-reporting-stop-check" => "pm-reporting-stop-check",
         "board-read-stop-check" => "board-read-stop-check",
+        "discussion-call" => "discussion-call",
+        "discussion-call-stop-check" => "discussion-call-stop-check",
         "branch-freshness-advisory" => "branch-freshness-advisory",
         "external-skill-advisory" => "external-skill-advisory",
         "discussion-goal-start" => "discussion-goal-start",

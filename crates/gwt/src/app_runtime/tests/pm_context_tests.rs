@@ -1079,6 +1079,54 @@ fn explicit_pm_actions_start_the_pm_even_when_auto_start_is_opted_out() {
     );
 }
 
+/// The first project of a new user is converted after it opens; its PM waited
+/// for that and used to stay away until the project was opened again.
+#[test]
+fn the_pm_starts_once_the_repository_is_converted() {
+    let _pm_gate = super::super::pm::test_gate::PmEnsureTestGuard::enable();
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    let mut tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    tab.migration_pending = true;
+    let (mut runtime, recorded_events) =
+        sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let windows = |runtime: &AppRuntime| {
+        let tab = runtime.tab("tab-1").expect("tab");
+        tab.workspace.persisted().windows.len()
+    };
+    runtime.ensure_pm_agent_for_tab("tab-1", super::super::pm::PmEnsureTrigger::Automatic);
+    assert_eq!(
+        windows(&runtime),
+        0,
+        "nothing starts before it is converted"
+    );
+
+    let context = runtime.project_context("tab-1").expect("project context");
+    let events = runtime.handle_migration_done(&context, &repo);
+    // The new incarnation has no view; the page that is open is asked again.
+    let (client, generation, nonce) = events
+        .iter()
+        .find_map(|event| match (&event.target, &event.event) {
+            (
+                DispatchTarget::Client(client),
+                BackendEvent::ProjectViewChallenge {
+                    generation, nonce, ..
+                },
+            ) => Some((client.clone(), *generation, nonce.clone())),
+            _ => None,
+        })
+        .expect("the open page is asked for its view");
+    let migrated = runtime.project_context("tab-1").expect("migrated context");
+    runtime.accept_project_view_ready(&migrated, &client, generation, &nonce, "page");
+    drain_pm_worktree_preparation(&mut runtime, &recorded_events);
+    assert_eq!(windows(&runtime), 1);
+}
+
 #[test]
 fn pm_codex_hook_trust_uses_runtime_paths_and_relative_codex_home() {
     let temp = tempdir().unwrap();
@@ -3633,6 +3681,75 @@ fn a_transient_capacity_refusal_retries_the_pm_on_the_scheduled_tick() {
     runtime.tabs.clear();
     runtime.retry_transient_pm_launch_failures();
     assert!(runtime.pending_startup_pm_tabs.is_empty());
+}
+
+/// clean-environment-bootstrap FR-003, AC-004 and AC-007: a PM whose tool is
+/// not installed waits for it without an error, and starts once it is there.
+#[test]
+fn a_pm_without_its_tool_waits_quietly_and_starts_once_the_tool_is_installed() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    let tab = sample_project_tab_with_window_at(
+        "tab-1",
+        "agent-1",
+        repo.clone(),
+        WindowPreset::Agent,
+        WindowProcessStatus::Running,
+    );
+    let (mut runtime, _events) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let context = runtime.project_context("tab-1").expect("project context");
+    let tool = gwt::pm_registry::PmSettings::default()
+        .launch_profile_with_agent_defaults(&repo)
+        .agent_id;
+    let tool = gwt_agent::resolve_agent_id(&tool).unwrap();
+    let detail = format!(
+        "{} installed runner failed its health check. installed executable not resolved. Install it and relaunch.",
+        tool.display_name()
+    );
+    runtime
+        .project_state_mut(&context)
+        .unwrap()
+        .pending_pm_launches
+        .insert("tab-1::pm".into(), context.project_root.clone());
+
+    for _ in 0..2 {
+        assert!(runtime.record_pm_launch_failure(&context, "tab-1::pm", &detail));
+    }
+
+    assert!(!runtime.pm_start_in_flight(&context));
+    assert!(gwt_core::error_ledger::list_since(None).unwrap().is_empty());
+    let BackendEvent::PmStatus { start_block, .. } = runtime.pm_status_event(&context) else {
+        panic!("expected a pm_status event");
+    };
+    let block = start_block.expect("the missing tool is named where the PM would be");
+    assert!(block.reason.contains("is not installed on this computer"));
+    assert!(block.reason.contains("the PM starts by itself"));
+    assert!(block.reason.contains("Or run `"), "{}", block.reason);
+    runtime.retry_transient_pm_launch_failures();
+    assert!(runtime.pending_startup_pm_tabs.is_empty());
+
+    let mut tools = runtime.launch_wizard_cache.supported_agents();
+    for row in &mut tools {
+        row.installed = row.id != tool.command();
+    }
+    runtime.start_pms_whose_tool_is_installed(&tools);
+    assert!(
+        runtime.pending_startup_pm_tabs.is_empty(),
+        "another tool does not start it"
+    );
+    for row in &mut tools {
+        row.installed = row.id == tool.command();
+    }
+    runtime.start_pms_whose_tool_is_installed(&tools);
+    assert_eq!(runtime.pending_startup_pm_tabs, ["tab-1"]);
+    runtime.pending_startup_pm_tabs.clear();
+    runtime.start_pms_whose_tool_is_installed(&tools);
+    assert!(runtime.pending_startup_pm_tabs.is_empty(), "once");
 }
 
 /// Issue #7696 AC-2/AC-4: after the 9.175.1 update restart the PM restore was

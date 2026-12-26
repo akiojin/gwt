@@ -168,7 +168,7 @@ impl From<std::io::Error> for Failure {
 }
 
 /// A post that is not on GitHub yet.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WaitingPost {
     pub entry_id: String,
     pub state: OutboxState,
@@ -315,6 +315,14 @@ pub(crate) fn post_committed(root: &Path, entry: &BoardEntry) {
 /// switch is off.
 pub fn sharing(root: &Path) -> Option<BoardSharing> {
     Some(sharing_of(root, &target(root)?))
+}
+
+/// The ones of `entries` that GitHub does not hold yet (FR-013). Nothing while
+/// the switch is off.
+pub fn unsent(root: &Path, entries: &[BoardEntry]) -> Vec<WaitingPost> {
+    let mut waiting = sharing(root).map_or_else(Vec::new, |sharing| sharing.waiting);
+    waiting.retain(|post| entries.iter().any(|entry| entry.id == post.entry_id));
+    waiting
 }
 
 /// What Settings shows about the switch, on or off (FR-034). Local files only.

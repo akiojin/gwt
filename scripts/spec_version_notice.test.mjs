@@ -7,7 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { claimedSpecs } from "./spec_version_notice.mjs";
+import { changedCriteria, claimedSpecs } from "./spec_version_notice.mjs";
 
 const script = fileURLToPath(new URL("spec_version_notice.mjs", import.meta.url));
 
@@ -115,6 +115,11 @@ test("a GitHub failure is reported, and a dry run posts nothing", (t) => {
 });
 
 // The two readers of the claim line agree on what is a claim.
+test("a changed criterion is named when a title stands with its ID", () => {
+  const body = (text) => `- **FR-001（a title）**: ${text}\n- **FR-002**: keeps.`;
+  assert.deepEqual(changedCriteria(body("old"), body("new")), ["FR-001"]);
+});
+
 test("the claim line is read as crates/gwt/src/spec_assignments.rs reads it", () => {
   const paths = (body) => [...claimedSpecs(body)].sort();
   assert.deepEqual(

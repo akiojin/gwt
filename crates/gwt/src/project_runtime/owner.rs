@@ -427,6 +427,8 @@ pub(crate) struct AgentPrepared {
 pub(crate) enum CloseCause {
     ExplicitClose,
     ExplicitStop,
+    /// The seat had no work: end the process and keep everything else.
+    SeatRelease,
     NaturalExit,
     DiagnosticExit,
     PmGenericCrash,
@@ -436,9 +438,11 @@ pub(crate) enum CloseCause {
 impl CloseCause {
     fn restore_policy(self) -> Option<bool> {
         match self {
-            Self::ExplicitClose | Self::ExplicitStop | Self::NaturalExit | Self::DiagnosticExit => {
-                Some(false)
-            }
+            Self::ExplicitClose
+            | Self::ExplicitStop
+            | Self::SeatRelease
+            | Self::NaturalExit
+            | Self::DiagnosticExit => Some(false),
             Self::PmGenericCrash | Self::GuiLifetime | Self::AccountSwitch => None,
         }
     }
@@ -448,10 +452,12 @@ impl CloseCause {
     }
 
     fn permits_retained_row_close(self, runtime: &WindowRuntime) -> bool {
-        matches!(self, Self::ExplicitStop | Self::AccountSwitch)
-            || (matches!(self, Self::DiagnosticExit)
-                && runtime.agent.is_some()
-                && !runtime_uses_pm_worktree(runtime))
+        matches!(
+            self,
+            Self::ExplicitStop | Self::SeatRelease | Self::AccountSwitch
+        ) || (matches!(self, Self::DiagnosticExit)
+            && runtime.agent.is_some()
+            && !runtime_uses_pm_worktree(runtime))
     }
 }
 
@@ -1013,6 +1019,19 @@ pub struct OwnerHandle {
         Arc<std::sync::OnceLock<crate::monitor_duplicate_runtime::MonitorRuntimeScan>>,
 }
 impl OwnerHandle {
+    /// A handle without an owner behind it, and what is sent to it.
+    #[cfg(test)]
+    pub(crate) fn without_owner() -> (Self, mpsc::Receiver<OwnerMessage>) {
+        let (sender, receiver) = mpsc::channel();
+        let handle = Self {
+            sender,
+            events: broadcast::channel(16).0,
+            residency: tokio::sync::watch::channel(ResidencySnapshot::default()).1,
+            monitor_runtime_scan: Default::default(),
+        };
+        (handle, receiver)
+    }
+
     /// Look at the save and switch requests now rather than at the next wake.
     pub(crate) fn drive_agent_switch(&self) {
         let _ = self.sender.send(OwnerMessage::DriveAgentSwitch);
@@ -4246,6 +4265,7 @@ impl OwnerState {
                 | OwnerCommand::ContinueWork { .. }
                 | OwnerCommand::Close { .. }
                 | OwnerCommand::Stop { .. }
+                | OwnerCommand::ReleaseSeat { .. }
                 | OwnerCommand::CloseStoppedSession { .. }
         ) {
             let issues = match &request.command {
@@ -4778,6 +4798,33 @@ impl OwnerState {
                 "reconciliation":self.retirements.keys().map(|(id,incarnation)| json!({"id":id,"incarnation":incarnation})).collect::<Vec<_>>(),
             })),
 
+            OwnerCommand::ReleaseSeat { id, incarnation } => {
+                // The decision was made outside. Work that began meanwhile wins.
+                // A temporary worktree ends with its process, so it is refused.
+                let without_work = self.runtimes.get(&id).is_some_and(|runtime| {
+                    runtime.incarnation == incarnation
+                        && runtime.agent.as_ref().is_some_and(|agent| {
+                            !crate::worktree_form::is_ephemeral_worktree_path(
+                                &agent.active.worktree_path,
+                            )
+                        })
+                        && !runtime_uses_pm_worktree(runtime)
+                        && Self::runtime_status(runtime) == WindowProcessStatus::Idle
+                        && !runtime.pty.has_unsent_user_input()
+                });
+                match self.runtimes.remove(&id) {
+                    Some(runtime) if without_work => {
+                        self.cancel_account_switch_request(&id, incarnation);
+                        self.start_close(id, runtime, CloseCause::SeatRelease, reply);
+                        return;
+                    }
+                    Some(runtime) => {
+                        self.runtimes.insert(id, runtime);
+                        Err("the seat is in use again".into())
+                    }
+                    None => Err("pane incarnation mismatch".into()),
+                }
+            }
             OwnerCommand::Close { id, incarnation } | OwnerCommand::Stop { id, incarnation } => {
                 self.cancel_account_switch_request(&id, incarnation);
                 if self
@@ -6424,6 +6471,22 @@ impl OwnerState {
             .map(|checkpoint| (checkpoint, self.issuer.clone()));
         self.input_jobs += 1;
         spawn_owner_worker(move || {
+            if let (Some(refusal), Some(delivery)) = (
+                rejection.refusal.as_deref(),
+                rejection.expected_delivery.as_deref(),
+            ) {
+                let result =
+                    settle_refused_preparation(&root, delivery, &current, refusal).map(|settled| {
+                        serde_json::json!({
+                            "operation_id": operation_id, "settled": settled, "message": refusal,
+                        })
+                    });
+                let _ = sender.send(OwnerMessage::MonitorRejectionFinished {
+                    operation_id,
+                    result,
+                });
+                return;
+            }
             let result = super::monitor::reject_preflight_launch(
                 &root,
                 &id,
@@ -8971,7 +9034,10 @@ impl OwnerState {
         }
     }
     fn spawn_close(&self, id: String, mut runtime: WindowRuntime, cause: CloseCause) {
-        if cause.restore_policy() == Some(false) || cause.is_diagnostic() {
+        // A released seat has no Issue of the scheduler, and its row stays.
+        if !matches!(cause, CloseCause::SeatRelease)
+            && (cause.restore_policy() == Some(false) || cause.is_diagnostic())
+        {
             self.capture_close_monitor_snapshot(&id, &mut runtime);
         } else {
             runtime.close_monitor_snapshot = None;
@@ -9218,6 +9284,7 @@ impl OwnerState {
                 incarnation,
                 error: result.as_ref().err().cloned(),
                 explicit_stop: matches!(cause, CloseCause::ExplicitStop),
+                released: matches!(cause, CloseCause::SeatRelease),
                 final_screen,
             });
             if result.is_err() {
@@ -9234,7 +9301,10 @@ impl OwnerState {
                 }
             }
             if result.is_ok()
-                && matches!(cause, CloseCause::ExplicitStop | CloseCause::AccountSwitch)
+                && matches!(
+                    cause,
+                    CloseCause::ExplicitStop | CloseCause::SeatRelease | CloseCause::AccountSwitch
+                )
             {
                 for operation in self
                     .agent_operations
@@ -10115,7 +10185,15 @@ impl OwnerState {
                 .as_mut()
                 .unwrap();
             agent.readiness_deadline = None;
-            self.runtimes.get_mut(&fence.id).unwrap().detail = None;
+            let runtime = self.runtimes.get_mut(&fence.id).unwrap();
+            // The page was told that the agent had not reported its start.
+            let reported_late = runtime.detail.take().is_some_and(|detail| {
+                detail.starts_with(crate::scheduler::SESSION_START_READINESS_PENDING_PREFIX)
+            });
+            if reported_late {
+                let (incarnation, status) = (runtime.incarnation, Self::runtime_status(runtime));
+                self.publish_status(fence.id.clone(), incarnation, status, None, false);
+            }
             let agent = self
                 .runtimes
                 .get_mut(&fence.id)
@@ -14280,6 +14358,11 @@ fn close_runtime_inner(
             cleanup.retain_stopped()?;
             runtime.registry_cleanup = None;
         }
+    } else if matches!(cause, CloseCause::SeatRelease) {
+        if let Some(cleanup) = runtime.registry_cleanup.as_ref() {
+            cleanup.retain_released()?;
+            runtime.registry_cleanup = None;
+        }
     } else if matches!(cause, CloseCause::ExplicitClose | CloseCause::NaturalExit) {
         if let Some(cleanup) = runtime.registry_cleanup.as_ref() {
             cleanup.finish()?;
@@ -14454,9 +14537,10 @@ fn close_runtime_inner(
             {
                 super::pm_delivery::PmLifecycleCause::Crash
             }
-            CloseCause::DiagnosticExit | CloseCause::GuiLifetime | CloseCause::AccountSwitch => {
-                super::pm_delivery::PmLifecycleCause::Preserve
-            }
+            CloseCause::DiagnosticExit
+            | CloseCause::GuiLifetime
+            | CloseCause::AccountSwitch
+            | CloseCause::SeatRelease => super::pm_delivery::PmLifecycleCause::Preserve,
         };
         super::pm_delivery::finish_pm_lifecycle(
             &runtime.project_root,
@@ -14539,6 +14623,33 @@ fn fail_unclaimed_monitor_admission(
                 now,
             )
         },
+    )
+}
+
+/// The GUI refused a delivery before any owner claimed it. Record the refusal
+/// itself, as a wait or as a failed launch, instead of letting the delivery
+/// run into the timeout for a missing window.
+fn settle_refused_preparation(
+    root: &Path,
+    delivery: &crate::scheduler::PendingSchedulerLaunchDelivery,
+    current: &AtomicBool,
+    refusal: &str,
+) -> Result<bool, String> {
+    let feedback = super::launch_payload::LaunchFeedbackContext {
+        client_id: "__issue_monitor__".into(),
+        title: "Issues".into(),
+        scheduler_issue_number: Some(delivery.issue_number),
+        scheduler_delivery_id: Some(delivery.delivery_id.clone()),
+        scheduler_project_root: Some(root.into()),
+        scheduler_session_mode: Some(gwt_agent::SessionMode::Normal),
+        scheduler_autonomous_handoff: None,
+        scheduler_autonomous_submit_started: false,
+        scheduler_review_dispatch: false,
+        pending_review_dispatch: None,
+    };
+    Ok(
+        retry_unclaimed_monitor_capacity(root, Some(&feedback), current, refusal)?
+            || fail_unclaimed_monitor_admission(root, Some(&feedback), current, refusal, true)?,
     )
 }
 
@@ -15037,6 +15148,67 @@ mod worker_tests {
             monitor.autonomous_record(42).unwrap().phase,
             crate::scheduler::AutonomousPhase::Idle
         );
+        }
+    }
+
+    /// A launch the GUI could not prepare is recorded with its own reason
+    /// right away: a wait spends no try, a real failure says what failed.
+    #[test]
+    fn a_refused_preparation_keeps_its_own_reason() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let path = crate::scheduler_prefs_path_for_repo_path(temp.path());
+        let delivery: crate::scheduler::PendingSchedulerLaunchDelivery =
+            serde_json::from_value(json!({
+                "delivery_id": "delivery-42", "issue_number": 42,
+                "branch_name": "work/issue-42", "linked_issue_kind": "issue",
+                "claim_id": "claim-42", "created_at": "2026-11-27T00:00:00Z"
+            }))
+            .unwrap();
+        let signed_out = crate::scheduler::provider_unauthenticated_message("codex");
+        let broken = "Cannot tell which branch the work starts from";
+        let current = AtomicBool::new(true);
+        for (refusal, waits) in [(signed_out.as_str(), true), (broken, false)] {
+            let mut monitor = crate::SchedulerState::with_prefs(
+                crate::SchedulerConfig::default(),
+                crate::SchedulerPrefs {
+                    pending_launch_deliveries: vec![delivery.clone()],
+                    ..Default::default()
+                },
+            );
+            monitor.terminal_queue_push(&[42], "test", "2026-11-27T00:00:00Z");
+            let mut claimed = monitor.prefs();
+            claimed.pending_launch_deliveries[0].materializer_id = Some("owner".into());
+            crate::save_scheduler_prefs(&path, &claimed).unwrap();
+            assert_eq!(
+                settle_refused_preparation(temp.path(), &delivery, &current, refusal),
+                Ok(false),
+                "a claimed delivery belongs to its owner"
+            );
+            crate::save_scheduler_prefs(&path, &monitor.prefs()).unwrap();
+            assert_eq!(
+                settle_refused_preparation(temp.path(), &delivery, &current, refusal),
+                Ok(true)
+            );
+            let after = crate::load_scheduler_prefs(&path).unwrap();
+            assert!(after.pending_launch_deliveries.is_empty());
+            let failed = after
+                .failed_issues
+                .iter()
+                .find(|row| row.issue_number == 42);
+            let retry = after
+                .autonomous_records
+                .iter()
+                .find(|record| record.issue_number == 42 && record.retry_not_before.is_some());
+            if waits {
+                assert_eq!(failed, None);
+                assert_eq!(
+                    retry.and_then(|record| record.last_failure_message.as_deref()),
+                    Some(refusal)
+                );
+            } else {
+                assert_eq!(failed.map(|row| row.message.as_str()), Some(refusal));
+            }
         }
     }
 
