@@ -175,6 +175,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `LoadSessionWork` | 読み取り | — | セッションの会話で、1 行に畳んだ作業の中身を表示用に読む。 |
 | `LoadTaskNotes` | 一部対応 | `board.show` | タスクの会話に並べる記録と、答えを待つ問いを表示用に読む。問いは `decision.list` でも読める。 |
 | `ReplyToTaskNote` | 一部対応 | `board.post` | 記録のスレッドに返事を残す点が対応する。利用者の言葉として残し、そのスレッドに書いた担当へ知らせるのは画面の経路だけである。 |
+| `FindProjectFolders` | 読み取り | — | プロジェクトを置く場所と、今あるプロジェクトの隣にある Git のフォルダーを並べる。 |
 | `LoadStartByHand` | 読み取り | — | 「手で始める」で選べるツール、ブランチ、動かす場所を読む。 |
 | `StartByHand` | 人だけ | — | 「手で始める」の1枚に書いた内容で、担当か端末を始める。PM はタスクを順番に入れて始める。 |
 | `LoadStartNote` | 読み取り | — | まだ始まっていないタスクに、利用者が残した一言を読む。 |
@@ -288,7 +289,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `UpdateBoardDiscussions` | 人だけ | — | 設定の「Notifications & messages」で、Board の正本を GitHub Discussions に置くか、そのカテゴリーを変更する。このパソコンの全プロジェクトに効く。公開リポジトリでは投稿が公開されるので、入れる前に画面で確かめる。 |
 | `UpdateBoardOauthPort` | 人だけ | — | 次回起動時にバインドするホストの OAuth コールバックポートを変更する。 |
 | `GetProjectBoardConfig` | 対応 | `board.config.show` | プロジェクト個別設定と有効な Board のルーティング、GitHub Discussions で共有しているかと送れない理由を確認する。 |
-| `UpdateProjectBoardConfig` | 対応 | `board.config.set` | プロジェクト個別の Board 設定を変更する。envelope は既存の承認契約を使う。 |
+| `UpdateProjectBoardConfig` | 人だけ | — | プロジェクト個別に保存した Board の置き場を変更する。 |
 | `UpdateSystemSettings` | 一部対応 | `settings.system.set`, `settings.agent_resource.set`, `settings.board_provider.set` | 言語は `settings.system.set`。資源の上限と Board の書き込み先は利用者の確認が要る。Codex の hook の信頼設定は画面だけで変える。 |
 | `UpdateNotificationSettings` | 対応 | `settings.notifications.set` | このパソコンの通知の種類、音、静かな時間を変更する。利用者の確認が要る。 |
 | `GetMachineSettings` | 対応 | `settings.machine.read` | 端末で使うシェル、設定の保存先、常時計測の現在値を取得する。 |

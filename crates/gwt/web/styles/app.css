@@ -5660,9 +5660,9 @@ summary.profile-group-title:focus-visible {
   padding: 0 var(--space-2);
   font-size: var(--type-xs);
 }
-/* A screen that asks for 44px targets on a phone always wins over these. */
+/* `:where` gives way to every place that asks for a 44px target. */
 @media (max-width: 600px) {
-  :where(.wizard-button, .update-modal__btn, .gwt-updates__button) { min-height: 40px; }
+  :where(.wizard-button, .update-modal__btn, .gwt-updates__button) { min-width: 44px; min-height: 40px; }
   :where(.wizard-button.is-compact) { min-height: 34px; }
 }
 

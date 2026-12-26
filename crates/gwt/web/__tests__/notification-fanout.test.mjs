@@ -32,6 +32,14 @@ test("window command failures notify without publishing a lifecycle transition",
   assert.equal(alerts[0].message, records[0].message);
   assert.equal(alerts[0].timeoutMs, 0, "FR-030: a failure stays until it is read or dismissed");
   assert.deepEqual(records[0].target, { type: "window", id: "agent-1" });
+  // Issue #9048: keys typed while a window starts show one passing card.
+  for (let key = 0; key < 3; key += 1) {
+    receive({ kind: "window_command_error", id: "agent-2", operation: "input_while_starting", message: "the window is still starting" });
+  }
+  assert.equal(records.length, 1, "no failure is recorded");
+  const starting = alerts.slice(1);
+  assert.deepEqual([...new Set(starting.map(({ id }) => id))], ["window-command:agent-2:input_while_starting"]);
+  assert.deepEqual([...new Set(starting.map(({ level, timeoutMs }) => `${level} ${timeoutMs}`))], ["info 10000"]);
   // SPEC #7007 T-014: the headline is the typed presentation, and the raw
   // backend wording travels as history details instead of the message.
   assert.match(records[0].message, /terminal size may be out of date/i);

@@ -81,11 +81,9 @@ test.describe("React workspace state notice", () => {
     await page.evaluate(payload => window.__gwtReactNoticeSocket!.emit({ kind: "workspace_state_notice", notice: payload }), notice);
     const banner = page.locator("#app > .react-island > .workspace-state-notice[role='alert']");
     await expect(banner).toBeVisible({ timeout: 10_000 });
-    // The words of the computer stand under "What went wrong", as text.
-    await banner.getByText("What went wrong").click();
     await expect(banner.locator("details p")).toHaveText(notice.message);
     await expect(banner.locator("details code")).toHaveText(notice.path);
-    await expect(banner.locator("details :is(img, b)")).toHaveCount(0);
+    await expect(banner.locator("img, details b")).toHaveCount(0);
 
     // The island is display: contents, so the banner keeps its grid area:
     // the whole width beside the navigation.

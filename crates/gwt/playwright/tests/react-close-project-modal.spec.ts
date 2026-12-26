@@ -22,17 +22,17 @@ test("close project React dialog traps focus and reconciles the saved choice", a
   const dialog = page.getByRole("dialog", { name: "Close Project?" });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
-  // The × and the chosen answer come first; going back from there wraps to the last button.
+  // The × of the sheet comes first; from it, going back wraps to the last button.
   const keepWorking = dialog.getByRole("radio", { name: /Let the agents keep working/ });
   await page.keyboard.press("Shift+Tab");
   await expect(keepWorking).toBeFocused();
   await page.keyboard.press("Shift+Tab");
-  const dismiss = dialog.getByRole("button", { name: "Close", exact: true });
-  await expect(dismiss).toBeFocused();
+  const cross = dialog.getByRole("button", { name: "Close", exact: true });
+  await expect(cross).toBeFocused();
   await page.keyboard.press("Shift+Tab");
   await expect(dialog.getByRole("button", { name: "Close project" })).toBeFocused();
   await page.keyboard.press("Tab");
-  await expect(dismiss).toBeFocused();
+  await expect(cross).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(keepWorking).toBeFocused();
   await expect(page.locator("html")).toHaveAttribute("data-theme", theme);

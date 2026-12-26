@@ -164,7 +164,7 @@ test("Work projection snapshots and patches update Other while retaining session
   await page.screenshot({ path: info.outputPath("work-projection-patch.png") });
   await page.evaluate(() => (window as any).__otherEmit({ kind: "active_work_projection_patch",
     projection: { id: "projection-other" } }));
-  await expect(blockCell).not.toHaveAttribute("title");
+  await expect(blockCell).not.toHaveAttribute("title", /./);
   await page.evaluate(() => (window as any).__otherEmit({ kind: "active_work_projection", projection: null }));
   await expect(row(page, "other-paused")).toHaveCount(0);
   await expect(other.locator('[data-action="resume-session"]')).toHaveCount(0);

@@ -553,11 +553,17 @@ test("Issue #5321 responsive summary and on-demand preview", async ({ page }, in
   await expect(strip).toHaveText("Idle · 2 queued · 0 of 2 active");
   await expect(failure).toBeHidden();
   await page.setViewportSize({ width: 900, height: 1000 });
+  await page.evaluate(() => {
+    const fixture = window as any;
+    fixture.__queueWorkspace.tabs[0].workspace.windows.push({ id: "tab-queue::agent-5", session_id: "agent-5-session", title: "Issue 5 agent", preset: "agent", agent_id: "codex",
+      geometry: { x: 80, y: 80, width: 900, height: 600 }, z_index: 2, status: "running", persist: true, minimized: false, maximized: false,
+      placement: { kind: "issue_preview", issue_window_id: "tab-queue::issue-1", issue_number: 5 } });
+    fixture.__queueEvent({ kind: "workspace_state", workspace: fixture.__queueWorkspace });
+  });
   await openView(page, '[data-issue-view="split"]');
   await expect(root).toHaveAttribute("data-view-mode", "split");
-  // Side by side has no Issue beside it until one is opened.
-  await expect(detail).toBeHidden();
-  await openTaskIssue(page.locator(".surface-knowledge"), 1);
+  await expect(detail, "the terminals have the whole width until an Issue is opened").toBeHidden();
+  await root.locator(".issue-split-header").first().click();
   await expect(detail).toBeVisible();
   const splitList = (await pane.boundingBox())!;
   const splitDetail = (await detail.boundingBox())!;
