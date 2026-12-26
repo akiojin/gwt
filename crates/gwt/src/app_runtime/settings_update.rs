@@ -534,12 +534,18 @@ impl AppRuntime {
         &self,
         client_id: ClientId,
         context: &ProjectContext,
+        allow_public: Option<String>,
     ) -> Vec<OutboundEvent> {
         let root = context.project_root.clone();
         self.answer_off_the_loop(
             client_id,
             context,
-            |root| {
+            move |root| {
+                if let Some(repository) = allow_public {
+                    if let Err(error) = gwt::board_discussions::allow_public(root, &repository) {
+                        return project_board_config_event(root, Some(error));
+                    }
+                }
                 // Only gwtd can write with the App.
                 if gwt::github_apps::identity::writer_for(root, true)
                     .map_or(true, |writer| writer.is_some())

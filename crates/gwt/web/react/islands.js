@@ -9564,6 +9564,7 @@ const SHARING_PROBLEMS = {
   discussions_disabled: ({ repository }) => `Discussions are off in ${repository}. Turn them on in the repository settings on GitHub, then try again.`,
   category_missing: ({ repository, category }) => `${repository} has no Discussions category named ${category}. Add it on GitHub, or choose another one below.`,
   remote_error: () => "GitHub answered something unexpected.",
+  became_public: ({ repository }) => `${repository} is public now, and was not before. gwt stopped sending: everybody on the internet could read the messages.`,
   local_error: () => "This computer could not save what it sent or received. Check that the disk has room, then try again."
 };
 const selectPlaces = (state) => state;
@@ -9636,11 +9637,17 @@ function Problem({ sharing }) {
   const known = SHARING_PROBLEMS[problem];
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "settings-status error", role: "alert", title: detail, children: [
     known ? known(sharing) : "Some messages could not be sent.",
-    retryAt ? ` gwt tries again at ${time(retryAt)}.` : ""
+    retryAt && problem !== "became_public" ? ` gwt tries again at ${time(retryAt)}.` : ""
   ] });
 }
-function Shared({ sharing }) {
-  const { repository, url, problem, unsent, refused, last_checked: checked } = sharing;
+function NowPublic({ sharing: { repository, unsent }, busy, onAllow }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "settings-ask", role: "group", "aria-label": "Share in a public repository", "data-public-ask": true, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: `Messages from now on go out again only after you agree.${unsent > 0 ? ` ${messages(unsent)} written before ${unsent === 1 ? "goes" : "go"} out too.` : ""} To share none of them, turn sharing off above.` }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "settings-link-row", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsButton, { "data-action": "share-public", disabled: busy, onClick: () => onAllow(repository), children: "Share them with everybody" }) })
+  ] });
+}
+function Shared({ sharing, busy, onAllowPublic }) {
+  const { repository, url, problem, unsent, refused, elsewhere, last_checked: checked } = sharing;
   if (!repository) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: whoReads(sharing) });
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_SettingsRow.Help, { children: [
@@ -9653,8 +9660,10 @@ function Shared({ sharing }) {
       whoReads(sharing)
     ] }),
     problem ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Problem, { sharing }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: checked ? `Last checked ${time(checked)}.` : "GitHub was not asked yet. That happens with the next message, or within some minutes." }),
+    problem === "became_public" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(NowPublic, { sharing, busy, onAllow: onAllowPublic }) : null,
     unsent > 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { role: "status", children: `${messages(unsent)} not on GitHub yet.` }) : null,
-    refused > 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { role: "status", className: "settings-help settings-row-attention", children: `${messages(refused)} could not be sent, and ${refused === 1 ? "stays" : "stay"} on this computer. Try again sends ${refused === 1 ? "it" : "them"} once more.` }) : null
+    refused > 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { role: "status", className: "settings-help settings-row-attention", children: `${messages(refused)} could not be sent, and ${refused === 1 ? "stays" : "stay"} on this computer. Try again sends ${refused === 1 ? "it" : "them"} once more.` }) : null,
+    elsewhere > 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { role: "status", children: `${messages(elsewhere)} written while this project pointed to another repository ${elsewhere === 1 ? "stays" : "stay"} on this computer.` }) : null
   ] });
 }
 function Category({ sharing, busy, onCategory }) {
@@ -9682,11 +9691,11 @@ function MessageStorage({ store, root, actions }) {
   if (!config) return null;
   const { sharing, busy } = config;
   const retired = RETIRED_PLACES[config.resolvedProvider];
-  const canRetry = sharing.enabled && sharing.repository && sharing.problem !== "rate_limited" && (sharing.problem || sharing.refused > 0 || sharing.unsent > 0);
+  const canRetry = sharing.enabled && sharing.problem !== "became_public" && sharing.repository && sharing.problem !== "rate_limited" && (sharing.problem || sharing.refused > 0 || sharing.unsent > 0);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ShareSwitch, { sharing, busy: Boolean(busy), onShare: actions.share }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_SettingsRow.SettingsRow, { title: "This project", "data-project-messages": true, details: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-      retired ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: `The messages are still kept in ${retired}, which gwt no longer offers. The saved ${retired} settings stay as they are.` }) : sharing.enabled ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Shared, { sharing }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: "Kept on this computer." }),
+      retired ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: `The messages are still kept in ${retired}, which gwt no longer offers. The saved ${retired} settings stay as they are.` }) : sharing.enabled ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Shared, { sharing, busy: Boolean(busy), onAllowPublic: actions.allowPublic }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: "Kept on this computer." }),
       config.discussion && !sharing.enabled && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(DiscussionCopy, { discussion: config.discussion }),
       config.message && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { role: "status", children: config.message })
     ] }), children: [
