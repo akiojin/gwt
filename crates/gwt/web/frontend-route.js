@@ -36,6 +36,9 @@ export function projectSessionUrlPath(projectKey, { issue = null, window = null,
   return search ? `${projectUrlPath(projectKey)}?${search}` : projectUrlPath(projectKey);
 }
 
+// A link to one message of the project's PM: its page opens the PM tab on it.
+export const projectPmMessageUrlPath = (projectKey, message) => `${projectUrlPath(projectKey)}?${new URLSearchParams({ view: "chat", message })}`;
+
 export const HUB_URL_PATH = "/";
 // Issue #7639: `/` opens on Home; this link opens its Projects view.
 export const HUB_DECISIONS_URL_PATH = "/?view=decisions";
