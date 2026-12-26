@@ -62,7 +62,7 @@ function factsOf({ measured = {}, record, member, branch, sessionId, startedAt, 
   // A model that stands in is named with the one that was asked for.
   const model = measured.substituted_for ? `${measured.model || "Tool default"} (instead of ${measured.substituted_for})` : measured.model ?? record?.model ?? member?.model;
   return [["Kind", KINDS[measured.kind]], ["Level", LEVELS[measured.level]], ["Reasoning", starting(measured.reasoning ?? record?.reasoning)],
-    ["Model", model], ["Execution environment", measured.environment ?? record?.environment],
+    ["Model", model], ["Tool and account", measured.environment ?? record?.environment],
     ["Context left", Number.isFinite(measured.context_remaining_percent) ? `${measured.context_remaining_percent}%` : ""],
     ["Branch", at], ["Verification", check || measured.verification], ["Activity", activeOf(measured.tokens_per_minute)],
     ["Tokens", tokens], ["Last action", measured.last_action], ["Started", clockTime(measured.started_at ?? startedAt)],
@@ -135,6 +135,23 @@ function stopOf(status, number) {
     detail: `${stop.saved_commit ? `Its work is saved in ${stop.saved_commit.slice(0, 10)}. ` : ""}It does not start again by itself.` };
 }
 
+const listed = words => words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words.at(-1)}`;
+
+// What an ended try leaves, and which other tasks it holds up (FR-014). Each is
+// said only when the page holds a record of it.
+function aroundOf(number, sessions, works, inbox, status) {
+  const row = sessions.map(({ id }) => workOf(id, works).row).find(Boolean)
+    ?? works.find(work => number !== null && work.linked_issue_numbers?.includes(number));
+  const branch = text(row?.branch), folder = text(row?.worktree_path);
+  const kept = [branch && `the branch ${branch}`, folder && "its folder", row?.pr_number && `PR #${row.pr_number}`, sessions.length > 0 && "the conversation"].filter(Boolean);
+  const waiting = number === null ? [] : Object.entries(inbox || {}).filter(([, item]) => item?.issue?.state !== "closed"
+    && item?.dependency?.blocked_by?.some(blocker => blocker.number === number)).map(([key]) => Number(key)).sort((a, b) => a - b);
+  const others = status?.agent_blackout ? "No agent can start now, so they wait too."
+    : waiting.length ? `${listed(waiting.slice(0, 3).map(issue => `#${issue}`).concat(waiting.length > 3 ? `${waiting.length - 3} more` : []))} ${waiting.length === 1 ? "waits" : "wait"} until this one is finished.`
+      : inbox?.[number] ? "None waits for this one." : "";
+  return { ...(kept.length ? { kept: starting(`${listed(kept)}.`) } : {}), ...(others ? { others } : {}) };
+}
+
 // A task gwt does not start again by itself: why, after how many tries, and
 // whether putting it back is what it needs (scheduler FR-014, FR-068).
 function heldOf(status, number, item, begun) {
@@ -195,14 +212,15 @@ export function taskOf(number, { projectKey, title = "", loneWindow = null, cata
     stopped: item?.state === "agent_failed",
     reason: text(item?.error_message) || text(refused?.launch.failure) || "gwt recorded no reason.",
     // It waits outside the queue until it is put back.
-    automatic: false, canRetry: failed,
+    automatic: false, canRetry: failed, ...aroundOf(number, sessions, works, inbox, status),
   } : null;
   // gwt gave it up, and only a person or the Project Manager starts it again.
   // A task that was started again after a stop says no more of it.
   const atWork = sessions.some(session => session.running), recorded = stopOf(status, number);
   const again = recorded?.state === "stopped" && open.some(item => item.running && item.startedAt > recorded.at);
   const stop = again ? null : recorded, unclosed = item?.issue?.state !== "closed";
-  const held = !failure && item?.state === "needs_human" && unclosed && stop?.state !== "stopped" ? heldOf(status, number, item, sessions.length > 0) : null;
+  const held = !failure && item?.state === "needs_human" && unclosed && stop?.state !== "stopped"
+    ? { ...heldOf(status, number, item, sessions.length > 0), ...aroundOf(number, sessions, works, inbox, status) } : null;
   // Nobody works on it yet, and this is what it waits for.
   const waits = unclosed && !atWork ? startWaitsOf(item).map(startWaitLabel) : [];
   const busy = sessions.some(session => BUSY.has(session.state)), said = busy || failure ? null : agentStuck(sessions, works);
@@ -229,7 +247,15 @@ const NOTED = { decision: "decision", handoff: "handover", question: "question",
 // (board-remote-discussion-sync FR-013).
 const UNSENT = { held: "Goes to GitHub once it is settled", queued: "Not on GitHub yet", unconfirmed: "Not on GitHub yet", failed: "GitHub did not take it" };
 
-export function notesOf(number, entries, disagreements = [], unsent = []) {
+// What an agent concluded, and whether another one looked and agrees
+// (multi-agent-discussion-mode FR-061).
+const CONCLUDED = { agreed: "agreed", alone: "one_agent", disputed: "disputed", replaced: "replaced" };
+const confirmation = ({ state, agreed, differed, open_points: open }) => [
+  agreed.length ? `Checked by ${agreed.join(", ")}` : state === "alone" ? "No other agent has confirmed it" : "",
+  differed.length ? `${differed.join(", ")} found otherwise` : "", ...(open.length ? [`Still open: ${open.join("; ")}`] : []),
+].filter(Boolean);
+
+export function notesOf(number, entries, { disagreements = [], conclusions = [], unsent = [] } = {}) {
   const waiting = new Map(unsent.map(post => [post.entry_id, post.error === "other_repository" ? "Kept here: written for another repository" : UNSENT[post.state]]));
   const owned = entry => (entry.related_owners || []).some(owner => String(owner).trim().replace(/^#/, "") === String(number));
   const byId = new Map(entries.map(entry => [entry.id, entry]));
@@ -244,9 +270,10 @@ export function notesOf(number, entries, disagreements = [], unsent = []) {
   // Agents that disagree: still open, or open and with nothing new to say.
   const opened = new Map(entries.filter(entry => entry.discussion?.type === "open_disagreement").map(entry => [rootOf(entry).id, "settled"]));
   for (const { entry_id: id, stalled } of disagreements) if (byId.has(id)) opened.set(rootOf(byId.get(id)).id, stalled ? "stalled" : "disagreement");
+  const concluded = new Map(conclusions.filter(it => byId.has(it.entry_id)).map(it => [rootOf(byId.get(it.entry_id)).id, it]));
   for (const entry of entries) {
     const root = rootOf(entry);
-    if ((NOTED[root.kind] || opened.has(root.id)) && about.has(root.id)) threads.set(root.id, [...(threads.get(root.id) || []), entry]);
+    if ((concluded.has(root.id) || NOTED[root.kind] || opened.has(root.id)) && about.has(root.id)) threads.set(root.id, [...(threads.get(root.id) || []), entry]);
   }
   // Closing a question is a post of its own, on the thread or beside it, and
   // says how it ended: resolved, escalated or withdrawn.
@@ -257,6 +284,8 @@ export function notesOf(number, entries, disagreements = [], unsent = []) {
     const replies = posts.filter(entry => entry.id !== id);
     if (end && !replies.includes(end)) replies.push(end);
     replies.sort((left, right) => Date.parse(left.created_at) - Date.parse(right.created_at));
-    return { id, kind: opened.get(id) ?? (end ? end.discussion.ending : NOTED[root.kind]), title: text(root.title), ...said(root), replies: replies.map(said) };
+    // A disagreement that nobody ended is said first.
+    const unsettled = opened.get(id) !== "settled" ? opened.get(id) : null, conclusion = concluded.get(id);
+    return { id, kind: unsettled ?? (conclusion && CONCLUDED[conclusion.state]) ?? opened.get(id) ?? (end ? end.discussion.ending : NOTED[root.kind]), title: text(root.title), ...said(root), checks: conclusion ? confirmation(conclusion) : [], replies: replies.map(said) };
   });
 }

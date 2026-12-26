@@ -2,7 +2,7 @@
 id: project-tab-management
 title: プロジェクトタブ管理 — マルチプロジェクト・タブ切替・最近のプロジェクト
 area: gui
-version: 5
+version: 6
 revision: 1
 status: current
 depends_on: []
@@ -57,7 +57,7 @@ supersedes_issues:
 ### US-4: 最近のプロジェクトを再オープンできる (P1) -- done
 
 1. Given: tab が 0 個で project picker が表示されている / When: recent project をクリックする / Then: 該当 path のプロジェクトが新しい tab として開く。
-2. Given: recent projects が 13 件以上ある / When: 新しい project を記録する / Then: 一覧は最新 12 件に切り詰められる。
+2. Given: recent projects が 200 件ある / When: 新しい project を記録する / Then: 一番古い 1 件だけが外れ、200 件が残る。
 
 ### US-5: project tab で処理中 Agent の有無を把握できる (P1)
 
@@ -140,7 +140,7 @@ Project tab close は影響範囲が大きいため、running Agent の有無に
 - **FR-004**: `OpenProjectDialog` / `ReopenRecentProject` で project tab を開く。既存 tab と同一 path の場合は新規作成せず既存 tab にフォーカスする。（廃止済み：設計正本 #7007 項目 1 の決定「アプリ内タブは採用しない」により、この行のうち「アプリ内タブ」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-005**: `SelectProjectTab` は active tab を切り替え、別 tab の Launch Wizard を閉じる。（廃止済み：設計正本 #7007 項目 1 の決定「アプリ内タブは採用しない」により、この行のうち「アプリ内タブ」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **FR-006**: `CloseProjectTab` は tab と紐づく window runtime を停止し、隣接 tab へのフォールバックまたは project picker 表示を行う。
-- **FR-007**: recent projects は最大 12 件を保持し、新規追加時に重複を除去して先頭に挿入する。
+- **FR-007**: recent projects は最大 200 件を保持し（閉じたプロジェクトは、ここからだけ一覧と検索に出るため）、新規追加時に重複を除去して先頭に挿入する。
 - **FR-008**: 起動時は `session.json` を読み込んだ後、各 tab の workspace を #2020 の `load_restored_workspace_state(project_root)` でロードする。
 - **FR-009**: 旧 `PersistedAppState` または旧単一 `PersistedWorkspaceState` を含む `~/.gwt/poc/terminal/workspace.json` は、起動時 migration で `session.json` と project-scoped `workspace.json` に分割する。
 - **FR-010**: `AppStateView` は `tabs`, `active_tab_id`, `recent_projects` を保持し、frontend protocol の surface は維持する。
@@ -230,3 +230,4 @@ PersistedSessionState
 - v3 r1（2026-12-25、#8153）：最近のプロジェクトから外す条件（FR-027・AC-017）を定めた。
 - v4 r1（2026-12-26、#7007）：意味変更。フォルダーが動いた・消えたプロジェクトで、理由と次にすることを出すようにした（FR-028〜FR-030、AC-018〜AC-020）。同じ日に作った 2 つの形を 1 つにまとめた。
 - v5 r1（2026-12-26、#7007）：意味変更。`Cmd+O` / `Ctrl+O` は、プロジェクトを足す 1 つの画面へ進む（FR-025・AC-016。中身は specs/gui/first-run-setup.md FR-044）。
+- v6 r1（2026-12-26、#7007）：意味変更。閉じたプロジェクトが13件目から一覧と検索に出なくなっていたので、残す数を 200 件にした（FR-007）。

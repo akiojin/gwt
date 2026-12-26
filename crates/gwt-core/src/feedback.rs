@@ -682,6 +682,35 @@ pub struct FeedbackStore {
     root: PathBuf,
 }
 
+/// What became of a report that was sent, as GitHub said it when it was last
+/// asked (SPEC bug-report-sheet FR-017).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeedbackOutcome {
+    pub stage: FeedbackStage,
+    /// The Issue the developers work on for this report.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<u64>,
+    /// The version that a change for this report went into.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    pub checked_at: UtcTimestamp,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FeedbackStage {
+    /// Nobody has taken it up yet.
+    Open,
+    /// The developers have a task for it.
+    Working,
+    /// That task is done, and no release holds it yet.
+    Finished,
+    /// A published version holds a change for it.
+    Released,
+    /// It was closed, and no release was recorded on it.
+    Closed,
+}
+
 pub enum StoredFeedback {
     Manual(Box<FeedbackRecord>),
     Auto(AutoFeedbackRecord),
@@ -1291,6 +1320,31 @@ impl FeedbackStore {
         entries.sort_by_key(|entry| std::cmp::Reverse(entry.created_at()));
         entries.truncate(limit);
         Ok(entries)
+    }
+
+    fn outcomes_path(&self) -> PathBuf {
+        self.root.join("outcomes.json")
+    }
+
+    /// By report. Kept beside the receipts, which stay as they were sent.
+    pub fn outcomes(&self) -> io::Result<std::collections::BTreeMap<String, FeedbackOutcome>> {
+        match fs::read(self.outcomes_path()) {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Default::default()),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub fn save_outcome(&self, id: &str, outcome: FeedbackOutcome) -> io::Result<()> {
+        self.path(id)?;
+        let lock = self.open_lock("outcomes")?;
+        lock.lock_exclusive()?;
+        let mut outcomes = self.outcomes()?;
+        outcomes.insert(id.to_owned(), outcome);
+        durable_write(
+            &self.outcomes_path(),
+            &serde_json::to_vec_pretty(&outcomes)?,
+        )
     }
 
     pub fn try_sender_lock(&self, id: &str) -> io::Result<File> {

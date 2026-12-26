@@ -136,7 +136,7 @@ function Consumption({ data }) {
         {[["Today", data.today], ["Week", data.this_week]].flatMap(([label, values]) => [
           <span key={label} className="op-usage-cgrid__rowh">{label}</span>,
           ...["input", "output", "cached"].map(field => (
-            <span key={label + field} className="op-usage-cgrid__num">{usageFmtTokens(values?.[field] || 0)}</span>
+            <span key={label + field} className="op-usage-cgrid__num">{usageFmtTokens(values?.[field] || 0)}{data.partial ? "+" : ""}</span>
           )),
         ])}
       </div>

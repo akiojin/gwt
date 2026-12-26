@@ -116,7 +116,7 @@ export function createProjectIndexSearchSurface({
   //
   // The events of a rebuild, and a failed repair, carry no table. The table
   // read before stays, and only the rebuilt cell changes (FR-013).
-  function setIndexStatus(projectRoot, status) {
+  function setIndexStatus(projectRoot, status, missingTools = null) {
     if (!projectRoot) {
       return;
     }
@@ -126,6 +126,7 @@ export function createProjectIndexSearchSurface({
       const bare = Object.keys(scopes).length === 0 && ["repairing", "error"].includes(status?.state);
       const next = {
         state: status?.state || "",
+        missing_tools: missingTools || null,
         detail: status?.detail || "",
         repair_started_at: status?.repair_started_at || null,
         progress: status?.progress || null,
@@ -453,7 +454,8 @@ export function createProjectIndexSearchSurface({
       count: cell?.document_count ?? 0,
       // Without a status, the search itself answers which scopes it could read.
       searchable: healthy || !cell,
-      buildable: !isFileScope(scope.id) || Boolean(hash),
+      // While the tools are installed, a build would only wait for them.
+      buildable: (!status?.missing_tools || Boolean(status.missing_tools.failure)) && (!isFileScope(scope.id) || Boolean(hash)),
       failure: rebuild === "failed" ? status.rebuildErrors?.[key] || "" : "",
       hits: response.answered && !response.searching && state.selectedScopes.has(scope.id)
         && !response.unavailable.includes(scope.id)
@@ -492,6 +494,7 @@ export function createProjectIndexSearchSurface({
       expanded: state.expandedResultIndex,
       move: state.move,
       recent: searched ? [] : recentSearches(),
+      missingTools: status?.missing_tools || null,
       index: {
         known: summary.available, checking, ready: summary.scopeReadyCount, total: summary.scopeTotal,
         progress: status?.state === "repairing" && status.progress?.scopes_total > 1
@@ -747,5 +750,7 @@ export function createProjectIndexSearchSurface({
     indexSearchStateMap,
     pendingIndexOpenTargetsByPreset,
     getIndexStatus,
+    openIndexResultTarget,
+    indexResultOpens: resultOpens,
   };
 }

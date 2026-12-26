@@ -595,6 +595,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
         "SaveGitIdentity",
         "Set the name and email Git records in gwt's settings, under General.",
     ),
+    (
+        "SaveStartNote",
+        "Write the note on the task's screen in gwt, under Note for the agent. What the PM wants the agent to know goes into the Issue.",
+    ),
     ("SignInPoolAccount", SIGN_IN),
     (
         "StandingInstructions",

@@ -81,6 +81,7 @@
   font-size: var(--type-xs);
 }
 .task-talk__glance .text-button { max-width: 100%; overflow: hidden; font-size: inherit; text-overflow: ellipsis; white-space: nowrap; }
+.task-talk__checks { margin: var(--space-1) 0 0; padding: 0; color: var(--color-text-muted); font-size: var(--type-xs); list-style: none; }
 .task-talk__stalled { flex: none; margin: 0; padding: var(--space-2) var(--space-4); border-bottom: 1px solid var(--color-border); color: var(--color-state-blocked); overflow-wrap: anywhere; }
 .task-talk__progress { display: grid; flex: none; gap: var(--space-0-5); margin: 0; padding: var(--space-2) var(--space-4); border-bottom: 1px solid var(--color-border); font-size: var(--type-sm); }
 .task-talk__progress > div { display: grid; grid-template-columns: 3rem minmax(0, 1fr); gap: var(--space-2); }

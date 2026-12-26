@@ -150,6 +150,7 @@ pub mod spec_assignments;
 pub mod spec_tasks;
 pub mod spotlight;
 pub mod standing_instructions;
+pub mod start_note;
 pub mod start_work;
 pub mod system_settings;
 pub mod task_registration;
@@ -309,11 +310,12 @@ pub use protocol::{
     ManagedHookSlowHandlerView, OwnChecksView, PmAgentOption, ProfileEntryView,
     ProfileEnvEntryView, ProfileSnapshotView, ProjectAutonomyView, ProjectFolderState,
     ProjectFolderView, ProjectTabView, RecentProjectView, RunningAgentSummary, SideNextView,
-    SidePmState, SideProjectView, SideTaskState, SideTaskView, TaskDisagreement, UiTraceEntry,
-    UiTracePayload, WorkAgentView, WorkEventView, WorkItemView, WorkspaceExecutionContainerView,
-    WorkspaceExecutionDiagnosisView, WorkspaceHistoryAgentView, WorkspaceHistoryEventView,
-    WorkspaceHistorySessionView, WorkspaceHistoryView, WorkspaceJournalEntryView,
-    WorkspaceResumeSource, WorkspaceStateNoticeKind, WorkspaceStateNoticeView, WorkspaceView,
+    SidePmState, SideProjectView, SideTaskState, SideTaskView, TaskConclusion, TaskDisagreement,
+    UiTraceEntry, UiTracePayload, WorkAgentView, WorkEventView, WorkItemView,
+    WorkspaceExecutionContainerView, WorkspaceExecutionDiagnosisView, WorkspaceHistoryAgentView,
+    WorkspaceHistoryEventView, WorkspaceHistorySessionView, WorkspaceHistoryView,
+    WorkspaceJournalEntryView, WorkspaceResumeSource, WorkspaceStateNoticeKind,
+    WorkspaceStateNoticeView, WorkspaceView,
 };
 pub use scheduler::{
     acknowledge_autonomous_handoff_user_prompt_submit_from_prefs, append_scheduler_delivery_notes,

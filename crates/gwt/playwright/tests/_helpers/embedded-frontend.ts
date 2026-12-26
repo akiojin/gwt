@@ -28,6 +28,7 @@ const ROOT_MODULES = new Set([
   "pm-chat.js",
   // Monitor: why work does not start, and addresses in terminal output.
   "monitor-issues.js",
+  "start-notes.js",
   "terminal-links.js",
   "terminal-widths.js",
   // Issue #7648 — Execution environments island host imported by app.js.
@@ -43,6 +44,7 @@ const ROOT_MODULES = new Set([
   "task-answers.js",
   "composer-files.js",
   "side-list.js",
+  "screen-history.js",
   "project-picture.js",
   "project-list-now.js",
   "all-notices.js",

@@ -78,6 +78,7 @@ impl LaunchWizardState {
             agent_update: None,
             branch_name: String::new(),
             initial_prompt: String::new(),
+            start_note: String::new(),
             completion: None,
             error: None,
             model_fallback_notice: None,

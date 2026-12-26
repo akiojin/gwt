@@ -471,6 +471,10 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
             FrontendUserActionLog::new("reply_to_task_note", "workspace")
                 .target(issue_number.to_string())
         }
+        FrontendEvent::SaveStartNote { issue_number, .. } => {
+            FrontendUserActionLog::new("save_start_note", "workspace")
+                .target(issue_number.to_string())
+        }
         FrontendEvent::ReportMergedCheck {
             issue_number,
             works,
@@ -743,6 +747,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
                 BugReportRequest::Show { .. } => "show",
                 BugReportRequest::Resend { .. } => "resend",
                 BugReportRequest::Check { .. } => "check",
+                BugReportRequest::Follow { .. } => "follow",
             })
         }
         FrontendEvent::GetHookDoctor { repair, .. } => {
@@ -1062,6 +1067,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         | FrontendEvent::LoadSessionHistory { .. }
         | FrontendEvent::LoadSessionWork { .. }
         | FrontendEvent::LoadTaskNotes { .. }
+        | FrontendEvent::LoadStartNote { .. }
         | FrontendEvent::LoadMergedChecks { .. }
         | FrontendEvent::LoadDecisionCounts { .. }
         | FrontendEvent::LoadPmOverview { .. }

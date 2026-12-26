@@ -1758,6 +1758,10 @@ drive them.
   the agent why on the Board as well; a fresh declaration from it
   supersedes the invalidation.
 
+- `board.show` with `params.discussion` set to true and `params.owner` lists
+  what the agents of an Issue concluded together. Only `agreed` was checked
+  by another agent. Report an `alone` one as what one agent says, and a
+  `disputed` one as undecided.
 - `board.show` with `params.all` set to true returns the project-wide
   Board, where agents post their own milestones, blockers, and handoffs.
   Read it before you read scrollback: it is the surface agents write for

@@ -23,13 +23,13 @@ test("project attention summarizes current Workspaces once and retires stale rea
   ]) });
   const previous = model.read().projection.attentionSummary;
   assert.deepEqual(previous, { count: 1, items: [{ id: "w", label: "Ship change", reason: "Await token" }],
-    summary: "Workspaces needing attention 1\nShip change: Await token" });
+    summary: "Work needing attention 1\nShip change: Await token" });
   assert.equal(Object.isFrozen(previous.items[0]), true);
   receive({ kind: "active_work_projection_patch", projection: snapshot([{ ...work, next_action: "Await review" }]) });
   assert.match(model.read().projection.attentionSummary.summary, /Ship change: Await review/);
   assert.equal(previous.items[0].reason, "Await token", "prior summaries remain immutable");
   receive({ kind: "active_work_projection_patch", projection: snapshot([]) });
-  assert.deepEqual(model.read().projection.attentionSummary, { count: 0, items: [], summary: "Workspaces needing attention 0" },
+  assert.deepEqual(model.read().projection.attentionSummary, { count: 0, items: [], summary: "Work needing attention 0" },
     "an empty current membership never resurrects retained history");
   receive({ kind: "active_work_projection_patch", projection: { id: "project" } });
   assert.deepEqual(model.read().projection.attentionSummary, { count: null, items: [], summary: "" },
@@ -435,8 +435,8 @@ test("Workspace Overview keeps unassigned agents in an explicit queue outside Wo
 
   const queue = fixture.body.querySelector(".workspace-agent-queue");
   assert.ok(queue, "unassigned agents should have a dedicated queue");
-  assert.match(queue.textContent, /Unassigned Agents/);
-  assert.match(queue.textContent, /No Workspace selected/);
+  assert.match(queue.textContent, /Agents without a task or branch/);
+  assert.doesNotMatch(queue.textContent, /Workspace/);
   assert.match(queue.textContent, /Codex/);
   assert.equal(
     queue.querySelectorAll(".workspace-overview-agent-row").length,
@@ -507,11 +507,11 @@ test("Workspace Overview renders Active Works from active_works and keeps Unassi
 
   surface.renderInto(fixture.body, fixture.windowData.id);
 
-  assert.match(fixture.body.textContent, /Other/);
-  assert.match(fixture.body.textContent, /Unassigned Agents/);
+  assert.match(fixture.body.textContent, /Work without a task/);
+  assert.match(fixture.body.textContent, /Agents without a task or branch/);
   assert.match(
     fixture.body.querySelector(".issue-other-summary").textContent,
-    /Other \(2\)/,
+    /Work without a task \(2\)/,
   );
   const rows = Array.from(
     fixture.body.querySelectorAll(".workspace-overview-row[data-workspace-id]"),
@@ -525,7 +525,7 @@ test("Workspace Overview renders Active Works from active_works and keeps Unassi
   const queue = fixture.body.querySelector(".workspace-agent-queue");
   assert.ok(queue);
   assert.equal(queue.querySelectorAll(".workspace-overview-agent-row").length, 1);
-  assert.match(queue.textContent, /No Workspace selected/);
+  assert.doesNotMatch(queue.textContent, /Workspace/);
 });
 
 test("Workspace Overview does not leak projection progress summary into other Active Works", () => {
@@ -567,7 +567,7 @@ test("Workspace Overview does not leak projection progress summary into other Ac
     .click();
 
   detailText = detail.textContent.replace(/\s+/g, " ");
-  assert.match(detailText, /No progress summary yet/);
+  assert.match(detailText, /Nothing is told about it yet/);
   assert.doesNotMatch(detailText, /Projection-only progress/);
   assert.doesNotMatch(detailText, /Parser-specific progress summary/);
 });
@@ -587,18 +587,15 @@ test("Workspace detail renders structured body sections without preformatted dum
     (node) => node.textContent,
   );
   // SPEC-3075: the Work purpose is the detail heading (not a body section), so
-  // the body leads with the accumulated progress summary, then separates the
-  // current state, related sessions, linked work, lifecycle, and execution
-  // context instead of one conflated "Summary".
+  // the body leads with what can be done with the work: go on, finish, discard.
+  // What it says of itself follows, and gwt's own records stand folded last.
   assert.deepEqual(sectionTitles, [
-    "Progress Summary",
-    "Current State",
+    "Work",
+    "Where it stands",
     "Branch",
-    "Worktree",
-    "Agents & Sessions",
-    "Linked Work",
-    "Lifecycle",
-    "Context",
+    "Folder",
+    "Linked to",
+    "History",
   ]);
 
   // The heading carries the Work purpose ("what work was running"), not the
@@ -620,6 +617,38 @@ test("Workspace detail renders structured body sections without preformatted dum
 // Issue #3697 AC-7: the Work event producer now carries pr_number / pr_url /
 // pr_state, but Linked Work printed the number as plain text and dropped the
 // URL, so the PR the Work is linked to was not reachable from the detail pane.
+test("gwt's own records stand folded below, and say when something needs a look", () => {
+  const detailOf = change => {
+    const fixture = createFixture(), projection = sampleProjection();
+    change?.(projection);
+    createSurface(fixture, projection).renderInto(fixture.body, fixture.windowData.id);
+    return fixture.body.querySelector(".workspace-overview-detail-pane");
+  };
+  const quiet = detailOf().querySelector('details[data-section="records"]');
+  assert.equal(quiet.hasAttribute("open"), false);
+  assert.equal(quiet.querySelector("summary").textContent, "gwt's records of this work");
+  const degraded = detailOf(projection => {
+    const health = { status: "degraded", slow_handlers: [{ handler: "forward", event: "PreToolUse", duration_ms: 900 }] };
+    projection.managed_hook_health = health;
+    projection.works[0].managed_hook_health = health;
+  });
+  const records = degraded.querySelector('details[data-section="records"]');
+  assert.match(records.querySelector("summary").textContent, /something needs a look/);
+  assert.ok(records.querySelector('[data-section="managed-hooks"]'));
+  // What can be done stands above everything gwt keeps for itself.
+  const go = degraded.querySelector(".workspace-detail-work-list");
+  assert.ok(go && !records.contains(go));
+  const order = [...degraded.querySelectorAll(".workspace-detail-work-list, details")];
+  assert.ok(order.indexOf(go) < order.indexOf(records), "the actions come first");
+});
+
+test("no text of the list says Workspace", () => {
+  const fixture = createFixture();
+  createSurface(fixture, sampleProjection()).renderInto(fixture.body, fixture.windowData.id);
+  const own = [...fixture.body.querySelectorAll("button, h3, summary, dt, .workspace-overview-empty, .workspace-overview-section-label")];
+  for (const node of own) assert.doesNotMatch(`${node.textContent} ${node.title} ${node.getAttribute("aria-label") ?? ""}`, /Workspace|Launch Agent|Clean Up/);
+});
+
 test("Linked Work links the PR through the shared PR renderer", () => {
   const fixture = createFixture();
   const surface = createSurface(fixture, sampleProjection());
@@ -633,7 +662,7 @@ test("Linked Work links the PR through the shared PR renderer", () => {
   ).find(
     (section) =>
       section.querySelector(".workspace-detail-section-title")?.textContent ===
-      "Linked Work",
+      "Linked to",
   );
   assert.ok(linkedWork, "expected a Linked Work section");
 
@@ -665,7 +694,7 @@ test("Linked Work falls back to plain PR text when the projection has no PR url"
   ).find(
     (section) =>
       section.querySelector(".workspace-detail-section-title")?.textContent ===
-      "Linked Work",
+      "Linked to",
   );
   assert.ok(linkedWork);
   assert.equal(linkedWork.querySelector("a.workspace-pr-link"), null);
@@ -838,7 +867,7 @@ test("a Work's messages open in the Logs", () => {
     fixture.body.querySelectorAll(".workspace-detail-section"),
   ).find(
     (section) => section.querySelector(".workspace-detail-section-title")?.textContent
-      === "Lifecycle",
+      === "History",
   );
   assert.ok(lifecycle, "lifecycle section must remain available");
   assert.doesNotMatch(
@@ -1119,7 +1148,7 @@ test("Work without Session history keeps one Continue work action and renders on
   assert.equal(group.querySelectorAll(".workspace-detail-session-guidance").length, 1);
   assert.equal(
     group.querySelector(".workspace-detail-session-guidance").textContent,
-    "No previous session to open. Continue work can start a new one.",
+    "No previous session to open. \"Continue work\" starts a new one.",
   );
 });
 
@@ -1553,7 +1582,7 @@ test("Merged Workspace without a cleanup candidate does not claim it is safe to 
   );
   const bulk = fixture.body.querySelector("[data-action='cleanup-merged-workspaces']");
   assert.ok(bulk, "header cleanup control remains visible");
-  assert.match(bulk.textContent, /Clean Up Ready \(0\)/);
+  assert.match(bulk.textContent, /Clean up what is finished \(0\)/);
   assert.equal(bulk.disabled, true);
 });
 
@@ -2547,7 +2576,7 @@ test("merged Workspace without cleanup candidate does not offer Clean Up", () =>
   surface.renderInto(fixture.body, fixture.windowData.id);
 
   const cleanup = [...fixture.body.querySelectorAll(".workspace-detail-actions button")]
-    .find((button) => button.textContent.trim() === "Clean Up");
+    .find((button) => button.textContent.trim() === "Clean up");
   assert.equal(cleanup, undefined);
   assert.equal(cleanupCalls.length, 0);
 });
@@ -2733,7 +2762,7 @@ test("list header offers bulk Clean Up Ready for enabled cleanup Workspaces", ()
 
   const bulk = fixture.body.querySelector('[data-action="cleanup-merged-workspaces"]');
   assert.ok(bulk, "bulk Clean Up Ready control must exist");
-  assert.match(bulk.textContent, /Clean Up Ready \(2\)/);
+  assert.match(bulk.textContent, /Clean up what is finished \(2\)/);
   bulk.click();
   assert.equal(cleanupCalls.length, 1);
   const branches = cleanupCalls[0].map((candidate) => candidate.branch).sort();
@@ -2790,11 +2819,11 @@ test("list header keeps bulk Clean Up Ready visible but disabled without cleanup
 
   const bulk = fixture.body.querySelector('[data-action="cleanup-merged-workspaces"]');
   assert.ok(bulk, "bulk Clean Up Ready control must stay visible even at 0");
-  assert.match(bulk.textContent, /Clean Up Ready \(0\)/);
+  assert.match(bulk.textContent, /Clean up what is finished \(0\)/);
   assert.equal(bulk.disabled, true, "bulk cleanup is disabled when there are no targets");
   assert.equal(
     bulk.title,
-    "No cleanup-ready Workspaces",
+    "Nothing here can be cleaned up now",
     "disabled cleanup explains that no targets are available",
   );
   bulk.click();
@@ -2958,7 +2987,7 @@ test("eligible remote branches render as unified Workspace rows tagged Remote", 
   // are a separate count, so "N Workspaces" never conflates the two.
   assert.equal(
     fixture.body.querySelector(".issue-other-summary").textContent,
-    "Other (3)",
+    "Work without a task (3)",
   );
 
   const remoteRow = fixture.body.querySelector(
@@ -3608,7 +3637,7 @@ test("Other is collapsed and admits only authoritative non-Issue rows", () => {
   const group = fixture.body.querySelector("details.issue-other-group");
   assert.ok(group);
   assert.equal(group.hasAttribute("open"), false);
-  assert.match(group.querySelector("summary").textContent, /Other/);
+  assert.match(group.querySelector("summary").textContent, /Work without a task/);
   assert.deepEqual(rowIdsInList(fixture), ["other"]);
   assert.equal(group.querySelector("[data-workspace-filter]"), null);
   group.setAttribute("open", "");
@@ -3632,7 +3661,7 @@ test("Other remote rows deduplicate Issue-linked branches and use the Issue lane
   assert.deepEqual(rowIdsInList(fixture), ["remote-start:feature/remote", "local"]);
   surface.renderInto(fixture.body, fixture.windowData.id, { laneFilter: "remote" });
   assert.deepEqual(rowIdsInList(fixture), ["remote-start:feature/remote"]);
-  assert.equal(fixture.body.querySelector(".issue-other-summary").textContent, "Other (1)");
+  assert.equal(fixture.body.querySelector(".issue-other-summary").textContent, "Work without a task (1)");
 });
 
 

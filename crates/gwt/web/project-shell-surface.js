@@ -212,7 +212,7 @@ export function createProjectShellSurface({
       // Recent projects are read only while they show.
       function renderProjectPicker(activeTab = activeProjectTab()) {
         const shown = !activeTab, error = getProjectError() || "";
-        const recent = shown ? (getAppState()?.recent_projects || []).map(({ title, kind, path }) => ({ title, kind, path })) : null;
+        const recent = shown ? (getAppState()?.recent_projects || []).slice(0, 12).map(({ title, kind, path }) => ({ title, kind, path })) : null;
         entryModel.update(current => {
           const same = !recent || (recent.length === current.recent.length
             && recent.every((project, index) => Object.keys(project).every(key => project[key] === current.recent[index][key])));

@@ -63,7 +63,7 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
     // A read that failed takes nothing away from what stands there.
     const before = notes.number === number ? notes : nothing(number), asked = event.question, entries = event.entries || [];
     const question = asked ? { ...questionFrom(asked), ...(before.question?.id === asked.id && answering(before.question)) } : event.error ? before.question : null;
-    notes = { number, list: event.error && !entries.length ? before.list : notesOf(number, entries, event.disagreements, event.unsent), question: question?.id === answered ? null : question, said: question && question.id !== answered ? null : before.said };
+    notes = { number, list: event.error && !entries.length ? before.list : notesOf(number, entries, event), question: question?.id === answered ? null : question, said: question && question.id !== answered ? null : before.said };
     draw();
     if (changed) readNotes();
     return true;
@@ -172,6 +172,11 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
       const loneWindow = number === null ? windowId : null;
       place.update(state => ({ ...state, number, loneWindow,
         title: title || (number === state.number && loneWindow === state.loneWindow ? state.title : "") }));
+    },
+    // The task in view, as `open` takes it.
+    shown() {
+      const { number, loneWindow, title } = place.read();
+      return { issue: number, lone: loneWindow, title };
     },
     // `host` is where the screen stands, or null once another one takes its
     // place. A screen that left holds no terminal; what was written is kept.

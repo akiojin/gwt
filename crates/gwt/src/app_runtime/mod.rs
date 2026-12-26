@@ -1268,6 +1268,7 @@ pub(crate) mod pm;
 mod pm_chat;
 mod profile;
 pub(crate) mod project_execution_policy;
+mod start_note;
 
 /// Work can start only with a launch list. A project that never saved one gets
 /// this computer's accounts, without asking anything.
@@ -12284,6 +12285,8 @@ impl AppRuntime {
             | FrontendEvent::LoadSessionWork { .. }
             | FrontendEvent::LoadTaskNotes { .. }
             | FrontendEvent::ReplyToTaskNote { .. }
+            | FrontendEvent::LoadStartNote { .. }
+            | FrontendEvent::SaveStartNote { .. }
             | FrontendEvent::LoadMergedChecks { .. }
             | FrontendEvent::ReportMergedCheck { .. }
             | FrontendEvent::StageSessionFiles { .. }
@@ -13849,6 +13852,15 @@ impl AppRuntime {
                 note_id,
                 text,
             ),
+            FrontendEvent::LoadStartNote {
+                request_id,
+                issue_number,
+            } => self.start_note_events(context, client_id, request_id, issue_number, None),
+            FrontendEvent::SaveStartNote {
+                request_id,
+                issue_number,
+                text,
+            } => self.start_note_events(context, client_id, request_id, issue_number, Some(text)),
             FrontendEvent::LoadMergedChecks {
                 request_id,
                 issue_number,
