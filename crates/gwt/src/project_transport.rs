@@ -2031,7 +2031,8 @@ async fn hook_live_handler(
     let source_event = match event.source_event.as_deref() {
         Some(
             source @ ("SessionStart" | "UserPromptSubmit" | "PreToolUse" | "PostToolUse" | "Stop"
-            | "SubagentStart" | "SubagentStop" | "Notification" | "PermissionRequest"),
+            | "StopFailure" | "SubagentStart" | "SubagentStop" | "Notification"
+            | "PermissionRequest"),
         ) => source,
         None => "none",
         _ => "other",

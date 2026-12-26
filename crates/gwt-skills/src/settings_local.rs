@@ -73,6 +73,10 @@ const MANAGED_EVENT_ORDER: &[&str] = &[
 /// of its own and sends no `PostToolUse` for it. gwt takes it as the end of the
 /// call: a call that never ends keeps an idle pane marked as working.
 const CLAUDE_FAILED_TOOL_EVENT: &str = "PostToolUseFailure";
+/// Claude Code ends a turn that hit the usage limit with this event instead of
+/// `Stop`. gwt asks for that one cause only.
+const CLAUDE_FAILED_TURN_EVENT: &str = "StopFailure";
+const CLAUDE_USAGE_LIMIT_CAUSE: &str = "rate_limit";
 pub const CODEX_HOOKS_PATH: &str = ".codex/hooks.json";
 pub const CLAUDE_SETTINGS_PATH: &str = ".claude/settings.local.json";
 static ATOMIC_WRITE_NONCE: AtomicU64 = AtomicU64::new(0);
@@ -742,7 +746,7 @@ fn claude_events() -> impl Iterator<Item = &'static str> {
     MANAGED_EVENT_ORDER
         .iter()
         .copied()
-        .chain([CLAUDE_FAILED_TOOL_EVENT])
+        .chain([CLAUDE_FAILED_TOOL_EVENT, CLAUDE_FAILED_TURN_EVENT])
 }
 
 fn managed_hooks(shell: HookShell, bin: &str) -> Map<String, Value> {
@@ -757,8 +761,12 @@ fn managed_hooks(shell: HookShell, bin: &str) -> Map<String, Value> {
 }
 
 fn event_hook(event: &str, shell: HookShell, bin: &str) -> Value {
+    let matcher = match event {
+        CLAUDE_FAILED_TURN_EVENT => CLAUDE_USAGE_LIMIT_CAUSE,
+        _ => "*",
+    };
     json!({
-        "matcher": "*",
+        "matcher": matcher,
         "hooks": [
             {
                 "command": event_hook_command_with_bin(bin, dispatched_event(event), shell),
@@ -2241,6 +2249,31 @@ mod tests {
         generate_codex_hooks(dir.path()).unwrap();
         let codex = fs::read_to_string(dir.path().join(CODEX_HOOKS_PATH)).unwrap();
         assert!(!codex.contains(CLAUDE_FAILED_TOOL_EVENT));
+    }
+
+    /// Without it gwt only has the words on the screen, and waits two minutes
+    /// before it believes them.
+    #[test]
+    fn claude_reports_a_turn_that_hit_the_usage_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        for _ in 0..2 {
+            generate_settings_local(dir.path()).unwrap();
+            let value: Value = serde_json::from_str(
+                &fs::read_to_string(dir.path().join(CLAUDE_SETTINGS_PATH)).unwrap(),
+            )
+            .unwrap();
+            let entries = value["hooks"]["StopFailure"].as_array().unwrap();
+            assert_eq!(entries.len(), 1, "{entries:?}");
+            assert_eq!(entries[0]["matcher"], "rate_limit");
+            assert!(entries[0]["hooks"][0]["command"]
+                .as_str()
+                .unwrap()
+                .contains(" hook event StopFailure"));
+        }
+
+        generate_codex_hooks(dir.path()).unwrap();
+        let codex = fs::read_to_string(dir.path().join(CODEX_HOOKS_PATH)).unwrap();
+        assert!(!codex.contains(CLAUDE_FAILED_TURN_EVENT));
     }
 
     #[test]
