@@ -21946,12 +21946,24 @@ impl SchedulerState {
         // one review.
         if record.review_passed.is_none() {
             if let Some(root) = self.wait_project_root() {
-                if let Err(error) = crate::design_catalog::results::record(
-                    root,
-                    &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
-                    passed,
-                    verdict_raw,
-                ) {
+                let at = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
+                let counted =
+                    crate::design_catalog::results::record(root, &at, passed, verdict_raw)
+                        .map_err(|error| error.to_string())
+                        .and_then(|()| {
+                            if !passed {
+                                return Ok(());
+                            }
+                            let items = crate::design_catalog::defect_items(root, issue_number)?;
+                            crate::design_catalog::results::record_defect(
+                                root,
+                                &at,
+                                issue_number,
+                                items,
+                            )
+                            .map_err(|error| error.to_string())
+                        });
+                if let Err(error) = counted {
                     tracing::warn!(issue_number, %error, "the review was not counted");
                 }
             }
