@@ -20,6 +20,7 @@ pub mod error;
 pub mod error_ledger;
 pub mod fd_limit;
 pub mod feedback;
+pub mod file_version;
 pub mod github_budget;
 pub mod github_conditional;
 pub mod github_identity;

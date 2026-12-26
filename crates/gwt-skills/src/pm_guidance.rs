@@ -1501,7 +1501,9 @@ body cannot hold `plan` / `tasks` sections.
   change something: the level, the reasoning, the scope or the cause.
 - When the acceptance criteria of a running Issue change, gwt tells its agent
   once and the row carries `criteria_change` with the ids that were added,
-  reworded or removed. Nothing stops. If the running work no longer fits, or the
+  reworded or removed. `told_at` says when the agent got the notice, and
+  `read_at` when it read the Issue with the new criteria. While there is no
+  `read_at`, do not take it that the agent knows. Nothing stops. If the running work no longer fits, or the
   change was a mistake, decide it now: correct the Issue, or stop the work. The
   change costs one more review before the merge.
 - Use `scheduler.priority.move` to set an Issue's order, including before it
@@ -1567,6 +1569,8 @@ body cannot hold `plan` / `tasks` sections.
   Omitting the guard retains legacy behavior; an explicit `[]` matches only an
   empty saved queue and `null` is invalid. This value comparison does not detect
   ABA history, urgent metadata, priority-only changes or other configuration changes.
+  `scheduler.queue.remove` answers per `host` under `results`: `removed`, and
+  `not_queued` for numbers that did not wait there.
 - `scheduler.status` names in `queued_under_other_names` the Issues that wait
   under another computer name; they never start here. A renamed computer leaves
   its queue under the old name. Ask the user whether that name was this
@@ -3224,7 +3228,9 @@ own authority.
   cycle (search first, as for any Issue) and name it in the handoff. An
   operation gap is a product defect, not a standing owner chore.
 - For a stalled Monitor queue, read `stall_reason` and `gui_action` from
-  `scheduler.status`, and hand over only the named `gui_action`.
+  `scheduler.status`, and hand over only the named `gui_action`. Under
+  `queue_empty`, `not_ready_count` counts the Issues that lack something; their
+  rows name it.
 
 ## Issue proposals from agents
 
