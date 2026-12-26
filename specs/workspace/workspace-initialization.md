@@ -3,7 +3,7 @@ id: workspace-initialization
 title: ワークスペース初期化 — Clone ウィザード・リポジトリ検出・Bare 自動修復・Normal→Bare 移行・main 保護
 area: workspace
 version: 3
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
@@ -209,7 +209,7 @@ Migration must not require users to keep a default `develop`／`main` worktree a
 - **FR-041**: GitHub clone は Normal shallow checkout ではなく、SPEC-1934 正規 layout の Nested Bare Workspace Home（`<repo>.git/` + `.gwt/project.toml`）を直接作成する。Clone Project は local `main`／`develop` worktree を作成してはならない。（2026-05-13 Update）
 - **FR-042**: Clone Project は remote `develop` branch を必ず ensure する。remote に `develop` が無い場合は remote default branch から `develop` を自動作成し、作成に失敗した場合は clone を error として中止する。（2026-05-13 Update）（2026-12-24 の決定で置き換え：develop が無い remote に、聞かずに develop を作らない。後継は FR-060〜FR-063。削除せず明記して残す）
 - **FR-043**: Clone flow は progress／done／error backend events を WebView に送信し、done 時に `open_project_path_events(<parent>/<repo>)` 相当の project activation を実行する。（2026-05-13 Update）
-- **FR-044**: Clone flow は既存 target directory を上書きしない。途中失敗時は作成途中の empty/partial target を best-effort cleanup し、cleanup できない場合は手動削除可能な path を error に含める。（2026-05-13 Update）
+- **FR-044**: Clone flow は既存 target directory を上書きしない。途中失敗時は作成途中の empty/partial target を best-effort cleanup し、cleanup できない場合は手動削除可能な path を error に含める。（2026-05-13 Update）（2026-12-26 補足：作る場所と、gwt が途中で終わった時は FR-066）
 - **FR-045**: README.md／README.ja.md は WebView Project Picker の `Open Project...` と `Clone from GitHub...` を正しい user-facing 導線として説明し、retired Initialization wizard wording を使わない。（2026-05-13 Update）
 - **FR-046**: Clone Project 後の bare repo は `remote.origin.fetch = +refs/heads/*:refs/remotes/origin/*` を持ち、`git fetch origin --prune` で remote-tracking refs を同期しなければならない。（2026-05-15 Update）
 - **FR-047**: Clone Project は remote `develop` が存在しない場合、remote default branch から remote `develop` を作成しなければならない。作成失敗時は user-facing error を返し、partial Workspace Home を cleanup する。（2026-05-15 Update）（2026-12-24 の決定で置き換え：develop が無い remote に、聞かずに develop を作らない。後継は FR-060〜FR-063。削除せず明記して残す）
@@ -247,6 +247,7 @@ Migration must not require users to keep a default `develop`／`main` worktree a
   - 「そのままにする」は、確認を取ってから、控えを `.gwt-migration-set-aside-<時刻>/` へ名前だけ変えて残す。中身は消さない
   - 名前が `.gwt-migration-` で始まるフォルダーは gwt の物とし、控えにも、移す物にも入れない
   - 前の版の控えには、この記録が無い。gwt が作った `<名前>.git` がプロジェクトに残っていれば、途中で止まったと見なす。外にある作業フォルダーの控えがあって元の場所が分からない時は、自動では戻さず、控えの場所を示す
+- **FR-066（途中で止まった取り込み）**: clone は、`<parent>/.gwt-clone-<repo>-<番号>/` の中で作り、全部そろってから `<parent>/<repo>` の名前にする。途中で gwt が終わっても、作りかけが `<parent>/<repo>` に残らず、次の clone が「もうある」と断られない。残った作りかけは、同じ場所への次の clone が片付ける。片付けるのは、gwt の名前と印のファイルがあり、ほかの gwt が取り込み中でない物だけとする。前の版が残した `<parent>/<repo>` は、利用者の物と見分けられないので消さない（FR-044 の補足）
 
 ## 受け入れ基準
 
@@ -304,6 +305,7 @@ Migration must not require users to keep a default `develop`／`main` worktree a
 - **AC-046**: `develop` が無く、既定のブランチも確かめられない remote では、clone が理由を示して失敗し、作りかけのフォルダーが残らない。（検証方法：実際の Git を使うテスト）（FR-062）
 - **AC-048**: 配置を変えるどの段で gwt が終わっても、次に開いた時に見つかり、「元に戻す」で、コミットしていない変更、Git に入れていないファイル、外にある作業フォルダーが、始める前と同じ内容に戻る。止まった後に書いたファイルは、別のフォルダーに残る。戻した後に、もう一度変えられる。（検証方法：段ごとに止める自動テスト）（FR-065）
 - **AC-049**: 移行が失敗して元に戻った後、または確認に答えないまま gwt を始め直した後も、そのプロジェクトで何も始まらず、同じ確認が出る。前の版から、配置を変えずに使っていたプロジェクトは、今までどおり始まる。（検証方法：自動テスト）（FR-057・FR-065）
+- **AC-051**: 取り込みの途中で gwt が終わった跡がある場所で、同じリポジトリをもう一度取り込める。跡は消え、ほかの gwt が取り込み中の物と、印の無いフォルダーは残る。失敗した取り込みは、何も残さない。（検証方法：実際の Git を使うテスト）（FR-066）
 
 ## 非機能要件
 
@@ -346,3 +348,4 @@ Migration must not require users to keep a default `develop`／`main` worktree a
 - v2 r1（2026-12-24、#1934）：意味変更。`develop` が無い remote に、聞かずに `develop` を作る動きをやめ、既定のブランチから始める形へ変えた。FR-060〜FR-063・AC-043〜AC-046 を追加し、食い違う FR-042・FR-047・AC-028・AC-031 と US-8（2026-05-13）シナリオ 5 に置き換えを、FR-004 に補足を明記した。元の文面は消していない。
 - v2 r2（2026-12-25、#7007）：移行の確認画面に、ロック中のフォルダーと解く命令を出すことを FR-055・AC-038 に加えた。
 - v3 r1（2026-12-26、#1934）：意味変更。配置を変えている途中で gwt が終わった時に、見つけて元に戻せるようにした（FR-065・AC-048）。移行の保留を、始め直しても残すようにした（FR-057・AC-049）。Resume は「戻してから初めから」、Discard は「控えを残したまま、そのままにする」とした。
+- v3 r2（2026-12-26、#1934）：取り込みの途中で gwt が終わっても、次の取り込みが断られないようにした（FR-066・AC-051）。FR-044 に補足を足した。

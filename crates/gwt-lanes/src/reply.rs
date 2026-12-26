@@ -1,4 +1,3 @@
-use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex};
 
 /// How an order ended, as seen by whoever sent it.
@@ -27,7 +26,7 @@ impl<A> Slip<A> {
         if let Some(receiver) = receiver {
             // The receiver is the sender's code. Its panic is not the lane's,
             // and this also runs while a panicking lane unwinds.
-            let _ = catch_unwind(AssertUnwindSafe(move || receiver(outcome)));
+            let _ = crate::panic::take_in(move || receiver(outcome));
         }
     }
 
