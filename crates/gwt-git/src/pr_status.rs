@@ -5119,6 +5119,10 @@ pub struct PrMergeReadback {
     /// Upper-cased `state`; empty when GitHub did not report one.
     pub state: String,
     pub mergeability: PrMergeability,
+    /// `reviewDecision == CHANGES_REQUESTED`: a reviewer returned the PR and
+    /// has neither approved it nor withdrawn the review since. GitHub itself
+    /// holds the merge only where the base branch requires reviews.
+    pub changes_requested: bool,
 }
 
 impl PrMergeReadback {
@@ -5128,7 +5132,7 @@ impl PrMergeReadback {
     }
 }
 
-/// Parse `gh pr view --json state,mergeable,mergeStateStatus`.
+/// Parse `gh pr view --json state,mergeable,mergeStateStatus,reviewDecision`.
 pub fn parse_pr_merge_readback(json: &str) -> Option<PrMergeReadback> {
     let value: serde_json::Value = serde_json::from_str(json).ok()?;
     let field = |name: &str| {
@@ -5141,6 +5145,9 @@ pub fn parse_pr_merge_readback(json: &str) -> Option<PrMergeReadback> {
     Some(PrMergeReadback {
         state: field("state").trim().to_ascii_uppercase(),
         mergeability: PrMergeability::classify(&field("mergeable"), &field("mergeStateStatus")),
+        changes_requested: field("reviewDecision")
+            .trim()
+            .eq_ignore_ascii_case("CHANGES_REQUESTED"),
     })
 }
 
@@ -5166,7 +5173,7 @@ where
             "view",
             &number,
             "--json",
-            "state,mergeable,mergeStateStatus",
+            "state,mergeable,mergeStateStatus,reviewDecision",
         ],
     )?;
     if !output.success {
@@ -5211,7 +5218,7 @@ where
             "view",
             &number,
             "--json",
-            "statusCheckRollup,headRefOid,state,mergeable,mergeStateStatus,baseRefName",
+            "statusCheckRollup,headRefOid,state,mergeable,mergeStateStatus,baseRefName,reviewDecision",
         ],
     )?;
     if !output.success {
@@ -5258,7 +5265,7 @@ mod tests {
                     "view",
                     "7",
                     "--json",
-                    "statusCheckRollup,headRefOid,state,mergeable,mergeStateStatus,baseRefName"
+                    "statusCheckRollup,headRefOid,state,mergeable,mergeStateStatus,baseRefName,reviewDecision"
                 ]
             );
             Ok(GhCliOutput {
@@ -5290,7 +5297,7 @@ mod tests {
     fn merge_readback_distinguishes_conflicting_and_behind() {
         let read = |json: &str| {
             try_fetch_pr_merge_readback_with(Path::new("/repo"), 7, |_, args| {
-                assert!(args.contains(&"state,mergeable,mergeStateStatus"));
+                assert!(args.contains(&"state,mergeable,mergeStateStatus,reviewDecision"));
                 Ok(GhCliOutput {
                     success: true,
                     stdout: json.to_string(),
@@ -5319,6 +5326,18 @@ mod tests {
             PrMergeability::Unknown
         );
         assert!(read(r#"{"state":"CLOSED","mergeable":"UNKNOWN"}"#).closed_unmerged());
+        for (decision, returned) in [
+            ("CHANGES_REQUESTED", true),
+            ("REVIEW_REQUIRED", false),
+            ("APPROVED", false),
+            ("", false),
+        ] {
+            let json = format!(
+                r#"{{"state":"OPEN","mergeable":"MERGEABLE","reviewDecision":"{decision}"}}"#
+            );
+            assert_eq!(read(&json).changes_requested, returned, "{decision}");
+        }
+        assert!(!read(r#"{"state":"OPEN","mergeable":"MERGEABLE"}"#).changes_requested);
         assert!(
             try_fetch_pr_merge_readback_with(Path::new("/repo"), 7, |_, _| Ok(GhCliOutput {
                 success: false,

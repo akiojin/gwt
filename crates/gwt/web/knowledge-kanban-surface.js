@@ -732,7 +732,8 @@ function issuePullRequestFacts(work, record) {
   if (record.review_failure) {
     const { criteria = [], findings = [] } = record.review_failure;
     facts.push(["Review", ["Changes needed", ...criteria.map(item => `${item.id}: ${item.evidence}`), ...findings].join("\n")]);
-  } else if (passed || (record.gate_hold && !closed.has("review"))) facts.push(["Review", "Passed"]);
+  } else if (closed.get("review") === "changes requested on GitHub") facts.push(["Review", "Changes requested on GitHub"]);
+  else if (passed || (record.gate_hold && !closed.has("review"))) facts.push(["Review", "Passed"]);
   else if (record.review_dispatch_hold) facts.push(["Review", `Waiting to start: ${record.review_dispatch_hold.reason}`]);
   else if (record.phase === "reviewing") facts.push(["Review", "In progress"]);
   const merge = [
@@ -743,6 +744,7 @@ function issuePullRequestFacts(work, record) {
     closed.get("hold"),
   ].filter(Boolean);
   if (merge.length) facts.push(["Merge", `On hold: ${merge.join(". ")}`]);
+  else if (closed.has("checking")) facts.push(["Merge", "GitHub is still checking whether it can be merged."]);
   else if (passed) facts.push(["Merge", "Ready. Waiting for GitHub to merge it."]);
   if (record.attempts > 1) facts.push(["Attempts", String(record.attempts)]);
   return facts;

@@ -481,4 +481,11 @@ test("AC-047: the pull request says which checks, review and merge conditions ar
 
   status({ phase: "delivering" });
   assert.deepEqual(facts().slice(1), [["Checks", "Passed"], ["Review", "Passed"], ["Merge", "Ready. Waiting for GitHub to merge it."]]);
+
+  // pr-management AC-008, AC-009.
+  status({ phase: "delivering", gate_hold: { since: "", scans: 0, reason: "checking: GitHub has not said whether the PR can merge" } });
+  assert.deepEqual(facts().slice(1), [["Checks", "Passed"], ["Review", "Passed"], ["Merge", "GitHub is still checking whether it can be merged."]]);
+  status({ phase: "reviewing", gate_hold: { since: "", scans: 1, reason: "review: changes requested on GitHub; hold: A reviewer asked for changes on GitHub." } });
+  assert.deepEqual(facts().slice(1), [["Checks", "Passed"], ["Review", "Changes requested on GitHub"],
+    ["Merge", "On hold: A reviewer asked for changes on GitHub."]]);
 });
