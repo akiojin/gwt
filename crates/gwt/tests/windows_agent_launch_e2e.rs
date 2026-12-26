@@ -7,7 +7,7 @@
 //! Positive evidence is deliberately compositional: the 32-case matrix drives
 //! the exact shared launch boundary, the source contract proves every reachable
 //! app route converges on that boundary without a process bypass, and the public
-//! WebSocket fixture drives a real Board route through gwt/gwtd, ConPTY, and an
+//! WebSocket fixture drives a real Resume route through gwt/gwtd, ConPTY, and an
 //! authenticated SessionStart. A route label by itself is never treated as
 //! proof that the public route executed.
 
@@ -203,7 +203,7 @@ fn windows_official_provider_launch_uses_installed_direct_runner() {
     // Issue #5102 AC-2: independent launches on the same tree must retain the
     // exact persisted identity assertion on every run, not pass by retrying.
     for repetition in 1..=3 {
-        eprintln!("public Board installed identity {provider:?} repetition {repetition}/3");
+        eprintln!("public Resume installed identity {provider:?} repetition {repetition}/3");
         assert_public_ws_agent_route_boundary(
             &temp.path().join(format!("public-repeat-{repetition}")),
             provider,
@@ -277,7 +277,7 @@ fn assert_public_ws_agent_route_boundary(
 }
 
 // Keep the public launch setup shared with the startup-restore regression.
-// The source is only the Board origin; the runtime under test must be created
+// The source is only the saved Session; the runtime under test must be created
 // and saved by the production public route, never a hand-written live Session.
 fn prepare_public_ws_agent_route(
     temp_root: &Path,
@@ -382,7 +382,7 @@ fn prepare_public_ws_agent_route(
     let mut source = Session::new(&workspace, "master", provider.agent_id());
     if source.agent_id == AgentId::ClaudeCode {
         // Resume the fixture's own default account. Production must refuse
-        // a Board origin without a recorded Claude account (#8552).
+        // a saved Session without a recorded Claude account (#8552).
         let claude = home.join(".claude");
         std::fs::create_dir_all(&claude).unwrap();
         std::fs::write(
@@ -407,7 +407,7 @@ fn prepare_public_ws_agent_route(
     source.tool_version = Some(npm_fixture.exact_version.clone());
     source
         .save(&sessions_dir)
-        .expect("persist public WS Board origin Session");
+        .expect("persist public WS origin Session");
     let capture = temp_root.join("public ws agent receipt.json");
     let mut public_env = launch_env.clone();
     public_env.insert(
@@ -647,77 +647,29 @@ async fn assert_public_ws_conpty_boundary_async(
         .await
         .map_err(|error| format!("send project frontend_ready: {error}"))?;
     // test-hygiene: allow-wall-clock-deadline Hang guard only: the observed websocket event decides.
-    let board_deadline = tokio::time::Instant::now() + PUBLIC_ROUTE_HANG_GUARD;
+    let project_deadline = tokio::time::Instant::now() + PUBLIC_ROUTE_HANG_GUARD;
     synchronize_public_project_view(
         &mut socket,
         &project_key,
         &canonical_workspace,
-        board_deadline,
+        project_deadline,
     )
     .await?;
 
-    socket
-        .send(tokio_tungstenite::tungstenite::Message::Text(
-            r#"{"kind":"create_window","preset":"board","bounds":{"x":0,"y":0,"width":1000,"height":700}}"#.into(),
-        ))
-        .await
-        .map_err(|error| format!("send create Board window: {error}"))?;
-    let mut board_id = None;
-    // test-hygiene: allow-wall-clock-deadline Hang guard only: the observed websocket event decides.
-    while board_id.is_none() && tokio::time::Instant::now() < board_deadline {
-        let remaining = board_deadline.saturating_duration_since(tokio::time::Instant::now());
-        // test-hygiene: allow-wall-clock-deadline The websocket event decides; the deadline ends a hang.
-        let message = tokio::time::timeout(remaining, socket.next())
-            .await
-            .map_err(|_| "timed out waiting for Board workspace_state".to_string())?
-            .ok_or_else(|| "public websocket closed before Board creation".to_string())?
-            .map_err(|error| format!("read Board workspace_state: {error}"))?;
-        let Some(payload) = message.to_text().ok() else {
-            continue;
-        };
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(payload) else {
-            continue;
-        };
-        if value["kind"] != "workspace_state" {
-            continue;
-        }
-        let tab = &value["workspace"]["tabs"][0];
-        let tab_root = tab["project_root"]
-            .as_str()
-            .and_then(|path| std::fs::canonicalize(Path::new(path)).ok());
-        if tab["project_key"].as_str() != Some(project_key.as_str())
-            || tab_root.as_deref() != Some(canonical_workspace.as_path())
-        {
-            return Err(format!(
-                "project connection {project_key} served another project: {}",
-                value["workspace"]["tabs"]
-            ));
-        }
-        board_id = value["workspace"]["tabs"]
-            .as_array()
-            .and_then(|tabs| {
-                tabs.iter()
-                    .filter_map(|tab| tab["workspace"]["windows"].as_array())
-                    .flat_map(|windows| windows.iter())
-                    .find(|window| window["preset"] == "board")
-                    .and_then(|window| window["id"].as_str())
-            })
-            .map(str::to_string);
-    }
-    let board_id = board_id.ok_or_else(|| "Board window was not materialized".to_string())?;
+    // The saved Session's own Resume, as its row in the task screen sends it.
     socket
         .send(tokio_tungstenite::tungstenite::Message::Text(
             serde_json::json!({
-                "kind": "open_board_origin_agent",
-                "id": board_id.clone(),
-                "origin_session_id": origin_session_id,
-                "bounds": null,
+                "kind": "resume_workspace_agent",
+                "operation_id": "resume-origin",
+                "session_id": origin_session_id,
+                "agent_session_id": null,
             })
             .to_string()
             .into(),
         ))
         .await
-        .map_err(|error| format!("send open_board_origin_agent: {error}"))?;
+        .map_err(|error| format!("send resume_workspace_agent: {error}"))?;
 
     // test-hygiene: allow-wall-clock-deadline Hang guard only: the observed websocket event decides.
     let agent_deadline = tokio::time::Instant::now() + Duration::from_secs(180);
@@ -757,38 +709,40 @@ async fn assert_public_ws_conpty_boundary_async(
                                 }
                             }
                         }
-                        if value["kind"] == "launch_error" || value["kind"] == "board_error" {
+                        if value["kind"] == "launch_error"
+                            || value["kind"] == "workspace_resume_agent_error"
+                        {
                             return Err(format!(
-                                "public Board route failed before authenticated SessionStart: {value}"
+                                "public Resume route failed before authenticated SessionStart: {value}"
                             ));
                         }
                         if value["kind"] == "terminal_status" && value["status"] == "error" {
                             return Err(format!(
-                                "public Board route entered Error before authenticated SessionStart: {value}; diagnostics={route_diagnostics:?}"
+                                "public Resume route entered Error before authenticated SessionStart: {value}; diagnostics={route_diagnostics:?}"
                             ));
                         }
                     }
                 }
             }
             Ok(Some(Err(error))) => {
-                return Err(format!("read public Board route event: {error}"));
+                return Err(format!("read public Resume route event: {error}"));
             }
             Ok(None) => {
-                return Err("public websocket closed during Board route launch".to_string());
+                return Err("public websocket closed during Resume route launch".to_string());
             }
             Err(_) => {}
         }
     }
     if !capture.is_file() {
         return Err(format!(
-            "timed out waiting for public Board route provider receipt; observed={route_events:?}; diagnostics={route_diagnostics:?}"
+            "timed out waiting for public Resume route provider receipt; observed={route_events:?}; diagnostics={route_diagnostics:?}"
         ));
     }
     let receipt: serde_json::Value = serde_json::from_slice(
         &std::fs::read(&capture)
-            .map_err(|error| format!("read public Board route receipt: {error}"))?,
+            .map_err(|error| format!("read public Resume route receipt: {error}"))?,
     )
-    .map_err(|error| format!("parse public Board route receipt: {error}"))?;
+    .map_err(|error| format!("parse public Resume route receipt: {error}"))?;
     if receipt["package"] != provider.package()
         || receipt["version"] != observed_version
         || receipt["provider_session_id"] != provider_session_id
@@ -797,25 +751,25 @@ async fn assert_public_ws_conpty_boundary_async(
         || receipt["tty"].as_bool() != Some(true)
     {
         return Err(format!(
-            "public Board route receipt did not prove installed authenticated ConPTY launch: {receipt}"
+            "public Resume route receipt did not prove installed authenticated ConPTY launch: {receipt}"
         ));
     }
     let launched_session_id = receipt["gwt_session_id"]
         .as_str()
-        .ok_or_else(|| format!("public Board route receipt omitted gwt Session id: {receipt}"))?;
+        .ok_or_else(|| format!("public Resume route receipt omitted gwt Session id: {receipt}"))?;
     let persisted = Session::load(&sessions_dir.join(format!("{launched_session_id}.toml")))
-        .map_err(|error| format!("load public Board route Session: {error}"))?;
+        .map_err(|error| format!("load public Resume route Session: {error}"))?;
     if persisted.agent_session_id.as_deref() != Some(provider_session_id.as_str())
         || persisted.tool_version.as_deref() != Some(observed_version.as_str())
         || persisted.tool_runtime_provenance.is_some()
         || receipt["npm_exec_identity"] != serde_json::Value::Null
     {
         return Err(format!(
-            "public Board route Session did not commit authenticated installed identity: {persisted:?}; receipt={receipt}"
+            "public Resume route Session did not commit authenticated installed identity: {persisted:?}; receipt={receipt}"
         ));
     }
     let capture_before_focus = std::fs::read(&capture)
-        .map_err(|error| format!("snapshot public Board route receipt: {error}"))?;
+        .map_err(|error| format!("snapshot public Resume route receipt: {error}"))?;
     let session_count_before_focus = std::fs::read_dir(&sessions_dir)
         .map_err(|error| format!("list Sessions before live focus: {error}"))?
         .filter_map(Result::ok)
@@ -829,16 +783,16 @@ async fn assert_public_ws_conpty_boundary_async(
     socket
         .send(tokio_tungstenite::tungstenite::Message::Text(
             serde_json::json!({
-                "kind": "open_board_origin_agent",
-                "id": board_id,
-                "origin_session_id": launched_session_id,
-                "bounds": null,
+                "kind": "resume_workspace_agent",
+                "operation_id": "resume-live",
+                "session_id": launched_session_id,
+                "agent_session_id": null,
             })
             .to_string()
             .into(),
         ))
         .await
-        .map_err(|error| format!("send live Board origin focus: {error}"))?;
+        .map_err(|error| format!("send live Session focus: {error}"))?;
     tokio::time::sleep(Duration::from_millis(750)).await;
     let session_count_after_focus = std::fs::read_dir(&sessions_dir)
         .map_err(|error| format!("list Sessions after live focus: {error}"))?
@@ -856,7 +810,7 @@ async fn assert_public_ws_conpty_boundary_async(
             != capture_before_focus
     {
         return Err(
-            "live Board origin focus unexpectedly spawned or resolved another provider".to_string(),
+            "live Session focus unexpectedly spawned or resolved another provider".to_string(),
         );
     }
 
@@ -1590,7 +1544,7 @@ fn windows_startup_restored_provider_tree_closes_through_public_gui() {
     std::fs::remove_file(capture.with_extension("tree.json")).unwrap();
 
     // Reuse the exact HOME, saved workspace and installed provider. No
-    // reopen_recent_project, Board launch, PendingPane or spawn helper is sent
+    // reopen_recent_project, Resume, PendingPane or spawn helper is sent
     // after restart: synchronize the saved workspace, then send the browser's
     // startup_auto_resume_ready to admit the actual startup restore sweep.
     let mut restart_env = env.clone();

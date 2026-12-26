@@ -291,16 +291,14 @@ fn resolve_issue_context_with_paths(
         .or_else(|| linked_issue_number_for_branch(session, linkage_store_path))?;
 
     let cache = Cache::new(cache_root.to_path_buf());
-    let entry = cache.load_entry(IssueNumber(issue_number));
-    let title = entry
+    let summary = cache.load_summary(IssueNumber(issue_number));
+    let title = summary
         .as_ref()
-        .map(|entry| entry.snapshot.title.trim())
-        .filter(|title| !title.is_empty())
-        .map(str::to_string)
+        .map(|summary| summary.title.trim().to_string())
         .unwrap_or_default();
-    let is_spec = entry
+    let is_spec = summary
         .as_ref()
-        .is_some_and(|entry| gwt_github::body::is_spec_body(&entry.snapshot.body));
+        .is_some_and(|summary| gwt_github::body::is_spec_body(&summary.body));
 
     Some(IssueContext {
         number: issue_number,
@@ -683,7 +681,7 @@ mod tests {
             AuthorKind::Agent,
             "Claude Code",
             BoardEntryKind::Blocked,
-            "事象: execution.reopen が immutable\n原因: Completed ECR\n依頼: fresh launch\n再開条件: 新 pane",
+            "事象: execution.reopen が immutable\n原因: Completed ECR\n依頼: fresh launch\n再開条件: 新 pane\n待ちの種類: 環境",
             None,
             None,
             vec![],
@@ -715,7 +713,7 @@ mod tests {
             AuthorKind::Agent,
             "Claude Code",
             BoardEntryKind::Blocked,
-            "事象: 拒否\n原因: immutable\n依頼: fresh launch\n再開条件: 新 pane",
+            "事象: 拒否\n原因: immutable\n依頼: fresh launch\n再開条件: 新 pane\n待ちの種類: 環境",
             None,
             None,
             vec![],
@@ -758,7 +756,7 @@ mod tests {
             AuthorKind::Agent,
             "Claude Code",
             BoardEntryKind::Blocked,
-            "事象: 拒否\n原因: immutable\n依頼: fresh launch\n再開条件: 新 pane",
+            "事象: 拒否\n原因: immutable\n依頼: fresh launch\n再開条件: 新 pane\n待ちの種類: 環境",
             None,
             None,
             vec![],
@@ -786,7 +784,7 @@ mod tests {
             AuthorKind::Agent,
             "Codex",
             BoardEntryKind::Blocked,
-            "事象: 拒否\n原因: immutable\n依頼: fresh launch\n再開条件: 新 pane",
+            "事象: 拒否\n原因: immutable\n依頼: fresh launch\n再開条件: 新 pane\n待ちの種類: 環境",
             None,
             None,
             vec![],

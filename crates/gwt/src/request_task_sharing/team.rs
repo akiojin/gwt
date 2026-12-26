@@ -24,7 +24,7 @@ use gwt_github::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::issue_work;
+use super::{issue_work, questions};
 use crate::SchedulerState;
 
 /// How many Issues one read asks GitHub about.
@@ -102,6 +102,8 @@ pub struct TeamHandOver {
     pub from: Option<String>,
     pub from_this_machine: bool,
     pub to: String,
+    /// Absent when GitHub did not say who this person is.
+    pub to_this_person: Option<bool>,
     pub branch: Option<String>,
     pub offered_at: String,
     pub reserved_until: String,
@@ -117,6 +119,7 @@ impl TeamHandOver {
             from: offer.from,
             from_this_machine: is_here(&offer.claim.owner),
             to: offer.to,
+            to_this_person: None,
             branch: offer.branch,
             offered_at: offer.claim.heartbeat_at,
             reserved_until: offer.claim.expires_at,
@@ -205,6 +208,14 @@ pub(crate) fn read<C: IssueClient + ?Sized>(
         (&left.person, &left.machine, left.issue).cmp(&(&right.person, &right.machine, right.issue))
     });
     view.hand_overs.sort_by_key(|offer| offer.issue);
+    // Who this person is matters to offers alone, so nothing else asks for it.
+    if !view.hand_overs.is_empty() {
+        if let Some(me) = questions::person(client) {
+            for offer in &mut view.hand_overs {
+                offer.to_this_person = Some(offer.to.eq_ignore_ascii_case(&me));
+            }
+        }
+    }
     Ok(view)
 }
 
