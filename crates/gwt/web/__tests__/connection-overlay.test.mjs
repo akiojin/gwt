@@ -126,7 +126,7 @@ test("reconnect removes a visible overlay", () => {
   assert.equal(fixture.document.querySelector(".connection-overlay"), null);
 });
 
-// gui-full-refresh FR-014: a long outage does not stay at "Reconnecting...".
+// gui-full-refresh FR-016: a long outage does not stay at "Reconnecting...".
 test("an outage that lasts says since when and what to do, until it is back", () => {
   const { document } = createFixture();
   const timers = createFakeTimers();
