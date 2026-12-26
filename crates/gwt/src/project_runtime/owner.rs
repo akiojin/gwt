@@ -5447,7 +5447,10 @@ impl OwnerState {
                     active: &agent.active,
                     token: agent.capability_token.as_deref(),
                     live: !self.closing.contains_key(id)
-                        && !Self::runtime_status(runtime).is_ended(),
+                        && !matches!(
+                            Self::runtime_status(runtime),
+                            crate::WindowProcessStatus::Stopped | crate::WindowProcessStatus::Error
+                        ),
                 })
             })
             .collect();
@@ -5926,7 +5929,10 @@ impl OwnerState {
             || agent.monitor_answer_inflight
             || agent.pending_fresh.is_some()
             || agent.pending_continue.is_some()
-            || !Self::runtime_status(runtime).is_ended()
+            || !matches!(
+                Self::runtime_status(runtime),
+                crate::WindowProcessStatus::Error | crate::WindowProcessStatus::Stopped
+            )
             || runtime
                 .pty
                 .try_wait()
@@ -6710,7 +6716,10 @@ impl OwnerState {
                     let agent = runtime.agent.as_ref()?;
                     (!self.closing.contains_key(existing_id)
                         && agent.snapshot.agent_id == config.agent_id
-                        && !Self::runtime_status(runtime).is_ended()
+                        && !matches!(
+                            Self::runtime_status(runtime),
+                            crate::WindowProcessStatus::Stopped | crate::WindowProcessStatus::Error
+                        )
                         && (branch.as_deref().is_some_and(|branch| {
                             crate::launch_runtime::normalize_branch_name(&agent.active.branch_name)
                                 == branch
@@ -8819,9 +8828,7 @@ impl OwnerState {
                     ) == gwt_agent::LaunchRoute::Autonomous,
                     window_id: id.clone(),
                     issue_number: agent.snapshot.linked_issue_number,
-                    status: super::runtime_events::scheduler_seat_status(Self::runtime_status(
-                        runtime,
-                    )),
+                    status: Self::runtime_status(runtime),
                     review_dispatch: agent.snapshot.review_dispatch,
                     hold_reason: None,
                     last_output_at: None,
@@ -9939,7 +9946,10 @@ impl OwnerState {
         }
         let current = agent.current.clone();
         let active = agent.active.clone();
-        let active_is_live = !Self::runtime_status(runtime).is_ended();
+        let active_is_live = !matches!(
+            Self::runtime_status(runtime),
+            crate::WindowProcessStatus::Stopped | crate::WindowProcessStatus::Error
+        );
         // Match the original active_agent_sessions set, including stopped records.
         let live_sessions = self
             .runtimes
@@ -13014,7 +13024,10 @@ impl OwnerState {
                 && agent.feedback.as_ref().is_some_and(|feedback| {
                     feedback.scheduler_launch_binding_issue_number() == Some(issue_number)
                 })
-                && Self::runtime_status(runtime).is_ended()
+                && matches!(
+                    Self::runtime_status(runtime),
+                    crate::WindowProcessStatus::Error | crate::WindowProcessStatus::Stopped
+                )
         })
     }
 

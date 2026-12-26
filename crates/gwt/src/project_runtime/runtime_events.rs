@@ -533,16 +533,6 @@ pub fn composed_policy_status(
 
 const ENDED_MID_TURN: &str = "The agent ended before it finished its turn";
 
-/// The scheduler asks whether a seat still works. A seat that ended in the
-/// middle of its turn does not, and must not keep its place.
-pub fn scheduler_seat_status(status: crate::WindowProcessStatus) -> crate::WindowProcessStatus {
-    if status == crate::WindowProcessStatus::Interrupted {
-        crate::WindowProcessStatus::Stopped
-    } else {
-        status
-    }
-}
-
 /// The existing exact-exit decision, separated from physical retirement so a
 /// retained diagnostic pane and a clean auto-close use one classification.
 pub fn classify_exit(
@@ -1233,8 +1223,6 @@ mod tests {
             assert!(finished.auto_close);
         }
         assert_eq!(exit(Some(Running), false, false, None).status, Stopped);
-        assert_eq!(super::scheduler_seat_status(Interrupted), Stopped);
-        assert_eq!(super::scheduler_seat_status(Waiting), Waiting);
     }
 
     #[test]

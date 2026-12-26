@@ -633,9 +633,7 @@ impl AppRuntime {
             .find(|(window_id, session)| {
                 session.tab_id == tab_id
                     && self.window_lookup.contains_key(window_id.as_str())
-                    && self
-                        .window_status(window_id.as_str())
-                        .is_some_and(|status| !status.is_ended())
+                    && self.window_is_live(window_id.as_str())
                     && active_agent_session_matches_work(
                         session,
                         normalized_branch.as_deref(),

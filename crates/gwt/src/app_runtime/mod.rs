@@ -9781,9 +9781,15 @@ impl AppRuntime {
                                 .map(|at| at.to_rfc3339_seconds()),
                             session_id: window.session_id.clone(),
                             issue_number,
-                            status: gwt::project_runtime::runtime_events::scheduler_seat_status(
-                                window.status,
-                            ),
+                            // A seat that ended in the middle of its turn does
+                            // not work any more and must not keep its place.
+                            status: if window.status == WindowProcessStatus::Interrupted
+                                && !self.window_is_live(&window_id)
+                            {
+                                WindowProcessStatus::Stopped
+                            } else {
+                                window.status
+                            },
                             window_id,
                         })
                     })
@@ -14880,7 +14886,6 @@ impl AppRuntime {
                             WindowProcessStatus::Waiting
                                 | WindowProcessStatus::Stopped
                                 | WindowProcessStatus::Error
-                                | WindowProcessStatus::Interrupted
                         )
                 })
         });
@@ -15685,6 +15690,21 @@ impl AppRuntime {
 
     pub(crate) fn window_status(&self, window_id: &str) -> Option<WindowProcessStatus> {
         self.window_status_with_row(window_id, |address| self.addressed_window(address))
+    }
+
+    /// Whether the process behind the window still runs. `Interrupted` is also
+    /// what a live agent shows after its turn was cut short, so there the
+    /// confirmed exit decides, or, for a restored window, that nothing reports.
+    pub(crate) fn window_is_live(&self, window_id: &str) -> bool {
+        self.window_status(window_id)
+            .is_some_and(|status| match status {
+                WindowProcessStatus::Stopped | WindowProcessStatus::Error => false,
+                WindowProcessStatus::Interrupted => match self.runtimes.get(window_id) {
+                    Some(runtime) => !runtime.exit_confirmed,
+                    None => self.window_hook_states.contains_key(window_id),
+                },
+                _ => true,
+            })
     }
 
     fn window_status_with_row<'a>(
@@ -16859,7 +16879,11 @@ impl AppRuntime {
         }
         // All durable Session/Work/Monitor mutations have already happened in the owner.
         let mut events = self.status_events(id.to_string(), status, detail);
-        if status.is_ended() {
+        if matches!(
+            status,
+            WindowProcessStatus::Error | WindowProcessStatus::Stopped
+        ) || (status == WindowProcessStatus::Interrupted && !self.window_is_live(id))
+        {
             if let Some(context) = self.project_context(&address.tab_id) {
                 if let Some(event) =
                     self.cached_active_work_projection_broadcast_for_tab(&address.tab_id)
@@ -17523,7 +17547,12 @@ fn read_owner_diagnostic_outcome(
 ) -> Result<RemoteOwnerLaunchOutcome, String> {
     let status: WindowProcessStatus =
         serde_json::from_value(receipt["status"].clone()).map_err(|error| error.to_string())?;
-    if !status.is_ended() {
+    if !matches!(
+        status,
+        WindowProcessStatus::Error
+            | WindowProcessStatus::Stopped
+            | WindowProcessStatus::Interrupted
+    ) {
         return Err("owner diagnostic exit has no terminal status".into());
     }
     let session_id = receipt["session_id"].as_str().map(str::to_string);

@@ -650,7 +650,7 @@ fn startup_auto_resume_window_was_open(session: &gwt_agent::Session) -> bool {
     }
     // Compatibility for sessions saved before the explicit GUI restore flag
     // existed, and for files already migrated once with that flag defaulted.
-    session.status != gwt_agent::AgentStatus::Stopped
+    session.status != gwt_agent::AgentStatus::Stopped && !session.ended_mid_turn()
 }
 
 /// A durable status is not process evidence. Even Waiting/Unknown holders
@@ -2264,7 +2264,13 @@ impl AppRuntime {
                 active.next().is_some_and(|active| {
                     active.tab_id == tab_id
                         && self.runtimes.get(&active.window_id).is_some_and(|runtime| {
-                            runtime.exit_confirmed && runtime.status.is_ended()
+                            runtime.exit_confirmed
+                                && matches!(
+                                    runtime.status,
+                                    WindowProcessStatus::Error
+                                        | WindowProcessStatus::Stopped
+                                        | WindowProcessStatus::Interrupted
+                                )
                         })
                 }) && active.next().is_none()
             };
