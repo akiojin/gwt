@@ -1117,7 +1117,7 @@ mod tests {
             );
         }
         assert!(
-            index.contains("  worktree    2 operation(s); see gwtd --help worktree\n"),
+            index.contains("  worktree    3 operation(s); see gwtd --help worktree\n"),
             "{index}"
         );
     }
