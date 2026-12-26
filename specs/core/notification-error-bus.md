@@ -2,7 +2,7 @@
 id: notification-error-bus
 title: 通知・エラーバス — project-scoped ログ、通知、ランタイム診断イベントサーフェス
 area: core
-version: 2
+version: 3
 revision: 1
 status: current
 depends_on: []
@@ -126,7 +126,7 @@ Finder／Dock／tray から GUI を起動した利用者として、project が�
 ## 機能要件
 
 - **FR-026**: WebView のエラー／進捗モーダルは DOM テキストとして診断内容を表示し、`.modal-shell` でブラウザ標準のテキスト選択を妨げない。モーダル mouseup で clipboard を自動変更しない。
-- **FR-027**: ターミナル overlay の launch/progress/error message は `user-select: text` と `pointer-events: auto` を持ち、明示的な Copy ボタンから shared clipboard writer を使って message text をコピーできる。
+- **FR-027**: ターミナル overlay の launch/progress/error message は `user-select: text` と `pointer-events: auto` を持ち、明示的な Copy ボタンから shared clipboard writer を使って message text をコピーできる。（読み替え、2026-12-26 に明記：始まるまでの様子と失敗は、端末に重ねる窓ではなく、タスクの会話に普通の文で出る。専用の Copy ボタンは廃止。後継は specs/gui/task-conversation-screen.md。削除せず明記して残す）
 - **FR-028**: WebView 実装は ratatui 由来の `OverlaySelection`、overlay Rect、vt100 座標変換を保持しない。選択対象の lifecycle は DOM/modal lifecycle に従う。
 - **FR-029**（#2084）：`gwt` バイナリは `main()` 冒頭で起動時 project root から canonical log directory を解決し、`gwt_core::logging::init(LoggingConfig::new(canonical_log_dir))` を呼び出す。返却された `LoggingHandles` の `WorkerGuard` は `main` 終了まで保持する。※US-17 追記により、起動時 project root からの解決前提は FR-049〜FR-057 の registry 方式へ置き換えられた。
 - **FR-030**（#2084）：ログの既定レベルは `info` とし、`RUST_LOG` 環境変数で任意の target（例：`gwt_input_trace=debug`）を debug/trace に昇格できる。`config.toml` の `log_level` 上書きは `RUST_LOG` 未設定時のみ有効とする。
@@ -146,8 +146,8 @@ Finder／Dock／tray から GUI を起動した利用者として、project が�
 - **FR-044**: std、tokio、PTY の各 process adapter は FR-042 の同一結果を消費し、argument prefix、cwd、stdio、env、remove-env、creation flags を失わない。`gwt-terminal` 固有 resolver は `gwt-core` の共通実装へ統合する。（US-16）
 - **FR-045**: capability、usage、AgentDetector、installed Codex version、および 2 つの package-runner preflight 実装を最初の migration slice とし、すべて共通 resolver 経由へ切り替える。（US-16）
 - **FR-046**: FR-039 の `spawn_logged`、`ProcessExecutor`、legacy `hidden_command` は raw PATH 解決を行わず、共通 resolver/adapter を利用する。観測契約と executable safety contract を別経路に分岐させない。（US-16）
-- **FR-047**: runtime production caller における `std::process::Command`、`tokio::process::Command`、`portable_pty::CommandBuilder` の直接 construction と legacy `hidden_command` の新規使用を static gate で禁止する。canonical adapter 内の construction は migration allowlist に数えない。（US-16）
-- **FR-048**: staged migration 完了条件は runtime caller allowlist 0 件とする。build script/test fixture の subprocess は runtime allowlist に混在させず、用途と検証範囲を static policy に明記する。（US-16）
+- **FR-047**: runtime production caller における `std::process::Command`、`tokio::process::Command`、`portable_pty::CommandBuilder` の直接 construction と legacy `hidden_command` の新規使用を static gate で禁止する。canonical adapter 内の construction は migration allowlist に数えない。（US-16）（状態、2026-12-26 に明記：プロセスを直に作る呼び出しは、`clippy.toml` の禁止で CI が止める。削除せず明記して残す）
+- **FR-048**: staged migration 完了条件は runtime caller allowlist 0 件とする。build script/test fixture の subprocess は runtime allowlist に混在させず、用途と検証範囲を static policy に明記する。（US-16）（状態、2026-12-26 に明記：プロセスを直に作る呼び出しは、`clippy.toml` の禁止で CI が止める。削除せず明記して残す）
 - **FR-049**: GUI は startup cwd から project log store を推測せず、project 未確定期間の canonical sink として既存 `~/.gwt/logs` を初期化する。（US-17）
 - **FR-050**: logging domain は machine と registered project scope を扱う process-wide registry を所有する。project registration は canonical `project_scope_hash` と store path を一度解決し、caller には opaque scope token を返す。（US-17）
 - **FR-051**: structured event の reserved project scope は event 発生時に明示 field または current tracing span から確定する。direct event field が最内 span より優先し、identity が無い場合は machine scope とする。（US-17）
@@ -162,7 +162,7 @@ Finder／Dock／tray から GUI を起動した利用者として、project が�
 ## 受け入れ基準
 
 - **AC-001**: エラー／進捗モーダル内のテキストは WebView 標準の選択・OS コピー操作で取得できる。（検証方法：実機検証。原典 SC-001）
-- **AC-002**: Docker 起動／進捗 message を含むターミナル overlay は text selection と明示 Copy ボタンを提供する。（検証方法：実機検証。原典 SC-002）
+- **AC-002**: Docker 起動／進捗 message を含むターミナル overlay は text selection と明示 Copy ボタンを提供する。（検証方法：実機検証。原典 SC-002）（読み替え、2026-12-26 に明記：始まるまでの様子と失敗は、端末に重ねる窓ではなく、タスクの会話に普通の文で出る。専用の Copy ボタンは廃止。後継は specs/gui/task-conversation-screen.md。削除せず明記して残す）
 - **AC-003**: モーダル内のシングルクリックや mouseup だけでは clipboard が自動変更されない。（検証方法：実機検証。原典 SC-003）
 - **AC-004**: 折り返しテキストやスクロール可能なモーダル本文でも DOM text として選択できる。（検証方法：実機検証。原典 SC-004）
 - **AC-005**: WebView モーダル閉鎖時に gwt 独自の overlay selection state は残存しない。（検証方法：実機検証。原典 SC-005）
@@ -176,8 +176,8 @@ Finder／Dock／tray から GUI を起動した利用者として、project が�
 - **AC-013**: canonical log file を `jq 'select(.target == "gwt.process.line")' gwt.log.YYYY-MM-DD` で抽出した結果が 0 件であること（line-level event は ephemeral channel のみで配信され、ファイルには書かない）。（検証方法：コマンド確認。原典 SC-013）
 - **AC-014**: 6 つの既知 probe site が invalid Claude placeholder fixture を OS loader に渡さず、redirect または pre-spawn error になる。（検証方法：テスト実行。原典 SC-014、US-16）
 - **AC-015**: std/tokio/PTY adapter conformance test が shim、placeholder、env/remove-env fixture で同一結果を返す。（検証方法：テスト実行。原典 SC-015、US-16）
-- **AC-016**: canonical adapter 外の raw process constructor を追加した fixture commit が static gate で失敗する。（検証方法：テスト実行。原典 SC-016、US-16）
-- **AC-017**: runtime caller inventory の migration allowlist が 0 件になる。（検証方法：インベントリ確認。原典 SC-017、US-16）
+- **AC-016**: canonical adapter 外の raw process constructor を追加した fixture commit が static gate で失敗する。（検証方法：テスト実行。原典 SC-016、US-16）（状態、2026-12-26 に明記：プロセスを直に作る呼び出しは、`clippy.toml` の禁止で CI が止める。削除せず明記して残す）
+- **AC-017**: runtime caller inventory の migration allowlist が 0 件になる。（検証方法：インベントリ確認。原典 SC-017、US-16）（状態、2026-12-26 に明記：プロセスを直に作る呼び出しは、`clippy.toml` の禁止で CI が止める。削除せず明記して残す）
 - **AC-018**: Windows focused tests、workspace tests、clippy、rustfmt が成功し、git/gh/docker/update/browser opener の既存挙動に回帰がない。（検証方法：テスト実行。原典 SC-018、US-16）
 - **AC-019**: isolated HOME + cwd `/` の real startup contract test が machine sink への記録と hash(`/`) project store 非作成を証明する。（検証方法：テスト実行。原典 SC-019、US-17）
 - **AC-020**: A／B scope の interleaved event test が各 marker の exactly-one destination と active-tab 非依存を証明する。（検証方法：テスト実行。原典 SC-020、US-17）
@@ -211,3 +211,4 @@ Finder／Dock／tray から GUI を起動した利用者として、project が�
 
 - v2 r1（2026-12-24、#8149・#8214）：FR-033 に、Developer Mode の「時間を限った採取」の書き出しだけを例外とすることを明記した（オーナー判断 2026-12-06）。ほかの行は変えていない。
 - v1 r1（2026-12-04）：Issue #1924 から転記。原典はコメント格納型で、現行形は 2026-05-20 版（issuecomment-4494569486）に US-16（2026-07-15）・US-17（2026-08-29）・#6678（2026-11-03）の追記を統合したもの。2026-07-28 の棚卸しコメント（issuecomment-5101171037）による状態注記（FR-047／FR-048／AC-016／AC-017 は他に owner のない現行の未完要件、Phase D タスクは実質完了、Tauri 前提は SPEC-2920 により撤回）を転記注記に記録した。番号の対応づけ（SC→AC、NFR→NF、NFR-006 重複の付け替え）は転記注記と `specs/MIGRATION.md` の対応表に記録した。内容の変更はしていない。
+- v3 r1（2026-12-26、#8149）：意味変更。FR-047・FR-048 の今の状態と、端末に重ねる窓の読み替えを明記した。文面は変えていない。
