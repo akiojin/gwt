@@ -2647,6 +2647,8 @@ pub struct AppRuntime {
     pub(crate) github_limit: std::cell::RefCell<Option<gwt_core::github_budget::GithubRefusal>>,
     /// What the pages were last told of the person's GitHub sign-in.
     pub(crate) github_sign_in: std::cell::RefCell<Option<gwt_core::github_sign_in::SignInProblem>>,
+    /// The GitHub App that gets no token now, as the pages know it.
+    pub(crate) github_app_stop: std::cell::RefCell<gwt::github_apps::StopWatch>,
     /// Grace applied to terminal close candidates; refreshed from Agent
     /// settings by every observer scan.
     pub(crate) terminal_close_grace: std::time::Duration,
@@ -5784,6 +5786,7 @@ impl AppRuntime {
             update_drain_host_blockers: None,
             github_limit: Default::default(),
             github_sign_in: Default::default(),
+            github_app_stop: Default::default(),
             terminal_close_grace: std::time::Duration::from_secs(
                 gwt_config::agent_config::DEFAULT_TERMINAL_CLOSE_GRACE_SECS,
             ),
@@ -10329,12 +10332,14 @@ impl AppRuntime {
         self.github_limit.replace(refusal.clone()) != refusal
     }
 
-    /// Tell the pages when the person's GitHub sign-in ended or works again.
-    /// It reads one small record that gwt's own calls leave; GitHub is not asked.
+    /// Tell the pages when the person's GitHub sign-in ended or works again, or
+    /// when gwt's App stopped writing or writes again. It reads two small
+    /// records that gwt's own calls leave; GitHub is not asked.
     fn github_sign_in_events(&self) -> Vec<OutboundEvent> {
         let now =
             gwt_core::github_sign_in::problem(&gwt_core::github_budget::BudgetLedger::global());
-        if *self.github_sign_in.borrow() == now {
+        let app_changed = self.github_app_stop.borrow_mut().refresh();
+        if *self.github_sign_in.borrow() == now && !app_changed {
             return Vec::new();
         }
         vec![self.hub_state_broadcast()]
@@ -15459,6 +15464,8 @@ impl AppRuntime {
             github_sign_in: gwt_core::github_sign_in::problem(
                 &gwt_core::github_budget::BudgetLedger::global(),
             ),
+            // Read again on the next tick, which tells every page.
+            github_app_stop: self.github_app_stop.borrow().stopped.clone(),
         }
     }
 

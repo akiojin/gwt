@@ -35,6 +35,10 @@ const COPY = {
     text: "Until then, gwt's pull requests here carry your own name, and GitHub does not let you approve them.",
     actions: [{ id: "github-app-install", label: "Install the App" }, { id: "github-app-later", label: "Not now" }] }),
   installed: name => `gwt writes here as ${name} now. You can approve its pull requests.`,
+  appStopped: (reason, until, check) => ({ title: "gwt cannot write to GitHub", steps: [],
+    text: `${check?.asking ? "Asking GitHub… " : check ? `Asked GitHub again: ${check.error} ` : ""}${reason} gwt does not use your own login instead, so nothing is written there until the App works again. ${until ? `It tries again by itself after ${until}.` : "It tries again by itself with the next thing it writes."} The running tasks go on.`,
+    ...(check?.asking ? {} : { action: { id: "github-app-retry", label: "Try again now" } }) }),
+  appWrites: "gwt can write to GitHub again.",
   signedIn: "gwt is signed in to GitHub again.",
   limitOver: "GitHub's request limit is over. New tasks can start.",
   accountsFull: (until, hint) => ({ title: "Every chosen account is at its limit", steps: [],
@@ -56,6 +60,8 @@ export function createChatNotices({ setTimeoutFn, clearTimeoutFn, now = () => Da
   let limitTimer = null;
   let accounts = null;
   let signIn = null;
+  let appStop = null;
+  let stopped = null;
 
   const show = (id, tone, copy) => store.update(state => ({
     ...state, live: [...state.live.filter(notice => notice.id !== id), { id, tone, ...copy }],
@@ -119,6 +125,22 @@ export function createChatNotices({ setTimeoutFn, clearTimeoutFn, now = () => Da
       if (!problem) settle("github-sign-in", COPY.signedIn);
       else show("github-sign-in", "error", problem.problem === "signed_out" ? COPY.signedOut : COPY.permission(problem.missing));
     },
+    // `github_app_stop` of every catalog, when this project writes with that App
+    // (github-identity-separation FR-053). A new time changes the same line.
+    setAppStop(stop) {
+      const next = stop ? `${stop.reason}:${stop.retry_at}` : null;
+      if (next === appStop) return;
+      appStop = next;
+      stopped = stop;
+      if (!stop) settle("github-app-stop", COPY.appWrites);
+      else show("github-app-stop", "error", COPY.appStopped(stop.reason, stop.retry_at * 1000 > now() ? clock(stop.retry_at * 1000) : ""));
+    },
+    // What became of a check the person asked for: `{ asking }` or `{ error }`.
+    setAppCheck(check) {
+      if (!stopped) return;
+      if (!check.asking && !check.error) settle("github-app-stop", COPY.appWrites);
+      else show("github-app-stop", "error", COPY.appStopped(stopped.reason, "", check));
+    },
     // `github_limit` of every catalog; the same limit adds nothing.
     setGithubLimit(limit) {
       const until = Date.parse(limit?.until);
@@ -137,7 +159,7 @@ export function createChatNotices({ setTimeoutFn, clearTimeoutFn, now = () => Da
 
 // The mark on Home: the most pressing notice in a few words. What concerns one
 // project is told in its own chat.
-const OF_ONE_PROJECT = ["accounts", "github-app-install"];
+const OF_ONE_PROJECT = ["accounts", "github-app-install", "github-app-stop"];
 export function noticeMark(all) {
   const live = all.filter(({ id }) => !OF_ONE_PROJECT.includes(id));
   const notice = live.find(({ tone }) => tone === "error") ?? live[0];

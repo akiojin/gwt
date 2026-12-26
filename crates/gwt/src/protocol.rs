@@ -2728,6 +2728,10 @@ pub struct HubStateView {
     /// permission, for every project (github-api-budget FR-012).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub github_sign_in: Option<gwt_core::github_sign_in::SignInProblem>,
+    /// Set while gwt cannot write with the App of these projects
+    /// (github-identity-separation FR-053).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub github_app_stop: Option<crate::github_apps::StoppedApp>,
 }
 
 #[derive(Debug, Clone, Serialize)]

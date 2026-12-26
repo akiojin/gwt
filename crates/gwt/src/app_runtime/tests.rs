@@ -2193,6 +2193,7 @@ fn sample_runtime_with_events(
         update_drain_host_blockers: None,
         github_limit: Default::default(),
         github_sign_in: Default::default(),
+        github_app_stop: Default::default(),
         terminal_close_grace: Duration::from_secs(60),
         work_known_branch_refs: HashMap::new(),
         work_dirty_branches: HashMap::new(),
