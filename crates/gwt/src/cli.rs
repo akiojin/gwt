@@ -18,6 +18,7 @@ pub mod daemon;
 pub(crate) mod decision;
 pub mod delivered_owner;
 pub(crate) mod delivery_paths;
+mod design;
 mod diagnostics;
 mod discuss;
 pub(crate) mod discussion;
@@ -114,6 +115,7 @@ pub use commands::{
     SchedulerPriorityPosition, StartGateAction,
 };
 pub use completion_pr::CompletionPrCandidate;
+pub use design::DesignCommand;
 pub use diagnostics::DiagnosticsCommand;
 pub use discuss::DiscussAction;
 pub use discussion::DiscussionCommand;
@@ -160,6 +162,8 @@ pub enum CliCommand {
     /// SPEC-3248 P7A: `intake.outcome.record` JSON operation (FR-012).
     Intake(intake_outcome::IntakeCommand),
     Diagnostics(DiagnosticsCommand),
+    /// The design rules of the project (`design.*`).
+    Design(DesignCommand),
     Handover(HandoverCommand),
     Memory(MemoryCommand),
     /// Issue #7742: the gwtd decision queue (`decision.*`).
@@ -638,6 +642,7 @@ pub(crate) fn run_collect<E: CliEnv>(
         CliCommand::Worktree(inner) => worktree_gc::run(env, inner, &mut out)?,
         CliCommand::Index(inner) => index::run(env, inner, &mut out)?,
         CliCommand::Intake(inner) => intake_outcome::run(env, inner, &mut out)?,
+        CliCommand::Design(inner) => design::run(env, inner, &mut out)?,
         CliCommand::Memory(inner) => memory::run(env, inner, &mut out)?,
         CliCommand::Decision(inner) => decision::run(env, inner, &mut out)?,
         CliCommand::Concern(inner) => concern::run(env, *inner, &mut out)?,

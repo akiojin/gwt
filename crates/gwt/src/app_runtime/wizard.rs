@@ -1102,6 +1102,36 @@ fn append_handover(prompt: String, before: Option<&gwt_agent::Session>, was_full
     )
 }
 
+/// The launch prompt of an implementation, with the design rules of the project
+/// and what the Issues it takes on decided about their design. Rules that
+/// cannot be read do not keep the work from starting: the review reads them
+/// again.
+fn issue_launch_prompt(
+    kind: gwt::LinkedIssueKind,
+    project_root: &Path,
+    base: &str,
+    issue_number: u64,
+    bundle: &[u64],
+    delivery: gwt::scheduler::OwnerBranchDelivery,
+) -> String {
+    let mut numbers = vec![issue_number];
+    numbers.extend_from_slice(bundle);
+    let brief = gwt::design_catalog::brief_for_issues(
+        project_root,
+        base,
+        &gwt::issue_cache::issue_cache_root_for_repo_path_or_detached(project_root),
+        &numbers,
+    )
+    .unwrap_or_else(|error| {
+        tracing::warn!(issue_number, %error, "the launch prompt carries no design rules");
+        None
+    });
+    gwt::design_catalog::append_to_launch_prompt(
+        gwt::scheduler_launch_prompt_for_base(kind, issue_number, base, delivery),
+        brief.as_ref(),
+    )
+}
+
 /// Carry context from the exact completed slice; launch authority still comes
 /// from the normal fresh successor transaction, never from Work metadata.
 fn append_scheduler_completed_slice_handoff(
@@ -1290,10 +1320,12 @@ fn prepare_scheduler_launch(
             value: append_handover(
                 append_scheduler_completed_slice_handoff(
                     gwt::append_scheduler_delivery_notes(
-                        gwt::scheduler_launch_prompt_for_base(
+                        issue_launch_prompt(
                             request.linked_issue_kind,
-                            request.issue_number,
+                            project_root,
                             &base_branch,
+                            request.issue_number,
+                            &notes.bundle,
                             delivery,
                         ),
                         request.issue_number,
@@ -1356,6 +1388,9 @@ fn build_review_dispatch_prompt(dispatch: &gwt::AutonomousReviewDispatch) -> Str
             "{base}\n\n{}",
             gwt::scheduler_review::build_slice_review_prompt(dispatch.issue_number, scope)
         );
+    }
+    if let Some(design) = &dispatch.design {
+        base = format!("{base}\n\n{}", gwt::design_catalog::review_prompt(design));
     }
     let prompt = format!(
         "{base}\n\nReview completion order for PR #{pr}: inspect the diff now, but before \
@@ -3580,10 +3615,12 @@ impl AppRuntime {
                     session
                         .wizard
                         .apply(gwt::LaunchWizardAction::SetInitialPrompt {
-                            value: gwt::scheduler_launch_prompt_for_base(
+                            value: issue_launch_prompt(
                                 linked_issue_kind,
-                                issue_number,
+                                &project_root,
                                 &base_branch_name,
+                                issue_number,
+                                &[],
                                 delivery,
                             ),
                         });
@@ -6328,10 +6365,12 @@ impl AppRuntime {
                     );
                     append_scheduler_completed_slice_handoff(
                         gwt::append_scheduler_delivery_notes(
-                            gwt::scheduler_launch_prompt_for_base(
+                            issue_launch_prompt(
                                 linked_issue_kind,
-                                issue_number,
+                                &project_root,
                                 &base_branch_name,
+                                issue_number,
+                                &notes.bundle,
                                 delivery,
                             ),
                             issue_number,
@@ -8618,6 +8657,7 @@ mod review_dispatch_tests {
             merged_evidence: None,
             linked_issue_kind: gwt::LinkedIssueKind::Spec,
             slice: None,
+            design: None,
         };
         let prompt = build_review_dispatch_prompt(&dispatch);
         assert!(
@@ -8651,6 +8691,28 @@ mod review_dispatch_tests {
         assert!(
             prompt.contains("re-evaluate"),
             "refreshes the verdict after CI"
+        );
+        assert!(!prompt.contains("Design check"));
+
+        // design-phase-agent FR-013: a project with a design catalog.
+        let design = gwt::design_catalog::DesignBrief {
+            reference: "origin/develop".into(),
+            rules: "- UI-1 One state model: draw from it".into(),
+            decisions: None,
+            playbooks: Vec::new(),
+        };
+        let judged = build_review_dispatch_prompt(&gwt::AutonomousReviewDispatch {
+            design: Some(design.clone()),
+            ..dispatch
+        });
+        let check = judged
+            .find(&gwt::design_catalog::review_prompt(&design))
+            .expect("the design check");
+        assert!(
+            check
+                < judged
+                    .find("After producing the refreshed verdict")
+                    .unwrap()
         );
     }
 }
@@ -9962,14 +10024,16 @@ fn prepare_scheduler_resume(
         let base_branch = gwt::scheduler::scheduler_implementation_base_branch(project_root)?;
         let delivery =
             gwt::scheduler_owner_branch_delivery(project_root, &base_branch, target_branch);
-        let prompt = gwt::scheduler_launch_prompt_for_base(
-            linked_issue_kind,
-            issue_number,
-            &base_branch,
-            delivery,
-        );
         let mut notes =
             gwt::scheduler_launch_delivery_notes(&prefs_path, issue_number, delivery_id);
+        let prompt = issue_launch_prompt(
+            linked_issue_kind,
+            project_root,
+            &base_branch,
+            issue_number,
+            &notes.bundle,
+            delivery,
+        );
         if !saved_switch {
             notes.requeue_reason = None;
         }
