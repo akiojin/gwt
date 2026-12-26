@@ -340,6 +340,14 @@ test("what the PM changed first is no plain question, and the PM can be asked ab
   assert.equal(home.draft(), "About “Run five tasks at once?” (Beta): ");
   assert.equal(home.sent("home_pm_send").length, 0);
 
+  // decision-queue FR-033: in words, never the raw record.
+  const told = fixture();
+  await told.load([projectView(ALPHA, "Alpha"), projectView(BETA, "Beta", [{ ...changed, question: "The PM changed whether gwt updates itself. Keep or undo it?", materials: '- t: {"auto_apply_updates":true} (attempt a)',
+    changed: { place: "gwt on this computer", older: 1, changes: [{ at: "2026-12-26T06:00:00Z", attempt_id: "a", reason: "A fix waits", rows: [{ label: "Update gwt by itself", before: "Off", after: "On" }] }] } }])], overall([]));
+  const words = told.$('[data-asks="changed"]').textContent;
+  assert.match(words, /Update gwt by itself: Off → On.*Why: A fix waits.*Changed 2 times\. Needs you shows each change\./s);
+  assert.doesNotMatch(words, /auto_apply_updates|attempt/);
+
   const several = fixture();
   await several.load([projectView(ALPHA, "Alpha"), projectView(BETA, "Beta", [allowed])], undefined);
   assert.equal(several.$("[data-home-ask]"), null, "which PM would be asked is not known");
