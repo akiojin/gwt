@@ -31,7 +31,7 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use gwt_core::repo_hash::ProjectKey;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     io::Write as _,
     path::Path,
     sync::{
@@ -59,6 +59,8 @@ const QUIET_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
 /// With little allowance left, gwt's own work goes first.
 const LOW_WAIT: Duration = Duration::from_secs(60);
 const MAX_BACKOFF: Duration = Duration::from_secs(300);
+/// How long the repository counts as the person's own private one.
+const REPOSITORY_CHECK: Duration = Duration::from_secs(60 * 60);
 /// Connections being set up at once.
 const MAX_HANDSHAKES: usize = 8;
 const COMMANDS: usize = 8;
@@ -372,12 +374,7 @@ impl Link {
             // What GitHub does not confirm now is tried again when the feature
             // is next enabled.
             if link.status().revocations_left > 0 {
-                let _ = tokio::time::timeout(CLOSING_TIME, async {
-                    if let Some(mut github) = link.sign_in().await {
-                        let _ = link.confirm_withdrawals(&mut github).await;
-                    }
-                })
-                .await;
+                let _ = tokio::time::timeout(CLOSING_TIME, link.finish_withdrawals()).await;
             }
         });
     }
@@ -458,6 +455,26 @@ impl Link {
         self.withdraw_where(|phone| phone.device_id.as_deref() == Some(device_id));
     }
 
+    /// A phone whose time is over cannot connect any more; its key at GitHub
+    /// goes too.
+    fn release_expired(&self, now: u64) {
+        let expired: HashSet<String> = match self.authorization.read() {
+            Ok(authority) => authority
+                .devices()
+                .into_iter()
+                .filter(|device| device.expires_at() <= now)
+                .map(|device| device.id().to_owned())
+                .collect(),
+            Err(_) => return,
+        };
+        self.withdraw_where(|phone| {
+            phone
+                .device_id
+                .as_ref()
+                .is_some_and(|id| expired.contains(id))
+        });
+    }
+
     /// Withdraw one mailbox unless a device owns it by now.
     fn withdraw_slot(&self, slot: Slot) {
         self.withdraw_where(|phone| phone.slot == slot && phone.device_id.is_none());
@@ -499,30 +516,61 @@ impl Link {
         .ok()
     }
 
-    /// Finish what is left of earlier withdrawals. Each is forgotten only when
-    /// GitHub confirmed it.
-    async fn confirm_withdrawals(&self, github: &mut GitHub) -> Result<(), GitHubError> {
+    /// Take back the keys of earlier withdrawals. Needs no sign-in. Every key
+    /// is tried, whatever becomes of another; the first problem is returned.
+    async fn withdraw_keys(&self) -> Result<(), GitHubError> {
+        let withdrawn = locked(&self.stored).withdrawn.clone();
+        let github = GitHub::signed_out(self.setup.endpoints.clone(), self.setup.meter.clone())?;
+        let mut problem = Ok(());
+        for one in withdrawn {
+            let Some(token) = one.token else { continue };
+            match github.revoke_token(&token.0).await {
+                Ok(()) => self.settle(one.slot, |entry| {
+                    entry.token = None;
+                    true
+                }),
+                Err(error) if error.ends_the_round() => return Err(error),
+                Err(error) => problem = problem.and(Err(error)),
+            }
+        }
+        problem
+    }
+
+    /// Close the mailboxes whose key is gone. Each is forgotten only when
+    /// GitHub confirmed it; one that fails holds up no other.
+    async fn close_withdrawn(&self, github: &GitHub) -> Result<(), GitHubError> {
         let (repository, withdrawn) = {
             let stored = locked(&self.stored);
             (stored.repository.clone(), stored.withdrawn.clone())
         };
-        for mut one in withdrawn {
-            if let Some(token) = one.token.take() {
-                github.revoke_token(&token.0).await?;
-                self.settle(one.slot, |entry| {
-                    entry.token = None;
-                    true
-                });
-            }
+        let mut problem = Ok(());
+        for one in withdrawn.iter().filter(|one| one.token.is_none()) {
             if let Some(repository) = &repository {
                 match github.close_slot(repository, one.slot).await {
                     Ok(()) | Err(GitHubError::NotFound) => {}
-                    Err(error) => return Err(error),
+                    Err(error) if error.ends_the_round() => return Err(error),
+                    Err(error) => {
+                        problem = problem.and(Err(error));
+                        continue;
+                    }
                 }
             }
             self.settle(one.slot, |_| false);
         }
-        Ok(())
+        problem
+    }
+
+    /// Both steps once, for a caller that cannot come back to them. What stays
+    /// is tried again while the feature is on.
+    async fn finish_withdrawals(&self) {
+        let _ = self.withdraw_keys().await;
+        if let Some(github) = self.sign_in().await {
+            let _ = self.close_withdrawn(&github).await;
+        }
+    }
+
+    pub(super) fn note_failure(&self, reason: String) {
+        locked(&self.status).last_failure = Some(reason);
     }
 
     fn settle(&self, slot: Slot, keep: impl Fn(&mut Withdrawn) -> bool) {
@@ -572,6 +620,17 @@ struct Runner {
     seen: SeenConnections,
     last_use: Instant,
     failures: u32,
+    /// Withdrawals GitHub refused, and when to try them again.
+    refused: Option<(u32, Instant, GitHubError)>,
+    /// When the repository was last seen to be the person's own private one.
+    checked: Option<Instant>,
+}
+
+impl Drop for Runner {
+    fn drop(&mut self) {
+        // Nobody would show what is still being prepared.
+        self.cancel.store(true, Ordering::Release);
+    }
 }
 
 enum Prepared {
@@ -629,12 +688,15 @@ impl Runner {
             seen: SeenConnections::default(),
             last_use: Instant::now(),
             failures: 0,
+            refused: None,
+            checked: None,
         }
     }
 
     async fn run(mut self, mut inbox: mpsc::Receiver<Command>) {
         loop {
             self.expire_pairing();
+            self.link.release_expired((self.now)());
             let wait = if self.has_work() {
                 Some(self.turn().await)
             } else {
@@ -662,7 +724,8 @@ impl Runner {
                         self.pairing_ended(slot);
                     }
                 }
-                () = self.link.wake.notified() => {}
+                // Something new to withdraw does not wait for an older refusal.
+                () = self.link.wake.notified() => self.refused = None,
                 () = pause => {}
             }
         }
@@ -680,7 +743,8 @@ impl Runner {
         match self.look().await {
             Ok(wait) => {
                 self.failures = 0;
-                locked(&self.link.status).github_problem = None;
+                locked(&self.link.status).github_problem =
+                    self.refused.as_ref().map(|(_, _, error)| error.to_string());
                 wait
             }
             Err(error) => {
@@ -690,19 +754,73 @@ impl Runner {
                 locked(&self.link.status).github_problem = Some(error.to_string());
                 match error {
                     GitHubError::Limited(seconds) => Duration::from_secs(seconds),
-                    _ => (self.link.setup.waits[1] * 2u32.saturating_pow(self.failures.min(8)))
-                        .min(MAX_BACKOFF),
+                    _ => self.backoff(self.failures),
                 }
             }
         }
     }
 
+    /// The person may have renamed or published the repository since.
+    async fn check_repository(
+        &mut self,
+        github: &GitHub,
+        repository: &LinkRepository,
+    ) -> Result<(), GitHubError> {
+        if self
+            .checked
+            .is_some_and(|checked| checked.elapsed() < REPOSITORY_CHECK)
+        {
+            return Ok(());
+        }
+        self.checked = None;
+        match github.find_repository().await? {
+            Some(found) if found == *repository => self.checked = Some(Instant::now()),
+            Some(_) => return Err(GitHubError::ForeignRepository),
+            None => return Err(GitHubError::NotFound),
+        }
+        Ok(())
+    }
+
+    fn backoff(&self, failures: u32) -> Duration {
+        (self.link.setup.waits[1] * 2u32.saturating_pow(failures.min(8))).min(MAX_BACKOFF)
+    }
+
     async fn look(&mut self) -> Result<Duration, GitHubError> {
+        let left = !locked(&self.link.stored).withdrawn.is_empty();
+        if !left {
+            self.refused = None;
+        }
+        let withdraw = left
+            && self
+                .refused
+                .as_ref()
+                .is_none_or(|(_, again, _)| Instant::now() >= *again);
+        // The keys first: they need no sign-in.
+        let keys = if withdraw {
+            self.link.withdraw_keys().await
+        } else {
+            Ok(())
+        };
+        if let Err(error) = keys {
+            if error.ends_the_round() {
+                return Err(error);
+            }
+        }
         let mut github = match self.github.take() {
             Some(github) => github,
             None => self.link.sign_in().await.ok_or(GitHubError::Unauthorized)?,
         };
-        self.link.confirm_withdrawals(&mut github).await?;
+        if withdraw {
+            let closed = self.link.close_withdrawn(&github).await;
+            self.refused = match keys.and(closed) {
+                Ok(()) => None,
+                Err(error) if error.ends_the_round() => return Err(error),
+                Err(error) => {
+                    let times = self.refused.as_ref().map_or(1, |(times, _, _)| times + 1);
+                    Some((times, Instant::now() + self.backoff(times), error))
+                }
+            };
+        }
         let repository = locked(&self.link.stored).repository.clone();
         let [pairing_wait, usual_wait] = self.link.setup.waits;
         let mut wait = if self.open.is_some() {
@@ -713,6 +831,7 @@ impl Runner {
             usual_wait
         };
         if let (Some(repository), true) = (&repository, self.has_work()) {
+            self.check_repository(&github, repository).await?;
             let look = github.look(repository).await?;
             let waiting = std::mem::take(&mut self.waiting);
             for (issue, body) in look.bodies.unwrap_or(waiting) {
@@ -918,9 +1037,7 @@ impl Runner {
             let unwanted = cancel.load(Ordering::Acquire) || done.send((cancel, prepared)).is_err();
             if let (true, Some(slot)) = (unwanted, slot) {
                 link.withdraw_slot(slot);
-                if let Some(mut github) = link.sign_in().await {
-                    let _ = link.confirm_withdrawals(&mut github).await;
-                }
+                link.finish_withdrawals().await;
             }
         });
     }

@@ -1032,21 +1032,25 @@ impl AppRuntime {
     }
 
     // The same evidence that protects an accepted restart from a duplicate.
-    fn pm_start_in_flight(&self, context: &super::ProjectContext) -> bool {
-        self.project_state(context).is_some_and(|state| {
-            state
-                .pending_pm_worktree_preparations
-                .contains(&context.project_root)
-                || state.pending_pm_launches.iter().any(|(window_id, root)| {
-                    root == &context.project_root
-                        && self
-                            .pending_launch_completions
-                            .get(window_id)
-                            .is_some_and(|launch| {
-                                launch.launch_in_flight && launch.current.load(Ordering::Acquire)
-                            })
-                })
-        })
+    pub(super) fn pm_start_in_flight(&self, context: &super::ProjectContext) -> bool {
+        self.project_state(context)
+            .is_some_and(|state| self.starts_a_pm(state))
+    }
+
+    pub(super) fn starts_a_pm(&self, state: &super::ProjectRuntimeState) -> bool {
+        let project_root = &state.context.project_root;
+        state
+            .pending_pm_worktree_preparations
+            .contains(project_root)
+            || state.pending_pm_launches.iter().any(|(window_id, root)| {
+                root == project_root
+                    && self
+                        .pending_launch_completions
+                        .get(window_id)
+                        .is_some_and(|launch| {
+                            launch.launch_in_flight && launch.current.load(Ordering::Acquire)
+                        })
+            })
     }
 
     /// Apply the GUI's current launch state at publication, including delayed
@@ -1328,7 +1332,7 @@ impl AppRuntime {
         events
     }
 
-    fn pm_project_root(&self, context: &super::ProjectContext) -> Option<PathBuf> {
+    pub(super) fn pm_project_root(&self, context: &super::ProjectContext) -> Option<PathBuf> {
         if !self.project_context_is_current(context) {
             return None;
         }

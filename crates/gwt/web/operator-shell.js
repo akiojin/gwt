@@ -6,6 +6,7 @@ import { monitorPresentation } from "./project-page-metadata.js";
 import { createThemeManager, createBrowserEnv } from "./theme-manager.js";
 import { createHotkeyManager } from "./hotkey.js";
 import { mountIsland, setDocumentTheme } from "./react/islands.js";
+import { installShortcuts } from "./shortcuts.js";
 import { wireThemeToggle as wireSegmentedThemeToggle } from "./theme-toggle.js";
 import { createUiStateStore } from "./ui-state-store.js";
 
@@ -23,8 +24,9 @@ export function initOperatorShell(deps = {}) {
   let toggleHotkeys = () => {};
   safeWire("theme toggle", () => wireThemeToggle({ doc, themeManager }), markDegraded);
   safeWire("legacy chrome keys", () => removeLegacyChromeKeys(win), markDegraded);
-  safeWire("hotkey overlay", () => { toggleHotkeys = wireHotkeyOverlay({ doc, hotkey }); }, markDegraded);
-  safeWire("global hotkeys", () => wireGlobalHotkeys({ doc, hotkey }), markDegraded);
+  safeWire("shortcuts", () => {
+    toggleHotkeys = installShortcuts({ document: doc, container: doc.getElementById("op-hotkeys"), hotkey, run: id => runCommand(doc, id) });
+  }, markDegraded);
 
   return { themeManager, hotkey, toggleHotkeys };
 }
@@ -486,40 +488,11 @@ function runtimeHealthProcessSummary(
 }
 
 // ------------------------------------------------------------
-// Hotkey Overlay
-// ------------------------------------------------------------
-
-function wireHotkeyOverlay({ doc, hotkey }) {
-  const container = doc.getElementById("op-hotkeys");
-  if (!container) return () => {};
-  const store = createUiStateStore({ open: false });
-  const toggle = () => store.update(({ open }) => ({ open: !open }));
-  mountIsland("hotkey-reference", container, { store, onClose: () => store.update(() => ({ open: false })) });
-  hotkey.register("cmd+shift+/", () => { toggle(); return true; }); // ⌘ ?
-  return toggle;
-}
-
-// ------------------------------------------------------------
-// Global hotkeys (delegate to operator command bus)
+// Operator command bus
 // ------------------------------------------------------------
 
 function runCommand(doc, id) {
   doc.dispatchEvent(new CustomEvent("op:command", { detail: { id } }));
-}
-
-function wireGlobalHotkeys({ doc, hotkey }) {
-  const send = (id) => () => {
-    runCommand(doc, id);
-    return true;
-  };
-
-  hotkey.register("cmd+g", send("open-git"));
-  hotkey.register("cmd+l", send("open-logs"));
-  // SPEC-2356 Phase 9: Cmd+\\ sidebar toggle hotkey is removed in favor of the
-  // hover-reveal peek 帯. Chrome visibility is now driven entirely by pointer
-  // hover / keyboard focus / pointer tap.
-
-  hotkey.attach(doc);
 }
 
 // ------------------------------------------------------------

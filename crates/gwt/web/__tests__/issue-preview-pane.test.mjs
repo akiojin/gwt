@@ -499,10 +499,11 @@ test("queue output explains queued and completed issues without agents", async (
   }
 });
 
-test("the hidden preview gives the Issues list the full width", () => {
+test("the Issue of a task takes the place of the list, and stands beside the terminals side by side", () => {
   const css = readFileSync(resolve(here, "../styles/app.css"), "utf8");
-  assert.match(css, /\[data-preview-hidden="true"\]:not\(\[data-view-mode="split"\]\) \.issue-list-shell\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/,
-    "side by side keeps the detail beside the agents");
+  assert.match(css, /\[data-preview-hidden="true"\]\[data-view-mode="list"\] \.knowledge-detail-pane\s*\{\s*display: none/);
+  assert.match(css, /\[data-preview-hidden="false"\]\[data-view-mode="list"\] \.knowledge-list-pane\s*\{\s*visibility: hidden/, "the list keeps its scroll");
+  assert.match(css, /\[data-view-mode="split"\] \.issue-list-shell\s*\{\s*grid-template-columns: minmax\(0, 1fr\) minmax\(320px, 34%\)/);
 });
 
 test("a first load that takes long says so in the list", async t => {

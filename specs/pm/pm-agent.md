@@ -3,7 +3,7 @@ id: pm-agent
 title: PM エージェント — 常駐プロジェクトマネージャー（唯一の対話窓口・Issue 分解/登録/計画・意味的順序決定・Monitor 経由起動指示）
 area: pm
 version: 23
-revision: 2
+revision: 3
 status: current
 depends_on:
   - issue-monitor-autonomous-mode
@@ -378,7 +378,7 @@ Primary User Story（原典）: gwt のユーザーは、GUI の各画面を操�
 - **FR-165**: 過去の未完了・完了未確認依頼だけをPMが整理して取り込む。MVVM/Agent改善等の目的、既sourceid・原文・goal/Issueリンクを保ち、同じ取込みを再実行しても重複しない。取込みpolicy版や再試行keyが変わってもsourceid↔Taskのstable関係を維持し、同sourceを再作成しない。完了不明を完了扱いせず、根拠付き既完了は対象外。元履歴は変更/削除しない。
 - **FR-166**: Task/pending intake/audit は端末内 project に永続保存し、PM 再起動・モデル/provider 変更・再接続でも保持する。project 境界を越えた読書きや共有は行わない。端末間共有は v2 以降の独立拡張。
 - **FR-167**: revision/CAS、idempotency と typed refusal を用い、古い操作/遅延応答・重複 capture/取込み・並行更新で最新条件や check 解除を上書きしない。保存失敗は成功 ACK/表示にせず、既知の旧状態と未適用/再試行方法を正直に示す。recoverable pending から再処理可能にする。
-- **FR-168**: PMが実際に継続方針と分類した有効な指示だけを（日本語、性能別端末等）同一覧に「継続方針」badge付きで表示し、達成Taskのcheckbox/完了率とは分離する。Task操作で方針を無効化/完了しない。superseded_by=nullやkind=standingだけを判定に用いず、PMの継続方針分類と理由auditを必要とする。終わりのある要望は原recordがstandingでもTaskへ分類し、原文と分類理由を保持する。superseded/取消済み方針の表示は既instruction規則に従う。
+- **FR-168**: PMが実際に継続方針と分類した有効な指示だけを（日本語、性能別端末等）同一覧に「継続方針」badge付きで表示し、達成Taskのcheckbox/完了率とは分離する。Task操作で方針を無効化/完了しない。superseded_by=nullやkind=standingだけを判定に用いず、PMの継続方針分類と理由auditを必要とする。終わりのある要望は原recordがstandingでもTaskへ分類し、原文と分類理由を保持する。superseded/取消済み方針の表示は既instruction規則に従う。（2026-12-26 補足：人が設定の画面で指示を足す・取り下げる操作と、すべてのプロジェクトに効く指示は、specs/core/settings-and-profiles.md の FR-040）
 - **FR-169**: checkbox は Task 追跡状態だけを変更する。Issue/PR/Work/Monitor/CI/承認/permission を変更しない。PM mutation は既 registered PM、UI は対象 project の authenticated human 操作として actor をサーバーが確定し、caller 申告 actor で権限を作らない。
 - **FR-170**: MVVM 共有 model/versioned projection・selector/差分/再同期・既 bounded 読取/描画 pattern を再利用する。新外部依存、独自全件 polling、巨大原文の毎 frame 再描画、新 GC 重作業を追加しない。既 project の性能/容量予算と品質 gate を維持し、新しい緩い閾値を仮定しない。
 - **FR-171**: PM は起動・新しい人間依頼・各 resident cycle で未完 Task/再評価待ち/継続方針を照合し、目的・優先度・関連 Issue から次 action/owner 進捗/待ち理由を更新する。一時復旧を原目的達成へ置換しない。Task 読取不能は degraded として未解決/回復対象を保持し、0 件/完了としない。checkbox から Monitor 起動や gate 変更は行わず、既権限による判断へ接続する。
@@ -1298,6 +1298,7 @@ RPT-F finite interface（2026-11-02、原典要約）: Goal は、既存 project
 
 ## 変更履歴
 
+- v23 r3（2026-12-26、#7007）：意味変更なし。FR-168 に、設定の画面からの指示の追加と取り下げ（specs/core/settings-and-profiles.md FR-040）への参照を足した。
 - v23 r2（2026-12-25、#7007）：意味変更なし。PM の状態と操作の置き場を、エージェントの台帳から設定の「PM」のタブ（specs/core/settings-and-profiles.md FR-037）に書き直した。
 - v23 r1（2026-12-25、#3431）：意味変更。PM の伝言の記録に読めない行がある時の扱いを FR-211 に足し、AC-137 を加えた。前は、古い形の1行で伝言の操作の全部が止まった。
 - v22 r1（2026-12-25、#8526）：意味変更。FR-200、FR-PM-1210-3、FR-PM-1210-4 の、担当を選ぶ部分に置き換えの印を付けた。PM への案内からも、担当の選び方を外した。

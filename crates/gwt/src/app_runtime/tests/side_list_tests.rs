@@ -149,3 +149,55 @@ fn a_page_that_connects_later_starts_from_the_list_the_others_have() {
     assert_eq!(serde_json::to_value(&list.event).unwrap(), before);
     assert_eq!(ids(&change(&mut runtime).unwrap()["tasks"]), ["b::agent"]);
 }
+
+/// FR-045: a chosen mark reaches every page with the list, stays after a
+/// restart, and belongs to one open project only.
+#[test]
+fn a_chosen_mark_is_saved_for_its_project_and_sent_to_every_page() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut runtime = aggregate_test_runtime(temp.path());
+    let first = change(&mut runtime).unwrap();
+    assert!(first["projects"][0].get("mark").is_none());
+    let set = |runtime: &mut AppRuntime, tab: &str, mark: Option<&str>| {
+        let events = runtime.handle_frontend_event_in_scope(
+            "page".into(),
+            serde_json::from_value(serde_json::json!({"kind": "set_project_mark", "mark": mark}))
+                .unwrap(),
+            &ClientScope::Project(runtime.project_key_for_tab(tab).unwrap().clone()),
+        );
+        let events: Vec<_> = events
+            .iter()
+            .map(|event| serde_json::to_value(&event.event).unwrap())
+            .collect();
+        assert_eq!(events[0]["kind"], "project_mark");
+        (events[0]["error"].clone(), events.get(1).cloned())
+    };
+
+    let (error, list) = set(&mut runtime, "a", Some(" gx "));
+    assert!(error.is_null());
+    let list = list.expect("the change for every page");
+    assert_eq!(list["projects"].as_array().unwrap().len(), 1);
+    assert_eq!(list["projects"][0]["mark"], "GX");
+    assert_eq!(change(&mut runtime), None, "it was sent already");
+
+    let (error, list) = set(&mut runtime, "b", Some("GX"));
+    assert!(error.as_str().unwrap().contains("already has this mark"));
+    assert!(list.is_none());
+    for refused in ["", "  ", "abc", "a b"] {
+        assert!(
+            set(&mut runtime, "b", Some(refused)).0.is_string(),
+            "{refused:?}"
+        );
+    }
+    assert!(set(&mut runtime, "b", Some("🗓️")).0.is_null());
+
+    let saved = || {
+        gwt_config::Settings::load_from_path(&gwt_core::paths::gwt_config_path())
+            .unwrap()
+            .project_marks
+    };
+    assert_eq!(saved().len(), 2);
+    assert!(set(&mut runtime, "a", None).0.is_null());
+    assert_eq!(saved().into_values().collect::<Vec<_>>(), ["🗓️"]);
+}

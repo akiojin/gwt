@@ -2709,7 +2709,9 @@ PM Q&A posts include an `instruction` object with the full `original`, `kind`
 (`standing`, `one_off`, or `question`), `actions`, and `issue_numbers`. Optional
 `supersedes` IDs retain old instructions with a `superseded_by` link. Secrets are
 redacted before storage. Memory search includes the saved originals and outcomes;
-active standing instructions are reloaded at PM startup and each turn.
+active standing instructions are reloaded at PM startup and each turn. You can add and
+withdraw them yourself: for every project in gwt settings under PM, and for one
+project in its Project settings. Withdrawing keeps the record.
 
 The resident PM starts in a gwt-owned runtime directory. Repository skills,
 hooks, `AGENTS.md`, and `CLAUDE.md` remain readable as project data; they are
@@ -2834,10 +2836,19 @@ falls back to system colors so accessibility is preserved.
 
 | Combo | Action |
 | --- | --- |
-| `⌘G` | Focus the Issues surface |
-| `⌘L` | Focus the Logs surface |
-| `⌘?` | Toggle the Hotkey Overlay (cheat sheet) |
-| `Esc` | Close any open overlay / drawer / dropdown |
+| `⌘1` / `⌘2` / `⌘3` / `⌘4` | Home, **Needs you**, **Tasks**, the terminals side by side |
+| `⌘K` | Search |
+| `⌘,` | Settings |
+| `⌘L` | Logs |
+| `⌘B` | Hide or show the navigation |
+| `⌘G` | Open Home and talk to the PM |
+| `⌘O` | Open a project |
+| `⇧⌘→` / `⇧⌘←` | Next or previous running agent |
+| `⌘/` or `⌘?` | The list of these shortcuts |
+| `Esc` | Close the open dialog or menu |
+
+Use `Ctrl` in place of `⌘` on Windows and Linux. Inside a terminal, `Ctrl` combinations go to the
+terminal. **Settings → General → How to use gwt** answers the questions people ask most.
 
 The project rail lists **Themes**, **Issues**, **Agent history**, **Settings**,
 **Logs**, **Index**, and **Env vars**. The selected surface fills a fixed pane.

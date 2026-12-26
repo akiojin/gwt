@@ -112,6 +112,7 @@ pub use work_settings::{
 mod environments;
 mod project_crew;
 mod quota;
+pub(crate) use environments::EnvironmentLookups;
 pub use environments::{
     normalize_project_execution_environments, ProjectEnvironmentChoice, ProjectExecutionEnvironment,
 };
@@ -1739,13 +1740,22 @@ fn dedupe_launch_profile_pool(pool: Vec<SchedulerLaunchProfile>) -> Vec<Schedule
         .collect()
 }
 
-/// What the rows of one read-only pass share, each read at most once.
+/// What the rows of one read-only pass share, each read at most once. The
+/// state must not change while one of these lives.
 #[derive(Default)]
 pub(crate) struct SharedPrefs {
     /// [`SchedulerState::prefs`].
     prefs: std::cell::OnceCell<SchedulerPrefs>,
     /// When GitHub answers this machine again, while it refuses.
     github_refused_until: std::cell::OnceCell<Option<gwt_core::timestamp::UtcTimestamp>>,
+    /// Why each Issue cannot start by the schedule. The planner asks for every
+    /// queued Issue, and so does each row that explains itself (Issue #8121).
+    exclusions: std::cell::RefCell<BTreeMap<u64, Option<String>>>,
+    /// The launch candidates of each Issue.
+    launch_profiles: std::cell::RefCell<BTreeMap<u64, std::rc::Rc<Vec<SchedulerLaunchProfile>>>>,
+    environments: EnvironmentLookups,
+    /// Whether the slots leave no room for another claim.
+    no_room_for_claims: std::cell::OnceCell<bool>,
 }
 
 impl SharedPrefs {
@@ -1758,6 +1768,8 @@ impl SharedPrefs {
 thread_local! {
     /// How many times this thread built [`SchedulerState::prefs`].
     static PREFS_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many times this thread worked out why the schedule holds an Issue.
+    static SCHEDULE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many times this thread cleared what is current about one closed or
     /// completed Issue. Each one reads the whole queue and inbox.
     static HISTORY_CLEARS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -1841,7 +1853,16 @@ impl SchedulerPrefs {
         &self,
         issue_number: u64,
     ) -> Vec<SchedulerLaunchProfile> {
-        self.registered_launch_profiles_with_tool_filter(issue_number, |_| true)
+        self.registered_launch_profiles_in(&EnvironmentLookups::default(), issue_number)
+    }
+
+    /// The same inside a pass that asks for many Issues.
+    fn registered_launch_profiles_in(
+        &self,
+        lookups: &EnvironmentLookups,
+        issue_number: u64,
+    ) -> Vec<SchedulerLaunchProfile> {
+        self.registered_launch_profiles(lookups, issue_number, None::<fn(&str) -> bool>)
     }
 
     pub fn registered_launch_profiles_with_tool_filter(
@@ -1849,16 +1870,25 @@ impl SchedulerPrefs {
         issue_number: u64,
         usable: impl Fn(&str) -> bool,
     ) -> Vec<SchedulerLaunchProfile> {
+        self.registered_launch_profiles(&EnvironmentLookups::default(), issue_number, Some(usable))
+    }
+
+    fn registered_launch_profiles(
+        &self,
+        lookups: &EnvironmentLookups,
+        issue_number: u64,
+        usable: Option<impl Fn(&str) -> bool>,
+    ) -> Vec<SchedulerLaunchProfile> {
         let pool = self.launch_profile_pool();
         let host = crate::process::current_hostname();
         let saved = self.saved_switch_resume(issue_number);
         // Saved work resumes its own conversation on the tool it ran on.
-        let store = crate::execution_environments::load();
+        let store = lookups.store();
         let work = saved
             .is_none()
-            .then(|| self.work_to_start(store.as_ref().ok(), issue_number, None));
+            .then(|| lookups.work_to_start(self, issue_number));
         let allowed = |tool: &str| {
-            usable(tool)
+            usable.as_ref().is_none_or(|usable| usable(tool))
                 && saved.is_none_or(|intent| intent.source_agent_id.as_deref() == Some(tool))
         };
         let delivery_member = self
@@ -1876,36 +1906,35 @@ impl SchedulerPrefs {
             .or(delivery_member)
             .or_else(|| reservation.map(|entry| entry.agent_member_id.as_str()));
         if let Some(roster) = &self.agent_roster {
-            let Ok(store) = store else {
+            let Some(store) = store else {
                 return Vec::new();
             };
-            let project_order = self.environment_tools().is_some();
+            let project_order = self.environment_tools_in(Some(store)).is_some();
             if project_order {
-                return roster
-                    .members
-                    .iter()
-                    .filter(|member| {
-                        self.registered_member_can_take(member, scheduled, issue_number)
-                    })
-                    .filter_map(|member| {
-                        self.member_candidate_with_store(
-                            &store,
-                            &pool,
-                            member,
-                            work.clone(),
-                            &allowed,
-                        )
-                    })
-                    .collect();
+                let members = roster.members.iter().filter(|member| {
+                    self.registered_member_can_take(member, scheduled, issue_number)
+                });
+                let environment_tool = |fast| match (&work, &usable) {
+                    (Some(work), None) => lookups.environment_tool(self, store, work, fast),
+                    _ => self.agent_environment_tool(store, work.clone(), fast, &allowed),
+                };
+                return self.member_candidates_with_store(
+                    store,
+                    &pool,
+                    members,
+                    work.clone(),
+                    environment_tool,
+                );
             }
         }
+        let level_is_missing = environments::levels_missing(work);
         if let Some(intent) = saved {
             return self
                 .agent_roster
                 .iter()
                 .flat_map(|roster| &roster.members)
                 .filter(|member| self.registered_member_can_take(member, scheduled, issue_number))
-                .filter_map(|member| self.legacy_member_candidate(&pool, member, work.clone()))
+                .filter_map(|member| self.legacy_member_candidate(&pool, member, &level_is_missing))
                 .filter(|profile| {
                     intent.source_agent_id.as_deref() == Some(profile.agent_id.as_str())
                         && allowed(&profile.agent_id)
@@ -1926,7 +1955,7 @@ impl SchedulerPrefs {
             .iter()
             .flat_map(|roster| &roster.members)
             .filter(|member| self.registered_member_can_take(member, scheduled, issue_number))
-            .filter_map(|member| self.legacy_member_candidate(&pool, member, work.clone()))
+            .filter_map(|member| self.legacy_member_candidate(&pool, member, &level_is_missing))
             .filter(|profile| {
                 scheduled.is_some()
                     || queued
@@ -3544,7 +3573,7 @@ pub struct SchedulerIssue {
 }
 
 impl SchedulerIssue {
-    fn is_spec(&self) -> bool {
+    pub(crate) fn is_spec(&self) -> bool {
         // A failed targeted read may omit the body. Retain the existing
         // readiness evidence until a refreshed body can classify the owner.
         match self.body.as_deref() {
@@ -10290,6 +10319,27 @@ impl SchedulerState {
         shared.prefs.get_or_init(|| self.prefs())
     }
 
+    /// [`SchedulerPrefs::registered_launch_profiles_for_issue`], once per
+    /// Issue and pass.
+    fn shared_launch_profiles(
+        &self,
+        shared: &SharedPrefs,
+        issue_number: u64,
+    ) -> std::rc::Rc<Vec<SchedulerLaunchProfile>> {
+        if let Some(profiles) = shared.launch_profiles.borrow().get(&issue_number) {
+            return std::rc::Rc::clone(profiles);
+        }
+        let profiles = std::rc::Rc::new(
+            self.shared_prefs(shared)
+                .registered_launch_profiles_in(&shared.environments, issue_number),
+        );
+        shared
+            .launch_profiles
+            .borrow_mut()
+            .insert(issue_number, std::rc::Rc::clone(&profiles));
+        profiles
+    }
+
     /// Finalize a numerical cap change inside its existing prefs transaction.
     pub fn synchronize_agent_roster_capacity(&mut self, prefs_path: &Path) -> io::Result<()> {
         let mut prefs = self.prefs();
@@ -11642,9 +11692,7 @@ impl SchedulerState {
             }
         }
         if !self.launch_profiles.is_empty() {
-            let pool = self
-                .shared_prefs(prefs)
-                .registered_launch_profiles_for_issue(issue_number);
+            let pool = self.shared_launch_profiles(prefs, issue_number);
             if select_launch_profile(&pool, &self.provider_quota_holds, None, now)
                 .selected
                 .is_none()
@@ -13203,8 +13251,8 @@ impl SchedulerState {
             .and_then(|policy| Some((policy, policy.worker_count?)))
         {
             let mut left = count.saturating_sub(working_elsewhere);
-            if policy.lowers_when_busy() && capacity.measurement_complete && capacity.is_fresh() {
-                left = left.min(capacity.recommended_worker_limit);
+            if policy.lowers_when_busy() {
+                left = left.min(capacity.measured_worker_limit().unwrap_or(left));
             }
             if self.places_for_others > 0 {
                 // What works already keeps its place.
@@ -18333,12 +18381,15 @@ impl SchedulerState {
     /// `NeedsHuman` is on a human's desk rather than the fleet's. Counting
     /// either would raise a blackout for a fleet that is behaving correctly.
     fn runnable_backlog_len(&self, now: &str) -> usize {
+        let prefs = SharedPrefs::new();
         let queued = self
             .queue
             .iter()
             .filter(|issue_number| !self.open_pr_launch_held(**issue_number))
             .filter(|issue_number| self.scan_dependency_exclusion(**issue_number).is_none())
-            .filter(|issue_number| self.retry_ready_for_saved_profile(**issue_number, now))
+            .filter(|issue_number| {
+                self.retry_ready_for_saved_profile_in(&prefs, **issue_number, now)
+            })
             .filter(|issue_number| self.assignment_wait(**issue_number).is_none())
             .count();
         let held = self
@@ -19277,7 +19328,7 @@ impl SchedulerState {
                 ),
                 Some(MergedIssueSettlementAction::AwaitVerification { unmet }) => (
                     MonitorInboxState::AwaitingVerification,
-                    "Implementation delivered; only release or other-host verification remains. Update acceptance after verification or explicitly return to queue.",
+                    "Implementation delivered; only checks after the merge remain: on a release, on another host, or by the owner. Update acceptance after verification or explicitly return to queue.",
                     Some(unmet),
                 ),
                 _ => continue,
@@ -23170,10 +23221,29 @@ impl SchedulerState {
     /// SPEC #3590 AC-3: pending claims the Project policy withholds. The
     /// effect executor never submits them, so they are not live launches.
     fn policy_withheld_claim_count(&self) -> usize {
-        self.pending_claim_issue_numbers()
-            .into_iter()
-            .filter(|issue_number| self.claim_project_policy_hold(*issue_number).is_some())
-            .count()
+        // Every claim is checked against the policy of one repository.
+        gwt_core::repo_hash::with_repo_identity_memo(|_| {
+            if self.no_claim_is_withheld() {
+                return 0;
+            }
+            self.pending_claim_issue_numbers()
+                .into_iter()
+                .filter(|issue_number| self.claim_project_policy_hold(*issue_number).is_some())
+                .count()
+        })
+    }
+
+    /// Issue #8121: whether one look at the Project answers for every pending
+    /// claim. An open Project admits them all; otherwise each claim is asked
+    /// by its own lineage.
+    pub(crate) fn no_claim_is_withheld(&self) -> bool {
+        let Some(root) = self.wait_project_root.as_deref() else {
+            return true;
+        };
+        !self.pending_effects.iter().any(|effect| {
+            effect.state == SchedulerEffectState::Prepared
+                && matches!(effect.payload, SchedulerEffectPayload::AcquireClaim { .. })
+        }) || crate::project_execution_policy::actual_open(root) == Ok(true)
     }
 
     /// Pending claims that reserve a `max_active` slot: every pending claim
@@ -23379,18 +23449,22 @@ impl SchedulerState {
         self.claim_candidate_refresh_plan_in(&SharedPrefs::new(), active_cap)
     }
 
+    fn slots_left_for_claims(&self, active_cap: usize) -> usize {
+        let max_active = self.effective_max_active_agents().min(active_cap);
+        if !self.config.enabled || max_active == 0 {
+            return 0;
+        }
+        max_active
+            .saturating_sub(self.occupied_slot_count())
+            .saturating_sub(self.slot_reserving_claim_count())
+    }
+
     fn claim_candidate_refresh_plan_in(
         &self,
         prefs: &SharedPrefs,
         active_cap: usize,
     ) -> (usize, Vec<u64>) {
-        let max_active = self.effective_max_active_agents().min(active_cap);
-        if !self.config.enabled || max_active == 0 {
-            return (0, Vec::new());
-        }
-        let available = max_active
-            .saturating_sub(self.occupied_slot_count())
-            .saturating_sub(self.slot_reserving_claim_count());
+        let available = self.slots_left_for_claims(active_cap);
         if available == 0 {
             return (0, Vec::new());
         }
@@ -31866,12 +31940,25 @@ mod tests {
                     ..busy.clone()
                 },
                 AgentCapacity::default(),
+                // One part is not known; the processors leave room for one
+                // worker beside the Project Manager.
+                AgentCapacity {
+                    measurement_complete: false,
+                    recommended_worker_limit: 0,
+                    constraints: vec![crate::agent_capacity::CapacityConstraint {
+                        resource: "cpu".into(),
+                        capacity: Some(2),
+                        binding: true,
+                        reason: String::new(),
+                    }],
+                    ..busy.clone()
+                },
                 busy,
             ]
             .map(|capacity| project_a.effective_max_active_agents_under(&capacity))
         };
-        assert_eq!(numbered(true), [0, 3, 2, 3, 1]);
-        assert_eq!(numbered(false), [0, 3, 2, 3, 3]);
+        assert_eq!(numbered(true), [0, 3, 2, 3, 1, 1]);
+        assert_eq!(numbered(false), [0, 3, 2, 3, 3, 3]);
     }
 
     #[test]
@@ -39204,6 +39291,54 @@ mod tests {
         assert_eq!(
             six_rows, two_rows,
             "the snapshot is built per projection, not per queued row"
+        );
+    }
+
+    /// Issue #8121: with nothing else in the way, each queued row asked the
+    /// planner about the whole queue just to learn that a slot is free, so
+    /// every publication cost the square of the queue.
+    #[test]
+    fn a_publication_asks_the_schedule_once_for_each_queued_row() {
+        let now = "2026-11-14T04:00:00Z";
+        let numbers: Vec<u64> = (41..61).collect();
+        let mut monitor = test_monitor_with_prefs(
+            SchedulerConfig {
+                enabled: true,
+                max_active: 8,
+                ..SchedulerConfig::default()
+            },
+            SchedulerPrefs {
+                enabled: true,
+                max_active_agents: 8,
+                max_active_agents_mode: SchedulerMaxActiveMode::Manual,
+                launch_profile: Some(test_launch_profile("codex")),
+                ..SchedulerPrefs::default()
+            },
+        );
+        monitor.set_gui_connected(true);
+        let issues = numbers.iter().copied().map(issue).collect::<Vec<_>>();
+        scan_queued_candidates(&mut monitor, &issues, now);
+        monitor.terminal_queue_push(&numbers, "pm", now);
+        let reads = |publish: &dyn Fn() -> Vec<Vec<IssueStartWait>>| {
+            let before = SCHEDULE_READS.get();
+            let waits = publish();
+            assert_eq!(waits.len(), numbers.len());
+            assert!(waits.iter().all(Vec::is_empty), "nothing holds them");
+            SCHEDULE_READS.get() - before
+        };
+        let inbox = reads(&|| {
+            let rows = monitor.inbox_view_at(now).into_iter();
+            rows.map(|row| row.start_waits).collect()
+        });
+        let status = reads(&|| {
+            let rows = monitor.agent_status_projection_at(now).inbox.into_iter();
+            rows.map(|row| row.start_waits).collect()
+        });
+        assert_eq!(inbox, numbers.len());
+        assert!(
+            status <= 4 * numbers.len(),
+            "{status} for {}",
+            numbers.len()
         );
     }
 
@@ -49107,6 +49242,40 @@ mod tests {
         blocker.updated_at = Some("2026-10-23T00:01:00Z".to_string());
         scan_scheduler_candidates(&mut monitor, &[dependent, blocker], "2026-10-23T00:01:00Z");
         assert_eq!(monitor.next_launch_request(now).unwrap().issue_number, 42);
+    }
+
+    /// Issue #8121: every status counts the claims the policy withholds. An
+    /// open Project admits them all, so one look answers for the whole queue.
+    #[test]
+    fn an_open_project_is_looked_at_once_for_all_its_waiting_claims() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        crate::project_execution_policy::open_for_test(temp.path());
+        let mut monitor = test_monitor(SchedulerConfig {
+            enabled: true,
+            max_active: 8,
+            ..SchedulerConfig::default()
+        });
+        monitor.set_wait_project_root(temp.path());
+        monitor.set_gui_connected(true);
+        let looks = || crate::project_execution_policy::LOOKS.get();
+        let before = looks();
+        assert_eq!(monitor.policy_withheld_claim_count(), 0);
+        assert_eq!(looks(), before, "nothing waits, so nothing is asked");
+        let issues: Vec<_> = (41..47).map(issue).collect();
+        scan_queued_candidates(&mut monitor, &issues, "2026-11-29T05:14:00Z");
+        assert_eq!(
+            monitor.prepare_claim_effects_with_probe(
+                "host/session",
+                "2026-11-29T05:14:01Z",
+                6,
+                |_| false,
+            ),
+            6
+        );
+        let before = looks();
+        assert_eq!(monitor.policy_withheld_claim_count(), 0);
+        assert_eq!(looks() - before, 1);
     }
 
     /// Issue #7665 AC-5 / AC-6: no Project view is registered and the saved

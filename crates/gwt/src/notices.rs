@@ -1,0 +1,848 @@
+//! The notices of every project, kept by gwt itself
+//! (notification-toast-center FR-033 to FR-036).
+//!
+//! A project's page keeps its own history, so nobody hears of what happened
+//! while that page was closed. This list is fed from the events gwt sends to
+//! the pages of a project, whether a page is open or not, and every page gets
+//! it on its Hub connection: whole once, then only what changed.
+//!
+//! A row is one cause on one issue, agent or machine; what repeats adds to its
+//! count. The records of a project are never read for it.
+
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    path::{Path, PathBuf},
+    sync::{mpsc, Arc, LazyLock, Mutex, PoisonError},
+    time::Duration,
+};
+
+use gwt_core::timestamp::UtcTimestamp;
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::{
+    project_notifications::NotificationCategory, project_transport::DispatchTarget,
+    protocol::BackendEvent, scheduler::MonitorNotificationTransition, WindowProcessStatus,
+};
+
+/// Rows kept for each project, and for the machine.
+const MAX_ROWS: usize = 100;
+/// Times kept for one row.
+const MAX_TIMES: usize = 10;
+/// Events waiting for the next refresh. A full queue drops its oldest.
+const MAX_WAITING: usize = 2_048;
+/// The shortest time between two writes of the file.
+const SAVE_INTERVAL: Duration = Duration::from_secs(1);
+const FILE_VERSION: u32 = 1;
+
+/// One row, as the pages get it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Notice {
+    pub id: String,
+    /// The project it belongs to; `None` for this machine.
+    pub project_key: Option<String>,
+    pub category: NotificationCategory,
+    pub level: String,
+    /// What the message is about. Without one the message leads.
+    pub title: Option<String>,
+    pub message: String,
+    /// The original text of a failure. It can hold the output of other
+    /// programs, so it is never written to the file.
+    pub details: Option<String>,
+    pub had_details: bool,
+    pub issue_number: Option<u64>,
+    pub window_id: Option<String>,
+    pub latest_at: UtcTimestamp,
+    /// The latest times it happened, oldest first.
+    pub times: Vec<UtcTimestamp>,
+    pub count: u64,
+    pub unread: bool,
+    /// What it asked for is over.
+    pub resolved: bool,
+}
+
+impl Notice {
+    fn new(
+        id: String,
+        project_key: Option<String>,
+        category: NotificationCategory,
+        level: &str,
+        message: String,
+        now: UtcTimestamp,
+    ) -> Self {
+        Self {
+            id,
+            project_key,
+            category,
+            level: level.to_owned(),
+            title: None,
+            message,
+            details: None,
+            had_details: false,
+            issue_number: None,
+            window_id: None,
+            latest_at: now,
+            times: Vec::new(),
+            count: 0,
+            unread: true,
+            resolved: false,
+        }
+    }
+
+    fn set_details(&mut self, details: Option<&str>) {
+        self.details = details.map(str::to_owned);
+        self.had_details = details.is_some();
+    }
+}
+
+/// A person's change to some rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoticeAction {
+    Read,
+    Dismiss,
+}
+
+/// One event a page of a project (or every page) got, before it is a notice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoticeSignal {
+    Issues {
+        /// `None` for a notice of gwt itself.
+        project_key: Option<String>,
+        level: String,
+        transition: Option<MonitorNotificationTransition>,
+        message: String,
+        issue_number: Option<u64>,
+    },
+    /// What stands in the way of a project's Issues as a whole, if anything.
+    Standing {
+        project_key: String,
+        last_error: Option<String>,
+        blackout: Option<String>,
+    },
+    Window {
+        project_key: String,
+        window_id: String,
+        status: WindowProcessStatus,
+        /// Set when the event itself says how the process ended. A window's
+        /// saved state alone never reports a failure (FR-020).
+        ended: Option<WindowEnd>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowEnd {
+    pub detail: Option<String>,
+    pub retryable: bool,
+}
+
+impl NoticeSignal {
+    /// What `event` tells a project or every page. An answer to one page is
+    /// that page's own.
+    pub(crate) fn of(target: &DispatchTarget, event: &BackendEvent) -> Option<Self> {
+        let project_key = match target {
+            DispatchTarget::Project(key) => Some(key.to_string()),
+            DispatchTarget::All => None,
+            _ => return None,
+        };
+        match event {
+            BackendEvent::SchedulerToast {
+                level,
+                message,
+                issue_number,
+                notification_transition,
+                host_notice,
+                ..
+            } if *host_notice || project_key.is_some() => Some(Self::Issues {
+                project_key: project_key.filter(|_| !host_notice),
+                level: level.clone(),
+                transition: *notification_transition,
+                message: message.clone(),
+                issue_number: *issue_number,
+            }),
+            BackendEvent::SchedulerStatus { status } => Some(Self::Standing {
+                project_key: project_key?,
+                last_error: status.last_error.clone(),
+                blackout: status.agent_blackout.clone(),
+            }),
+            BackendEvent::WindowState { window_id, state } => Some(Self::Window {
+                project_key: project_key?,
+                window_id: window_id.clone(),
+                status: *state,
+                ended: None,
+            }),
+            BackendEvent::TerminalStatus {
+                id,
+                status,
+                detail,
+                retryable,
+                ..
+            } => Some(Self::Window {
+                project_key: project_key?,
+                window_id: id.clone(),
+                status: *status,
+                ended: Some(WindowEnd {
+                    detail: detail.clone(),
+                    retryable: *retryable == Some(true),
+                }),
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// Signals waiting for the next refresh, oldest first.
+#[derive(Debug, Default)]
+pub(crate) struct NoticeSignals(VecDeque<NoticeSignal>);
+
+impl NoticeSignals {
+    pub(crate) fn push(&mut self, signal: NoticeSignal) {
+        if self.0.len() >= MAX_WAITING {
+            self.0.pop_front();
+        }
+        self.0.push_back(signal);
+    }
+
+    pub(crate) fn take(&mut self) -> Vec<NoticeSignal> {
+        std::mem::take(&mut self.0).into()
+    }
+}
+
+/// The agent a window shows.
+#[derive(Debug, Clone, Copy)]
+pub struct NoticeAgent<'a> {
+    pub name: &'a str,
+    pub issue_number: Option<u64>,
+}
+
+/// What a page has to change; see [`BackendEvent::NoticeList`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoticeChange {
+    pub full: bool,
+    pub notices: Vec<Notice>,
+    pub removed: Vec<String>,
+    pub dropped: u64,
+}
+
+impl From<NoticeChange> for BackendEvent {
+    fn from(change: NoticeChange) -> Self {
+        BackendEvent::NoticeList {
+            full: change.full,
+            notices: change.notices,
+            removed: change.removed,
+            dropped: change.dropped,
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct Sent {
+    revision: u64,
+    projects: Vec<String>,
+    rows: Vec<Notice>,
+}
+
+/// Every notice, newest first.
+#[derive(Debug, Default)]
+pub struct NoticeList {
+    rows: Vec<Notice>,
+    dropped: u64,
+    /// Goes up with each change of a row.
+    revision: u64,
+    /// How each agent's window was last, and how it failed.
+    windows: HashMap<String, (WindowProcessStatus, Option<String>)>,
+    /// What each project's Issues said last, with the row it made.
+    standing: HashMap<String, Standing>,
+    sent: Option<Sent>,
+    saver: Option<Saver>,
+}
+
+#[derive(Debug, Default)]
+struct Standing {
+    last_error: Option<String>,
+    error_row: Option<String>,
+    blackout: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct SavedNotices {
+    version: u32,
+    dropped: u64,
+    notices: Vec<Notice>,
+}
+
+/// Times, durations and the number of a repeated request vary between
+/// occurrences of one cause. The page's `normalizeMonitorText` follows the
+/// same rules (fixture `issue-notice-causes.json`).
+fn cause(text: &str) -> String {
+    static TIME: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?-u:\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))")
+            .expect("time pattern")
+    });
+    static SPAN: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?-u:\b\d+(?:\.\d+)?(?:ms|s)\b)").expect("duration pattern"));
+    static STALL: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r" for <duration> \(poll interval <duration>\)|; last scan at <time>")
+            .expect("stall pattern")
+    });
+    static STEERING: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?-u:(Issue #\d+ steering requested) \(\d+\):)").expect("steering pattern")
+    });
+    let text = TIME.replace_all(text.trim(), "<time>");
+    let text = SPAN.replace_all(&text, "<duration>");
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let text = STALL.replace_all(&text, "");
+    STEERING.replace(&text, "$1:").into_owned()
+}
+
+/// A scan that went on with what it had is no failure.
+fn scan_went_on(text: &str) -> bool {
+    text.starts_with("scan continued:")
+        && !text.contains("launch_suppressed")
+        && text.contains("(continued_with_")
+        && text.split("(continued_with_").skip(1).all(|rest| {
+            rest.starts_with("stale_readback)") || rest.starts_with("previous_candidates)")
+        })
+}
+
+fn failure_message(text: &str) -> String {
+    let problem = if text.starts_with("Issues scan stalled") {
+        "The Issues scan stalled."
+    } else if text.to_ascii_lowercase().contains("scan failed") {
+        "The Issues scan failed."
+    } else {
+        "An Issues request failed."
+    };
+    format!(
+        "{problem} Issue information may be out of date. Check Issues before starting more work."
+    )
+}
+
+const MACHINE: &str = "machine";
+
+fn row_id(project_key: Option<&str>, parts: &[&str]) -> String {
+    let mut digest = Sha256::new();
+    for part in parts {
+        digest.update(part.len().to_le_bytes());
+        digest.update(part);
+    }
+    let digest = hex::encode(digest.finalize());
+    format!("{}:{}", project_key.unwrap_or(MACHINE), &digest[..24])
+}
+
+fn agent_row_id(project_key: &str, window_id: &str, issue: Option<u64>, state: &str) -> String {
+    let subject = issue.map_or_else(|| window_id.to_owned(), |number| format!("#{number}"));
+    row_id(Some(project_key), &["agent", state, &subject])
+}
+
+impl NoticeList {
+    /// Reads the rows kept at `path` and keeps writing them there. A file that
+    /// cannot be read stays as it is until the next change.
+    pub fn open(path: PathBuf) -> Self {
+        let saved = match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice::<SavedNotices>(&bytes)
+                .ok()
+                .filter(|saved| saved.version == FILE_VERSION)
+                .or_else(|| {
+                    tracing::warn!(path = %path.display(), "the kept notices could not be read");
+                    None
+                }),
+            Err(error) => {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    tracing::warn!(%error, "the kept notices could not be read");
+                }
+                None
+            }
+        };
+        let (rows, dropped) =
+            saved.map_or_else(Default::default, |saved| (saved.notices, saved.dropped));
+        Self {
+            rows,
+            dropped,
+            saver: Saver::spawn(path),
+            ..Self::default()
+        }
+    }
+
+    pub fn rows(&self) -> &[Notice] {
+        &self.rows
+    }
+
+    fn changed(&mut self) {
+        self.revision += 1;
+    }
+
+    fn keep(&self) {
+        if let Some(saver) = &self.saver {
+            saver.keep(self.saved());
+        }
+    }
+
+    fn saved(&self) -> SavedNotices {
+        SavedNotices {
+            version: FILE_VERSION,
+            dropped: self.dropped,
+            notices: self
+                .rows
+                .iter()
+                .map(|row| Notice {
+                    details: None,
+                    ..row.clone()
+                })
+                .collect(),
+        }
+    }
+
+    /// Takes in one event. `agent` finds the agent of a window; a window
+    /// without one makes no notice.
+    pub fn observe<'a>(
+        &mut self,
+        signal: NoticeSignal,
+        now: UtcTimestamp,
+        agent: impl FnOnce(&str) -> Option<NoticeAgent<'a>>,
+    ) {
+        match signal {
+            NoticeSignal::Issues {
+                project_key,
+                level,
+                transition,
+                message,
+                issue_number,
+            } => self.observe_issues(project_key, level, transition, &message, issue_number, now),
+            NoticeSignal::Standing {
+                project_key,
+                last_error,
+                blackout,
+            } => self.observe_standing(project_key, last_error, blackout, now),
+            NoticeSignal::Window {
+                project_key,
+                window_id,
+                status,
+                ended,
+            } => {
+                if let Some(agent) = agent(&window_id) {
+                    self.observe_window(&project_key, &window_id, status, ended, agent, now);
+                }
+            }
+        }
+    }
+
+    fn observe_issues(
+        &mut self,
+        project_key: Option<String>,
+        level: String,
+        transition: Option<MonitorNotificationTransition>,
+        text: &str,
+        issue_number: Option<u64>,
+        now: UtcTimestamp,
+    ) {
+        let text = text.trim();
+        let failed = level == "error";
+        if text.is_empty() || (failed && scan_went_on(text)) {
+            return;
+        }
+        let waits = transition == Some(MonitorNotificationTransition::NeedsHuman);
+        let message = match (failed, waits) {
+            (true, true) => {
+                "A decision is needed. Work is waiting for your input. Open the issue to review it."
+                    .to_owned()
+            }
+            (true, false) => failure_message(text),
+            _ => text.to_owned(),
+        };
+        let issue = issue_number.map_or_else(String::new, |number| number.to_string());
+        let kind = if waits { "issues-waiting" } else { "issues" };
+        let mut row = Notice::new(
+            row_id(
+                project_key.as_deref(),
+                &[kind, &level, &issue, &cause(text)],
+            ),
+            project_key,
+            NotificationCategory::for_monitor_notice(&level, transition),
+            &level,
+            message,
+            now,
+        );
+        row.title = waits.then(|| "Needs your attention".to_owned());
+        row.set_details(failed.then_some(text));
+        row.issue_number = issue_number;
+        self.record(row);
+    }
+
+    /// A state that lasts: it makes one row when it begins, and reads it when
+    /// it ends. Status arrives often and mostly says the same.
+    fn observe_standing(
+        &mut self,
+        project_key: String,
+        last_error: Option<String>,
+        blackout: Option<String>,
+        now: UtcTimestamp,
+    ) {
+        let told = |text: Option<String>| {
+            text.map(|text| text.trim().to_owned())
+                .filter(|text| !text.is_empty())
+        };
+        let (last_error, blackout) = (told(last_error), told(blackout));
+        let first = !self.standing.contains_key(&project_key);
+        let mut standing = self.standing.remove(&project_key).unwrap_or_default();
+        let blackout_row = row_id(Some(&project_key), &["issues-blackout"]);
+        if standing.blackout.is_some() != blackout.is_some() || first {
+            match &blackout {
+                None => self.resolve(&blackout_row),
+                // After a restart of gwt the same state is reported again.
+                Some(_) if first && self.is_open(&blackout_row) => {}
+                Some(text) => {
+                    let mut row = Notice::new(
+                        blackout_row,
+                        Some(project_key.clone()),
+                        NotificationCategory::Info,
+                        "error",
+                        "No implementation agent is running. Ready issues are waiting. Check your accounts and Tasks at once in Settings.".to_owned(),
+                        now,
+                    );
+                    row.set_details(Some(text));
+                    self.record(row);
+                }
+            }
+        }
+        standing.blackout = blackout;
+        if standing.last_error.as_deref().map(cause) != last_error.as_deref().map(cause) {
+            if let Some(row) = standing.error_row.take() {
+                self.resolve(&row);
+            }
+            if let Some(text) = last_error.as_deref().filter(|text| !scan_went_on(text)) {
+                let id = row_id(Some(&project_key), &["issues", "error", "", &cause(text)]);
+                // The same failure usually arrived as a notice of its own.
+                let told = self.rows.iter().any(|row| {
+                    row.project_key.as_ref() == Some(&project_key)
+                        && !row.resolved
+                        && (row.id == id
+                            || row
+                                .details
+                                .as_deref()
+                                .is_some_and(|told| text.ends_with(told)))
+                });
+                if !told {
+                    let mut row = Notice::new(
+                        id.clone(),
+                        Some(project_key.clone()),
+                        NotificationCategory::Info,
+                        "error",
+                        failure_message(text),
+                        now,
+                    );
+                    row.set_details(Some(text));
+                    self.record(row);
+                }
+                standing.error_row = Some(id);
+            }
+            standing.last_error = last_error;
+        }
+        self.standing.insert(project_key, standing);
+    }
+
+    fn observe_window(
+        &mut self,
+        project_key: &str,
+        window_id: &str,
+        status: WindowProcessStatus,
+        ended: Option<WindowEnd>,
+        agent: NoticeAgent<'_>,
+        now: UtcTimestamp,
+    ) {
+        let failed = status == WindowProcessStatus::Error;
+        if failed && ended.is_none() {
+            return;
+        }
+        let waiting_id = agent_row_id(project_key, window_id, agent.issue_number, "waiting");
+        let failed_id = agent_row_id(project_key, window_id, agent.issue_number, "failed");
+        let end = ended.unwrap_or(WindowEnd {
+            detail: None,
+            retryable: false,
+        });
+        let failed = failed && !end.retryable;
+        let detail = end
+            .detail
+            .map(|detail| detail.trim().to_owned())
+            .filter(|detail| failed && !detail.is_empty());
+        let now_is = (status, detail.clone());
+        // gwt tries again by itself, so the next failure is news.
+        let before = if end.retryable {
+            self.windows.remove(window_id)
+        } else {
+            self.windows.insert(window_id.to_owned(), now_is.clone())
+        };
+        if before.as_ref() == Some(&now_is) {
+            return;
+        }
+        let ran_on = matches!(
+            status,
+            WindowProcessStatus::Running
+                | WindowProcessStatus::Starting
+                | WindowProcessStatus::Idle
+                | WindowProcessStatus::Waiting
+        );
+        // An earlier window of the same issue says nothing about its successor.
+        let speaks_for = |row: &Notice| ran_on || row.window_id.as_deref() == Some(window_id);
+        if !failed {
+            self.remove(|row| row.id == failed_id && speaks_for(row));
+        }
+        if status != WindowProcessStatus::Waiting {
+            self.update(|row| {
+                if row.id == waiting_id && speaks_for(row) && !row.resolved {
+                    row.resolved = true;
+                    row.unread = false;
+                    return true;
+                }
+                false
+            });
+        }
+        let (id, category, level, title, message) = if failed {
+            // After a restart of gwt the same failure is reported again.
+            if before.is_none()
+                && self
+                    .rows
+                    .iter()
+                    .any(|row| row.id == failed_id && row.window_id.as_deref() == Some(window_id))
+            {
+                return;
+            }
+            (
+                failed_id,
+                NotificationCategory::Info,
+                "error",
+                "Agent error",
+                format!("{} hit an error.", agent.name),
+            )
+        } else if status == WindowProcessStatus::Waiting {
+            // After a restart of gwt the same wait is reported again.
+            if before.is_none() && self.is_open(&waiting_id) {
+                return;
+            }
+            (
+                waiting_id,
+                NotificationCategory::Decision,
+                "warn",
+                "Waiting for input",
+                format!("{} is waiting for your input.", agent.name),
+            )
+        } else {
+            return;
+        };
+        let mut row = Notice::new(
+            id,
+            Some(project_key.to_owned()),
+            category,
+            level,
+            message,
+            now,
+        );
+        row.title = Some(title.to_owned());
+        row.set_details(detail.as_deref());
+        row.issue_number = agent.issue_number;
+        row.window_id = Some(window_id.to_owned());
+        self.record(row);
+    }
+
+    /// The window is gone, and its failure with it.
+    pub fn forget_window(&mut self, window_id: &str) {
+        self.windows.remove(window_id);
+        self.remove(|row| row.level == "error" && row.window_id.as_deref() == Some(window_id));
+    }
+
+    fn is_open(&self, id: &str) -> bool {
+        self.rows.iter().any(|row| row.id == id && !row.resolved)
+    }
+
+    /// What the row told of is over, so there is nothing left to read.
+    fn resolve(&mut self, id: &str) {
+        self.update(|row| {
+            let ends = row.id == id && !row.resolved;
+            row.resolved |= ends;
+            row.unread &= !ends;
+            ends
+        });
+    }
+
+    /// Puts the row first, with one more occurrence.
+    fn record(&mut self, mut row: Notice) {
+        if let Some(index) = self.rows.iter().position(|kept| kept.id == row.id) {
+            let kept = self.rows.remove(index);
+            row.count = kept.count;
+            row.times = kept.times;
+        }
+        row.count += 1;
+        row.times.push(row.latest_at);
+        let extra = row.times.len().saturating_sub(MAX_TIMES);
+        row.times.drain(..extra);
+        let project_key = row.project_key.clone();
+        self.rows.insert(0, row);
+        let mut kept = 0;
+        let before = self.rows.len();
+        self.rows.retain(|row| {
+            kept += usize::from(row.project_key == project_key);
+            row.project_key != project_key || kept <= MAX_ROWS
+        });
+        self.dropped += (before - self.rows.len()) as u64;
+        self.changed();
+    }
+
+    fn remove(&mut self, gone: impl Fn(&Notice) -> bool) {
+        let before = self.rows.len();
+        self.rows.retain(|row| !gone(row));
+        if self.rows.len() != before {
+            self.changed();
+        }
+    }
+
+    fn update(&mut self, mut change: impl FnMut(&mut Notice) -> bool) {
+        let mut changed = false;
+        for row in &mut self.rows {
+            changed |= change(row);
+        }
+        if changed {
+            self.changed();
+        }
+    }
+
+    /// A person read or dismissed rows. Unknown ids are gone already.
+    pub fn apply(&mut self, ids: &[String], action: NoticeAction) {
+        let ids: HashSet<_> = ids.iter().map(String::as_str).collect();
+        match action {
+            NoticeAction::Read => self.update(|row| {
+                let read = row.unread && ids.contains(row.id.as_str());
+                row.unread &= !read;
+                read
+            }),
+            NoticeAction::Dismiss => self.remove(|row| ids.contains(row.id.as_str())),
+        }
+    }
+
+    /// The rows of the open projects and of this machine.
+    fn shown(&self, projects: &[String]) -> Vec<Notice> {
+        self.rows
+            .iter()
+            .filter(|row| {
+                row.project_key
+                    .as_ref()
+                    .is_none_or(|key| projects.contains(key))
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// The change since the last one, for every page. `projects` are the open
+    /// ones: a closed project's rows wait until it is open again.
+    pub fn change(&mut self, projects: Vec<String>) -> Option<NoticeChange> {
+        let full = self.sent.is_none();
+        if let Some(sent) = &self.sent {
+            if sent.revision == self.revision && sent.projects == projects {
+                return None;
+            }
+        }
+        if self.sent.as_ref().map_or(0, |sent| sent.revision) != self.revision {
+            self.keep();
+        }
+        let rows = self.shown(&projects);
+        let before = self.sent.replace(Sent {
+            revision: self.revision,
+            projects,
+            rows: rows.clone(),
+        });
+        let before = before.map(|sent| sent.rows).unwrap_or_default();
+        if full {
+            return Some(self.whole());
+        }
+        let had: HashMap<_, _> = before.iter().map(|row| (row.id.as_str(), row)).collect();
+        let has: HashSet<_> = rows.iter().map(|row| row.id.as_str()).collect();
+        let change = NoticeChange {
+            full: false,
+            removed: before
+                .iter()
+                .filter(|row| !has.contains(row.id.as_str()))
+                .map(|row| row.id.clone())
+                .collect(),
+            notices: rows
+                .iter()
+                .filter(|row| had.get(row.id.as_str()) != Some(row))
+                .cloned()
+                .collect(),
+            dropped: self.dropped,
+        };
+        (!change.notices.is_empty() || !change.removed.is_empty()).then_some(change)
+    }
+
+    /// Everything for a page that just connected: what the others have, so
+    /// that the changes that follow fit it as well.
+    pub fn whole_for_new_page(&mut self, projects: impl FnOnce() -> Vec<String>) -> NoticeChange {
+        if self.sent.is_none() {
+            self.change(projects());
+        }
+        self.whole()
+    }
+
+    fn whole(&self) -> NoticeChange {
+        NoticeChange {
+            full: true,
+            notices: self
+                .sent
+                .as_ref()
+                .map(|sent| sent.rows.clone())
+                .unwrap_or_default(),
+            removed: Vec::new(),
+            dropped: self.dropped,
+        }
+    }
+}
+
+fn save(path: &Path, notices: &SavedNotices) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    gwt_core::atomic_file::write_atomic_private(path, &serde_json::to_vec(notices)?)
+}
+
+/// Writes the newest rows on a thread of its own, at most once a second.
+#[derive(Debug)]
+struct Saver {
+    newest: Arc<Mutex<Option<SavedNotices>>>,
+    wake: mpsc::SyncSender<()>,
+}
+
+impl Saver {
+    fn spawn(path: PathBuf) -> Option<Self> {
+        let newest = Arc::new(Mutex::new(None::<SavedNotices>));
+        let (wake, woken) = mpsc::sync_channel(1);
+        let waiting = newest.clone();
+        let spawned = std::thread::Builder::new()
+            .name("gwt-notices".into())
+            .spawn(move || {
+                while woken.recv().is_ok() {
+                    let notices = waiting
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .take();
+                    let Some(notices) = notices else { continue };
+                    if let Err(error) = save(&path, &notices) {
+                        tracing::warn!(%error, "the notices could not be kept");
+                    }
+                    std::thread::sleep(SAVE_INTERVAL);
+                }
+            });
+        if let Err(error) = spawned {
+            tracing::warn!(%error, "the notices cannot be kept");
+            return None;
+        }
+        Some(Self { newest, wake })
+    }
+
+    fn keep(&self, notices: SavedNotices) {
+        *self.newest.lock().unwrap_or_else(PoisonError::into_inner) = Some(notices);
+        // A full channel has a wake-up on its way already.
+        let _ = self.wake.try_send(());
+    }
+}
+
+#[cfg(test)]
+mod tests;

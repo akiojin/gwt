@@ -163,3 +163,60 @@ test("the chosen accounts wait only when every one of them does", () => {
   assert.deepEqual(accountsWaiting(view([]), full), { reason: "unusable" });
   assert.equal(accountsWaiting(null, full), null);
 });
+
+// pm-conversation-home AC-039, AC-041.
+test("the project's chat puts a PM right that does not answer, and says why a start was refused", async () => {
+  const { document, window } = parseHTML('<!doctype html><html><body><div id="chat"></div></body></html>');
+  Object.assign(window, { location: new URL("http://localhost/p/aaaaaaaaaaaaaaaa"), setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {} });
+  globalThis.document = document;
+  globalThis.window = window;
+  const notices = createChatNotices(clock().options);
+  const settle = async () => { for (let turn = 0; turn < 3; turn += 1) await new Promise(resolve => setImmediate(resolve)); };
+  const sent = [], pressed = [];
+  let request = 0;
+  const chat = createProjectChat({ document, window, projectKey: "aaaaaaaaaaaaaaaa", notices, send: message => { sent.push(message); return "sent"; },
+    onPmAction: (id, notice) => pressed.push([id, notice.windowId]) });
+  chat.connected();
+  chat.setHost("chat", document.getElementById("chat"));
+  const read = async extra => {
+    request += 100;
+    chat.receive({ kind: "home_conversation", request_id: request, pm: null, projects: [{ project_key: "aaaaaaaaaaaaaaaa", title: "Alpha",
+      pm_available: true, waiting_count: 0, decisions: [], ...extra }] });
+    await settle();
+  };
+  const notice = () => document.querySelector('[data-chat-notice="pm"]');
+  const button = id => notice().querySelector(`[data-notice-action="${id}"]`);
+  const actions = () => [...notice().querySelectorAll("button")].map(node => node.dataset.noticeAction);
+
+  await read({ pm_hold: { why: "stopped", block: { kind: "launch_failed", reason: "claude was not found", required_operation: "Retry it.", restart_clears_it: true } } });
+  assert.deepEqual(actions(), ["pm-start", "pm-settings"]);
+  assert.doesNotMatch(notice().textContent, /Retry it/, "the button is the operation");
+  button("pm-start").click();
+  await settle();
+  assert.equal(button("pm-start").disabled, true);
+  chat.pmStartRefused("Restart request declined. The project is stopped.");
+  await settle();
+  assert.match(notice().textContent, /declined\. The project is stopped\./);
+  assert.equal(button("pm-start").disabled, false);
+
+  await read({ pm_hold: { why: "stopped", block: { kind: "registration_review", reason: "Not verified.", required_operation: "Repair the registration.", restart_clears_it: false } } });
+  assert.deepEqual(actions(), ["pm-settings"], "a start would be refused again");
+  assert.match(notice().textContent, /Repair the registration\./);
+
+  await read({ pm_window_id: "tab-1::pm", pm_hold: { why: "asking" } });
+  button("pm-terminal").click();
+  assert.deepEqual(pressed, [["pm-start", null], ["pm-terminal", "tab-1::pm"]]);
+  await read({ pm_hold: { why: "no_account", detail: "other tools only." } });
+  assert.deepEqual(actions(), ["pm-accounts", "pm-settings"]);
+
+  await read({ pm_limit: { returns_at: null } });
+  assert.match(notice().textContent, /It answers when the limit resets/);
+  notices.setAccounts({ reason: "limit", until: null });
+  await settle();
+  assert.equal(notice(), null, "the chosen accounts say it already");
+  assert.ok(document.querySelector('[data-chat-notice="accounts"]'));
+  await read({});
+  notices.setAccounts(null);
+  await settle();
+  assert.equal(notice(), null);
+});

@@ -908,31 +908,17 @@ test("Branches preset is removed — branch browsing is part of the Work surface
   );
 });
 
-test("hotkey overlay lists ⌘G/⌘L/⌘?/Esc (sidebar toggle hotkey is removed in Phase 9)", () => {
+test("the shortcut list names every shortcut of a project's page", () => {
   const overlay = document.getElementById("op-hotkey-overlay");
   assert.ok(overlay, "hotkey overlay missing");
-  const text = overlay.textContent.replace(/\s+/g, " ");
-  for (const phrase of ["⌘ G", "⌘ L", "⌘ ?", "Esc"]) {
-    assert.ok(text.includes(phrase), `expected ${phrase} in hotkey overlay`);
-  }
-  // #7879: ⌘K / ⌘P opened the retired command palette.
-  for (const phrase of ["⌘ K", "⌘ P"]) {
-    assert.ok(!text.includes(phrase), `${phrase} must not appear in the hotkey overlay`);
-  }
-  // SPEC-2356 Phase 9 (FR-021/FR-032): the Layout group + "Toggle sidebar / ⌘\\"
-  // row are removed in favor of the hover-reveal peek 帯.
-  assert.ok(!text.includes("⌘ \\"), "Cmd+\\\\ must not appear in the hotkey overlay");
-  assert.ok(
-    !text.toLowerCase().includes("toggle sidebar"),
-    "Toggle sidebar row must not appear in the hotkey overlay",
-  );
-  const groups = Array.from(overlay.querySelectorAll(".op-hotkey-card__group-title")).map((el) =>
-    el.textContent?.trim().toLowerCase(),
-  );
-  for (const expected of ["navigation", "help"]) {
-    assert.ok(groups.includes(expected), `expected hotkey overlay group "${expected}", got ${groups.join("/")}`);
-  }
-  assert.ok(!groups.includes("layout"), "Layout group is removed in Phase 9");
+  const rows = Object.fromEntries([...overlay.querySelectorAll(".op-hotkey-card__row")]
+    .map(row => [row.querySelector("span").textContent, [...row.querySelectorAll("kbd")].slice(1).map(key => key.textContent).join(" ")]));
+  assert.deepEqual(Object.keys(rows), ["Home", "Needs you", "Tasks", "Terminals side by side", "Search", "Settings", "Logs",
+    "Hide or show the navigation", "Open Home and talk to the PM", "Open a project", "Next running agent", "Previous running agent", "This list"]);
+  assert.deepEqual([rows.Home, rows.Search, rows.Logs], ["1", "K", "L"]);
+  assert.deepEqual([...overlay.querySelectorAll(".op-hotkey-card__group-title")].map(title => title.textContent), ["Screens", "Actions"]);
+  // #7879: ⌘P opened the retired command palette.
+  assert.ok(!Object.values(rows).includes("P"));
 });
 
 test("head loads tokens, typography, components, and Operator modules", () => {
@@ -1060,11 +1046,6 @@ test("Status Strip labels the WebSocket connection state as Connected/Disconnect
   assert.equal(offline.querySelector("[data-role='connection-label']").textContent, "Disconnected");
   assert.ok(offline.classList.contains("op-status-strip--offline"));
   assert.match(appSource, /statusStrip\.setConnected\(connected\)/);
-});
-
-test("Issues and Logs keep their shortcuts (#4777)", () => {
-  assert.match(operatorShellSource, /hotkey\.register\("cmd\+g"/);
-  assert.match(operatorShellSource, /hotkey\.register\("cmd\+l"/);
 });
 
 test("the navigation is always visible — hover-reveal chrome is fully retired (SPEC-3038 AS-1.1/AS-1.6)", () => {

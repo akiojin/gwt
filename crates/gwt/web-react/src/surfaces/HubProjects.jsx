@@ -37,7 +37,7 @@ function OpenRow({ project, actions }) {
         <span data-project-autonomy={key}><ProjectAutonomy autonomy={autonomy} projectTitle={name} onSetRunning={(...how) => actions.setRunning(key, ...how)} /></span>
       </span>
       <span className="gwt-hub__screens">
-        {screen("issues", "Issues")}{screen("settings", "Settings")}
+        {screen("issues", "Issues")}{screen("project-settings", "Settings")}
         <button type="button" className="text-button" data-close-project={key} onClick={() => actions.close(key)}>Close Project</button>
       </span>
       <p className="gwt-hub__facts" data-project-facts={key}>{facts.map(([kind, text]) => <span className="gwt-hub__fact" key={kind} data-fact={kind}>{text}</span>)}</p>
