@@ -4039,16 +4039,20 @@ function CurrentWork({ member, current, title, onOpen, date, recordedConfig, rec
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ol", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { className: "roster-now", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("small", { children: "Now" }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", onClick: onOpen, children: [
-        current.issue_number ? `#${current.issue_number}` : "—",
-        " ",
+        current.issue_number ? `#${current.issue_number} ` : "",
         title
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("small", { className: "roster-current-start", children: started === "—" ? "Started: —" : `Started: ${started}` }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("small", { className: "roster-current-start", children: started === "—" ? "Started: not recorded" : `Started: ${started}` }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("small", { className: "roster-current-config", children: recordedConfig(record) }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("small", { className: "roster-current-role", children: recordedRole(record) }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Current work" })
     ] }) })
   ] });
+}
+function historyPeriod(start, end) {
+  if (start === "—" && end === "—") return "Time not recorded";
+  if (end === "—") return `Started ${start}`;
+  return start === "—" ? `Ended ${end}` : `${start} – ${end}`;
 }
 function AssignmentHistory({ member, current, date, recordedConfig, recordedRole }) {
   const timestamp = (item) => Date.parse(item.ended_at || item.started_at) || 0;
@@ -4058,16 +4062,8 @@ function AssignmentHistory({ member, current, date, recordedConfig, recordedRole
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("ol", { children: [
       entries.length === 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: "No assignment history yet." }),
       entries.map((item) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("small", { children: [
-          date(item.started_at),
-          " – ",
-          date(item.ended_at)
-        ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
-          item.issue_number ? issueNumberLabel(item.issue_number, item.other_repository) : "—",
-          " ",
-          item.title || "—"
-        ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("small", { children: historyPeriod(date(item.started_at), date(item.ended_at)) }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: issueLabel(item) }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("small", { className: "roster-history-config", children: recordedConfig(item) }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("small", { className: "roster-history-role", children: recordedRole(item) }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("small", { children: item.result || "—" })
@@ -14823,6 +14819,7 @@ const COPY = {
     gone: "Upstream is gone",
     noWorktree: "No worktree",
     shared: "Shared branch",
+    pm: "The PM's own",
     viewing: "Showing files",
     empty: "This repository has no local branches yet.",
     start: "Start here",
@@ -14935,6 +14932,7 @@ function BranchRow({ branch, view, actions, onView }) {
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "repo-screen__line", children: [
         branch.worktree ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "repo-screen__open", title: copy.view(branch.name), onClick: () => onView(branch.worktree), children: name }) : name,
         branch.shared ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "repo-screen__pill", "data-tone": "accent", children: copy.shared }) : null,
+        branch.pm ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "repo-screen__pill", children: copy.pm }) : null,
         viewing ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "repo-screen__pill", children: copy.viewing }) : null,
         branch.worktree ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "repo-screen__faint", children: copy.noWorktree })
       ] }),
@@ -14947,7 +14945,7 @@ function BranchRow({ branch, view, actions, onView }) {
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { "data-zero": !branch.behind || void 0, "aria-label": `${branch.behind} behind`, children: `↓${branch.behind}` })
     ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { "data-zero": true, children: "—" }) }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "repo-screen__cell-issue", children: branch.issue ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "repo-screen__link", "aria-label": copy.issue(branch.issue), onClick: () => actions.openIssue(branch.issue), children: `#${branch.issue}` }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "repo-screen__faint", children: "—" }) }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "repo-screen__cell-action", children: agent ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", "data-repo-conversation": true, onClick: () => actions.openConversation(agent.window_id), children: copy.conversation }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", "data-repo-start": true, onClick: () => actions.start(branch.name), children: branch.shared ? copy.start : copy.resume }) })
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "repo-screen__cell-action", children: agent ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", "data-repo-conversation": true, onClick: () => actions.openConversation(agent.window_id), children: copy.conversation }) : branch.pm ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", "data-repo-start": true, onClick: () => actions.start(branch.name), children: branch.shared ? copy.start : copy.resume }) })
   ] });
 }
 function Branches({ view, actions, onView }) {

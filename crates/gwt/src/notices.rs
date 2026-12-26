@@ -358,10 +358,39 @@ fn failure_message(text: &str) -> String {
         "gwt has not checked the tasks for a while. The task list may be out of date."
     } else if text.to_ascii_lowercase().contains("scan failed") {
         "gwt could not check the tasks. The task list may be out of date. gwt tries again by itself."
+    } else if let Some(reason) = plain_reason(text) {
+        return format!("Something gwt did for the tasks failed: {reason}");
     } else {
         "Something gwt did for the tasks failed. Open the details to see what went wrong."
     };
     words.to_owned()
+}
+
+/// The text itself where it is one short sentence written for a person: those
+/// start with a capital letter, the messages of gwt's parts do not. The
+/// page's `plainReason` follows the same rules (fixture
+/// `issue-notice-causes.json`).
+fn plain_reason(text: &str) -> Option<String> {
+    let text = text.trim();
+    let words = text.split(' ').count();
+    let internal = |mark: char| "{}[]<>|=_\\`\n".contains(mark);
+    let plain = text.chars().count() <= 160
+        && words >= 4
+        && text.starts_with(|first: char| first.is_ascii_uppercase())
+        && !text.contains(internal)
+        && !text.contains("::")
+        && !text.contains("://")
+        && !text
+            .split(' ')
+            .any(|word| word.starts_with('/') || word.starts_with("~/"));
+    plain.then(|| {
+        let end = if text.ends_with(['.', '!', '?']) {
+            ""
+        } else {
+            "."
+        };
+        format!("{text}{end}")
+    })
 }
 
 const MACHINE: &str = "machine";

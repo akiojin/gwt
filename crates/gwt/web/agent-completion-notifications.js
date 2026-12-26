@@ -42,6 +42,16 @@ function normalizeMonitorText(raw) {
     .replace(/\s+/g, " ");
 }
 
+// The text itself where it is one short sentence a person can read, by the
+// rules of `plain_reason` in notices.rs.
+function plainReason(raw) {
+  const words = raw.split(" ");
+  const plain = [...raw].length <= 160 && words.length >= 4 && /^[A-Z]/.test(raw)
+    && !/[{}[\]<>|=_\\`\n]|::|:\/\//.test(raw)
+    && !words.some(word => word.startsWith("/") || word.startsWith("~/"));
+  return plain ? `${raw}${/[.!?]$/.test(raw) ? "" : "."}` : "";
+}
+
 export function monitorDiagnostic({ message, kind, stage, issue_number } = {}) {
   const raw = typeof message === "string" ? message.trim() : "";
   if (!raw) return null;
@@ -55,7 +65,9 @@ export function monitorDiagnostic({ message, kind, stage, issue_number } = {}) {
     : normalized;
   const phase = (!stalled && stage) || raw.match(/scan failed at ([\w-]+) stage:/)?.[1] || "monitor";
   const source = stalled ? "scan_stall" : kind || (phase === "monitor" ? "monitor" : "scan_failure");
-  let problem = "Something gwt did for the tasks failed. Open the details to see what went wrong.";
+  const reason = plainReason(raw);
+  let problem = reason ? `Something gwt did for the tasks failed: ${reason}`
+    : "Something gwt did for the tasks failed. Open the details to see what went wrong.";
   if (stalled) problem = "gwt has not checked the tasks for a while. The task list may be out of date.";
   else if (source === "scan_failure" || /\bscan failed\b/i.test(raw)) problem = "gwt could not check the tasks. The task list may be out of date. gwt tries again by itself.";
   return { key: `issue-monitor:${JSON.stringify([source, phase, identity, issue_number || null])}`,
