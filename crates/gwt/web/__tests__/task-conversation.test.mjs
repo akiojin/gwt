@@ -68,6 +68,7 @@ test("“…” stands from what a person sent until the agent says something (p
   const again = screen(task([agent("a")]));
   again.history("a", asked);
   assert.equal(again.container.querySelector("[data-typing]").getAttribute("aria-label"), "Agent a is answering");
+  assert.equal(again.container.querySelectorAll('[data-typing] [aria-hidden="true"] i').length, 3, "moving dots, which a screen reader skips");
   again.model.show(task([agent("a", { state: "waiting", stateLabel: "Waiting" })]));
   assert.equal(again.container.querySelector("[data-typing]"), null, "one that waits for the person answers nothing");
   again.close();

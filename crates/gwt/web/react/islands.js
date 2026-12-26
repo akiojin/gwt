@@ -17890,7 +17890,11 @@ function Unheard({ session, actions, askToStop }) {
 }
 const Typing = ({ agent }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("article", { className: "task-talk__message task-talk__message--agent", role: "status", "aria-label": `${agent.name} is answering`, "data-typing": "", children: [
   /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ToolMark, {}),
-  /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "task-talk__said", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "task-talk__words", children: "…" }) })
+  /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "task-talk__said", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "task-talk__words", children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "gwt-home__dots", "aria-hidden": "true", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("i", {}),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("i", {}),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("i", {})
+  ] }) }) })
 ] });
 function Failure({ failure, actions }) {
   const facts = [

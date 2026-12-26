@@ -212,7 +212,7 @@ function Unheard({ session, actions, askToStop }) {
 
 const Typing = ({ agent }) => (
   <article className="task-talk__message task-talk__message--agent" role="status" aria-label={`${agent.name} is answering`} data-typing="">
-    <ToolMark /><div className="task-talk__said"><div className="task-talk__words">…</div></div>
+    <ToolMark /><div className="task-talk__said"><div className="task-talk__words"><span className="gwt-home__dots" aria-hidden="true"><i /><i /><i /></span></div></div>
   </article>
 );
 
