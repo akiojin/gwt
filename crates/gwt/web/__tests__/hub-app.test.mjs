@@ -64,6 +64,8 @@ function hubState(projects, recent = []) {
   return { kind: "hub_state", hub: { app_version: "9.9.9", projects, recent_projects: recent } };
 }
 
+const settle = async () => { for (let turn = 0; turn < 20; turn += 1) await new Promise(resolve => setImmediate(resolve)); };
+
 test("the page at / never carries the Project workspace, and its Projects view is the picker", () => {
   const { app, document, sockets } = fixture();
   assert.equal(document.title, "gwt — Home");
@@ -160,7 +162,6 @@ test("a screen that needs a project says so when none is open", () => {
   assert.deepEqual(assigned, [`/p/${projectA.project_key}?view=settings`]);
 });
 
-const settle = async () => { for (let turn = 0; turn < 20; turn += 1) await new Promise(resolve => setImmediate(resolve)); };
 
 // notification-toast-center FR-027 on the page at `/`.
 test("a question and finished work show in the corner of Home too, but not over the list", async () => {
@@ -399,6 +400,33 @@ test("a disconnected force stop is reported and never replayed on reconnect", as
   assert.doesNotMatch(document.querySelector(".gwt-hub__error").textContent, /Force stop was not sent/);
 });
 
+// Stopping asks what becomes of the work, and finishing first is the default.
+test("a project can stop at once, and its tasks go back to the front", async () => {
+  const { app, document, sockets } = fixture();
+  app.showView("projects");
+  const socket = sockets[0];
+  socket.open();
+  const autonomy = { monitor_enabled: true, pm_paused: false, active_agents: 2 };
+  socket.deliver(hubState([{ ...projectA, autonomy }]));
+  const sent = () => socket.sent.filter(message => message.kind === "set_project_autonomy");
+  const stop = async way => {
+    document.querySelector('[data-project-autonomy-action="stop"]').click();
+    await settle();
+    assert.equal(document.querySelector('[data-project-stop-way="finish"]').checked, true);
+    if (way) document.querySelector(`[data-project-stop-way="${way}"]`).click();
+    await settle();
+    document.querySelector("[data-project-stop-confirm]").click();
+    await settle();
+    return sent().at(-1);
+  };
+  assert.equal((await stop()).now, undefined);
+  assert.deepEqual(await stop("now"), { kind: "set_project_autonomy", project_key: projectA.project_key, running: false, now: true });
+  socket.deliver(hubState([{ ...projectA, autonomy: { ...autonomy, active_agents: 0 } }]));
+  document.querySelector('[data-project-autonomy-action="stop"]').click();
+  await settle();
+  assert.ok(!document.querySelector("[data-project-stop-way]"), "nothing works, so there is nothing to choose");
+});
+
 const chosen = document => document.querySelector('[data-open-source][aria-pressed="true"]').dataset.openSource;
 const dialogs = socket => socket.sent.filter(({ kind }) => kind === "select_clone_project_parent").length;
 
@@ -588,7 +616,7 @@ test("the menu bar's Clone opens the repositories of GitHub, and an unknown acti
   const clone = fixture("?action=clone");
   clone.sockets[0].open();
   assert.equal(chosen(clone.document), "github");
-  assert.deepEqual(kinds(clone.sockets[0]), ["frontend_ready"]);
+  assert.deepEqual(kinds(clone.sockets[0]), ["frontend_ready", "github_repository_search"]);
   const unknown = fixture("?action=unknown");
   unknown.sockets[0].open();
   assert.equal(unknown.document.querySelector("[data-hub]").dataset.hubView, "home");

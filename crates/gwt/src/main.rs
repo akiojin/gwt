@@ -2646,6 +2646,7 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::GetSystemSettings
             | FrontendEvent::UpdateSystemSettings { .. }
             | FrontendEvent::GetMachineSettings
+            | FrontendEvent::LookAtProjectsFolder { .. }
             | FrontendEvent::DeveloperMode { .. }
             | FrontendEvent::UpdateMachineSettings { .. }
             | FrontendEvent::GetNotificationSettings
@@ -4785,6 +4786,7 @@ mod tests {
                 request_id: None,
                 accounts: None,
                 base_branch: None,
+                stopped: false,
             }
         ));
 
@@ -8395,6 +8397,7 @@ mod tests {
                     request_id: None,
                     accounts: None,
                     base_branch: None,
+                    stopped: false,
                 },
             )
             .is_empty());

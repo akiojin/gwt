@@ -135,6 +135,7 @@ impl OutboundEvent {
                     | BackendEvent::SystemSettingsUpdated { .. }
                     | BackendEvent::SystemSettingsError { .. }
                     | BackendEvent::MachineSettings { .. }
+                    | BackendEvent::ProjectsFolderLook { .. }
                     | BackendEvent::SetupChecks { .. }
                     | BackendEvent::FirstRunSetupError { .. }
                     | BackendEvent::AutostartStatus { .. }

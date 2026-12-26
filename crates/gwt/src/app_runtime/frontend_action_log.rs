@@ -822,6 +822,9 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::GetMachineSettings => {
             FrontendUserActionLog::new("get_machine_settings", "settings")
         }
+        FrontendEvent::LookAtProjectsFolder { .. } => {
+            FrontendUserActionLog::new("look_at_projects_folder", "settings")
+        }
         FrontendEvent::UpdateMachineSettings { .. } => {
             FrontendUserActionLog::new("update_machine_settings", "settings")
         }

@@ -70,6 +70,60 @@ test("a repository is searched, looked into, copied and opened", () => {
   assert.deepEqual(assigned, [`/p/${KEY}?view=chat`]);
 });
 
+// FR-046: the person's own repositories are there before anything is typed.
+test("your own repositories are listed at once, and the ones here open as they are", () => {
+  const { open, find, last, type, socket, press, assigned, document } = fixture();
+  assert.deepEqual(last("github_repository_search"), { kind: "github_repository_search", query: "" });
+  assert.match(open().textContent, /Reading your repositories/);
+  const repository = (name, more) => ({ full_name: name, url: `https://github.com/${name}`, ...more });
+  socket.deliver({ kind: "github_repository_search_results", query: "", repositories: [
+    repository("me/garden", { project_key: KEY, open: true, visibility: "private", updated_at: new Date(Date.now() - 2 * 86_400_000).toISOString() }),
+    repository("me/kitchen", { project_key: "fedcba9876543210" }), repository("me/atlas", { description: "Maps of gardens" })] });
+  const rows = () => [...find("[data-open-results]").querySelectorAll("button")].map(row => row.textContent);
+  assert.deepEqual(rows(), ["me/gardenOpenprivate · changed 2 days ago", "me/kitchenOn this computer", "me/atlasMaps of gardens"]);
+  const input = find("[data-open-input]");
+  input.value = "garden";
+  input.dispatchEvent(new document.defaultView.Event("input", { bubbles: true }));
+  assert.equal(rows().length, 2);
+  type("nothing");
+  assert.equal(last("github_repository_search").query, "nothing");
+  socket.deliver({ kind: "github_repository_search_results", query: "nothing", repositories: [] });
+  assert.match(find("[data-open-results]").textContent, /No repository matches/);
+  input.value = "";
+  input.dispatchEvent(new document.defaultView.Event("input", { bubbles: true }));
+  press("[data-open-results] button");
+  assert.deepEqual(assigned, [`/p/${KEY}?view=chat`]);
+  assert.equal(last("inspect_project"), undefined);
+});
+
+test("your own repositories that could not be read say why, and a search still works", () => {
+  const { find, last, type, socket } = fixture();
+  socket.deliver({ kind: "github_repository_search_error", query: "", message: "Sign in to GitHub first." });
+  assert.match(find("[data-open-results]").textContent, /could not be read: Sign in to GitHub first/);
+  type("library");
+  assert.equal(last("github_repository_search").query, "library");
+});
+
+// FR-047: what a project does by itself is decided before it opens.
+test("a new project can open stopped, and one from before keeps how it was left", () => {
+  const { find, last, type, answer, press } = fixture("?view=open&from=url");
+  type("https://github.com/example/library-desk");
+  answer(found, { clone_parent: "/w" });
+  const auto = find("[data-open-auto]");
+  assert.equal(auto.checked, true);
+  auto.checked = false;
+  auto.click();
+  assert.match(find('[data-open-row="auto"]').textContent, /opens stopped.*until you press Start/);
+  press("[data-open-start]");
+  assert.equal(last("clone_project_start").stopped, true);
+
+  const before = fixture("?view=open&from=folder");
+  before.type("/home/dev/kondate-memo");
+  before.answer({ ...found, folder: { shape: "ready" } }, { runs: false });
+  assert.ok(!before.find("[data-open-auto]"));
+  assert.match(before.find('[data-open-row="auto"]').textContent, /It is stopped/);
+});
+
 test("an address that is not a GitHub repository is refused in place", () => {
   const { find, last, type } = fixture("?view=open&from=url");
   type("https://example.com/library");

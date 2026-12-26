@@ -307,6 +307,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     document: doc, send, events: openEvents, definitions: environmentDefinitions,
     chooseFolder: () => beginFolder("open"),
     projectUrl: projectUrlPath,
+    onKnown: key => win.location.assign(`${projectUrlPath(key)}?view=chat`),
     // On to the project's own page and the chat with its PM, or a notice for
     // someone who is on another screen by now. Before its folder changes, that
     // page asks first.
@@ -378,6 +379,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     now.show(view === "projects");
     allNotices.setShown(view === "notifications");
     machine.setShown(view);
+    openProject.setShown(view === "open");
     if (view === "notifications" && before !== view) beforeNotices = before ?? "home";
     showBell();
     if (view === "tasks") tasks.open();
@@ -439,7 +441,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
 
   // Issue #7728: the Hub list and Settings show the same stop/start surface.
   const setRunning = (key, ...how) => projectAutonomyOperation({ onForceStopResult: showError,
-    send: (running, force_stop, automatic) => send({ kind: "set_project_autonomy", project_key: key, running, ...(force_stop && { force_stop }), ...(automatic && { automatic }) }),
+    send: (running, force_stop, automatic, now) => send({ kind: "set_project_autonomy", project_key: key, running, ...(force_stop && { force_stop }), ...(automatic && { automatic }), ...(now && { now }) }),
   })(...how);
   mountIsland("hub-notices", noticesView, { store: said });
   mountIsland("hub-projects", projectsView, { store: page, side, now: now.store, actions: {
@@ -524,6 +526,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     if (event?.kind === "github_apps") { githubAppsReplies.update(() => ({ ...event })); return; }
     if (event?.kind === "first_run_setup") setupSnapshots.update(() => ({ ...event.view }));
     if (OPEN_EVENT_KINDS.has(event?.kind)) openEvents.update(() => ({ ...event }));
+    if (event?.kind === "projects_folder_look") { projectsFolder.looked(event); return true; }
     if (event?.kind === "machine_settings") {
       projectsFolder.receive(event);
       machineResults.update(() => event);

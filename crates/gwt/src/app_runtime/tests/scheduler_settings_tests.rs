@@ -3249,6 +3249,7 @@ fn app_runtime_project_autonomy_stops_and_starts_monitor_and_pm_together() {
         FrontendEvent::SetProjectAutonomy {
             automatic: false,
             force_stop: None,
+            now: false,
             project_key: Some(other_key.clone()),
             running: false,
         },
@@ -3271,6 +3272,7 @@ fn app_runtime_project_autonomy_stops_and_starts_monitor_and_pm_together() {
         FrontendEvent::SetProjectAutonomy {
             automatic: false,
             force_stop: None,
+            now: false,
             project_key: Some(other_key.clone()),
             running: true,
         },
@@ -3284,6 +3286,7 @@ fn app_runtime_project_autonomy_stops_and_starts_monitor_and_pm_together() {
         FrontendEvent::SetProjectAutonomy {
             automatic: false,
             force_stop: None,
+            now: false,
             project_key: None,
             running: true,
         },
@@ -3318,6 +3321,7 @@ fn app_runtime_project_autonomy_start_without_an_account_keeps_pm_stopped() {
         FrontendEvent::SetProjectAutonomy {
             automatic: false,
             force_stop: None,
+            now: false,
             project_key: None,
             running: true,
         },
@@ -3848,6 +3852,7 @@ fn app_runtime_project_start_without_a_launch_list_uses_the_accounts() {
         FrontendEvent::SetProjectAutonomy {
             automatic: true,
             force_stop: None,
+            now: false,
             project_key: None,
             running: true,
         },
@@ -3906,6 +3911,7 @@ fn app_runtime_project_start_turns_automatic_work_on_after_one_notice() {
             FrontendEvent::SetProjectAutonomy {
                 automatic,
                 force_stop: None,
+                now: false,
                 project_key: None,
                 running,
             },

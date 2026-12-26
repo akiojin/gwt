@@ -222,6 +222,7 @@ fn a_pm_that_failed_is_told_apart_from_a_failed_task() {
     assert_eq!(list["projects"][0]["pm_error"], true);
     assert_eq!(list["projects"][0]["error"], false);
     assert_eq!(list["projects"][1]["pm_error"], false);
+    assert_eq!(list["projects"][1]["pm"], "stopped");
     assert_eq!(
         list["pm"],
         serde_json::Value::Null,

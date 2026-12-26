@@ -567,7 +567,7 @@ export function createSettingsSurface({
         const control = createProjectAutonomyControl({
           projectTitle: () => project.name,
           switchLabel: "Run automatically",
-          send: (running, force_stop, automatic) => dispatch({ kind: "set_project_autonomy", running, ...(force_stop && { force_stop }), ...(automatic && { automatic }) }),
+          send: (running, force_stop, automatic, now) => dispatch({ kind: "set_project_autonomy", running, ...(force_stop && { force_stop }), ...(automatic && { automatic }), ...(now && { now }) }),
         });
         placeIslandContainer(control.element, host);
         return {

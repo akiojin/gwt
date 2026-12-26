@@ -642,6 +642,7 @@ pub enum FrontendEvent {
     },
     OpenProjectDialog,
     SelectCloneProjectParent,
+    /// An empty `query` asks for the person's own repositories.
     GithubRepositorySearch {
         query: String,
     },
@@ -654,6 +655,9 @@ pub enum FrontendEvent {
         /// The branch its work starts from, when the person chose one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         base_branch: Option<String>,
+        /// The person left "Moves on by itself" off: it opens stopped.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        stopped: bool,
     },
     ReopenRecentProject {
         path: String,
@@ -665,6 +669,9 @@ pub enum FrontendEvent {
         /// The branch its work starts from, when the person chose one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         base_branch: Option<String>,
+        /// The person left "Moves on by itself" off: it opens stopped.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        stopped: bool,
     },
     PreviewCloseProject {
         project_key: String,
@@ -1486,6 +1493,10 @@ pub enum FrontendEvent {
         automatic: bool,
         #[serde(default)]
         force_stop: Option<crate::scheduler::ProjectForceStop>,
+        /// Without `running`: end the work now instead of letting it finish.
+        /// Each task goes back to the front of the queue.
+        #[serde(default)]
+        now: bool,
     },
     /// SPEC #3200 T-047/FR-024: arm/disarm unattended autonomous mode.
     #[serde(rename = "set_issue_monitor_autonomous_mode")]
@@ -2094,6 +2105,11 @@ pub enum FrontendEvent {
     GetMachineSettings,
     /// Save the given fields only; the reply carries the saved state and, when
     /// the change was refused, the reason.
+    /// What to know about a folder for new projects before it is saved.
+    /// Nothing is written. Answered by [`BackendEvent::ProjectsFolderLook`].
+    LookAtProjectsFolder {
+        folder: String,
+    },
     UpdateMachineSettings {
         #[serde(flatten)]
         change: crate::machine_settings::MachineSettingsChange,
@@ -2331,6 +2347,12 @@ pub struct GitHubRepositorySearchResultView {
     pub default_branch: Option<String>,
     pub visibility: Option<String>,
     pub updated_at: Option<String>,
+    /// The project that has it on this computer, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_key: Option<String>,
+    /// That project is open now.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -2417,6 +2439,9 @@ pub struct SideProjectView {
     pub error: bool,
     /// Its own PM could not start or ended with an error.
     pub pm_error: bool,
+    /// What its own PM does now; none where a project has no PM.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pm: Option<PmCondition>,
     /// Its backend cannot be reached now.
     pub disconnected: bool,
     /// The first tasks in line, while the project starts tasks by itself.
@@ -4469,6 +4494,10 @@ pub enum BackendEvent {
         /// The project already has its own choice of execution environments.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         environments_chosen: bool,
+        /// Whether its tasks go on by themselves, for a project that gwt has a
+        /// record of from before.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        runs: Option<bool>,
     },
     /// What the first setup found on this machine. `can_continue` is whether
     /// GitHub, Git and at least one agent tool are ready.
@@ -5246,6 +5275,15 @@ pub enum BackendEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         agent_resource: Option<AgentResourceSettings>,
     },
+    /// Reply to [`FrontendEvent::LookAtProjectsFolder`], for `folder` as asked.
+    ProjectsFolderLook {
+        folder: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+        /// Why it cannot be used.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// Saved terminal and measurement settings of this computer. `error` holds
     /// the reason of a change that was not saved.
     MachineSettings {
@@ -5531,6 +5569,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
     ),
     BackendEventPolicy::new(
         "pm_overview",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
+        "projects_folder_look",
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
@@ -6542,6 +6585,7 @@ impl BackendEvent {
             BackendEvent::UpdateRestartImpact { .. } => "update_restart_impact",
             BackendEvent::SystemSettings { .. } => "system_settings",
             BackendEvent::MachineSettings { .. } => "machine_settings",
+            BackendEvent::ProjectsFolderLook { .. } => "projects_folder_look",
             BackendEvent::ProjectMark { .. } => "project_mark",
             BackendEvent::ProjectPictures { .. } => "project_pictures",
             BackendEvent::ProjectBaseBranch { .. } => "project_base_branch",
@@ -7881,6 +7925,7 @@ mod tests {
             clone_parent: None,
             clone_exists: false,
             environments_chosen: false,
+            runs: None,
         };
         assert_eq!(reply.delivery_policy().kind, "project_inspected");
         assert_eq!(
@@ -8827,6 +8872,8 @@ mod tests {
                 default_branch: Some("develop".to_string()),
                 visibility: Some("public".to_string()),
                 updated_at: Some("2026-05-13T00:00:00Z".to_string()),
+                project_key: None,
+                open: false,
             }],
         };
         let value = serde_json::to_value(results).expect("serialize search results");

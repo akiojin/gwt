@@ -34,6 +34,13 @@ const COPY = {
     },
   },
   update: { label: "Update", title: version => `gwt updates: version ${version} is available` },
+  // The PM of the project a page shows (gui-full-refresh FR-013).
+  ownPm: {
+    title: "The Project Manager of this project",
+    running: ["active", "PM running"], starting: ["launching", "PM starting"],
+    waiting: ["auth_required", "PM waits for you"], limit: ["quota_hold", "PM waits for its limit"],
+    blocked: ["error", "PM could not start"], error: ["error", "PM stopped with an error"], stopped: ["error", "PM not running"],
+  },
   switchProject: "Switch project",
   notifications: {
     // Issue #8516: these are error notifications, unlike the strip's agent errors.
@@ -215,6 +222,7 @@ function chromeView(shown, handlers) {
     brand: COPY.brand,
     device: state.device,
     project: state.project,
+    ownPm: COPY.ownPm[state.ownPm] ? { tone: COPY.ownPm[state.ownPm][0], label: COPY.ownPm[state.ownPm][1], title: COPY.ownPm.title } : null,
     sharing: state.sharing,
     navLabel: COPY.navLabel,
     sideLabel: COPY.sideLabel,
@@ -235,7 +243,7 @@ export function createAppChrome({ document, handlers = {}, currentKey = null }) 
   const sideList = createSideList({ currentKey });
   let state = {
     connection: "unavailable", notice: null,
-    decisions: null, decisionsAtLeast: 0, needs: null, device: "", project: null, sharing: null, unread: 0, unreadDecisions: 0, unreadHasError: false, notificationsOpen: false, navigationOpen: false, surface: null, version: "", pmState: null,
+    decisions: null, decisionsAtLeast: 0, needs: null, device: "", project: null, sharing: null, unread: 0, unreadDecisions: 0, unreadHasError: false, notificationsOpen: false, navigationOpen: false, surface: null, version: "", pmState: null, ownPm: null,
     navigationHidden: readNavigationHidden(document.defaultView),
   };
   setNavigationHidden(document, state.navigationHidden);
@@ -313,10 +321,10 @@ export function createAppChrome({ document, handlers = {}, currentKey = null }) 
     receive: event => {
       const taken = sideList.receive(event), { pm } = sideList.store.read();
       if (pm !== state.pmState) set({ pmState: pm });
+      const own = sideList.store.read().projects.find(project => project.current)?.pm ?? null;
+      if (own !== state.ownPm) set({ ownPm: own });
       return taken;
     },
-    // The projects and tasks, for a page that says more of them.
-    side: sideList.store,
     // The version of gwt that waits to be installed, if any.
     setUpdate: version => { if ((version || null) !== state.update) set({ update: version || null }); },
     // The machine this page is served from; several can be open in one browser.

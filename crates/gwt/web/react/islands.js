@@ -4768,6 +4768,7 @@ function ProjectSwitch({ name, label, side, onChoose, onFollow }) {
     ] }) })
   ] });
 }
+const selectOwnPm = (state) => state.ownPm;
 const selectShowNavigation = (state) => state.showNavigation;
 function ShowNavigation({ store, onToggleNavigation }) {
   const copy = (0, import_useStoreSelector.useStoreSelector)(store, selectShowNavigation);
@@ -4799,6 +4800,10 @@ function Sharing({ store, onChoose }) {
     }
   ) : null;
 }
+function OwnPm({ store, onChoose }) {
+  const pm = (0, import_useStoreSelector.useStoreSelector)(store, selectOwnPm);
+  return pm ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "app-head__pm", "data-project-pm": true, title: pm.title, "aria-label": `${pm.label}. ${pm.title}`, onClick: () => onChoose("pm-settings"), children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "app-head__project-state", "data-state": pm.tone, children: pm.label }) }) : null;
+}
 function AppHeaderContext({ store, side, onChoose, onFollow, onToggleNavigation }) {
   const project = (0, import_useStoreSelector.useStoreSelector)(store, selectProject);
   const label = (0, import_useStoreSelector.useStoreSelector)(store, selectSwitchLabel);
@@ -4810,6 +4815,7 @@ function AppHeaderContext({ store, side, onChoose, onFollow, onToggleNavigation 
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "app-head__project-name", title: project.name, children: project.name }),
       project.state ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "app-head__project-state", "data-state": project.state, children: project.label }) : null
     ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(OwnPm, { store, onChoose }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Sharing, { store, onChoose })
   ] }) : show;
 }
@@ -11339,7 +11345,8 @@ const COPY = {
     info: ["Info", "When an agent fails or is interrupted, and other news."],
     sound: ["Sound", "Plays only for a question that waits for you."]
   },
-  quiet: ["Quiet hours", "No notifications on this computer between these times. The bell and the list still show them."],
+  quiet: ["Quiet hours", "Between these times, only a question that waits for you notifies you. The bell and the list still show the rest."],
+  quietDecisions: ["Hold questions back too", "Nothing notifies you between these times. Work that needs an answer waits until you look."],
   from: "From",
   to: "To",
   offer: "Tell you on this computer when a question waits for you?",
@@ -11385,17 +11392,28 @@ function QuietHours({ hours, save }) {
       hours[field]
     )
   ] });
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
     Row,
     {
       label: COPY.quiet[0],
       help: COPY.quiet[1],
       checked: hours.enabled,
       onChange: (enabled) => save({ quiet_hours: { enabled } }),
-      children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "notification-settings__times", children: [
-        time("start", COPY.from),
-        time("end", COPY.to)
-      ] })
+      children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "notification-settings__times", children: [
+          time("start", COPY.from),
+          time("end", COPY.to)
+        ] }),
+        hours.enabled ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+          Row,
+          {
+            label: COPY.quietDecisions[0],
+            help: COPY.quietDecisions[1],
+            checked: Boolean(hours.decisions),
+            onChange: (decisions) => save({ quiet_hours: { decisions } })
+          }
+        ) : null
+      ]
     }
   );
 }
@@ -11486,10 +11504,15 @@ function Pick({ view, actions, titleRef }) {
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "submit", className: "wizard-button primary", "data-open-submit": true, disabled: !view.value.trim() || view.busy, children: submit }),
       view.source === "folder" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", "data-open-choose": true, disabled: view.choosing, onClick: actions.choose, children: view.choosing ? view.choosingLabel : view.choose }) : null
     ] }, view.source),
-    view.source === "github" && view.results ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "gwt-initial__list", "data-open-results": true, children: view.results.length ? view.results.map((result) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: "gwt-open__result", onClick: () => actions.select(result.id), children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: result.name }),
+    view.source === "github" && view.listing ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-initial__lead", role: "status", children: view.listingLabel }) : null,
+    view.source === "github" && view.results ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { className: "gwt-open__list-title", children: view.results.title }) : null,
+    view.source === "github" && view.results ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "gwt-initial__list", "data-open-results": true, children: view.results.rows.length ? view.results.rows.map((result) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: "gwt-open__result", onClick: () => actions.select(result.id), children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("b", { children: [
+        result.name,
+        result.mark ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-open__mark", children: result.mark }) : null
+      ] }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: result.detail })
-    ] }) }, result.id)) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { className: "gwt-initial__row", children: view.none }) }) : null
+    ] }) }, result.id)) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { className: "gwt-initial__row", children: view.results.none }) }) : null
   ] });
 }
 function Keep({ view, actions, disabled }) {
@@ -11534,6 +11557,19 @@ function Confirm({ view, actions, titleRef }) {
         row.note ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: row.note }) : null
       ] }),
       row.action ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", "aria-label": `${row.action}: ${row.label}`, "aria-expanded": row.choice ? row.open : void 0, disabled: view.opening || view.choosing, onClick: row.choice ? actions.showAccounts : actions.choose, children: row.action }) : null,
+      row.turn ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+        "input",
+        {
+          type: "checkbox",
+          role: "switch",
+          className: "settings-checkbox settings-switch",
+          "data-open-auto": true,
+          "aria-label": row.turn.label,
+          checked: row.turn.on,
+          disabled: view.opening,
+          onChange: () => actions.turnAuto(!row.turn.on)
+        }
+      ) : null,
       row.pick ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
         import_SettingsControls.SettingsSelect,
         {
@@ -12759,9 +12795,14 @@ const COPY = {
   start: "Start",
   resume: "Keep running",
   dialogTitle: "Stop this project?",
-  dialogBody: "New assignments and the Project Manager patrol stop now. Agents that are already working finish their current work first (Stop pending), then the project is Stopped. Until then, Keep running takes the stop back.",
+  dialogBody: "New assignments and the Project Manager patrol stop now.",
   cancel: "Cancel",
   confirm: "Stop project",
+  ways: {
+    label: "What becomes of the work",
+    finish: ["Let the agents finish first", "Each one ends the task it is on. Until then, Keep running takes the stop back."],
+    now: ["Stop everything now", "Commands that run are stopped too, and changes not recorded stay in their folders. Each task goes back to the front of the queue."]
+  },
   noticeTitle: "Run automatically?",
   noticeBody: `From this start on, agents in this project work through the queued issues without asking you first. A task starts only while GitHub protects the base branch with at least one required check, and a pull request merges only when those checks allow it. When gwt itself has a problem, it files a short report in gwt's public GitHub repository without asking, and leaves out any text that you or an agent wrote. To have them ask you again, turn off "Work without asking" in Project settings. gwt tells you this once per project.`,
   noticeConfirm: "Start"
@@ -12790,6 +12831,7 @@ function ProjectAutonomy({ autonomy, projectTitle = "", onSetRunning, switchLabe
   const bodyId = (0, import_react.useId)();
   const [confirming, setConfirming] = (0, import_react.useState)(false);
   const [noticing, setNoticing] = (0, import_react.useState)(false);
+  const [way, setWay] = (0, import_react.useState)("finish");
   const drain = view.state === "stop_pending" ? autonomy.drain : null;
   const deadline = drain?.deadline_ms;
   const [elapsed, setElapsed] = (0, import_react.useState)(null);
@@ -12855,6 +12897,7 @@ function ProjectAutonomy({ autonomy, projectTitle = "", onSetRunning, switchLabe
   if (stoppable) {
     actions.push({ kind: "stop", label: COPY.stop, run: (event) => {
       actionRef.current = event.currentTarget;
+      setWay("finish");
       setConfirming(true);
     } });
   }
@@ -12921,7 +12964,15 @@ function ProjectAutonomy({ autonomy, projectTitle = "", onSetRunning, switchLabe
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "modal-header", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { id: titleId, children: notice ? COPY.noticeTitle : force ? "Force stop this agent?" : COPY.dialogTitle }) }),
             /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "modal-body", children: [
               projectTitle ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "project-stop-subject", children: projectTitle }) : null,
-              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { id: bodyId, children: notice ? COPY.noticeBody : force ? `Stop ${work(force)} immediately? Unfinished work may be lost. Other agents will continue finishing their work.` : COPY.dialogBody })
+              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { id: bodyId, children: notice ? COPY.noticeBody : force ? `Stop ${work(force)} immediately? Unfinished work may be lost. Other agents will continue finishing their work.` : COPY.dialogBody }),
+              notice || force || !(autonomy.active_agents > 0) ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "account-choice__modes", role: "radiogroup", "aria-label": COPY.ways.label, children: ["finish", "now"].map((id) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: "account-choice__mode", children: [
+                /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { type: "radio", name: `${titleId}-way`, "data-project-stop-way": id, value: id, checked: way === id, onChange: () => setWay(id) }),
+                /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+                  /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: COPY.ways[id][0] }),
+                  " ",
+                  /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: COPY.ways[id][1] })
+                ] })
+              ] }, id)) })
             ] }),
             /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "modal-footer", children: [
               /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-project-stop-cancel": true, onClick: close, children: COPY.cancel }),
@@ -12945,7 +12996,7 @@ function ProjectAutonomy({ autonomy, projectTitle = "", onSetRunning, switchLabe
                   "data-project-stop-confirm": true,
                   onClick: () => {
                     close();
-                    onSetRunning?.(false, force ? confirming : void 0);
+                    onSetRunning?.(false, force ? confirming : void 0, void 0, !force && way === "now");
                   },
                   children: force ? "Force stop" : COPY.confirm
                 }
@@ -14353,6 +14404,7 @@ function Editor({ view, actions }) {
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", "data-projects-folder-choose": true, disabled: view.busy, onClick: actions.choose, children: view.choose })
     ] }),
     view.error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-folder__error", role: "alert", children: view.error }) : null,
+    view.draftNote ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-folder__note", role: "status", "data-projects-folder-look": true, children: view.draftNote }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Inside, { view }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-folder__end", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", "data-projects-folder-cancel": true, onClick: actions.cancel, children: view.cancel }),

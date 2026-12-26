@@ -264,6 +264,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             .map(surface => [surface, () => surface === "issues" ? openTasks() : openSurface(surface)])),
           settings: () => openSettingsScreen("machine"),
           "project-settings": () => openSettingsScreen("project"),
+          "pm-settings": () => openToolSettings("pm"),
           team: () => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "team" } })),
           specs: () => { projectSpecs.forgetIssue(); openSurface("specs"); },
           history: () => openSurface("agents"),
@@ -4041,8 +4042,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         else alertsToasts.dismiss(id);
       }
 
-      function sendProjectAutonomy(running, force_stop, automatic) {
-        return send({ kind: "set_project_autonomy", running, ...(force_stop && { force_stop }), ...(automatic && { automatic }) });
+      function sendProjectAutonomy(running, force_stop, automatic, now) {
+        return send({ kind: "set_project_autonomy", running, ...(force_stop && { force_stop }), ...(automatic && { automatic }), ...(now && { now }) });
       }
 
       // What the project stop/start of this page's own screens works on.
@@ -5419,6 +5420,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           case "project_pictures":
             applyProjectPictures(event);
             break;
+          case "projects_folder_look": projectsFolder.looked(event); break;
           case "machine_settings":
             // The folder's own row says what became of it.
             applyMachineSettings(projectsFolder.receive(event) ? { ...event, error: undefined } : event);

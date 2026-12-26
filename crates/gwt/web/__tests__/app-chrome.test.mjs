@@ -52,7 +52,7 @@ function projectPage() {
   globalThis.document = document;
   globalThis.window = window;
   const calls = [];
-  const handlers = Object.fromEntries(["pm", "notifications", "projects", "open", "environments", "updates", "settings", "project-settings", "team", "bug", "chat", "needs", "issues", "works", "index"]
+  const handlers = Object.fromEntries(["pm", "notifications", "projects", "open", "environments", "updates", "settings", "project-settings", "pm-settings", "team", "bug", "chat", "needs", "issues", "works", "index"]
     .map(id => [id, () => calls.push(id)]));
   handlers.openTask = task => calls.push(["openTask", task.id]);
   const chrome = createAppChrome({ document, handlers, currentKey: KEY });
@@ -355,6 +355,26 @@ test("the header names the machine and the project with its state", () => {
   assert.equal(document.querySelector(".app-head__project-state").textContent, "Project stopped");
   chrome.setProject({ name: "gwt" });
   assert.equal(document.querySelector(".app-head__project-state"), null, "an unknown state is not guessed");
+});
+
+// gui-full-refresh FR-021: what the PM of the project does is a button.
+test("the header says what the PM of this project does, and a press opens its settings", () => {
+  const { document, chrome, calls } = projectPage();
+  const button = () => document.querySelector("[data-project-pm]");
+  chrome.setProject({ name: "gwt" });
+  chrome.receive(sideList);
+  assert.ok(!button(), "a project without a PM has none to name");
+  const now = (pm, more) => {
+    chrome.receive({ ...sideList, projects: [{ ...sideList.projects[0], pm, ...more }, { ...sideList.projects[1], pm: "limit" }] });
+    return button().textContent;
+  };
+  assert.equal(now("running"), "PM running");
+  assert.equal(now("limit"), "PM waits for its limit");
+  assert.equal(now("waiting"), "PM waits for you");
+  assert.equal(now("stopped"), "PM not running");
+  assert.equal(now("stopped", { pm_error: true }), "PM stopped with an error");
+  button().click();
+  assert.deepEqual(calls, ["pm-settings"]);
 });
 
 // SPEC #3206 FR-009: the bell mirrors the unread model. It moved from the rail.

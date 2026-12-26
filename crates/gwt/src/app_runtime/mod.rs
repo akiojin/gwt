@@ -12404,6 +12404,7 @@ impl AppRuntime {
                 running,
                 automatic,
                 force_stop,
+                now,
             } => {
                 let Some(context) = self
                     .project_contexts()
@@ -12412,9 +12413,17 @@ impl AppRuntime {
                 else {
                     return Vec::new();
                 };
-                self.set_project_autonomy_events(
-                    &context, client_id, running, automatic, force_stop,
-                )
+                let mut events = self.set_project_autonomy_events(
+                    &context,
+                    client_id.clone(),
+                    running,
+                    automatic,
+                    force_stop,
+                );
+                if now && !running {
+                    events.extend(self.stop_all_tasks_events(&context, client_id));
+                }
+                events
             }
             FrontendEvent::RefreshOrphanDaemons => self.start_orphan_observation(client_id, None),
             FrontendEvent::LoadHomeConversation {
@@ -12511,6 +12520,7 @@ impl AppRuntime {
                 repository,
                 path,
                 base_branch,
+                stopped,
             } => self.project_inspection_events(
                 client_id,
                 request_id,
@@ -12575,6 +12585,7 @@ impl AppRuntime {
                 parent_path,
                 accounts,
                 base_branch,
+                stopped,
             } => self.clone_project_start_events(
                 &client_id,
                 &url,
@@ -12582,6 +12593,7 @@ impl AppRuntime {
                 project_tabs::OpeningChoices {
                     accounts,
                     base_branch,
+                    stopped,
                 },
             ),
             FrontendEvent::ReopenRecentProject {
@@ -12589,12 +12601,14 @@ impl AppRuntime {
                 request_id,
                 accounts,
                 base_branch,
+                stopped,
             } => self.open_project_path_with_request_events(
                 PathBuf::from(path),
                 request_id,
                 project_tabs::OpeningChoices {
                     accounts,
                     base_branch,
+                    stopped,
                 },
             ),
             FrontendEvent::CheckForUpdates => self.check_for_updates_events(),
@@ -12798,6 +12812,9 @@ impl AppRuntime {
                 request,
             } => self.developer_mode_events(client_id, request_id, request),
             FrontendEvent::GetMachineSettings => self.machine_settings_events(client_id, None),
+            FrontendEvent::LookAtProjectsFolder { folder } => {
+                self.projects_folder_look_events(client_id, folder)
+            }
             FrontendEvent::UpdateMachineSettings { change } => {
                 self.machine_settings_events(client_id, Some(change))
             }
@@ -13324,6 +13341,7 @@ impl AppRuntime {
                 parent_path,
                 accounts,
                 base_branch,
+                stopped,
             } => self.clone_project_start_events(
                 &client_id,
                 &url,
@@ -13331,6 +13349,7 @@ impl AppRuntime {
                 project_tabs::OpeningChoices {
                     accounts,
                     base_branch,
+                    stopped,
                 },
             ),
             FrontendEvent::ReopenRecentProject {
@@ -13344,6 +13363,7 @@ impl AppRuntime {
                 project_tabs::OpeningChoices {
                     accounts,
                     base_branch,
+                    stopped,
                 },
             ),
             FrontendEvent::PreviewCloseProject { .. }
@@ -14035,6 +14055,7 @@ impl AppRuntime {
                 running,
                 automatic,
                 force_stop,
+                now,
             } => {
                 if project_key
                     .as_deref()
@@ -14043,7 +14064,17 @@ impl AppRuntime {
                     tracing::warn!(project_key = %context.project_key, "rejected project stop/start for another project");
                     return Vec::new();
                 }
-                self.set_project_autonomy_events(context, client_id, running, automatic, force_stop)
+                let mut events = self.set_project_autonomy_events(
+                    context,
+                    client_id.clone(),
+                    running,
+                    automatic,
+                    force_stop,
+                );
+                if now && !running {
+                    events.extend(self.stop_all_tasks_events(context, client_id));
+                }
+                events
             }
             FrontendEvent::SetSchedulerAutonomousMode { enabled } => {
                 let publication = self.publish_project_scheduler_control(
@@ -14555,6 +14586,9 @@ impl AppRuntime {
                 request,
             } => self.developer_mode_events(client_id, request_id, request),
             FrontendEvent::GetMachineSettings => self.machine_settings_events(client_id, None),
+            FrontendEvent::LookAtProjectsFolder { folder } => {
+                self.projects_folder_look_events(client_id, folder)
+            }
             FrontendEvent::UpdateMachineSettings { change } => {
                 self.machine_settings_events(client_id, Some(change))
             }
