@@ -390,6 +390,8 @@ fn the_menu_bar_counts_the_waiting_decisions_with_no_page_open() {
             option_effects: Vec::new(),
             recommendation: Some("Keep".into()),
             reason: None,
+            against: Some("None found".into()),
+            unknowns: Some("None found".into()),
             session_id: Some("waiting-agent".into()),
             from_pm: false,
         };
