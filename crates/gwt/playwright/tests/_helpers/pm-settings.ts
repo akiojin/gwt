@@ -1,11 +1,12 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 import { chooseInNavigation } from "./navigation";
+import { MACHINE_SETTINGS, openSettingsTab } from "./settings";
 
 // Settings > PM: what the Project Manager does now, its terminal and how to
 // start it again (settings-and-profiles FR-037).
 export async function openPmSettings(page: Page): Promise<Locator> {
-  await chooseInNavigation(page, '.project-screens [data-surface="settings"]');
-  await page.locator('[data-settings-tab="pm"]').click();
+  await chooseInNavigation(page, MACHINE_SETTINGS);
+  await openSettingsTab(page, "pm");
   const panel = page.locator('[data-settings-panel="pm"]');
   await expect(panel).toBeVisible();
   return panel;

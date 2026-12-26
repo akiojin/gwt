@@ -19,9 +19,9 @@ use std::path::Path;
 
 use gwt_config::{BoardProviderKind, ProjectBoardConfig, Settings};
 use gwt_core::coordination::{
-    BoardAudienceScope, BoardDeterministicOutcome, BoardEntry, BoardEntryKind, BoardHistoryPage,
-    BoardPostOutcome, BoardProvider, CoordinationSnapshot, LocalProvider, PromptBoardRead,
-    PromptBoardReadRequest,
+    AuthorKind, BoardAudienceScope, BoardDeterministicOutcome, BoardEntry, BoardEntryKind,
+    BoardHistoryPage, BoardPostOutcome, BoardProvider, CoordinationSnapshot, LocalProvider,
+    PromptBoardRead, PromptBoardReadRequest,
 };
 use gwt_core::paths::gwt_repo_local_work_dir;
 use gwt_core::recovery::RecoveryProvider;
@@ -321,6 +321,12 @@ pub fn load_prompt_reminder_for_repo_hash(
             request,
         ),
     )
+}
+
+/// Whether this post reaches the Sessions it names even while they rest: a
+/// decision that binds them, or words of the user.
+pub fn wakes_mentioned_sessions(entry: &BoardEntry) -> bool {
+    entry.kind == BoardEntryKind::Decision || entry.author_kind == AuthorKind::User
 }
 
 /// Whether an entry with `entry_id` exists.

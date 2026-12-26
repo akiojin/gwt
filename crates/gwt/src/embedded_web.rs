@@ -114,6 +114,7 @@ root_js_modules! {
     // SPEC-1939 Phase 12 / T-IDX-106 — Settings.Index tab renderer.
     "index-settings-panel.js" => "indexSettingsProps",
     "project-hooks.js" => "createProjectHooks",
+    "project-memory.js" => "createProjectMemory",
     // SPEC-2008 Phase 24 — terminal viewport reflow primitives.
     "terminal-viewport-reflow.js" => "attachHostResizeReflow",
     // Issue #7702: IME composition commit gate. app.js imports it at module
@@ -153,6 +154,8 @@ root_js_modules! {
     "developer-mode.js" => "createDeveloperMode",
     // SPEC team-work-on-github: Project settings > Team. app.js imports it.
     "team-settings.js" => "createTeamSettings",
+    // SPEC settings-and-profiles FR-039/FR-040: Settings > PM. app.js imports it.
+    "pm-overview.js" => "createPmOverview",
     // SPEC-2809 — Console window for external process stdout/stderr live
     // tail (5 fixed kind tabs: gh / git / docker / agent / runner).
     // SPEC-2014 2026-05-29 amendment — Launch Agent setting controls.
@@ -219,6 +222,8 @@ root_js_modules! {
     "task-conversation.js" => "createTaskConversation",
     "task-screen.js" => "createTaskScreen",
     "task-sessions.js" => "taskOf",
+    "task-answers.js" => "createTaskAnswers",
+    "composer-files.js" => "createComposerFiles",
     "project-chat.js" => "createProjectChat",
     "side-list.js" => "createSideList",
     "needs-you.js" => "needsYou",

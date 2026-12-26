@@ -4540,7 +4540,8 @@ mod tests {
             command: "/bin/sh".to_string(),
             args: vec![
                 "-c".to_string(),
-                "trap 'printf history > \"$1\"; exit' HUP; printf ready > \"$0\"; while :; do sleep 60; done"
+                // A signal between two commands waits for the next one to end.
+                "trap 'printf history > \"$1\"; exit' HUP; printf ready > \"$0\"; while :; do sleep 1; done"
                     .to_string(),
                 ready.display().to_string(),
                 saved.display().to_string(),
