@@ -111,6 +111,15 @@ test("A-23: deleting a theme asks first and says what happens to the issues unde
   assert.match(dialog.querySelector("[data-theme-delete-undo]").textContent, /Nothing is erased\. Reopen the Issue on GitHub to bring the theme back\./);
   assert.deepEqual(page.calls, [], "nothing is deleted before the confirmation");
 
+  // Tab stays in the dialog that covers the page.
+  const { document } = page;
+  const tab = shiftKey => {
+    const event = new document.defaultView.Event("keydown", { bubbles: true, cancelable: true });
+    Object.assign(event, { key: "Tab", shiftKey });
+    document.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  assert.equal(tab(true), true);
   await page.click(dialog.querySelector("[data-dialog-cancel]"));
   assert.equal(page.document.querySelector("[data-theme-delete-dialog]"), null);
   assert.deepEqual(page.calls, []);

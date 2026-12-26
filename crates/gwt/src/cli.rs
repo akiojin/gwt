@@ -61,7 +61,7 @@ pub(crate) mod perf;
 pub mod permission_readiness;
 mod plan;
 mod pm;
-pub(crate) use pm::caller_is_registered_pm;
+pub(crate) use pm::{caller_is_registered_pm, message_receipts_path};
 pub mod pm_authorization;
 pub mod pm_overall;
 mod pr;
@@ -326,6 +326,15 @@ pub enum PaneCommand {
     PmSend {
         project_root: Option<String>,
         id: String,
+        text: String,
+        operation_id: Option<String>,
+        reply_timeout_secs: Option<u64>,
+        replaces: Option<String>,
+    },
+    /// `pm.message.send` with `issue` (Issue #9163): to the agent at work on
+    /// that Issue, or kept for its next one.
+    PmSendToIssue {
+        issue: u64,
         text: String,
         operation_id: Option<String>,
         reply_timeout_secs: Option<u64>,

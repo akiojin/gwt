@@ -908,7 +908,7 @@ fn agent_launch_purpose_title_reads_detached_issue_cache_for_non_repo_root() {
 }
 
 #[test]
-fn app_runtime_scheduler_enable_opens_single_settings_wizard_without_launch_settings() {
+fn app_runtime_scheduler_enable_without_an_account_opens_nothing() {
     let _env_lock = env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -950,44 +950,31 @@ fn app_runtime_scheduler_enable_opens_single_settings_wizard_without_launch_sett
         .expect("status resets optimistic enabled UI");
     assert!(
         !status.enabled,
-        "Start without saved profile must return monitor status to stopped"
+        "Start without an account must return monitor status to stopped"
     );
     assert!(
         !events
             .iter()
             .any(|event| matches!(event.event, BackendEvent::SchedulerInbox { .. })),
-        "Start without saved profile must not publish cached inbox yet"
+        "Start without an account must not publish cached inbox yet"
     );
     assert!(
         runtime
             .project_state(&runtime.test_context())
             .expect("test project state")
             .launch_wizard
-            .is_some(),
-        "Start without launch settings should open one settings wizard"
-    );
-    assert!(runtime
-        .project_state(&runtime.test_context())
-        .expect("test project state")
-        .launch_wizard
-        .as_ref()
-        .and_then(|session| session.scheduler_profile_save.as_ref())
-        .is_some_and(|context| context.issue_number.is_none()));
-    assert!(
-        events
-            .iter()
-            .any(|event| matches!(event.event, BackendEvent::LaunchWizardState { .. })),
-        "settings wizard should be broadcast immediately"
+            .is_none(),
+        "Start without an account opens no form (first-run-setup FR-041)"
     );
     assert!(
         runtime.window_details.is_empty(),
-        "settings-required Start must not spawn an agent window"
+        "a refused Start must not spawn an agent window"
     );
     let prefs = gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&repo))
         .unwrap_or_default();
     assert!(
         !prefs.enabled,
-        "Start without saved profile must not persist enabled state"
+        "Start without an account must not persist enabled state"
     );
 }
 
@@ -1314,6 +1301,7 @@ fn app_runtime_agent_failed_ack_runs_ui_finalize_without_a_local_write() {
                 review_attempts: None,
                 merged_evidence_reviews: Vec::new(),
                 gate_hold: None,
+                tries: Vec::new(),
                 switch_halt: None,
                 cancelled_claim_phase: None,
             }],

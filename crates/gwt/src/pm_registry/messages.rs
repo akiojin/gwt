@@ -5,6 +5,9 @@
 //! deadline, a cancellation, and the one overdue notice. It never holds a gate:
 //! a missing reply stops neither the agent, its PR nor its completion.
 //!
+//! A message for an Issue nobody works on is kept (Issue #9163): its text waits
+//! in a file of its own until the agent of that Issue takes it, once.
+//!
 //! Every write runs under the delivery receipts' lock, so a cancellation and an
 //! acknowledgement of the same message cannot both win.
 
@@ -32,6 +35,9 @@ pub const PM_MESSAGE_REPLY_TIMEOUT_RANGE: std::ops::RangeInclusive<u64> = 60..=8
 pub const PM_MESSAGE_MAX_PAGE: usize = 100;
 const EXCERPT_CHARS: usize = 200;
 const REASON_CHARS: usize = 500;
+/// The most one kept message may hold, and the most that is handed over at
+/// once: agents cut off a longer hook context.
+pub const PM_HELD_MESSAGE_CHARS: usize = 6_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -99,6 +105,24 @@ enum MessageEvent {
         reason: String,
     },
     OverdueNoticed,
+    /// Kept for the next agent of an Issue nobody works on.
+    Held {
+        issue: u64,
+        excerpt: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply_timeout_secs: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        replaces: Option<String>,
+    },
+    HandedOver {
+        session_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply_deadline: Option<UtcTimestamp>,
+    },
+    /// Its Issue ended before an agent took it.
+    NotNeeded {
+        reason: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -114,6 +138,16 @@ pub enum PmMessageState {
     Completed,
     Cancelled,
     NotSent,
+    /// Kept until the agent of its Issue starts or goes on.
+    Held,
+    NotNeeded,
+}
+
+/// The agent that took a kept message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PmMessageHandover {
+    pub session_id: String,
+    pub recorded_at: UtcTimestamp,
 }
 
 /// One message as `pm.message.read` shows it.
@@ -142,6 +176,15 @@ pub struct PmMessage {
     pub replaces: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replaced_by: Option<String>,
+    /// The Issue whose next agent gets it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held_for: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub handed_over: Option<PmMessageHandover>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_needed_reason: Option<String>,
+    #[serde(skip)]
+    held_reply_timeout_secs: Option<u64>,
 }
 
 impl PmMessage {
@@ -161,7 +204,27 @@ impl PmMessage {
             overdue_noticed_at: None,
             replaces: None,
             replaced_by: None,
+            held_for: None,
+            handed_over: None,
+            not_needed_reason: None,
+            held_reply_timeout_secs: None,
         }
+    }
+
+    /// Kept, and still to be handed over.
+    fn is_kept(&self) -> bool {
+        self.held_for.is_some()
+            && self.handed_over.is_none()
+            && self.cancelled.is_none()
+            && self.not_needed_reason.is_none()
+            && self.not_sent_reason.is_none()
+    }
+
+    /// The session this message reached, by its receipt or by hand-over.
+    fn addressee<'a>(&'a self, receipt: Option<&'a PmDeliveryReceipt>) -> Option<&'a str> {
+        receipt
+            .map(|receipt| receipt.target_session_id.as_str())
+            .or_else(|| Some(self.handed_over.as_ref()?.session_id.as_str()))
     }
 
     fn reply_is_missing(&self) -> bool {
@@ -172,7 +235,7 @@ impl PmMessage {
     }
 
     fn settle(&mut self, receipt: Option<&PmDeliveryReceipt>, now: UtcTimestamp) {
-        self.target_session_id = receipt.map(|receipt| receipt.target_session_id.clone());
+        self.target_session_id = self.addressee(receipt).map(str::to_string);
         self.state = if self.cancelled.is_some() {
             PmMessageState::Cancelled
         } else if let Some(reply) = &self.reply {
@@ -183,7 +246,13 @@ impl PmMessage {
             }
         } else if self.not_sent_reason.is_some() {
             PmMessageState::NotSent
-        } else if receipt.is_none_or(|it| it.status != PmDeliveryReceiptStatus::Verified) {
+        } else if self.not_needed_reason.is_some() {
+            PmMessageState::NotNeeded
+        } else if self.is_kept() {
+            PmMessageState::Held
+        } else if self.handed_over.is_none()
+            && receipt.is_none_or(|it| it.status != PmDeliveryReceiptStatus::Verified)
+        {
             PmMessageState::Undelivered
         } else if self.reply_deadline.is_some() {
             PmMessageState::AwaitingReply
@@ -244,7 +313,7 @@ fn load_log(receipt_path: &Path) -> io::Result<(Vec<PmMessage>, Vec<usize>)> {
         };
         let at = match (index.get(&row.operation_id), &row.event) {
             (Some(at), _) => *at,
-            (None, MessageEvent::Sent { .. }) => {
+            (None, MessageEvent::Sent { .. } | MessageEvent::Held { .. }) => {
                 index.insert(row.operation_id.clone(), messages.len());
                 messages.push(PmMessage::sent(row.operation_id.clone(), row.recorded_at));
                 messages.len() - 1
@@ -256,6 +325,10 @@ fn load_log(receipt_path: &Path) -> io::Result<(Vec<PmMessage>, Vec<usize>)> {
             }
         };
         if let MessageEvent::Sent {
+            replaces: Some(replaced),
+            ..
+        }
+        | MessageEvent::Held {
             replaces: Some(replaced),
             ..
         } = &row.event
@@ -293,6 +366,28 @@ fn load_log(receipt_path: &Path) -> io::Result<(Vec<PmMessage>, Vec<usize>)> {
                 });
             }
             MessageEvent::OverdueNoticed => message.overdue_noticed_at = Some(row.recorded_at),
+            MessageEvent::Held {
+                issue,
+                excerpt,
+                reply_timeout_secs,
+                replaces,
+            } => {
+                message.held_for = Some(issue);
+                message.excerpt = excerpt;
+                message.held_reply_timeout_secs = reply_timeout_secs;
+                message.replaces = replaces;
+            }
+            MessageEvent::HandedOver {
+                session_id,
+                reply_deadline,
+            } => {
+                message.reply_deadline = reply_deadline;
+                message.handed_over = Some(PmMessageHandover {
+                    session_id,
+                    recorded_at: row.recorded_at,
+                });
+            }
+            MessageEvent::NotNeeded { reason } => message.not_needed_reason = Some(reason),
         }
     }
     Ok((messages, unreadable))
@@ -379,6 +474,11 @@ pub fn record_pm_message(
             if existing.cancelled.is_some() {
                 return Err(invalid("this PM message was cancelled; send a new one"));
             }
+            if let Some(issue) = existing.held_for {
+                return Err(invalid(format!(
+                    "this PM message is the one kept for Issue #{issue}; send a new one"
+                )));
+            }
             if existing.not_sent_reason.is_none() {
                 return Ok(());
             }
@@ -457,9 +557,9 @@ pub fn reply_to_pm_message(
     with_pm_prefs_lock(receipt_path, || {
         let mut message = find(receipt_path, operation_id)?;
         let receipt = receipt(receipt_path, operation_id)?;
-        if receipt
-            .as_ref()
-            .is_none_or(|receipt| receipt.target_session_id != session_id)
+        if message
+            .addressee(receipt.as_ref())
+            .is_none_or(|addressee| addressee != session_id)
         {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
@@ -528,10 +628,16 @@ fn cancel(
     }
     let mut message = find(receipt_path, operation_id)?;
     let receipt = receipt(receipt_path, operation_id)?;
+    if let Some(not_needed) = &message.not_needed_reason {
+        return Err(invalid(format!(
+            "PM message {operation_id} was not handed over: {not_needed}"
+        )));
+    }
     if message.cancelled.is_none() {
         // Grok records the prompt when its turn begins, before it proves the
         // turn was accepted, so that message is already on its way in.
         if message.reply.is_some()
+            || message.handed_over.is_some()
             || receipt.as_ref().is_some_and(|receipt| {
                 receipt.status == PmDeliveryReceiptStatus::Verified || receipt.grok_prompt.is_some()
             })
@@ -555,9 +661,233 @@ fn cancel(
             reason,
             recorded_at: now,
         });
+        if let Some(issue) = message.held_for {
+            remove_text(receipt_path, issue, operation_id)?;
+        }
     }
     message.settle(receipt.as_ref(), now);
     Ok(message)
+}
+
+/// A kept message as it is handed over.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldPmMessage {
+    pub operation_id: String,
+    pub sent_at: UtcTimestamp,
+    /// What the PM wrote, whole.
+    pub text: String,
+    pub reply_timeout_secs: Option<u64>,
+}
+
+fn texts_dir(receipt_path: &Path) -> PathBuf {
+    receipt_path.with_file_name("pm-held-messages")
+}
+
+fn text_path(receipt_path: &Path, issue: u64, operation_id: &str) -> PathBuf {
+    texts_dir(receipt_path).join(format!("{issue}-{operation_id}.txt"))
+}
+
+fn remove_text(receipt_path: &Path, issue: u64, operation_id: &str) -> io::Result<()> {
+    match fs::remove_file(text_path(receipt_path, issue, operation_id)) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+/// The Issues that texts are kept for. Reads names only, so a hook can ask on
+/// every event.
+pub fn issues_with_held_pm_messages(receipt_path: &Path) -> io::Result<Vec<u64>> {
+    let entries = match fs::read_dir(texts_dir(receipt_path)) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut issues = Vec::new();
+    for entry in entries {
+        let name = entry?.file_name();
+        if let Some(issue) = name
+            .to_str()
+            .filter(|name| name.ends_with(".txt"))
+            .and_then(|name| name.split_once('-')?.0.parse().ok())
+        {
+            issues.push(issue);
+        }
+    }
+    issues.sort_unstable();
+    issues.dedup();
+    Ok(issues)
+}
+
+/// Keep a message for the next agent of `issue`. Asking again for the same
+/// operation changes nothing.
+pub fn hold_pm_message(
+    receipt_path: &Path,
+    issue: u64,
+    request: &PmMessageRequest,
+    now: UtcTimestamp,
+) -> io::Result<PmMessage> {
+    if uuid::Uuid::parse_str(&request.operation_id).map_or(true, |id| {
+        id.hyphenated().to_string() != request.operation_id
+    }) {
+        return Err(invalid("a PM message needs a canonical operation id"));
+    }
+    if request.text.trim().is_empty() {
+        return Err(invalid("a PM message needs a text"));
+    }
+    if request.text.chars().count() > PM_HELD_MESSAGE_CHARS {
+        return Err(invalid(format!(
+            "a kept PM message holds at most {PM_HELD_MESSAGE_CHARS} characters; write the rest in the Issue"
+        )));
+    }
+    with_pm_prefs_lock(receipt_path, || {
+        let existing = load(receipt_path)?
+            .into_iter()
+            .find(|message| message.operation_id == request.operation_id);
+        if let Some(mut existing) = existing {
+            if existing.held_for != Some(issue) {
+                return Err(invalid(
+                    "this operation id belongs to another PM message; omit it to send a new one",
+                ));
+            }
+            existing.settle(None, now);
+            return Ok(existing);
+        }
+        if let Some(replaced) = &request.replaces {
+            cancel(
+                receipt_path,
+                replaced,
+                &format!("replaced by {}", request.operation_id),
+                now,
+            )?;
+        }
+        // The text first: without its row it is never handed over.
+        fs::create_dir_all(texts_dir(receipt_path))?;
+        gwt_core::atomic_file::write_atomic(
+            &text_path(receipt_path, issue, &request.operation_id),
+            request.text.as_bytes(),
+        )?;
+        append(
+            receipt_path,
+            now,
+            vec![(
+                request.operation_id.clone(),
+                MessageEvent::Held {
+                    issue,
+                    excerpt: one_line(&request.text, EXCERPT_CHARS),
+                    reply_timeout_secs: request.reply_timeout_secs,
+                    replaces: request.replaces.clone(),
+                },
+            )],
+        )?;
+        let mut message = find(receipt_path, &request.operation_id)?;
+        message.settle(None, now);
+        Ok(message)
+    })
+}
+
+/// Hand the messages kept for `issue` to the agent of `session_id`, oldest
+/// first. What is returned is recorded as handed over before anybody sees it,
+/// so neither another session nor a restarted gwt gives it a second time. What
+/// does not fit into one hand-over stays for the next.
+pub fn take_held_pm_messages(
+    receipt_path: &Path,
+    issue: u64,
+    session_id: &str,
+    now: UtcTimestamp,
+) -> io::Result<Vec<HeldPmMessage>> {
+    if !issues_with_held_pm_messages(receipt_path)?.contains(&issue) {
+        return Ok(Vec::new());
+    }
+    with_pm_prefs_lock(receipt_path, || {
+        let mut taken: Vec<HeldPmMessage> = Vec::new();
+        let mut rows = Vec::new();
+        let mut chars = 0;
+        for message in load(receipt_path)? {
+            if message.held_for != Some(issue) || !message.is_kept() {
+                continue;
+            }
+            let operation_id = message.operation_id;
+            let text = match fs::read_to_string(text_path(receipt_path, issue, &operation_id)) {
+                Ok(text) => text,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    rows.push((
+                        operation_id,
+                        MessageEvent::NotSent {
+                            reason: "its text is gone".into(),
+                        },
+                    ));
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            chars += text.chars().count();
+            if !taken.is_empty() && chars > PM_HELD_MESSAGE_CHARS {
+                break;
+            }
+            let reply_timeout_secs = message.held_reply_timeout_secs;
+            rows.push((
+                operation_id.clone(),
+                MessageEvent::HandedOver {
+                    session_id: session_id.to_string(),
+                    reply_deadline: reply_timeout_secs
+                        .map(|seconds| now + Duration::seconds(seconds as i64)),
+                },
+            ));
+            taken.push(HeldPmMessage {
+                operation_id,
+                sent_at: message.sent_at,
+                text,
+                reply_timeout_secs,
+            });
+        }
+        if !rows.is_empty() {
+            append(receipt_path, now, rows)?;
+        }
+        remove_settled_texts(receipt_path)?;
+        Ok(taken)
+    })
+}
+
+/// Give up what is kept for Issues that ended.
+pub fn drop_held_pm_messages(
+    receipt_path: &Path,
+    ended: impl Fn(u64) -> bool,
+    now: UtcTimestamp,
+) -> io::Result<()> {
+    let mut issues = issues_with_held_pm_messages(receipt_path)?;
+    issues.retain(|issue| ended(*issue));
+    if issues.is_empty() {
+        return Ok(());
+    }
+    with_pm_prefs_lock(receipt_path, || {
+        let rows: Vec<_> = load(receipt_path)?
+            .into_iter()
+            .filter(|message| message.is_kept())
+            .filter_map(|message| {
+                let issue = message.held_for.filter(|issue| issues.contains(issue))?;
+                Some((
+                    message.operation_id,
+                    MessageEvent::NotNeeded {
+                        reason: format!("Issue #{issue} was closed"),
+                    },
+                ))
+            })
+            .collect();
+        if !rows.is_empty() {
+            append(receipt_path, now, rows)?;
+        }
+        remove_settled_texts(receipt_path)
+    })
+}
+
+/// Remove the texts of kept messages whose fate is recorded.
+fn remove_settled_texts(receipt_path: &Path) -> io::Result<()> {
+    for message in load(receipt_path)? {
+        if let Some(issue) = message.held_for.filter(|_| !message.is_kept()) {
+            remove_text(receipt_path, issue, &message.operation_id)?;
+        }
+    }
+    Ok(())
 }
 
 /// The cancellation of one message, for the paths that must not deliver it.
@@ -616,7 +946,10 @@ pub fn list_pm_messages(
     }
     messages.retain(|message| match filter {
         PmMessageFilter::All => true,
-        PmMessageFilter::Undelivered => message.state == PmMessageState::Undelivered,
+        PmMessageFilter::Undelivered => matches!(
+            message.state,
+            PmMessageState::Undelivered | PmMessageState::Held
+        ),
         PmMessageFilter::AwaitingReply => message.state == PmMessageState::AwaitingReply,
         PmMessageFilter::Overdue => message.overdue,
     });
@@ -963,5 +1296,120 @@ mod tests {
         assert!(fs::read(messages_path(&path))
             .unwrap()
             .starts_with(&unreadable));
+    }
+
+    fn hold(path: &Path, issue: u64, id: &str, text: &str) -> io::Result<PmMessage> {
+        hold_pm_message(
+            path,
+            issue,
+            &PmMessageRequest {
+                operation_id: id.into(),
+                target_window_id: String::new(),
+                text: text.into(),
+                reply_timeout_secs: Some(900),
+                replaces: None,
+            },
+            at(0),
+        )
+    }
+
+    fn state(path: &Path, id: &str) -> PmMessageState {
+        read_pm_message(path, id, at(20)).unwrap().state
+    }
+
+    /// Issue #9163 AC-1 to AC-3. Every call reads the files again, as a
+    /// restarted gwt does.
+    #[test]
+    fn a_kept_message_reaches_the_next_agent_of_its_issue_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pm-delivery-receipts.jsonl");
+        assert!(take_held_pm_messages(&path, 7, "agent", at(0))
+            .unwrap()
+            .is_empty());
+        let text = "Rebase\nthen run the tests";
+        assert_eq!(
+            hold(&path, 7, FIRST, text).unwrap().state,
+            PmMessageState::Held
+        );
+        hold(&path, 7, FIRST, text).unwrap();
+        assert_eq!(rows(&path), 1, "asking again keeps one message");
+        assert!(hold(&path, 8, FIRST, text).is_err());
+        assert!(hold(&path, 7, "../escape", text).is_err());
+        assert!(hold(&path, 7, SECOND, &"x".repeat(PM_HELD_MESSAGE_CHARS + 1)).is_err());
+        assert!(!read_pm_message(&path, FIRST, at(9_000)).unwrap().overdue);
+        let elsewhere = dir.path().join("other/pm-delivery-receipts.jsonl");
+        for (path, issue) in [(&path, 70), (&elsewhere, 7)] {
+            assert!(take_held_pm_messages(path, issue, "stranger", at(5))
+                .unwrap()
+                .is_empty());
+        }
+
+        let taken = take_held_pm_messages(&path, 7, "agent", at(10)).unwrap();
+        assert_eq!(taken.len(), 1);
+        assert_eq!(taken[0].text, text);
+        for session in ["agent", "next-agent"] {
+            assert!(take_held_pm_messages(&path, 7, session, at(11))
+                .unwrap()
+                .is_empty());
+        }
+        assert!(issues_with_held_pm_messages(&path).unwrap().is_empty());
+        let message = read_pm_message(&path, FIRST, at(20)).unwrap();
+        assert_eq!(message.state, PmMessageState::AwaitingReply);
+        assert_eq!(message.target_session_id.as_deref(), Some("agent"));
+        assert_eq!(message.reply_deadline, Some(at(910)));
+        assert!(cancel_pm_message(&path, FIRST, "too late", at(20)).is_err());
+        let reply = |session| {
+            reply_to_pm_message(
+                &path,
+                session,
+                FIRST,
+                PmMessageOutcome::Accepted,
+                None,
+                at(30),
+            )
+        };
+        assert!(reply("next-agent").is_err());
+        assert_eq!(reply("agent").unwrap().state, PmMessageState::Accepted);
+    }
+
+    #[test]
+    fn kept_messages_that_do_not_fit_wait_for_the_next_hand_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pm-delivery-receipts.jsonl");
+        hold(&path, 7, FIRST, &"a".repeat(PM_HELD_MESSAGE_CHARS)).unwrap();
+        hold(&path, 7, SECOND, "b").unwrap();
+        for id in [FIRST, SECOND] {
+            let taken = take_held_pm_messages(&path, 7, "agent", at(10)).unwrap();
+            assert_eq!(taken.len(), 1);
+            assert_eq!(taken[0].operation_id, id);
+        }
+    }
+
+    /// Issue #9163 AC-4.
+    #[test]
+    fn a_kept_message_ends_with_its_issue_or_its_cancellation() {
+        const THIRD: &str = "33333333-3333-4333-8333-333333333333";
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pm-delivery-receipts.jsonl");
+        hold(&path, 7, FIRST, "for a closed Issue").unwrap();
+        hold(&path, 8, SECOND, "cancelled").unwrap();
+        hold(&path, 9, THIRD, "for an open Issue").unwrap();
+        cancel_pm_message(&path, SECOND, "changed my mind", at(5)).unwrap();
+        for _ in 0..2 {
+            drop_held_pm_messages(&path, |issue| issue == 7, at(6)).unwrap();
+        }
+        assert_eq!(rows(&path), 5, "each end is recorded once");
+        assert_eq!(state(&path, FIRST), PmMessageState::NotNeeded);
+        assert_eq!(state(&path, SECOND), PmMessageState::Cancelled);
+        assert_eq!(state(&path, THIRD), PmMessageState::Held);
+        assert_eq!(issues_with_held_pm_messages(&path).unwrap(), [9]);
+        for issue in [7, 8] {
+            assert!(take_held_pm_messages(&path, issue, "agent", at(7))
+                .unwrap()
+                .is_empty());
+        }
+        let waiting = list_pm_messages(&path, PmMessageFilter::Undelivered, 10, at(8)).unwrap();
+        assert_eq!(waiting.total, 1);
+        assert_eq!(waiting.messages[0].operation_id, THIRD);
     }
 }

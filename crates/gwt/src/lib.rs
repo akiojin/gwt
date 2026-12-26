@@ -37,12 +37,14 @@ mod account_switch;
 pub mod containers;
 pub mod conversation_move;
 pub(crate) mod conversation_renewal;
+pub(crate) mod criteria_notice;
 pub mod custom_agents_dispatch;
 pub mod custom_agents_service;
 pub mod daemon_publisher;
 pub mod daemon_runtime;
 pub mod daemon_subscriber;
 pub mod daemon_supervisor;
+pub mod daily_tokens;
 pub mod decision_premises;
 pub mod design_catalog;
 pub mod discussion_call;
@@ -72,6 +74,7 @@ pub mod launch_stage;
 mod launch_trace;
 pub mod launch_wizard;
 mod local_control;
+pub mod log_export;
 pub mod machine_agent_admission;
 pub mod machine_agent_settings;
 pub mod machine_memory_guard;
@@ -85,6 +88,7 @@ pub mod mobile_coordinator;
 pub mod mobile_host;
 #[doc(hidden)]
 pub mod mobile_input_permit;
+pub mod mobile_project;
 pub mod mobile_transport;
 pub mod monitor_duplicate_runtime;
 pub mod monitor_issue_state;
@@ -99,6 +103,7 @@ pub mod persistence;
 pub mod pm_activity;
 pub mod pm_conversation;
 pub mod pm_current;
+pub(crate) mod pm_held_messages;
 pub mod pm_hold;
 pub mod pm_limit;
 pub mod pm_planning;
@@ -115,6 +120,7 @@ pub mod project_lanes;
 pub mod project_memory;
 pub mod project_notifications;
 pub mod project_open_control;
+pub mod project_pictures;
 pub mod project_runtime;
 pub mod project_specs;
 pub mod project_store_maintenance;
@@ -161,6 +167,8 @@ pub mod user_hooks;
 pub mod web_protocol_enums;
 pub mod window_registry;
 pub mod window_state;
+#[cfg(windows)]
+pub(crate) mod windows_private;
 pub mod work_notes;
 pub mod work_results;
 pub mod work_turns;
@@ -303,14 +311,14 @@ pub use protocol::{
     IndexSearchResult, IndexSearchScope, IndexSearchTarget, LayoutRecovery,
     LocalAgentActivityAgentView, LocalAgentActivityView, LogMessageView, LogScopeSelection,
     ManagedHookHealthView, ManagedHookPendingDiscussionView, ManagedHookPendingGoalView,
-    ManagedHookSlowHandlerView, PmAgentOption, ProfileEntryView, ProfileEnvEntryView,
-    ProfileSnapshotView, ProjectAutonomyView, ProjectTabView, RecentProjectView,
-    RunningAgentSummary, SideNextView, SidePmState, SideProjectView, SideTaskState, SideTaskView,
-    TaskDisagreement, UiTraceEntry, UiTracePayload, WorkAgentView, WorkEventView, WorkItemView,
-    WorkspaceExecutionContainerView, WorkspaceExecutionDiagnosisView, WorkspaceHistoryAgentView,
-    WorkspaceHistoryEventView, WorkspaceHistorySessionView, WorkspaceHistoryView,
-    WorkspaceJournalEntryView, WorkspaceResumeSource, WorkspaceStateNoticeKind,
-    WorkspaceStateNoticeView, WorkspaceView,
+    ManagedHookSlowHandlerView, OwnChecksView, PmAgentOption, ProfileEntryView,
+    ProfileEnvEntryView, ProfileSnapshotView, ProjectAutonomyView, ProjectFolderState,
+    ProjectFolderView, ProjectTabView, RecentProjectView, RunningAgentSummary, SideNextView,
+    SidePmState, SideProjectView, SideTaskState, SideTaskView, TaskDisagreement, UiTraceEntry,
+    UiTracePayload, WorkAgentView, WorkEventView, WorkItemView, WorkspaceExecutionContainerView,
+    WorkspaceExecutionDiagnosisView, WorkspaceHistoryAgentView, WorkspaceHistoryEventView,
+    WorkspaceHistorySessionView, WorkspaceHistoryView, WorkspaceJournalEntryView,
+    WorkspaceResumeSource, WorkspaceStateNoticeKind, WorkspaceStateNoticeView, WorkspaceView,
 };
 pub use scheduler::{
     acknowledge_autonomous_handoff_user_prompt_submit_from_prefs, append_scheduler_delivery_notes,

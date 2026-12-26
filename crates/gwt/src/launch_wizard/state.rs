@@ -72,6 +72,8 @@ impl LaunchWizardState {
             hermes_max_turns: String::new(),
             hermes_safe_mode: false,
             hermes_choices: Default::default(),
+            accounts: Vec::new(),
+            account_id: String::new(),
             needs_configuration: std::collections::BTreeSet::new(),
             agent_update: None,
             branch_name: String::new(),
@@ -498,6 +500,9 @@ impl LaunchWizardState {
             LaunchWizardAction::SetAgent { agent_id } => {
                 self.set_agent_id(&agent_id);
                 self.start_on_work_model();
+            }
+            LaunchWizardAction::SetAccount { account_id } => {
+                self.account_id = account_id;
             }
             LaunchWizardAction::SetModel { model } => {
                 self.set_model(&model);
@@ -1808,6 +1813,33 @@ impl LaunchWizardState {
     pub(super) fn current_agent_is_opencode(&self) -> bool {
         self.launch_target_is_agent()
             && agent_id_from_key(self.effective_agent_id()) == gwt_agent::AgentId::OpenCode
+    }
+
+    /// The accounts that are used only when the person chooses them.
+    pub fn set_accounts(&mut self, accounts: Vec<LaunchWizardAccount>) {
+        self.accounts = accounts;
+    }
+
+    /// Those the new session of the selected tool can use. A session that
+    /// goes on stays on its account, and a saved profile names none. They stay
+    /// listed for Docker, where the launch says why it cannot use one: gwt
+    /// must not take the work to another account in silence.
+    pub(super) fn usable_accounts(&self) -> impl Iterator<Item = &LaunchWizardAccount> {
+        let tool = (self.launch_target_is_agent()
+            && self.mode == "normal"
+            && !self.preserve_profile_launch_preferences
+            && !self.issue_plan_active())
+        .then(|| gwt_agent::resolve_agent_id(self.effective_agent_id()))
+        .flatten();
+        self.accounts.iter().filter(move |account| {
+            tool.is_some()
+                && (account.tools.iter()).any(|name| gwt_agent::resolve_agent_id(name) == tool)
+        })
+    }
+
+    pub(super) fn chosen_account(&self) -> Option<&LaunchWizardAccount> {
+        self.usable_accounts()
+            .find(|account| account.id == self.account_id)
     }
 
     /// SPEC-3152 / Issue #3863: launch-option candidates enumerated from the

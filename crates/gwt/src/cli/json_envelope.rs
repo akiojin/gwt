@@ -1690,6 +1690,9 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 update_drain,
             })
         }
+        "scheduler.timing" => CliCommand::Issue(IssueCommand::MonitorTiming {
+            project_root: optional_path(params, "project_root")?,
+        }),
         "scheduler.profiles" => CliCommand::Issue(IssueCommand::MonitorProfiles {
             project_root: optional_path(params, "project_root")?,
         }),
@@ -2039,7 +2042,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         "hook.doctor" => hook_doctor(params)?,
         "memory.add" => memory_add(params)?,
         "decision.register" | "decision.list" | "decision.attach" | "decision.merge"
-        | "decision.answer" | "decision.defer" | "decision.withdraw" => {
+        | "decision.answer" | "decision.defer" | "decision.record" | "decision.withdraw" => {
             decision_operation(envelope.operation.as_str(), params)?
         }
         "discussion.update" => discussion_update(params)?,
@@ -2495,6 +2498,24 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                     "a message cannot replace itself; omit operation_id to send a new one".into(),
                 ));
             }
+            if let Some(issue) = optional_u64(params, "issue")? {
+                if issue == 0
+                    || lookup(params, "id").is_some()
+                    || lookup(params, "project_root").is_some()
+                {
+                    return Err(CliParseError::InvalidJson(
+                        "issue names an Issue of this project; it goes without id and project_root"
+                            .into(),
+                    ));
+                }
+                CliCommand::Pane(PaneCommand::PmSendToIssue {
+                    issue,
+                    text: required_string(params, "text")?,
+                    operation_id,
+                    reply_timeout_secs: message_reply_timeout(params)?,
+                    replaces,
+                })
+            } else {
             CliCommand::Pane(PaneCommand::PmSend {
                 project_root: optional_string(params, "project_root")?,
                 id: required_string(params, "id")?,
@@ -2503,6 +2524,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 reply_timeout_secs: message_reply_timeout(params)?,
                 replaces,
             })
+            }
         }
         "pm.message.read" => {
             reject_unknown_params(params, &["operation_id", "state", "limit"], "pm.message.read")?;
@@ -3401,6 +3423,8 @@ fn decision_operation(
                     "option_effects",
                     "recommendation",
                     "reason",
+                    "against",
+                    "unknowns",
                 ],
                 operation,
             )?;
@@ -3414,6 +3438,8 @@ fn decision_operation(
                 option_effects: optional_string_vec(params, "option_effects")?,
                 recommendation: optional_string(params, "recommendation")?,
                 reason: optional_string(params, "reason")?,
+                against: optional_string(params, "against")?,
+                unknowns: optional_string(params, "unknowns")?,
                 session_id: None,
                 from_pm: false,
             }))
@@ -3443,6 +3469,25 @@ fn decision_operation(
             DecisionCommand::Answer {
                 id: required_string(params, "id")?,
                 answer: required_string(params, "answer")?,
+            }
+        }
+        "decision.record" => {
+            use gwt_core::decision_queue::RecordOutcome;
+            reject_unknown_params(params, &["id", "place", "unneeded"], operation)?;
+            DecisionCommand::Record {
+                id: required_string(params, "id")?,
+                outcome: match (
+                    optional_string(params, "place")?,
+                    optional_string(params, "unneeded")?,
+                ) {
+                    (Some(place), None) => RecordOutcome::Place(place),
+                    (None, Some(why)) => RecordOutcome::Unneeded(why),
+                    _ => {
+                        return Err(CliParseError::InvalidJson(
+                            "params needs either place (where the answer is written) or unneeded (why it need not be)".into(),
+                        ))
+                    }
+                },
             }
         }
         "decision.withdraw" => {
@@ -8143,7 +8188,21 @@ mod tests {
             reply_limit(json!({"reply_timeout_seconds": 120})),
             Some(Some(120))
         );
+        assert_eq!(
+            ok(
+                "pm.message.send",
+                json!({"issue": 7, "text": "rebase", "reply_required": true})
+            ),
+            CliCommand::Pane(PaneCommand::PmSendToIssue {
+                issue: 7,
+                text: "rebase".into(),
+                operation_id: None,
+                reply_timeout_secs: Some(900),
+                replaces: None,
+            })
+        );
         for refused in [
+            json!({"issue": 7}),
             json!({"reply_timeout_seconds": 1}),
             json!({"reply_required": false, "reply_timeout_seconds": 120}),
             json!({"replaces": "the last one"}),
@@ -8187,6 +8246,10 @@ mod tests {
         assert_eq!(
             ok("scheduler.questions", json!({})),
             CliCommand::Issue(IssueCommand::MonitorQuestions { project_root: None })
+        );
+        assert_eq!(
+            ok("scheduler.timing", json!({})),
+            CliCommand::Issue(IssueCommand::MonitorTiming { project_root: None })
         );
         assert_eq!(
             ok(
@@ -11222,6 +11285,7 @@ mod tests {
             attempt: 1,
             helper_pid: None,
             target_exe: None,
+            os_restart_required: false,
         })
         .unwrap();
         assert!(

@@ -198,6 +198,7 @@ export function createUpdateCtaController({
       noAsset,
       autoUpdate: settings ? Boolean(settings.auto_apply_updates_effective) : null,
       staged: settings?.staged_update || null,
+      awaitingOsRestart: settings?.awaiting_os_restart || null,
       nightOnly: settings?.update_hours === "night",
       history: settings?.history || [],
       waiting: phase === "draining" ? waitingForText() : "",
@@ -304,7 +305,8 @@ export function createUpdateCtaController({
       updateCheckView({ checking, label: updateCheckLabel(payload), state: "checking" });
       return;
     }
-    const label = updateCheckLabel(payload);
+    const installed = !offerUpdate && settingsModel.read()?.awaiting_os_restart;
+    const label = installed ? `v${installed} is installed. Restart Windows to start using it.` : updateCheckLabel(payload);
     if (result?.state === "available" && offerUpdate) {
       if (!result.asset_url) {
         retractIdleManualOffer();

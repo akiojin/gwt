@@ -47,6 +47,10 @@ use super::{
     AppRuntime, BackendEvent, FrontendEvent, OutboundEvent, WindowPreset, WorkspaceResumeContext,
 };
 
+/// Why a PM begins a new conversation, as its chat says it.
+const STARTED_OVER: &str = "You asked for a new conversation.";
+const CONVERSATION_GONE: &str = "The earlier conversation is no longer on this computer.";
+
 /// SPEC-3431 T-093 (FR-012): a wake the monitor-event path decided on — which
 /// pane receives the prompt and what it says. The window id is only ever the
 /// registered PM session's live pane, resolved inside the decision; no caller
@@ -105,6 +109,10 @@ pub(crate) struct PmFallbackRestarts {
     /// released, so only this still leads back to a conversation that the agent
     /// can resume. Dropped as soon as any PM start goes ahead.
     deferred_source: Option<String>,
+    /// The Session whose place the next Project Manager takes. Its registration
+    /// is released before the start, which can fail, so it is kept until one is
+    /// registered: that one reads the handover, whichever start it was.
+    left_behind: Option<String>,
 }
 
 impl PmFallbackRestarts {
@@ -128,6 +136,11 @@ impl PmFallbackRestarts {
     #[cfg(test)]
     pub(super) fn end_wait(&mut self) {
         self.not_before = None;
+    }
+
+    #[cfg(test)]
+    pub(super) fn left_behind(&self) -> Option<&str> {
+        self.left_behind.as_deref()
     }
 
     fn is_waiting(&self, now: Instant) -> bool {
@@ -324,6 +337,22 @@ fn pm_wake_signals(inbox: &[gwt::SchedulerInboxItem]) -> std::collections::BTree
         ) {
             signals.insert(format!("failed:{}", item.issue.number));
         }
+        if item
+            .exclusion_reason
+            .as_deref()
+            .is_some_and(|reason| reason.starts_with(gwt::scheduler::ISSUE_ABSENT))
+        {
+            signals.insert(format!("issue_gone:{}", item.issue.number));
+        }
+        // One signal for the tool, however many Issues wait for it.
+        if let Some(tool) = (item.state == gwt::MonitorInboxState::Queued)
+            .then_some(item.error_message.as_deref())
+            .flatten()
+            .and_then(|message| message.strip_prefix(gwt::scheduler::TOOL_SIGN_IN_REFUSAL))
+            .and_then(|message| message.split('\'').nth(1))
+        {
+            signals.insert(format!("tool_sign_in:{tool}"));
+        }
         if waits_for_assignment(item) {
             signals.insert(format!("assign:{}", item.issue.number));
         }
@@ -419,6 +448,8 @@ pub(crate) enum PmEnsureTrigger {
     /// cleared. The accepted close still finalizes in the background, but its
     /// generic anti-respawn fence must not suppress this requested successor.
     Restart(Option<String>),
+    /// The same, where the person asked to leave the conversation behind.
+    StartOver,
     /// A single retry after a refused resume. Explain the chosen path only
     /// after checking for a surviving registration.
     RestartFallback(String),
@@ -439,6 +470,8 @@ pub(crate) enum PmWorktreeContinuation {
     /// bound to the PM registration.
     FreshSpawn {
         restart_source: Option<String>,
+        /// Why no conversation is carried on, where that is known already.
+        left_behind: Option<String>,
         tab_id: String,
         project_root: PathBuf,
     },
@@ -613,7 +646,9 @@ impl AppRuntime {
         let project_root = tab.project_root.clone();
         if !matches!(
             trigger,
-            PmEnsureTrigger::Restart(_) | PmEnsureTrigger::RestartFallback(_)
+            PmEnsureTrigger::Restart(_)
+                | PmEnsureTrigger::StartOver
+                | PmEnsureTrigger::RestartFallback(_)
         ) && self
             .project_state_for_root(&project_root)
             .is_some_and(|state| state.pending_pm_closes.contains_key(&project_root))
@@ -796,11 +831,32 @@ impl AppRuntime {
         if let Some(session) = registered_session {
             events.extend(self.resume_registered_pm_session(tab_id, &project_root, session));
         } else {
-            let restart_source = match trigger {
-                PmEnsureTrigger::Restart(source) if prefs.registration.is_none() => source,
-                _ => None,
+            // A new conversation that was asked for takes nothing over.
+            let asked = matches!(
+                trigger,
+                PmEnsureTrigger::Restart(_) | PmEnsureTrigger::StartOver
+            );
+            let (restart_source, left_behind) = match trigger {
+                PmEnsureTrigger::Restart(source) if prefs.registration.is_none() => (source, None),
+                PmEnsureTrigger::StartOver => (None, Some(STARTED_OVER.to_string())),
+                PmEnsureTrigger::RestartFallback(reason) => (None, Some(reason)),
+                _ => (
+                    None,
+                    prefs
+                        .registration
+                        .is_some()
+                        .then(|| CONVERSATION_GONE.to_string()),
+                ),
             };
-            events.extend(self.spawn_pm_agent(tab_id, &project_root, restart_source));
+            if asked {
+                if let Some(state) = self.project_state_for_root_mut(&project_root) {
+                    state
+                        .pm_fallback_restarts
+                        .left_behind
+                        .clone_from(&restart_source);
+                }
+            }
+            events.extend(self.spawn_pm_agent(tab_id, &project_root, restart_source, left_behind));
         }
         events
     }
@@ -823,6 +879,14 @@ impl AppRuntime {
             pm_registry::PmStartBlock::new(kind, reason),
         ) {
             tracing::warn!(%error, "failed to record the PM start block");
+        }
+    }
+
+    /// Best-effort for the same reason: the PM runs, only its chat says less.
+    fn record_new_conversation(project_root: &Path, reason: Option<String>) {
+        let prefs_path = pm_registry::pm_prefs_path_for_repo_path(project_root);
+        if let Err(error) = pm_registry::record_new_conversation(&prefs_path, reason) {
+            tracing::warn!(%error, "failed to record the PM's new conversation");
         }
     }
 
@@ -1715,7 +1779,11 @@ impl AppRuntime {
             }
         };
         let mut events = Vec::new();
-        let mut restart_source = None;
+        // An earlier restart can have released the registration and failed.
+        let mut restart_source = self
+            .project_state(context)
+            .filter(|_| !new_conversation)
+            .and_then(|state| state.pm_fallback_restarts.left_behind.clone());
         match pm_registry::pending_pm_review(&prefs_path) {
             Ok(Some(review)) if new_conversation && registration.is_none() => {
                 if let Err(error) = pm_registry::set_aside_pm_review(&prefs_path, &review) {
@@ -1755,11 +1823,14 @@ impl AppRuntime {
                 restart_source = Some(registration.session_id);
             }
         }
+        let trigger = if new_conversation {
+            PmEnsureTrigger::StartOver
+        } else {
+            PmEnsureTrigger::Restart(restart_source)
+        };
         // The ensure gate broadcasts the post-restart pm_status itself, so the
         // panel is refreshed exactly once rather than twice per restart.
-        events.extend(
-            self.ensure_pm_agent_for_tab(&tab_id, PmEnsureTrigger::Restart(restart_source)),
-        );
+        events.extend(self.ensure_pm_agent_for_tab(&tab_id, trigger));
         Ok(events)
     }
 
@@ -3377,6 +3448,7 @@ impl AppRuntime {
         };
         let changed = match registration {
             Some(registration) => {
+                state.pm_fallback_restarts.left_behind = None;
                 let changed = state.pm_sessions.get(project_root) != Some(&registration.session_id);
                 state
                     .pm_sessions
@@ -3539,9 +3611,11 @@ impl AppRuntime {
         tab_id: &str,
         project_root: &Path,
         restart_source: Option<String>,
+        left_behind: Option<String>,
     ) -> Vec<OutboundEvent> {
         self.spawn_pm_worktree_preparation(PmWorktreeContinuation::FreshSpawn {
             restart_source,
+            left_behind,
             tab_id: tab_id.to_string(),
             project_root: project_root.to_path_buf(),
         })
@@ -3618,11 +3692,13 @@ impl AppRuntime {
                     tab_id,
                     project_root,
                     restart_source,
+                    left_behind,
                 } => self.spawn_prepared_pm_agent(
                     &tab_id,
                     &project_root,
                     &worktree,
                     restart_source.as_deref(),
+                    left_behind,
                 ),
                 PmWorktreeContinuation::ResumeSession {
                     tab_id,
@@ -3685,11 +3761,17 @@ impl AppRuntime {
         project_root: &Path,
         worktree: &Path,
         restart_source: Option<&str>,
+        left_behind: Option<String>,
     ) -> Vec<OutboundEvent> {
-        let (config, fallback) = match Self::pm_launch_draft(
+        let taken_over = self
+            .project_state_for_root(project_root)
+            .and_then(|state| state.pm_fallback_restarts.left_behind.clone());
+        let session = |id| (self.sessions_dir.as_path(), id);
+        let (config, fallback, carried_on) = match Self::pm_launch_draft(
             project_root,
             worktree,
-            restart_source.map(|id| (self.sessions_dir.as_path(), id)),
+            restart_source.map(session),
+            taken_over.as_deref().map(session),
         ) {
             Ok(config) => config,
             Err(error) => {
@@ -3700,8 +3782,8 @@ impl AppRuntime {
             return Vec::new();
         };
         let mut events = Vec::new();
-        if let Some(reason) = fallback {
-            events.push(Self::pm_restart_notice(&context, &reason, false));
+        if let Some(reason) = &fallback {
+            events.push(Self::pm_restart_notice(&context, reason, false));
         }
         let resuming = config.session_mode == gwt_agent::SessionMode::Resume;
         let before = self.pm_window_ids(tab_id);
@@ -3709,14 +3791,20 @@ impl AppRuntime {
             Ok(spawned) => {
                 self.mark_new_pm_windows(tab_id, &before, project_root);
                 events.extend(spawned);
+                if !carried_on {
+                    Self::record_new_conversation(project_root, fallback.or(left_behind));
+                }
             }
             Err(error) if resuming => {
-                events.push(Self::pm_restart_notice(
-                    &context,
-                    &Self::user_facing_launch_error_detail(&error),
-                    false,
+                let reason = Self::user_facing_launch_error_detail(&error);
+                events.push(Self::pm_restart_notice(&context, &reason, false));
+                events.extend(self.spawn_prepared_pm_agent(
+                    tab_id,
+                    project_root,
+                    worktree,
+                    None,
+                    Some(reason),
                 ));
-                events.extend(self.spawn_prepared_pm_agent(tab_id, project_root, worktree, None));
             }
             Err(error) => {
                 tracing::warn!(error, "PM silent spawn failed");
@@ -3730,15 +3818,30 @@ impl AppRuntime {
         project_root: &Path,
         worktree: &Path,
     ) -> Result<gwt_agent::LaunchConfig, String> {
-        Self::pm_launch_draft(project_root, worktree, None).map(|(config, _)| config)
+        Self::pm_launch_draft(project_root, worktree, None, None).map(|(config, ..)| config)
     }
 
+    #[cfg(test)]
+    pub(super) fn pm_launch_config_after(
+        project_root: &Path,
+        worktree: &Path,
+        left_behind: (&Path, &str),
+    ) -> gwt_agent::LaunchConfig {
+        Self::pm_launch_draft(project_root, worktree, None, Some(left_behind))
+            .expect("launch draft")
+            .0
+    }
+
+    /// Whether the earlier conversation goes on is the last part.
     /// Reservation stays owner-local even for Restart with a native conversation.
+    /// `restart` is opened again where it can be. `left_behind` could not be
+    /// started before, so it is only handed over.
     fn pm_launch_draft(
         project_root: &Path,
         worktree: &Path,
         restart: Option<(&Path, &str)>,
-    ) -> Result<(gwt_agent::LaunchConfig, Option<String>), String> {
+        left_behind: Option<(&Path, &str)>,
+    ) -> Result<(gwt_agent::LaunchConfig, Option<String>, bool), String> {
         gwt::agent_registry::ensure_pm_for_launch()
             .map_err(|error| format!("PM setup is unavailable: {error}"))?;
         let prefs =
@@ -3756,16 +3859,22 @@ impl AppRuntime {
         // Issue #9052: the first place in the machine's order that has Level 3
         // left. A restarted conversation stays where it is until then.
         let running = restart.and_then(|(sessions, id)| Self::pm_runs_on(sessions, id));
+        let ran_on = restart
+            .or(left_behind)
+            .and_then(|(sessions, id)| Self::pm_runs_on(sessions, id));
         let place =
             pm_registry::project_manager_place(project_root, &profile.agent_id, running.as_ref());
         let tool = place.tool;
         let profile =
             profile.for_project_manager(&tool, member.as_ref().map(|member| &member.traits));
-        let source = restart.and_then(|(sessions, id)| Self::saved_session(sessions, id));
+        let source = restart
+            .or(left_behind)
+            .and_then(|(sessions, id)| Self::saved_session(sessions, id));
         // Without a conversation on record there is nothing to move, and the
         // restart says why none is opened again.
         let conversation = source
             .as_ref()
+            .filter(|_| restart.is_some())
             .filter(|source| gwt::conversation_move::conversation_to_hand_over(source).is_some())
             .map(|source| conversation_move(source, &tool, place.account.as_deref(), place.left));
         let copy = match &conversation {
@@ -3799,7 +3908,7 @@ impl AppRuntime {
                 from.into(),
             );
         }
-        if let (Some(session_id), None, Some(running)) = (left_behind, &copy, &running) {
+        if let (Some(session_id), None, Some(running)) = (left_behind, &copy, &ran_on) {
             let name = |tool: &str| {
                 gwt_agent::resolve_agent_id(tool)
                     .map_or(tool.to_string(), |agent| agent.display_name().to_string())
@@ -3811,7 +3920,7 @@ impl AppRuntime {
                     name(before),
                     name(&tool)
                 ));
-            } else if fallback.is_none() {
+            } else if fallback.is_none() && restart.is_some() {
                 fallback = Some(format!("It moves to another account of {}.", name(&tool)));
             }
             let start = pm_registry::pm_bootstrap_prompt(&config.agent_id);
@@ -3844,7 +3953,8 @@ impl AppRuntime {
             "GWT_PM_PROFILE_REVISION".into(),
             pm_registry::pm_profile_revision(&prefs),
         );
-        Ok((config, fallback))
+        let carried_on = copy.is_some() || config.session_mode == gwt_agent::SessionMode::Resume;
+        Ok((config, fallback, carried_on))
     }
 
     /// Issue #4375 AC-3: a PM worktree preparation that failed stays visible.

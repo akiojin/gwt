@@ -34,8 +34,8 @@ use super::types::{MinuteTokenBucket, SessionTelemetry};
 pub const RANGE_DAYS: i64 = 8;
 /// Number of days shown in the mini bar chart (including today).
 pub const CHART_DAYS: i64 = 7;
-/// Upper bound on files scanned per provider (cost guard). When hit, the caller
-/// should log that older history was skipped.
+/// Upper bound on files scanned per account home (cost guard). When it is hit,
+/// the answer says that it is not complete.
 pub const MAX_FILES: usize = 400;
 
 /// Token consumption split so cache re-reads don't dominate the real numbers.
@@ -96,6 +96,9 @@ pub struct ProviderConsumption {
     pub this_week: ConsumptionBreakdown,
     /// Oldest-first series of the last [`CHART_DAYS`] local days (today last).
     pub days: Vec<DayConsumption>,
+    /// Older conversations were left out, so every amount is at least this.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub partial: bool,
 }
 
 impl ProviderConsumption {
@@ -348,6 +351,7 @@ pub fn aggregate(
         today,
         this_week,
         days,
+        partial: false,
     }
 }
 
