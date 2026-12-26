@@ -16882,12 +16882,13 @@ function Form({ view, actions }) {
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "settings-segment", role: "group", "aria-labelledby": "start-what", children: TARGETS.map(([id, label]) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", "data-start-target": id, "aria-pressed": form.target === id, onClick: () => actions.choose(id), children: label }, id)) }),
       agent ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("small", { children: "Opens a plain terminal without AI." })
     ] }),
-    form.target === "task" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Field, { label: "Task", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("select", { className: "settings-select", "data-start-field": "task", value: form.issue ?? "", disabled: !view.tasks.length, onChange: (event) => actions.setIssue(Number(event.target.value)), children: view.tasks.length ? view.tasks.map((task) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: task.number, children: `#${task.number} ${task.title}`.trim() }, task.number)) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: "", children: "No task is waiting to start" }) }) }) : null,
+    form.target === "task" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Field, { label: "Task", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("select", { className: "settings-select", "data-start-field": "task", "aria-label": "Task", value: form.issue ?? "", disabled: !view.tasks.length, onChange: (event) => actions.setIssue(Number(event.target.value)), children: view.tasks.length ? view.tasks.map((task) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: task.number, children: `#${task.number} ${task.title}`.trim() }, task.number)) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: "", children: "No task is waiting to start" }) }) }) : null,
     form.target === "one_off" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Field, { label: "What to do", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
         "textarea",
         {
           "data-start-field": "request",
+          "aria-label": "What to do",
           rows: 3,
           value: form.request,
           placeholder: "e.g. Check the updates of what this project depends on",
@@ -16896,16 +16897,16 @@ function Form({ view, actions }) {
       ) }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Similar, { advisory: view.advisory, disabled: view.starting, onOpen: actions.openSimilar })
     ] }) : null,
-    agent ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Field, { label: "Tool", note: view.toolNote, children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", { className: "settings-select", "data-start-field": "tool", value: form.tool, onChange: (event) => actions.setTool(event.target.value), children: [
+    agent ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Field, { label: "Tool", note: view.toolNote, children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", { className: "settings-select", "data-start-field": "tool", "aria-label": "Tool", value: form.tool, onChange: (event) => actions.setTool(event.target.value), children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: "", children: "gwt picks (the one with room)" }),
       choices.tools.filter((tool) => tool.tool).map((tool) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: tool.tool, disabled: Boolean(tool.unavailable), children: tool.unavailable ? `${tool.name} · ${tool.unavailable}` : tool.name }, tool.tool))
     ] }) }) : null,
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Field, { label: "Branch", note: choices.loading ? "Reading the branches…" : "", children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", { className: "settings-select", "data-start-field": "branch", value: form.branch, onChange: (event) => actions.setBranch(event.target.value), children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Field, { label: "Branch", note: choices.loading ? "Reading the branches…" : "", children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", { className: "settings-select", "data-start-field": "branch", "aria-label": "Branch", value: form.branch, onChange: (event) => actions.setBranch(event.target.value), children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: "", children: "Make a new one" }),
       choices.local.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("optgroup", { label: "On this computer", children: choices.local.map((name) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: name, children: name }, name)) }) : null,
       choices.remote.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("optgroup", { label: "On GitHub", children: choices.remote.map((name) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: name, children: name }, name)) }) : null
     ] }) }),
-    agent ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Field, { label: "Where it runs", children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", { className: "settings-select", "data-start-field": "place", value: form.docker ? "docker" : "host", onChange: (event) => actions.setDocker(event.target.value === "docker"), children: [
+    agent ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Field, { label: "Where it runs", children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", { className: "settings-select", "data-start-field": "place", "aria-label": "Where it runs", value: form.docker ? "docker" : "host", onChange: (event) => actions.setDocker(event.target.value === "docker"), children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: "host", children: "This computer" }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: "docker", disabled: !choices.docker, children: choices.docker || choices.loading ? "Docker" : "Docker (not set up in this project)" })
     ] }) }) : null,

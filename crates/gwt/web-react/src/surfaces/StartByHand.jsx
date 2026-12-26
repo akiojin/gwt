@@ -38,7 +38,7 @@ function Form({ view, actions }) {
       </div>
       {form.target === "task" ? (
         <Field label="Task">
-          <select className="settings-select" data-start-field="task" value={form.issue ?? ""} disabled={!view.tasks.length} onChange={event => actions.setIssue(Number(event.target.value))}>
+          <select className="settings-select" data-start-field="task" aria-label="Task" value={form.issue ?? ""} disabled={!view.tasks.length} onChange={event => actions.setIssue(Number(event.target.value))}>
             {view.tasks.length ? view.tasks.map(task => <option key={task.number} value={task.number}>{`#${task.number} ${task.title}`.trim()}</option>)
               : <option value="">No task is waiting to start</option>}
           </select>
@@ -46,14 +46,14 @@ function Form({ view, actions }) {
       ) : null}
       {form.target === "one_off" ? <>
         <Field label="What to do">
-          <textarea data-start-field="request" rows={3} value={form.request} placeholder="e.g. Check the updates of what this project depends on"
+          <textarea data-start-field="request" aria-label="What to do" rows={3} value={form.request} placeholder="e.g. Check the updates of what this project depends on"
             onChange={event => actions.setRequest(event.target.value)} />
         </Field>
         <Similar advisory={view.advisory} disabled={view.starting} onOpen={actions.openSimilar} />
       </> : null}
       {agent ? (
         <Field label="Tool" note={view.toolNote}>
-          <select className="settings-select" data-start-field="tool" value={form.tool} onChange={event => actions.setTool(event.target.value)}>
+          <select className="settings-select" data-start-field="tool" aria-label="Tool" value={form.tool} onChange={event => actions.setTool(event.target.value)}>
             <option value="">gwt picks (the one with room)</option>
             {choices.tools.filter(tool => tool.tool).map(tool => (
               <option key={tool.tool} value={tool.tool} disabled={Boolean(tool.unavailable)}>{tool.unavailable ? `${tool.name} · ${tool.unavailable}` : tool.name}</option>))}
@@ -61,7 +61,7 @@ function Form({ view, actions }) {
         </Field>
       ) : null}
       <Field label="Branch" note={choices.loading ? "Reading the branches…" : ""}>
-        <select className="settings-select" data-start-field="branch" value={form.branch} onChange={event => actions.setBranch(event.target.value)}>
+        <select className="settings-select" data-start-field="branch" aria-label="Branch" value={form.branch} onChange={event => actions.setBranch(event.target.value)}>
           <option value="">Make a new one</option>
           {choices.local.length ? <optgroup label="On this computer">{choices.local.map(name => <option key={name} value={name}>{name}</option>)}</optgroup> : null}
           {choices.remote.length ? <optgroup label="On GitHub">{choices.remote.map(name => <option key={name} value={name}>{name}</option>)}</optgroup> : null}
@@ -69,7 +69,7 @@ function Form({ view, actions }) {
       </Field>
       {agent ? (
         <Field label="Where it runs">
-          <select className="settings-select" data-start-field="place" value={form.docker ? "docker" : "host"} onChange={event => actions.setDocker(event.target.value === "docker")}>
+          <select className="settings-select" data-start-field="place" aria-label="Where it runs" value={form.docker ? "docker" : "host"} onChange={event => actions.setDocker(event.target.value === "docker")}>
             <option value="host">This computer</option>
             <option value="docker" disabled={!choices.docker}>{choices.docker || choices.loading ? "Docker" : "Docker (not set up in this project)"}</option>
           </select>
