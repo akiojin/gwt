@@ -207,6 +207,8 @@ test.describe("Opening a project", () => {
     await open.getByRole("button", { name: "Look inside" }).click();
     await expect(open.getByRole("heading", { level: 2, name: "library-desk is ready to start" })).toBeVisible();
     await open.getByText("What gwt found").click();
+    // bug-report-sheet FR-014.
+    await expect(open.locator('[data-open-row="auto"]')).toContainText("Anyone can read them on GitHub.");
     await picture(page, info, "open-confirm");
     await expect(open.getByRole("button", { name: "Start" })).toBeEnabled();
 
