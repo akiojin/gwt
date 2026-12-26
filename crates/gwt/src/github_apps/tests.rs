@@ -15,9 +15,9 @@ use super::{
     app_permissions,
     engine::{proposed_names, Engine, NextStep, RegistrationForm, TokenUse},
     github::GitHubApps,
-    keys::SecretStore,
-    web, worker, AppLedger, GithubAppsView, Identity, KeyState, RemovalStage, SetupStatus,
-    APP_NAME_MAX, REGISTRATION_LIFETIME_SECS,
+    keys::{self, SecretStore},
+    set_up_here, settled_here, web, worker, AppLedger, GithubAppsView, Identity, KeyState,
+    RemovalStage, SetupStatus, APP_NAME_MAX, REGISTRATION_LIFETIME_SECS,
 };
 
 const REPOSITORY: &str = "octo/tool";
@@ -517,6 +517,16 @@ fn an_app_of_another_account_is_not_used() {
     assert_eq!(bench.status(), SetupStatus::WrongAccount);
     // Its key is here, so it is cleared away like any other App.
     assert_eq!(bench.ledger().apps[0].key, KeyState::Stored);
+}
+
+/// AC-026: nobody can make an App ready where its key cannot be kept, so the
+/// first setup does not wait for one there.
+#[test]
+fn the_first_setup_waits_only_where_a_key_can_be_kept() {
+    let home = tempfile::tempdir().unwrap();
+    let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+    assert!(!set_up_here());
+    assert_eq!(settled_here(), keys::unavailable().is_some());
 }
 
 /// AC-024: the first setup makes the App before any project is open, and the

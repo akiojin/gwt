@@ -184,7 +184,7 @@ test.describe("retired automatic restore sources", () => {
         const drawer = page.locator("#notification-center");
         await expect(drawer).toBeVisible();
         const skipped = drawer.locator(".notification-center__item")
-          .filter({ hasText: "Automatic restore skipped: landed_worktree" });
+          .filter({ hasText: "The work of this agent is finished, so it was not started again." });
         // gwt keeps the row across its restart; nothing is added to it.
         await expect(skipped).toHaveCount(1);
         await expect(skipped).toHaveAttribute("data-level", "info");

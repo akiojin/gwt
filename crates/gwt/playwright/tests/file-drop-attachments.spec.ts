@@ -120,10 +120,10 @@ test.describe("Browser file drop attachments", () => {
     await expect.poll(() => page.evaluate(() => window.__attachmentUploads)).toEqual([
       { name: "notes.txt", size: "hello from browser drop\n".length },
     ]);
-    await expect.poll(() => page.evaluate(() => window.__fileDropAlerts)).toEqual([]);
+    await expect(page.locator(".toast-alerts")).not.toContainText("Drop ");
   });
 
-  test("dropping a file on a non-Agent terminal alerts without attach_files", async ({
+  test("dropping a file on a non-Agent terminal says so without attach_files", async ({
     page,
   }) => {
     if (!fileDropBase) await installEmbeddedRoutes(page);
@@ -140,13 +140,11 @@ test.describe("Browser file drop attachments", () => {
       content: "shell drop\n",
     });
 
-    await expect
-      .poll(() => page.evaluate(() => window.__fileDropAlerts))
-      .toContainEqual(expect.stringContaining("Agent"));
+    await expect(page.locator(".toast-alerts")).toContainText("Drop files on a conversation, or on the terminal of a running agent.");
     expect(await attachFilesMessages(page)).toEqual([]);
   });
 
-  test("dropping a file on a non-Agent terminal root alerts without attach_files", async ({
+  test("dropping a file on a non-Agent terminal root says so without attach_files", async ({
     page,
   }) => {
     if (!fileDropBase) await installEmbeddedRoutes(page);
@@ -163,9 +161,7 @@ test.describe("Browser file drop attachments", () => {
       content: "shell root drop\n",
     });
 
-    await expect
-      .poll(() => page.evaluate(() => window.__fileDropAlerts))
-      .toContainEqual(expect.stringContaining("Agent"));
+    await expect(page.locator(".toast-alerts")).toContainText("Drop files on a conversation, or on the terminal of a running agent.");
     expect(await attachFilesMessages(page)).toEqual([]);
   });
 
@@ -223,7 +219,7 @@ test.describe("Browser file drop attachments", () => {
       mime_type: "application/octet-stream",
       size: 10 * 1024 * 1024 + 1,
     });
-    await expect.poll(() => page.evaluate(() => window.__fileDropAlerts)).toEqual([]);
+    await expect(page.locator(".toast-alerts")).not.toContainText("Drop ");
   });
 
   test("drop progress is scoped to the target Agent window and keeps Japanese filenames", async ({
@@ -306,7 +302,7 @@ test.describe("Browser file drop attachments", () => {
       });
     }, attach.operation_id);
     await expect(agentProgress).toContainText("Attached");
-    await expect.poll(() => page.evaluate(() => window.__fileDropAlerts)).toEqual([]);
+    await expect(page.locator(".toast-alerts")).not.toContainText("Drop ");
   });
 
   test("the attachment surface auto-hides after the backend reports Attached (Issue #3315)", async ({
@@ -552,7 +548,7 @@ test.describe("Browser file drop attachments", () => {
       size: 2 * 1024 * 1024,
     });
     expect(paste).not.toHaveProperty("data_base64");
-    await expect.poll(() => page.evaluate(() => window.__fileDropAlerts)).toEqual([]);
+    await expect(page.locator(".toast-alerts")).not.toContainText("Drop ");
   });
 
   test("browser upload failures show an error without attach_files", async ({ page }) => {
@@ -569,9 +565,6 @@ test.describe("Browser file drop attachments", () => {
       content: "upload failure\n",
     });
 
-    await expect
-      .poll(() => page.evaluate(() => window.__fileDropAlerts))
-      .toContainEqual(expect.stringContaining("Could not upload"));
     await expect(page.locator(".attachment-progress")).toContainText("Could not upload");
     expect(await attachFilesMessages(page)).toEqual([]);
   });
@@ -679,13 +672,9 @@ async function pasteImageUploadedMessages(page) {
 async function installFileDropBackend(page, options: { failUploads?: boolean } = {}) {
   await page.addInitScript((options) => {
     window.__fileDropSent = [];
-    window.__fileDropAlerts = [];
     window.__attachmentUploads = [];
     window.__attachmentUploadSequence = 0;
     window.__emitFileDropBackendEvent = null;
-    window.alert = (message) => {
-      window.__fileDropAlerts.push(String(message));
-    };
     window.__gwtAttachmentUploader = ({ file, onProgress, signal }) =>
       new Promise((resolve, reject) => {
         const uploadNumber = ++window.__attachmentUploadSequence;

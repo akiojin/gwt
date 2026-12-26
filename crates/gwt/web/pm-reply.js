@@ -14,7 +14,7 @@ export function quoteOf(text) {
 export const withQuote = (quote, text) => (quote ? `> ${quote}\n\n${text}` : text);
 
 export function splitQuote(text) {
-  const [, quote, rest] = /^> ([^\n]+)\n\n([\s\S]+)$/.exec(text ?? "") ?? [];
+  const [, quote, rest] = /^> ([^\n]+)\n\n([\s\S]*)$/.exec(text ?? "") ?? [];
   return quote ? { quote, text: rest } : { quote: "", text };
 }
 
@@ -24,7 +24,7 @@ export function withReplies(topics) {
   return topics.map(topic => {
     if (topic.kind === "pm-message") said.set(quoteOf(topic.lines?.join(" ")), topic.id);
     if (topic.kind !== "message" || topic.author) return topic;
-    const { quote, text } = splitQuote(topic.lines[0]);
-    return quote ? { ...topic, lines: [text], quote: { text: quote, id: said.get(quote) ?? null } } : topic;
+    const { quote, text } = splitQuote(topic.lines[0] ?? "");
+    return quote ? { ...topic, lines: [text].filter(Boolean), quote: { text: quote, id: said.get(quote) ?? null } } : topic;
   });
 }

@@ -40,6 +40,20 @@ pub(super) fn load_log_entries_from_dir(
         .map_err(|error| format!("Failed to read log file {}: {error}", path.display()))
 }
 
+/// gwt's own log with what the updater recorded in its place by time. The
+/// updater writes a file of its own, because it also runs without gwt.
+fn with_update_records(
+    mut outcome: gwt_core::logging::ReadOutcome,
+) -> gwt_core::logging::ReadOutcome {
+    outcome
+        .entries
+        .extend(gwt_core::update::update_log_records(LOG_SNAPSHOT_ENTRIES));
+    outcome.entries.sort_by_key(|entry| entry.timestamp);
+    let over = outcome.entries.len().saturating_sub(LOG_SNAPSHOT_ENTRIES);
+    outcome.entries.drain(..over);
+    outcome
+}
+
 /// Build the synthetic warning event surfaced when the reader skipped
 /// malformed lines. Keeps the message phrasing consistent with the Logs
 /// window expectation of a single notice per load (FR-036 / SC-010).
@@ -261,7 +275,11 @@ impl AppRuntime {
             self.load_log_messages(client_id, id, &list);
         }
         let scope = list.scope;
-        match load_log_entries_from_dir(list.log_dir) {
+        let mut read = load_log_entries_from_dir(list.log_dir);
+        if matches!(selection, gwt::LogScopeSelection::Global) {
+            read = read.map(with_update_records);
+        }
+        match read {
             Ok(mut outcome) => {
                 if let Some(scope) = scope {
                     for entry in &mut outcome.entries {
@@ -341,6 +359,9 @@ impl AppRuntime {
         let refused = reply.clone();
         let spawn = self.blocking_tasks.try_spawn(move || {
             let outcome = load_log_entries_from_dir(&log_dir).map(|mut outcome| {
+                if matches!(source, LogSource::Machine) {
+                    outcome = with_update_records(outcome);
+                }
                 // gwt's own log also holds what projects wrote before they had
                 // one. The list does not show it, so the file does not either.
                 outcome

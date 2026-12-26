@@ -115,6 +115,63 @@ test("a change the PM already made stands apart, with keep and undo", async () =
   assert.equal(last("home_answer_decision").answer, "2. Undo — the PM rolls the change back", "the queue gets the whole option");
 });
 
+// SPEC decision-queue FR-033, pm-conversation-home FR-064.
+const rowsIn = node => [...node.querySelectorAll(".need-facts > div")].map(row => [...row.children].map(part => part.textContent));
+const change = (id, minutes, before, after, extra = {}) => ({ at: at(minutes), attempt_id: id, rows: [{ label: "Update gwt by itself", before, after }], ...extra });
+const settingsCard = extra => question("settings", { ...undoCard, id: "settings", target: "pm-operation:update.settings.set",
+  question: "The PM changed whether gwt updates itself. Keep or undo it?", materials: '- t: {"auto_apply_updates":true} (attempt run-1)', ...extra });
+
+test("a change the PM made reads as what changed, from what to what, why, where and when", async () => {
+  const { card, press, last } = await page({ decisions: [settingsCard({ changed: { place: "gwt on this computer",
+    changes: [change("run-1", 9, "Off", "On", { reason: "The fix is in the next version" })] } })] });
+  const shown = card("settings");
+  assert.match(shown.querySelector(".need-head b").textContent, /^The PM changed whether gwt updates itself\. Keep or undo it\?$/);
+  const rows = rowsIn(shown);
+  assert.deepEqual(rows.slice(0, 3), [["Update gwt by itself", "Off → On"], ["Why", "The fix is in the next version"], ["Where", "gwt on this computer"]]);
+  assert.equal(rows[3][0], "When");
+  assert.ok(shown.querySelector("[data-need-change] time"));
+  assert.equal(shown.querySelector(".need-facts s").textContent, "Off", "the value before is struck through");
+  await press(shown.querySelector("[data-need-details]"));
+  assert.doesNotMatch(shown.textContent, /run-1|auto_apply_updates|update\.settings\.set/, "no raw record");
+  await press([...shown.querySelectorAll("[data-home-option]")][0]);
+  assert.equal(last("home_answer_decision").answer, "1. Keep — ratify what the PM did");
+});
+
+test("several changes on one card stand newest first and none is lost", async () => {
+  const changes = [5, 4, 3, 2].map(run => change(`run-${run}`, 10 - run, run % 2 ? "Off" : "On", run % 2 ? "On" : "Off"));
+  const { card, press } = await page({ decisions: [settingsCard({ materials: ["- t0: {} (attempt old)", ...changes.map(({ attempt_id: id }) => `- t: {} (attempt ${id})`)].join("\n"),
+    changed: { place: "gwt on this computer", older: 1, changes } })] });
+  const shown = card("settings");
+  assert.match(shown.querySelector(".need-card__lead").textContent, /Changed 5 times.*newest first.*all of them/);
+  const values = () => [...shown.querySelectorAll("[data-need-change]")].map(node => rowsIn(node)[0][1]);
+  assert.deepEqual(values(), ["Off → On", "On → Off", "Off → On"], "the newest three");
+  await press(shown.querySelector("[data-need-details]"));
+  assert.equal(values().length, 4);
+  assert.deepEqual(rowsIn(shown).find(([label]) => label === "1 older change"), ["1 older change", "- t0: {} (attempt old)"], "what an older gwt wrote stays as it was");
+});
+
+test("an approval says what it allows with every value, and keeps the exact request", async () => {
+  const { card, press } = await page({ decisions: [question("allow", { issue: null, kind: "pm_decision", target: "pm-confirm:update.hours.set:1", confirms: { operation: "update.hours.set" },
+    question: "Allow the PM to change when gwt updates itself, just this once?", materials: "Changes when gwt updates by itself.\n\nRequested values:\n- hours: \"night\"",
+    options: ["Approve — run it once", "Decline — do not run it"], recommendation: null, reason: "gwt runs this only after you approve it.",
+    changed: { place: "gwt on this computer", effect: "Changes when gwt updates by itself.", changes: [{ at: at(1), reason: "You work in the daytime",
+      rows: [{ label: "Updates may start", after: "Only from 23:00 to 6:00" }, { label: "Sound", before: "On", after: "On" }] }] } })] });
+  const shown = card("allow");
+  assert.equal(shown.querySelector(".need-card__lead").textContent, "Changes when gwt updates by itself.");
+  assert.deepEqual(rowsIn(shown), [["Updates may start", "Only from 23:00 to 6:00"], ["Sound", "On (no change)"], ["Why", "You work in the daytime"], ["Where", "gwt on this computer"]],
+    "it has not run, so there is no time");
+  await press(shown.querySelector("[data-need-details]"));
+  assert.match(rowsIn(shown).find(([label]) => label === "Exact request")[1], /- hours: "night"/);
+});
+
+test("a change that was taken back is told in words too", async () => {
+  const { find, press } = await page({ decisions: [], withdrawn: [settingsCard({ withdrawal: { gone: "expired", subject: "today", reason: "Over.", withdrawn_at: at(3) },
+    changed: { place: "gwt on this computer", changes: [change("run-1", 9, "Off", "On")] } })] });
+  const back = find('[data-need-taken-back="settings"]');
+  await press(back.querySelector("button"));
+  assert.deepEqual(rowsIn(back).find(([label]) => label === "What was asked"), ["What was asked", "Update gwt by itself: Off → On"]);
+});
+
 test("what was answered and what the PM took back stay readable", async () => {
   const answered = [{ id: "old", issue: 7, question: "Which storage?", answer: { text: "1. Keep JSON", by: "user", answered_at: at(30) } }];
   const withdrawn = [question("gone", { withdrawal: { gone: "pr_merged", subject: "PR #9", reason: "It went in as it was.", withdrawn_at: at(60) } })];
@@ -209,22 +266,29 @@ test("a read from before an answer was taken back does not hide the question aga
   assert.ok(card("a"), "the older read is dropped");
 });
 
-test("a question that waits again shows, also when its answer was deleted from the chat", async () => {
-  const { chat, card, press, last, deliver, host, document } = await page({ decisions: [question("a")] });
-  await press(card("a").querySelector('[data-home-option="0"]'));
-  chat.receive({ kind: "decision_result", id: KEY, decision_id: "a", action: "answer", ok: true, error: null,
-    request_id: last("home_answer_decision").request_id, decisions: { waiting_count: 0, items: [] } });
-  await settle();
+// pm-conversation-home FR-059 (AC-060).
+test("an answered question stays in the chat, also after a reload, and can be taken back there", async () => {
+  const { chat, last, deliver, host, document, press } = await page({ decisions: [] });
   chat.setHost("needs", null);
   chat.setHost("chat", host("chat"));
+  const said = (id, minutes, text) => ({ id, role: "assistant", text, timestamp: at(minutes) });
+  const row = (id, minutes, answer, extra = {}) => ({ id, issue: 7, question: `Question ${id}?`, can_take_back: true, ...extra, answer: { text: answer, by: "user", answered_at: at(minutes), ...extra.answer } });
+  await deliver({ decisions: [], answered: [row("b", 20, "2. Keep it"), row("c", 15, "Yes", { answer: { by: "pm" } }), row("d", 90, "Old"), row("e", 5, "1. Send it", { can_take_back: false })],
+    conversation: { conversation_id: "c", has_older: true, messages: [said("m1", 30, "First"), said("m2", 10, "Second")] } });
+  const lines = [...document.querySelectorAll(".gwt-home__timeline > article:not([data-home-greeting])")].map(node => node.textContent);
+  assert.equal(lines.length, 4, "neither the PM's own answer nor one from before what is read");
+  assert.match(lines[1], /Question b\? #7Answered: Keep it 20/);
+  assert.match(lines[3], /Question e\?.*Answered: Send it/);
+  assert.equal(document.querySelectorAll("[data-home-take-back]").length, 1);
+  await press(document.querySelector("[data-home-take-back]"));
+  const reopen = last("home_reopen_decision");
+  assert.deepEqual([reopen.project_key, reopen.decision_id], [KEY, "b"]);
+  assert.match(document.querySelector("[data-home-answered$=':b']").textContent, /Putting the question back/);
+  chat.receive({ kind: "decision_result", id: KEY, decision_id: "b", action: "reopen", ok: true, error: null, request_id: reopen.request_id,
+    decisions: { waiting_count: 1, items: [question("b", { earlier: [{ answer: { text: "2. Keep it" }, reopened_at: at(0) }] })], answered: [] } });
   await settle();
-  await press(document.querySelector("[data-home-remove]"));
-  await press(document.querySelector("[data-home-remove-confirm]"));
-  await deliver({ decisions: [] });
-  chat.setHost("chat", null);
-  chat.setHost("needs", host("needs"));
-  await deliver({ decisions: [question("a", { earlier: [{ answer: { text: "1. Keep it" }, reopened_at: at(0) }] })] });
-  assert.ok(card("a"));
+  assert.ok(document.querySelector("[data-home-topic$=':b'] [data-home-option]"), "it waits again");
+  assert.equal(document.querySelector("[data-home-answered$=':b']"), null);
 });
 
 test("what gwt tells the PM by itself leaves the draft alone", async () => {

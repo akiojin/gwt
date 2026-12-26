@@ -466,3 +466,104 @@ fn an_agent_can_read_but_not_send_a_persons_report() {
     assert!(out.contains("\"failed\""));
     assert_eq!(env.client.owner_mutation_count(), 0);
 }
+
+// FR-017: asking reads GitHub once and never writes to it.
+#[test]
+fn a_report_that_arrived_says_what_became_of_it_when_asked() {
+    let project = Project::foreign();
+    let upstream = RepositoryIdentity::gwt_upstream();
+    let sent = project.report("The list stays empty");
+    assert_eq!(sent.outcome, None);
+    let number = sent.issue_number.unwrap();
+    let writes = project.client.owner_mutation_count();
+    let follow = || {
+        row(
+            project.ask(BugReportRequest::Follow {
+                report_id: sent.id.clone(),
+            }),
+            &sent.id,
+        )
+        .outcome
+        .unwrap()
+    };
+    let says = |comments: &[(&str, String)]| {
+        let comments = comments.iter().enumerate();
+        let comments = comments.map(|(index, (author, body))| RepositoryComment {
+            id: gwt_github::CommentId(9_000 + index as u64),
+            body: body.clone(),
+            updated_at: gwt_github::UpdatedAt::new("2026-12-26T00:00:00Z"),
+            author_login: Some((*author).into()),
+            author_type: None,
+            author_association: None,
+        });
+        let number = IssueNumber(number);
+        project
+            .client
+            .seed_repository_comments(&upstream, number, comments.collect());
+    };
+    let owner = |state| {
+        let mut issue = project.published(number);
+        issue.number = IssueNumber(7001);
+        issue.state = state;
+        project.client.seed_repository_issue(issue);
+    };
+    let linked = format!("<!-- gwt-feedback-owner:{number}:7001 -->\nLinked.");
+    let released = |tag: &str| format!("<!-- gwt-feedback-release:{number}:7001:{tag} -->\nOut.");
+
+    assert_eq!(follow().found.stage, FeedbackStage::Open);
+    // A marker that anyone else wrote says nothing.
+    says(&[
+        ("reporter", released("v0.0.1")),
+        ("reporter", linked.clone()),
+    ]);
+    assert_eq!(follow().found.stage, FeedbackStage::Open);
+    says(&[("akiojin", linked.clone())]);
+    owner(IssueState::Open);
+    let found = follow().found;
+    assert_eq!(
+        (found.stage, found.owner),
+        (FeedbackStage::Working, Some(7001))
+    );
+    owner(IssueState::Closed);
+    assert_eq!(follow().found.stage, FeedbackStage::Finished);
+
+    let bot = "github-actions[bot]";
+    says(&[("akiojin", linked.clone()), (bot, released("v0.0.1"))]);
+    let outcome = follow();
+    assert_eq!(outcome.found.stage, FeedbackStage::Released);
+    assert_eq!(outcome.found.version.as_deref(), Some("0.0.1"));
+    assert!(outcome.installed);
+    says(&[(bot, released("v9999.0.0")), (bot, released("v0.0.1"))]);
+    let outcome = follow();
+    assert_eq!(outcome.found.version.as_deref(), Some("9999.0.0"));
+    assert!(!outcome.installed);
+
+    // A read that fails keeps the last answer, and the history shows it again.
+    project.client.fail_next_owner_operation(
+        OwnerRepositoryOperation::ListComments,
+        OwnerRepositoryFaultTiming::BeforeSubmit,
+        ApiError::Network("offline".into()),
+    );
+    assert!(reason(project.ask(BugReportRequest::Follow {
+        report_id: sent.id.clone()
+    }))
+    .contains("could not read what became"));
+    assert_eq!(
+        row(project.ask(BugReportRequest::Open), &sent.id).outcome,
+        Some(outcome)
+    );
+    assert_eq!(project.client.owner_mutation_count(), writes);
+}
+
+#[test]
+fn a_report_that_did_not_arrive_has_no_outcome() {
+    let project = Project::foreign();
+    project.client.fail_next_owner_operation(
+        OwnerRepositoryOperation::CreateIssue,
+        OwnerRepositoryFaultTiming::BeforeSubmit,
+        ApiError::Network("offline".into()),
+    );
+    let kept = project.report("The list stays empty");
+    let asked = project.ask(BugReportRequest::Follow { report_id: kept.id });
+    assert_eq!(reason(asked), "This report has not reached GitHub.");
+}

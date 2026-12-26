@@ -50,6 +50,9 @@ test("a number nobody knows is left out, and one that is partly known is a minim
   assert.deepEqual(said(), ["1.2M tokens", "1 task finished", "1+ pull requests landed"]);
   now.receive({ kind: "machine_settings", daily_tokens_millions: 500 });
   assert.equal(said()[0], "1.2M of 500M tokens", "the amount the person set stands beside it");
+  now.receive({ kind: "provider_usage", consumption: [
+    { provider: "claude_code", partial: true, today: { input: 1_000_000, output: 200_000, cached: 40_000 } }] });
+  assert.equal(said()[0], "1.2M+ of 500M tokens", "older conversations were left out");
 });
 
 test("the tasks at once need both the limit and the list, and never count below no place", () => {

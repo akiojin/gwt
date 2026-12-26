@@ -169,7 +169,7 @@ function IndexState({ scope, actions }) {
 
 function IndexPanel({ view, actions }) {
   const { index } = view;
-  const summary = !index.known ? index.checking ? "Checking…" : "Status unavailable"
+  const summary = view.missingTools ? view.missingTools.failure ? "Not installed" : "Installing" : !index.known ? index.checking ? "Checking…" : "Status unavailable"
     : index.progress ? `Rebuilding ${index.progress.done}/${index.progress.total}`
       : index.ready === index.total ? "All ready" : `${index.ready}/${index.total} ready`;
   return (
@@ -190,6 +190,14 @@ function IndexPanel({ view, actions }) {
 }
 
 function NotReady({ view, actions }) {
+  if (view.missingTools) return (
+    <div className="index-search-note" data-role="search-tools-missing">
+      <Icon name="clock" />
+      <span>{view.missingTools.failure
+        ? `The search tools could not be installed on this computer. gwt tries again by itself. ${view.missingTools.failure}`
+        : "gwt is installing its search tools on this computer. This happens once, in the background, and can take several GB of disk space. You can search here when it is done."}</span>
+    </div>
+  );
   if (!view.unavailable.length) return null;
   const buildable = view.unavailable.filter(scope => scope.state !== "building" && scope.buildable);
   return (

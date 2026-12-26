@@ -42,6 +42,7 @@ test.describe("Machine settings", () => {
         } }],
       } };
       let chosen: string[] | null = null;
+      let baseBranch: string | null = null;
       const tools = [["claude", "Claude Code"], ["codex", "Codex"]];
       const entry = (id: string) => ({ environment_id: id, tool: id, tool_name: tools.find(tool => tool[0] === id)![1],
         name: `${tools.find(tool => tool[0] === id)![1]} 1` });
@@ -140,6 +141,7 @@ test.describe("Machine settings", () => {
         team: ({ request_id, action, enabled, stopped, issue, change }) => {
           if (action === "share_progress") team.share_progress = enabled;
           if (action === "stop_questions") team.questions_stopped = stopped;
+          if (action === "stop_all_questions") team.all_questions_stopped = stopped;
           if (action === "change") {
             people.hand_overs = change.kind !== "hand_over" ? [] : [...people.hand_overs, { issue, title: "Offered here", from: "sota",
               from_this_machine: true, to: change.to, to_this_person: false, branch: change.branch ?? null, offered_at: "2026-12-25T01:00:00Z",
@@ -175,6 +177,12 @@ test.describe("Machine settings", () => {
           { id: "git", state: "ready", account: "Aoi", email: "aoi@example.test" },
           { id: "python", state: "missing", reason: "not_installed", versions: "Python 3.10 to 3.14", install_command: "brew install python@3.13" },
         ] }),
+        get_project_base_branch: () => ({ kind: "project_base_branch", branch: baseBranch ?? "develop", automatic: "develop",
+          branches: ["develop", "main", "release/next"] }),
+        set_project_base_branch: ({ branch }) => {
+          baseBranch = branch;
+          return { kind: "project_base_branch", branch: branch ?? "develop", automatic: "develop", branches: ["develop", "main", "release/next"] };
+        },
         get_notification_settings: () => ({ kind: "notification_settings", settings: notifications, error: null }),
         update_notification_settings: ({ settings }) => {
           notifications = settings;
@@ -443,6 +451,27 @@ test.describe("Machine settings", () => {
     expect(outside).toEqual([]);
   });
 
+  // workspace-initialization FR-070 and AC-057.
+  test("the branch changes are merged into is chosen for the project", async ({ page }, info) => {
+    await openSettingsTab(page.locator(".settings-root"), "issues");
+    await page.evaluate(() => (window as any).__settingsEmit({
+      kind: "issue_monitor_status", status: { enabled: false, autonomous_mode: false, active_count: 0, max_active_agents: 3 } }));
+    const branch = page.getByRole("combobox", { name: "Merge changes into", exact: true });
+    await expect(branch.locator("option")).toHaveText(["Automatic (develop)", "main", "release/next"]);
+    await branch.selectOption("release/next");
+    await expect(branch).toBeEnabled();
+    await expect(branch).toHaveValue("release/next");
+    expect(await sent(page, "set_project_base_branch")).toEqual([{ kind: "set_project_base_branch", branch: "release/next" }]);
+    for (const [width, height] of WIDTHS) {
+      await page.setViewportSize({ width, height });
+      await branch.scrollIntoViewIfNeeded();
+      expect(await page.locator(".settings-body").evaluate(node => node.scrollWidth <= node.clientWidth), `fits at ${width}px`).toBe(true);
+      const shot = info.outputPath(`settings-base-branch-${width}.png`);
+      await page.screenshot({ path: shot });
+      await info.attach(`settings-base-branch-${width}`, { path: shot, contentType: "image/png" });
+    }
+  });
+
   // issue-monitor-autonomous-mode FR-177.
   test("how long gwt waits for a merge and how often it corrects are chosen for the project", async ({ page }, info) => {
     await openSettingsTab(page.locator(".settings-root"), "issues");
@@ -594,7 +623,7 @@ test.describe("Machine settings", () => {
     await openSettingsTab(page, "work");
     const panel = page.locator('[data-settings-panel="work"]'), scroller = page.locator(".settings-body");
     const tasks = panel.getByRole("spinbutton", { name: "Tasks at once", exact: true });
-    const preset = panel.getByLabel("Resource preset", { exact: true });
+    const preset = panel.getByLabel("How tasks share this computer", { exact: true });
     await expect(tasks).toHaveValue("3");
     await tasks.selectText();
     await tasks.pressSequentially("12");
@@ -616,7 +645,7 @@ test.describe("Machine settings", () => {
     await expect(tasks).toHaveValue("12");
     expect(await kept(tasks), "the field stays, with the keyboard in it").toBe(true);
     expect(await scroller.evaluate(node => node.scrollTop)).toBe(scrolled);
-    await expect(panel.getByRole("switch", { name: "Trust gwt-managed Codex hooks", exact: true })).not.toBeChecked();
+    await expect(panel.getByRole("switch", { name: "Let Codex run gwt's checks", exact: true })).not.toBeChecked();
     await tasks.press("Enter");
     await expect.poll(() => sent(page, "update_machine_settings")).toEqual([{ kind: "update_machine_settings", worker_count: 12 }]);
     await expect(tasks).toHaveValue("12");
@@ -631,7 +660,7 @@ test.describe("Machine settings", () => {
     expect(await sent(page, "update_machine_settings"), "leaving the field saves nothing again").toHaveLength(1);
   });
 
-  test("the team is read when its tab opens, and the questions stop from there", async ({ page }) => {
+  test("the team is read when its tab opens, and the questions stop from there", async ({ page }, info) => {
     // The mark beside the project's name reads what is shared from this computer.
     const read = async () => (await sent(page, "team")).filter((message: any) => message.action !== "sharing");
     expect(await read()).toEqual([]);
@@ -645,7 +674,16 @@ test.describe("Machine settings", () => {
     await expect(stop).toBeChecked();
     await expect(panel.getByText(/^Stopped\./)).toBeVisible();
     await expect(panel.getByText("#8 Sign in again")).toBeVisible();
-    expect((await read()).map((message: any) => message.action)).toEqual(["status", "stop_questions"]);
+    // team-work-on-github FR-036 (AC-025).
+    const everywhere = panel.getByRole("switch", { name: "Stop them in every project", exact: true });
+    await everywhere.click();
+    await expect(everywhere).toBeChecked();
+    await expect(panel.getByText(/in any project until you turn this off/)).toBeVisible();
+    expect((await read()).map((message: any) => message.action)).toEqual(["status", "stop_questions", "stop_all_questions"]);
+    await everywhere.scrollIntoViewIfNeeded();
+    const path = info.outputPath("team-stop-everywhere.png");
+    await page.screenshot({ path });
+    await info.attach("team-stop-everywhere", { path, contentType: "image/png" });
   });
 
   test("work that is stopped here is offered to a person and taken back", async ({ page }) => {

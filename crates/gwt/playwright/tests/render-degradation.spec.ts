@@ -130,12 +130,13 @@ test.describe("Render degradation isolation and recovery", () => {
       (window as any).__degradation.report();
     });
     const banner = page.locator(".render-degradation-banner");
-    await expect(banner).toContainText("2 updates failed to render");
+    await expect(banner).toContainText("Part of this page did not update.");
+    await expect(banner).toHaveAttribute("title", "2 updates did not show");
     await expect(banner.locator("xpath=..")).toHaveClass(/react-island/);
     await banner.getByRole("button", { name: "Dismiss" }).click();
     await expect(banner).toHaveCount(0);
     await page.evaluate(() => (window as any).__degradation.report());
-    await expect(banner).toContainText("3 updates failed to render");
+    await expect(banner).toHaveAttribute("title", "3 updates did not show");
     await banner.getByRole("button", { name: "Reload" }).click();
     expect(await page.evaluate(() => (window as any).__degradationReloads)).toBe(1);
     expect(errors).toEqual([]);

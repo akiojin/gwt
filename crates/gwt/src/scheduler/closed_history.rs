@@ -1091,6 +1091,7 @@ mod tests {
                         linked_issue_kind: Default::default(),
                         slice: None,
                         design: None,
+                        bundle: Vec::new(),
                     });
             },
             |state, issue| {
