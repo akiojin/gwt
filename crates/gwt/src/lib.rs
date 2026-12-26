@@ -92,6 +92,7 @@ pub mod mobile_project;
 pub mod mobile_transport;
 pub mod monitor_duplicate_runtime;
 pub mod monitor_issue_state;
+mod narrative;
 pub mod native_app;
 pub mod native_notification_permission;
 pub mod native_notifications;
@@ -348,17 +349,17 @@ pub use scheduler::{
     AutonomousHandoffDeliveryFailureOutcome, AutonomousHandoffDeliveryPreparation,
     AutonomousHandoffResumption, AutonomousIssueRecord, AutonomousPendingQuestion, AutonomousPhase,
     AutonomousReviewDispatch, AutonomousSteeringRequest, AutonomousWaitDeclaration,
-    AutonomousWaitInvalidation, AutonomousWaitOutcome, DeliveringExit, EligibilityDecision,
-    IssueReadinessFailure, IssueStartGate, IssueWorkSettings, IssueWorkSettingsChange,
-    IssueWorkSettingsRecord, LaunchProfileSelection, LaunchProfileSkip, MergedIssueDelivery,
-    MergedIssueSettlement, MergedIssueSettlementAction, MonitorInboxState, NeedsHumanKind,
-    PendingSchedulerEffect, ProjectCrew, ProjectCrewMember, ProjectEnvironmentChoice,
-    ProjectExecutionEnvironment, SchedulerAgentStatus, SchedulerAuthorityFence,
-    SchedulerAuthorityFenceState, SchedulerAuthorityLease, SchedulerCandidateSource,
-    SchedulerClaimIdentity, SchedulerConfig, SchedulerControlReceipt, SchedulerEffectAttemptKey,
-    SchedulerEffectPayload, SchedulerEffectState, SchedulerExecutionSettlement,
-    SchedulerFailedIssue, SchedulerFailoverOutcome, SchedulerFailure, SchedulerFailureClass,
-    SchedulerIdleKind, SchedulerIdlePaneClose, SchedulerIdleReconciliation,
+    AutonomousWaitInvalidation, AutonomousWaitOutcome, BundledReview, DeliveringExit,
+    EligibilityDecision, IssueReadinessFailure, IssueStartGate, IssueWorkSettings,
+    IssueWorkSettingsChange, IssueWorkSettingsRecord, LaunchProfileSelection, LaunchProfileSkip,
+    MergedIssueDelivery, MergedIssueSettlement, MergedIssueSettlementAction, MonitorInboxState,
+    NeedsHumanKind, PendingSchedulerEffect, ProjectCrew, ProjectCrewMember,
+    ProjectEnvironmentChoice, ProjectExecutionEnvironment, SchedulerAgentStatus,
+    SchedulerAuthorityFence, SchedulerAuthorityFenceState, SchedulerAuthorityLease,
+    SchedulerCandidateSource, SchedulerClaimIdentity, SchedulerConfig, SchedulerControlReceipt,
+    SchedulerEffectAttemptKey, SchedulerEffectPayload, SchedulerEffectState,
+    SchedulerExecutionSettlement, SchedulerFailedIssue, SchedulerFailoverOutcome, SchedulerFailure,
+    SchedulerFailureClass, SchedulerIdleKind, SchedulerIdlePaneClose, SchedulerIdleReconciliation,
     SchedulerIdleReleaseRequest, SchedulerIdleWindow, SchedulerInboxItem, SchedulerIssue,
     SchedulerIssueState, SchedulerLaunchBindingReconciliation, SchedulerLaunchIdentity,
     SchedulerLaunchPlan, SchedulerLaunchProfile, SchedulerLaunchProfileCandidate,

@@ -9278,6 +9278,93 @@ mod tests {
         assert!(stale.contains("reload"), "{stale}");
     }
 
+    /// github-identity-separation AC-023, work-slots AC-014: the App goes only
+    /// when the person chooses it, whatever else is gone.
+    #[test]
+    fn losing_a_session_its_work_and_its_agent_plans_no_github_app_removal() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let (root, prefs_path, _) = source();
+        ensure_active_for_project(&root).unwrap();
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        let roster = ledger_add(&root, "Birch", false);
+        let birch = roster.members.last().unwrap().agent_member_id.clone();
+        let apps = crate::github_apps::ledger_path();
+        fs::create_dir_all(apps.parent().unwrap()).unwrap();
+        fs::write(
+            &apps,
+            serde_json::json!({
+                "schema_version": 1, "person": "octo",
+                "apps": [{
+                    "record_id": "record-1", "account": "octo", "repository": "octo/tool",
+                    "proposed_name": "gwt-octo", "key": "stored",
+                    "app": {"app_id": 7, "name": "gwt-octo", "slug": "gwt-octo", "account": "octo"},
+                }],
+                "projects": {"project-1": {"repository": "octo/tool"}},
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let before = crate::github_apps::load(&apps).unwrap();
+        assert!(before.active("octo/tool").is_some(), "the App is in use");
+
+        // Its session ends and its record is deleted.
+        crate::agent_names::reserve_project_member(
+            &root,
+            &sessions,
+            "work-41",
+            Some(41),
+            None,
+            None,
+            Some(&birch),
+        )
+        .unwrap();
+        let session = gwt_agent::Session::new(&root, "work/issue-41", gwt_agent::AgentId::Codex);
+        session.save(&sessions).unwrap();
+        crate::agent_names::release_project_member(&root, &sessions, &birch, "work-41").unwrap();
+        fs::remove_file(sessions.join(format!("{}.toml", session.id))).unwrap();
+        // Its work leaves the queue.
+        for queued in [true, false] {
+            crate::try_mutate_scheduler_prefs(&prefs_path, |prefs| {
+                let mut state = crate::SchedulerState::with_prefs(
+                    crate::SchedulerConfig::default(),
+                    prefs.clone(),
+                );
+                let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
+                if queued {
+                    state.terminal_queue_push(&[41], "operation", &now);
+                } else {
+                    state.terminal_queue_remove(&[41], &now);
+                }
+                *prefs = state.prefs();
+                Ok(())
+            })
+            .unwrap();
+        }
+        // Its registration is deleted.
+        let current = crate::agent_names::read_project_roster(&root, &sessions).unwrap();
+        let left = crate::agent_names::mutate_project_roster(
+            &root,
+            &sessions,
+            AgentRosterAction::Remove {
+                member_id: birch.clone(),
+            },
+            Some(current.revision),
+        )
+        .unwrap();
+        assert!(left
+            .members
+            .iter()
+            .all(|member| member.agent_member_id != birch));
+
+        let after = crate::github_apps::load(&apps).unwrap();
+        assert!(after.apps.iter().all(|app| app.removal.is_none()));
+        assert_eq!(after, before, "the App, its key and its projects stay");
+    }
+
     // Issue #7646 AC-5 (items 44 and 100): eligibility is not an attribute;
     // the user's designation alone decides the PM.
     #[test]

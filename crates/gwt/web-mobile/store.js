@@ -7,8 +7,12 @@ const ONLY = "current";
 /// A computer whose person has not allowed this phone yet, as far as it knows.
 const ASKED = "asked";
 
+/// iOS can leave this unanswered for as long as the page is open.
+const ANSWER_MS = 4_000;
+
 function open() {
   return new Promise((resolve, reject) => {
+    setTimeout(() => reject(new Error("The phone's storage does not answer.")), ANSWER_MS);
     const request = indexedDB.open(NAME, 1);
     request.onupgradeneeded = () => request.result.createObjectStore(STORE);
     request.onsuccess = () => resolve(request.result);

@@ -592,6 +592,7 @@ async fn run_async(
                 receipt_path,
                 reply_timeout_secs,
                 replaces: replaces.as_deref(),
+                for_issue: None,
             });
             match to {
                 PmMessageTarget::Agent(id) => {
@@ -658,6 +659,12 @@ async fn send_pm_message_to_issue(
         };
         format!("{what} (operation {})\n", message.operation_id)
     };
+    // The Issue is looked up by one folder and the message kept by the other.
+    if crate::cli::message_receipts_path(Path::new(project_root)) != tracking.receipt_path {
+        return Err(
+            "pm.message.send refused: this session's folder and GWT_PROJECT_ROOT name different projects".into(),
+        );
+    }
     if let Some(operation_id) = &operation_id {
         // Asked again: what is kept stays kept, though an agent came since.
         if let Ok(message) = messages::read_pm_message(tracking.receipt_path, operation_id, now) {
@@ -720,7 +727,10 @@ async fn send_pm_message_to_issue(
                 &window.id,
                 text,
                 operation_id.as_deref(),
-                Some(tracking),
+                Some(PmMessageTracking {
+                    for_issue: Some(issue),
+                    ..tracking
+                }),
             )
             .await
         }
@@ -819,6 +829,8 @@ struct PmMessageTracking<'a> {
     receipt_path: &'a Path,
     reply_timeout_secs: Option<u64>,
     replaces: Option<&'a str>,
+    /// The Issue the pane was picked for; the pane may work on another by now.
+    for_issue: Option<u64>,
 }
 
 /// SPEC-3431 FR-111 (T-206): PM-privileged delivery into another agent pane
@@ -854,6 +866,17 @@ async fn send_pm_pane_input(
             let mut socket = connect_pane_websocket(ws_url).await?;
             send_frontend_event(&mut socket, json!({ "kind": "frontend_ready" })).await?;
             let windows = next_pm_workspace_windows(&mut socket, project_root).await?;
+            if let Some(issue) = tracking.as_ref().and_then(|tracking| tracking.for_issue) {
+                if !recorded
+                    && windows.iter().any(|window| {
+                        window.id == requested_id && window.linked_issue_number != Some(issue)
+                    })
+                {
+                    return Err(format!(
+                        "pm.message.send refused: {requested_id} no longer works on Issue #{issue}; nothing was sent, so send it again"
+                    ));
+                }
+            }
             let window_id = if let Some(expected) = expected_window_id.as_deref() {
                 expected.to_string()
             } else if requested_operation_id.is_some()
@@ -5822,6 +5845,87 @@ mod tests {
             let operation_id = server.await.expect("response-loss mock task");
             assert!(error.contains(&operation_id), "{error}");
             assert!(error.contains("(target tab::codex-1)"), "{error}");
+        });
+    }
+
+    /// Issue #9163: a message for an Issue reaches no agent of another one, and
+    /// is looked up and kept in one project.
+    #[test]
+    fn a_message_for_an_issue_is_refused_when_its_pane_or_project_is_another() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _token = ScopedEnvOverride::set(gwt_agent::GWT_HOOK_FORWARD_TOKEN_ENV, "pm-capability");
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let repo = home.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        gwt_github::Cache::new(
+            crate::issue_cache::issue_cache_root_for_repo_path_or_detached(&repo),
+        )
+        .write_snapshot(&gwt_github::IssueSnapshot {
+            number: gwt_github::IssueNumber(7),
+            author_login: None,
+            title: "Task".into(),
+            body: String::new(),
+            labels: Vec::new(),
+            state: gwt_github::IssueState::Open,
+            updated_at: gwt_github::UpdatedAt::new("t1"),
+            comments: Vec::new(),
+        })
+        .unwrap();
+        let root = repo.display().to_string();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("ws://{}/internal/pane-ws", listener.local_addr().unwrap());
+            let project = root.clone();
+            // The pane is picked for Issue 7 and works on Issue 8 a moment later.
+            let server = tokio::spawn(async move {
+                for issue in [7, 8] {
+                    let mut agent = window("tab::codex-1", WindowPreset::Codex, Some("codex"));
+                    agent.session_id = Some("codex-session".into());
+                    agent.linked_issue_number = Some(issue);
+                    let (stream, _) = listener.accept().await.unwrap();
+                    let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+                    next_frontend_kind(&mut socket).await;
+                    let workspace = workspace_state_for_test(&project, vec![agent]);
+                    socket
+                        .send(Message::Text(workspace.to_string().into()))
+                        .await
+                        .unwrap();
+                    // Nothing follows: the caller hangs up.
+                    if issue == 8 {
+                        assert!(!matches!(socket.next().await, Some(Ok(Message::Text(_)))));
+                    }
+                }
+            });
+            let receipts = crate::cli::message_receipts_path(&repo);
+            let elsewhere = home.path().join("other/pm-delivery-receipts.jsonl");
+            let send = |receipt_path| {
+                send_pm_message_to_issue(
+                    &url,
+                    &root,
+                    7,
+                    "rebase",
+                    None,
+                    PmMessageTracking {
+                        receipt_path,
+                        reply_timeout_secs: None,
+                        replaces: None,
+                        for_issue: None,
+                    },
+                )
+            };
+            let error = send(&elsewhere).await.unwrap_err();
+            assert!(error.contains("different projects"), "{error}");
+            let error = send(&receipts).await.unwrap_err();
+            assert!(error.contains("no longer works on Issue #7"), "{error}");
+            server.await.unwrap();
+            assert!(!receipts.with_file_name("pm-messages.jsonl").exists());
         });
     }
 

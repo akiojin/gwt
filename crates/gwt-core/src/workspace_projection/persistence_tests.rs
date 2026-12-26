@@ -1233,26 +1233,6 @@ fn detached_foreign_container_stays_detached_after_intake_and_rebuild() {
     assert!(error.to_string().contains("container detachments"));
 }
 
-#[cfg(windows)]
-fn open_directory_for_mtime(path: &std::path::Path) -> std::io::Result<std::fs::File> {
-    use std::fs::OpenOptions;
-    use std::os::windows::fs::OpenOptionsExt;
-
-    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-    const FILE_READ_ATTRIBUTES: u32 = 0x0080;
-    const FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
-
-    OpenOptions::new()
-        .access_mode(FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-        .open(path)
-}
-
-#[cfg(not(windows))]
-fn open_directory_for_mtime(path: &std::path::Path) -> std::io::Result<std::fs::File> {
-    std::fs::File::open(path)
-}
-
 /// Build one Work item carrying `events` inline events, as a legacy
 /// uncompacted projection written before Issue #4508.
 fn legacy_uncompacted_work_item(
@@ -2010,6 +1990,26 @@ fn preserve_workspace_work_event_log_rejects_existing_conflict_before_any_public
     assert_eq!(fs::read(&conflict).unwrap(), conflicting_bytes);
     assert!(!gwt_work_event_shard_path(&events_dir, "event-known-start").exists());
     assert_eq!(fs::read(&source).unwrap(), T820_MIXED_EVENT_LOG.as_bytes());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_deleted_worktree_is_the_same_place_through_a_link() {
+    let temp = tempfile::tempdir().unwrap();
+    let real = temp.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    let link = temp.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let same = |left: PathBuf, right: PathBuf| {
+        session_bound_paths_match(Some(&left), Some(&right)).unwrap()
+    };
+
+    assert!(same(link.join("gone/tree"), real.join("gone/tree")));
+    assert!(!same(link.join("gone/tree"), real.join("gone/other")));
+    assert!(!same(link.join("gone"), real.join("gone/tree")));
+    // One side is still there, so the two are not the same worktree.
+    std::fs::create_dir(real.join("kept")).unwrap();
+    assert!(!same(link.join("gone"), real.join("kept")));
 }
 
 #[cfg(unix)]
@@ -15278,7 +15278,7 @@ fn backfill_uses_worktree_mtime_as_baseline_timestamp() {
     let worktree = temp.path().join("repo-old");
     fs::create_dir_all(&worktree).expect("worktree dir");
     let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_750_000_000); // 2025-06-15ish
-    let dir = open_directory_for_mtime(&worktree).expect("open dir");
+    let dir = crate::test_support::open_directory_for_times(&worktree).expect("open dir");
     dir.set_times(fs::FileTimes::new().set_modified(old))
         .expect("set mtime");
     let work_items_path = temp.path().join("works.json");
