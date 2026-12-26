@@ -1734,9 +1734,98 @@ pub fn inspect_startup_active_generation_ledgers(
     worktrees: &[PathBuf],
 ) -> StartupActiveGenerationScan {
     let mut scan = StartupActiveGenerationScan::default();
-    let mut worktrees_by_owner_root =
-        std::collections::BTreeMap::<PathBuf, std::collections::BTreeMap<String, PathBuf>>::new();
-    let pass_started = std::time::Instant::now();
+    let bound = bind_worktrees(worktrees, &mut scan);
+    inspect_owner_ledgers(&bound, &mut scan);
+    scan
+}
+
+/// The worktrees of a project by the binding a generation names them with, for
+/// each owner root.
+type BoundWorktrees =
+    std::collections::BTreeMap<PathBuf, std::collections::BTreeMap<String, PathBuf>>;
+
+/// What one project's last full pass listed.
+struct ListedWorktrees {
+    /// The file that renames bindings, as the pass read it.
+    moves: Option<AuthorityFileStamp>,
+    bound: std::sync::Arc<BoundWorktrees>,
+    /// Bindings a generation named and no listed worktree had.
+    absent: std::collections::BTreeSet<String>,
+    listed_at: std::time::Instant,
+}
+
+static LISTED_WORKTREES: std::sync::Mutex<std::collections::BTreeMap<PathBuf, ListedWorktrees>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// [`inspect_startup_active_generation_ledgers`] for a pass that repeats every
+/// minute (Issue #8121). A host keeps more than a thousand finished worktrees,
+/// and a ledger only needs the one its generation is bound to, so the listing
+/// of an earlier pass answers for [`RESTING_OWNER_INTERVAL`] as long as it
+/// knows every binding a ledger names and that worktree is still there. `list`
+/// is called when it does not; `None` means the listing failed, and then only
+/// the project root itself is looked at.
+pub fn inspect_project_active_generation_ledgers(
+    project_root: &Path,
+    now: std::time::Instant,
+    list: impl FnOnce() -> Option<Vec<PathBuf>>,
+) -> StartupActiveGenerationScan {
+    let listings = || {
+        LISTED_WORKTREES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    let trusted_root = crate::cli::trusted_store::trusted_dir_for_worktree(project_root)
+        .and_then(|directory| directory.parent().map(Path::to_path_buf));
+    let moves = trusted_root
+        .as_deref()
+        .and_then(|root| AuthorityFileStamp::read(relocation::moves_path(root)));
+    let known = trusted_root.as_ref().and_then(|root| {
+        let listings = listings();
+        let listed = listings.get(root).filter(|listed| {
+            listed.moves == moves
+                && now.saturating_duration_since(listed.listed_at) < RESTING_OWNER_INTERVAL
+        })?;
+        Some((std::sync::Arc::clone(&listed.bound), listed.absent.clone()))
+    });
+    if let Some((bound, absent)) = known {
+        let mut scan = StartupActiveGenerationScan::default();
+        let missing = inspect_owner_ledgers(&bound, &mut scan);
+        if missing.is_subset(&absent)
+            && scan
+                .candidates
+                .iter()
+                .all(|candidate| candidate.worktree.join(".git").exists())
+        {
+            return scan;
+        }
+    }
+    let listed = list();
+    let mut scan = StartupActiveGenerationScan::default();
+    let bound = match &listed {
+        Some(worktrees) => bind_worktrees(worktrees, &mut scan),
+        None => bind_worktrees(&[project_root.to_path_buf()], &mut scan),
+    };
+    let absent = inspect_owner_ledgers(&bound, &mut scan);
+    if let Some(root) = trusted_root {
+        if listed.is_some() {
+            listings().insert(
+                root,
+                ListedWorktrees {
+                    moves,
+                    bound: std::sync::Arc::new(bound),
+                    absent,
+                    listed_at: now,
+                },
+            );
+        } else {
+            listings().remove(&root);
+        }
+    }
+    scan
+}
+
+fn bind_worktrees(worktrees: &[PathBuf], scan: &mut StartupActiveGenerationScan) -> BoundWorktrees {
+    let mut worktrees_by_owner_root = BoundWorktrees::new();
     // The worktrees of a repository share one trusted root.
     let mut moves_by_root = std::collections::BTreeMap::new();
 
@@ -1744,14 +1833,15 @@ pub fn inspect_startup_active_generation_ledgers(
         let canonical = match dunce::canonicalize(worktree) {
             Ok(canonical) => canonical,
             Err(error) => {
-                push_startup_scan_failure(&mut scan, worktree, error);
+                push_startup_scan_failure(scan, worktree, error);
                 continue;
             }
         };
-        let Some(trusted_dir) = crate::cli::trusted_store::trusted_dir_for_worktree(&canonical)
+        let Some(trusted_dir) =
+            crate::cli::trusted_store::trusted_dir_for_canonical_worktree(&canonical)
         else {
             push_startup_scan_failure(
-                &mut scan,
+                scan,
                 &canonical,
                 "canonical repository identity is unavailable",
             );
@@ -1759,7 +1849,7 @@ pub fn inspect_startup_active_generation_ledgers(
         };
         let Some(trusted_root) = trusted_dir.parent() else {
             push_startup_scan_failure(
-                &mut scan,
+                scan,
                 &trusted_dir,
                 "trusted worktree directory has no repository root",
             );
@@ -1776,14 +1866,14 @@ pub fn inspect_startup_active_generation_ledgers(
         let binding_hash = match binding {
             Ok(binding) => binding,
             Err(error) => {
-                push_startup_scan_failure(&mut scan, &canonical, error);
+                push_startup_scan_failure(scan, &canonical, error);
                 continue;
             }
         };
         let worktrees_by_binding = worktrees_by_owner_root.entry(owners_root).or_default();
         match worktrees_by_binding.get(&binding_hash) {
             Some(existing) if existing != &canonical => push_startup_scan_failure(
-                &mut scan,
+                scan,
                 &canonical,
                 "worktree binding hash resolved to multiple canonical paths",
             ),
@@ -1792,14 +1882,24 @@ pub fn inspect_startup_active_generation_ledgers(
             }
         }
     }
+    worktrees_by_owner_root
+}
 
-    for (owners_root, worktrees_by_binding) in worktrees_by_owner_root {
+/// Look at every owner once, and return the bindings that `bound` has no
+/// worktree for.
+fn inspect_owner_ledgers(
+    bound: &BoundWorktrees,
+    scan: &mut StartupActiveGenerationScan,
+) -> std::collections::BTreeSet<String> {
+    let mut missing = std::collections::BTreeSet::new();
+    let pass_started = std::time::Instant::now();
+    for (owners_root, worktrees_by_binding) in bound {
         scan.roots_scanned += 1;
-        let entries = match fs::read_dir(&owners_root) {
+        let entries = match fs::read_dir(owners_root) {
             Ok(entries) => entries,
             Err(error) if error.kind() == ErrorKind::NotFound => continue,
             Err(error) => {
-                push_startup_scan_failure(&mut scan, &owners_root, error);
+                push_startup_scan_failure(scan, owners_root, error);
                 continue;
             }
         };
@@ -1814,7 +1914,7 @@ pub fn inspect_startup_active_generation_ledgers(
             let entry = match entry {
                 Ok(entry) => entry,
                 Err(error) => {
-                    push_startup_scan_failure(&mut scan, &owners_root, error);
+                    push_startup_scan_failure(scan, owners_root, error);
                     continue;
                 }
             };
@@ -1822,7 +1922,7 @@ pub fn inspect_startup_active_generation_ledgers(
             let file_type = match entry.file_type() {
                 Ok(file_type) => file_type,
                 Err(error) => {
-                    push_startup_scan_failure(&mut scan, &path, error);
+                    push_startup_scan_failure(scan, &path, error);
                     continue;
                 }
             };
@@ -1836,11 +1936,7 @@ pub fn inspect_startup_active_generation_ledgers(
                 .and_then(|number| number.parse::<u64>().ok())
                 .filter(|number| *number > 0)
             else {
-                push_startup_scan_failure(
-                    &mut scan,
-                    &path,
-                    "owner directory name is not canonical",
-                );
+                push_startup_scan_failure(scan, &path, "owner directory name is not canonical");
                 continue;
             };
             scan.owners_inspected += 1;
@@ -1849,22 +1945,18 @@ pub fn inspect_startup_active_generation_ledgers(
             }
             let stamp = AuthorityFileStamp::read(path.join(GENERATION_LEDGER_FILE));
             if stamp.as_ref().is_some_and(|stamp| {
-                RecoveredOwnerLedger::holds(&path, stamp, &worktrees_by_binding)
+                RecoveredOwnerLedger::holds(&path, stamp, worktrees_by_binding)
             }) {
                 continue;
             }
             let contents = match read_owner_ledger_from_dir(&path) {
                 Ok(Some(contents)) => contents,
                 Ok(None) => {
-                    push_startup_scan_failure(
-                        &mut scan,
-                        &path,
-                        "owner generation ledger is missing",
-                    );
+                    push_startup_scan_failure(scan, &path, "owner generation ledger is missing");
                     continue;
                 }
                 Err(error) => {
-                    push_startup_scan_failure(&mut scan, &path, error);
+                    push_startup_scan_failure(scan, &path, error);
                     continue;
                 }
             };
@@ -1872,7 +1964,7 @@ pub fn inspect_startup_active_generation_ledgers(
                 Ok(ledger) => ledger,
                 Err(error) => {
                     push_startup_scan_failure(
-                        &mut scan,
+                        scan,
                         &path,
                         format!("malformed generation ledger: {error}"),
                     );
@@ -1881,22 +1973,18 @@ pub fn inspect_startup_active_generation_ledgers(
             };
             if ledger.owner.number != owner_number {
                 push_startup_scan_failure(
-                    &mut scan,
+                    scan,
                     &path,
                     "owner directory number does not match ledger owner",
                 );
                 continue;
             }
             if let Err(error) = validate_generation_ledger(&ledger, ledger.owner) {
-                push_startup_scan_failure(&mut scan, &path, error);
+                push_startup_scan_failure(scan, &path, error);
                 continue;
             }
             let Some(current) = ledger.current_generation() else {
-                push_startup_scan_failure(
-                    &mut scan,
-                    &path,
-                    "generation ledger current id is missing",
-                );
+                push_startup_scan_failure(scan, &path, "generation ledger current id is missing");
                 continue;
             };
             let effective_status = ledger.effective_status_for(current);
@@ -1929,8 +2017,9 @@ pub fn inspect_startup_active_generation_ledgers(
                 .get(&current.identity.worktree_binding_hash)
                 .cloned()
             else {
+                missing.insert(current.identity.worktree_binding_hash.clone());
                 push_startup_scan_failure(
-                    &mut scan,
+                    scan,
                     &path,
                     format!("current generation worktree binding {} is absent from startup inventory; after a move, run execution.rebind in the moved worktree with params.previous_worktree", current.identity.worktree_binding_hash),
                 );
@@ -1959,7 +2048,7 @@ pub fn inspect_startup_active_generation_ledgers(
                 }
                 Ok(_) => {
                     push_startup_scan_failure(
-                        &mut scan,
+                        scan,
                         &path,
                         "current Active projection failed owner/status/integrity validation",
                     );
@@ -1967,7 +2056,7 @@ pub fn inspect_startup_active_generation_ledgers(
                 }
                 Err(error) => {
                     push_startup_scan_failure(
-                        &mut scan,
+                        scan,
                         &path,
                         format!("current generation projection is malformed: {error}"),
                     );
@@ -2011,7 +2100,7 @@ pub fn inspect_startup_active_generation_ledgers(
             .then_with(|| left.owner.kind.as_str().cmp(right.owner.kind.as_str()))
             .then_with(|| left.generation_id.cmp(&right.generation_id))
     });
-    scan
+    missing
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23441,6 +23530,72 @@ mod tests {
             session_id,
             gwt_agent::AgentStatus::Interrupted,
         )
+    }
+
+    /// Issue #8121: the pass that repeats every minute lists a project's
+    /// worktrees again only when a ledger names one it does not know, when a
+    /// known one is gone, and after five minutes.
+    #[test]
+    fn a_repeated_pass_lists_the_worktrees_only_when_a_ledger_needs_it() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let _session_env = unset_live_session_env();
+        let temp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(temp.path()).unwrap();
+        let main = root.join("main");
+        fs::create_dir(&main).unwrap();
+        crate::cli::trusted_store::init_git_repo_with_origin(&main);
+        let git = |args: &[&str]| {
+            let status = gwt_core::test_support::fixture_git_command(&main)
+                .args(args)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?}");
+        };
+        let owner = |offset| ExecutionOwnerKey {
+            kind: generation_owner().kind,
+            number: generation_owner().number + offset,
+        };
+        let started = std::time::Instant::now();
+        let listings = std::cell::Cell::new(0);
+        let pass = |minute: u64| {
+            let now = started + std::time::Duration::from_secs(60 * minute);
+            let scan = inspect_project_active_generation_ledgers(&main, now, || {
+                listings.set(listings.get() + 1);
+                crate::worktree_inventory::worktree_paths(&main).ok()
+            });
+            scan.candidates
+                .iter()
+                .map(|candidate| candidate.worktree.clone())
+                .collect::<Vec<_>>()
+        };
+
+        let first = root.join("first");
+        git(&["worktree", "add", "-q", "-b", "first", "../first"]);
+        startup_reaper_active_fixture(&first, owner(1), "listing-first");
+        assert_eq!(pass(0), std::slice::from_ref(&first));
+        assert_eq!(pass(1), std::slice::from_ref(&first));
+        assert_eq!(listings.get(), 1, "the first listing still answers");
+
+        let second = root.join("second");
+        git(&["worktree", "add", "-q", "-b", "second", "../second"]);
+        assert_eq!(pass(2), std::slice::from_ref(&first));
+        assert_eq!(listings.get(), 1, "no ledger names the new worktree yet");
+        startup_reaper_active_fixture(&second, owner(2), "listing-second");
+        assert_eq!(pass(3), [first.clone(), second]);
+        assert_eq!(listings.get(), 2);
+
+        git(&["worktree", "remove", "--force", "../second"]);
+        assert_eq!(pass(4), std::slice::from_ref(&first));
+        assert_eq!(listings.get(), 3, "a listed worktree is gone");
+        assert_eq!(pass(5), std::slice::from_ref(&first));
+        assert_eq!(listings.get(), 3, "and is not looked for every minute");
+
+        assert_eq!(pass(9), [first]);
+        assert_eq!(listings.get(), 4);
     }
 
     /// Issue #3934: the durable holder state decides reclamation, so the
