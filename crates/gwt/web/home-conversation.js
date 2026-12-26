@@ -58,6 +58,8 @@ const COPY = {
   refused: "Not sent: The Project Manager did not accept the message. Open the project and check the conversation before trying again.",
   noManager: "Not sent: No Project Manager is running for this project. Open the project, then try again.",
   closed: "This decision is no longer open. Your answer was not recorded. Check the outcome in the project.",
+  replyClosed: "This question is no longer open. To send what you wrote as a message instead, close the reply.",
+  replyUnknown: "This question cannot be checked right now. What you wrote is kept.",
   answerRefused: "The project rejected the answer. The decision may still be waiting. Check it in the project before trying again.",
   reopening: "Putting the question back…",
   reopenRefused: "The question was not put back. Check it in the project before trying again.",
@@ -136,8 +138,8 @@ const EMPTY_STATE = Object.freeze({
   pm: null,
   catalogLoaded: false, hasProjects: false, loaded: false, appliedRequest: 0, projects: [],
   settled: [], hidden: [], sent: [], sentCount: 0,
-  // The decision being answered (`id`), or the message being replied to, with
-  // what the composer needs of it (`message`).
+  // The decision being answered, or the message being replied to, with what
+  // the composer needs of it (`question` or `message`).
   pending: null, failure: null, replyTo: null,
   // The overall PM's chat, once it answers.
   all: null,
@@ -248,8 +250,9 @@ function withProjects(state, projects) {
   // It waits again, so it shows again, also when its answer was deleted here.
   const hidden = state.hidden.filter(id => !live.has(id) || settled.some(entry => entry.id === id));
   const { replyTo } = state;
-  const stands = replyTo?.message ? replyTo.message.projectKey === OVERALL_PM || projects.some(project => project.key === replyTo.message.projectKey)
-    : live.has(replyTo?.id);
+  // A question that ended keeps the reply: without it, the words meant for the
+  // question would go to the PM.
+  const stands = !replyTo?.message || replyTo.message.projectKey === OVERALL_PM || projects.some(project => project.key === replyTo.message.projectKey);
   return { ...state, projects, settled, hidden, replyTo: stands ? replyTo : null };
 }
 
@@ -489,7 +492,9 @@ function homeConversationView(state, route) {
         : count == null ? "Some decisions could not be checked."
           : count ? COPY.greeting.waiting(count) : COPY.greeting.clear;
   const replyTo = state.replyTo?.message ? { id: state.replyTo.id, ...state.replyTo.message, message: true }
-    : waiting.find(topic => topic.id === state.replyTo?.id) ?? null;
+    : state.replyTo && { id: state.replyTo.id, ...state.replyTo.question };
+  const replyProblem = !replyTo || replyTo.message || waiting.some(topic => topic.id === replyTo.id) ? ""
+    : state.projects.some(project => project.key === replyTo.projectKey && project.error) ? COPY.replyUnknown : COPY.replyClosed;
   return {
     pm: { name: COPY.pmName, role: COPY.pmRole, avatar: agentAvatar({ name: COPY.pmName }) },
     // The entries that add a project are offered while there is none.
@@ -525,7 +530,7 @@ function homeConversationView(state, route) {
       replyTo: replyTo && { id: replyTo.id, subject: replyTo.subject, projectKey: replyTo.projectKey, project: replyTo.project, message: Boolean(replyTo.message) },
       projects,
       status: pending?.fromComposer ? COPY.sending : "",
-      error: state.failure && !state.failure.topicId ? state.failure.message : "",
+      error: replyProblem || (state.failure && !state.failure.topicId ? state.failure.message : ""),
       // Counts the composer messages confirmed delivered, so the surface
       // clears exactly the draft that was sent.
       sentCount: state.sentCount,
@@ -861,7 +866,8 @@ export function createHomeConversation({
       findAnswers({ ...answers, limit: answers.limit + SHOWN_ANSWERS });
     },
     reply(id) {
-      if (decision(id)) return state.update(current => ({ ...current, replyTo: { id } }));
+      const found = decision(id);
+      if (found) return state.update(current => ({ ...current, replyTo: { id, question: { projectKey: found.project.key, project: found.project.title, subject: found.item.question } } }));
       const { topics, overall } = model.read();
       const said = topics.find(topic => topic.id === id && topic.kind === "pm-message");
       if (said) state.update(current => ({ ...current, replyTo: { id, message: {
@@ -878,7 +884,7 @@ export function createHomeConversation({
       const current = state.read();
       if (!body || current.pending) return false;
       const { replyTo } = current;
-      if (replyTo && decision(replyTo.id)) {
+      if (replyTo && !replyTo.message) {
         if (attachments.length) return false;
         return answer(replyTo.id, body, null, true);
       }

@@ -766,3 +766,26 @@ test("retrying a failed attachment sends only the files that have not arrived", 
   assert.deepEqual(uploaded, ["one.txt", "two.txt", "two.txt"]);
   assert.deepEqual(sends()[0].attachments.map(({ upload_id }) => upload_id), ["id-one.txt", "id-two.txt"]);
 });
+
+test("words for a question that ended meanwhile are kept, not sent to the PM", async () => {
+  const { app, socket, home, topics, reads, sends, answers, load } = fixture();
+  load([alpha], [project(alpha, [dNew, dOld])]);
+  const read = projects => { socket.deliver({ kind: "hub_state", hub: { app_version: "9.9.9", projects: [alpha], recent_projects: [] } });
+    socket.deliver({ kind: "home_conversation", request_id: reads().at(-1).request_id, projects }); };
+  const status = () => home().querySelector(".gwt-home__composer-status").textContent;
+  await click(topics()[0].querySelector("[data-home-reply]"));
+  assert.match(home().querySelector("[data-home-replychip]").textContent, /Approve the plan for the refresh/);
+  read([project(alpha, [], { waiting_count: null, error: "The queue is busy." })]);
+  await settle();
+  assert.match(status(), /cannot be checked right now/);
+  read([project(alpha, [dNew])]);
+  await settle();
+  assert.match(home().querySelector("[data-home-replychip]").textContent, /Approve the plan for the refresh/);
+  assert.match(status(), /no longer open/);
+  assert.equal(app.home.actions.submit("Yes, but on Monday", alpha.project_key), false);
+  assert.deepEqual([sends().length, answers().length], [0, 0]);
+  await click(home().querySelector(".gwt-home__replychip-clear"));
+  assert.equal(status(), "");
+  assert.equal(app.home.actions.submit("Yes, but on Monday", alpha.project_key), true, "sent as a message once the person says so");
+  assert.equal(sends().length, 1);
+});
