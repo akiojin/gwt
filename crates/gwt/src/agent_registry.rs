@@ -4616,6 +4616,28 @@ impl SessionMemberSnapshot {
             .unwrap_or_default()
     }
 
+    /// The most conversations that wait to be restored in one project.
+    pub(crate) fn most_waiting_seats(&self) -> usize {
+        let registry = self
+            .registry
+            .as_ref()
+            .filter(|registry| registry.phase == RegistryPhase::Active);
+        registry
+            .into_iter()
+            .flat_map(|registry| registry.project_assignments.values())
+            .map(|assignments| {
+                assignments
+                    .values()
+                    .filter(|assignment| {
+                        assignment.role == crate::agent_names::AgentAssignmentRole::Implementation
+                            && assignment.is_waiting_seat()
+                    })
+                    .count()
+            })
+            .max()
+            .unwrap_or_default()
+    }
+
     /// The icon of the member with this name, or the default one.
     pub fn avatar_of(&self, name: &str) -> crate::agent_names::AgentAvatar {
         self.registry

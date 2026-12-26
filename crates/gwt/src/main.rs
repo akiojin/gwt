@@ -12083,8 +12083,11 @@ fn main() -> std::io::Result<()> {
                         gwt::machine_agent_settings::settle_worker_count().and_then(|policy| {
                             let count = policy.worker_count.filter(|count| *count != places);
                             if let Some(count) = count {
-                                gwt::agent_names::ensure_places(count)?;
-                                places = count;
+                                // Before the first project there is no list to
+                                // hold them.
+                                if gwt::agent_names::ensure_places(count)? {
+                                    places = count;
+                                }
                             }
                             Ok(())
                         });
