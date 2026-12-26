@@ -295,7 +295,7 @@ While the gate is closed you may also run execution.adopt, execution.repair, exe
 /// the command is often not on `PATH` (Issue #8509).
 fn identity_command_shape(windows: bool, binary: Option<&str>) -> String {
     let envelope = r#"{"schema_version":1,"operation":"workspace.ensure","params":{"purpose":"<short work title>","current_focus":"<current work focus>"}}"#;
-    let mut shape = format!("Required command shape:\n  gwtd <<'JSON'\n  {envelope}\n  JSON");
+    let mut shape = format!("Required command shape:\ngwtd <<'JSON'\n{envelope}\nJSON");
     if windows {
         shape.push_str(&format!(
             "\n\nIn PowerShell, exactly this and nothing else in the same command. The same form carries every other operation; write a single quote inside the JSON as \\u0027:\n{}",
