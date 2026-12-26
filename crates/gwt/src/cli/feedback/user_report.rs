@@ -5,8 +5,8 @@
 //! with the text about to be published.
 
 use super::*;
-use gwt_core::feedback::{requires_approval, FeedbackAuthor};
-use gwt_github::client::ApiError;
+use gwt_core::feedback::{requires_approval, FeedbackAuthor, FeedbackOutcome, FeedbackStage};
+use gwt_github::{client::ApiError, IssueNumber};
 use serde::{Deserialize, Serialize};
 use std::ops::Deref;
 
@@ -34,6 +34,8 @@ pub enum BugReportRequest {
     Resend { report_id: String, digest: String },
     /// Look for a report whose arrival is unknown. Reads only.
     Check { report_id: String },
+    /// Ask what became of a report that was sent. Reads only.
+    Follow { report_id: String },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,6 +113,17 @@ pub struct BugReportSummary {
     pub reason: Option<String>,
     pub issue_number: Option<u64>,
     pub issue_url: Option<String>,
+    /// What became of it, once someone asked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<ReportOutcome>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReportOutcome {
+    #[serde(flatten)]
+    pub found: FeedbackOutcome,
+    /// Whether the gwt that runs now is that version or a newer one.
+    pub installed: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -171,6 +184,7 @@ fn answer_with<C: Deref<Target: OwnerRepositoryClient + Sized>>(
             resend(&store, root, &report_id, &digest, &connect)
         }
         BugReportRequest::Check { report_id } => check(&store, root, &report_id, &connect),
+        BugReportRequest::Follow { report_id } => follow(&store, root, &report_id, &connect),
     };
     answered.unwrap_or_else(|error| BugReportReply::Failed {
         reason: error.to_string(),
@@ -535,8 +549,104 @@ fn confirm_automatic(store: &FeedbackStore, id: &str, number: u64) -> io::Result
     store.save_auto(&record)
 }
 
+/// Whoever can write on an Issue can copy a marker, so only these count.
+fn from_the_developers(comment: &RepositoryComment) -> bool {
+    comment.author_login.as_deref().is_some_and(|author| {
+        ["akiojin", "github-actions[bot]"]
+            .iter()
+            .any(|trusted| author.eq_ignore_ascii_case(trusted))
+    })
+}
+
+/// What the developers recorded on the report: the Issue they work on, and the
+/// newest release (`scripts/release_issue_refs.py` writes it when it is out).
+fn recorded(comments: &[RepositoryComment], report: u64) -> (Option<u64>, Option<String>) {
+    let mut owner = None;
+    let mut released: Option<semver::Version> = None;
+    for comment in comments
+        .iter()
+        .filter(|comment| from_the_developers(comment))
+    {
+        let line = comment.body.lines().next().unwrap_or("").trim_end();
+        let fields = |kind: &str| {
+            line.strip_prefix(&format!("<!-- gwt-feedback-{kind}:{report}:"))?
+                .strip_suffix(" -->")
+        };
+        if let Some(number) = fields("owner").and_then(|number| number.parse().ok()) {
+            owner = Some(number);
+        } else if let Some((number, tag)) =
+            fields("release").and_then(|fields| fields.split_once(':'))
+        {
+            owner = number.parse().ok().or(owner);
+            let version = semver::Version::parse(tag.trim_start_matches('v')).ok();
+            released = released.max(version);
+        }
+    }
+    (owner, released.map(|version| version.to_string()))
+}
+
+/// Reads the report and the Issue it led to, once, because someone asked.
+fn follow<C: Deref<Target: OwnerRepositoryClient + Sized>>(
+    store: &FeedbackStore,
+    root: &Path,
+    id: &str,
+    connect: &impl Fn(&ResolutionDeadline) -> Result<C, ApiError>,
+) -> io::Result<BugReportReply> {
+    let unreadable = |error: ApiError| {
+        io::Error::other(format!(
+            "gwt could not read what became of this report: {error}"
+        ))
+    };
+    let (state, number) = match store.read_entry(id)? {
+        StoredFeedback::Manual(record) => (record.state, record.issue_number),
+        StoredFeedback::Auto(record) => (record.state, record.issue_number),
+    };
+    let Some(number) = number.filter(|_| state == FeedbackState::Sent) else {
+        return Err(io::Error::other("This report has not reached GitHub."));
+    };
+    let deadline = upstream_deadline();
+    let repository = RepositoryIdentity::gwt_upstream();
+    let client = connect(&deadline).map_err(unreadable)?;
+    let is_open = |number| {
+        client
+            .fetch_issue(&repository, IssueNumber(number), &deadline)
+            .map(|issue| issue.state == IssueState::Open)
+            .map_err(unreadable)
+    };
+    let open = is_open(number)?;
+    let comments = client
+        .list_comments(&repository, IssueNumber(number), &deadline)
+        .map_err(unreadable)?;
+    let (owner, version) = recorded(comments.items(), number);
+    let stage = match (&version, owner) {
+        (Some(_), _) => FeedbackStage::Released,
+        // The report itself can be the task, when it was added to one.
+        (None, Some(owner)) if owner != number && is_open(owner)? => FeedbackStage::Working,
+        (None, Some(owner)) if owner != number => FeedbackStage::Finished,
+        (None, _) if open => FeedbackStage::Open,
+        (None, _) => FeedbackStage::Closed,
+    };
+    store.save_outcome(
+        id,
+        FeedbackOutcome {
+            stage,
+            owner: owner.filter(|owner| *owner != number),
+            version,
+            checked_at: UtcTimestamp::now(),
+        },
+    )?;
+    Ok(finished(store, root, id))
+}
+
+/// Whether the gwt that runs now holds what went into `version`.
+fn holds(running: &str, version: &str) -> bool {
+    let parse = |version: &str| semver::Version::parse(version).ok();
+    matches!((parse(running), parse(version)), (Some(running), Some(version)) if running >= version)
+}
+
 fn history(store: &FeedbackStore, root: &Path) -> Vec<BugReportSummary> {
     let asks_first = requires_approval(root);
+    let mut outcomes = store.outcomes().unwrap_or_default();
     store
         .list(HISTORY_LIMIT)
         .unwrap_or_default()
@@ -549,6 +659,16 @@ fn history(store: &FeedbackStore, root: &Path) -> Vec<BugReportSummary> {
                 let id = record.snapshot.id();
                 summarize_automatic(reconcile_auto_status(store, &id).unwrap_or(record))
             }
+        })
+        .map(|mut summary| {
+            summary.outcome = outcomes.remove(&summary.id).map(|found| ReportOutcome {
+                installed: found
+                    .version
+                    .as_deref()
+                    .is_some_and(|version| holds(env!("CARGO_PKG_VERSION"), version)),
+                found,
+            });
+            summary
         })
         .collect()
 }
@@ -595,6 +715,7 @@ fn summarize(record: FeedbackRecord, asks_first: bool) -> BugReportSummary {
         reason: record.error,
         issue_number: record.issue_number,
         issue_url: record.issue_url,
+        outcome: None,
     }
 }
 
@@ -615,6 +736,7 @@ fn summarize_automatic(record: AutoFeedbackRecord) -> BugReportSummary {
         issue_url: record
             .issue_number
             .map(|number| format!("{UPSTREAM_ISSUES}/{number}")),
+        outcome: None,
     }
 }
 

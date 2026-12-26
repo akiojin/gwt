@@ -167,6 +167,13 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::GithubRepositorySearch { query } => {
             FrontendUserActionLog::new("github_repository_search", "project").count(query.len())
         }
+        FrontendEvent::PutUnderGit { github_name, .. } => {
+            FrontendUserActionLog::new("put_under_git", "project").mode(if github_name.is_some() {
+                "github"
+            } else {
+                "local"
+            })
+        }
         FrontendEvent::CloneProjectStart {
             url, parent_path, ..
         } => FrontendUserActionLog::new("clone_project_start", "project")
@@ -464,6 +471,16 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
             FrontendUserActionLog::new("reply_to_task_note", "workspace")
                 .target(issue_number.to_string())
         }
+        FrontendEvent::StartByHand { ask } => FrontendUserActionLog::new("start_by_hand", "launch")
+            .target(
+                ask.issue_number
+                    .map(|number| number.to_string())
+                    .unwrap_or_default(),
+            ),
+        FrontendEvent::SaveStartNote { issue_number, .. } => {
+            FrontendUserActionLog::new("save_start_note", "workspace")
+                .target(issue_number.to_string())
+        }
         FrontendEvent::ReportMergedCheck {
             issue_number,
             works,
@@ -736,6 +753,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
                 BugReportRequest::Show { .. } => "show",
                 BugReportRequest::Resend { .. } => "resend",
                 BugReportRequest::Check { .. } => "check",
+                BugReportRequest::Follow { .. } => "follow",
             })
         }
         FrontendEvent::GetHookDoctor { repair, .. } => {
@@ -749,6 +767,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
             FrontendUserActionLog::new("update_user_hooks", "settings").mode(match change {
                 gwt::user_hooks::UserHookChange::Register { .. } => "register",
                 gwt::user_hooks::UserHookChange::Remove { .. } => "remove",
+                gwt::user_hooks::UserHookChange::Switch { .. } => "switch",
             })
         }
         // The text of a memory never enters the action log.
@@ -810,6 +829,9 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::GetMachineSettings => {
             FrontendUserActionLog::new("get_machine_settings", "settings")
         }
+        FrontendEvent::LookAtProjectsFolder { .. } => {
+            FrontendUserActionLog::new("look_at_projects_folder", "settings")
+        }
         FrontendEvent::UpdateMachineSettings { .. } => {
             FrontendUserActionLog::new("update_machine_settings", "settings")
         }
@@ -845,6 +867,9 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         }
         FrontendEvent::HomePmSend { project_key, .. } => {
             FrontendUserActionLog::new("home_pm_send", "pm").target(project_key)
+        }
+        FrontendEvent::StartOverallPm { .. } => {
+            FrontendUserActionLog::new("start_overall_pm", "pm")
         }
         FrontendEvent::HomeMessageMove { message_id, .. } => {
             FrontendUserActionLog::new("home_message_move", "pm").target(message_id)
@@ -916,6 +941,15 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
                 gwt::update_settings::UpdateHours::Any => "any",
                 gwt::update_settings::UpdateHours::Night => "night",
             })
+        }
+        FrontendEvent::SetProjectBaseBranch { branch } => {
+            FrontendUserActionLog::new("set_project_base_branch", "project").mode(
+                if branch.is_some() {
+                    "chosen"
+                } else {
+                    "automatic"
+                },
+            )
         }
         FrontendEvent::SetProjectMark { mark, picture } => {
             FrontendUserActionLog::new("set_project_mark", "project").mode(if picture.is_some() {
@@ -1046,6 +1080,9 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         | FrontendEvent::LoadSessionHistory { .. }
         | FrontendEvent::LoadSessionWork { .. }
         | FrontendEvent::LoadTaskNotes { .. }
+        | FrontendEvent::LoadStartByHand { .. }
+        | FrontendEvent::LoadTaskTokens { .. }
+        | FrontendEvent::LoadStartNote { .. }
         | FrontendEvent::LoadMergedChecks { .. }
         | FrontendEvent::LoadDecisionCounts { .. }
         | FrontendEvent::LoadPmOverview { .. }
@@ -1075,10 +1112,12 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         | FrontendEvent::ClosePoolAccountLogin { .. }
         | FrontendEvent::GetProjectEnvironmentSet
         | FrontendEvent::ListProjectPictures
+        | FrontendEvent::GetProjectBaseBranch
         | FrontendEvent::SetProjectEnvironmentSet { .. }
         | FrontendEvent::GetFirstRunSetup { .. }
         | FrontendEvent::GetSetupChecks
         | FrontendEvent::InspectProject { .. }
+        | FrontendEvent::FindProjectFolders
         | FrontendEvent::PasteImage { .. }
         | FrontendEvent::PasteImageUploaded { .. }
         | FrontendEvent::AttachmentUploadFailed { .. }

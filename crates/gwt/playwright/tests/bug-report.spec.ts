@@ -42,6 +42,10 @@ async function openSheet(page: any, theme: string) {
       case "check":
         reports = reports.map(report => report.id === message.report_id ? { ...report, state: "sent", reason: null, ...upstream(9119) } : report);
         return { result: "finished", report_id: message.report_id, reports };
+      case "follow":
+        reports = reports.map(report => report.id === message.report_id
+          ? { ...report, outcome: { stage: "released", owner: 9110, version: "9.62.0", checked_at: new Date().toISOString(), installed: false } } : report);
+        return { result: "finished", report_id: message.report_id, reports };
       default: return { result: "failed", reason: `unexpected ${message.action}` };
     }
   };
@@ -120,6 +124,18 @@ test("the history separates automatic reports and checks an unknown arrival", as
   }
   await sheet.getByRole("button", { name: "Check whether it arrived" }).click();
   await expect(sheet.locator("[data-bug-notice]")).toHaveText("The report arrived as #9119.");
+  // FR-017 (AC-16): what became of a report that arrived.
+  expect(asked("follow")).toEqual([]);
+  const automatic = sheet.locator('[data-report="11111111-0000-4000-8000-000000000002"]');
+  await automatic.locator("[data-bug-follow]").click();
+  await expect(automatic.locator("[data-bug-outcome]")).toContainText("gwt 9.62.0 has a change for it. Update gwt to get it.");
+  for (const [width, height] of [[1440, 1000], [390, 844]]) {
+    await page.setViewportSize({ width, height });
+    expect(await sheet.evaluate((node: HTMLElement) => node.scrollWidth <= node.clientWidth)).toBe(true);
+    const path = info.outputPath(`bug-report-outcome-${width}.png`);
+    await page.screenshot({ path });
+    await info.attach(`bug-report-outcome-${width}`, { path, contentType: "image/png" });
+  }
   await page.keyboard.press("Escape");
   await expect(sheet).toHaveCount(0);
   expect(asked("send")).toEqual([]);

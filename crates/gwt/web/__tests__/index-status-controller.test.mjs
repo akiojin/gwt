@@ -458,6 +458,26 @@ test("a scope without an index says so, and builds, fails and finishes in place"
     'the words on screen are searched again');
 });
 
+test("while the search tools are installed the window says what goes on, and why a try failed", async t => {
+  const { controller, body, text, flush } = await indexHealthFixture(t);
+  const missing = status({ memory: { healthy: false, reason: 'missing' } });
+  controller.setIndexStatus('/repo', missing, {});
+  flush();
+  assert.match(text('[data-role="search-tools-missing"]'), /installing its search tools.*several GB of disk space/);
+  assert.match(text('.index-search-health-summary .index-panel-head'), /Installing/);
+  assert.equal(body.querySelector('[data-action="build-index"]'), null, 'a build would only wait for them');
+
+  controller.setIndexStatus('/repo', missing, { failure: 'Free some space.' });
+  flush();
+  assert.match(text('[data-role="search-tools-missing"]'), /could not be installed.*Free some space\./);
+  assert.ok(body.querySelector(`${row('memory')} [data-action="build-index"]`), 'a person can try at once');
+
+  controller.setIndexStatus('/repo', status());
+  flush();
+  assert.equal(body.querySelector('[data-role="search-tools-missing"]'), null);
+  assert.match(text('.index-search-health-summary .index-panel-head'), /All ready/);
+});
+
 test("the table by worktree shows documents and the last repair, and rebuilds every index", async t => {
   const { controller, sent, text, flush, click } = await indexHealthFixture(t);
   controller.setIndexStatus('/repo', status({ issues: { ...HEALTHY, last_repair_at: '2026-12-01T00:00:00Z' } }));

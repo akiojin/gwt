@@ -310,6 +310,16 @@ fn implicit_start_persists_actual_port_and_restart_reuses_it() {
         Some(first_port),
         "the URL handoff must happen only after the actual implicit port is persisted"
     );
+    // server-url-surface AC-006, AC-013: the start says the address on stderr,
+    // the same one as in the handoff file.
+    let expected = format!("http://127.0.0.1:{first_port}/");
+    assert_eq!(first.url, expected);
+    let stderr = first.stderr();
+    let printed: Vec<_> = stderr
+        .lines()
+        .filter_map(|line| line.strip_prefix("gwt browser URL: "))
+        .collect();
+    assert_eq!(printed, [expected.as_str()], "{stderr}");
     first.stop();
     let first_config = fixture.config_bytes();
 

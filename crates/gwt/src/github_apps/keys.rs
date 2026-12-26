@@ -6,7 +6,7 @@ pub const SERVICE: &str = "gwt.github-app";
 pub const MODEL_KEY_SERVICE: &str = "gwt.model-key";
 
 const UNAVAILABLE: &str =
-    "This computer has no credential store that gwt can use, so agents cannot have their own GitHub App here.";
+    "This computer has no credential store that gwt can use, so gwt's GitHub App cannot be used here.";
 
 pub trait SecretStore {
     fn put(&self, name: &str, secret: &str) -> Result<(), String>;

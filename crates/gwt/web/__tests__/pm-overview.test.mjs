@@ -68,6 +68,30 @@ test("the project on screen is put right below, and a limit names its time", asy
   assert.equal(conditionText({ state: "stopped" }), "Not running");
 });
 
+// settings-and-profiles FR-039.
+test("an overall PM that could not start is started again from its row", async () => {
+  const starts = createUiStateStore(null);
+  const { sent, section, text, button, answer } = page(createPmOverview, { projectKey: "a", starts, changes: () => () => {}, open: {} });
+  section.mount(document.querySelector("main"));
+  const stopped = block => ({ overall_on: true, projects: [], overall: { project_key: "o", name: "Overall PM", state: "blocked", detail: "claude ended at once", next_step: "Use Restart", block } });
+  await answer(stopped("launch_failed"));
+  assert.match(text(), /It could not start: claude ended at once\./);
+  assert.doesNotMatch(text(), /Use Restart/, "that way is a project's");
+  assert.ok(button("Start a new conversation"));
+  button("Start again").click();
+  await settle();
+  assert.deepEqual(sent.at(-1), { kind: "start_overall_pm", request_id: 1 });
+  assert.equal(button("Starting…").disabled, true);
+  starts.update(() => ({ request_id: 1, error: "Finish the project migration." }));
+  await settle();
+  assert.match(text(), /Finish the project migration\./);
+  assert.equal(sent.at(-1).kind, "load_pm_overview", "how it is now is read again");
+  await answer(stopped("registration_review"));
+  assert.equal(button("Start again"), undefined, "the earlier conversation is not taken blindly");
+  button("Start a new conversation").click();
+  assert.deepEqual(sent.at(-1), { kind: "start_overall_pm", request_id: 2, new_conversation: true });
+});
+
 const item = (id, text, more = {}) => ({ id, text, added_at: "2026-12-26T01:00:00Z", in_settings: true, ...more });
 const lists = (every = [], own = [], told = []) => ({ lists: [
   { scope: "every_project", items: every }, { scope: "overall_pm", items: told }, { scope: "project", items: own }] });

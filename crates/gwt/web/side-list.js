@@ -74,7 +74,7 @@ function projectMarks(projects) {
   return marks;
 }
 
-function projectRow(project, waiting, current, icon) {
+function projectRow(project, waiting, current, icon, errors) {
   const name = projectDisplayName(project);
   const needs = Number.isSafeInteger(waiting) && waiting > 0 && !project.disconnected ? waiting : 0;
   const [mark, note] = project.disconnected ? ["error", "Not connected"]
@@ -82,8 +82,12 @@ function projectRow(project, waiting, current, icon) {
       : project.error ? ["error", "A task has an error"]
         : project.running ? ["running", `${plural(project.running, "task")} running`] : ["", ""];
   return {
+    pm: project.pm_error && project.pm === "stopped" ? "error" : project.pm ?? null,
     key: project.project_key, name, icon, wideIcon: letters(icon).length > 1, picture: project.picture ?? null, ownIcon: Boolean(project.mark || project.picture),
     url: `${projectUrlPath(project.project_key)}?view=chat`,
+    // What keeps the project itself from working, and its tasks with an error,
+    // for the list of projects (project-list-screen FR-012).
+    trouble: project.disconnected || project.pm_error ? note : "", errors: project.disconnected ? 0 : errors,
     mark, note, running: project.running, needs, needsLabel: needs ? `${needs} waiting for you` : "",
     current: project.project_key === current,
   };
@@ -91,9 +95,10 @@ function projectRow(project, waiting, current, icon) {
 
 // Every row a page draws, from the list, the waiting decisions of each project
 // and the project the page shows.
-function sideView({ list, waiting, currentKey }) {
+function sideView({ list, waiting, currentKey, open }) {
   const marks = projectMarks(list.projects);
-  const projects = list.projects.map(project => projectRow(project, waiting[project.project_key], currentKey, marks.get(project.project_key)));
+  const errorsOf = key => list.tasks.reduce((count, task) => count + (task.project_key === key && task.state === "error"), 0);
+  const projects = list.projects.map(project => projectRow(project, waiting[project.project_key], currentKey, marks.get(project.project_key), errorsOf(project.project_key)));
   const byKey = new Map(projects.map(project => [project.key, project]));
   const rows = list.tasks
     .map(task => ({ task, order: ORDER.indexOf(task.state) }))
@@ -106,6 +111,7 @@ function sideView({ list, waiting, currentKey }) {
         issue: task.issue_number ?? null, windowId: task.window_id ?? null, title, name: task.title,
         state: task.state, stateLabel: STATES[task.state] ?? "", folded: order >= FOLDED_FROM,
         url: projectSessionUrlPath(task.project_key, { issue: task.issue_number, window: task.window_id }),
+        current: Boolean(open) && task.project_key === currentKey && (open.issue == null ? task.window_id === open.lone : task.issue_number === open.issue),
       };
     });
   const next = list.projects
@@ -116,15 +122,27 @@ function sideView({ list, waiting, currentKey }) {
     })))
     .sort((a, b) => a.position - b.position)
     .slice(0, NEXT_SHOWN);
-  const shown = rows.filter(row => !row.folded).slice(0, TASKS_SHOWN);
-  return { loaded: list.loaded, projects, tasks: shown, more: rows.filter(row => !shown.includes(row)), next, pm: list.pm };
+  // The open task is always in sight, also when it is folded or does not run.
+  const here = rows.find(row => row.current) ?? (open && list.loaded && open.issue != null && byKey.has(currentKey) ? { id: `${currentKey}:open`, projectKey: currentKey,
+    project: byKey.get(currentKey).name, icon: byKey.get(currentKey).icon, wideIcon: byKey.get(currentKey).wideIcon, picture: byKey.get(currentKey).picture,
+    issue: open.issue, windowId: null, title: [`#${open.issue}`, open.title].filter(Boolean).join(" "), name: open.title || `#${open.issue}`, state: "", stateLabel: "", folded: false,
+    url: projectSessionUrlPath(currentKey, { issue: open.issue }), current: true } : null);
+  const first = rows.filter(row => !row.folded).slice(0, TASKS_SHOWN);
+  const shown = here && !first.includes(here) ? [...first, here] : first;
+  const inState = state => rows.reduce((count, row) => count + (row.state === state), 0);
+  const [running, asking, error] = ["running", "waiting", "error"].map(inState);
+  // The numbers in the bar at the foot of a page without a project. They lead
+  // to the tasks of the project whose task presses most.
+  const counts = list.loaded ? { running, waiting: asking, error, url: rows.length ? `${projectUrlPath(rows[0].projectKey)}?view=issues` : null,
+    label: `Open Tasks. In all projects: ${running} running, ${asking} ${asking === 1 ? "needs" : "need"} you, ${plural(error, "error")}` } : null;
+  return { loaded: list.loaded, counts, projects, tasks: shown, more: rows.filter(row => !shown.includes(row)), next, pm: list.pm };
 }
 
 export function createSideList({ currentKey = null } = {}) {
   let list = { loaded: false, projects: [], tasks: [], pm: null };
-  let waiting = {};
-  const store = createUiStateStore(sideView({ list, waiting, currentKey }));
-  const draw = () => store.update(() => sideView({ list, waiting, currentKey }));
+  let waiting = {}, open = null;
+  const store = createUiStateStore(sideView({ list, waiting, currentKey, open }));
+  const draw = () => store.update(() => sideView({ list, waiting, currentKey, open }));
   return {
     store,
     receive(event) {
@@ -136,6 +154,13 @@ export function createSideList({ currentKey = null } = {}) {
     taskInWindow(windowId) {
       const { tasks, more } = store.read();
       return [...tasks, ...more].find(task => task.windowId === windowId) ?? null;
+    },
+    // The task in view on this page ({ issue, lone, title }, as task-screen.js
+    // says it), or null on another screen.
+    setOpenTask(task) {
+      if (JSON.stringify(task) === JSON.stringify(open)) return;
+      open = task;
+      draw();
     },
     // The waiting decisions by project key; a project that could not be read is null.
     setWaiting(counts) {

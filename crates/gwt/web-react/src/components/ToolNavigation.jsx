@@ -4,7 +4,7 @@ const sections = [
   ["tools", "Tools"],
 ];
 
-export function ToolNavigation({ current, actions, detail = false }) {
+export function ToolNavigation({ current, actions, attention = 0, detail = false }) {
   if (!current) return null;
   return (
     <nav className="tool-navigation" aria-label="Tool sections">
@@ -13,12 +13,12 @@ export function ToolNavigation({ current, actions, detail = false }) {
         const reason = open ? undefined : "Open a project to use this section.";
         return (
           <button type="button" key={id} data-tool-section={id}
-            aria-label={`${label} section`}
+            aria-label={`${label} section${id === "tools" && attention ? `, ${attention} need${attention === 1 ? "s" : ""} you` : ""}`}
             aria-current={id === current ? "page" : undefined}
             aria-disabled={!open || undefined}
             aria-description={reason} title={reason}
             onClick={id === current && !detail ? undefined : open}>
-            {label}
+            {label}{id === "tools" && attention ? <span className="tool-navigation__count" aria-hidden="true">{attention}</span> : null}
           </button>
         );
       })}

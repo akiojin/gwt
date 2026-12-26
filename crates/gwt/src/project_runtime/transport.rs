@@ -42,7 +42,8 @@ struct PrivateState {
 /// started with (Issue #9051).
 fn bind_agent_listener(project_key: &str) -> std::io::Result<TcpListener> {
     let ip = agent_bridge_bind_ip();
-    if let Some(port) = super::seat_takeover::agent_port_in_use(project_key) {
+    let in_use = super::seat_takeover::agent_ports_in_use(project_key);
+    if let Some(port) = in_use.own {
         match TcpListener::bind(SocketAddr::new(ip, port)) {
             Ok(listener) => return Ok(listener),
             Err(error) => {
@@ -51,7 +52,30 @@ fn bind_agent_listener(project_key: &str) -> std::io::Result<TcpListener> {
             }
         }
     }
-    TcpListener::bind(SocketAddr::new(ip, 0))
+    bind_lasting_port(ip, &in_use.other_projects)
+}
+
+/// Ports that no system hands out by itself: Linux begins at 32768, macOS and
+/// Windows at 49152.
+const LASTING_PORTS: std::ops::Range<u16> = 20_000..30_000;
+
+/// A port the next owner can get back. Between two owners nobody holds it, and
+/// one from the system's own range could go to any program in that moment.
+/// The agents that report to it would then be ended.
+fn bind_lasting_port(
+    ip: std::net::IpAddr,
+    taken: &std::collections::HashSet<u16>,
+) -> std::io::Result<TcpListener> {
+    let ports = u32::from(LASTING_PORTS.end - LASTING_PORTS.start);
+    // Every project of a person starts its own owner, so do not all begin at
+    // the same port.
+    let first = uuid::Uuid::new_v4().as_u128() % u128::from(ports);
+    (0..64)
+        .map(|step| LASTING_PORTS.start + ((first as u32 + step) % ports) as u16)
+        .filter(|port| !taken.contains(port))
+        .find_map(|port| TcpListener::bind(SocketAddr::new(ip, port)).ok())
+        // This machine may keep the whole range for something else.
+        .map_or_else(|| TcpListener::bind(SocketAddr::new(ip, 0)), Ok)
 }
 impl BoundProjectTransport {
     pub(crate) fn bind(endpoint: &gwt_core::daemon::DaemonEndpoint) -> std::io::Result<Self> {
@@ -315,6 +339,43 @@ mod tests {
     use super::*;
     use futures_util::{pin_mut, StreamExt};
     use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message as ClientMessage};
+
+    /// seat-host AC-019: agents that go on without an owner keep reporting to
+    /// this port, so the system must not give it to another program meanwhile.
+    #[test]
+    fn the_agent_port_is_not_one_the_system_hands_out() {
+        let ip = agent_bridge_bind_ip();
+        let taken = Default::default();
+        let held: Vec<_> = (0..8)
+            .map(|_| bind_lasting_port(ip, &taken).unwrap())
+            .collect();
+        for listener in held {
+            let port = listener.local_addr().unwrap().port();
+            assert!(LASTING_PORTS.contains(&port), "{port}");
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let range = std::fs::read_to_string("/proc/sys/net/ipv4/ip_local_port_range").unwrap();
+            let first: u16 = range.split_whitespace().next().unwrap().parse().unwrap();
+            assert!(LASTING_PORTS.end <= first, "the system hands out {range}");
+        }
+    }
+
+    /// seat-host AC-019: an update restarts the owner of every project at about
+    /// the same time, and the agents of one must keep their port from the rest.
+    #[test]
+    fn the_agent_port_is_not_one_another_project_waits_for() {
+        let ip = agent_bridge_bind_ip();
+        let free = LASTING_PORTS.start + 7;
+        let taken = LASTING_PORTS
+            .filter(|port| port % 32 != free % 32)
+            .collect();
+        for _ in 0..8 {
+            let listener = bind_lasting_port(ip, &taken).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            assert!(!taken.contains(&port), "{port}");
+        }
+    }
 
     #[tokio::test]
     async fn private_output_wire_negotiates_only_for_clients_that_request_it() {
