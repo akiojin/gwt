@@ -78,7 +78,10 @@ const OVERALL_COPY = {
     clear: "Send me instructions for any project from the box below. I pass them on and report the results here.",
   },
   recorded: "Received. The overall Project Manager reads it next.",
-  cancelled: "Cancelled. It was not passed on.",
+  // A PM that began on it is told to stop and to say what it did (the overall
+  // PM's record does not say who that was once a message is cancelled).
+  cancelled: passed => passed ? "Cancelled. A PM that already had it is told to stop what it started only for this, and to say what is already done."
+    : "Cancelled. It was not passed on.",
   answered: answer => `Answered: ${answer}`,
   closed: "This decision is no longer open.",
   states: {
@@ -563,15 +566,17 @@ function overallView(state) {
         lines: decisionMessageLines(item), status: answer ? OVERALL_COPY.answered(answer) : OVERALL_COPY.closed,
       } });
     } else if (message.author === "owner") {
-      const sentTo = targets(message.sent_to);
+      const sentTo = message.cancelled ? [] : targets(message.sent_to);
       entries.push({ at: message.at, topic: {
         id, kind: "message", createdAt: message.at, lines: [message.text],
         // This page's own send still has the pictures; the record keeps the names.
         attachments: state.sent.find(sent => sent.messageId === message.id)?.attachments
           ?? message.attachments?.map(({ name }, id) => ({ id, name })),
         route: { messageId: message.id, sentTo, candidates: message.cancelled ? [] : targets(message.candidates),
-          movable: !message.cancelled, cancellable: !message.cancelled && sentTo.every(target => target.state === "queued") },
-        status: message.cancelled ? OVERALL_COPY.cancelled : "",
+          movable: !message.cancelled, cancellable: !message.cancelled,
+          // Those a cancel has to reach: they may have begun.
+          passedTo: sentTo.filter(target => target.state === "delivered").map(target => target.project) },
+        status: message.cancelled ? OVERALL_COPY.cancelled(Boolean(message.sent_to?.length)) : "",
         error: state.failure?.topicId === id ? state.failure.message : "",
       } });
     } else {

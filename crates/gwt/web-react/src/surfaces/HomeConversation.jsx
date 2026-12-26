@@ -74,6 +74,11 @@ const COPY = {
   others: "Another project",
   passOn: count => (count > 1 ? `Pass on to ${count} projects` : "Pass on"),
   cancelMessage: "Cancel message",
+  cancelPassed: {
+    title: "Cancel this message?",
+    body: names => `${listOf(names)} already ${names.length > 1 ? "have" : "has"} it. ${names.length > 1 ? "Their PMs are" : "Its PM is"} told to stop what was started only for this message, and to say what is already done. What is done stays done.`,
+    keep: "Keep it",
+  },
   report: project => `Open ${project} report`,
   present: { next: "Then", ask: "Needs from you", updated: "Updated" },
 };
@@ -168,9 +173,31 @@ function ChooseProjects({ candidates, others, busy, onPass }) {
   );
 }
 
+const listOf = names => new Intl.ListFormat("en").format(names);
+
+// Taking a message back. A PM that already has it may have begun, so what that
+// does is said first; before that, one press is enough.
+function CancelMessage({ passedTo, busy, onCancel }) {
+  const [asking, setAsking] = useState(false);
+  if (!asking || !passedTo.length) {
+    return <button type="button" className="text-button" data-home-cancel disabled={busy} aria-expanded={passedTo.length ? false : undefined}
+      onClick={() => (passedTo.length ? setAsking(true) : onCancel())}>{COPY.cancelMessage}</button>;
+  }
+  return (
+    <div className="gwt-home__confirm" role="group" aria-label={COPY.cancelPassed.title} data-home-cancel-ask>
+      <b>{COPY.cancelPassed.title}</b>
+      <p>{COPY.cancelPassed.body(passedTo)}</p>
+      <div className="gwt-home__options">
+        <button type="button" className="wizard-button" autoFocus onClick={() => setAsking(false)}>{COPY.cancelPassed.keep}</button>
+        <button type="button" className="wizard-button destructive" data-home-cancel-confirm disabled={busy} onClick={() => { setAsking(false); onCancel(); }}>{COPY.cancelMessage}</button>
+      </div>
+    </div>
+  );
+}
+
 // Where the overall PM passed a message, and the one action that puts it right.
 function MessageRoute({ topic, projects, latest, busy, actions }) {
-  const { messageId, sentTo, candidates, movable, cancellable } = topic.route;
+  const { messageId, sentTo, candidates, movable, cancellable, passedTo } = topic.route;
   const move = key => actions.moveMessage(messageId, [key]);
   const others = projects.filter(project => !sentTo.some(target => target.projectKey === project.key));
   const offer = movable && sentTo.length > 0 && others.length > 0;
@@ -208,7 +235,7 @@ function MessageRoute({ topic, projects, latest, busy, actions }) {
     ) : offer ? (
       <details className="gwt-home__route-change"><summary>{COPY.change}</summary><div className="gwt-home__options">{choices}</div></details>
     ) : null}
-    {cancellable ? <button type="button" className="text-button" data-home-cancel disabled={busy} onClick={() => actions.cancelMessage(messageId)}>{COPY.cancelMessage}</button> : null}
+    {cancellable ? <CancelMessage passedTo={passedTo} busy={busy} onCancel={() => actions.cancelMessage(messageId)} /> : null}
   </>;
 }
 

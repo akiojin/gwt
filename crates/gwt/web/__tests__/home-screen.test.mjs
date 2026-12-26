@@ -167,7 +167,6 @@ test("AC-023: a message shows where it went and one action moves it", async () =
   await home.load(projects, overall([owner("5", 3, "Use the white photo", { sent_to: [sentTo(ALPHA, "Alpha", "delivered", "Winter page")] })]));
   const target = home.$(".gwt-home__route-target");
   assert.match(target.textContent, /Alpha.*Winter page.*Passed on/);
-  assert.equal(home.$("[data-home-cancel]"), null, "a message already passed on is moved, not cancelled");
   await click(home.$(`[data-home-move="${BETA}"]`));
   const [move] = home.sent("home_message_move");
   assert.deepEqual([move.message_id, move.project_keys], ["5", [BETA]]);
@@ -187,6 +186,30 @@ test("AC-023: an undecided message offers its candidates and can be cancelled", 
   home.socket.deliver({ kind: "home_message_result", request_id: cancel.request_id, message_id: "6", ok: false, error: "late" });
   await settle();
   assert.match(home.$(".gwt-home__status--error").textContent, /was not made/);
+});
+
+// FR-056.
+test("AC-056: a message that was passed on can still be cancelled, once what that does is read", async () => {
+  const home = fixture();
+  const projects = [projectView(ALPHA, "Alpha"), projectView(BETA, "Beta")];
+  const said = extra => overall([owner("5", 3, "Use the white photo", { sent_to: [sentTo(ALPHA, "Alpha"), sentTo(BETA, "Beta", "queued")], ...extra })]);
+  await home.load(projects, said());
+  await click(home.$("[data-home-cancel]"));
+  assert.equal(home.sent("home_message_cancel").length, 0);
+  assert.match(home.$("[data-home-cancel-ask]").textContent, /Alpha already has it\. Its PM is told to stop.*What is done stays done/, "Beta never had it");
+  await click(home.$("[data-home-cancel-ask] button"));
+  assert.equal(home.$("[data-home-cancel-ask]"), null);
+  await click(home.$("[data-home-cancel]"));
+  await click(home.$("[data-home-cancel-confirm]"));
+  const [cancel] = home.sent("home_message_cancel");
+  assert.equal(cancel.message_id, "5");
+  home.socket.deliver({ kind: "home_message_result", request_id: cancel.request_id, message_id: "5", ok: true, error: null });
+  await settle();
+  assert.match(home.messages()[0].textContent, /Use the white photo.*Cancelled\. A PM that already had it is told to stop/);
+  assert.equal(home.$("[data-home-cancel], [data-home-route], [data-home-move]"), null);
+  home.read({ projects, all: said({ cancelled: true }) });
+  await settle();
+  assert.equal(home.$("[data-home-route]"), null, "the record then says passed on for all of them, which is not so");
 });
 
 test("AC-036: an undecided message goes to every project chosen, also one the PM did not name", async () => {

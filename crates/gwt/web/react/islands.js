@@ -6851,6 +6851,11 @@ const COPY = {
   others: "Another project",
   passOn: (count) => count > 1 ? `Pass on to ${count} projects` : "Pass on",
   cancelMessage: "Cancel message",
+  cancelPassed: {
+    title: "Cancel this message?",
+    body: (names) => `${listOf(names)} already ${names.length > 1 ? "have" : "has"} it. ${names.length > 1 ? "Their PMs are" : "Its PM is"} told to stop what was started only for this message, and to say what is already done. What is done stays done.`,
+    keep: "Keep it"
+  },
   report: (project) => `Open ${project} report`,
   present: { next: "Then", ask: "Needs from you", updated: "Updated" }
 };
@@ -6976,8 +6981,37 @@ function ChooseProjects({ candidates, others, busy, onPass }) {
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", "data-home-pass": true, disabled: busy || !chosen.length, onClick: () => onPass(chosen), children: COPY.passOn(chosen.length) })
   ] });
 }
+const listOf = (names) => new Intl.ListFormat("en").format(names);
+function CancelMessage({ passedTo, busy, onCancel }) {
+  const [asking, setAsking] = (0, import_react.useState)(false);
+  if (!asking || !passedTo.length) {
+    return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+      "button",
+      {
+        type: "button",
+        className: "text-button",
+        "data-home-cancel": true,
+        disabled: busy,
+        "aria-expanded": passedTo.length ? false : void 0,
+        onClick: () => passedTo.length ? setAsking(true) : onCancel(),
+        children: COPY.cancelMessage
+      }
+    );
+  }
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-home__confirm", role: "group", "aria-label": COPY.cancelPassed.title, "data-home-cancel-ask": true, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: COPY.cancelPassed.title }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: COPY.cancelPassed.body(passedTo) }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-home__options", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", autoFocus: true, onClick: () => setAsking(false), children: COPY.cancelPassed.keep }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button destructive", "data-home-cancel-confirm": true, disabled: busy, onClick: () => {
+        setAsking(false);
+        onCancel();
+      }, children: COPY.cancelMessage })
+    ] })
+  ] });
+}
 function MessageRoute({ topic, projects, latest, busy, actions }) {
-  const { messageId, sentTo, candidates, movable, cancellable } = topic.route;
+  const { messageId, sentTo, candidates, movable, cancellable, passedTo } = topic.route;
   const move = (key) => actions.moveMessage(messageId, [key]);
   const others = projects.filter((project) => !sentTo.some((target) => target.projectKey === project.key));
   const offer = movable && sentTo.length > 0 && others.length > 0;
@@ -7014,7 +7048,7 @@ function MessageRoute({ topic, projects, latest, busy, actions }) {
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("summary", { children: COPY.change }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "gwt-home__options", children: choices })
     ] }) : null,
-    cancellable ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-home-cancel": true, disabled: busy, onClick: () => actions.cancelMessage(messageId), children: COPY.cancelMessage }) : null
+    cancellable ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CancelMessage, { passedTo, busy, onCancel: () => actions.cancelMessage(messageId) }) : null
   ] });
 }
 const clipboardImageTypes = /* @__PURE__ */ new Set(["image/png", "image/jpeg", "image/webp"]);

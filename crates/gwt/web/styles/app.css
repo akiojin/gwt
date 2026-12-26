@@ -7392,6 +7392,14 @@ button.gwt-home__quote:hover { color: var(--color-text); }
   text-overflow: ellipsis;
 }
 
+/* Where a file that is held over the conversation goes. */
+.gwt-home[data-files-over] .gwt-home__composer,
+.task-talk[data-files-over] .task-talk__composer {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: -2px;
+  border-radius: var(--radius-md);
+}
+
 .gwt-home__options,
 .gwt-home__guide {
   display: flex;
@@ -7871,6 +7879,22 @@ button.gwt-home__quote:hover { color: var(--color-text); }
 .gwt-home__choose small {
   margin-inline-start: var(--space-2);
 }
+
+.gwt-home__confirm {
+  display: grid;
+  gap: var(--space-1);
+  max-width: 28rem;
+  margin-top: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: var(--type-sm);
+  text-align: start;
+}
+
+.gwt-home__confirm p { margin: 0; }
 
 .gwt-home__route-target[data-state="unavailable"] {
   border-color: var(--color-state-blocked);
