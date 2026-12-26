@@ -612,7 +612,7 @@ impl Store {
     }
 
     /// Whether a session of `environment` may sign in with `account`.
-    fn runs_in(&self, account: &Account, environment: &ExecutionEnvironment) -> bool {
+    pub(crate) fn runs_in(&self, account: &Account, environment: &ExecutionEnvironment) -> bool {
         account.tool == environment.via_tool || account.id == environment.account_id
     }
 
@@ -759,12 +759,16 @@ impl Store {
             .collect()
     }
 
-    pub(crate) fn for_project(mut self, root: &Path) -> io::Result<Self> {
+    pub(crate) fn for_project(self, root: &Path) -> io::Result<Self> {
         let prefs =
             crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(root))?;
+        Ok(self.with_accounts_of(&prefs))
+    }
+
+    pub(crate) fn with_accounts_of(mut self, prefs: &crate::IssueMonitorPrefs) -> Self {
         self.accounts
             .retain(|account| prefs.uses_sign_in(&account.id));
-        Ok(self.without_accounts_off())
+        self.without_accounts_off()
     }
 
     /// What a project uses of this computer: nothing starts on the rest.
@@ -773,24 +777,44 @@ impl Store {
         used.accounts
             .retain(|account| prefs.uses_sign_in(&account.id));
         used.environments
-            .retain(|environment| prefs.uses_environment(&environment.id));
+            .retain(|environment| prefs.uses_environment(self, environment));
         used.without_accounts_off()
     }
 
-    /// Why a project cannot turn `account_id` off, if it cannot: its tool
-    /// would have no sign-in left.
-    pub fn sign_in_off_refusal(&self, account_id: &str, off: &BTreeSet<String>) -> Option<Refusal> {
-        let Some(account) = self.account(account_id) else {
-            return Some(Refusal("This sign-in is no longer registered.".into()));
+    /// The accounts a project uses, in this computer's order, also ones that
+    /// are turned off or signed out now (tools-and-accounts FR-031).
+    pub fn accounts_of_project(&self, prefs: &crate::IssueMonitorPrefs) -> Vec<String> {
+        let (_, list) = project_list(self, prefs);
+        let all = prefs.uses_same_accounts();
+        let used = |account: &Account| {
+            prefs.uses_sign_in(&account.id)
+                && (all
+                    || list.iter().any(|entry| {
+                        self.environment(&entry.environment_id)
+                            .is_some_and(|environment| self.runs_in(account, environment))
+                    }))
         };
-        let another = self.accounts.iter().any(|other| {
-            other.tool == account.tool && other.id != account_id && !off.contains(&other.id)
-        });
-        (!another).then(|| {
-            Refusal(
-                "Keep at least one sign-in on, or turn the whole environment off instead.".into(),
-            )
-        })
+        account_order(self)
+            .into_iter()
+            .filter(|id| self.account(id).is_some_and(used))
+            .collect()
+    }
+
+    /// Whether `tool` has accounts here and the project uses none of them.
+    /// It must not start on the tool's own sign-in then.
+    pub(crate) fn project_leaves_out(&self, prefs: &crate::IssueMonitorPrefs, tool: &str) -> bool {
+        let mut accounts = self
+            .accounts
+            .iter()
+            .filter(|account| {
+                account.tool == tool
+                    || self
+                        .environments
+                        .iter()
+                        .any(|item| item.via_tool == tool && item.account_id == account.id)
+            })
+            .peekable();
+        accounts.peek().is_some() && !accounts.any(|account| prefs.uses_sign_in(&account.id))
     }
 
     /// A managed account can provide credentials even when the CLI's default
@@ -1780,10 +1804,6 @@ mod tests {
         assert_eq!(used(&root), ids[1..]);
         let store = load().unwrap();
         assert_eq!(store.accounts.len(), 2, "this computer keeps both");
-        assert!(store.sign_in_off_refusal(&ids[1], &off).is_some());
-        assert!(store
-            .sign_in_off_refusal(&ids[1], &BTreeSet::new())
-            .is_none());
         // A sign-in added later is used without asking.
         mutate(|store| store.add_pool_account("codex").map(|_| ())).unwrap();
         assert_eq!(used(&root).len(), 2);

@@ -107,7 +107,7 @@ async function mount(reported, {
     error: null, saving: false, saved: false, ...extra,
   });
   const model = createUiStateStore({ ...state(), view }, { scheduleFrame: callback => { callback(); return () => {}; } });
-  const calls = { tools: [], collection: [], rendered: [], added: [], updated: [], deleted: [], pool: [], priority: [], server: [] };
+  const calls = { tools: [], collection: [], rendered: [], added: [], updated: [], deleted: [], pool: [], server: [] };
   const navigate = (name, key = null) => model.update(current => ({ ...current, view: { name, key } }));
   const root = createRoot(document.body);
   await act(async () => root.render(React.createElement(ExecutionEnvironments, {
@@ -125,7 +125,6 @@ async function mount(reported, {
     onAdd: input => calls.added.push(input),
     onUpdate: (id, change) => calls.updated.push([id, change]),
     onDelete: id => calls.deleted.push(id),
-    onSetProjectEnvironments: ids => calls.priority.push(ids),
     onAddPoolAccount: tool => calls.pool.push(["add", tool]),
     onSignInPoolAccount: id => calls.pool.push(["sign-in", id]),
     onSaveCopilotAccount: (...values) => calls.pool.push(["save-copilot", ...values]),
@@ -238,31 +237,6 @@ test("a second press at the same spot goes on with the account that just moved",
   assert.deepEqual(calls.pool.at(-1), ["move", "claude-2", 1], "later, a press is for the row it is on");
 });
 
-test("the landing view chooses the open project's environments and a page without a project has none", async () => {
-  const withProject = {
-    ...DEFAULT_DEFINITIONS,
-    project: {
-      project_root: "/p/alpha", saved: true,
-      entries: [
-        { environment_id: "codex", tool: "codex", tool_name: "Codex", name: "Codex 1" },
-        { environment_id: "claude", tool: "claude", tool_name: "Claude Code", name: "Claude Code 1" },
-      ],
-    },
-  };
-  const { document, click, button, calls } = await mount({ accounts: [] }, { definitions: withProject });
-  const list = document.querySelector('[data-environment-list="project"]');
-  assert.ok(list, "the project's choice is on the screen");
-  assert.deepEqual([...list.querySelectorAll(".project-environments__name")].map(item => item.textContent),
-    DEFAULT_DEFINITIONS.environments.map(item => item.name));
-  // It is already on the screen it would link to.
-  assert.equal(list.querySelector('[data-action="environment-manage"]'), null);
-  await click(list.querySelector('[data-environment-id="claude"] input'));
-  assert.deepEqual(calls.priority, [["codex"]]);
-
-  const hub = await mount({ accounts: [] });
-  assert.equal(hub.document.querySelector('[data-environment-list="project"]'), null);
-});
-
 test("empty and loading states are told apart", async () => {
   const empty = await mount({ accounts: [] }, { definitions: definitionsOf() });
   assert.match(empty.document.body.textContent, /No accounts yet/);
@@ -270,9 +244,8 @@ test("empty and loading states are told apart", async () => {
   assert.match(loading.document.body.textContent, /Loading accounts…/);
 });
 
-test("a row opens its detail with the usage card, its sign-in and the projects that use it", async () => {
-  const listed = definition("codex", { projects: [{ project_root: "/p/alpha", title: "alpha", priority: 2 }] });
-  const { document, model, click, button, calls, focused } = await mount({ accounts: [codex({ account_label: "work@example.test", plan: "Plus" })] }, { definitions: definitionsOf(listed) });
+test("a row opens its detail with the usage card and its sign-in", async () => {
+  const { document, model, click, button, calls, focused } = await mount({ accounts: [codex({ account_label: "work@example.test", plan: "Plus" })] }, { definitions: definitionsOf(definition("codex")) });
   assert.deepEqual(focused, [], "the first render leaves focus alone");
   await click(rowOf(document, "codex").querySelector(".gwt-env__open"));
   assert.equal(document.querySelector("h1").textContent, "OpenAI ChatGPT");
@@ -280,9 +253,25 @@ test("a row opens its detail with the usage card, its sign-in and the projects t
   assert.equal(document.querySelector("[data-usage-slot] .op-usage-card__name").textContent, "usage card for codex:codex");
   assert.ok(calls.rendered.includes("codex:codex"));
   assert.match(document.body.textContent, /Signed in · work@example\.test · Plus/);
-  assert.equal(document.querySelector("[data-used-by]").textContent, "alpha");
   await click(button("Tool update available"));
   assert.deepEqual(model.read().view, { name: "tool", key: "codex" });
+});
+
+// tools-and-accounts FR-032
+test("an account says which projects use it, and a deletion which ones it stops", async () => {
+  const projectAccounts = [
+    { id: "a", title: "alpha", same: true, accounts: ["claude", "codex"], url: "/p/a?view=settings" },
+    { id: "b", title: "beta", same: false, accounts: ["codex"], url: "/p/b?view=settings" },
+    { id: "c", title: "gamma", same: false, accounts: ["claude", "codex"], url: null },
+    { id: "d", title: "delta", same: false, accounts: ["claude"], url: null },
+  ];
+  const definitions = definitionsOf(definition("claude"), definition("codex", { delete_blocked_reason: undefined }));
+  const { document, click, button } = await mount({ accounts: [codex()] }, { definitions, view: detail("codex"), extra: { projectAccounts } });
+  assert.deepEqual([...document.querySelectorAll("[data-project]")].map(item => item.querySelector("span > span").textContent), [
+    "Same as this computer, so it is used", "Chosen, so it is used", "Chosen, so it is used", "Not chosen, so it is not used"]);
+  assert.equal(document.querySelector('[data-project="b"] a').getAttribute("href"), "/p/b?view=settings");
+  await click(button("Delete"));
+  assert.match(document.querySelector("[data-only-in]").textContent, /^beta uses only this account/);
 });
 
 test("Claude usage collection is switched from the detail", async () => {
