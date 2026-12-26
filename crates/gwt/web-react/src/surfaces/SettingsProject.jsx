@@ -108,6 +108,25 @@ const Place = ({ project, actions }) => <div data-settings-place="">
   </div>
 </div>;
 
+// What the PM of this project does now. Its own tab has the rest.
+function ProjectManager({ store, actions }) {
+  const { kind, text } = useStoreSelector(store, selectState);
+  return <SettingsRow title="Project Manager" data-project-pm={kind}
+    details={<p className="settings-status" data-kind={kind === "blocked" ? "error" : undefined}>{text || "Reading how it is…"}</p>}>
+    <SettingsButton onClick={actions.openChat}>Open chat</SettingsButton>
+    <SettingsButton onClick={() => actions.openSection("pm", true)}>{kind === "blocked" ? "Fix" : "Settings"}</SettingsButton>
+  </SettingsRow>;
+}
+
+const CloseProject = ({ project, onClose }) => <div data-settings-close-project="">
+  <h3 className="settings-card-title">Close</h3>
+  <div className="settings-card">
+    <SettingsRow title="Close this project" help="You choose what happens to the tasks that are running. Nothing is deleted, and you can open it again from Projects.">
+      <SettingsButton onClick={onClose} aria-label={`Close ${project.name}…`}>Close project…</SettingsButton>
+    </SettingsRow>
+  </div>
+</div>;
+
 // issue-monitor-autonomous-mode FR-177. Both show what the server confirmed.
 function DeliveryLimits({ limits, actions }) {
   return <>
@@ -128,13 +147,14 @@ function DeliveryLimits({ limits, actions }) {
 
 // Issue #7728: monitoring has no switch of its own. It follows the one project
 // stop and start, shared with the Hub project list.
-function HowWorkRuns({ project, state, pmPaused, reportsNote, actions, mounts }) {
+function HowWorkRuns({ active, project, state, pmPaused, pmStatus, reportsNote, actions, mounts }) {
   const { status } = state;
   const autonomy = useMemo(() => ({ status, pmPaused }), [status, pmPaused]);
   return <div data-settings-issues-controls="">
     {project.root ? null : <Help>Open a project first.</Help>}
     <h3 className="settings-card-title">How work runs</h3>
     <fieldset className="settings-card settings-project-work" aria-label="How work runs" disabled={!status}>
+      {project.root ? <ProjectManager store={pmStatus} actions={actions} /> : null}
       {mounts.autonomy ? <SettingsRow title="Run automatically" help="Tasks start in the PM's order as places open. Turned off, nothing new starts, and agents already working finish first." data-settings-launch-action="project-autonomy">
         <DrawnBy className="react-island" start={mounts.autonomy} value={autonomy} {...explainedProps(PROJECT)} />
       </SettingsRow> : null}
@@ -148,9 +168,7 @@ function HowWorkRuns({ project, state, pmPaused, reportsNote, actions, mounts })
         <SettingsButton data-action="open-work-settings" onClick={actions.openWork}>Change the limit</SettingsButton>
       </SettingsRow>
       {status?.delivery_limits ? <DeliveryLimits limits={status.delivery_limits} actions={actions} /> : null}
-      <SettingsRow title="Folders of finished tasks" help="Whether gwt cleans them up for this project. Until you choose, it does what gwt settings say.">
-        <SettingsButton data-action="open-branches" onClick={actions.openBranches}>Choose in Branches</SettingsButton>
-      </SettingsRow>
+      {project.root && mounts.cleanup ? <MountPoint mount={mounts.cleanup} active={active} /> : null}
     </fieldset>
   </div>;
 }
@@ -163,7 +181,7 @@ function EnvironmentVariables({ id, store, project, actions }) {
     <h3 className="settings-card-title">Environment variables</h3>
     <div className="settings-card">
       <SettingsRow title="Environment variable set" labelFor={id}
-        help={'Agents that start in this project get these. With "Pass nothing" they get none. The Project Manager always gets the set "default".'}
+        help={'Agents that start in this project get these. With "Pass nothing" they get none. The Project Managers get the set for this computer's own work.'}
         details={<>
           <Help data-project-environment-set-status="" role="status">{loading ? "Loading environment variable sets…" : event.error || ""}</Help>
           <Help>Sets are made and changed in <SettingsLink section="environment" actions={actions}>gwt settings</SettingsLink>.</Help>
@@ -186,7 +204,7 @@ export function SettingsProject({ windowId, active, project, reportsNote, stores
   return <>
     {project.root ? <Mark side={stores.side} store={stores.projectMark} pictures={stores.projectPictures} actions={actions} /> : null}
     {project.root ? <Place project={project} actions={actions} /> : null}
-    <HowWorkRuns project={project} state={state} pmPaused={paused} reportsNote={reportsNote} actions={actions} mounts={mounts} />
+    <HowWorkRuns active={active} project={project} state={state} pmPaused={paused} pmStatus={stores.pmStatus} reportsNote={reportsNote} actions={actions} mounts={mounts} />
     {/* What the PM of this project always follows. */}
     <MountPoint mount={mounts.standingHere} active={active && Boolean(project.root)} />
     {/* Which GitHub identity this project uses. */}
@@ -198,6 +216,7 @@ export function SettingsProject({ windowId, active, project, reportsNote, stores
       <EnvironmentVariables id={`settings-${windowId}-environment-set`} store={stores.environmentSets} project={project} actions={actions} />
       <MountPoint mount={mounts.scripts} />
       <MountPoint mount={mounts.memory} />
+      {actions.closeProject ? <CloseProject project={project} onClose={actions.closeProject} /> : null}
     </> : null}
   </>;
 }

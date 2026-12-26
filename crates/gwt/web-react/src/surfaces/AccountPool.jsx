@@ -82,21 +82,18 @@ export function CopilotSignIn({ row, saving, onSave, onDismiss }) {
 
 export function DeletionImpact({ impact }) {
   if (!impact) return null;
-  const { sessions = [], agents = [], unknown_sessions = [] } = impact;
+  const { sessions = [], unknown_sessions = [] } = impact;
+  if (!sessions.length && !unknown_sessions.length) return <p className="exec-env__hint">No task is using it.</p>;
   return (
     <dl className="exec-env__facts">
-      <div>
-        <dt>Sessions to resume after their turn</dt>
-        <dd>{sessions.length ? <ul>{sessions.map((name, index) => <li key={index}>{name}</li>)}</ul> : "None"}</dd>
-      </div>
+      {sessions.length ? <div>
+        <dt>Using it now. They go on with another account after their turn</dt>
+        <dd><ul>{sessions.map((name, index) => <li key={index}>{name}</li>)}</ul></dd>
+      </div> : null}
       {unknown_sessions.length ? <div>
-        <dt>Impact unknown</dt>
+        <dt>gwt could not tell whether these use it</dt>
         <dd><ul>{unknown_sessions.map((name, index) => <li key={index}>{name}</li>)}</ul></dd>
       </div> : null}
-      <div>
-        <dt>Agents whose priorities will change</dt>
-        <dd>{agents.length ? <ul>{agents.map((name, index) => <li key={index}>{name}</li>)}</ul> : "None"}</dd>
-      </div>
     </dl>
   );
 }
@@ -108,7 +105,7 @@ export function DeleteRow({ row, onlyIn = [], onDelete, onDismiss }) {
   return (
     <AccountDialog title={`Delete ${row.title}?`} initialFocus="[data-account-cancel]" onDismiss={onDismiss}>
       <div className="modal-body">
-        <p>{row.account ? "gwt stops using this sign-in. Environments that use the same plan are deleted too." : `The sign-in inside ${row.toolName} stays.`}</p>
+        <p>{row.account ? "gwt stops using this sign-in, in every tool that uses the same plan." : `The sign-in inside ${row.toolName} stays.`}</p>
         {listed ? <p>{`Taken off the list of ${projects.map(project => project.title).join(", ")}.`}</p> : null}
         {onlyIn.length ? <p data-only-in>{`${onlyIn.map(project => project.title).join(", ")} ${onlyIn.length > 1 ? "use" : "uses"} only this account. The Project Manager and the tasks there stop until you choose another.`}</p> : null}
         <DeletionImpact impact={row.deleteImpact} />

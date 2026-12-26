@@ -21,7 +21,7 @@ const TOPICS = Object.freeze([
   { id: "terminals", title: "When a task cannot open a terminal",
     text: "Every task runs in a terminal, and a computer has only so many. When a task says that it could not open one, close the terminals you no longer use and start the task again." },
   { id: "phone", title: "Use gwt from your phone",
-    text: "Turn on Phone connection under System in gwt settings, press “Add a phone”, and read the code with the phone. The phone then talks to this computer directly. It is still being tested." },
+    text: "Turn on Phone connection under Phone & system in gwt settings, press “Add a phone”, and read the code with the phone. The phone then talks to this computer directly. It is still being tested." },
 ]);
 
 export function createGuide({ document }) {

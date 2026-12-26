@@ -32,7 +32,7 @@ function viewOf(state) {
   return {
     ...COPY, help: HELP, path, note: state.note, error: state.error,
     editing: draft !== null, draft: draft ?? "",
-    inside: draft?.trim() ? insideOf(draft) : [],
+    inside: (draft ?? path).trim() ? insideOf(draft ?? path) : [],
     choose: choosing ? COPY.choosing : COPY.choose,
     save: saving ? COPY.saving : COPY.save,
     busy: saving || choosing || !connected,

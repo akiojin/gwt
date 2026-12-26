@@ -23,7 +23,7 @@ const GROUPS = [
       <MountPoint mount={mounts.projectManager} />
       <MountPoint mount={mounts.standingEverywhere} active={active} />
     </>],
-    ["work", "Work", SettingsWork],
+    ["work", "Tasks", SettingsWork],
     // Nothing of an environment variable is read before the tab opens.
     ["environment", "Environment variables", ({ active, project, actions, mounts }) => <>
       {project.root ? <Help>Which set a project passes to its tasks is chosen in <SettingsLink section="issues" actions={actions}>Project settings</SettingsLink>.</Help> : null}
@@ -31,13 +31,12 @@ const GROUPS = [
     </>],
     ["board", "Notifications & messages", SettingsBoard],
     ["metrics", "Measurement", SettingsMeasurement],
-    ["system", "System", SettingsSystem],
+    ["system", "Phone & system", SettingsSystem],
   ] },
   { scope: "tools", screen: "machine", label: "Agents and tools", sections: [
     // Built-in backend profiles stay apart from External CLI agents (FR-099).
     ["custom-agents", "Custom Agents", CustomAgents],
     ["agent-backends", "Agent Backends", AgentBackends],
-    ["usage", "Usage & Limits", ({ mounts }) => <MountPoint className="react-island" mount={mounts.usage} />],
   ] },
   { scope: "project", screen: "project", sections: [
     ["issues", "This project", SettingsProject],
@@ -66,6 +65,7 @@ function Heading({ screen, project, actions }) {
 // there from the start; the section that is open shows.
 export function SettingsWindow({ windowId, project, surfaceOwner, section: sections, stores, actions, ...shared }) {
   const { target, screen, focus } = useStoreSelector(sections, selectState);
+  const pm = useStoreSelector(stores.pmStatus, selectState).kind;
   const root = useRef(null), scroller = useRef(null), panel = useRef(null), tab = useRef(null);
   useControlExplanations(root, `settings-control-explanation-${windowId}`);
   useLayoutEffect(() => revealTab(tab.current), [target, focus]);
@@ -81,7 +81,8 @@ export function SettingsWindow({ windowId, project, surfaceOwner, section: secti
               {label ? <span className="settings-label">{label}</span> : null}
               {entries.map(([id, text]) => (
                 <button key={id} ref={id === target ? tab : undefined} type="button" role="tab" id={tabId(id)} className={`settings-tab${id === target ? " active" : ""}`}
-                  aria-selected={id === target} aria-controls={panelId(id)} data-settings-tab={id} onClick={() => actions.openSection(id)}>{text}</button>
+                  aria-selected={id === target} aria-controls={panelId(id)} data-settings-tab={id} onClick={() => actions.openSection(id)}>
+                  {text}{id === "pm" && pm === "blocked" ? <span className="settings-tab-mark" data-kind="error">Can&apos;t start</span> : null}</button>
               ))}
             </div>
           ))}

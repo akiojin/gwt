@@ -6,7 +6,6 @@
 // - focusWindowLocally(windowId): local z-order focus bookkeeping.
 // - activeProjectTab(): active project tab accessor.
 // - focusOrSpawnPreset(preset): focus or open a preset window.
-// - renderUsagePanel(host): the Usage & Limits section.
 // - mountEnvironmentSets(windowData, host): the environment variable sets of
 //   the Profile surface, mounted when their section opens for the first time.
 // - mountNotificationSettings(host): this computer's notifications, mounted
@@ -27,9 +26,9 @@ import { createIslandContainer, mountIsland, placeIslandContainer, removeIslandC
 import { NO_SUPPORTED_AGENTS, createSupportedAgents, supportedAgentMaintained, supportedAgentsListed } from "./supported-agents.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { AUTOMATIC_REPORTS_NOTE } from "./control-explanations.js";
-import { SETUP_REVIEW_STEPS, firstRunSetupUrlPath } from "./first-run-setup.js";
+import { firstRunSetupUrlPath } from "./first-run-setup.js";
 
-const SETUP_STEPS = SETUP_REVIEW_STEPS.map(({ step, label }) => ({ step, label, href: firstRunSetupUrlPath(step) }));
+const SETUP_URL = firstRunSetupUrlPath("welcome");
 // Links of earlier versions to a section that is part of another one now.
 const MOVED_SECTIONS = { agents: "issues", hooks: "issues" };
 
@@ -74,11 +73,18 @@ const SAVED_SYSTEM_SETTINGS = ["language", "codexTrustManagedHooks", "boardProvi
 
 export function createSettingsSurface({
   onOpenTools = () => {},
+  // What is left of each plan stands on the accounts.
+  onOpenAccounts = () => {},
+  onCloseProject = null,
+  // Where the PM of the open project is talked to.
+  onOpenProjectChat = () => {},
+  // What the PM of the open project does: { kind, text }.
+  pmStatusModel = createUiStateStore({ kind: "loading", text: "" }),
+  projectCleanup = null,
   send,
   focusWindowLocally,
   activeProjectTab,
   focusOrSpawnPreset,
-  renderUsagePanel,
   mountPmSettings,
   mountProjectsFolder,
   projectHooks = null,
@@ -176,7 +182,7 @@ export function createSettingsSurface({
   const stores = {
     system: systemSettingsModel, machine: machineSettingsModel, setup: setupChecksModel, issues: issueSettingsModel,
     update: globalUpdateModel, updateCheck: updateCheckModel, customAgents: customAgentsModel, customAgentEditor: customAgentEditorModel,
-    agentBackends: agentBackendsModel, environmentSets: projectEnvironmentSetsModel, projectManager: projectAutonomyPmModel,
+    agentBackends: agentBackendsModel, environmentSets: projectEnvironmentSetsModel, projectManager: projectAutonomyPmModel, pmStatus: pmStatusModel,
     projectMark: projectMarkModel, projectPictures: projectPicturesModel, side: sideStore,
   };
   // The open windows, by the element that holds them.
@@ -268,6 +274,11 @@ export function createSettingsSurface({
         : "Failed to check login launch status."),
       autostartStatusKind: "error",
     }));
+  }
+
+  function checkAutostart() {
+    patchSystem({ autostartChecking: true, autostartStatusMessage: "", autostartStatusKind: "" });
+    send({ kind: "get_autostart_status" });
   }
 
   function setAutostart(enabled) {
@@ -486,10 +497,7 @@ export function createSettingsSurface({
     const shouldRequestAutostartStatus = recovering || (!autostart.autostartPending
       && !autostart.autostartChecking);
     if (shouldRequestAutostartStatus) {
-      systemSettingsModel.update(state => ({ ...state, autostartChecking: true,
-        autostartStatusMessage: "", autostartStatusKind: "",
-      }));
-      send({ kind: "get_autostart_status" });
+      checkAutostart();
     }
     const customAgents = customAgentsModel.read().catalog;
     if (recovering || (!customAgents.loading && customAgents.agents.length === 0)) {
@@ -532,7 +540,6 @@ export function createSettingsSurface({
       developerMode: developerMode && (host => developerMode.mount(host)),
       phone: phoneConnection && (host => phoneConnection.mount(host)),
       ownComputers: ownComputers && (host => ownComputers.mount(host)),
-      usage: host => renderUsagePanel(host),
       // Issue #7728: one control for each window.
       autonomy: createProjectAutonomyControl && (host => {
         const control = createProjectAutonomyControl({
@@ -557,6 +564,7 @@ export function createSettingsSurface({
         send(message);
       } }) }),
       scripts: projectHooks && (host => released(projectHooks.mount(host))),
+      cleanup: projectCleanup && (host => projectCleanup.mount(host)),
       containers: projectContainers && (host => projectContainers.mount(host)),
       memory: projectMemory && (host => released(projectMemory.mount(host))),
       team: teamSettings && (host => teamSettings.mount(host, { openSharing: () => openSection(body, "board", true) })),
@@ -579,7 +587,9 @@ export function createSettingsSurface({
       openGuide: () => command("open-guide"),
       reportBug: () => command("report-bug"),
       openTerminal: () => command("spawn-shell"),
-      openBranches: () => command("open-branches"),
+      openChat: onOpenProjectChat,
+      closeProject: onCloseProject,
+      retryAutostart: checkAutostart,
       openLogs: () => focusOrSpawnPreset("logs"),
       manageTools: onOpenTools,
       copyText,
@@ -650,7 +660,7 @@ export function createSettingsSurface({
     requestSettingsSnapshots();
     opened.island = mountIsland("settings-window", container, {
       windowId: windowData.id, project, surfaceOwner, section, stores,
-      theme: getThemeManager?.(), setupSteps: SETUP_STEPS, reportsNote: AUTOMATIC_REPORTS_NOTE,
+      theme: getThemeManager?.(), setupUrl: SETUP_URL, reportsNote: AUTOMATIC_REPORTS_NOTE,
       actions: createActions(body, windowData, project), mounts: createMounts(body, windowData, project),
     });
     sectionOpened(body, opened, target);
@@ -677,6 +687,10 @@ export function createSettingsSurface({
   function openSettings({ section, target = section || "general", project_root: asked, surface_owner: owner } = {}) {
     if (target === "supported-agents") {
       onOpenTools();
+      return;
+    }
+    if (target === "usage") {
+      onOpenAccounts();
       return;
     }
     if (target === "index") {

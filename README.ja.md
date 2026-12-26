@@ -46,7 +46,7 @@ Agent workspace を materialize するために worktree を使いますが、�
   起動だけで、Launch Agent の選択は変わりません。Docker の設定が
   無いプロジェクトでは、ホストで動きます。Docker の設定があるプロジェクトでは、Settings → This project で、
   ツールごとに Docker の service と lifecycle を選べます。効くのは、Issues がそのプロジェクトで始める Docker の起動だけです。
-  速さは Settings → Work で、端末に 1 つだけ設定します。以前に実行環境へ保存したモデルは、
+  速さは Settings → Tasks で、端末に 1 つだけ設定します。以前に実行環境へ保存したモデルは、
   解除するまで、gwt が選ぶモデルの代わりに使います。効くのは、Issues がその実行環境で始める起動と、
   Launch Agent で Issue を始める起動だけです。実行環境の編集で解除できます。未配送の Issue の作業を新しいセッションで
   始めるときは、権限確認なしで動きます。権限確認の省略に対応しない
@@ -336,7 +336,7 @@ folder、Clone from a URL を案内します。
 選んだ人は、独自に Project Manager を選んでいない各プロジェクトの Project Manager に
 なります。新しいエージェントは、プロジェクトで Project Manager が最初に起動したときに
 台帳へ加わります。プロジェクトを開く手順は任意です。各ステップは **Settings →
-System → Review first-run setup** からいつでも開き直せます。
+General → Review first-run setup** からいつでも開き直せます。
 
 ヘッダーの **Projects** でプロジェクト一覧を開きます。開いているプロジェクト、
 閉じたプロジェクト、**Open a project…** を表示し、名前で検索できます。
@@ -381,10 +381,10 @@ System → Review first-run setup** からいつでも開き直せます。
   **Accounts** は登録済みのプロバイダーアカウントごとに、使用率・リセット時刻・
   制限状態を表示します。**Tools** はツール本体の導入と更新を扱います。アカウントを追加してもツールは導入されません。
 - **Settings** — **Application settings**（System、Custom Agents、
-  Agent Backends、Usage & Limits）と、開いているプロジェクトの **Project settings**
+  Agent Backends）と、開いているプロジェクトの **Project settings**
   （This project、Team）があります。
 
-Autostart は **Settings > System > Launch GWT at login** で切り替えます。
+Autostart は **Settings > Phone & system > Launch GWT at login** で切り替えます。
 有効にすると `auto-launch` crate 経由で macOS LaunchAgent / Windows HKCU
 Run registry / Linux XDG autostart を user scope に登録し、次回 OS ログイン時に
 `gwt` が tray-resident process として起動します。ブラウザは自動では開きません。
@@ -1073,13 +1073,13 @@ Work Item Knowledge Bridge は frontend から GitHub API response を直接描�
 ローカル Issue cache と semantic index を使います。
 
 エージェントの登録はありません。作業を始める時に、gwt がアカウントの順に、ツールと、枠に余裕のあるアカウントを選びます。
-**Settings → Work** には、この端末で同時に進める作業の数（全プロジェクトで 1 つ）と、Project Manager と全部の作業に共通の速さがあります。
+**Settings → Tasks** には、この端末で同時に進める作業の数（全プロジェクトで 1 つ）と、Project Manager と全部の作業に共通の速さがあります。
 続きの作業では、前のセッションのツールとアカウントを優先します。
 Docker service・shell・routing はプロジェクト固有です。
 Launch Agent は現在のフォームを使い、ツールが対応していれば権限プロンプトを省略します。Auto は tier 設定を使います。未配送の Issue の作業を新しいセッションで始めるときは、権限確認なしで動き、省略に対応しないツールでは起動を拒否します。実行中の Session と同じ会話の再開は記録済み設定を保持します。
 Issue に対する新規の Launch Agent は、**Configure and start** を選んだあと 3 段で進みます。**Issue & tool**（枠に余裕があるツールを gwt が選びます。プロジェクトのツールから自分で選ぶこともできます）、**Launch plan**（ツール・アカウント・ブランチ・実行場所・権限）、**Confirm** の順です。モデルは gwt が作業に合わせて選びます。再開、前回の設定での開始、既存ブランチを開く操作、**Open a shell** は最初の画面に残ります。Issue の無い起動は、従来の設定フォームのままです。
 前の版でエージェントを登録していた端末では、登録がなくなったことを Home で 1 回だけ知らせます。登録していた名前は履歴に残り、
-動いている作業は続きます。エージェントごとに書いた働き方の文章は **Settings → Work** で読んで写せます。新しい作業には渡しません。
+動いている作業は続きます。エージェントごとに書いた働き方の文章は **Settings → Tasks** で読んで写せます。新しい作業には渡しません。
 
 Windows の Host 起動では、Launch Agent で Command Prompt、Windows PowerShell、
 PowerShell 7 を選択できます。Docker 起動では引き続きコンテナ内のシェルを使います。
@@ -1140,7 +1140,7 @@ Monitor はキュー内の位置を維持し、**Blocked by dependency** と未�
 **How work runs** で、**Run automatically** と **Work without asking** を設定します。次に進める作業は PM が決めます。
 Issues と Settings は独立した面で、行き来しても Issue の検索・選択と設定の編集中入力を保持します。
 Auto-apply updates は **System** で設定します。
-Project settings では、同時に進める数を変えません。端末に 1 つの数で、**Settings → Work** にあります。
+Project settings では、同時に進める数を変えません。端末に 1 つの数で、**Settings → Tasks** にあります。
 新規起動には引き続き機械の安全上限を適用し、数を変えても実行中のエージェントを停止しません。
 キューに入れるのは PM か人の操作だけです。
 空のキューから新しい作業は起動せず、実行中の作業は継続します。
@@ -1693,7 +1693,7 @@ source・actor はサーバーが確定します。読めるのは限られた�
 
 Request Task は、自分の複数のマシンで共有できます。既定は無効です。空の非公開
 リポジトリ（自分だけが読める git リモートなら何でも可）を用意し、すべてのマシンの
-**Settings > System > My computers** に同じアドレスを入れます。アドレスは、答えることを
+**Settings > Phone & system > My computers** に同じアドレスを入れます。アドレスは、答えることを
 確かめてから保存します。ほかのマシン、最後の失敗の理由もここに出て、共有を止めることも
 できます。送ったものはリポジトリに残ります。`~/.gwt/config.toml` では次の設定です。
 
@@ -2501,7 +2501,7 @@ project 固有の規約を明示的に渡すには、
 - エージェント端末の一覧は、レールの **Monitor** で開きます。**Side by side** で端末を並べて見られます。端末上で稼働する Agent を1人1行で表示し、直近の出力を載せます。出すのは最後の3行で、続きは端末を開いて読みます。出力は選択・スクロールでき、端末を開きません。セッションから Work を特定できる行では、**Board** で引き継ぎ前の投稿と General を含む履歴を開けます。**Load earlier entries** で過去の投稿を、**All** でプロジェクト全体を表示します。行の背景のクリック・Enter・Space で同じネイティブ端末を開き、**Back to Works** で一覧へ戻ります。矢印で前後の Agent へ移り、Esc などのキーは端末へ渡します。
 - プロジェクトのレールの **Agent history** で、そのプロジェクトの履歴や担当予定を確認できます。エージェントの登録はありません。前に登録していた端末では、そのことを Home で 1 回だけ知らせます。
 - **Switch to next issue** は現在の作業が静止するまで待ち、エージェントが区切りのよい状態を保存・push してから、同じエージェントで選択した Issue を開始します。静止や保存を確認できなければ現在のタスクを保持します。停止前は **Cancel switch** で取り消せ、次の起動に失敗した場合は **Continue saved work** から保存済みタスクの通常の継続操作へ進めます。Host の再起動では未実行の切替要求を破棄します。
-- **Settings → Work** には **Tasks at once**（この端末で同時に進める数。全プロジェクトで共有します）と、端末が忙しい間は少なくするかどうかがあります。Project Manager と全部の作業に共通の **speed**（Normal / Fast / Fastest）もここにあり、Claude Code と Codex で効きます。プランとは別に料金がかかる速さは、そこで許可した後だけ使います。
+- **Settings → Tasks** には **Tasks at once**（この端末で同時に進める数。全プロジェクトで共有します）と、端末が忙しい間は少なくするかどうかがあります。Project Manager と全部の作業に共通の **speed**（Normal / Fast / Fastest）もここにあり、Claude Code と Codex で効きます。プランとは別に料金がかかる速さは、そこで許可した後だけ使います。
 - 要求したモデルの代わりに別のモデルが動いたときは、**Works** と **Agent history** に `opus (instead of fable)` のように両方を示します。従量のクレジットを使うかどうかの確認には gwt は答えず、端末で答えるまでそのエージェントは待ちます。
 - サイドバーの **Agent history** には、このプロジェクトのProject Manager を含む全員のセッションが、課題・実行環境・モデル・推論・結果とともに並びます。プロジェクト名と GitHub のリポジトリも示します。リポジトリを読み取れないときは、プロジェクト名だけを示します。フォルダーのリモートを変える前など、別のリポジトリで記録されたセッションの課題には **another repository** と付き、このプロジェクトの同じ番号の課題は開きません。**Past** タブも同じです。モデルと推論は、セッションの開始時に記録した値です。**Tool default** は、指定がなかったことを示します。**Execution environment** は、このプロジェクトが今そのツールに使う実行環境です。**Planned assignments** には、各エージェントが次に始める課題が割当計画のとおりに並びます。
 - 登録済みの PM は `pm.agent.add` JSON operation に `name` と `agent_id` を渡し、共有名簿にメンバーを1人追加して ID を取得できます。保存済みのメンバープロファイルを使うプロジェクトでは、`scheduler.profiles.set` でその ID を指定できます。

@@ -708,7 +708,7 @@ impl AppRuntime {
                     Self::record_pm_start_block(
                         &project_root,
                         pm_registry::PmStartBlockKind::RegistrationReview,
-                        format!("{error} Use Repair PM registration in Settings, under PM."),
+                        format!("{error} Choose the conversation again in Settings, under PM."),
                     );
                     return Vec::new();
                 }
@@ -1658,7 +1658,7 @@ impl AppRuntime {
             }
             Ok(Some(_)) => {
                 return refuse(
-                    "Use Repair PM registration in Settings, under PM, before restarting.",
+                    "Choose the conversation again in Settings, under PM, before restarting.",
                 )
             }
             Err(error) => {
@@ -1679,7 +1679,7 @@ impl AppRuntime {
                     )
                 })
             {
-                return refuse(&format!("Cannot clear PM registration: {error} Use Repair PM registration in Settings, under PM, before retrying."));
+                return refuse(&format!("Cannot clear PM registration: {error} Choose the conversation again in Settings, under PM, before retrying."));
             }
             self.sync_pm_session_cache(&project_root, None);
             if let Some(window_id) = self.live_pm_window_id(&registration.session_id) {
