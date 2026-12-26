@@ -2462,6 +2462,7 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::LoadHomeSessions { .. }
             | FrontendEvent::HomeAnswerDecision { .. }
             | FrontendEvent::HomeDeferDecision { .. }
+            | FrontendEvent::HomeReopenDecision { .. }
             | FrontendEvent::GetFirstRunSetup { .. }
             | FrontendEvent::SaveFirstRunSetup { .. }
             | FrontendEvent::GetSetupChecks
@@ -2871,6 +2872,7 @@ enum UserEvent {
         error: Option<String>,
         status: Option<Box<gwt::IssueMonitorStatusView>>,
     },
+    TaskStopComplete(Box<app_runtime::TaskStopCompletion>),
     IssueMonitorProfilesSaved(Box<app_runtime::IssueMonitorProfilesSaveCompletion>),
     /// SPEC-3431 T-093 (FR-012): a daemon inbox frame routed through the
     /// runtime so the PM wake path sees it before the broadcast.
@@ -4255,6 +4257,7 @@ mod tests {
             other_terminal_queue_count: 0,
             active_count: 0,
             drain: None,
+            task_stops: Vec::new(),
             needs_human_count: Some(0),
             max_active_agents: 1,
             total_candidates: 1,
@@ -12963,6 +12966,9 @@ fn main() -> std::io::Result<()> {
             }
             Event::UserEvent(UserEvent::ProjectForceStopComplete { project_root, client_id, revision, error, status }) => {
                 clients.dispatch(app.project_force_stop_complete_events(&project_root, client_id, revision, error, status));
+            }
+            Event::UserEvent(UserEvent::TaskStopComplete(completion)) => {
+                clients.dispatch(app.task_stop_complete_events(*completion));
             }
             Event::UserEvent(UserEvent::IssueMonitorLaneControlPrepared(prepared)) => {
                 clients.dispatch(app.issue_monitor_lane_control_prepared_events(*prepared));

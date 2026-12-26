@@ -828,6 +828,14 @@ pub enum FrontendEvent {
         decision_id: String,
         request_id: u64,
     },
+    /// Take back an own answer, or decide after all what the PM took back
+    /// (decision-queue FR-028, FR-029). Answered by `DecisionResult` with the
+    /// action `reopen`.
+    HomeReopenDecision {
+        project_key: String,
+        decision_id: String,
+        request_id: u64,
+    },
     /// Issue #7643: read the themes of this project (Issues that have
     /// sub-issues) and what was completed today, for the Themes screen.
     LoadThemes {
@@ -919,6 +927,12 @@ pub enum FrontendEvent {
     },
     /// "Decide later": keep the decision waiting at the tail of the queue.
     DeferDecision {
+        id: String,
+        request_id: u64,
+        decision_id: String,
+    },
+    /// `HomeReopenDecision` for a screen on the project's own connection.
+    ReopenDecision {
         id: String,
         request_id: u64,
         decision_id: String,
@@ -1258,6 +1272,17 @@ pub enum FrontendEvent {
     LoadTaskNotes {
         request_id: u64,
         issue_number: u64,
+    },
+    /// Stop the agents of one task, or take a stop back that still waits for
+    /// its save. The task leaves the queue unless `next` puts it in front.
+    StopTask {
+        request_id: u64,
+        issue_number: u64,
+        how: crate::issue_monitor::TaskStopHow,
+        #[serde(default)]
+        next: crate::issue_monitor::TaskStopNext,
+        #[serde(default)]
+        reason: Option<String>,
     },
     /// Resume a saved Session with `text` as the first thing its agent reads.
     ContinueSession {
@@ -4325,6 +4350,14 @@ pub enum BackendEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    /// Client-scoped reply to [`FrontendEvent::StopTask`]. Without an error the
+    /// stop was taken; `task_stops` of the status says how far it is.
+    StopTaskResult {
+        request_id: u64,
+        issue_number: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// The project's messages changed: a task on the screen reads its own again.
     TaskNotesChanged {},
     /// Client-scoped reply to [`FrontendEvent::ContinueSession`]. The text was
@@ -5781,6 +5814,7 @@ impl BackendEvent {
             BackendEvent::SessionWork { .. } => "session_work",
             BackendEvent::TaskNotes { .. } => "task_notes",
             BackendEvent::TaskNotesChanged {} => "task_notes_changed",
+            BackendEvent::StopTaskResult { .. } => "stop_task_result",
             BackendEvent::SessionContinueResult { .. } => "session_continue_result",
             BackendEvent::WorkspaceResumeAgentStarted { .. } => "workspace_resume_agent_started",
             BackendEvent::ContinueWorkOutcome { .. } => "continue_work_outcome",
