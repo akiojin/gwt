@@ -310,7 +310,7 @@ test.describe("Execution environment definitions", () => {
     await expect(settings).toContainText("reads these from its own settings file");
     // Issue #4777: where it runs is gwt's own option, whatever the tool.
     await surface(page).getByText("Advanced", { exact: true }).click();
-    await expect(surface(page).getByLabel("Runs on")).toBeEnabled();
+    await expect(surface(page).getByLabel("Windows shell")).toBeVisible();
     await page.screenshot({ path: info.outputPath("environment-read-only.png"), fullPage: true });
 
     // Once a project lists it, the confirmation names that project.
@@ -331,7 +331,7 @@ test.describe("Execution environment definitions", () => {
     expect(errors, "zero console/page errors").toEqual([]);
   });
 
-  test("runtime options of an account's own environment are saved as they change (AC-3)", async ({ page }, info) => {
+  test("where tasks run is not chosen on an account (AC-3)", async ({ page }, info) => {
     test.skip(Boolean(liveUrl), "uses the deterministic fixture backend");
     const errors = captureUsageErrors(page);
     await open(page);
@@ -343,14 +343,10 @@ test.describe("Execution environment definitions", () => {
     await expect(surface(page).getByLabel("Model")).toHaveCount(0);
     await expect(surface(page).getByRole("button", { name: "Clear saved options" })).toHaveCount(0);
     await expect(surface(page).getByRole("button", { name: "Delete", exact: true })).toBeDisabled();
-    // Issue #4777: where it runs is saved with the environment.
+    // runtime-environment-model FR-042: each project says where its tasks run.
     await expect(surface(page).getByLabel("Windows shell")).toBeDisabled();
-    await surface(page).getByLabel("Runs on").selectOption("Docker");
-    await expect(surface(page).getByLabel("Runs on")).toHaveValue("Docker");
-    await expect(surface(page).getByRole("status")).toHaveText("Saved");
-    expect(await sent(page, "update_execution_environment")).toEqual([
-      { kind: "update_execution_environment", environment_id: "claude", runtime: { model: null, skip_permissions: false, fast_mode: false, runtime_target: "Docker" } },
-    ]);
+    await expect(surface(page).getByLabel("Runs on")).toHaveCount(0);
+    await expect(surface(page)).toContainText("is chosen for each project, in its settings");
     await surface(page).getByLabel("Windows shell").scrollIntoViewIfNeeded();
     await page.screenshot({ path: info.outputPath("environment-edit.png"), fullPage: true });
 
@@ -358,7 +354,7 @@ test.describe("Execution environment definitions", () => {
     await surface(page).getByRole("button", { name: "← Accounts" }).click();
     await surface(page).getByRole("button", { name: "Details for Claude Code 1" }).click();
     await surface(page).getByText("Advanced", { exact: true }).click();
-    await expect(surface(page).getByLabel("Runs on")).toHaveValue("Docker");
+    await expect(surface(page).getByRole("button", { name: "Clear saved place" })).toHaveCount(0);
     expect(errors, "zero console/page errors").toEqual([]);
   });
 
@@ -417,6 +413,12 @@ test.describe("Execution environment definitions", () => {
     await open(page, true);
     await openSettingsTab(page, "issues");
     const settings = page.locator("[data-settings-environments]");
+    // FR-042: the services show while the project runs in Docker.
+    const place = settings.getByLabel("Runs on");
+    await place.selectOption("Host");
+    await expect(settings.getByLabel("Docker service for Codex 1")).toHaveCount(0);
+    await page.screenshot({ path: info.outputPath("project-runs-on-host.png"), fullPage: true });
+    await place.selectOption("Docker");
     const service = settings.getByLabel("Docker service for Codex 1");
     const lifecycle = settings.getByLabel("Docker lifecycle for Codex 1");
     await expect(lifecycle).toBeDisabled();
@@ -699,6 +701,7 @@ async function installProviderUsageBackend(page: any, withSettings = false, with
           },
           project: {
             project_root: "/fixture", saved: environmentState.saved, docker_services: ["app", "db"], takes_later: !environmentState.chosen,
+            runs_on: (environmentState as any).runsOn ?? "Docker",
             same: !environmentState.chosen, accounts: environmentState.chosen || environmentState.accounts.map(account => account.id),
             entries: environmentState.list.map(id => {
               const environment = environmentState.environments.find(item => item.id === id)!;
@@ -746,6 +749,9 @@ async function installProviderUsageBackend(page: any, withSettings = false, with
         case "set_project_accounts":
           environmentState.chosen = message.account_ids;
           environmentState.saved = true;
+          break;
+        case "set_project_runs_on":
+          (environmentState as any).runsOn = message.target;
           break;
         case "set_project_environment_docker":
           environmentState.docker[message.environment_id] = {

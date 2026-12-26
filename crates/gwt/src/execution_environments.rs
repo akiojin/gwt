@@ -1556,6 +1556,9 @@ pub fn candidate_as_started(
             "execution environments are unreadable; the launch candidate keeps its own options"
         ),
     }
+    if let Some(target) = prefs.runs_on {
+        profile.runtime_target = target;
+    }
     if model_is_chosen {
         hold_paid_speed(&mut profile, paid_speed_allowed);
     }
@@ -2942,6 +2945,28 @@ mod tests {
             started("own", "Host").0,
             Host,
             "the agent's own Runtime wins"
+        );
+        // FR-042: what the project chose wins over both, and is what its
+        // settings show.
+        let list = [crate::scheduler::ProjectExecutionEnvironment {
+            environment_id: "claude".into(),
+            tool: "claude".into(),
+            ..Default::default()
+        }];
+        let store = load().unwrap();
+        assert_eq!(prefs.where_tasks_run(&store, &list), Some(Docker));
+        let prefs = crate::SchedulerPrefs {
+            runs_on: Some(Host),
+            ..prefs.clone()
+        };
+        assert_eq!(prefs.where_tasks_run(&store, &list), Some(Host));
+        let candidate = serde_json::from_value(serde_json::json!({
+            "agent_id": "claude", "runtime_target": "Docker",
+        }))
+        .unwrap();
+        assert_eq!(
+            candidate_as_started(&prefs, candidate, None).runtime_target,
+            Host
         );
     }
 

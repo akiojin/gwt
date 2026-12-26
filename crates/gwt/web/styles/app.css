@@ -2497,6 +2497,8 @@ body {
 .account-choice__summary { margin-inline-start: var(--space-2); color: var(--color-text-muted); font-size: var(--type-xs); font-weight: 400; }
 .account-choice__link { padding: 0; border: 0; background: none; color: var(--color-link); font: inherit; text-decoration: underline; cursor: pointer; }
 .project-environments > .account-choice { margin-bottom: var(--space-3); }
+.project-environments > .settings-help + .settings-card-title { margin-top: var(--space-6); }
+.project-environments__choices { padding: 0; list-style: none; }
 .gwt-initial__row:has(> .account-choice) { flex-wrap: wrap; }
 .gwt-initial__row > .account-choice { flex: 1 1 100%; }
 

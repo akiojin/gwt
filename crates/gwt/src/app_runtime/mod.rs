@@ -12786,6 +12786,7 @@ impl AppRuntime {
             | FrontendEvent::UpdateExecutionEnvironment { .. }
             | FrontendEvent::DeleteExecutionEnvironment { .. }
             | FrontendEvent::SetProjectAccounts { .. }
+            | FrontendEvent::SetProjectRunsOn { .. }
             | FrontendEvent::SetProjectEnvironmentDocker { .. }
             | FrontendEvent::SetPmExecutionEnvironments { .. }
             | FrontendEvent::SetAgentExecutionEnvironments { .. }) => {
@@ -14517,6 +14518,7 @@ impl AppRuntime {
             | FrontendEvent::UpdateExecutionEnvironment { .. }
             | FrontendEvent::DeleteExecutionEnvironment { .. }
             | FrontendEvent::SetProjectAccounts { .. }
+            | FrontendEvent::SetProjectRunsOn { .. }
             | FrontendEvent::SetProjectEnvironmentDocker { .. }
             | FrontendEvent::SetPmExecutionEnvironments { .. }
             | FrontendEvent::SetAgentExecutionEnvironments { .. }) => {
