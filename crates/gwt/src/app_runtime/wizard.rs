@@ -745,11 +745,48 @@ fn capture_monitor_preflight_rejection(
         gwt::project_runtime::events::OwnerMonitorLaunchRejection {
             operation_id: uuid::Uuid::new_v4().to_string(),
             preparation_exhausted,
+            refusal: None,
             expected_delivery: Some(Box::new(delivery.clone())),
             expected_profile: prefs.effective_launch_profiles().first().cloned(),
             expected_profile_readset: None,
             expected_handoff: handoff.map(Box::new),
             expected_session: source,
+        },
+    ))
+}
+
+/// The delivery behind a launch the GUI could not prepare. An answer that
+/// waits for its Session keeps its own path.
+fn capture_monitor_preparation_refusal(
+    project_root: &Path,
+    issue_number: u64,
+    delivery_id: &str,
+    error: String,
+) -> Option<Box<gwt::project_runtime::events::OwnerMonitorLaunchRejection>> {
+    let prefs =
+        gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(project_root)).ok()?;
+    if prefs.autonomous_handoffs.iter().any(|handoff| {
+        handoff.issue_number == issue_number
+            && handoff.state == gwt::autonomous_handoff::AutonomousHandoffState::Resumed
+            && handoff.delivered_at.is_none()
+    }) {
+        return None;
+    }
+    let delivery = prefs.pending_launch_deliveries.iter().find(|delivery| {
+        delivery.issue_number == issue_number
+            && delivery.delivery_id == delivery_id
+            && delivery.materializer_id.is_none()
+    })?;
+    Some(Box::new(
+        gwt::project_runtime::events::OwnerMonitorLaunchRejection {
+            operation_id: uuid::Uuid::new_v4().to_string(),
+            preparation_exhausted: false,
+            refusal: Some(error),
+            expected_delivery: Some(Box::new(delivery.clone())),
+            expected_profile: None,
+            expected_profile_readset: None,
+            expected_handoff: None,
+            expected_session: None,
         },
     ))
 }
@@ -787,6 +824,7 @@ fn capture_monitor_answer_profile_expectation(
         gwt::project_runtime::events::OwnerMonitorLaunchRejection {
             operation_id: uuid::Uuid::new_v4().to_string(),
             preparation_exhausted: false,
+            refusal: None,
             expected_delivery: None,
             expected_profile: prefs.effective_launch_profiles().first().cloned(),
             expected_profile_readset: Some((
@@ -5148,12 +5186,63 @@ impl AppRuntime {
         ]
     }
 
-    /// Remember a failed launch and tell the operator; never report it to the
-    /// Monitor from here.
+    /// Hand a refused preparation to the owner, which records it while the
+    /// delivery is still unclaimed. If that does not work, the windowless
+    /// timeout ends the delivery as before.
+    fn report_refused_preparation(
+        &self,
+        context: super::ProjectContext,
+        issue_number: u64,
+        delivery_id: String,
+        error: String,
+    ) {
+        let supervisor = self.daemon_supervisor.clone();
+        let _ = self.blocking_tasks.try_spawn(move || {
+            let Some(rejection) = capture_monitor_preparation_refusal(
+                &context.project_root,
+                issue_number,
+                &delivery_id,
+                error,
+            ) else {
+                return;
+            };
+            let settled = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|error| error.to_string())
+                .and_then(|runtime| {
+                    runtime.block_on(async {
+                        let (client, _gui_presence) =
+                            gwt::project_runtime::client::ProjectRuntimeClient::connect_for_gui(
+                                context.project_root.clone(),
+                                supervisor,
+                            )
+                            .await?;
+                        client
+                            .command(
+                                gwt::project_runtime::events::OwnerCommand::RejectMonitorLaunch {
+                                    rejection,
+                                },
+                            )
+                            .await
+                    })
+                });
+            match settled {
+                Ok(receipt) if receipt["settled"] == true => {}
+                Ok(_) => tracing::info!(target: "gwt.launch.timing", issue_number, %delivery_id,
+                    "the refused launch already has an owner or is gone"),
+                Err(error) => tracing::warn!(target: "gwt.launch.timing", issue_number,
+                    %delivery_id, reason = %error, "Issues owner could not record a refused launch"),
+            }
+        });
+    }
+
+    /// Remember a failed launch and tell the operator; never decide it here.
     ///
     /// The owner that ran the launch holds the delivery and its cleanup, so it
     /// alone settles the failure. A report from the GUI for a redelivered
-    /// delivery would release the row while that cleanup is still open.
+    /// delivery would release the row while that cleanup is still open, so the
+    /// owner takes a refusal only for a delivery nobody claimed.
     /// When the owner's own record fails (Issue #7670), the Monitor's
     /// windowless timeout is the safety net: `expire_stale_unbound_launches`
     /// releases a delivery that has no window after 120 seconds, and since
@@ -5163,7 +5252,7 @@ impl AppRuntime {
         context: super::ProjectContext,
         request: super::DeferredSchedulerLaunch,
         error: String,
-        _failed_attempt: Option<gwt::AutonomousHandoffDeliveryAttempt>,
+        failed_attempt: Option<gwt::AutonomousHandoffDeliveryAttempt>,
     ) -> Vec<OutboundEvent> {
         let previous = self
             .scheduler_launch_failure_causes
@@ -5196,6 +5285,17 @@ impl AppRuntime {
             {
                 *message = error.clone();
             } else {
+                // A delivery that failed before had an owner, or was reported.
+                if failed_attempt.is_none()
+                    && error != super::launch::SCHEDULER_SPAWN_ADMISSION_STALE
+                {
+                    self.report_refused_preparation(
+                        context.clone(),
+                        request.issue_number,
+                        delivery_id.clone(),
+                        error.clone(),
+                    );
+                }
                 self.scheduler_launch_deliveries.insert(
                     delivery_id,
                     super::SchedulerLaunchDeliveryState::LaunchFailed {

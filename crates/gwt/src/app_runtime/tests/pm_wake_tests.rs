@@ -2484,6 +2484,46 @@ fn a_question_whose_issue_closed_wakes_the_pm_once() {
     );
 }
 
+/// A queued Issue that is gone, and a tool that is signed out, reach the PM
+/// once; one signal stands for the tool, not one per Issue.
+#[test]
+fn a_gone_issue_and_a_signed_out_tool_wake_the_pm_once() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let (repo, mut runtime, _) = pm_wake_fixture(&temp);
+    seed_quiet_standing_supervision(&repo);
+    let queued = |number| pm_wake_inbox_item(number, gwt::MonitorInboxState::Queued);
+    let mut inbox = vec![queued(41), queued(42), queued(43)];
+    assert!(runtime
+        .pm_wake_decision_at(&repo, &inbox, "2026-08-10T01:00:00Z")
+        .is_none());
+
+    inbox[0].state = gwt::MonitorInboxState::NotReady;
+    inbox[0].exclusion_reason = Some(format!(
+        "{}: Issue #41 is gone",
+        gwt::scheduler::ISSUE_ABSENT
+    ));
+    for item in &mut inbox[1..] {
+        item.error_message = Some(gwt::scheduler::provider_unauthenticated_message("codex"));
+    }
+    let wake = runtime
+        .pm_wake_decision_at(&repo, &inbox, "2026-08-10T01:01:00Z")
+        .expect("both are news");
+    assert!(wake.prompt.contains("issue_gone:41"), "{}", wake.prompt);
+    assert_eq!(
+        wake.prompt.matches("tool_sign_in:codex").count(),
+        1,
+        "{}",
+        wake.prompt
+    );
+    assert!(runtime
+        .pm_wake_decision_at(&repo, &inbox, "2026-08-10T02:00:00Z")
+        .is_none());
+}
+
 /// The scheduled read finds the closed Issue off the event loop.
 #[test]
 fn the_scheduled_read_finds_questions_whose_issue_closed() {
