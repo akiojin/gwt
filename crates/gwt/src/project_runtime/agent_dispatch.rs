@@ -3736,16 +3736,27 @@ pub(crate) struct OwnedWindowRecordCleanup {
     pub canonical_id: String,
     pub expected_session_id: Option<String>,
 }
+
+enum RetainedRow {
+    Stopped,
+    Released,
+}
+
 impl OwnedWindowRecordCleanup {
     pub(crate) fn finish(&self) -> Result<(), String> {
-        self.finish_with_retention(false)
+        self.finish_with_retention(None)
     }
 
     pub(crate) fn retain_stopped(&self) -> Result<(), String> {
-        self.finish_with_retention(true)
+        self.finish_with_retention(Some(RetainedRow::Stopped))
     }
 
-    fn finish_with_retention(&self, retain: bool) -> Result<(), String> {
+    /// Keep the row over a restart of gwt too: the seat is only without work.
+    pub(crate) fn retain_released(&self) -> Result<(), String> {
+        self.finish_with_retention(Some(RetainedRow::Released))
+    }
+
+    fn finish_with_retention(&self, retain: Option<RetainedRow>) -> Result<(), String> {
         #[cfg(any(test, feature = "test-gh-guard"))]
         if let Some(session_id) = self.expected_session_id.as_deref() {
             super::agent_frontend::run_owner_agent_cleanup_test_hook(&self.root, session_id);
@@ -3762,14 +3773,20 @@ impl OwnedWindowRecordCleanup {
         {
             return Err("window Session changed before exact row cleanup".into());
         }
-        if retain {
-            let agent = registry.window(raw).is_some_and(window_is_agent_pane);
-            registry.set_status(raw, WindowProcessStatus::Stopped);
-            if agent {
-                registry.set_persist(raw, false);
+        match retain {
+            Some(RetainedRow::Stopped) => {
+                let agent = registry.window(raw).is_some_and(window_is_agent_pane);
+                registry.set_status(raw, WindowProcessStatus::Stopped);
+                if agent {
+                    registry.set_persist(raw, false);
+                }
             }
-        } else {
-            registry.close_window(raw);
+            Some(RetainedRow::Released) => {
+                registry.set_released(raw);
+            }
+            None => {
+                registry.close_window(raw);
+            }
         }
         // Persist even if an earlier failed sync already removed the in-memory
         // row. Success ACK is only possible after this durable barrier.
@@ -3848,6 +3865,7 @@ pub(crate) fn owned_process_window_state(
         session_id: session.map(|session| session.id.clone()),
         linked_issue_number: session.and_then(|session| session.linked_issue_number),
         runtime_started_at_ms: None,
+        released: false,
         is_pm: false,
         pm_activity: None,
     })

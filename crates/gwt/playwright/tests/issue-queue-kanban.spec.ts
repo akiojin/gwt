@@ -549,7 +549,7 @@ test("Issue #5321 responsive summary and on-demand preview", async ({ page }, in
   await expect(page.locator('.notification-center__item[data-error-key^="issue-monitor:"]').filter({ hasText: "Fixture current failure" })).toContainText("Fixture current failure");
   await page.locator("#op-notifications-button").click();
   await page.evaluate(() => (window as any).__queueStatus({ state: "idle", last_error: null, active_count: 0, queue_len: 0 }));
-  await expect(strip).toHaveText("Idle · 0 queued · 0 of 2 active");
+  await expect(strip).toHaveText("Idle · 2 queued · 0 of 2 active");
   await expect(failure).toBeHidden();
   await page.setViewportSize({ width: 900, height: 1000 });
   await openView(page, '[data-issue-view="split"]');

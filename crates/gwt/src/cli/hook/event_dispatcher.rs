@@ -132,6 +132,16 @@ fn handle_with_observation(
         }
     });
     let result = result.map(|output| {
+        let waiting = (event == "PreToolUse" && super::is_resident_pm_worktree(worktree_root))
+            .then(|| {
+                run_value(event, "overall-pm-waiting", || {
+                    super::overall_pm::waiting_notice(worktree_root, current_session)
+                })
+            })
+            .flatten();
+        append_boundary_advisory(output, event, waiting)
+    });
+    let result = result.map(|output| {
         let advisory = run_value(event, "external-skill-advisory", || {
             super::external_skill_conflicts::advisory_context(event, input, worktree_root)
         });

@@ -254,11 +254,14 @@ pub(crate) fn retire_same_session_restore_placeholders(
     launched_session_id: &str,
     is_live: impl Fn(&str) -> bool,
 ) -> Result<(), String> {
-    if restore.source.id != launched_session_id {
-        return Ok(());
-    }
+    let same_session = restore.source.id == launched_session_id;
     let project_key = gwt_core::paths::project_scope_hash(root).to_string();
-    for row in &restore.placeholders {
+    for row in restore
+        .placeholders
+        .iter()
+        // The row of a released seat only stood in for this conversation.
+        .filter(|row| same_session || row.released)
+    {
         let canonical_id = format!("{project_key}::{}", row.id);
         if is_live(&canonical_id) {
             continue;

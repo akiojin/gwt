@@ -528,7 +528,7 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::project_lanes::Sight;
+    use crate::{project_lanes::Sight, project_task_list::TaskList};
 
     struct Terminal {
         temp: tempfile::TempDir,
@@ -646,10 +646,11 @@ mod tests {
     fn read(project_root: &Path, waiting: &[u64]) -> ProjectSight {
         ProjectSight {
             project_root: project_root.into(),
-            sight: Sight::Read {
+            sight: Sight::Read(TaskList {
                 enabled: true,
                 waiting: waiting.into(),
-            },
+                ..Default::default()
+            }),
         }
     }
 
@@ -726,7 +727,7 @@ mod tests {
         std::fs::remove_file(&saved).unwrap();
         let sights = lanes.projects(roots).await.unwrap();
         assert_eq!(sights[0], read(&other, &[2]));
-        assert!(matches!(sights[1].sight, Sight::Read { .. }));
+        assert!(matches!(sights[1].sight, Sight::Read(_)));
         drop((lanes, usage));
         serving.await.unwrap();
     }
