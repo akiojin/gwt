@@ -18,8 +18,8 @@ mod discussion;
 pub use discussion::{
     BoardConclusion, BoardConclusionAct, BoardDisagreement, BoardDiscussionAct,
     BoardDiscussionStore, BoardQuestion, CheckedConclusion, Closing, ConclusionCheck,
-    ConclusionState, DisagreementEnding, PersonQuestion, PersonThread, QuestionEnding,
-    DISCUSSION_INDEX_FILE_NAME, DISCUSSION_STORE_VERSION, PERSON_QUESTION_REPLIES,
+    ConclusionState, DisagreementEnding, DiscussionCall, PersonQuestion, PersonThread,
+    QuestionEnding, DISCUSSION_INDEX_FILE_NAME, DISCUSSION_STORE_VERSION, PERSON_QUESTION_REPLIES,
     STALLED_ROUND_TRIPS,
 };
 
