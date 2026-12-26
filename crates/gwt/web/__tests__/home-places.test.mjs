@@ -203,6 +203,20 @@ test("AC-037: a decision in the chat says what each answer changes and opens its
   assert.equal(home.$('[data-home-task="42"]').getAttribute("aria-label"), "Open task #42");
 });
 
+test("AC-037: in All, an answer in one's own words goes to the decision's project", async () => {
+  const home = fixture();
+  const waiting = decision("d-1", "Publish on Friday?");
+  await home.load([projectView(ALPHA, "Alpha"), projectView(BETA, "Beta", [waiting])],
+    overall([fromPm("1", 10, "", { decision: { project_key: BETA, name: "Beta", decision: waiting } })]));
+  await click(home.$("[data-home-own]"));
+  await home.type("Only the first page");
+  assert.equal(home.$("[data-home-send]").disabled, false);
+  await home.submit();
+  const [answer] = home.sent("home_answer_decision");
+  assert.deepEqual([answer.project_key, answer.decision_id, answer.answer], [BETA, "d-1", "Only the first page"]);
+  assert.equal(home.sent("home_pm_send").length, 0);
+});
+
 test("AC-025: a channel tells the overall PM's hand-over from what was written there", async () => {
   const home = fixture();
   const said = (id, minutes, author) => ({ id, role: "user", text: "Use the white photo", timestamp: at(minutes), ...(author ? { author } : {}) });
