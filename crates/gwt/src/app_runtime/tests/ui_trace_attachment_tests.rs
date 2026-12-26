@@ -1290,6 +1290,7 @@ fn app_runtime_agent_failed_ack_runs_ui_finalize_without_a_local_write() {
                 attempts: 1,
                 non_agent_attempts: 0,
                 acceptance_snapshot: None,
+                criteria_change: None,
                 review_criteria: None,
                 retry_not_before: None,
                 retry_hold_reason: None,
