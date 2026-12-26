@@ -8872,12 +8872,19 @@ fn spawn_scheduler_scan_with_deadline(
         if !cfg!(test) {
             crate::scheduler::queue_places::maintain(&scope.project_root, &mut monitor);
         }
-        scan_scheduler_with_runtime_reconciliation(
+        let project_root = scope.project_root.clone();
+        let scanned = scan_scheduler_with_runtime_reconciliation(
             scope,
             monitor,
             gui_connected,
             native_owner.as_ref(),
-        )
+        );
+        // Issue #9157: when each wait of the queue began outlives a restart.
+        if let Ok(monitor) = &scanned {
+            let now = gwt_core::timestamp::UtcTimestamp::now();
+            crate::pm_policy::waits::note(&project_root, monitor, now);
+        }
+        scanned
     })
 }
 

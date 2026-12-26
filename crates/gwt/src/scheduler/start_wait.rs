@@ -212,6 +212,16 @@ impl SchedulerState {
         self.start_waits_in(&SharedPrefs::new(), number, now)
     }
 
+    /// Every queued Issue with what holds it now.
+    pub(crate) fn queued_start_waits(&self, now: &str) -> Vec<(u64, Vec<IssueStartWait>)> {
+        let prefs = SharedPrefs::new();
+        self.inbox
+            .iter()
+            .map(|item| item.issue.number)
+            .map(|number| (number, self.start_waits_in(&prefs, number, now)))
+            .collect()
+    }
+
     /// The same reasons for the agents' status. The row's
     /// `exclusion_reason` already carries the gates' own words there.
     pub(super) fn start_wait_summaries(

@@ -646,6 +646,7 @@ fn listed_themes(state: &FakeState, wanted: IssueState) -> Vec<ThemeIssue> {
             number: *number,
             title: issue.map(|issue| issue.title.clone()).unwrap_or_default(),
             state: issue.map_or(IssueState::Open, |issue| issue.state),
+            cancelled: false,
             url: url(*number),
             in_repository: true,
         };
