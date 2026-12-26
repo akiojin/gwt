@@ -41,18 +41,6 @@ function Facts({ facts }) {
   return <dl>{facts.map(([term, text]) => [<dt key={`${term}:term`}>{term}</dt>, <dd key={`${term}:text`}>{text}</dd>])}</dl>;
 }
 
-function Tiers({ tiers, actions }) {
-  return <section className="issue-detail-tier knowledge-section" aria-label={`Tier for task #${tiers.number}`}>
-    {tiers.running && <div className="knowledge-detail-subtitle">{tiers.running}</div>}
-    <div className="knowledge-detail-subtitle">{tiers.next}</div>
-    {tiers.hint && <p className="knowledge-detail-subtitle">{tiers.hint}</p>}
-    {tiers.chips.map(chip => <Badge key={chip.key} actions={actions} badge={chip} className="knowledge-monitor-chip" />)}
-    <button type="button" className="wizard-button is-compact" data-action="raise-issue-tier" {...explainedProps({ text: tiers.reason, key: `raise-issue-tier-${tiers.number}` })}
-      aria-label={`Raise one tier for task #${tiers.number}`} disabled={tiers.disabled} onClick={actions.raiseTier}>Raise one tier</button>
-    <p className="knowledge-detail-subtitle">{tiers.reason}</p>
-  </section>;
-}
-
 const CLOSE_PREVIEW = { text: "Return to the list of tasks.", key: "close-preview" };
 
 // The head of a task's Issue, the same as on the task's conversation, which is
@@ -116,7 +104,6 @@ function Header({ view, actions }) {
       {status.pr && <span className="knowledge-row-secondary-item" data-key="pr">{status.pr}</span>}
       {status.labels.map(label => <span key={label} className="knowledge-chip">{label}</span>)}
     </div>
-    {view.tiers && <Tiers tiers={view.tiers} actions={actions} />}
     {view.queuedBy && <Provenance queuedBy={view.queuedBy} />}
     {view.priority && <>
       <div className="issue-detail-priority">{view.priority.label}</div>
@@ -226,6 +213,22 @@ function Operations({ view, actions, onPastSessions }) {
     </Operation>
   </section>;
 }
+
+// How the task runs. Its values are the PM's to change.
+const HowItRuns = ({ rows, number, actions }) => (
+  <section className="knowledge-section issue-detail-operations" aria-label={`How task #${number} runs`} data-how-it-runs="">
+    <div className="knowledge-section-title">How it runs</div>
+    <div className="issue-detail-run">{rows.map(row => <div key={row.id} className="issue-detail-operation" data-run-fact={row.id}>
+      <div className="issue-detail-operation-copy">
+        <span className="issue-detail-operation-title">{row.title}</span>
+        {row.note && <span className="issue-detail-operation-status">{row.note}</span>}
+      </div>
+      {row.value && <span className="issue-detail-operation-value">{row.value}</span>}
+    </div>)}</div>
+    <p className="issue-detail-run-note">To change this, <button type="button" className="text-button" data-action="ask-for-change" onClick={actions.askForChange}>tell the PM</button>.{" "}
+      <button type="button" className="text-button" data-action="show-results" onClick={actions.showResults}>See the results so far</button></p>
+  </section>
+);
 
 function ThemeProgress({ theme, actions }) {
   return <Progress label="Theme progress" items={[]} done={theme.done} total={theme.total}>
@@ -351,6 +354,7 @@ function Body({ view, actions }) {
     {view.closed && <p className="issue-closed-note">This issue is closed. It is shown because you opened it.</p>}
     {view.agents.length > 0 && <Agents view={view} actions={actions} />}
     {view.pullRequest && <PullRequest view={view} />}
+    {view.run && <HowItRuns rows={view.run} number={view.number} actions={actions} />}
     <Operations view={view} actions={actions} onPastSessions={() => goToSection(related.current)} />
     {view.loading && <div className="knowledge-detail-empty">Loading detail</div>}
     {view.theme && <ThemeProgress theme={view.theme} actions={actions} />}

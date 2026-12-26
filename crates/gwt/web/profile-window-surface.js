@@ -95,7 +95,7 @@ function groupRows(snapshot, draft) {
   };
 }
 
-export function createProfileWindowSurface({ send, focusWindowLocally, sendWindowFocus }) {
+export function createProfileWindowSurface({ send, confirm, focusWindowLocally, sendWindowFocus }) {
   const profileModel = createUiStateStore({});
   const replyModel = createUiStateStore(null);
   const islands = new Map();
@@ -246,11 +246,11 @@ export function createProfileWindowSurface({ send, focusWindowLocally, sendWindo
     send(message);
   }
 
-  function deleteProfile(windowId, name) {
+  async function deleteProfile(windowId, name) {
     const set = readProfileState(windowId).snapshot?.profiles?.find(profile => profile.name === name);
     const known = set?.assigned_projects || [], others = (set?.assigned_project_count || 0) - known.length;
     const users = known.length ? ` (${known.join(", ")}${others > 0 ? ` and ${others} more` : ""})` : "";
-    if (!window.confirm(`Delete the "${name}" environment variable set? Projects that use it${users} will have no set assigned.`)) {
+    if (!await confirm(`Delete "${name}"?\nProjects that use it${users} will have no set assigned. Its values are gone too.`, { title: "Delete this set", action: "Delete" })) {
       return;
     }
     if (name === readProfileState(windowId).selectedProfile) clearSaveTimer(windowId);

@@ -63,6 +63,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         isStrongContinueWorkSuccess,
         launchTimeoutNotice,
       } from "/launch-pending-controller.js";
+      import { createConfirmSheet } from "/confirm-sheet.js";
       import { createConnectionOverlay } from "/connection-overlay.js";
       import { createChatNotices, noticeMark } from "/chat-notices.js";
       // Issue #3365 — render-key exception safety + degradation visibility.
@@ -243,6 +244,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       const routeProjectKey = parseFrontendRoute(window.location.pathname).projectKey;
       // Issue #7740: the shared header's destinations. A later slice adds a
       // screen by adding its row to /app-chrome.js and its handler here.
+      const confirmSheet = createConfirmSheet({ document });
       const footerInfo = createFooterInfo({ document,
         onVersion: () => releaseNotesWindow.open(versionState.latest || versionState.current || null) });
       const appChrome = createAppChrome({
@@ -1038,7 +1040,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       const { receive: applyUiTraceReceiveEvent, ...uiTraceWiring } = createUiTraceWiring({
         profiler: uiTraceProfiler,
         send,
-        alert: (message) => window.alert(message),
+        alert: message => alertsToasts.push({ id: "ui-trace", level: "info", title: "UI trace", message, dismissible: true, timeoutMs: 0 }),
         log: (message) => console.info(message),
       });
       const traceUi = uiTraceWiring.traceUi;
@@ -1065,8 +1067,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         document,
         send,
         setVersionState,
-        confirmUpdate: (version) =>
-          window.confirm(`Apply update to v${version} now?\n\ngwt will restart automatically.`),
         openReleaseNotes: (version) => releaseNotesWindow.open(version || null),
         onStagedChange: () => releaseNotesWindow.refreshStaged(),
         findTask: windowId => appChrome.taskInWindow(windowId),
@@ -2155,7 +2155,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           oldHubSocket?.close();
           window.location.assign("/");
         },
-        onError: (message) => window.alert(message),
+        onError: message => alertsToasts.push({ id: "close-project", level: "error", title: "Project not closed", message, dismissible: true, timeoutMs: 0 }),
       });
       placeIslandContainer(closeProjectController.modal, document.body);
       document.getElementById("close-project-button")?.addEventListener("click", () => closeProjectController.request(routeProjectKey));
@@ -3610,6 +3610,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         mountProfileWindow,
         applyProfileReceiveEvent,
       } = createProfileWindowSurface({
+        confirm: confirmSheet.ask,
         send,
         focusWindowLocally,
         sendWindowFocus: (id) => socketTransport.send({ kind: "focus_window", id }),
@@ -3695,6 +3696,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         taskStates,
         refreshVisibleKnowledgeWindows,
       } = createKnowledgeKanbanSurface({
+        confirm: confirmSheet.ask,
         send,
         parentThemeForIssue: number => projectThemes.parentTheme(number),
         finishedWork, startNoteModel,
@@ -3705,6 +3707,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         openWindow: id => openAgentWindow(id),
         openLoneAgent: id => openTask({ windowId: id }),
         agentModel: id => worksTelemetryModel.read().by_window?.[id]?.model,
+        agentAccount: id => worksTelemetryModel.read().by_window?.[id]?.environment,
+        toolName: id => AGENT_ROLE_LABELS[normalizedAgentRoleKey(id)],
         // One press opens the task itself once someone worked on it.
         openTask: (issue, { probe = false, terminal = false } = {}) => {
           if (!taskScreen?.has(issue)) return false;
@@ -3970,6 +3974,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       });
 
       const workspaceOverviewSurface = createIssueOtherSurface({
+        confirm: confirmSheet.ask,
         onChanged: (windowId) => renderKnowledgeBridge(windowId),
         activeWorkspace,
         agentStatusLabel,
@@ -4054,7 +4059,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         onOpenAccounts: () => openExecutionEnvironments(),
         onOpenTerminal: windowId => requestWindowFrame(windowId),
         onNavigateProject: projectKey => window.location.assign(projectUrlPath(projectKey)),
-        confirm: (message) => window.confirm(message),
+        confirm: confirmSheet.ask,
       });
       pmSettingsPanel.bindEntryPoints({ document });
       windowCatalogModel.subscribeFrame(({ catalog }) => {
@@ -4401,7 +4406,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         envs: () => openExecutionEnvironments(),
       };
       const projectHooks = createProjectHooks({ send, projectRoot: () => activeProjectTab()?.project_root,
-        confirm: message => window.confirm(message) });
+        confirm: confirmSheet.ask });
       const projectMemory = createProjectMemory({ send, projectRoot: () => activeProjectTab()?.project_root,
         openTask: issue => openTask({ issue }) });
       const developerModeReplyModel = createUiStateStore(null);
@@ -4452,6 +4457,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         supportedAgents,
         customAgentsModel,
       } = createSettingsSurface({
+        confirm: confirmSheet.ask,
         onOpenTools: toolActions.tools,
         send,
         focusWindowLocally,

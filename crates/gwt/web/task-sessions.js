@@ -69,6 +69,28 @@ function factsOf({ measured = {}, record, member, branch, sessionId, startedAt, 
     ["Session", sessionId]].filter(([, value]) => value);
 }
 
+// How a task runs, and who decided it: "How it runs" of its details. Only the
+// Project Manager changes it, so nothing here is a control.
+const REASONINGS = { low: "Low", standard: "Standard", high: "High", max: "Highest" };
+const DECIDERS = { pm: "The PM decided it", person: "You decided it" };
+export function howItRuns(work, { open = false, agents = [], toolName, formatTime = value => ({ text: value }) } = {}) {
+  if (!work || !(open || work.decided_by)) return null;
+  const at = work.decided_at ? ` ${formatTime(work.decided_at).text}` : "";
+  const decided = `${DECIDERS[work.decided_by] ?? "It was decided"}${at && ` · ${at.trim()}`}`;
+  const tool = work.tool && (toolName?.(work.tool) || work.tool);
+  const running = agents.filter(agent => agent.account);
+  return [
+    { id: "kind", title: "Kind", value: KINDS[work.kind] ?? "Not decided", note: work.kind ? "" : "The PM decides it before the task starts." },
+    { id: "level", title: "Level", value: LEVELS[work.level] ?? "Not decided",
+      note: work.level_decided ? decided : "The first level of this kind of task. The PM raises it when the work is returned." },
+    { id: "reasoning", title: "Reasoning", value: REASONINGS[work.reasoning] ?? starting(work.reasoning),
+      note: work.reasoning_decided ? decided : "Decided by the kind of task." },
+    ...(running.length ? running.map(agent => ({ id: `account:${agent.id}`, title: running.length > 1 ? `Account (${agent.name})` : "Account", value: agent.account, note: "" }))
+      : open ? [{ id: "account", title: "Account", value: "", note: tool ? `The PM picked ${tool}. At its limit, gwt uses another one.`
+        : "gwt picks the one with room when the task starts." }] : []),
+  ];
+}
+
 // Verification and hook states that need nobody's attention.
 const QUIET_CHECKS = new Set(["", "fresh", "fresh_with_quarantine", "missing_record", "running", "not_evaluated"]);
 const QUIET_HOOKS = new Set(["", "ready", "self_healed", "waiting_for_first_hook_event"]);

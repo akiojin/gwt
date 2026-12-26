@@ -927,7 +927,7 @@ function agentView(agent, agentStatusLabel) {
     meta: said(agent.display_name, agent.status_category && agentStatusLabel?.(agent.status_category), agent.branch) };
 }
 
-export function createIssueOtherSurface({ activeWorkspace, agentStatusLabel, getActiveWorkProjection, openWorkspaceCleanup, send, windowMap,
+export function createIssueOtherSurface({ confirm, activeWorkspace, agentStatusLabel, getActiveWorkProjection, openWorkspaceCleanup, send, windowMap,
   focusLogMessage, launchPending, continueWork, onChanged }) {
   // One list for each Issues window: what is selected in it, and its island.
   const windows = new Map();
@@ -966,9 +966,9 @@ export function createIssueOtherSurface({ activeWorkspace, agentStatusLabel, get
       cleanUpReady() { openWorkspaceCleanup?.(entry.items.filter(item => item.cleanup_candidate).map(item => item.cleanup_candidate), windowId); },
       focusLogMessage: focusLogMessage ? ref => focusLogMessage(ref) : null,
       proceed(workId) { if (!isPending(`continue:${workId}`) && continueWork?.(workId)) renderWindows(); },
-      close(workId, closeKind) {
+      async close(workId, closeKind) {
         // Discarded work cannot be continued, so a stray press must not decide it.
-        if (closeKind === "discarded" && !window.confirm("Discard this work? It cannot be continued afterwards.")) return;
+        if (closeKind === "discarded" && !await confirm("Discard this work? It cannot be continued afterwards.", { title: "Discard this work", action: "Discard" })) return;
         send({ kind: "close_work", work_id: workId, close_kind: closeKind });
       },
       resume(sessionId, conversation) {

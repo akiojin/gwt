@@ -346,7 +346,7 @@ pub use scheduler::{
     AutonomousHandoffResumption, AutonomousIssueRecord, AutonomousPendingQuestion, AutonomousPhase,
     AutonomousReviewDispatch, AutonomousSteeringRequest, AutonomousWaitDeclaration,
     AutonomousWaitInvalidation, AutonomousWaitOutcome, DeliveringExit, EligibilityDecision,
-    IssueReadinessFailure, IssueStartGate, IssueWorkSettings, IssueWorkSettingsChange,
+    IssueReadinessFailure, IssueStartGate, IssueWorkSettings, IssueWorkSettingsChange, IssueWorkView,
     IssueWorkSettingsRecord, LaunchProfileSelection, LaunchProfileSkip, MergedIssueDelivery,
     MergedIssueSettlement, MergedIssueSettlementAction, MonitorInboxState, NeedsHumanKind,
     PendingSchedulerEffect, ProjectCrew, ProjectCrewMember, ProjectEnvironmentChoice,

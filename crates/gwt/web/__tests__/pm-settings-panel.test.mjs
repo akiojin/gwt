@@ -546,10 +546,11 @@ test("FR-132: u64 status and edits stay exact beyond JavaScript's safe integer r
   ]);
 });
 
-test("FR-026: Restart は confirm を通ったときだけ restart_pm_agent を送る", () => {
+test("FR-026: Restart は confirm を通ったときだけ restart_pm_agent を送る", async () => {
   const declined = fixture({ confirmAnswer: false });
   declined.panel.applyStatus(RUNNING_STATUS);
   required(declined.document, '[data-role="pm-restart"]').click();
+  await new Promise(setImmediate);
   assert.equal(declined.confirmed.length, 1, "確認は必ず出す");
   assert.equal(
     declined.sent.some((event) => event.kind === "restart_pm_agent"),
@@ -561,14 +562,16 @@ test("FR-026: Restart は confirm を通ったときだけ restart_pm_agent を�
   const accepted = fixture({ confirmAnswer: true });
   accepted.panel.applyStatus(RUNNING_STATUS);
   required(accepted.document, '[data-role="pm-restart"]').click();
+  await new Promise(setImmediate);
   assert.deepEqual(accepted.sent.at(-1), { kind: "restart_pm_agent" });
   const fresh = required(accepted.document, '[data-role="pm-restart-new"]');
   fresh.click();
+  await new Promise(setImmediate);
   assert.match(accepted.confirmed.at(-1), /history is not carried over/i);
   assert.deepEqual(accepted.sent.at(-1), { kind: "restart_pm_agent", new_conversation: true });
 });
 
-test("Issue #7542: a failed PM launch is shown as not running and keeps Restart available", () => {
+test("Issue #7542: a failed PM launch is shown as not running and keeps Restart available", async () => {
   const { document, panel, sent } = fixture();
   const block = { kind: "launch_failed", permanent: false, restart_clears_it: true, reason: "the launch was refused", required_operation: "Press Restart Project Manager in Settings.", observed_at: "2026-11-17T10:00:00Z" };
   panel.applyStatus({ ...RUNNING_STATUS, is_running: false, running_agent_id: null, start_block: block });
@@ -580,6 +583,7 @@ test("Issue #7542: a failed PM launch is shown as not running and keeps Restart 
   const restart = required(document, '[data-role="pm-restart"]');
   assert.equal(restart.disabled, false);
   restart.click();
+  await new Promise(setImmediate);
   assert.deepEqual(sent.at(-1), { kind: "restart_pm_agent" });
 
   panel.applyStatus({ ...RUNNING_STATUS, is_running: false, start_block: { ...block, kind: "migration_pending", permanent: true, restart_clears_it: false } });
@@ -591,6 +595,7 @@ test("Issue #7542: a failed PM launch is shown as not running and keeps Restart 
   assert.equal(restart.disabled, true);
   assert.equal(fresh.disabled, false);
   fresh.click();
+  await new Promise(setImmediate);
   assert.deepEqual(sent.at(-1), { kind: "restart_pm_agent", new_conversation: true });
 });
 
@@ -820,6 +825,7 @@ test("#8920: PM repair distinguishes matching prefixes and only sends the origin
   assert.equal(register.getAttribute("aria-description"), null);
   assert.equal(required(view, ".pm-repair-options details code").textContent, ids[1]);
   register.click();
+  await new Promise(setImmediate);
   assert.ok(confirmed.at(-1).includes(labels[1]) && !confirmed.at(-1).includes(ids[1]));
   assert.equal(sent.at(-1).session_id, ids[1]);
 });

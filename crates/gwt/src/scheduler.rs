@@ -115,7 +115,7 @@ pub(crate) use tiers::record_work_done_landing;
 use tiers::RetiredTiers;
 pub use work_settings::{
     first_level, first_reasoning, IssueWorkSettings, IssueWorkSettingsChange,
-    IssueWorkSettingsRecord, WorkSettingsAuthor,
+    IssueWorkSettingsRecord, IssueWorkView, WorkSettingsAuthor,
 };
 mod environments;
 mod project_crew;

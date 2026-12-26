@@ -268,7 +268,7 @@ test("update_state renders one reusable update CTA", () => {
 // test is dropped because the new modal flow always sends apply_update_start;
 // see the dedicated phase19 tests below for the modal-driven cancel path.
 test("update CTA click sends apply_update_start and shows applying state with modal", () => {
-  const fixture = createFixture({ confirmResult: true });
+  const fixture = createFixture();
   const controller = createUpdateCtaController(fixture.options);
   controller.showAvailable("9.23.0");
 
@@ -283,7 +283,7 @@ test("update CTA click sends apply_update_start and shows applying state with mo
 });
 
 test("duplicate update_state does not reset an applying CTA", () => {
-  const fixture = createFixture({ confirmResult: true });
+  const fixture = createFixture();
   const controller = createUpdateCtaController(fixture.options);
   controller.handleUpdateState({
     state: "available",
@@ -305,7 +305,7 @@ test("duplicate update_state does not reset an applying CTA", () => {
 });
 
 test("update_apply_error reuses the same CTA and allows retry", () => {
-  const fixture = createFixture({ confirmResult: true });
+  const fixture = createFixture();
   const controller = createUpdateCtaController(fixture.options);
   controller.showAvailable("9.23.0");
   fixture.document.getElementById("update-cta").click();
@@ -394,7 +394,6 @@ test("update CTA dismiss hides available state without applying", () => {
   fixture.document.querySelector("[data-update-cta-dismiss]").click();
 
   assert.equal(fixture.document.getElementById("update-cta"), null);
-  assert.equal(fixture.confirmCalls.length, 0);
   assert.deepEqual(fixture.sent, []);
 });
 
@@ -419,7 +418,7 @@ test("dismissed update CTA reappears on the next update_state", () => {
 });
 
 test("update CTA dismiss hides error state without retrying", () => {
-  const fixture = createFixture({ confirmResult: true });
+  const fixture = createFixture();
   const controller = createUpdateCtaController(fixture.options);
   controller.showAvailable("9.23.0");
   fixture.document.getElementById("update-cta").click();
@@ -512,7 +511,6 @@ test("update CTA shell mounts in the shared notice host", () => {
   const controller = createUpdateCtaController({
     document,
     send: (m) => sent.push(m),
-    confirmUpdate: () => true,
     setVersionState: () => {},
   });
   controller.showAvailable("9.50.0");
@@ -525,18 +523,16 @@ test("update CTA shell mounts in the shared notice host", () => {
   );
 });
 
-function createFixture({ confirmResult = true, now, scheduleFrame = callback => { callback(); return () => {}; } } = {}) {
+function createFixture({ now, scheduleFrame = callback => { callback(); return () => {}; } } = {}) {
   const { document } = parseHTML(
     '<!doctype html><html><body><div id="operator-notice-stack"></div></body></html>',
   );
   globalThis.window = document.defaultView;
   const sent = [];
-  const confirmCalls = [];
   const versionUpdates = [];
   return {
     document,
     sent,
-    confirmCalls,
     versionUpdates,
     options: {
       document,
@@ -544,10 +540,6 @@ function createFixture({ confirmResult = true, now, scheduleFrame = callback => 
       ...(now ? { now } : {}),
       send(message) {
         sent.push(message);
-      },
-      confirmUpdate(version) {
-        confirmCalls.push(version);
-        return confirmResult;
       },
       setVersionState(current, latest) {
         versionUpdates.push({ current, latest });
@@ -577,11 +569,6 @@ test("phase19: click no longer uses window.confirm and instead opens #update-mod
 
   fixture.document.getElementById("update-cta").click();
 
-  assert.equal(
-    fixture.confirmCalls.length,
-    0,
-    "window.confirm must not be called; the modal replaces it",
-  );
   const modal = fixture.document.getElementById("update-modal");
   assert.ok(modal, "expected #update-modal to be rendered after click");
   assert.equal(modal.dataset.state, "downloading");
@@ -900,11 +887,6 @@ test("issue #5646: Restart now previews typed impact and requires an explicit co
   modal.querySelector("[data-update-modal-confirm-restart]").click();
   modal.querySelector("[data-update-modal-confirm-restart]").click();
   assert.equal(fixture.sent.filter((event) => event.kind === "apply_update_restart_now").length, 1);
-  assert.equal(
-    fixture.confirmCalls.length,
-    0,
-    "Restart now must not gate behind window.confirm",
-  );
 });
 
 test("agents in a seat host are announced as continuing, and only real losses ask to wait", () => {

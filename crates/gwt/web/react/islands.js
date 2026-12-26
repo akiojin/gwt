@@ -3136,6 +3136,7 @@ var import_RegistrationNotice = require("src/surfaces/RegistrationNotice.jsx");
 var import_ProjectsFolder = require("src/surfaces/ProjectsFolder.jsx");
 var import_OpenProject = require("src/surfaces/OpenProject.jsx");
 var import_FirstRunSetup = require("src/surfaces/FirstRunSetup.jsx");
+var import_ConfirmSheet = require("src/surfaces/ConfirmSheet.jsx");
 var import_CloseProjectModal = require("src/surfaces/CloseProjectModal.jsx");
 var import_ProjectAutonomy = require("src/surfaces/ProjectAutonomy.jsx");
 var import_ProjectAutonomy2 = require("src/surfaces/ProjectAutonomy.jsx");
@@ -3226,7 +3227,8 @@ const islands = Object.freeze({
   "project-clone-modal": import_ProjectCloneModal.ProjectCloneModal,
   "migration-modal": import_MigrationModal.MigrationModal,
   "launch-wizard": import_LaunchWizard.LaunchWizard,
-  "close-project-modal": import_CloseProjectModal.CloseProjectModal
+  "close-project-modal": import_CloseProjectModal.CloseProjectModal,
+  "confirm-sheet": import_ConfirmSheet.ConfirmSheet
 });
 function mountIsland(name, container, props) {
   const Component = islands[name];
@@ -5346,6 +5348,51 @@ function CloseProjectModal({ store, onCancel, onConfirm, onReconcile, onRetry })
           ] })
         ] })
       ] })
+    }
+  );
+}
+});
+
+define("src/surfaces/ConfirmSheet.jsx", (module, require) => {
+var ConfirmSheet_exports = {};
+__export(ConfirmSheet_exports, {
+  ConfirmSheet: () => ConfirmSheet
+});
+module.exports = __toCommonJS(ConfirmSheet_exports);
+var import_jsx_runtime = require("react/jsx-runtime");
+var import_useFocusTrap = require("src/hosts/useFocusTrap.js");
+var import_useStoreSelector = require("src/store/useStoreSelector.js");
+const selectState = (state) => state;
+function ConfirmSheet({ store, onAnswer }) {
+  const asked = (0, import_useStoreSelector.useStoreSelector)(store, selectState);
+  const dialog = (0, import_useFocusTrap.useFocusTrap)(asked);
+  const no = () => onAnswer(false);
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+    "div",
+    {
+      className: `modal-backdrop confirm-sheet${asked ? " open" : ""}`,
+      "aria-hidden": asked ? void 0 : "true",
+      onClick: (event) => {
+        if (event.target === event.currentTarget) no();
+      },
+      onKeyDown: (event) => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          no();
+        }
+      },
+      children: asked ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "modal-shell", role: "alertdialog", "aria-modal": "true", "aria-labelledby": "confirm-sheet-title", "aria-describedby": "confirm-sheet-text", tabIndex: -1, ref: dialog, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "modal-header", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { id: "confirm-sheet-title", children: asked.title }) }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "modal-body", id: "confirm-sheet-text", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: asked.question }),
+          asked.details.map((line) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "confirm-sheet__detail", children: line }, line))
+        ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "modal-footer", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", "data-confirm": "no", onClick: no, children: "Cancel" }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: `wizard-button ${asked.danger ? "destructive" : "primary"}`, "data-confirm": "yes", onClick: () => onAnswer(true), children: asked.action })
+        ] })
+      ] }) : null
     }
   );
 }
@@ -8303,28 +8350,6 @@ function ActionBand({ view, onRun }) {
 function Facts({ facts }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dl", { children: facts.map(([term, text]) => [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: term }, `${term}:term`), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dd", { children: text }, `${term}:text`)]) });
 }
-function Tiers({ tiers, actions }) {
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "issue-detail-tier knowledge-section", "aria-label": `Tier for task #${tiers.number}`, children: [
-    tiers.running && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "knowledge-detail-subtitle", children: tiers.running }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "knowledge-detail-subtitle", children: tiers.next }),
-    tiers.hint && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "knowledge-detail-subtitle", children: tiers.hint }),
-    tiers.chips.map((chip) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Badge, { actions, badge: chip, className: "knowledge-monitor-chip" }, chip.key)),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
-      "button",
-      {
-        type: "button",
-        className: "wizard-button is-compact",
-        "data-action": "raise-issue-tier",
-        ...(0, import_explained.explainedProps)({ text: tiers.reason, key: `raise-issue-tier-${tiers.number}` }),
-        "aria-label": `Raise one tier for task #${tiers.number}`,
-        disabled: tiers.disabled,
-        onClick: actions.raiseTier,
-        children: "Raise one tier"
-      }
-    ),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "knowledge-detail-subtitle", children: tiers.reason })
-  ] });
-}
 const CLOSE_PREVIEW = { text: "Return to the list of tasks.", key: "close-preview" };
 function Tabs({ begun, actions }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { className: "task-talk__head issue-detail-tabs", children: [
@@ -8393,7 +8418,6 @@ function Header({ view, actions }) {
       status.pr && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "knowledge-row-secondary-item", "data-key": "pr", children: status.pr }),
       status.labels.map((label) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "knowledge-chip", children: label }, label))
     ] }),
-    view.tiers && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Tiers, { tiers: view.tiers, actions }),
     view.queuedBy && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Provenance, { queuedBy: view.queuedBy }),
     view.priority && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "issue-detail-priority", children: view.priority.label }),
@@ -8508,6 +8532,23 @@ function Operations({ view, actions, onPastSessions }) {
     ] })
   ] });
 }
+const HowItRuns = ({ rows, number, actions }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "knowledge-section issue-detail-operations", "aria-label": `How task #${number} runs`, "data-how-it-runs": "", children: [
+  /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "knowledge-section-title", children: "How it runs" }),
+  /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "issue-detail-run", children: rows.map((row) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "issue-detail-operation", "data-run-fact": row.id, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "issue-detail-operation-copy", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "issue-detail-operation-title", children: row.title }),
+      row.note && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "issue-detail-operation-status", children: row.note })
+    ] }),
+    row.value && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "issue-detail-operation-value", children: row.value })
+  ] }, row.id)) }),
+  /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "issue-detail-run-note", children: [
+    "To change this, ",
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-action": "ask-for-change", onClick: actions.askForChange, children: "tell the PM" }),
+    ".",
+    " ",
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-action": "show-results", onClick: actions.showResults, children: "See the results so far" })
+  ] })
+] });
 function ThemeProgress({ theme, actions }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Progress, { label: "Theme progress", items: [], done: theme.done, total: theme.total, children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "issue-detail-theme", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CompactButton, { action: "open-theme", "aria-label": `Open the theme ${theme.title}`, onClick: () => actions.openTheme(theme.number), children: theme.title }),
@@ -8691,6 +8732,7 @@ function Body({ view, actions }) {
     view.closed && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "issue-closed-note", children: "This issue is closed. It is shown because you opened it." }),
     view.agents.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Agents, { view, actions }),
     view.pullRequest && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PullRequest, { view }),
+    view.run && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(HowItRuns, { rows: view.run, number: view.number, actions }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Operations, { view, actions, onPastSessions: () => (0, import_focus.goToSection)(related.current) }),
     view.loading && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "knowledge-detail-empty", children: "Loading detail" }),
     view.theme && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ThemeProgress, { theme: view.theme, actions }),

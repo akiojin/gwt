@@ -72,6 +72,7 @@ import { RegistrationNotice } from "../surfaces/RegistrationNotice.jsx";
 import { ProjectsFolder } from "../surfaces/ProjectsFolder.jsx";
 import { OpenProject } from "../surfaces/OpenProject.jsx";
 import { FirstRunSetup } from "../surfaces/FirstRunSetup.jsx";
+import { ConfirmSheet } from "../surfaces/ConfirmSheet.jsx";
 import { CloseProjectModal } from "../surfaces/CloseProjectModal.jsx";
 import { ProjectAutonomy } from "../surfaces/ProjectAutonomy.jsx";
 export { projectAutonomyState } from "../surfaces/ProjectAutonomy.jsx";
@@ -164,6 +165,7 @@ const islands = Object.freeze({
   "migration-modal": MigrationModal,
   "launch-wizard": LaunchWizard,
   "close-project-modal": CloseProjectModal,
+  "confirm-sheet": ConfirmSheet,
 });
 
 export function mountIsland(name, container, props) {

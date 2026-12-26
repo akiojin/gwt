@@ -1522,8 +1522,9 @@ test("Issue #4783: Related Work closes only an exact backend-approved child Work
         close_blocked_reason: "live_agent" },
     ],
   }] };
+  let discard = false;
   const { body, surface, load, sent } = await makeFixture({
-    getActiveWorkProjection: () => projection,
+    getActiveWorkProjection: () => projection, confirm: async () => discard,
   });
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));
   surface.applyKnowledgeReceiveEvent({ kind: "knowledge_entries", id: "win-1", knowledge_kind: "issue",
@@ -1541,12 +1542,12 @@ test("Issue #4783: Related Work closes only an exact backend-approved child Work
   const buttons = card => [...card.querySelectorAll(".workspace-detail-work-actions button")];
   assert.deepEqual(buttons(cards[0]).map(button => button.textContent), ["Done", "Discard"]);
   buttons(cards[0])[0].click();
-  let discard = false;
-  window.confirm = () => discard;
   buttons(cards[0])[1].click();
+  await new Promise(setImmediate);
   assert.equal(sent.filter(message => message.close_kind === "discarded").length, 0, "Discard asks first");
   discard = true;
   buttons(cards[0])[1].click();
+  await new Promise(setImmediate);
   assert.deepEqual(sent.filter(message => message.kind === "close_work"), [
     { kind: "close_work", work_id: "orphan-work", close_kind: "done" },
     { kind: "close_work", work_id: "orphan-work", close_kind: "discarded" },
