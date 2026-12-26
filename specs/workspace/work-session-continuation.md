@@ -3,7 +3,7 @@ id: work-session-continuation
 title: Workspace / Start Work — Work・Session・投影・継続の内部モデル
 area: workspace
 version: 7
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
@@ -1902,7 +1902,7 @@ Acceptance scenarios:
 
 - **FR-385**: 過去の home 側 event log（`~/.gwt/projects/<hash>/project-state/work-events.jsonl` 等）からの一括 backfill は行わない。過去作業の参照は branch / PR 履歴を正とする。
 
-- **FR-386**: Workspace 一覧の各カードに PR 状態（Open/Merged/Closed）と base branch への merge 済み判定を自動表示しなければならない。merged の Workspace は「Done 相当」の列/グループに表示する。PR が取り込まれたことを gwt が確かめ、その後に続きの作業が無い時は、その作業を完了と記録する（#5041 の Amendment と同じ。2026-12-26、#8153）。調べた結果は、次に調べ終わるまで残し、担当のフックが届いただけでは捨てない。担当が作業を始めた時と終えた時に、Git だけで調べ直す（2026-12-25、#8153）。
+- **FR-386**: Workspace 一覧の各カードに PR 状態（Open/Merged/Closed）と base branch への merge 済み判定を自動表示しなければならない。merged の Workspace は「Done 相当」の列/グループに表示する。PR が取り込まれたことを gwt が確かめ、その後に続きの作業が無い時は、その作業を完了と記録する（2026-12-26、#8153）。記録するのは、取り込みを届ける操作が、PR の先端に今の HEAD が入っていて未コミットの変更が無いと確かめた時だけで、`pr.current` のような読むだけの操作では記録しない（条件の正本は #5041 の Amendment）。調べた結果は、次に調べ終わるまで残し、担当のフックが届いただけでは捨てない。担当が作業を始めた時と終えた時に、Git だけで調べ直す（2026-12-25、#8153）。
 
 - **FR-392**（2026-06-10 ユーザー検証指摘）: 統合サーフェスのユーザー向け表記は「Workspace」を正としなければならない。サイドバー QUICK の「Work」ラベルを「Workspace」へ変更し、3 層モデル（Workspace = 場 / Work = launch / Session = 会話）の用語と一致させる。
 
@@ -1924,7 +1924,7 @@ Acceptance scenarios:
 
 - **FR-403**（2026-06-10 ユーザー指示）: Workspace 一覧は更新日時の降順で並べなければならない。並べ替えキーは `max(record の updated_at, 表示 agents の updated_at)` とし、最近活動した branch（live agent を含む）が常に上位に来る。
 
-- **FR-391**: branch / PR が base へ merge 済みで、その merge 時刻以降に新しい Work event も branch への新規 commit も無い Workspace は、「完了済み（Done 相当）」として自動分類しなければならない。PR の取り込みを確かめた作業は、FR-386 のとおり完了と記録する。Git だけで取り込み済みと分かった作業は、表示の分類だけを変え、記録はしない。merge 後に新しい Work event または branch 更新が検出された場合は完了分類を解除し Active/Paused の判定へ戻す。
+- **FR-391**: branch / PR が base へ merge 済みで、その merge 時刻以降に新しい Work event も branch への新規 commit も無い Workspace は、「完了済み（Done 相当）」として自動分類しなければならない。PR の取り込みを確かめた作業は、FR-386 のとおり完了と記録する。Git だけで取り込み済みと分かった作業は、表示の分類だけを変え、記録はしない。merge 後に新しい Work event または branch 更新が検出された場合は、表示だけの完了分類を解除し Active/Paused の判定へ戻す。完了と記録した作業は branch の更新だけでは戻らず、開き直すか、続きの作業で書く。
 
 ### 2026-06-15 Update: Workspace cleanup live-agent guard follow-up (US-78)
 
@@ -3631,3 +3631,4 @@ Acceptance scenarios:
 - v5 r1（2026-12-25、#8153）：意味変更。FR-386 に、調べた結果を残す期間と、調べ直す時を加えた。
 - v6 r1（2026-12-26、#8153）：意味変更。FR-387 に、開いた後にも取り込む時と、AI の要約を頼み直さないことを加えた。
 - v7 r1（2026-12-26、#8153）：意味変更。FR-386、FR-391、SC-262 を、PR の取り込みを完了と記録する今の動きと #5041 に合わせた。Git だけで分かった時は、これまでどおり表示だけにする。
+- v7 r2（2026-12-27、#8153）：FR-386、FR-391 に、完了と記録する条件（#5041）と、記録した完了は branch の更新だけでは戻らないことを書いた。動きは変えていない。

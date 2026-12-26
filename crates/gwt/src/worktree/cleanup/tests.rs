@@ -248,6 +248,42 @@ fn removes_the_worktree_of_a_completed_task_and_keeps_its_records() {
     .contains(&gwt_core::work_events_intake::RetiredWorktreeSource::whole_worktree(&canonical)));
 }
 
+/// settings-and-profiles FR-045: the settings keep a completed task's branch,
+/// and an unreadable file, which may name any branch, keeps them all.
+#[test]
+fn the_settings_keep_the_worktree_of_a_completed_task() {
+    let fixture = Fixture::new();
+    fixture.save_closures(vec![record(1, CLOSED), record(2, CLOSED)]);
+    let kept = fixture.worktree(1);
+    let other = fixture.worktree(2);
+    let settings = gwt_core::paths::gwt_config_path();
+    std::fs::create_dir_all(settings.parent().expect("config folder")).expect("config folder");
+
+    for (content, expected) in [
+        (
+            "protected_branches = [\"work/issue-1\"]\nbroken = [\n",
+            "the gwt settings could not be read",
+        ),
+        (
+            "protected_branches = [\"work/issue-1\"]\n",
+            "protected in the gwt settings",
+        ),
+    ] {
+        std::fs::write(&settings, content).expect("settings");
+        for mode in [WorktreeCleanupMode::Propose, WorktreeCleanupMode::Auto] {
+            let entry = fixture.clean(mode, 1);
+            assert_eq!(entry.outcome, CleanupOutcome::Kept, "{entry:?}");
+            let reason = entry.reason.expect("reason");
+            assert!(reason.contains(expected), "{reason}");
+        }
+        assert!(kept.is_dir());
+    }
+
+    let removed = fixture.clean(WorktreeCleanupMode::Auto, 2);
+    assert_eq!(removed.outcome, CleanupOutcome::Removed, "{removed:?}");
+    assert!(!other.exists());
+}
+
 /// Issue #5767 AC-4: whatever cannot be proven disposable keeps the worktree.
 #[test]
 fn keeps_a_worktree_that_holds_anything_else() {

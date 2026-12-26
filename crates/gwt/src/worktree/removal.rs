@@ -53,9 +53,10 @@ struct ArchiveManifest<'a> {
     files: &'a BTreeSet<PathBuf>,
 }
 
-/// Why the content of `root` keeps it, or the local records (relative paths)
+/// Why the settings or the content of `root` keep it, or the local records (relative paths)
 /// a removal copies out first. Reads only.
 pub(crate) fn judge_content(target: &Target<'_>) -> Result<BTreeSet<PathBuf>, String> {
+    super::settings_let_go_of(target.branch)?;
     let root = target.root;
     let unknown = |error: String| format!("worktree state unknown: {error}");
     let worktrees = gwt_git::WorktreeManager::new(target.git_root)
