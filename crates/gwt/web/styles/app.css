@@ -4627,9 +4627,9 @@ summary.profile-group-title:focus-visible {
 }
 
 /* A sheet: the title and the buttons stay in view while the middle scrolls. */
-.modal-shell.is-sheet { gap: 0; box-sizing: border-box; width: min(560px, calc(100vw - var(--space-6))); max-height: calc(100dvh - var(--space-10)); padding: 0; overflow: hidden; background: var(--color-surface); font-family: var(--font-body); font-size: var(--type-base); line-height: 1.6; overflow-wrap: anywhere; }
+.modal-shell.is-sheet { gap: 0; box-sizing: border-box; width: min(720px, calc(100vw - var(--space-8))); max-height: calc(100dvh - var(--space-10)); padding: 0; overflow: hidden; font-family: var(--font-body); font-size: var(--type-base); line-height: var(--leading-body); overflow-wrap: anywhere; }
 .is-sheet > .modal-header { flex: none; padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--color-border); }
-.modal-shell.is-sheet h2 { margin: 0; }
+.modal-shell.is-sheet h2 { margin: 0; font-size: var(--type-sm); line-height: 1.5; }
 .is-sheet > .modal-body { gap: var(--space-3); padding: var(--space-4); overflow: auto; }
 .is-sheet > .modal-body > * { flex: none; margin: 0; }
 :root[data-theme] .is-sheet .wizard-button:disabled { border-color: var(--color-border); background: var(--color-surface-elevated); color: var(--color-text-disabled); cursor: default; }
@@ -4637,24 +4637,21 @@ summary.profile-group-title:focus-visible {
 .confirm-sheet__detail { color: var(--color-text-muted); }
 .start-form { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; margin: 0; padding: 0; border: 0; }
 .start-form p { margin: 0; }
-.start-form small, .start-note, .start-similar__note { color: var(--color-text-muted); }
+.start-form small, .start-note, .start-similar__note { color: var(--color-text-faint); font-size: var(--type-xs); }
 .start-field { display: flex; flex-direction: column; align-items: stretch; gap: var(--space-1); min-width: 0; }
-.start-field > span { color: var(--color-text-muted); }
+.start-field > span { color: var(--color-text-muted); font-size: var(--type-xs); }
 .start-field .settings-segment { align-self: flex-start; }
 .start-field textarea { box-sizing: border-box; width: 100%; min-height: 88px; padding: var(--space-2) var(--space-3); border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); background: var(--color-field); color: var(--color-text); font: inherit; line-height: 1.6; resize: vertical; }
 .start-field select { width: 100%; text-overflow: ellipsis; }
 .start-field small:last-child { margin: 0; }
 .start-similar { display: flex; flex-direction: column; gap: var(--space-2); }
-.start-similar ul { display: flex; flex-direction: column; margin: 0; padding: 0; border: 1px solid var(--color-border); border-radius: var(--radius-md); list-style: none; }
+.start-similar ul { display: flex; flex-direction: column; margin: 0; padding: 0; border: 1px solid var(--color-border); border-radius: var(--radius-lg); list-style: none; }
 .start-similar li { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-2) var(--space-3); }
 .start-similar li + li { border-top: 1px solid var(--color-border); }
 .start-similar li > span { display: flex; flex-direction: column; min-width: 0; }
 .start-similar b { font-weight: 500; }
 .start-foot { flex: 1 1 100%; margin: 0; color: var(--color-text-muted); }
 .start-problem { color: var(--color-state-blocked); }
-@media (max-width: 760px) {
-  .modal-shell.is-sheet { width: calc(100vw - var(--space-4)); max-height: calc(100dvh - var(--space-4)); }
-}
 #migration-modal .modal-footer {
   flex-wrap: wrap;
 }
@@ -8366,12 +8363,12 @@ body:has(.split-pane__body .gwt-updates) :is(.update-cta-shell, .update-check-de
 }
 
 /* "How to use gwt": one row for each question. */
-.modal-shell.gwt-guide { gap: 0; box-sizing: border-box; padding: 0; font-family: var(--font-body); font-size: var(--type-base); line-height: 1.6; }
+.modal-shell.gwt-guide { gap: 0; box-sizing: border-box; padding: 0; font-family: var(--font-body); font-size: var(--type-base); line-height: var(--leading-body); }
 .gwt-guide__head { display: flex; align-items: center; justify-content: space-between; padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--color-border); }
 .gwt-guide__head h2 { margin: 0; font-size: var(--type-sm); font-weight: 600; }
 .gwt-guide > * { flex: none; }
 .gwt-guide__topic + .gwt-guide__topic { border-top: 1px solid var(--color-border); }
-.gwt-guide__topic > summary { display: flex; align-items: center; justify-content: space-between; min-height: 44px; padding: var(--space-2) var(--space-4); font-weight: 500; cursor: pointer; list-style: none; }
+.gwt-guide__topic > summary { display: flex; align-items: center; justify-content: space-between; min-height: 40px; padding: var(--space-2) var(--space-4); font-weight: 500; cursor: pointer; list-style: none; }
 .gwt-guide__topic > summary::-webkit-details-marker { display: none; }
 .gwt-guide__topic > summary::after { content: "+"; color: var(--color-text-muted); }
 .gwt-guide__topic[open] > summary::after { content: "−"; }
@@ -8383,7 +8380,7 @@ body:has(.split-pane__body .gwt-updates) :is(.update-cta-shell, .update-check-de
    The "Report a bug" sheet (SPEC bug-report-sheet).
    The body scrolls; the head and the buttons stay in view.
    ============================================================ */
-.modal-shell.bug-report { gap: 0; padding: 0; overflow: hidden; font-family: var(--font-body); font-size: var(--type-base); line-height: 1.6; overflow-wrap: anywhere; }
+.modal-shell.bug-report { gap: 0; padding: 0; overflow: hidden; font-family: var(--font-body); font-size: var(--type-base); line-height: var(--leading-body); overflow-wrap: anywhere; }
 .bug-report :is(h2, h3, h4, p, ul, pre) { margin: 0; }
 .bug-report :is(h2, h3) { font-size: var(--type-sm); font-weight: 600; }
 .bug-report h4 { color: var(--color-text-muted); font-size: var(--type-xs); font-weight: 600; }
