@@ -31,8 +31,9 @@ import { quoteOf, splitQuote, withQuote, withReplies } from "./pm-reply.js";
 // stays the one conversation described above. The projects and the tasks are in
 // the navigation on the left, and a project's own PM is on its page.
 //
-// A topic is settled here once the queue confirmed its answer. Nothing about
-// a settled topic is stored: after a reload the queue is the only source.
+// A question is settled here once the queue confirmed its answer; it stays where
+// it was asked, with the answer (FR-058). Nothing about it is stored: after a
+// reload a project's own page draws the answers its queue has.
 
 // Every string Home shows that depends on its state.
 const COPY = {
@@ -84,7 +85,6 @@ const OVERALL_COPY = {
   // PM's record does not say who that was once a message is cancelled).
   cancelled: passed => passed ? "Cancelled. A PM that already had it is told to stop what it started only for this, and to say what is already done."
     : "Cancelled. It was not passed on.",
-  answered: answer => `Answered: ${answer}`,
   closed: "This decision is no longer open.",
   states: {
     starting: "The overall Project Manager is starting. Messages wait until it is ready.",
@@ -136,7 +136,7 @@ const FIND_DELAY_MS = 250;
 const EMPTY_STATE = Object.freeze({
   pm: null,
   catalogLoaded: false, hasProjects: false, loaded: false, appliedRequest: 0, projects: [],
-  settled: [], hidden: [], sent: [], sentCount: 0,
+  settled: [], sent: [], sentCount: 0,
   // The decision being answered (`id`), or the message being replied to, with
   // what the composer needs of it (`message`).
   pending: null, failure: null, replyTo: null,
@@ -246,12 +246,10 @@ function withProjects(state, projects) {
   const live = new Map(projects.flatMap(project => project.decisions.map(item => [topicId(project.key, item.id), item.earlier?.length ?? 0])));
   // An answer that was taken back, here or on another screen, settles nothing.
   const settled = state.settled.filter(entry => !(live.get(entry.id) > entry.earlier));
-  // It waits again, so it shows again, also when its answer was deleted here.
-  const hidden = state.hidden.filter(id => !live.has(id) || settled.some(entry => entry.id === id));
   const { replyTo } = state;
   const stands = replyTo?.message ? replyTo.message.projectKey === OVERALL_PM || projects.some(project => project.key === replyTo.message.projectKey)
     : live.has(replyTo?.id);
-  return { ...state, projects, settled, hidden, replyTo: stands ? replyTo : null };
+  return { ...state, projects, settled, replyTo: stands ? replyTo : null };
 }
 
 // What the queue's reply to an answer or a deferral changes. The reply
@@ -277,8 +275,8 @@ function withDecisionResult(state, event) {
     sentCount: state.sentCount + (pending.fromComposer ? 1 : 0),
     replyTo: next.replyTo?.id === pending.topicId ? null : next.replyTo,
     settled: [...next.settled, {
-      id: pending.topicId, project: pending.project, subject: pending.subject,
-      lines: pending.lines, answer: pending.answer, answeredAt: Date.now(), earlier: pending.earlier,
+      id: pending.topicId, projectKey: pending.projectKey, project: pending.project, question: pending.subject, issue: pending.issue,
+      createdAt: pending.createdAt, answer: pending.answer, answeredAt: isoTime(Date.now()), canReopen: pending.canReopen, earlier: pending.earlier,
     }],
   };
 }
@@ -367,6 +365,29 @@ function decisionsOf(state) {
   }));
 }
 
+// Whether gwtd still takes an answer back: not once it allowed one exact step
+// or sent a report in public (decision-queue, `answer_can_be_taken_back`).
+const canTakeBack = item => item.confirms == null && !String(item.target ?? "").startsWith("feedback:") && item.answer?.by !== "pm";
+
+// A question that was answered, where it was asked. An option was sent with its
+// number in front; the number means nothing here.
+function answeredTopic(state, { id, projectKey, project, question, issue = null, answer, answeredAt, canReopen, createdAt }) {
+  const pending = state.pending?.reopen && state.pending.topicId === id;
+  return { id, kind: "answered", projectKey, project, issue, question, lines: [question], answer: answer.replace(/^\d+\. /, ""), answeredAt, canReopen,
+    createdAt, decisionId: id.slice(projectKey.length + 1),
+    status: pending ? COPY.reopening : "", error: state.failure?.topicId === id ? state.failure.message : "" };
+}
+
+// The answers a project's own page reads with its queue. One from before the
+// loaded messages waits for its page; an answer the PM gave is in Needs you.
+function earlierAnswers(state, project, shown) {
+  if (state.answers.words) return [];
+  const from = project.hasOlder ? project.history[0]?.timestamp : null;
+  return project.answered.filter(({ id, answer }) => answer?.by !== "pm" && !shown.has(topicId(project.key, id)) && (!from || answer.answered_at >= from))
+    .map(({ id, issue, question, answer, can_take_back: canReopen }) => answeredTopic(state, { id: topicId(project.key, id), projectKey: project.key,
+      project: project.title, question, issue, answer: answer.text, answeredAt: answer.answered_at, canReopen: Boolean(canReopen), createdAt: answer.answered_at }));
+}
+
 // What waits in each project, for the list beside the chat (FR-036): the queue's
 // own order and count. A project whose queue could not be read is named in the
 // chat instead.
@@ -399,14 +420,14 @@ function homeConversationView(state, route) {
   });
   const pending = state.pending;
   const waiting = decisionsOf(state)
-    .filter(({ id }) => !settled.has(id) && !state.hidden.includes(id))
+    .filter(({ id }) => !settled.has(id))
     .map(({ id, project, item, queued }) => {
       const deferred = item.deferred;
       return {
-        id, item, issue: queued.issue ?? null, kind: "decision", projectKey: project.key, project: project.title,
+        id, item, issue: queued.issue ?? null, kind: "decision", asks: item.target.startsWith("pm-operation:") ? "changed" : item.confirms ? "approval" : "decision", projectKey: project.key, project: project.title,
         subject: item.question, createdAt: item.createdAt, lines: decisionMessageLines(item),
         options: (item.options || []).map((option, index) => optionOf(option, index, item)),
-        deferred,
+        deferred, sending: pending?.topicId === id,
         status: pending?.topicId === id ? (pending.defer ? COPY.deferring : COPY.sending) : deferred ? COPY.deferred : "",
         error: state.failure?.topicId === id ? state.failure.message : "",
       };
@@ -432,7 +453,10 @@ function homeConversationView(state, route) {
   // Oldest at the top, newest at the bottom (design item 230).
   const sentByNativeId = new Map(state.sent.filter(message => message.nativeId)
     .map(message => [topicId(message.projectKey, message.nativeId), message]));
-  const history = [], recent = [...waiting, ...messages, ...kept];
+  const answered = state.settled.map(entry => answeredTopic(state, { ...entry,
+    canReopen: state.projects.find(project => project.key === entry.projectKey)?.answered.find(({ id }) => topicId(entry.projectKey, id) === entry.id)?.can_take_back ?? entry.canReopen }));
+  const shown = new Set([...waiting, ...answered].map(({ id }) => id));
+  const history = [], recent = [...waiting, ...answered, ...state.projects.flatMap(project => earlierAnswers(state, project, shown)), ...messages, ...kept];
   for (const project of state.projects) {
     let sentAt;
     for (const message of project.history) {
@@ -493,8 +517,6 @@ function homeConversationView(state, route) {
       ?? topics.find(topic => topic.kind === "decision"))?.id ?? null,
     greeting,
     notices,
-    resolved: state.settled.filter(entry => !state.hidden.includes(entry.id))
-      .map(entry => ({ ...entry, answeredAt: isoTime(entry.answeredAt) })),
     topics,
     hasOlder: state.projects.some(project => project.hasOlder),
     loaded: state.loaded,
@@ -557,7 +579,7 @@ const byTime = (a, b) => (Date.parse(a.at) || 0) - (Date.parse(b.at) || 0);
 function overallView(state) {
   const base = homeConversationView(state, { decisions: false });
   const open = new Map(base.topics.filter(topic => topic.kind === "decision").map(topic => [topic.id, topic]));
-  const answers = new Map(state.settled.map(entry => [entry.id, entry.answer]));
+  const settled = new Map(base.topics.filter(topic => topic.kind === "answered").map(topic => [topic.id, topic]));
   const title = key => state.projects.find(project => project.key === key)?.title;
   const targets = list => (list || []).map(item => ({ projectKey: item.project_key, project: title(item.project_key) ?? item.name,
     theme: item.theme || "", state: item.state, status: OVERALL_COPY.delivery[item.state] ?? "", held: heldReason(state, item) }));
@@ -570,11 +592,10 @@ function overallView(state) {
       if (shown.has(decisionId)) continue;
       shown.add(decisionId);
       const item = decisionItemFromQueue(decision);
-      const answer = answers.get(decisionId) ?? decision.answer?.text;
-      entries.push({ at: message.at, topic: open.get(decisionId) ?? {
-        id: decisionId, kind: "pm-message", project: title(key) ?? name, projectKey: key, createdAt: message.at, issue: decision.issue ?? null,
-        lines: decisionMessageLines(item), status: answer ? OVERALL_COPY.answered(answer) : OVERALL_COPY.closed,
-      } });
+      const about = { id: decisionId, project: title(key) ?? name, projectKey: key, createdAt: message.at, issue: decision.issue ?? null };
+      entries.push({ at: message.at, topic: open.get(decisionId) ?? settled.get(decisionId)
+        ?? (decision.answer ? answeredTopic(state, { ...about, question: item.question, answer: decision.answer.text, answeredAt: decision.answer.answered_at, canReopen: canTakeBack(decision) })
+          : { ...about, kind: "pm-message", lines: decisionMessageLines(item), status: OVERALL_COPY.closed }) });
     } else if (message.author === "owner") {
       const sentTo = message.cancelled ? [] : targets(message.sent_to);
       entries.push({ at: message.at, topic: {
@@ -599,7 +620,7 @@ function overallView(state) {
     }
   }
   // A decision waits in this chat even before its message is on a loaded page.
-  for (const [id, topic] of open) if (!shown.has(id)) entries.push({ at: topic.createdAt, topic });
+  for (const [id, topic] of [...open, ...settled]) if (!shown.has(id)) entries.push({ at: topic.createdAt, topic });
   const stored = new Set(state.all.messages.map(message => message.id));
   for (const sent of state.sent) {
     if (sent.projectKey !== OVERALL_PM || stored.has(sent.messageId)) continue;
@@ -623,7 +644,6 @@ function overallView(state) {
     notices: [...failed.map(COPY.loadFailed), ...(state.all.error ? [OVERALL_COPY.unreadable] : [])],
     pmNote: OVERALL_COPY.states[state.all.pm_state] ?? "",
     pmNotice: limit?.notice ?? null,
-    resolved: [],
     topics: replying ? [...topics, { id: "reply-overall", kind: "reply-waiting" }] : topics,
     latestRoute: newest?.id ?? null,
     routes: state.projects.map(project => ({ key: project.key, title: project.title })),
@@ -672,7 +692,7 @@ function projectPageView(state, route) {
 // What Home shows: the chat with the overall PM where there is one.
 function homeView(state, route) {
   if (route.only) return projectPageView(state, route);
-  return state.all && !route.decisions ? overallView(state) : homeConversationView(state, route);
+  return state.all && !route.decisions ? { ...overallView(state), quote: route.quote } : homeConversationView(state, route);
 }
 
 export function createHomeConversation({
@@ -684,7 +704,7 @@ export function createHomeConversation({
   // `projectKey` is the project whose own page this is: it shows that project
   // alone, and `showDecisions` switches between the chat and its decisions.
   const route = projectKey ? { only: projectKey, decisions: false, message: null, decision: null, quote: null }
-    : { decisions: query.get("view") === "decisions" };
+    : { decisions: query.get("view") === "decisions", quote: null };
   const state = createUiStateStore(EMPTY_STATE);
   // A project's own chat tells of its connection and its accounts; the rest is
   // Home's.
@@ -772,7 +792,7 @@ export function createHomeConversation({
     if (!found || state.read().settled.some(entry => entry.id === id)) return false;
     return sendDecision({
       topicId: id, decisionId: found.item.id, projectKey: found.project.key, project: found.project.title,
-      subject: found.item.question, lines: decisionMessageLines(found.item), fromComposer, earlier: found.item.earlier.length,
+      subject: found.item.question, issue: found.queued.issue ?? null, createdAt: found.item.createdAt, canReopen: canTakeBack(found.queued), fromComposer, earlier: found.item.earlier.length,
       answer: optionIndex == null ? text : `${optionIndex + 1}. ${text}`,
     });
   }
@@ -837,7 +857,9 @@ export function createHomeConversation({
     },
     askAbout(id) {
       const found = decision(id);
-      if (found) ask(`About “${found.item.question}”${found.queued.issue ? ` (#${found.queued.issue})` : ""}: `);
+      // The overall PM has to be told whose question it is.
+      const where = [projectKey ? "" : found?.project.title, found?.queued.issue ? `#${found.queued.issue}` : ""].filter(Boolean).join(" ");
+      if (found) ask(`About “${found.item.question}”${where ? ` (${where})` : ""}: `);
     },
     // Deferring is not an answer: the queue moves the decision to its tail,
     // where it keeps waiting and keeps counting.
@@ -901,9 +923,6 @@ export function createHomeConversation({
         topicId: null, projectKey: project.key, project: project.title,
         answer: words, replyId: replyTo?.id, fromComposer: true, previousIds, attachments: sentAttachments, uploads,
       });
-    },
-    deleteTopic(id) {
-      state.update(current => ({ ...current, hidden: [...current.hidden.filter(other => other !== id), id] }));
     },
     addProject: source => onAddProject(source),
     openProjects: () => onOpenProjects(),

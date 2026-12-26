@@ -6585,8 +6585,7 @@ select.issue-new-title { max-width: 100%; }
   margin: var(--space-3) auto 0;
 }
 
-.gwt-hub__search,
-.gwt-home__search {
+.gwt-hub__search {
   width: 100%;
   margin-bottom: var(--space-4);
   padding: var(--space-2) var(--space-3);
@@ -6598,7 +6597,6 @@ select.issue-new-title { max-width: 100%; }
 }
 
 .gwt-hub__search:focus-visible,
-.gwt-home__search:focus-visible,
 .gwt-home__draft:focus-visible,
 .gwt-home__project:focus-visible,
 .gwt-home__timeline:focus-visible,
@@ -7333,9 +7331,35 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
   white-space: nowrap;
 }
 
-.gwt-home__subject {
-  flex-basis: 100%;
+.gwt-home__msg .gwt-home__question {
+  color: var(--color-text-strong);
+  font-size: var(--type-md);
+  font-weight: 600;
+  line-height: 1.5;
 }
+
+/* An answered question, and one that was put off: one line of the chat. */
+.gwt-home__line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--space-1) var(--space-2);
+  max-width: min(100%, 40rem);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  color: var(--color-text-muted);
+  font-size: var(--type-sm);
+}
+
+.gwt-home__line > .task-mark { margin-top: var(--space-0-5); }
+.gwt-home__line > div { flex: 1 1 14rem; min-width: 0; }
+.gwt-home__line p { margin: 0; }
+.gwt-home__line b { color: var(--color-text-strong); font-weight: 600; }
+.gwt-home__line time { margin-inline-start: var(--space-1); font-size: var(--type-xs); }
+.gwt-home__line.is-highlighted { border-color: var(--color-state-needs-input); }
+.gwt-home__line:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
 
 .gwt-home__chip {
   padding: 0 var(--space-2);
@@ -7348,11 +7372,6 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 .gwt-home__chip--waiting {
   background: var(--color-warning-soft);
   color: var(--color-state-needs-input);
-}
-
-.gwt-home__chip--done {
-  background: var(--color-neutral-soft);
-  color: var(--color-state-done);
 }
 
 .gwt-home__reply {
@@ -7470,52 +7489,6 @@ button.gwt-home__quote:hover { color: var(--color-text); }
 
 .gwt-home__composer-status:empty {
   display: none;
-}
-
-.gwt-home__resolved {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-
-.gwt-home__resolved .gwt-home__search {
-  margin-bottom: 0;
-}
-
-.gwt-home__settled {
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
-}
-
-.gwt-home__settled > summary {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
-  font-size: var(--type-sm);
-  cursor: pointer;
-}
-
-.gwt-home__settled-subject {
-  color: var(--color-text-strong);
-  font-weight: 600;
-}
-
-.gwt-home__settled-answer {
-  color: var(--color-text-muted);
-}
-
-.gwt-home__settled-body {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  padding: 0 var(--space-3) var(--space-3);
-}
-
-.gwt-home__settled-body .text-button {
-  align-self: flex-start;
 }
 
 .gwt-home__composer {

@@ -209,22 +209,29 @@ test("a read from before an answer was taken back does not hide the question aga
   assert.ok(card("a"), "the older read is dropped");
 });
 
-test("a question that waits again shows, also when its answer was deleted from the chat", async () => {
-  const { chat, card, press, last, deliver, host, document } = await page({ decisions: [question("a")] });
-  await press(card("a").querySelector('[data-home-option="0"]'));
-  chat.receive({ kind: "decision_result", id: KEY, decision_id: "a", action: "answer", ok: true, error: null,
-    request_id: last("home_answer_decision").request_id, decisions: { waiting_count: 0, items: [] } });
-  await settle();
+// pm-conversation-home FR-058 (AC-058).
+test("an answered question stays in the chat, also after a reload, and can be taken back there", async () => {
+  const { chat, last, deliver, host, document, press } = await page({ decisions: [] });
   chat.setHost("needs", null);
   chat.setHost("chat", host("chat"));
+  const said = (id, minutes, text) => ({ id, role: "assistant", text, timestamp: at(minutes) });
+  const row = (id, minutes, answer, extra = {}) => ({ id, issue: 7, question: `Question ${id}?`, can_take_back: true, ...extra, answer: { text: answer, by: "user", answered_at: at(minutes), ...extra.answer } });
+  await deliver({ decisions: [], answered: [row("b", 20, "2. Keep it"), row("c", 15, "Yes", { answer: { by: "pm" } }), row("d", 90, "Old"), row("e", 5, "1. Send it", { can_take_back: false })],
+    conversation: { conversation_id: "c", has_older: true, messages: [said("m1", 30, "First"), said("m2", 10, "Second")] } });
+  const lines = [...document.querySelectorAll(".gwt-home__timeline > article:not([data-home-greeting])")].map(node => node.textContent);
+  assert.equal(lines.length, 4, "neither the PM's own answer nor one from before what is read");
+  assert.match(lines[1], /Question b\? #7Answered: Keep it 20/);
+  assert.match(lines[3], /Question e\?.*Answered: Send it/);
+  assert.equal(document.querySelectorAll("[data-home-take-back]").length, 1);
+  await press(document.querySelector("[data-home-take-back]"));
+  const reopen = last("home_reopen_decision");
+  assert.deepEqual([reopen.project_key, reopen.decision_id], [KEY, "b"]);
+  assert.match(document.querySelector("[data-home-answered$=':b']").textContent, /Putting the question back/);
+  chat.receive({ kind: "decision_result", id: KEY, decision_id: "b", action: "reopen", ok: true, error: null, request_id: reopen.request_id,
+    decisions: { waiting_count: 1, items: [question("b", { earlier: [{ answer: { text: "2. Keep it" }, reopened_at: at(0) }] })], answered: [] } });
   await settle();
-  await press(document.querySelector("[data-home-remove]"));
-  await press(document.querySelector("[data-home-remove-confirm]"));
-  await deliver({ decisions: [] });
-  chat.setHost("chat", null);
-  chat.setHost("needs", host("needs"));
-  await deliver({ decisions: [question("a", { earlier: [{ answer: { text: "1. Keep it" }, reopened_at: at(0) }] })] });
-  assert.ok(card("a"));
+  assert.ok(document.querySelector("[data-home-topic$=':b'] [data-home-option]"), "it waits again");
+  assert.equal(document.querySelector("[data-home-answered$=':b']"), null);
 });
 
 test("what gwt tells the PM by itself leaves the draft alone", async () => {

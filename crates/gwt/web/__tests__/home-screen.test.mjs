@@ -72,7 +72,7 @@ function fixture(search = "") {
     handlers($(".gwt-home__composer")).onSubmit({ preventDefault() {} });
     await settle();
   };
-  const messages = () => [...document.querySelectorAll(".gwt-home__timeline > .gwt-home__msg:not([data-home-greeting])")];
+  const messages = () => [...document.querySelectorAll(".gwt-home__timeline > :is(.gwt-home__msg, .gwt-home__line):not([data-home-greeting])")];
   const draft = () => handlers($(".gwt-home__draft")).value;
   return { document, socket, sent, read, load, $, type, submit, draft, messages, tick: () => ticks.forEach(run => run()) };
 }
@@ -137,8 +137,19 @@ test("AC-022: All sends to the overall PM and answers any project's decision in 
   assert.deepEqual([answer.project_key, answer.decision_id, answer.answer], [BETA, "d-1", "1. Yes"]);
   home.socket.deliver({ kind: "decision_result", request_id: answer.request_id, decision_id: "d-1", ok: true, decisions: { waiting_count: 0, items: [] } });
   await settle();
-  assert.match(home.messages()[0].textContent, /Answered: Yes|Answered: 1\. Yes/);
+  assert.match(home.messages()[0].textContent, /Publish on Friday\?.*Answered: Yes/);
   assert.equal(home.messages()[0].querySelector("[data-home-option]"), null);
+  // The record has the answer too, and it can be taken back from here.
+  const answered = { ...waiting, status: "answered", answer: { text: "1. Yes", by: "user", answered_at: at(0) } };
+  const kept = extra => overall([fromPm("1", 10, "", { decision: { project_key: BETA, name: "Beta", decision: { ...answered, ...extra } } })]);
+  home.read({ projects: [projectView(ALPHA, "Alpha"), projectView(BETA, "Beta")], all: kept() });
+  await settle();
+  await click(home.messages()[0].querySelector("[data-home-take-back]"));
+  const back = home.sent("home_reopen_decision")[0];
+  assert.deepEqual([back.project_key, back.decision_id], [BETA, "d-1"]);
+  home.socket.deliver({ kind: "decision_result", request_id: back.request_id, decision_id: "d-1", ok: false, error: "It was already sent." });
+  await settle();
+  assert.match(home.messages()[0].querySelector('[role="alert"]').textContent, /already sent/);
 
   await home.type("Stop releases until January");
   await home.submit();
@@ -273,6 +284,22 @@ test("AC-038: in All, an answer in one's own words goes to the decision's projec
   const [answer] = home.sent("home_answer_decision");
   assert.deepEqual([answer.project_key, answer.decision_id, answer.answer], [BETA, "d-1", "Only the first page"]);
   assert.equal(home.sent("home_pm_send").length, 0);
+});
+
+// FR-057 (AC-057).
+test("what the PM changed first is no plain question, and the PM can be asked about it", async () => {
+  const home = fixture();
+  const changed = decision("d-9", "Run five tasks at once?", { target: "pm-operation:1", options: ["Keep", "Put it back"] });
+  const allowed = decision("d-8", "Delete the old branch?", { confirms: { operation: "x" } });
+  await home.load([projectView(ALPHA, "Alpha"), projectView(BETA, "Beta", [changed, allowed])], overall([]));
+  assert.deepEqual(home.messages().map(node => node.querySelector(".gwt-home__chip").textContent).sort(), ["Approval waiting", "Changed first"]);
+  await click(home.$('[data-asks="changed"] [data-home-ask]'));
+  assert.equal(home.draft(), "About “Run five tasks at once?” (Beta): ");
+  assert.equal(home.sent("home_pm_send").length, 0);
+
+  const several = fixture();
+  await several.load([projectView(ALPHA, "Alpha"), projectView(BETA, "Beta", [allowed])], undefined);
+  assert.equal(several.$("[data-home-ask]"), null, "which PM would be asked is not known");
 });
 
 test("AC-025: a channel tells the overall PM's hand-over from what was written there", async () => {

@@ -6788,7 +6788,6 @@ __export(HomeConversation_exports, {
 module.exports = __toCommonJS(HomeConversation_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
 var import_react = require("react");
-var import_react_dom = require("react-dom");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
 var import_ComposerFiles = require("src/components/ComposerFiles.jsx");
 var import_DecisionOptions = require("src/components/DecisionOptions.jsx");
@@ -6805,7 +6804,13 @@ const COPY = {
   you: "You",
   replyWaiting: "Project Manager is replying",
   to: (project) => `to ${project}`,
-  decisionWaiting: "Decision waiting",
+  asks: { decision: "Decision waiting", approval: "Approval waiting", changed: "Changed first" },
+  putOff: "You put this off:",
+  answerNow: "Answer now",
+  askPm: "Ask the PM about this",
+  answered: "Answered:",
+  takeBack: "Take back the answer",
+  takeBackHint: "The question waits for you again, and whoever went on with your answer is told to wait.",
   allDecisions: "View all decisions",
   waitingFor: (label) => `waiting since ${label}`,
   reply: "Reply to this topic",
@@ -6816,16 +6821,6 @@ const COPY = {
   later: "Decide later",
   own: "Answer in your own words",
   openTask: (number) => `Open task #${number}`,
-  resolvedSearch: "Search resolved topics",
-  resolvedSearchPlaceholder: "Search resolved topics…",
-  resolved: "Resolved",
-  resolvedNone: "No resolved topic matches.",
-  yourAnswer: "Your answer",
-  remove: "Delete this topic",
-  removeTitle: "Delete this topic?",
-  removeBody: (subject) => `"${subject}" is removed from this conversation. The answer you sent stays with the project.`,
-  removeConfirm: "Delete topic",
-  cancel: "Cancel",
   replyingTo: "Replying to",
   clearReply: "Stop replying",
   draft: "Message to the Project Manager",
@@ -7058,19 +7053,92 @@ function Attachments({ attachments }) {
   if (!attachments?.length) return null;
   return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "gwt-home__attachments", "aria-label": "Attachments", children: attachments.map(({ name, preview, id }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: preview ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", { src: preview, alt: name }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: name }) }, id)) });
 }
+function Question({ topic, view, highlighted, place, actions, onReply }) {
+  const [open, setOpen] = (0, import_react.useState)(false);
+  const waiting = (0, import_time_labels.relativeTimeLabel)(topic.createdAt);
+  const box = { "data-home-topic": topic.id, "data-decision-waiting": "", "data-asks": topic.asks, tabIndex: -1, ref: place };
+  if (topic.deferred && !open && !topic.sending) {
+    return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("article", { className: `gwt-home__line${highlighted ? " is-highlighted" : ""}`, ...box, "data-put-off": "", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TaskMark.TaskMark, { state: "queued" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { children: [
+          COPY.putOff,
+          " ",
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: topic.subject })
+        ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-home__status", role: "status", children: topic.status })
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", "data-home-answer-now": true, disabled: view.busy, onClick: () => setOpen(true), children: COPY.answerNow })
+    ] });
+  }
+  const lines = topic.lines.includes(topic.subject) ? topic.lines : [topic.subject, ...topic.lines];
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("article", { className: `gwt-home__msg gwt-home__msg--pm${highlighted ? " is-highlighted" : ""}`, ...box, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "gwt-home__meta", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PmFace, { avatar: view.pm.avatar }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-home__meta-name", children: view.pm.name }),
+      view.inProject ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: topic.project }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(TaskLink, { topic, actions }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-home__chip gwt-home__chip--waiting", children: COPY.asks[topic.asks] }),
+      waiting ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { title: (0, import_time_labels.localTimeLabel)(topic.createdAt) ?? void 0, children: COPY.waitingFor(waiting) }) : null,
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "gwt-home__reply", "data-home-reply": topic.id, title: COPY.reply, "aria-label": COPY.reply, onClick: () => onReply(topic.id), children: "↩" })
+    ] }),
+    lines.map((line, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: line === topic.subject ? "gwt-home__question" : void 0, children: line }, index)),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_DecisionOptions.DecisionOptions, { options: topic.options, busy: view.busy, onAnswer: (index) => actions.answer(topic.id, index) }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "need-actions", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-home-own": true, disabled: view.busy, onClick: () => onReply(topic.id), children: COPY.own }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-home-defer": true, disabled: view.busy, onClick: () => {
+        setOpen(false);
+        actions.defer(topic.id);
+      }, children: COPY.later }),
+      view.inProject || view.overall ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-home-ask": true, onClick: () => actions.askAbout(topic.id), children: COPY.askPm }) : null
+    ] }),
+    topic.status ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-home__status", role: "status", children: topic.status }) : null,
+    topic.error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-home__status gwt-home__status--error", role: "alert", children: topic.error }) : null
+  ] });
+}
+function Answered({ topic, busy, highlighted, place, actions }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("article", { className: `gwt-home__line${highlighted ? " is-highlighted" : ""}`, "data-home-answered": topic.id, tabIndex: -1, ref: place, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TaskMark.TaskMark, { state: "done" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { children: [
+        topic.question,
+        " ",
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(TaskLink, { topic, actions })
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { children: [
+        COPY.answered,
+        " ",
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: topic.answer }),
+        " ",
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Time, { iso: topic.answeredAt })
+      ] }),
+      topic.status ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-home__status", role: "status", children: topic.status }) : null,
+      topic.error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-home__status gwt-home__status--error", role: "alert", children: topic.error }) : null
+    ] }),
+    topic.canReopen ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+      "button",
+      {
+        type: "button",
+        className: "text-button",
+        "data-home-take-back": true,
+        disabled: busy,
+        title: COPY.takeBackHint,
+        "aria-label": `${COPY.takeBack}: ${topic.question}`,
+        onClick: () => actions.reopen(topic.projectKey, topic.decisionId),
+        children: COPY.takeBack
+      }
+    ) : null
+  ] });
+}
 function HomeConversation({ store, actions, drafts }) {
   const view = (0, import_useStoreSelector.useStoreSelector)(store, selectView);
   const kept = drafts?.current;
   const restored = kept?.sentCount === view.composer.sentCount ? kept : null;
   const [draft, setDraft] = (0, import_react.useState)(restored?.draft ?? "");
   const [chosenProject, setChosenProject] = (0, import_react.useState)("");
-  const [query, setQuery] = (0, import_react.useState)("");
-  const [removing, setRemoving] = (0, import_react.useState)(null);
   const [highlight, setHighlight] = (0, import_react.useState)(null);
   const logRef = (0, import_react.useRef)(null);
   const draftRef = (0, import_react.useRef)(null);
-  const dialogRef = (0, import_react.useRef)(null);
-  const removeTriggerRef = (0, import_react.useRef)(null);
   const messageRefs = (0, import_react.useRef)(/* @__PURE__ */ new Map());
   const { composer } = view;
   const clearedCount = (0, import_react.useRef)(composer.sentCount);
@@ -7145,20 +7213,11 @@ function HomeConversation({ store, actions, drafts }) {
     if (!view.quote || view.quote.id === quoted.current) return;
     quoted.current = view.quote.id;
     setDraft((typed) => [typed, view.quote.text].filter(Boolean).join("\n\n"));
+    (0, import_focus.focusElement)(draftRef.current);
   }, [view.quote]);
   (0, import_react.useEffect)(() => {
     if (drafts) drafts.current = { draft, sentCount: composer.sentCount, quote: quoted.current };
   }, [drafts, view.quote, draft, composer.sentCount]);
-  (0, import_react.useEffect)(() => {
-    if (!removing) return void 0;
-    (0, import_focus.focusElement)(dialogRef.current?.querySelector("[data-home-remove-cancel]"));
-    const onKeyDown = (event) => {
-      if (event.key === "Escape") closeRemove();
-    };
-    const document = dialogRef.current.ownerDocument;
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [removing]);
   const jumpTo = (id) => {
     const node = messageRefs.current.get(id);
     if (!node) {
@@ -7172,13 +7231,13 @@ function HomeConversation({ store, actions, drafts }) {
   (0, import_react.useEffect)(() => {
     if (composer.replyTo?.id) (0, import_focus.focusElement)(draftRef.current);
   }, [composer.replyTo?.id]);
+  const place = (id) => (node) => {
+    if (node) messageRefs.current.set(id, node);
+    else messageRefs.current.delete(id);
+  };
   const reply = (id) => {
     actions.reply(id);
     (0, import_focus.focusElement)(draftRef.current);
-  };
-  const closeRemove = () => {
-    setRemoving(null);
-    (0, import_focus.focusElement)(removeTriggerRef.current);
   };
   const projects = composer.projects;
   const mentioned = mentionProject(draft, projects);
@@ -7198,8 +7257,6 @@ function HomeConversation({ store, actions, drafts }) {
   const onDraftKeyDown = (event) => {
     if ((0, import_keys.sendsOnEnter)(event)) submit(event);
   };
-  const needle = query.trim().toLowerCase();
-  const resolved = view.resolved.filter((entry) => !needle || [entry.subject, entry.project, entry.answer].some((text) => String(text ?? "").toLowerCase().includes(needle)));
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "gwt-home", "data-home": true, "aria-label": COPY.conversation, ...drop, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { className: "gwt-home__head", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PmFace, { avatar: view.pm.avatar }),
@@ -7238,56 +7295,6 @@ function HomeConversation({ store, actions, drafts }) {
     ] }),
     view.present ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PmPresent, { present: view.present }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-home__timeline", role: "log", "aria-label": COPY.conversation, ref: logRef, tabIndex: 0, onScroll: scrollTimeline, children: [
-      view.resolved.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-home__resolved", "data-home-resolved": true, children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
-          "input",
-          {
-            type: "search",
-            className: "gwt-home__search",
-            "aria-label": COPY.resolvedSearch,
-            placeholder: COPY.resolvedSearchPlaceholder,
-            value: query,
-            onChange: (event) => setQuery(event.target.value)
-          }
-        ),
-        resolved.length ? resolved.map((entry) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("details", { className: "gwt-home__settled", "data-home-topic": entry.id, children: [
-          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("summary", { children: [
-            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-home__chip gwt-home__chip--done", children: COPY.resolved }),
-            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-home__settled-subject", children: entry.subject }),
-            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-home__settled-answer", children: entry.answer })
-          ] }),
-          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-home__settled-body", children: [
-            /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("article", { className: "gwt-home__msg gwt-home__msg--pm", children: [
-              /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "gwt-home__meta", children: [
-                /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PmFace, { avatar: view.pm.avatar }),
-                /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-home__meta-name", children: view.pm.name }),
-                /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: entry.project })
-              ] }),
-              /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Lines, { lines: entry.lines })
-            ] }),
-            /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("article", { className: "gwt-home__msg gwt-home__msg--me", "aria-label": COPY.yourAnswer, children: [
-              /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "gwt-home__meta", children: [
-                /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-home__meta-name", children: COPY.you }),
-                /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Time, { iso: entry.answeredAt })
-              ] }),
-              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: entry.answer })
-            ] }),
-            /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
-              "button",
-              {
-                type: "button",
-                className: "text-button",
-                "data-home-remove": entry.id,
-                onClick: (event) => {
-                  removeTriggerRef.current = event.currentTarget;
-                  setRemoving(entry);
-                },
-                children: COPY.remove
-              }
-            )
-          ] })
-        ] }, entry.id)) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-home__note", children: COPY.resolvedNone })
-      ] }) : null,
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("article", { className: "gwt-home__msg gwt-home__msg--pm", "data-home-greeting": true, children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "gwt-home__meta", children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PmFace, { avatar: view.pm.avatar }),
@@ -7311,55 +7318,13 @@ function HomeConversation({ store, actions, drafts }) {
         " ",
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: topic.text }),
         topic.why ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "chat-notice__why", children: topic.why }) : null
-      ] }, topic.id) : topic.kind === "reply-waiting" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("article", { className: "gwt-home__msg gwt-home__msg--pm", role: "status", "aria-label": COPY.replyWaiting, children: "…" }, topic.id) : topic.kind === "decision" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
-        "article",
-        {
-          className: `gwt-home__msg gwt-home__msg--pm${highlight === topic.id ? " is-highlighted" : ""}`,
-          "data-home-topic": topic.id,
-          "data-decision-waiting": "",
-          tabIndex: -1,
-          ref: (node) => {
-            if (node) messageRefs.current.set(topic.id, node);
-            else messageRefs.current.delete(topic.id);
-          },
-          children: [
-            /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "gwt-home__meta", children: [
-              /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PmFace, { avatar: view.pm.avatar }),
-              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-home__meta-name", children: view.pm.name }),
-              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: topic.project }),
-              /* @__PURE__ */ (0, import_jsx_runtime.jsx)(TaskLink, { topic, actions }),
-              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-home__chip gwt-home__chip--waiting", children: COPY.decisionWaiting }),
-              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "gwt-home__reply", "data-home-reply": topic.id, title: COPY.reply, "aria-label": COPY.reply, onClick: () => reply(topic.id), children: "↩" }),
-              /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "gwt-home__subject", children: [
-                topic.subject,
-                (0, import_time_labels.relativeTimeLabel)(topic.createdAt) ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-                  " · ",
-                  /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { title: (0, import_time_labels.localTimeLabel)(topic.createdAt) ?? void 0, children: COPY.waitingFor((0, import_time_labels.relativeTimeLabel)(topic.createdAt)) })
-                ] }) : null
-              ] })
-            ] }),
-            /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Lines, { lines: topic.lines }),
-            /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_DecisionOptions.DecisionOptions, { options: topic.options, busy: view.busy, onAnswer: (index) => actions.answer(topic.id, index) }),
-            /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "need-actions", children: [
-              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-home-own": true, disabled: view.busy, onClick: () => reply(topic.id), children: COPY.own }),
-              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-home-defer": true, disabled: view.busy, onClick: () => actions.defer(topic.id), children: COPY.later })
-            ] }),
-            /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Attachments, { attachments: topic.attachments }),
-            topic.status ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-home__status", role: "status", children: topic.status }) : null,
-            topic.error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-home__status gwt-home__status--error", role: "alert", children: topic.error }) : null
-          ]
-        },
-        topic.id
-      ) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
+      ] }, topic.id) : topic.kind === "reply-waiting" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("article", { className: "gwt-home__msg gwt-home__msg--pm", role: "status", "aria-label": COPY.replyWaiting, children: "…" }, topic.id) : topic.kind === "decision" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Question, { topic, view, highlighted: highlight === topic.id, place: place(topic.id), actions, onReply: reply }, topic.id) : topic.kind === "answered" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Answered, { topic, busy: view.busy, highlighted: highlight === topic.id, place: place(topic.id), actions }, topic.id) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
         "article",
         {
           className: `gwt-home__msg gwt-home__msg--${topic.kind === "pm-message" || topic.author ? "pm" : "me"}${highlight === topic.id ? " is-highlighted" : ""}`,
           "data-home-sent": topic.status ? topic.id : void 0,
           tabIndex: -1,
-          ref: (node) => {
-            if (node) messageRefs.current.set(topic.id, node);
-            else messageRefs.current.delete(topic.id);
-          },
+          ref: place(topic.id),
           children: [
             /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "gwt-home__meta", children: [
               /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-home__meta-name", children: topic.author?.name ?? (topic.kind === "pm-message" ? view.pm.name : COPY.you) }),
@@ -7444,31 +7409,7 @@ function HomeConversation({ store, actions, drafts }) {
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "submit", className: "wizard-button primary", "data-home-send": true, disabled: !canSend, children: composer.replyTo ? COPY.sendReply : COPY.send })
       ] }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-home__composer-status", "aria-live": "polite", children: (composer.offline && written ? COPY.offline : "") || composer.filesError || composer.status || composer.error || (files.some((file) => file.state === "adding") ? COPY.adding : "") || (needsProject ? COPY.needProject : pmHint) })
-    ] }),
-    removing ? (0, import_react_dom.createPortal)(
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "modal-backdrop open", "data-home-remove-dialog": true, children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "modal-shell", role: "dialog", "aria-modal": "true", "aria-labelledby": "gwt-home-remove-title", ref: dialogRef, children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "modal-header", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { id: "gwt-home-remove-title", children: COPY.removeTitle }) }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "modal-body", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: COPY.removeBody(removing.subject) }) }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "modal-footer", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", "data-home-remove-cancel": true, onClick: closeRemove, children: COPY.cancel }),
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
-            "button",
-            {
-              type: "button",
-              className: "wizard-button primary",
-              "data-home-remove-confirm": true,
-              onClick: () => {
-                actions.deleteTopic(removing.id);
-                setRemoving(null);
-                (0, import_focus.focusElement)(logRef.current);
-              },
-              children: COPY.removeConfirm
-            }
-          )
-        ] })
-      ] }) }),
-      logRef.current.ownerDocument.body
-    ) : null
+    ] })
   ] });
 }
 function mentionProject(text, projects) {

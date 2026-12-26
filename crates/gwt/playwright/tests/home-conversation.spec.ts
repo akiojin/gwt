@@ -645,12 +645,13 @@ test.describe("Home conversation with the Project Manager", () => {
     // Issue #7742: the answer is a queue operation of the decision's project.
     expect(sent[0]).toMatchObject({ kind: "home_answer_decision", project_key: beta.project_key,
       decision_id: "d-mid", answer: "1. Fix and continue" });
-    // Settled topics sit above the open ones, with a search and the exchange.
-    const resolved = home.locator("[data-home-resolved]");
-    await expect(resolved.locator("summary")).toContainText("Fix the mapping and continue the import?");
+    // The question stays where it was asked, with the answer (FR-058).
+    const answered = home.locator("[data-home-answered]");
+    await expect(answered).toContainText("Fix the mapping and continue the import?");
+    await expect(answered).toContainText("Answered: Fix and continue");
+    await expect(answered.getByRole("button", { name: /Take back the answer/ })).toBeVisible();
     await expect(home.locator("[data-home-waitjump]")).toHaveText("2 decisions waiting");
     await expect(page.locator('[data-destination="tab-projects"] .app-head__count')).toHaveText("2");
-    expect(await resolved.evaluate(node => node.compareDocumentPosition(document.querySelector("[data-home-greeting]")!) & Node.DOCUMENT_POSITION_FOLLOWING)).toBeTruthy();
 
     // A free-form reply goes through the one composer, to the topic it names.
     await topics.nth(0).getByRole("button", { name: "Reply to this topic" }).click();
@@ -676,20 +677,11 @@ test.describe("Home conversation with the Project Manager", () => {
     expect(deferred).toHaveLength(3);
     expect(deferred[2]).toMatchObject({ kind: "home_defer_decision", project_key: alpha.project_key, decision_id: "d-new" });
 
-    // Resolved topics are searched by name and deleted only after a confirmation.
-    await resolved.getByRole("searchbox", { name: "Search resolved topics" }).fill("mapping");
-    await expect(resolved.locator("details")).toHaveCount(1);
-    await resolved.locator("details summary").click();
-    await resolved.getByRole("button", { name: "Delete this topic" }).click();
-    const dialog = page.getByRole("dialog", { name: "Delete this topic?" });
-    await expect(dialog).toBeVisible();
-    await dialog.getByRole("button", { name: "Cancel" }).click();
-    await expect(resolved.locator("details")).toHaveCount(1);
-    await resolved.getByRole("button", { name: "Delete this topic" }).click();
-    await page.getByRole("dialog", { name: "Delete this topic?" }).getByRole("button", { name: "Delete topic" }).click();
-    await expect(dialog).toHaveCount(0);
-    await expect(resolved.locator("details")).toHaveCount(0);
+    // Put off, it is one line until it is wanted (FR-057).
+    await expect(topics.nth(0).locator("[data-home-option]")).toHaveCount(0);
     await page.screenshot({ path: testInfo.outputPath("home-answered.png"), fullPage: true });
+    await topics.nth(0).getByRole("button", { name: "Answer now" }).click();
+    await expect(topics.nth(0).locator("[data-home-option]")).toHaveCount(2);
     expect(errors).toEqual([]);
   });
 

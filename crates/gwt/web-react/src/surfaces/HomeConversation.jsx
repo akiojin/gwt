@@ -1,5 +1,4 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { AttachButton, ComposerFiles } from "../components/ComposerFiles.jsx";
 import { DecisionOptions } from "../components/DecisionOptions.jsx";
@@ -17,7 +16,7 @@ import { MarkdownTree } from "../hosts/MarkdownTree.jsx";
 // search text, the open confirmation and the message a jump highlights.
 //
 // One timeline, oldest at the top and newest at the bottom (design items 229,
-// 230, 250): settled topics first, then what is still open. A decision is a
+// 230). An answered question stays where it was asked. A decision is a
 // PM message with its choices inside it (item 226), and every reply goes
 // through the one composer at the bottom (item 227).
 const selectView = state => state;
@@ -28,7 +27,13 @@ const COPY = {
   you: "You",
   replyWaiting: "Project Manager is replying",
   to: project => `to ${project}`,
-  decisionWaiting: "Decision waiting",
+  asks: { decision: "Decision waiting", approval: "Approval waiting", changed: "Changed first" },
+  putOff: "You put this off:",
+  answerNow: "Answer now",
+  askPm: "Ask the PM about this",
+  answered: "Answered:",
+  takeBack: "Take back the answer",
+  takeBackHint: "The question waits for you again, and whoever went on with your answer is told to wait.",
   allDecisions: "View all decisions",
   waitingFor: label => `waiting since ${label}`,
   reply: "Reply to this topic",
@@ -39,16 +44,6 @@ const COPY = {
   later: "Decide later",
   own: "Answer in your own words",
   openTask: number => `Open task #${number}`,
-  resolvedSearch: "Search resolved topics",
-  resolvedSearchPlaceholder: "Search resolved topics…",
-  resolved: "Resolved",
-  resolvedNone: "No resolved topic matches.",
-  yourAnswer: "Your answer",
-  remove: "Delete this topic",
-  removeTitle: "Delete this topic?",
-  removeBody: subject => `"${subject}" is removed from this conversation. The answer you sent stays with the project.`,
-  removeConfirm: "Delete topic",
-  cancel: "Cancel",
   replyingTo: "Replying to",
   clearReply: "Stop replying",
   draft: "Message to the Project Manager",
@@ -250,6 +245,63 @@ function Attachments({ attachments }) {
   </ul>;
 }
 
+// A question that waits, in sentences and not as a form (FR-008): the question
+// itself stands out, and one that was put off is a line that opens again.
+function Question({ topic, view, highlighted, place, actions, onReply }) {
+  const [open, setOpen] = useState(false);
+  const waiting = relativeTimeLabel(topic.createdAt);
+  const box = { "data-home-topic": topic.id, "data-decision-waiting": "", "data-asks": topic.asks, tabIndex: -1, ref: place };
+  if (topic.deferred && !open && !topic.sending) {
+    return (
+      <article className={`gwt-home__line${highlighted ? " is-highlighted" : ""}`} {...box} data-put-off="">
+        <TaskMark state="queued" />
+        <div><p>{COPY.putOff} <b>{topic.subject}</b></p><p className="gwt-home__status" role="status">{topic.status}</p></div>
+        <button type="button" className="wizard-button" data-home-answer-now disabled={view.busy} onClick={() => setOpen(true)}>{COPY.answerNow}</button>
+      </article>
+    );
+  }
+  const lines = topic.lines.includes(topic.subject) ? topic.lines : [topic.subject, ...topic.lines];
+  return (
+    <article className={`gwt-home__msg gwt-home__msg--pm${highlighted ? " is-highlighted" : ""}`} {...box}>
+      <p className="gwt-home__meta">
+        <PmFace avatar={view.pm.avatar} />
+        <span className="gwt-home__meta-name">{view.pm.name}</span>
+        {view.inProject ? null : <span>{topic.project}</span>}
+        <TaskLink topic={topic} actions={actions} />
+        <span className="gwt-home__chip gwt-home__chip--waiting">{COPY.asks[topic.asks]}</span>
+        {waiting ? <span title={localTimeLabel(topic.createdAt) ?? undefined}>{COPY.waitingFor(waiting)}</span> : null}
+        <button type="button" className="gwt-home__reply" data-home-reply={topic.id} title={COPY.reply} aria-label={COPY.reply} onClick={() => onReply(topic.id)}>↩</button>
+      </p>
+      {lines.map((line, index) => <p key={index} className={line === topic.subject ? "gwt-home__question" : undefined}>{line}</p>)}
+      <DecisionOptions options={topic.options} busy={view.busy} onAnswer={index => actions.answer(topic.id, index)} />
+      <div className="need-actions">
+        <button type="button" className="text-button" data-home-own disabled={view.busy} onClick={() => onReply(topic.id)}>{COPY.own}</button>
+        <button type="button" className="text-button" data-home-defer disabled={view.busy} onClick={() => { setOpen(false); actions.defer(topic.id); }}>{COPY.later}</button>
+        {view.inProject || view.overall ? <button type="button" className="text-button" data-home-ask onClick={() => actions.askAbout(topic.id)}>{COPY.askPm}</button> : null}
+      </div>
+      {topic.status ? <p className="gwt-home__status" role="status">{topic.status}</p> : null}
+      {topic.error ? <p className="gwt-home__status gwt-home__status--error" role="alert">{topic.error}</p> : null}
+    </article>
+  );
+}
+
+// An answered question stays where it was asked, with the answer (FR-058).
+function Answered({ topic, busy, highlighted, place, actions }) {
+  return (
+    <article className={`gwt-home__line${highlighted ? " is-highlighted" : ""}`} data-home-answered={topic.id} tabIndex={-1} ref={place}>
+      <TaskMark state="done" />
+      <div>
+        <p>{topic.question} <TaskLink topic={topic} actions={actions} /></p>
+        <p>{COPY.answered} <b>{topic.answer}</b> <Time iso={topic.answeredAt} /></p>
+        {topic.status ? <p className="gwt-home__status" role="status">{topic.status}</p> : null}
+        {topic.error ? <p className="gwt-home__status gwt-home__status--error" role="alert">{topic.error}</p> : null}
+      </div>
+      {topic.canReopen ? <button type="button" className="text-button" data-home-take-back disabled={busy} title={COPY.takeBackHint}
+        aria-label={`${COPY.takeBack}: ${topic.question}`} onClick={() => actions.reopen(topic.projectKey, topic.decisionId)}>{COPY.takeBack}</button> : null}
+    </article>
+  );
+}
+
 // `drafts` keeps what was typed while a project's page shows its other tab.
 export function HomeConversation({ store, actions, drafts }) {
   const view = useStoreSelector(store, selectView);
@@ -257,13 +309,9 @@ export function HomeConversation({ store, actions, drafts }) {
   const restored = kept?.sentCount === view.composer.sentCount ? kept : null;
   const [draft, setDraft] = useState(restored?.draft ?? "");
   const [chosenProject, setChosenProject] = useState("");
-  const [query, setQuery] = useState("");
-  const [removing, setRemoving] = useState(null);
   const [highlight, setHighlight] = useState(null);
   const logRef = useRef(null);
   const draftRef = useRef(null);
-  const dialogRef = useRef(null);
-  const removeTriggerRef = useRef(null);
   const messageRefs = useRef(new Map());
   const { composer } = view;
   const clearedCount = useRef(composer.sentCount);
@@ -348,22 +396,12 @@ export function HomeConversation({ store, actions, drafts }) {
     if (!view.quote || view.quote.id === quoted.current) return;
     quoted.current = view.quote.id;
     setDraft(typed => [typed, view.quote.text].filter(Boolean).join("\n\n"));
+    focusElement(draftRef.current);
   }, [view.quote]);
 
   useEffect(() => {
     if (drafts) drafts.current = { draft, sentCount: composer.sentCount, quote: quoted.current };
   }, [drafts, view.quote, draft, composer.sentCount]);
-
-  useEffect(() => {
-    if (!removing) return undefined;
-    focusElement(dialogRef.current?.querySelector("[data-home-remove-cancel]"));
-    const onKeyDown = event => {
-      if (event.key === "Escape") closeRemove();
-    };
-    const document = dialogRef.current.ownerDocument;
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [removing]);
 
   const jumpTo = id => {
     const node = messageRefs.current.get(id);
@@ -379,13 +417,11 @@ export function HomeConversation({ store, actions, drafts }) {
     if (composer.replyTo?.id) focusElement(draftRef.current);
   }, [composer.replyTo?.id]);
 
+  // Where each message stands, so that a jump finds it.
+  const place = id => node => { if (node) messageRefs.current.set(id, node); else messageRefs.current.delete(id); };
   const reply = id => {
     actions.reply(id);
     focusElement(draftRef.current);
-  };
-  const closeRemove = () => {
-    setRemoving(null);
-    focusElement(removeTriggerRef.current);
   };
 
   // Where a new message goes: the project it names, else the one chosen, else
@@ -412,10 +448,6 @@ export function HomeConversation({ store, actions, drafts }) {
   const onDraftKeyDown = event => {
     if (sendsOnEnter(event)) submit(event);
   };
-
-  const needle = query.trim().toLowerCase();
-  const resolved = view.resolved.filter(entry => !needle
-    || [entry.subject, entry.project, entry.answer].some(text => String(text ?? "").toLowerCase().includes(needle)));
 
   return (
     <section className="gwt-home" data-home aria-label={COPY.conversation} {...drop}>
@@ -449,46 +481,6 @@ export function HomeConversation({ store, actions, drafts }) {
       {view.present ? <PmPresent present={view.present} /> : null}
 
       <div className="gwt-home__timeline" role="log" aria-label={COPY.conversation} ref={logRef} tabIndex={0} onScroll={scrollTimeline}>
-        {view.resolved.length ? (
-          <div className="gwt-home__resolved" data-home-resolved>
-            <input
-              type="search"
-              className="gwt-home__search"
-              aria-label={COPY.resolvedSearch}
-              placeholder={COPY.resolvedSearchPlaceholder}
-              value={query}
-              onChange={event => setQuery(event.target.value)}
-            />
-            {resolved.length ? resolved.map(entry => (
-              <details className="gwt-home__settled" key={entry.id} data-home-topic={entry.id}>
-                <summary>
-                  <span className="gwt-home__chip gwt-home__chip--done">{COPY.resolved}</span>
-                  <span className="gwt-home__settled-subject">{entry.subject}</span>
-                  <span className="gwt-home__settled-answer">{entry.answer}</span>
-                </summary>
-                <div className="gwt-home__settled-body">
-                  <article className="gwt-home__msg gwt-home__msg--pm">
-                    <p className="gwt-home__meta"><PmFace avatar={view.pm.avatar} /><span className="gwt-home__meta-name">{view.pm.name}</span><span>{entry.project}</span></p>
-                    <Lines lines={entry.lines} />
-                  </article>
-                  <article className="gwt-home__msg gwt-home__msg--me" aria-label={COPY.yourAnswer}>
-                    <p className="gwt-home__meta"><span className="gwt-home__meta-name">{COPY.you}</span><Time iso={entry.answeredAt} /></p>
-                    <p>{entry.answer}</p>
-                  </article>
-                  <button
-                    type="button"
-                    className="text-button"
-                    data-home-remove={entry.id}
-                    onClick={event => { removeTriggerRef.current = event.currentTarget; setRemoving(entry); }}
-                  >
-                    {COPY.remove}
-                  </button>
-                </div>
-              </details>
-            )) : <p className="gwt-home__note">{COPY.resolvedNone}</p>}
-          </div>
-        ) : null}
-
         <article className="gwt-home__msg gwt-home__msg--pm" data-home-greeting>
           <p className="gwt-home__meta"><PmFace avatar={view.pm.avatar} /><span className="gwt-home__meta-name">{view.pm.name}</span></p>
           <p>{view.greeting}</p>
@@ -524,43 +516,16 @@ export function HomeConversation({ store, actions, drafts }) {
             …
           </article>
         ) : topic.kind === "decision" ? (
-          <article
-            className={`gwt-home__msg gwt-home__msg--pm${highlight === topic.id ? " is-highlighted" : ""}`}
-            key={topic.id}
-            data-home-topic={topic.id}
-            data-decision-waiting=""
-            tabIndex={-1}
-            ref={node => { if (node) messageRefs.current.set(topic.id, node); else messageRefs.current.delete(topic.id); }}
-          >
-            <p className="gwt-home__meta">
-              <PmFace avatar={view.pm.avatar} />
-              <span className="gwt-home__meta-name">{view.pm.name}</span>
-              <span>{topic.project}</span>
-              <TaskLink topic={topic} actions={actions} />
-              <span className="gwt-home__chip gwt-home__chip--waiting">{COPY.decisionWaiting}</span>
-              <button type="button" className="gwt-home__reply" data-home-reply={topic.id} title={COPY.reply} aria-label={COPY.reply} onClick={() => reply(topic.id)}>↩</button>
-              <span className="gwt-home__subject">
-                {topic.subject}
-                {relativeTimeLabel(topic.createdAt) ? <>{" · "}<span title={localTimeLabel(topic.createdAt) ?? undefined}>{COPY.waitingFor(relativeTimeLabel(topic.createdAt))}</span></> : null}
-              </span>
-            </p>
-            <Lines lines={topic.lines} />
-            <DecisionOptions options={topic.options} busy={view.busy} onAnswer={index => actions.answer(topic.id, index)} />
-            <div className="need-actions">
-              <button type="button" className="text-button" data-home-own disabled={view.busy} onClick={() => reply(topic.id)}>{COPY.own}</button>
-              <button type="button" className="text-button" data-home-defer disabled={view.busy} onClick={() => actions.defer(topic.id)}>{COPY.later}</button>
-            </div>
-            <Attachments attachments={topic.attachments} />
-            {topic.status ? <p className="gwt-home__status" role="status">{topic.status}</p> : null}
-            {topic.error ? <p className="gwt-home__status gwt-home__status--error" role="alert">{topic.error}</p> : null}
-          </article>
+          <Question key={topic.id} topic={topic} view={view} highlighted={highlight === topic.id} place={place(topic.id)} actions={actions} onReply={reply} />
+        ) : topic.kind === "answered" ? (
+          <Answered key={topic.id} topic={topic} busy={view.busy} highlighted={highlight === topic.id} place={place(topic.id)} actions={actions} />
         ) : (
           <article
             className={`gwt-home__msg gwt-home__msg--${topic.kind === "pm-message" || topic.author ? "pm" : "me"}${highlight === topic.id ? " is-highlighted" : ""}`}
             key={topic.id}
             data-home-sent={topic.status ? topic.id : undefined}
             tabIndex={-1}
-            ref={node => { if (node) messageRefs.current.set(topic.id, node); else messageRefs.current.delete(topic.id); }}
+            ref={place(topic.id)}
           >
             <p className="gwt-home__meta">
               <span className="gwt-home__meta-name">{topic.author?.name ?? (topic.kind === "pm-message" ? view.pm.name : COPY.you)}</span>
@@ -635,27 +600,6 @@ export function HomeConversation({ store, actions, drafts }) {
           {(composer.offline && written ? COPY.offline : "") || composer.filesError || composer.status || composer.error || (files.some(file => file.state === "adding") ? COPY.adding : "") || (needsProject ? COPY.needProject : pmHint)}
         </p>
       </form>
-
-      {removing ? createPortal(
-        <div className="modal-backdrop open" data-home-remove-dialog>
-          <div className="modal-shell" role="dialog" aria-modal="true" aria-labelledby="gwt-home-remove-title" ref={dialogRef}>
-            <div className="modal-header"><h2 id="gwt-home-remove-title">{COPY.removeTitle}</h2></div>
-            <div className="modal-body"><p>{COPY.removeBody(removing.subject)}</p></div>
-            <div className="modal-footer">
-              <button type="button" className="wizard-button" data-home-remove-cancel onClick={closeRemove}>{COPY.cancel}</button>
-              <button
-                type="button"
-                className="wizard-button primary"
-                data-home-remove-confirm
-                onClick={() => { actions.deleteTopic(removing.id); setRemoving(null); focusElement(logRef.current); }}
-              >
-                {COPY.removeConfirm}
-              </button>
-            </div>
-          </div>
-        </div>,
-        logRef.current.ownerDocument.body,
-      ) : null}
     </section>
   );
 }

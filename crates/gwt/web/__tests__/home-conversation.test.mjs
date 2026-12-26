@@ -116,7 +116,8 @@ test("AC-1: Home is the conversation with the PM and carries no project status o
   ]);
   // A decision reads as a PM message: prose, with the project named in its meta line.
   const first = topics()[0];
-  assert.match(first.querySelector(".gwt-home__meta").textContent, /Project Manager.*Alpha.*Decision waiting.*Approve the plan for the refresh\?/);
+  assert.match(first.querySelector(".gwt-home__meta").textContent, /Project Manager.*Alpha.*Decision waiting/);
+  assert.equal(first.querySelector(".gwt-home__question").textContent, "Approve the plan for the refresh?", "the question stands out");
   assert.match(first.textContent, /I recommend: Approve and start\. Nothing else changes by waiting\./);
   assert.match(first.textContent, /Only this project is affected\./);
   assert.equal(first.querySelector("dl, table, h2, h3"), null, "no card structure inside a message");
@@ -168,16 +169,16 @@ test("AC-2: an option in the PM's message answers the decision of its own projec
   }]);
   assert.equal(topics()[1].querySelector('[role="status"]').textContent, "Sending…");
   assert.equal(topics()[0].querySelector('[data-home-option="0"]').disabled, true, "one answer is in flight at a time");
-  assert.equal(home().querySelector("[data-home-resolved]"), null, "an unconfirmed answer settles nothing");
+  assert.equal(home().querySelector("[data-home-answered]"), null, "an unconfirmed answer settles nothing");
 
   socket.deliver({ kind: "decision_result", id: beta.project_key, request_id: answers()[0].request_id,
     decision_id: "d-mid", action: "answer", ok: true, error: null, decisions: queue([]) });
   await settle();
-  // The topic moves to the resolved list, above the open topics (design item 250).
+  // The question stays where it was asked, with its answer (FR-058).
   assert.deepEqual(topics().map(topic => topic.dataset.homeTopic), [`${alpha.project_key}:d-old`, `${alpha.project_key}:d-new`]);
-  const resolved = home().querySelector("[data-home-resolved]");
-  assert.equal(resolved.nextElementSibling.hasAttribute("data-home-greeting"), true);
-  assert.match(resolved.querySelector("summary").textContent, /Resolved.*Fix the mapping and continue the import\?.*Fix and continue/);
+  const answered = home().querySelector("[data-home-answered]");
+  assert.equal(answered.previousElementSibling, topics()[0]);
+  assert.match(answered.textContent, /Fix the mapping and continue the import\?.*Answered: Fix and continue.*Take back the answer/);
   assert.equal(home().querySelector("[data-home-waitjump]").textContent, "2 decisions waiting");
   assert.equal(document.querySelector('[data-destination="tab-projects"] .app-head__count').textContent, "2");
 });
@@ -194,7 +195,7 @@ test("AC-2: a refused answer keeps the decision open and says why", async () => 
   assert.match(error, /no longer open.*not recorded.*Check/);
   assert.doesNotMatch(error, /d-old|answered/);
   assert.equal(topics()[0].querySelector('[data-home-option="1"]').disabled, false);
-  assert.equal(home().querySelector("[data-home-resolved]"), null);
+  assert.equal(home().querySelector("[data-home-answered]"), null);
 });
 
 test("a rejected answer remains visible when the decision leaves the refreshed queue", async () => {
@@ -272,6 +273,10 @@ test("AC-4: Decide later moves the decision to the queue's tail and keeps it cou
   await settle();
   assert.equal(topics().length, 2);
   assert.equal(topics()[0].querySelector('[role="status"]').textContent, "Kept waiting. Nothing was decided.");
+  // It takes one line until it is wanted (FR-057).
+  assert.equal(topics()[0].querySelector("[data-home-option]"), null);
+  await click(topics()[0].querySelector("[data-home-answer-now]"));
+  assert.ok(topics()[0].querySelector("[data-home-option]"));
   assert.equal(home().querySelector("[data-home-waitjump]").textContent, "2 decisions waiting");
   assert.equal(document.querySelector('[data-destination="tab-projects"] .app-head__count').textContent, "2");
 });
@@ -304,7 +309,7 @@ test("a reply goes through the one composer, to the topic it names", async () =>
     decision_id: "d-mid", action: "answer", ok: true, error: null, decisions: queue([]) });
   await settle();
   assert.equal(home().querySelector("[data-home-replychip]"), null);
-  assert.match(home().querySelector("[data-home-resolved] summary").textContent, /Stop it until Monday/);
+  assert.match(home().querySelector("[data-home-answered]").textContent, /Answered: Stop it until Monday/);
 
   await click(topics()[0].querySelector("[data-home-reply]"));
   await click(home().querySelector(".gwt-home__replychip-clear"));
@@ -349,27 +354,6 @@ test("native history replaces each confirmed local send once, including repeated
   await settle();
   assert.equal(receipts(), 0);
   assert.equal(home().querySelectorAll(".gwt-home__msg--me").length, 3);
-});
-
-test("a resolved topic is deleted only after a confirmation", async () => {
-  const { document, home, load, answers, socket, topics } = fixture();
-  load([alpha], [twoProjects[0]]);
-  await click(topics()[0].querySelector('[data-home-option="0"]'));
-  socket.deliver({ kind: "decision_result", id: alpha.project_key, request_id: answers()[0].request_id,
-    decision_id: "d-old", action: "answer", ok: true, error: null, decisions: queue([dNew]) });
-  await settle();
-  await click(home().querySelector("[data-home-remove]"));
-  const dialog = document.querySelector("body > [data-home-remove-dialog].modal-backdrop.open > .modal-shell");
-  assert.equal(dialog.getAttribute("role"), "dialog");
-  assert.equal(dialog.getAttribute("aria-modal"), "true");
-  assert.equal(document.getElementById(dialog.getAttribute("aria-labelledby")).textContent, "Delete this topic?");
-  await click(dialog.querySelector("[data-home-remove-cancel]"));
-  assert.ok(home().querySelector("[data-home-resolved] details"), "cancel keeps the topic");
-  await click(home().querySelector("[data-home-remove]"));
-  await click(document.querySelector("[data-home-remove-confirm]"));
-  assert.equal(document.querySelector("[data-home-remove-dialog]"), null);
-  assert.equal(home().querySelector("[data-home-resolved]"), null);
-  assert.equal(topics().length, 1, "a deleted topic does not come back as waiting");
 });
 
 test("AC-3: with no project the PM guides to the ways of adding one", async () => {
