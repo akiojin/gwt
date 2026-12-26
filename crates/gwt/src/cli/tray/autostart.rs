@@ -659,6 +659,71 @@ mod tests {
         assert_eq!(round, AutostartMechanism::AppService);
     }
 
+    /// tray-only-browser-front-door AC-005, AC-006, AC-017: the switch writes
+    /// the login entry and takes it away. `auto-launch` finds the home in the
+    /// environment of the process, so this runs in a child whose home is a
+    /// temporary folder. The registry of Windows and the SMAppService of
+    /// macOS 13+ have no such place: there only the entry of macOS 12 is tried.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn turning_autostart_on_writes_the_login_entry_and_off_takes_it_away() {
+        const TEST: &str = "cli::tray::autostart::tests::\
+            turning_autostart_on_writes_the_login_entry_and_off_takes_it_away";
+        const TEST_HOME: &str = "GWT_AUTOSTART_TEST_HOME";
+        let Some(home) = std::env::var_os(TEST_HOME).map(PathBuf::from) else {
+            let home = tempfile::tempdir().expect("tempdir");
+            let output = gwt_core::process::hidden_command(std::env::current_exe().unwrap())
+                .args(["--exact", TEST, "--nocapture"])
+                .env(TEST_HOME, home.path())
+                .env("HOME", home.path())
+                .output()
+                .expect("run the child");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        };
+        assert_eq!(dirs::home_dir().as_ref(), Some(&home), "not the real home");
+
+        #[cfg(target_os = "linux")]
+        let (entry, on, off, is_on) = (
+            home.join(".config/autostart/GWT.desktop"),
+            AutostartManager::install,
+            AutostartManager::uninstall,
+            || AutostartManager::status().unwrap().enabled,
+        );
+        #[cfg(target_os = "macos")]
+        let (entry, on, off, is_on) = {
+            // Every home of macOS has this folder.
+            std::fs::create_dir(home.join("Library")).unwrap();
+            (
+                home.join("Library/LaunchAgents/GWT.plist"),
+                || build_auto_launch()?.enable().map_err(AutostartError::from),
+                || build_auto_launch()?.disable().map_err(AutostartError::from),
+                || build_auto_launch().unwrap().is_enabled().unwrap(),
+            )
+        };
+
+        assert!(!is_on());
+        for _ in 0..2 {
+            on().expect("turning it on twice is the same as once");
+        }
+        assert!(is_on());
+        let written = std::fs::read_to_string(&entry).expect("the login entry");
+        let program = std::env::current_exe().unwrap();
+        let program = program.file_name().unwrap().to_string_lossy();
+        assert!(written.contains(&*program), "{written}");
+
+        for _ in 0..2 {
+            off().expect("turning it off twice is the same as once");
+        }
+        assert!(!is_on());
+        assert!(!entry.exists());
+    }
+
     // macOS 13+ routes `status()` through the SMAppService FFI, which we do not
     // exercise from unit tests, so this lives on the non-macOS targets where
     // the auto-launch backend reads OS-native state without writing anything.
