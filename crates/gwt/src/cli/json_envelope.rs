@@ -2049,7 +2049,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         "hook.doctor" => hook_doctor(params)?,
         "memory.add" => memory_add(params)?,
         "decision.register" | "decision.list" | "decision.attach" | "decision.merge"
-        | "decision.answer" | "decision.defer" | "decision.withdraw" => {
+        | "decision.answer" | "decision.defer" | "decision.record" | "decision.withdraw" => {
             decision_operation(envelope.operation.as_str(), params)?
         }
         "discussion.update" => discussion_update(params)?,
@@ -3411,6 +3411,8 @@ fn decision_operation(
                     "option_effects",
                     "recommendation",
                     "reason",
+                    "against",
+                    "unknowns",
                 ],
                 operation,
             )?;
@@ -3424,6 +3426,8 @@ fn decision_operation(
                 option_effects: optional_string_vec(params, "option_effects")?,
                 recommendation: optional_string(params, "recommendation")?,
                 reason: optional_string(params, "reason")?,
+                against: optional_string(params, "against")?,
+                unknowns: optional_string(params, "unknowns")?,
                 session_id: None,
                 from_pm: false,
             }))
@@ -3453,6 +3457,25 @@ fn decision_operation(
             DecisionCommand::Answer {
                 id: required_string(params, "id")?,
                 answer: required_string(params, "answer")?,
+            }
+        }
+        "decision.record" => {
+            use gwt_core::decision_queue::RecordOutcome;
+            reject_unknown_params(params, &["id", "place", "unneeded"], operation)?;
+            DecisionCommand::Record {
+                id: required_string(params, "id")?,
+                outcome: match (
+                    optional_string(params, "place")?,
+                    optional_string(params, "unneeded")?,
+                ) {
+                    (Some(place), None) => RecordOutcome::Place(place),
+                    (None, Some(why)) => RecordOutcome::Unneeded(why),
+                    _ => {
+                        return Err(CliParseError::InvalidJson(
+                            "params needs either place (where the answer is written) or unneeded (why it need not be)".into(),
+                        ))
+                    }
+                },
             }
         }
         "decision.withdraw" => {
@@ -11251,6 +11274,7 @@ mod tests {
             attempt: 1,
             helper_pid: None,
             target_exe: None,
+            os_restart_required: false,
         })
         .unwrap();
         assert!(

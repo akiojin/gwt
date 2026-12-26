@@ -160,6 +160,7 @@ pub const OPERATIONS: &[Operation] = &[
     op("decision.defer", &[], Change, Project, &["id"]),
     op("decision.list", &[], Read, Project, &[]),
     op("decision.merge", &[], Change, Project, &["into"]),
+    op("decision.record", &[], Change, Project, &["id"]),
     op("decision.register", &[], Change, Project, &["kind", "target", "question", "materials"]),
     op("decision.withdraw", &[], Change, Project, &["id", "gone", "subject", "reason"]),
     op("design.catalog.read", &[], Read, Project, &[]),

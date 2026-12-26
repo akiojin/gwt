@@ -181,7 +181,6 @@ test("AC34 stale Issue windows cannot offer Focus or an agent in row, detail or 
     const row = fixture.body.querySelector(`.knowledge-row[data-issue-number="${number}"]`);
     assert.equal(row.querySelector('[data-key="who"]'), null, `no current local agent works on Issue ${number}`);
     fixture.surface.requestKnowledgeDetail("win-1", "issue", number);
-    fixture.body.querySelector('[data-issue-detail-view="output"]').click();
     const detail = fixture.body.querySelector(".knowledge-detail-pane");
     assert.equal(detail.querySelector('[data-action="open-window"], [data-action="focus-surface-window"]'), null);
     assert.doesNotMatch(detail.textContent, /Shown in Monitor|Read-only preview/);
@@ -430,9 +429,6 @@ test("Issue #4804 a retained canvas preserves live inline output and Focus until
   assert.deepEqual(fixture.sent.filter(message => message.kind === "stop_window")
     .map(message => message.id), ["live"]);
   fixture.surface.requestKnowledgeDetail("win-1", "issue", 4804);
-  fixture.body.querySelector('[data-issue-detail-view="output"]').click();
-  assert.equal(fixture.body.querySelector(".issue-preview").dataset.windowId, "live");
-  assert.equal(fixture.body.querySelectorAll('[data-action="windowize-issue-preview"]').length, 0);
   await openTasksMenu(fixture.body, '[data-issue-view="split"]');
   const pair = fixture.body.querySelector('.issue-split-pair[data-issue-number="4804"]');
   assert.equal(pair.dataset.windowId, "live");
@@ -737,12 +733,7 @@ test("Issue #4804 focuses its existing window across repeated actions and permit
   t.after(() => fixture.surface.clearKnowledgeBridgeState("win-1"));
   applyEntries(fixture.surface, fixture.load, [knowledgeEntry(3671, { monitor_state: "launched" })], 3671);
   fixture.surface.requestKnowledgeDetail("win-1", "issue", 3671);
-  fixture.body.querySelector('[data-issue-detail-view="output"]').click();
-
-  assert.ok(!fixture.body.querySelector('[data-action="windowize-issue-preview"]'),
-    "Kanban and the output preview offer focus while this project already has a window");
-  assert.match(fixture.body.querySelector(".issue-preview-empty").textContent, /Shown in its own window/);
-  const focus = fixture.body.querySelector('[data-action="focus-surface-window"]');
+  const focus = fixture.body.querySelector('.knowledge-detail-pane [data-action="open-window"]');
   focus.click();
   focus.click();
   assert.deepEqual(fixture.calls.focusedRemotely, [canvas.id, canvas.id]);
@@ -757,7 +748,7 @@ test("Issue #4804 focuses its existing window across repeated actions and permit
 
   fixture.setWindows([inline]);
   fixture.surface.renderKnowledgeBridge("win-1");
-  const windowize = fixture.body.querySelector('[data-action="windowize-issue-preview"]');
+  const windowize = fixture.body.querySelector('.knowledge-detail-pane [data-action="open-window"]');
   assert.ok(windowize, "closing this project's window restores Windowize despite the foreign Issue number match");
   windowize.click();
   windowize.click();
@@ -882,7 +873,7 @@ test("a task's own page dispatches every operation on it", async (t) => {
   assert.deepEqual(messages("issue_monitor_configure_issue"), [{ kind: "issue_monitor_configure_issue", issue_number: 42, linked_issue_kind: "spec" }]);
   const remove = openTask(fixture, 42).querySelector('[data-action="queue-remove"]');
   assert.equal(remove.textContent, "Remove from queue");
-  assert.equal(remove.getAttribute("aria-label"), "Remove from queue Issue #42");
+  assert.equal(remove.getAttribute("aria-label"), "Remove from queue task #42");
   remove.click();
   assert.deepEqual(messages("issue_monitor_queue_remove"), [{ kind: "issue_monitor_queue_remove", issue_numbers: [42] }]);
   press(44, "move-up");

@@ -10,6 +10,20 @@ export function clockTime(value) {
     : `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${time}`;
 }
 
+// An agent whose tool runs but never said that it started (session-start
+// FR-010): what gwt saw, in words, and what can be done about it.
+const UNHEARD = "SessionStart readiness pending:";
+export function unheardView(detail) {
+  const said = text(detail);
+  if (!said.startsWith(UNHEARD)) return null;
+  if (said.includes("may not have discovered its SessionStart hook")) return { cause: "settings",
+    reason: "The settings with which it reports to gwt are missing from its folder. Stop it and start it again: gwt writes them anew." };
+  if (said.includes("contention observed: yes")) return { cause: "busy",
+    reason: "gwt is still busy with this project's records, so the report may only be late. It goes on by itself once it arrives." };
+  return { cause: "unknown",
+    reason: "It may wait for you in its terminal, for example to sign in or to trust the folder. If nothing is asked there, stop it and start it again." };
+}
+
 // Every gate that keeps a queued issue from starting, one sentence each and in
 // the order they arrive, with when a gate lifts by itself (scheduler FR-072).
 export function startWaitLabel(wait) {
@@ -20,6 +34,16 @@ export function startWaitLabel(wait) {
   return `${wait.message} Next try: ${time}.`;
 }
 export const startWaitsOf = item => (Array.isArray(item?.start_waits) ? item.start_waits : []).filter(wait => wait?.message);
+
+// What a stuck task waits for (work-item-model-unification FR-015): the kind in
+// words, and the reason beside it. A kind this page does not know, and a post
+// from before agents named one, keep the reason alone.
+const STUCK_KINDS = { dependency: "Waits for another task", decision: "Waits for a decision", information: "Waits for information",
+  environment: "Waits for a tool, access or a release", conflict: "Waits for other work", external: "Waits for someone outside the project" };
+export function stuckView(stuck) {
+  const kind = Object.hasOwn(STUCK_KINDS, stuck?.kind ?? "") ? stuck.kind : null, reason = text(stuck?.reason);
+  return kind || reason ? { kind, label: kind ? STUCK_KINDS[kind] : "", reason } : null;
+}
 
 // Why gwt gave a task up, without the scheduler's own wording around the cause,
 // and after how many tries when it ran out of them.
@@ -39,6 +63,14 @@ export function waitsForAnswer(status, number) {
   return Boolean(record?.pending_question) || record?.needs_human_kind === "destructive_change_approval";
 }
 
+// What a finished PR still waits for, in words where the scheduler's own do not
+// say who has to act (pr-management FR-006).
+const HOLDS = {
+  "review: changes requested on GitHub": "a reviewer, who asked for changes on GitHub",
+  "checking: GitHub has not said whether the PR can merge": "GitHub, which is still checking whether it can be merged",
+};
+const holdText = reason => text(reason).split("; ").map(part => HOLDS[part] ?? part).join("; ");
+
 // What automatic work recorded about one issue: how often it was tried, and
 // what keeps its finished work from being merged.
 export function issueRecord(status, number) {
@@ -46,7 +78,7 @@ export function issueRecord(status, number) {
   if (!record) return null;
   const hold = record.gate_hold, since = clockTime(hold?.since);
   return { attempts: Number.isInteger(record.attempts) ? record.attempts : 0,
-    gate: text(hold?.reason) && `${text(hold.reason)}${since ? ` (since ${since})` : ""}`,
+    gate: text(hold?.reason) && `${holdText(hold.reason)}${since ? ` (since ${since})` : ""}`,
     review: (record.review_failure?.findings || []).map(text).filter(Boolean).join("; ")
       || (record.review_failure?.criteria?.length ? `${record.review_failure.criteria.length} criteria not met` : "") || text(record.review_dispatch_hold?.reason) };
 }

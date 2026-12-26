@@ -150,10 +150,6 @@ pub struct SchedulerAgentChoices {
     pub name: String,
     pub is_custom: bool,
     pub models: Vec<SchedulerModelChoices>,
-    /// Issue #9052: the model of each proficiency level, `null` where the
-    /// tool does not list one. Empty when gwt does not choose its model.
-    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub level_models: std::collections::BTreeMap<String, Option<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_catalog_warning: Option<String>,
     pub model_suggestions: Vec<String>,
@@ -164,6 +160,15 @@ pub struct SchedulerAgentChoices {
     pub supports_fast_mode: bool,
     pub supports_skip_permissions: bool,
     pub session_modes: Vec<gwt_agent::SessionMode>,
+}
+
+/// An account that work uses only when the person chooses it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchWizardAccount {
+    pub id: String,
+    pub name: String,
+    pub model: String,
+    pub tools: Vec<&'static str>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -486,6 +491,16 @@ pub struct LaunchWizardView {
     #[serde(skip_serializing)]
     pub selected_agent_member_id: Option<String>,
     pub selected_agent_id: String,
+    /// The accounts that are used only when the person chooses them, for the
+    /// selected tool. Without a choice gwt picks the account.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub account_options: Vec<LaunchWizardOptionView>,
+    /// The value of the chosen one, empty when gwt picks.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub selected_account: String,
+    /// The model that belongs to the chosen account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_model: Option<String>,
     /// gwt starts the model and reasoning of the work itself, so the form
     /// shows the choice and offers none.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1287,6 +1302,11 @@ pub enum LaunchWizardAction {
     SetCodexFastMode {
         enabled: bool,
     },
+    /// Use one of `account_options`, or none so that gwt picks the account.
+    SetAccount {
+        #[serde(default)]
+        account_id: String,
+    },
     /// SPEC-3152: set a Hermes free-text launch option by field key
     /// (`provider` | `profile` | `toolsets` | `skills` | `max_turns`).
     SetHermesOption {
@@ -1378,6 +1398,10 @@ pub struct LaunchWizardState {
     /// config exists; the wizard then offers only the "use config default"
     /// and free-text "Other" entries.
     pub hermes_choices: gwt_skills::HermesLaunchChoices,
+    /// Local models and keys of other companies, populated by the app runtime
+    /// at wizard open (tools-and-accounts FR-035).
+    pub(crate) accounts: Vec<LaunchWizardAccount>,
+    pub(crate) account_id: String,
     /// SPEC-3864 FR-006: built-in agent ids (command keys) whose first-time
     /// configuration is missing, populated by the app runtime at wizard open
     /// (Hermes credentials, OpenCode provider auth, ...). Drives the

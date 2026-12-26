@@ -214,7 +214,7 @@ function Detail({ model, row, headingRef, actions }) {
           ) : null}
         </section>
       ) : null}
-      {place ? <AccountProjects id={place.id} projects={model.projectAccounts || []} /> : null}
+      {place ? <AccountProjects id={place.id} on={place.on} projects={model.projectAccounts || []} /> : null}
       {account ? <SharedTools account={place} choices={row.shares} sharing={sharing} saving={model.saving} onOpen={id => onNavigate("detail", id)} onAdd={onAdd} /> : null}
       {environment.readOnlyReason ? <ToolSettings environment={environment} /> : null}
       <details className="exec-env__detail">
@@ -239,15 +239,16 @@ function Detail({ model, row, headingRef, actions }) {
 const onlyIn = (projects = [], id) => projects.filter(project => !project.same && project.accounts.length === 1 && project.accounts[0] === id);
 
 // Which open projects use the account, and why (tools-and-accounts FR-032).
-function AccountProjects({ id, projects }) {
+function AccountProjects({ id, on, projects }) {
   if (!projects.length) return null;
+  const used = on ? "so it is used" : "but the account is turned off on this computer";
   return (
     <section className="exec-env__detail" aria-label="Projects">
       <h2>Projects</h2>
       <ul className="gwt-env__choices gwt-account__tools">
         {projects.map(project => (
           <li key={project.id} data-project={project.id}>
-            <span><b>{project.title}</b><span>{project.same ? "Same as this computer, so it is used" : project.accounts.includes(id) ? "Chosen, so it is used" : "Not chosen, so it is not used"}</span></span>
+            <span><b>{project.title}</b><span>{project.same ? `Same as this computer, ${used}` : project.accounts.includes(id) ? `Chosen, ${used}` : "Not chosen, so it is not used"}</span></span>
             {project.url ? <a className="wizard-button" href={project.url} target="_blank" rel="noopener" aria-label={`Change the accounts of ${project.title}`}>Change</a> : null}
           </li>
         ))}
@@ -285,7 +286,7 @@ export function ExecutionEnvironments({
   const titles = new Map((model.column || []).map(item => [item.id, item.title]));
   const rows = (model.rows || []).map(item => ({ ...item, title: titles.get(item.id) || item.name }));
   const row = rows.find(item => item.id === view.key) || rows.find(item => item.environment.id === view.key) || null;
-  const server = view.name === "detail" ? (model.column || []).find(item => item.id === view.key && item.kind === "local") : null;
+  const server = view.name === "detail" ? (model.column || []).find(item => item.id === view.key && item.server) : null;
   const target = rows.find(item => item.id === dialog?.id);
   const closeDialog = () => setDialog(null);
   // Copilot has no sign-in command to run here; it takes a token instead.
