@@ -8097,7 +8097,7 @@ mod tests {
             ),
             CliCommand::Pane(PaneCommand::PmSend {
                 project_root: None,
-                id: "tab-1::agent-1".to_string(),
+                to: crate::cli::pane::PmMessageTarget::Agent("tab-1::agent-1".into()),
                 text: "please report status".to_string(),
                 operation_id: None,
                 reply_timeout_secs: None,
