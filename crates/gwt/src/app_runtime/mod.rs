@@ -12883,7 +12883,7 @@ impl AppRuntime {
             FrontendEvent::RebuildIndexCell { project_root, .. }
             | FrontendEvent::RefreshIndexStatus { project_root }
             | FrontendEvent::GetProjectBoardConfig { project_root }
-            | FrontendEvent::RetryBoardSharing { project_root }
+            | FrontendEvent::RetryBoardSharing { project_root, .. }
             | FrontendEvent::UpdateProjectBoardConfig { project_root, .. } => {
                 same_worktree_path(Path::new(project_root), &context.project_root)
             }
@@ -13801,8 +13801,8 @@ impl AppRuntime {
                     discussion,
                 },
             ),
-            FrontendEvent::RetryBoardSharing { .. } => {
-                self.retry_board_sharing_events(client_id, context)
+            FrontendEvent::RetryBoardSharing { allow_public, .. } => {
+                self.retry_board_sharing_events(client_id, context, allow_public)
             }
             FrontendEvent::OpenBoardOriginAgent {
                 id,

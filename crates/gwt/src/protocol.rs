@@ -1243,6 +1243,10 @@ pub enum FrontendEvent {
     /// Board. [`BackendEvent::ProjectBoardConfig`] follows once GitHub answered.
     RetryBoardSharing {
         project_root: String,
+        /// `owner/name` of a repository that became public, once the person
+        /// agreed that this project's messages go there.
+        #[serde(default)]
+        allow_public: Option<String>,
     },
     OpenBoardOriginAgent {
         id: String,
