@@ -287,7 +287,7 @@ test.describe("Surface rail", () => {
           card("undo", { issue: null, kind: "pm_decision", target: "pm-operation:scheduler.config", question: "Keep or undo the PM's `scheduler.config` changes?",
             materials: "Most tasks at once: 6 → 5", options: ["Keep — ratify what the PM did", "Undo — the PM rolls the change back"], recommendation: "Keep — ratify what the PM did" }),
         ],
-        answered: [{ id: "old", issue: 7, question: "Which storage should the queue use?", answer: { text: "1. Keep JSON", by: "user", answered_at: at(90) } }],
+        answered: [{ id: "old", issue: 7, question: "Which storage should the queue use?", can_take_back: true, answer: { text: "1. Keep JSON", by: "user", answered_at: at(90) } }],
         withdrawn: [card("gone", { question: "Merge the first screen as it is?", withdrawal: { gone: "pr_merged", subject: "PR #9", reason: "It was merged before you answered.", withdrawn_at: at(240) } })],
       };
       await page.addInitScript(queue => { (window as any).__needsYouQueue = queue; }, queue);
@@ -304,6 +304,9 @@ test.describe("Surface rail", () => {
       await page.screenshot({ path: testInfo.outputPath(`needs-you-${width}.png`) });
       await back.scrollIntoViewIfNeeded();
       await page.screenshot({ path: testInfo.outputPath(`needs-you-end-${width}.png`) });
+      // decision-queue FR-028 and FR-029: both ended questions can be put back.
+      await expect(back.getByRole("button", { name: "Decide this myself" })).toBeVisible();
+      await expect(needs.locator('[data-need-answered="old"] [data-need-reopen]')).toHaveText("Take back the answer");
       await needs.getByRole("button", { name: "Undo", exact: true }).click();
       await expect.poll(async () => (await sentMessages(page)).filter(message => message.kind === "home_answer_decision").map(message => message.answer))
         .toEqual(["2. Undo — the PM rolls the change back"]);
