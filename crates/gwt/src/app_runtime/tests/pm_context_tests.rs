@@ -3635,6 +3635,75 @@ fn a_transient_capacity_refusal_retries_the_pm_on_the_scheduled_tick() {
     assert!(runtime.pending_startup_pm_tabs.is_empty());
 }
 
+/// clean-environment-bootstrap FR-003, AC-004 and AC-007: a PM whose tool is
+/// not installed waits for it without an error, and starts once it is there.
+#[test]
+fn a_pm_without_its_tool_waits_quietly_and_starts_once_the_tool_is_installed() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    init_git_clone_with_origin(&repo);
+    let tab = sample_project_tab_with_window_at(
+        "tab-1",
+        "agent-1",
+        repo.clone(),
+        WindowPreset::Agent,
+        WindowProcessStatus::Running,
+    );
+    let (mut runtime, _events) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let context = runtime.project_context("tab-1").expect("project context");
+    let tool = gwt::pm_registry::PmSettings::default()
+        .launch_profile_with_agent_defaults(&repo)
+        .agent_id;
+    let tool = gwt_agent::resolve_agent_id(&tool).unwrap();
+    let detail = format!(
+        "{} installed runner failed its health check. installed executable not resolved. Install it and relaunch.",
+        tool.display_name()
+    );
+    runtime
+        .project_state_mut(&context)
+        .unwrap()
+        .pending_pm_launches
+        .insert("tab-1::pm".into(), context.project_root.clone());
+
+    for _ in 0..2 {
+        assert!(runtime.record_pm_launch_failure(&context, "tab-1::pm", &detail));
+    }
+
+    assert!(!runtime.pm_start_in_flight(&context));
+    assert!(gwt_core::error_ledger::list_since(None).unwrap().is_empty());
+    let BackendEvent::PmStatus { start_block, .. } = runtime.pm_status_event(&context) else {
+        panic!("expected a pm_status event");
+    };
+    let block = start_block.expect("the missing tool is named where the PM would be");
+    assert!(block.reason.contains("is not installed on this computer"));
+    assert!(block.reason.contains("the PM starts by itself"));
+    assert!(block.reason.contains("Or run `"), "{}", block.reason);
+    runtime.retry_transient_pm_launch_failures();
+    assert!(runtime.pending_startup_pm_tabs.is_empty());
+
+    let mut tools = runtime.launch_wizard_cache.supported_agents();
+    for row in &mut tools {
+        row.installed = row.id != tool.command();
+    }
+    runtime.start_pms_whose_tool_is_installed(&tools);
+    assert!(
+        runtime.pending_startup_pm_tabs.is_empty(),
+        "another tool does not start it"
+    );
+    for row in &mut tools {
+        row.installed = row.id == tool.command();
+    }
+    runtime.start_pms_whose_tool_is_installed(&tools);
+    assert_eq!(runtime.pending_startup_pm_tabs, ["tab-1"]);
+    runtime.pending_startup_pm_tabs.clear();
+    runtime.start_pms_whose_tool_is_installed(&tools);
+    assert!(runtime.pending_startup_pm_tabs.is_empty(), "once");
+}
+
 /// Issue #7696 AC-2/AC-4: after the 9.175.1 update restart the PM restore was
 /// refused for a transient capacity reason, but the failed pane stayed as an
 /// Error window and kept its `pending_pm_launches` entry. The retry read that

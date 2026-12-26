@@ -2492,6 +2492,129 @@ fn work_branch_scan_targets_preserve_merged_pr_dirty_guard() {
     );
 }
 
+/// Issue #8121: on 2026-12-26 one agent start ran about a thousand Git
+/// processes on a host with hundreds of finished worktrees. A worktree that
+/// comes says nothing about the others.
+#[test]
+fn starting_work_measures_only_the_new_worktree() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).expect("create repo");
+    init_repo_with_initial_commit(&repo);
+    let develop = ["update-ref", "refs/remotes/origin/develop"];
+    run_git(&repo, &[&develop[..], &["HEAD"]].concat());
+    let start = |name: &str| {
+        let (branch, worktree) = (format!("work/{name}"), temp.path().join(name));
+        let path = worktree.to_str().unwrap();
+        run_git(&repo, &["worktree", "add", "-q", "-b", &branch, path]);
+        run_git(
+            &repo,
+            &["config", &format!("branch.{branch}.remote"), "origin"],
+        );
+        let mut event = gwt_core::workspace_projection::WorkEvent::new(
+            gwt_core::workspace_projection::WorkEventKind::Update,
+            name,
+            gwt_core::timestamp::UtcTimestamp::now(),
+        );
+        event.execution_container = Some(
+            gwt_core::workspace_projection::WorkspaceExecutionContainerRef {
+                branch: Some(branch),
+                worktree_path: Some(worktree.clone()),
+                pr_number: None,
+                pr_url: None,
+                pr_state: None,
+            },
+        );
+        record_legacy_workspace_work_event_for_test(&repo, event).expect("record work");
+        worktree
+    };
+    let finished = ["one", "two", "three"].map(start);
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let context = runtime.project_context_for_root(&repo).unwrap();
+    let mut cache = super::super::WorkMergeScanCache::default();
+    let mut scan = || {
+        let mut result = None;
+        let events = capture_tracing_events(|| {
+            result = AppRuntime::prepare_work_merge_status_scan(&context, &mut cache);
+        });
+        let label = |event: &CapturedTracingEvent| {
+            let started = event.fields.get("phase").is_some_and(|it| it == "start");
+            (event.target == "gwt.process.summary" && started)
+                .then(|| event.fields["label"].clone())
+        };
+        let labels: Vec<_> = events.iter().filter_map(label).collect();
+        let measured = labels.iter().filter(|it| it.contains(" status "));
+        let measured = measured.count();
+        let Some(UserEvent::WorkMergeStatus {
+            merged_branches,
+            dirty_branches,
+            ..
+        }) = result
+        else {
+            panic!("the scan reports a status");
+        };
+        let mut merged: Vec<_> = merged_branches.into_keys().collect();
+        merged.sort();
+        let mut dirty: Vec<_> = dirty_branches.into_iter().collect();
+        dirty.sort();
+        (measured, merged, dirty)
+    };
+    let all = ["work/one", "work/three", "work/two"].map(str::to_owned);
+    assert_eq!(scan(), (3, all.to_vec(), Vec::new()));
+    // Some systems still report what was written just before the watch began.
+    for _ in 0..50 {
+        if scan().0 == 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100)); // test-hygiene: allow-sleep lets the notices of the setup arrive
+    }
+
+    let git = repo.join(".git");
+    let exclude = fs::read(git.join("info/exclude")).unwrap_or_default();
+    let new = start("zero");
+    // What gwt writes beside Git's own files while it prepares the worktree.
+    fs::create_dir_all(git.join("info")).unwrap();
+    fs::write(git.join("info/exclude"), exclude).unwrap();
+    let holder = git.join("gwt-config-write.lock.holder.json");
+    fs::write(&holder, "{}").unwrap();
+    fs::remove_file(&holder).unwrap();
+    // The start fetched a newer base, and dropped a merged remote branch.
+    let moved = gwt_core::process::hidden_command("git")
+        .args(["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "moved"])
+        .current_dir(&repo)
+        .output()
+        .expect("a newer base");
+    let moved = String::from_utf8(moved.stdout).unwrap();
+    run_git(&repo, &[&develop[..], &[moved.trim()]].concat());
+    run_git(&repo, &["pack-refs", "--include", "refs/remotes/*"]);
+    std::thread::sleep(Duration::from_millis(300)); // test-hygiene: allow-sleep lets the notices of these writes arrive
+    let mut merged = [&all[..], &["work/zero".to_owned()]].concat();
+    assert_eq!(scan(), (1, merged.clone(), Vec::new()));
+
+    // Neither the watch from before nor the one of the new worktree is lost.
+    for (worktree, branch) in [(&finished[0], "work/one"), (&new, "work/zero")] {
+        fs::write(worktree.join("unsaved.txt"), "mine").unwrap();
+        // test-hygiene: allow-wall-clock-deadline Real notify-to-Git contract; only bounds a hung OS delivery probe.
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            let (_, clean, dirty) = scan();
+            if dirty.iter().any(|it| it == branch) {
+                merged.retain(|it| it != branch);
+                assert_eq!(clean, merged);
+                break;
+            }
+            // test-hygiene: allow-wall-clock-deadline Real OS delivery liveness bound, not a latency or ordering assertion.
+            assert!(std::time::Instant::now() < deadline, "{branch} is watched");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
 #[test]
 fn work_merge_scan_unchanged_inputs_spawn_no_git() {
     let _env_lock = env_test_lock()
@@ -3988,6 +4111,182 @@ fn stop_failure_close_retry_removes_the_exact_owner_window() {
         )),
         "successful Close retry publishes removal to every connected GUI"
     );
+}
+
+/// agent-seat-and-conversation FR-024 and AC-009: a seat without work gives back
+/// its process alone. Restart continues its conversation in the same worktree.
+#[test]
+fn a_seat_without_work_gives_back_its_process_and_keeps_the_rest() {
+    use gwt::project_runtime::events::OwnerCommand;
+
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    let (owner, _) = pane_control_tests::control_owner_agent(&repo, "other", 42);
+    let mut config = pane_control_tests::control_launch_config(&repo, 43);
+    config.linked_issue_number = None;
+    config.explicit_follow_up = false;
+    let pane = pane_control_tests::control_owner_launch(&owner, "agent-1", config);
+    let session = pane.session.clone().unwrap();
+    let unfinished = session.worktree_path.join("unfinished.txt");
+    fs::write(&unfinished, "not committed").unwrap();
+    let mut runtime = managed_launch_tests::managed_project_owner_projection(
+        temp.path(),
+        &repo,
+        &owner,
+        &[&pane],
+    );
+    let context = runtime.test_context();
+    let identity = owner.client().identity().unwrap().clone();
+    let state = runtime.project_state_mut(&context).unwrap();
+    state.project_owner_connection_id = 1;
+    state.project_owner_identity = Some(identity.clone());
+    let window_id = combined_window_id("tab-1", "agent-1");
+    let release = || OwnerCommand::ReleaseSeat {
+        id: pane.id.clone(),
+        incarnation: pane.incarnation,
+    };
+    let report = |status: &str, event: &str| {
+        let mut hook = runtime_hook_state_for_event(status, event, &session.id);
+        hook.project_root = Some(repo.display().to_string());
+        hook.branch = Some(session.branch.clone());
+        assert!(owner_fixture_block_on(pane.runtime_hook(&hook))
+            .unwrap()
+            .is_success());
+        owner_fixture_block_on(owner.command(OwnerCommand::Health)).unwrap();
+    };
+
+    // The agent took up work after the seat was looked at.
+    report("Running", "UserPromptSubmit");
+    assert!(owner_fixture_block_on(owner.command(release())).is_err());
+    assert!(pane.pty.try_wait().unwrap().is_none());
+
+    report("Idle", "Stop");
+    let gui = runtime.runtimes.get_mut(&window_id).unwrap();
+    gui.status = WindowProcessStatus::Idle;
+    runtime.set_window_status("tab-1", "agent-1", WindowProcessStatus::Idle);
+    runtime.refresh_project_aggregates();
+    let mut owner_events = owner.subscribe();
+    let (spawner, _tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let generation = runtime
+        .window_lifecycle_generations
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&window_id)
+        .copied();
+    let observed = |session_id: &str| {
+        vec![
+            super::super::terminal_convergence::TerminalWindowObservation {
+                window_id: window_id.clone(),
+                session_id: session_id.into(),
+                lifecycle_generation: generation,
+                eligibility:
+                    super::super::terminal_convergence::TerminalCloseEligibility::Ineligible(
+                        "not_terminal",
+                    ),
+                without_work: true,
+            },
+        ]
+    };
+    let now = Instant::now();
+    runtime.terminal_convergence_observed_events_at(
+        Duration::from_secs(60),
+        observed("another-session"),
+        now,
+    );
+    drain_browser_owner_input(&mut runtime);
+    assert!(
+        pane.pty.try_wait().unwrap().is_none(),
+        "the answer for another Session ends nothing"
+    );
+    runtime.terminal_convergence_observed_events_at(
+        Duration::from_secs(60),
+        observed(&session.id),
+        now,
+    );
+    let mut events = drain_browser_owner_input(&mut runtime);
+    assert!(pane.pty.try_wait().unwrap().is_some());
+    owner_fixture_block_on(owner.command(OwnerCommand::ListPanes)).unwrap();
+    for event in std::iter::from_fn(|| owner_events.try_recv().ok()).collect::<Vec<_>>() {
+        events.extend(runtime.handle_project_owner_event(&context, 1, &identity, event));
+    }
+
+    let window = runtime.tabs[0].workspace.window("agent-1").unwrap();
+    assert_eq!(window.status, WindowProcessStatus::Stopped);
+    assert!(window.released && window.persist);
+    assert_eq!(fs::read_to_string(&unfinished).unwrap(), "not committed");
+    let rows = || {
+        gwt::persistence::load_workspace_state(&gwt::persistence::workspace_state_path(&repo))
+            .unwrap()
+            .windows
+            .into_iter()
+            .filter(|row| row.linked_issue_number.is_none())
+            .map(|row| (row.status, row.released))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        rows(),
+        [(WindowProcessStatus::Stopped, true)],
+        "the seat is still there after gwt itself restarts"
+    );
+    assert!(
+        super::super::startup::prepare_open_project_window_restores(
+            runtime.tabs[0].workspace.persisted(),
+            &gwt_core::paths::gwt_sessions_dir(),
+            ProjectKind::Git,
+            false,
+        )
+        .is_empty(),
+        "and it does not take its process back by itself"
+    );
+    assert!(events.iter().any(|event| matches!(&event.event,
+        BackendEvent::TerminalStatus { id, detail: Some(detail), .. }
+            if id == &window_id && detail == gwt::idle_seats::RELEASED_DETAIL)));
+    assert!(
+        runtime.refresh_project_aggregates().is_empty(),
+        "nobody is called for a seat that only rests"
+    );
+
+    let source = gwt_agent::Session::load(
+        &gwt_core::paths::gwt_sessions_dir().join(format!("{}.toml", session.id)),
+    )
+    .unwrap();
+    assert_eq!(source.status, gwt_agent::AgentStatus::Stopped);
+    gwt_agent::save_stored_custom_agents_to_path(
+        &gwt_core::paths::gwt_config_path(),
+        &[gwt_agent::StoredCustomAgent::new(
+            pane_control_tests::control_custom_agent(),
+        )],
+    )
+    .unwrap();
+    let restarted = owner_fixture_block_on(owner.command(OwnerCommand::RestoreSavedSession {
+        id: owner.pane_id("agent-2"),
+        operation_id: "restart-released-seat".into(),
+        source_session_id: source.id.clone(),
+        expected_source: Box::new(source.clone()),
+        origin: gwt_agent::SessionLaunchOrigin::UserRestart,
+        cols: 80,
+        rows: 24,
+    }))
+    .unwrap();
+    let continued = owner_fixture_block_on(
+        owner.probe(
+            &owner.pane_id("agent-2"),
+            restarted["incarnation"]
+                .as_u64()
+                .unwrap_or_else(|| panic!("the seat did not come back: {restarted}")),
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        continued.session.unwrap().worktree_path,
+        source.worktree_path
+    );
+    assert_eq!(rows(), [(WindowProcessStatus::Running, false)]);
 }
 
 /// SPEC-2359 W-16 (FR-387): the tab-change ingest trigger is throttled to

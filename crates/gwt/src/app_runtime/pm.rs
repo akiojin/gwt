@@ -33,8 +33,7 @@ use gwt::persistence::WindowProcessStatus;
 // `pm_registry::PM_CYCLE_REPORTING_CLAUSE` for why it is shared.
 use gwt::pm_registry::{
     self, PmLaunchProfile, PmRegistration, PM_CYCLE_REPORTING_CLAUSE,
-    PM_GWTD_EXECUTION_WAKE_CLAUSE, PM_PERIODIC_WAKE_INSTRUCTION, PM_REQUEST_TASK_WAKE_CLAUSE,
-    PM_STEERING_WAKE_CLAUSE,
+    PM_GWTD_EXECUTION_WAKE_CLAUSE, PM_REQUEST_TASK_WAKE_CLAUSE, PM_STEERING_WAKE_CLAUSE,
 };
 use gwt::project_runtime::pm_delivery::{
     pm_status_from_launch_prefs, pm_wake_runtime_is_busy, PmPeriodicWakeInput, PmWakeInput,
@@ -845,8 +844,97 @@ impl AppRuntime {
             self.pending_pm_launch_retry_tabs
                 .push(context.tab_id.to_string());
         }
-        self.report_pm_launch_failure(context, window_id, detail);
+        if let Some(tool) = Self::missing_tool(detail) {
+            self.hold_pm_until_its_tool_is_installed(context, window_id, tool);
+        } else {
+            self.report_pm_launch_failure(context, window_id, detail);
+        }
         true
+    }
+
+    /// clean-environment-bootstrap FR-003: a tool that is not there yet is a
+    /// step still to take, not an error. It is said once, where the PM would
+    /// be, and the PM starts after the step.
+    fn hold_pm_until_its_tool_is_installed(
+        &mut self,
+        context: &super::ProjectContext,
+        window_id: &str,
+        tool: &gwt_agent::BuiltinAgentDescriptor,
+    ) {
+        if let Some(state) = self.project_state_mut(context) {
+            state.pending_pm_launches.remove(window_id);
+        }
+        tracing::info!(
+            project_root = %context.project_root.display(),
+            tool = tool.display_name,
+            "the Project Manager waits until its tool is installed"
+        );
+        let route = tool.distribution;
+        let by_hand = route
+            .install_shell_command()
+            .or_else(|| {
+                route
+                    .npm_package()
+                    .map(|package| format!("npm install -g {package}"))
+            })
+            .map(|command| format!(" Or run `{command}` and choose Try again."))
+            .unwrap_or_default();
+        Self::record_pm_start_block(
+            &context.project_root,
+            pm_registry::PmStartBlockKind::LaunchFailed,
+            format!(
+                "{} is not installed on this computer. Install it under Tools and accounts, and the PM starts by itself.{by_hand}",
+                tool.display_name
+            ),
+        );
+        if !self.pm_tabs_without_a_tool.contains(&context.tab_id) {
+            self.pm_tabs_without_a_tool.push(context.tab_id.to_string());
+        }
+    }
+
+    /// clean-environment-bootstrap FR-002 and AC-007: start the PMs that waited
+    /// for a tool this list shows as installed. Which tool a PM runs on can have
+    /// changed since, so it is asked again. The start is the automatic one, so
+    /// it honours the opt-out.
+    pub(super) fn start_pms_whose_tool_is_installed(
+        &mut self,
+        tools: &[gwt::protocol::SupportedAgentView],
+    ) {
+        let mut waiting = std::mem::take(&mut self.pm_tabs_without_a_tool);
+        let mut queued = false;
+        waiting.retain(|tab_id| {
+            let Some(root) = self.tab(tab_id).map(|tab| tab.project_root.clone()) else {
+                return false;
+            };
+            let Ok(prefs) =
+                pm_registry::load_pm_prefs(&pm_registry::pm_prefs_path_for_repo_path(&root))
+            else {
+                return true;
+            };
+            let profile = prefs.settings.launch_profile_with_agent_defaults(&root);
+            let place = pm_registry::project_manager_place(&root, &profile.agent_id, None);
+            let needed = super::agent_maintenance::catalog_tool(Some(&place.tool));
+            if !tools
+                .iter()
+                .any(|tool| tool.installed && needed == Some(tool.id.as_str()))
+            {
+                return true;
+            }
+            if !self.pending_startup_pm_tabs.contains(tab_id) {
+                tracing::info!(
+                    project_root = %root.display(),
+                    tool = %place.tool,
+                    "PM ensure: its tool is installed now"
+                );
+                self.pending_startup_pm_tabs.push(tab_id.clone());
+                queued = true;
+            }
+            false
+        });
+        self.pm_tabs_without_a_tool = waiting;
+        if queued {
+            self.queue_gui_slice_continue();
+        }
     }
 
     /// Issue #8623: the automatic resume of the registered PM failed for a
@@ -869,8 +957,11 @@ impl AppRuntime {
     ) -> Option<PmEnsureTrigger> {
         let feedback = feedback
             .filter(|feedback| feedback.origin == super::startup::RestoreOrigin::Automatic)?;
+        // A tool that is not installed says nothing about the conversation,
+        // which goes on once the tool is back.
         if pm_launch_refusal_is_transient(detail)
             || refusal.is_some_and(|refusal| refusal.retryable)
+            || Self::missing_tool(detail).is_some()
         {
             return None;
         }
@@ -2177,21 +2268,21 @@ impl AppRuntime {
         monitor: &gwt::SchedulerState,
         now: &str,
     ) -> Option<PmWakeDecision> {
-        self.pm_periodic_wake_decision_for_monitor_with_standing_work_at(
+        self.pm_periodic_wake_decision_for_monitor_with_tick_at(
             project_root,
             monitor,
             now,
-            None,
+            &Default::default(),
         )
         .ok()
     }
 
-    fn pm_periodic_wake_decision_for_monitor_with_standing_work_at(
+    pub(crate) fn pm_periodic_wake_decision_for_monitor_with_tick_at(
         &mut self,
         project_root: &Path,
         _monitor: &gwt::SchedulerState,
         now: &str,
-        _standing_durable_work: Option<bool>,
+        tick: &gwt::pm_quiet::Tick,
     ) -> Result<PmWakeDecision, PmPeriodicWakeSkip> {
         use PmPeriodicWakeSkip as Skip;
         let state = self
@@ -2252,6 +2343,12 @@ impl AppRuntime {
         if self.pm_wake_pane_is_busy(&window_id, &loop_state, interval_secs, now) {
             return Err(Skip::PaneBusy);
         }
+        let reason = tick.reason(project_root, now).ok_or(Skip::NotOwed)?;
+        if let Err(error) = tick.woken(project_root, &reason, now) {
+            tracing::warn!(%error, "what the PM was woken for could not be recorded");
+            return Err(Skip::LoopStateUnwritable);
+        }
+        let instruction = reason.instruction();
         let wake_id = Some(uuid::Uuid::new_v4().to_string());
         if let Err(error) = pm_registry::save_pm_loop_state(
             &loop_path,
@@ -2272,7 +2369,7 @@ impl AppRuntime {
             unconfirmed: false,
             idle_notifications: Default::default(),
             prompt: format!(
-                "{PM_PERIODIC_WAKE_INSTRUCTION} {PM_REQUEST_TASK_WAKE_CLAUSE} {PM_STEERING_WAKE_CLAUSE} {PM_GWTD_EXECUTION_WAKE_CLAUSE} \
+                "{instruction} {PM_REQUEST_TASK_WAKE_CLAUSE} {PM_STEERING_WAKE_CLAUSE} {PM_GWTD_EXECUTION_WAKE_CLAUSE} \
                  {PM_CYCLE_REPORTING_CLAUSE}\r",
             ),
         })
@@ -2285,11 +2382,11 @@ impl AppRuntime {
         monitor: &gwt::SchedulerState,
         now: &str,
     ) -> Vec<OutboundEvent> {
-        self.pm_periodic_wake_events_for_monitor_with_standing_work_at(
+        self.pm_periodic_wake_events_for_monitor_with_tick_at(
             project_root,
             monitor,
             now,
-            None,
+            &Default::default(),
         )
     }
 
@@ -2298,22 +2395,17 @@ impl AppRuntime {
         project_root: &Path,
         monitor: &gwt::SchedulerState,
         now: &str,
-        standing_durable_work: bool,
+        tick: &gwt::pm_quiet::Tick,
     ) -> Vec<OutboundEvent> {
-        self.pm_periodic_wake_events_for_monitor_with_standing_work_at(
-            project_root,
-            monitor,
-            now,
-            Some(standing_durable_work),
-        )
+        self.pm_periodic_wake_events_for_monitor_with_tick_at(project_root, monitor, now, tick)
     }
 
-    fn pm_periodic_wake_events_for_monitor_with_standing_work_at(
+    fn pm_periodic_wake_events_for_monitor_with_tick_at(
         &mut self,
         project_root: &Path,
         monitor: &gwt::SchedulerState,
         now: &str,
-        standing_durable_work: Option<bool>,
+        tick: &gwt::pm_quiet::Tick,
     ) -> Vec<OutboundEvent> {
         // A PM that its limit stopped cannot take up a round, so it does not
         // wait for one before it moves.
@@ -2329,11 +2421,11 @@ impl AppRuntime {
         {
             return events;
         }
-        let decision = match self.pm_periodic_wake_decision_for_monitor_with_standing_work_at(
+        let decision = match self.pm_periodic_wake_decision_for_monitor_with_tick_at(
             project_root,
             monitor,
             now,
-            standing_durable_work,
+            tick,
         ) {
             Ok(decision) => decision,
             Err(PmPeriodicWakeSkip::NotOwed) => {
@@ -2347,11 +2439,13 @@ impl AppRuntime {
             }
         };
         if let Some(events) = self.move_pm_off_its_limit(project_root) {
+            gwt::pm_quiet::missed(project_root);
             return events;
         }
         match self.write_pm_wake_prompt(&decision) {
             Ok(PmWakeWrite::Queued) => Vec::new(),
             Ok(PmWakeWrite::Discarded) => {
+                gwt::pm_quiet::missed(project_root);
                 self.note_pm_periodic_wake_stall(project_root, "delivery_discarded", None, now)
             }
             Ok(PmWakeWrite::Injected) => {
@@ -2374,6 +2468,7 @@ impl AppRuntime {
                     window_id = %decision.window_id,
                     "PM periodic wake prompt injection failed"
                 );
+                gwt::pm_quiet::missed(project_root);
                 self.note_pm_periodic_wake_stall(project_root, "delivery_failed", None, now)
             }
         }
@@ -2501,6 +2596,10 @@ impl AppRuntime {
         project_root: &Path,
         inbox: &[gwt::SchedulerInboxItem],
     ) -> Vec<OutboundEvent> {
+        // While the overall PM is in use, the scheduled tick notices changes.
+        if gwt::overall_pm::enabled() {
+            return Vec::new();
+        }
         let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
         let Some(decision) = self.pm_wake_decision_at(project_root, inbox, &now) else {
             return Vec::new();
@@ -2858,6 +2957,9 @@ impl AppRuntime {
             }
             Ok(PmWakeWrite::Queued) => {}
             outcome => {
+                if matches!(outcome, Ok(PmWakeWrite::Discarded) | Err(_)) {
+                    gwt::pm_quiet::missed(&project_root);
+                }
                 let reason = match outcome {
                     Ok(PmWakeWrite::Discarded) => "delivery_discarded",
                     Ok(PmWakeWrite::Deferred) => "delivery_deferred",
@@ -4738,7 +4840,7 @@ mod delivery_tests {
                 &repo,
                 &monitor,
                 "2026-10-10T01:00:00Z",
-                true,
+                &Default::default(),
             );
             let _clock = gwt_core::operation_deadline::ScopedOperationClock::set(
                 start + Duration::from_secs(1),
@@ -4780,11 +4882,11 @@ mod delivery_tests {
                 .is_empty());
 
             let decision = runtime
-                .pm_periodic_wake_decision_for_monitor_with_standing_work_at(
+                .pm_periodic_wake_decision_for_monitor_with_tick_at(
                     &repo,
                     &monitor,
                     "2026-10-10T01:10:00Z",
-                    Some(true),
+                    &Default::default(),
                 )
                 .expect("a fresh tick after the full quiet interval");
             runtime.runtimes.get_mut(&window_id).unwrap().incarnation += 1;
@@ -4818,7 +4920,12 @@ mod delivery_tests {
             gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&repo)).unwrap(),
         );
         let now = "2026-10-10T01:00:00Z";
-        runtime.pm_periodic_wake_events_for_prepared_monitor_at(&repo, &monitor, now, true);
+        runtime.pm_periodic_wake_events_for_prepared_monitor_at(
+            &repo,
+            &monitor,
+            now,
+            &Default::default(),
+        );
         pm_registry::set_pm_paused(&repo, true).unwrap();
         let task = tasks.lock().unwrap().remove(0);
         task();
@@ -4835,7 +4942,12 @@ mod delivery_tests {
         pm_registry::set_pm_paused(&repo, false).unwrap();
         runtime.pm_wake_delivery_complete(delivery);
         // A same-second fresh scan must replace, rather than revive, the old wake.
-        runtime.pm_periodic_wake_events_for_prepared_monitor_at(&repo, &monitor, now, true);
+        runtime.pm_periodic_wake_events_for_prepared_monitor_at(
+            &repo,
+            &monitor,
+            now,
+            &Default::default(),
+        );
         for task in std::mem::take(&mut *tasks.lock().unwrap()) {
             task();
         }
@@ -4932,7 +5044,7 @@ mod delivery_tests {
             &repo,
             &monitor,
             "2026-10-10T01:00:00Z",
-            true,
+            &Default::default(),
         );
         let results = drain_wake_deliveries(&mut runtime, &tasks, &recorded);
 
@@ -5002,7 +5114,7 @@ mod delivery_tests {
             &repo,
             &monitor,
             "2026-10-10T01:00:00Z",
-            true,
+            &Default::default(),
         );
         let results = drain_wake_deliveries(&mut runtime, &tasks, &recorded);
 
@@ -5122,7 +5234,7 @@ mod delivery_tests {
             &repo,
             &monitor,
             "2026-10-10T01:00:00Z",
-            true,
+            &Default::default(),
         );
         let results = drain_wake_deliveries(&mut runtime, &tasks, &recorded);
 
@@ -5161,7 +5273,12 @@ mod delivery_tests {
             cancellation: None,
         });
         let tick = |runtime: &mut AppRuntime, now: &str| {
-            runtime.pm_periodic_wake_events_for_prepared_monitor_at(&repo, &monitor, now, true);
+            runtime.pm_periodic_wake_events_for_prepared_monitor_at(
+                &repo,
+                &monitor,
+                now,
+                &Default::default(),
+            );
         };
 
         tick(&mut runtime, "2026-10-10T01:00:00Z");
@@ -5245,7 +5362,7 @@ mod delivery_tests {
                 monitor: None,
                 status: None,
                 error: None,
-                standing_durable_work: true,
+                pm_tick: Default::default(),
                 gone_question_issues: Default::default(),
             },
         );
@@ -5255,7 +5372,7 @@ mod delivery_tests {
             &temp.path().join("closed-project"),
             &monitor,
             &issue_7694_after(&delivered, 300),
-            true,
+            &Default::default(),
         );
         assert_eq!(
             pm_registry::load_pm_wake_stall(&pm_registry::pm_wake_stall_path_for_repo_path(&repo)),
@@ -5317,7 +5434,7 @@ mod delivery_tests {
                 &repo,
                 &monitor,
                 &issue_7694_after(&start, secs),
-                true,
+                &Default::default(),
             );
         }
         assert!(pm_registry::load_pm_wake_stall(&stall_path).is_some());

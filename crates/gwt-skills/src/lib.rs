@@ -3034,9 +3034,8 @@ mod tests {
                 "Draft PR",
                 "releaseable slice",
                 "Ready for review",
-                "enable auto-merge at creation",
+                "never enable or disable\nauto-merge yourself",
                 "known blockers",
-                "Use Draft only to pause merging",
                 "explicit instruction to resume",
                 "User Verification Result is optional",
             ] {
@@ -3186,7 +3185,7 @@ mod tests {
             let content = read_asset_contract(workspace_root.join(relative))
                 .unwrap_or_else(|err| panic!("failed to read {relative}: {err}"));
             for required in [
-                "Use Draft only to pause merging",
+                "A Draft PR is never a delivery outcome",
                 "explicit instruction to resume",
                 "Ready PR Gate",
                 "releaseable slice",

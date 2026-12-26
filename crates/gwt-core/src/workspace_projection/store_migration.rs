@@ -314,10 +314,6 @@ pub fn plan_store_consolidation(
         if !store_dir.is_dir() {
             continue;
         }
-        // Already quarantined by an earlier run: skip so apply is idempotent.
-        if quarantine_manifest_path(&canonical_store, source_hash.as_str()).is_file() {
-            continue;
-        }
         orphans.push(inspect_store(source_root, &source_hash, store_dir)?);
     }
     orphans.sort_by(|left, right| left.source_hash.cmp(&right.source_hash));
@@ -638,8 +634,20 @@ fn quarantine_store(
             format!("{}: {error}", quarantine_root.display()),
         )
     })?;
-    let destination = quarantine_root.join(&orphan.source_hash);
-    let manifest_path = quarantine_manifest_path(canonical_store, &orphan.source_hash);
+    // An older gwt can create the same store again after it was absorbed. What
+    // was quarantined before keeps its name.
+    let taken = |name: &str| {
+        quarantine_root.join(name).exists()
+            || quarantine_manifest_path(canonical_store, name).is_file()
+    };
+    let mut name = orphan.source_hash.clone();
+    let mut round = 1;
+    while taken(&name) {
+        round += 1;
+        name = format!("{}-{round}", orphan.source_hash);
+    }
+    let destination = quarantine_root.join(&name);
+    let manifest_path = quarantine_manifest_path(canonical_store, &name);
     let manifest = QuarantineManifest {
         version: QUARANTINE_MANIFEST_VERSION,
         canonical_hash: plan.canonical_hash.as_str().to_string(),
@@ -1048,10 +1056,10 @@ impl Drop for WorkStoreLeases {
     }
 }
 
-fn quarantine_manifest_path(canonical_store: &Path, source_hash: &str) -> PathBuf {
+fn quarantine_manifest_path(canonical_store: &Path, name: &str) -> PathBuf {
     canonical_store
         .join(QUARANTINE_DIR)
-        .join(format!("{source_hash}.json"))
+        .join(format!("{name}.json"))
 }
 
 fn read_optional_bytes(path: &Path) -> ConsolidationResult<Option<Vec<u8>>> {

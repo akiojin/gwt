@@ -60,6 +60,22 @@ impl ProcessSnapshot {
         self.processes.iter().any(|entry| entry.process.pid == pid)
     }
 
+    /// The live descendants that started at least `grace_secs` after the root.
+    /// What an agent starts with, such as its own binary below a launcher or a
+    /// server for its tools, lives as long as it does and shows no work.
+    pub fn later_descendants(&self, root_pid: u32, grace_secs: u64) -> Vec<LiveProcess> {
+        let root = self
+            .processes
+            .iter()
+            .find(|entry| entry.process.pid == root_pid);
+        let Some(root_secs) = root.map(|entry| entry.process.elapsed_secs) else {
+            return Vec::new();
+        };
+        let mut later = self.descendants(root_pid);
+        later.retain(|process| process.elapsed_secs.saturating_add(grace_secs) <= root_secs);
+        later
+    }
+
     /// Return live descendants in PID order, excluding the root itself.
     /// Missing roots return no descendants; use [`Self::contains_pid`] to
     /// distinguish them from a present root that has no children.
@@ -202,6 +218,36 @@ mod tests {
             ProcessSnapshot::from_system(Err(sysinfo::Error::Unsupported)),
             Err(sysinfo::Error::Unsupported)
         ));
+    }
+
+    /// agent-health-assessment-api FR-002: a launcher's own binary and a tool
+    /// server started with the agent; the command it runs started later.
+    #[test]
+    fn what_started_with_the_root_is_left_out() {
+        let entry = |pid, parent_pid, elapsed_secs| ProcessEntry {
+            parent_pid,
+            process: LiveProcess {
+                pid,
+                name: format!("process-{pid}"),
+                elapsed_secs,
+            },
+        };
+        let snapshot = ProcessSnapshot {
+            processes: vec![
+                entry(10, None, 1000),
+                entry(20, Some(10), 999),
+                entry(21, Some(20), 971),
+                entry(30, Some(20), 970),
+                entry(31, Some(30), 5),
+            ],
+        };
+        let later = |grace| {
+            let later = snapshot.later_descendants(10, grace);
+            later.iter().map(|process| process.pid).collect::<Vec<_>>()
+        };
+        assert_eq!(later(30), [30, 31]);
+        assert_eq!(later(0), [20, 21, 30, 31]);
+        assert!(snapshot.later_descendants(999, 0).is_empty());
     }
 
     #[test]

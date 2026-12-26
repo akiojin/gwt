@@ -261,7 +261,12 @@ pub(super) fn run<E: CliEnv>(
     let project_root = project_root_for_pane(env.repo_path());
     if let PaneCommand::Health { id } = &command {
         out.push_str(
-            &read_pane_health(Path::new(&project_root), id.as_deref()).map_err(config_error)?,
+            &read_pane_health(
+                Path::new(&project_root),
+                id.as_deref(),
+                gwt_core::pane_health::STANDING_CHILD_SECS,
+            )
+            .map_err(config_error)?,
         );
         return Ok(0);
     }
@@ -288,7 +293,11 @@ pub(super) fn run<E: CliEnv>(
 
 /// Existing durable pane/runtime projections keep this census independent of
 /// the GUI event loop and terminal snapshot locks. This path never writes them.
-fn read_pane_health(project_root: &Path, requested_id: Option<&str>) -> Result<String, String> {
+fn read_pane_health(
+    project_root: &Path,
+    requested_id: Option<&str>,
+    standing_child_secs: u64,
+) -> Result<String, String> {
     use gwt_core::{
         pane_health::{classify, PaneState, PromptKind, TailSignal},
         process_tree::observation::ProcessSnapshot,
@@ -429,7 +438,8 @@ fn read_pane_health(project_root: &Path, requested_id: Option<&str>) -> Result<S
                 } else {
                     TailSignal::None
                 };
-                Some((state, signal, snapshot.descendants(pid)))
+                let working = snapshot.later_descendants(pid, standing_child_secs);
+                Some((state, signal, working))
             })();
             let (state, mut signal, children) = match observation {
                 Some((state, signal, children)) => (state, signal, Some(children)),
@@ -2460,6 +2470,7 @@ mod tests {
             session_id: None,
             linked_issue_number: None,
             runtime_started_at_ms: None,
+            released: false,
             surface_owner: None,
             is_pm: false,
             pm_activity: None,
@@ -2588,7 +2599,10 @@ mod tests {
             serde_json::from_str::<Value>(&output).unwrap()
         };
         let before = std::fs::read(&runtime_path).unwrap();
-        let result = run(&mut env);
+        // The test may just have started itself, so no child counts as part of
+        // the agent here.
+        let result: Value =
+            serde_json::from_str(&read_pane_health(&project, None, 0).unwrap()).unwrap();
         assert_eq!(result["panes"][0]["classification"], "healthy");
         assert_eq!(result["panes"][0]["recommended_action"], "none");
         assert!(result["panes"][0]["processes"]
@@ -2597,6 +2611,27 @@ mod tests {
             .iter()
             .any(|p| p["pid"] == child.0.id()));
         assert_eq!(std::fs::read(&runtime_path).unwrap(), before);
+        // A child the agent started with, like the binary below a launcher,
+        // does not make a finished turn look like work.
+        #[cfg(unix)]
+        {
+            use std::io::BufRead;
+            let mut launcher = gwt_core::process::hidden_command("sh");
+            launcher
+                .args(["-c", "sh -c 'echo started; read _'; :"])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped());
+            let mut launcher = OwnedChild(launcher.spawn().unwrap());
+            let mut started = String::new();
+            std::io::BufReader::new(launcher.0.stdout.take().unwrap())
+                .read_line(&mut started)
+                .unwrap();
+            runtime.child_pid = Some(launcher.0.id());
+            runtime.child_started_at = crate::process::host_process_start_time(launcher.0.id());
+            runtime.save(&runtime_path).unwrap();
+            let result = run(&mut env);
+            assert_eq!(result["panes"][0]["classification"], "settled_idle");
+        }
         // A newer composed Waiting state must survive an older Running hook.
         runtime.child_pid = Some(child.0.id());
         runtime.child_started_at = crate::process::host_process_start_time(child.0.id());

@@ -697,11 +697,9 @@ mod tests {
             account_id: None,
             account_label: None,
         };
-        let limit = std::time::Duration::from_millis(50);
-        let row = fetch_claude_account_from(&url, limit, &creds, "gwt", UtcTimestamp::now());
-        let row = tokio::time::timeout(std::time::Duration::from_secs(20), row)
-            .await
-            .expect("the read ends by itself");
+        let limit = std::time::Duration::from_millis(200);
+        // Without the limit this read never ends.
+        let row = fetch_claude_account_from(&url, limit, &creds, "gwt", UtcTimestamp::now()).await;
         assert!(matches!(row.state, UsageState::Unavailable { .. }));
     }
 

@@ -603,3 +603,55 @@ fn stale_lane_file_does_not_alter_hook_dispatch_behavior() {
         );
     }
 }
+
+/// A check that fails lets work go on, but not what gwt refuses anyway.
+#[test]
+fn a_failed_check_keeps_the_refusals_that_need_no_state() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let tmp = tempfile::tempdir().unwrap();
+    let _home = ScopedGwtHome::set(tmp.path());
+    let sessions_dir = tmp.path().join(".gwt").join("sessions");
+    std::fs::create_dir_all(&sessions_dir).unwrap();
+    // The runtime state cannot be written below a file.
+    std::fs::write(tmp.path().join("blocked"), "").unwrap();
+    let _session_id = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, "session-broken");
+    let _runtime_path = ScopedEnvOverride::set(
+        GWT_SESSION_RUNTIME_PATH_ENV,
+        tmp.path().join("blocked/runtime.json"),
+    );
+    std::fs::write(sessions_dir.join("session-broken.toml"), "odex\"").unwrap();
+
+    let run = |args: &[&str], tool: &str, command: &str| {
+        let mut env = TestEnv::new(tmp.path().to_path_buf());
+        env.stdin = serde_json::json!({
+            "session_id": "agent-123",
+            "tool_name": tool,
+            "tool_input": {"command": command},
+        })
+        .to_string();
+        let code = dispatch(&mut env, &argv(args));
+        (code, String::from_utf8(env.stdout).unwrap())
+    };
+    for (args, tool) in [
+        (&["gwt", "hook", "event", "PreToolUse"][..], "Bash"),
+        (
+            &[
+                "gwt",
+                "hook",
+                "provider-event",
+                "opencode",
+                "tool.execute.before",
+            ][..],
+            "bash",
+        ),
+    ] {
+        let (code, out) = run(args, tool, "gh pr merge 1");
+        assert!(out.contains("deny"), "{args:?}: {code} {out}");
+        for command in ["ls", "git push origin work/issue-1"] {
+            let (code, out) = run(args, tool, command);
+            assert_eq!((code, out.as_str()), (1, ""), "{args:?}: {command}");
+        }
+    }
+}
