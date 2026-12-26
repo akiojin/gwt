@@ -25,6 +25,9 @@ const MAX_RETENTION_DAYS: u32 = 3_650;
 /// earlier version saved stays until another one is chosen.
 pub(crate) const MAX_WORKERS: usize = 32;
 
+/// The largest amount of tokens a day that can be asked about, in millions.
+const MAX_DAILY_TOKENS: u32 = 1_000_000;
+
 const INTERACTIVE_SHELLS: &[&str] = &["zsh", "bash", "fish", "sh", "ksh", "dash", "nu", "pwsh"];
 
 /// Omitted fields keep the saved value.
@@ -61,6 +64,10 @@ pub struct MachineSettingsChange {
     /// person's own press gets here: no Project Manager operation takes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree_cleanup: Option<WorktreeCleanupMode>,
+    /// Tell the person when this computer used this many million tokens in a
+    /// day (settings-and-profiles FR-030). Zero tells nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily_tokens_millions: Option<u32>,
     /// The person has read that agents are no longer registered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registration_notice_read: Option<bool>,
@@ -80,6 +87,8 @@ pub enum MachineSettingsError {
     InvalidRetention,
     #[error("choose a number from 1 to {MAX_WORKERS}")]
     InvalidWorkerCount,
+    #[error("choose at most {MAX_DAILY_TOKENS} million tokens a day")]
+    InvalidDailyTokens,
     #[error("config storage error: {0}")]
     Storage(String),
 }
@@ -285,6 +294,12 @@ pub fn apply_change(
     {
         return Err(MachineSettingsError::InvalidWorkerCount);
     }
+    if change
+        .daily_tokens_millions
+        .is_some_and(|millions| millions > MAX_DAILY_TOKENS)
+    {
+        return Err(MachineSettingsError::InvalidDailyTokens);
+    }
     Settings::update_at_path(path, |settings| {
         if let Some(shell) = shell {
             settings.terminal.shell = shell;
@@ -303,6 +318,9 @@ pub fn apply_change(
         }
         if let Some(mode) = change.worktree_cleanup {
             settings.worktree_cleanup.mode = mode;
+        }
+        if let Some(millions) = change.daily_tokens_millions {
+            settings.daily_tokens_millions = (millions > 0).then_some(millions);
         }
         Ok(settings.perf.clone())
     })
@@ -389,6 +407,7 @@ fn snapshot(
         measurement_enabled: settings.perf.enabled,
         measurement_retention_days: settings.perf.retention_days,
         worktree_cleanup: settings.worktree_cleanup.mode,
+        daily_tokens_millions: settings.daily_tokens_millions,
         error: error.or(load_error).map(|error| error.to_string()),
     }
 }
@@ -456,6 +475,27 @@ mod tests {
             ..Default::default()
         });
         assert_eq!((perf.enabled, perf.retention_days), (false, 0));
+        change(MachineSettingsChange {
+            daily_tokens_millions: Some(500),
+            ..Default::default()
+        });
+        assert_eq!(load(&path).unwrap().daily_tokens_millions, Some(500));
+        change(MachineSettingsChange {
+            daily_tokens_millions: Some(0),
+            ..Default::default()
+        });
+        assert_eq!(load(&path).unwrap().daily_tokens_millions, None);
+        assert_eq!(
+            apply_change(
+                &path,
+                &MachineSettingsChange {
+                    daily_tokens_millions: Some(MAX_DAILY_TOKENS + 1),
+                    ..Default::default()
+                },
+                &shells()
+            ),
+            Err(MachineSettingsError::InvalidDailyTokens)
+        );
         change(MachineSettingsChange {
             measurement_retention_days: Some(90),
             ..Default::default()

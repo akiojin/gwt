@@ -9,7 +9,7 @@ use super::{
     github::MobileApp,
     handshake::{PairingDesk, WaitingPhone},
     link::{Link, LinkSetup, LinkStatus, Pairing},
-    DeviceSummary, MobileHost,
+    DeviceSummary, MobileHost, Stopped,
 };
 use crate::mobile_transport::MobileSessionLauncher;
 use gwt_core::repo_hash::ProjectKey;
@@ -85,6 +85,8 @@ pub struct PanelView {
     /// False while this gwt has no registered GitHub App.
     pub available: bool,
     pub enabled: bool,
+    /// Why gwt itself cut every phone off.
+    pub stopped: Option<Stopped>,
     /// The address to open on the phone.
     pub page: Option<String>,
     pub pairing: Pairing,
@@ -154,9 +156,12 @@ impl MobileHost {
                 Some(link) => link
                     .revoke_while_off(&device_id.to_string())
                     .map_err(words)?,
-                None => self
-                    .revoke_device(device_id)
-                    .map_err(|error| error.to_string())?,
+                None => {
+                    let revoked = self.revoke_device(device_id);
+                    if self.stopped().is_none() {
+                        revoked.map_err(|error| error.to_string())?;
+                    }
+                }
             },
         }
         // Off, the phones stay listed, so that their access can be ended.
@@ -168,6 +173,7 @@ impl MobileHost {
         Ok(PanelView {
             available: context.app.is_some(),
             enabled: self.link().is_some(),
+            stopped: self.stopped().cloned(),
             page: context.app.as_ref().map(|app| app.page_origin.clone()),
             pairing: self.link().map(|link| link.pairing()).unwrap_or_default(),
             link: link.map(|link| link.status()).unwrap_or_default(),

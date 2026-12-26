@@ -1,0 +1,335 @@
+// What the phone shows of its project besides the terminals (Issue #6476): the
+// talk with the PM, the questions that wait for the person, and the tasks. The
+// PC sends one `mobile_project` view and carries out every ask. This only draws
+// it and never decides what may be asked.
+
+const TABS = [
+  ["pm", "PM"],
+  ["questions", "Needs you"],
+  ["tasks", "Tasks"],
+  ["terminal", "Terminal"],
+];
+const TASKS = {
+  waiting: ["Waiting for you", "–"],
+  error: ["Problem", "×"],
+  running: ["Working", "●"],
+  stopped: ["Stopped", "‖"],
+  idle: ["Ready", "○"],
+};
+/// The words for a send whose answer never came. It is never sent again by itself.
+const UNSURE = "The connection ended before your computer confirmed this. Check before you send it again.";
+
+/// A time as the phone writes it: the hour today, the day before that.
+export function timeLabel(iso, now = new Date()) {
+  const at = new Date(iso ?? NaN);
+  if (Number.isNaN(at.getTime())) return "";
+  return at.toDateString() === now.toDateString()
+    ? at.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })
+    : at.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+}
+
+export function pmNote(pm, now) {
+  if (pm.state === "stopped") return "The PM is not running. Start it on your computer.";
+  if (pm.state !== "limit") return "";
+  const until = timeLabel(pm.until, now);
+  return `The PM has reached its usage limit${until ? ` until ${until}` : ""}.`;
+}
+
+const MAX_FRAME_BYTES = 16 * 1024;
+const ANSWER_MS = 30_000;
+const refusal = message => Object.assign(new Error(message), { refused: true });
+
+/// The asks on their way to the PC. Each settles once: by the PC's own word, or
+/// unsure when that word never came.
+export class Asks {
+  constructor(send, waitMs = ANSWER_MS) {
+    Object.assign(this, { send, waitMs, last: 0, waiting: new Map() });
+  }
+
+  ask(ask) {
+    const frame = { type: "project_ask", id: ++this.last, ask };
+    if (new TextEncoder().encode(JSON.stringify(frame)).length > MAX_FRAME_BYTES) {
+      return Promise.reject(refusal("This is too long to send from a phone."));
+    }
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => this.settle(frame.id, new Error("no answer")), this.waitMs);
+      this.waiting.set(frame.id, { resolve, reject, timer });
+      this.send(frame);
+    });
+  }
+
+  receive({ id, error }) {
+    this.settle(id, error == null ? null : refusal(error));
+  }
+
+  settle(id, error) {
+    const waiting = this.waiting.get(id);
+    if (!waiting) return;
+    this.waiting.delete(id);
+    clearTimeout(waiting.timer);
+    if (error) waiting.reject(error);
+    else waiting.resolve();
+  }
+
+  end() {
+    for (const id of [...this.waiting.keys()]) this.settle(id, new Error("ended"));
+  }
+}
+
+/// What is typed and not yet sent. It outlives a lost connection.
+export const keptWords = () => ({ tab: "pm", message: "", answers: new Map(), notes: new Map() });
+
+export class ProjectScreen {
+  /// `ask` sends one ask and settles once the PC answered: with nothing, or
+  /// with an error whose `refused` says that the PC did not do it.
+  constructor(element, { ask, openTerminal, kept = keptWords(), now = () => new Date() }) {
+    Object.assign(this, { element, ask, openTerminal, kept, now });
+    this.view = null;
+    this.busy = new Set();
+    this.build();
+    // Until the PC sends the rest, and with a PC that never does.
+    this.open("terminal");
+  }
+
+  build() {
+    const { element } = this;
+    this.log = element("div", { className: "talk", tabIndex: -1 });
+    this.pm = element("p", { className: "note", role: "status", hidden: true });
+    this.problem = element("p", { className: "note bad", role: "alert", hidden: true });
+    this.message = element("textarea", { rows: 1, ariaLabel: "Message to the PM", placeholder: "Message the PM", value: this.kept.message });
+    this.message.oninput = () => (this.kept.message = this.message.value);
+    this.send = element("button", { type: "submit", className: "primary" }, "Send");
+    const form = element("form", { className: "typing" }, this.message, this.send);
+    form.onsubmit = event => {
+      event.preventDefault();
+      this.tell();
+    };
+    this.questions = element("div", { className: "list" });
+    this.tasks = element("ul", { className: "tasks" });
+    // The terminals draw themselves in here.
+    this.terminal = element("section", { className: "pane", ariaLabel: "Terminal" });
+    this.panes = {
+      pm: element("section", { className: "pane", ariaLabel: "PM" }, this.log, element("footer", { className: "session-foot" }, this.pm, this.problem, form)),
+      questions: element("section", { className: "pane", ariaLabel: "Needs you" }, this.questions),
+      tasks: element("section", { className: "pane", ariaLabel: "Tasks" }, this.tasks),
+      terminal: this.terminal,
+    };
+    this.tabs = TABS.map(([key, label]) => {
+      const count = element("span", { className: "count", hidden: true });
+      const tab = element("button", { type: "button" }, label, count);
+      tab.onclick = () => this.show(key);
+      return { key, tab, count };
+    });
+    this.title = element("h1", { className: "session-title" }, "gwt");
+    this.head = element("header", { className: "session-head" }, this.title);
+    this.nav = element("nav", { className: "tabs", ariaLabel: "Screens", hidden: true }, ...this.tabs.map(({ tab }) => tab));
+    this.node = element("div", { className: "project" }, this.head, ...Object.values(this.panes), this.nav);
+    this.note("message", this.kept.notes.get("message"));
+  }
+
+  /// The person's own choice, which outlives the connection.
+  show(key) {
+    this.kept.tab = key;
+    this.open(key);
+  }
+
+  open(key) {
+    // The terminals have a head of their own.
+    this.head.hidden = key === "terminal";
+    for (const [name, pane] of Object.entries(this.panes)) pane.hidden = name !== key;
+    for (const { key: name, tab } of this.tabs) {
+      if (name === key) tab.setAttribute("aria-current", "page");
+      else tab.removeAttribute("aria-current");
+    }
+    if (key === "pm") this.toEnd();
+    if (key === "terminal") this.openTerminal?.(null);
+  }
+
+  receive(view) {
+    const last = list => list?.at(-1)?.id;
+    const atEnd = this.log.scrollHeight - this.log.scrollTop - this.log.clientHeight < 80;
+    const said = last(this.view?.messages) !== last(view.messages);
+    const first = !this.view;
+    this.view = view;
+    this.drawTalk();
+    if (atEnd && said) this.toEnd();
+    this.drawQuestions();
+    this.drawTasks();
+    const { count } = this.tabs[1];
+    const waiting = view.questions.filter(question => !question.later).length;
+    count.hidden = !waiting;
+    count.textContent = waiting > 99 ? "99+" : String(waiting);
+    if (!first) return;
+    this.nav.hidden = false;
+    this.open(this.kept.tab);
+  }
+
+  toEnd() {
+    this.log.scrollTop = this.log.scrollHeight;
+  }
+
+  drawTalk() {
+    const { element, view } = this;
+    const now = this.now();
+    const messages = view.messages.map(({ pm, text, at }) => {
+      const time = timeLabel(at, now);
+      return element(
+        "div",
+        { className: pm ? "said" : "said mine" },
+        element("p", { className: "words" }, element("span", { className: "who" }, pm ? "PM: " : "You: "), text),
+        ...(time ? [element("time", { dateTime: at }, time)] : []),
+      );
+    });
+    this.log.replaceChildren(...(messages.length ? messages : [this.empty("No messages yet", "Tell the PM what you want to get done.")]));
+    const note = pmNote(view.pm, now);
+    this.pm.textContent = note;
+    this.pm.hidden = !note;
+    this.send.disabled = this.busy.has("message") || view.pm.state === "stopped";
+  }
+
+  empty(title, text) {
+    return this.element("div", { className: "empty" }, this.element("h2", {}, title), this.element("p", {}, text));
+  }
+
+  note(name, words) {
+    if (words) this.kept.notes.set(name, words);
+    else this.kept.notes.delete(name);
+    if (name !== "message") return;
+    this.problem.textContent = words ?? "";
+    this.problem.hidden = !words;
+  }
+
+  /// Send one ask for `name` and keep what went wrong beside it.
+  async run(name, ask, done) {
+    if (this.busy.has(name)) return;
+    this.busy.add(name);
+    this.note(name);
+    this.redraw();
+    try {
+      await this.ask(ask);
+      done?.();
+    } catch (error) {
+      this.note(name, error?.refused ? error.message : UNSURE);
+    }
+    this.busy.delete(name);
+    this.redraw();
+  }
+
+  redraw() {
+    this.message.readOnly = this.busy.has("message");
+    this.send.textContent = this.busy.has("message") ? "Sending…" : "Send";
+    if (!this.view) return;
+    this.drawTalk();
+    this.drawQuestions();
+  }
+
+  tell() {
+    const text = this.message.value;
+    if (!text.trim() || this.send.disabled) return;
+    this.run("message", { ask: "tell", text }, () => {
+      this.kept.message = this.message.value = "";
+    });
+  }
+
+  drawQuestions() {
+    const { element, view } = this;
+    const open = new Set(view.questions.map(({ id }) => id));
+    for (const words of [this.kept.answers, this.kept.notes]) {
+      for (const id of words.keys()) if (id !== "message" && !open.has(id)) words.delete(id);
+    }
+    // Keep the caret where the person is writing.
+    const written = document.activeElement;
+    const focus = written?.dataset?.question && { id: written.dataset.question, start: written.selectionStart, end: written.selectionEnd };
+    const cards = view.questions.map(question => this.card(question));
+    if (view.problem) cards.unshift(element("p", { className: "note bad" }, "Some questions could not be read, so this list may be incomplete."));
+    else if (!cards.length) cards.push(this.empty("Nothing needs you", "When the PM or an agent needs your decision, it appears here."));
+    this.questions.replaceChildren(...cards);
+    if (!focus) return;
+    const field = [...this.questions.querySelectorAll("textarea")].find(field => field.dataset.question === focus.id);
+    field?.focus({ preventScroll: true });
+    field?.setSelectionRange(focus.start, focus.end);
+  }
+
+  card({ id, question, why, issue, at, options, later, on_computer: onComputer }) {
+    const { element } = this;
+    const busy = this.busy.has(id);
+    const note = this.kept.notes.get(id);
+    const about = [issue && `Task #${issue}`, timeLabel(at, this.now()), later && "Decide later"].filter(Boolean).join(" · ");
+    const body = [element("h2", {}, question), element("small", {}, about)];
+    if (why) body.push(element("p", {}, why));
+    if (note) body.push(element("p", { className: "note bad", role: "alert" }, note));
+    if (onComputer) body.push(element("p", { className: "note" }, "Answer this one on your computer."));
+    else {
+      const button = (label, act, className = "") => {
+        const node = element("button", { type: "button", className, disabled: busy }, ...[].concat(label));
+        node.onclick = act;
+        return node;
+      };
+      const choices = options.map(({ label, effect, recommended }, option) =>
+        button(
+          [
+            element("b", {}, label),
+            ...(recommended ? [element("span", { className: "pill" }, "Recommended")] : []),
+            ...(effect ? [element("small", {}, effect)] : []),
+          ],
+          () => this.run(id, { ask: "choose", question: id, option }),
+          "choice",
+        ),
+      );
+      if (choices.length) body.push(element("div", { className: "choices" }, ...choices));
+      if (!options.length || this.kept.answers.has(id)) body.push(this.ownAnswer(id, busy));
+      const others = [];
+      if (options.length && !this.kept.answers.has(id)) {
+        others.push(button("Answer in your own words", () => this.write(id), "quiet"));
+      }
+      if (!later) others.push(button("Decide later", () => this.run(id, { ask: "later", question: id }), "quiet"));
+      if (others.length) body.push(element("div", { className: "others" }, ...others));
+    }
+    const card = element("article", { className: "card" }, ...body);
+    card.setAttribute("aria-busy", String(busy));
+    return card;
+  }
+
+  write(id) {
+    this.kept.answers.set(id, "");
+    this.drawQuestions();
+    [...this.questions.querySelectorAll("textarea")].find(field => field.dataset.question === id)?.focus();
+  }
+
+  ownAnswer(id, busy) {
+    const { element } = this;
+    const field = element("textarea", { rows: 2, ariaLabel: "Your answer", value: this.kept.answers.get(id) ?? "", readOnly: busy });
+    field.dataset.question = id;
+    field.oninput = () => this.kept.answers.set(id, field.value);
+    const form = element("form", { className: "typing" }, field, element("button", { type: "submit", className: "primary", disabled: busy }, "Send"));
+    form.onsubmit = event => {
+      event.preventDefault();
+      const text = field.value;
+      if (text.trim()) this.run(id, { ask: "answer", question: id, text });
+    };
+    return form;
+  }
+
+  drawTasks() {
+    const { element, view } = this;
+    const rows = view.tasks.map(({ issue, title, state, window }) => {
+      const [label, shape] = TASKS[state] ?? [state, "○"];
+      const row = element(
+        window ? "button" : "div",
+        { className: "task" },
+        element("i", { className: `state ${state}`, ariaHidden: "true" }, shape),
+        element("b", {}, title),
+        element("small", {}, [label, issue && `#${issue}`].filter(Boolean).join(" · ")),
+      );
+      if (window) {
+        row.type = "button";
+        row.onclick = () => {
+          this.show("terminal");
+          this.openTerminal?.(window);
+        };
+      }
+      return element("li", {}, row);
+    });
+    this.tasks.replaceChildren(...(rows.length ? rows : [element("li", {}, this.empty("No tasks yet", "Tasks appear here once the PM registers them."))]));
+  }
+}

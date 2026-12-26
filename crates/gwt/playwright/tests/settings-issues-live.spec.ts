@@ -20,7 +20,7 @@ const settings = (page: Page) => page.locator('.workspace-window[data-preset="se
 const panel = (page: Page, section: string) => settings(page).locator(`[data-settings-panel="${section}"]`);
 const autonomous = (page: Page) => panel(page, "issues").locator('[data-action="monitor-autonomous"]');
 
-test("Issue #6576 Autonomous explains safe feedback without changing the preference", async ({ page }, info) => {
+test("Issue #6576 Work without asking explains safe feedback without changing the preference", async ({ page }, info) => {
   const base = process.env.GWT_PLAYWRIGHT_BASE_URL;
   test.skip(!base || !process.env.GWT_PLAYWRIGHT_CHECK_HOME, "requires browser-check isolated checkout and HOME");
   await withLiveGwtBackendLock(base!, info, async () => {
@@ -140,7 +140,7 @@ async function assertIssuesLayout(page: Page): Promise<void> {
   const controls = panel(page, "issues").locator("[data-settings-issues-controls]");
   await controls.scrollIntoViewIfNeeded();
   await expect(controls.locator(".settings-row-title"))
-    .toHaveText(["Project", "Autonomous", "At the same time", "Labels"]);
+    .toHaveText(["Run automatically", "Work without asking", "At the same time", "Labels"]);
   const bounds = await controls.locator(".settings-row").evaluateAll(elements => elements.map(element => {
     const row = element.getBoundingClientRect();
     const control = element.querySelector(".settings-row-control")!.getBoundingClientRect();
@@ -154,7 +154,7 @@ async function assertIssuesLayout(page: Page): Promise<void> {
     expect(row.top).toBeGreaterThanOrEqual(visible!.y);
     expect(row.bottom).toBeLessThanOrEqual(visible!.y + visible!.height);
   }
-  for (const name of ["Autonomous"]) {
+  for (const name of ["Work without asking"]) {
     await controls.getByLabel(name, { exact: true }).evaluate(element => element.scrollIntoView({ block: "center", behavior: "instant" }));
     await expect(controls.getByLabel(name, { exact: true })).toBeInViewport({ ratio: 1 });
   }
@@ -274,7 +274,7 @@ test.describe("Issue #5322 Settings", () => {
         await info.attach(`project-settings-narrow-${themeFor(info)}`, { body: await page.screenshot(), contentType: "image/png" });
         await page.setViewportSize({ width: 1280, height: 900 });
 
-        // AC-1/5: a no-remote project with Autonomous and PM disabled can
+        // AC-1/5: a no-remote project with Work without asking and PM disabled can
         // persist Start/Stop without dispatching implementation work.
         const projectState = issues.locator('[data-settings-launch-action="project-autonomy"] [data-project-autonomy-state]');
         await expect(issues.getByRole("checkbox", { name: "Monitoring", exact: true })).toHaveCount(0);
@@ -314,7 +314,7 @@ test.describe("Issue #5322 Settings", () => {
         await setAutoApplyUpdates(page, true);
         await expect(updatesB).toBeChecked();
         await expect(updates.locator("..")).toContainText("Auto-apply updates");
-        await expect(panel(page, "general")).toContainText(/at least one open project.*Autonomous/);
+        await expect(panel(page, "general")).toContainText(/at least one open project works without asking/);
 
         await expect(panel(page, "general")).toContainText("Saved: On · Effective: On");
         await expect(panel(page, "general")).toContainText("No update pending");

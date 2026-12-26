@@ -595,6 +595,7 @@ fn startup_update_resume_under_large_session_load() {
             attempt: 1,
             helper_pid: None,
             target_exe: None,
+            os_restart_required: false,
         })
         .unwrap();
     }

@@ -138,7 +138,7 @@ fn run_git_logged_inner(
     scrub: bool,
 ) -> std::io::Result<std::process::Output> {
     let spawn_id = next_git_spawn_id();
-    let label = format!("git {}", args.join(" "));
+    let label = crate::process_console::redact_line(&format!("git {}", args.join(" ")));
     let started_at = std::time::Instant::now();
 
     tracing::info!(
@@ -228,7 +228,7 @@ pub fn run_git_logged_with_stdin(
     use std::io::Write;
 
     let spawn_id = next_git_spawn_id();
-    let label = format!("git {}", args.join(" "));
+    let label = crate::process_console::redact_line(&format!("git {}", args.join(" ")));
     let started_at = std::time::Instant::now();
 
     tracing::info!(

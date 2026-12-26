@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import { createTerminalInputCommitGate } from "../terminal-input-commit.js";
+import { createTerminalInputCommitGate, typedText } from "../terminal-input-commit.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const appSource = readFileSync(resolve(here, "../app.js"), "utf8");
@@ -252,7 +252,7 @@ test("an earlier textarea capture keydown still arms the commit through the pare
 test("app.js filters terminal input through the commit gate after the readiness gate", () => {
   assert.match(
     appSource,
-    /import \{ createTerminalInputCommitGate \} from "\/terminal-input-commit\.js";/,
+    /import \{ createTerminalInputCommitGate, typedText \} from "\/terminal-input-commit\.js";/,
   );
   const opened = appSource.indexOf("terminal.open(terminalContainer);");
   const attached = appSource.indexOf("commitGate.attach(");
@@ -262,4 +262,19 @@ test("app.js filters terminal input through the commit gate after the readiness 
   const sent = appSource.indexOf('kind: "terminal_input"', onData);
   assert.ok(opened > 0 && attached > opened, "attach the gate after terminal.open()");
   assert.ok(readiness > onData && accepted > readiness && sent > accepted);
+});
+
+test("only what a person wrote is taken along from a terminal nobody reads", () => {
+  assert.equal(typedText("a"), "a");
+  assert.equal(typedText("修正して"), "修正して");
+  assert.equal(typedText("\r"), "");
+  assert.equal(typedText("\x1b[200~first\r\nsecond\x1b[201~"), "first\nsecond");
+  for (const key of ["\x1b[A", "\x1b", "\x03", "\x7f", "\x1b[<0;1;1M"]) assert.equal(typedText(key), null, JSON.stringify(key));
+});
+
+test("app.js takes text typed into an ended agent to its conversation before it is sent", () => {
+  const onData = appSource.indexOf("terminal.onData((data) =>");
+  assert.match(appSource.slice(onData), /if \(!writeInConversation\(windowId, settled\.data\)\) send\(\{ kind: "terminal_input"/);
+  assert.match(appSource, /function writeInConversation\(windowId, data\) \{[\s\S]*?HALTED_RUNTIME_STATES\.has\([\s\S]*?openTask\(\{ issue, windowId, draft \}\)/);
+  assert.match(appSource, /STOPPED_RUNTIME_STATES = new Set\(\["stopped", "exited", "error", "interrupted"\]\)/);
 });

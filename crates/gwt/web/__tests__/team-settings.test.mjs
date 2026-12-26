@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { parseHTML } from "linkedom";
 
-import { createOwnComputers, createTeamSettings } from "../team-settings.js";
+import { createOwnComputers, createTeamSettings, sharingMark } from "../team-settings.js";
 import { createUiStateStore } from "../ui-state-store.js";
 
 const TEAM = {
@@ -61,6 +61,45 @@ test("GitHub is asked once when the tab opens, and who works on what is named", 
   assert.equal(sent.length, 1, "nothing polls");
 });
 
+test("work is offered, taken back and refused from the screen", async () => {
+  const opened = [];
+  const { host, sent, text, labelled, answer } = setUp({ create: deps => createTeamSettings({ ...deps, openTask: issue => opened.push(issue) }) });
+  const button = name => [...host.querySelectorAll("button")].find(({ textContent }) => textContent === name);
+  const [offer] = TEAM.hand_overs;
+  const withOffer = change => ({ team: { ...TEAM, hand_overs: [{ ...offer, ...change }] } });
+  await answer(withOffer({ to_this_person: true }));
+  assert.match(text(), /To take it, start the task/);
+  button("Open the task").click();
+  assert.deepEqual(opened, [9], "taking it is starting the task");
+  button("Say no").click();
+  assert.deepEqual(sent.at(-1), { kind: "team", request_id: 2, action: "change", issue: 9, change: { kind: "decline" } });
+  await answer(withOffer({ to_this_person: true, declined: true }));
+  assert.equal(button("Say no"), undefined);
+
+  await answer(withOffer({ to_this_person: false, from_this_machine: true }));
+  button("Take back").click();
+  assert.deepEqual(sent.at(-1).change, { kind: "withdraw" });
+  await answer(withOffer({ to_this_person: null }));
+  assert.match(text(), /did not say whether that is you/);
+  assert.equal(button("Take back"), undefined);
+
+  const press = () => host.querySelector(".team-offer").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+  const asked = sent.length;
+  press();
+  assert.equal(sent.length, asked, "an empty form asks nothing");
+  labelled("Issue number").value = "#12";
+  labelled("GitHub account").value = "@mio";
+  press();
+  assert.deepEqual(sent.at(-1), { kind: "team", request_id: asked + 1, action: "change", issue: 12, change: { kind: "hand_over", to: "mio" } });
+  labelled("Branch to continue").value = "work/issue-12";
+  await answer({ team: TEAM, error: "#12 did not change: mio works on the Issue." });
+  assert.equal(labelled("Issue number").value, "#12", "what was typed stays with the reason");
+  press();
+  assert.equal(sent.at(-1).change.branch, "work/issue-12");
+  await answer({ team: TEAM });
+  assert.equal(labelled("Issue number").value, "", "the next offer starts empty");
+});
+
 test("a switch keeps the people on screen and shows what gwt saved", async () => {
   const { sent, text, labelled, answer } = setUp();
   await answer({ team: TEAM });
@@ -89,11 +128,34 @@ test("questions say whose turn it is, and what to do at the limit", async () => 
   assert.match(text(), /Nobody is working now|Connection/);
 });
 
+test("the record says who did what, on which computer, and what an answer cost", async () => {
+  const { host, text, answer } = setUp();
+  await answer({ questions: [{ ...QUESTION, spent: { new: 3400, cached: 212000 } }] });
+  assert.match(text(), /Your PM's answers used about 3,400 tokens, and 212,000 read again from the cache\./);
+  assert.equal(labelledRecord(host), null, "nothing happened yet");
+  const at = "2026-12-25T01:00:00Z";
+  await answer({ record: [
+    { at, act: "questions_stopped", role: "person", machine: "desk" },
+    { at, act: "closed", role: "pm", by: "mio", with: "sota", issue: 7, ending: "resolved" },
+    { at, act: "answered", role: "pm", with: "mio", issue: 7, spent: { new: 900, cached: 0 } },
+    { at, act: "taken_up", role: "pm", by: "sota", machine: "sota-desk", issue: 9 },
+    { at, act: "change_asked", role: "pm", machine: "desk", with: "laptop", own_computers: true },
+    { at, act: "of_a_newer_gwt", role: "pm" },
+  ] });
+  const rows = [...labelledRecord(host).querySelectorAll(".settings-card > *")].map(row => row.textContent);
+  assert.equal(rows.length, 5);
+  assert.match(rows[0], /^You stopped the questions.* · desk$/);
+  assert.match(rows[1], /^mio's PM closed the question to sota about #7: answered/);
+  assert.match(rows[2], /^Your PM answered mio about #7.*about 900 tokens$/);
+  assert.match(rows[3], /^sota's PM took #9 up.*sota-desk$/);
+  assert.match(rows[4], /^Your PM asked laptop to change a request.*between your computers · desk$/);
+});
+
 test("a project without GitHub, an unshared Board and a lost connection say so", async () => {
   const { text, answer } = setUp();
   await answer({ repository: null, board_shared: false });
   assert.match(text(), /No GitHub repository/);
-  assert.match(text(), /Board is not shared/);
+  assert.match(text(), /messages between agents are not shared there/);
   assert.match(setUp({ delivery: "unavailable" }).text(), /Not connected to gwt/);
 });
 
@@ -105,6 +167,8 @@ test("an answer to an older request, or of the project left behind, is dropped",
   await answer();
   assert.match(text(), /octo\/app/);
 });
+
+const labelledRecord = host => host.querySelector('[aria-label="Record"]');
 
 const ownComputers = options => setUp({ create: createOwnComputers, kind: "own_machines", base: OFF, ...options });
 const ON = { address: "https://example.com/me/shared.git", last_success: "2026-12-25T01:20:00Z" };
@@ -135,9 +199,17 @@ test("an address is sent once it is entered, and a refused one stays in the fiel
 
 test("the other computers, one that cannot be read and a failed exchange are all shown", async () => {
   const { host, sent, text, answer } = ownComputers();
-  await answer({ ...ON, waiting: 1, computers: [{ name: "laptop", changed_at: "2026-12-25T01:10:00Z", requests: 1, work: 2 }],
+  await answer({ ...ON, waiting: 1, computers: [{ name: "laptop", changed_at: "2026-12-25T01:10:00Z",
+    requests: [{ title: "Order the desk", goal: "A desk before May", status: "waiting", next: "The size of the room", change_waiting: true }],
+    work: [{ issue: 7, title: "Fix the login", state: "needs_person", doing: "Reading the log" }, { issue: 9, title: "Write the guide", state: "queued" }] },
+  { name: "tablet", changed_at: "2026-12-25T01:10:00Z", requests: [], work: [] }],
     unreadable: [{ machine: "m-2", reason: "made by another version of gwt" }] });
-  assert.match(text(), /laptop1 request · 2 working on Issues · last change/);
+  assert.match(text(), /laptop1 request · 2 working on tasks · last change/);
+  const [contents, ...more] = host.querySelectorAll("details");
+  assert.equal(more.length, 0, "a computer without anything has nothing to open");
+  assert.ok(!contents.hasAttribute("open"));
+  assert.match(contents.textContent, /Order the deskWaitingA desk before MayWhy it waits: The size of the roomA change asked from here/);
+  assert.match(contents.textContent, /#7 Fix the loginNeeds you thereReading the log#9 Write the guideQueued$/);
   assert.match(text(), /cannot be readmade by another version/);
   assert.match(text(), /1 change asked of another computer/);
   assert.doesNotMatch(text(), /No other computer yet/);
@@ -151,4 +223,20 @@ test("the other computers, one that cannot be read and a failed exchange are all
   await answer();
   assert.match(text(), /Share between my computers/);
   assert.match(ownComputers({ delivery: "unavailable" }).text(), /Not connected to gwt.*The state is not known/);
+});
+
+// SPEC team-work-on-github FR-035 (AC-024).
+test("the mark says what is shared, and is absent when only claims are", () => {
+  const sent = [];
+  createTeamSettings({ send: message => sent.push(message), replies: createUiStateStore(null) }).askSharing();
+  assert.deepEqual(sent, [{ kind: "team", request_id: 0, action: "sharing" }]);
+  assert.equal(sharingMark({ ...VIEW, board_shared: false }), null);
+  assert.equal(sharingMark({ ...VIEW, repository: null }), null);
+  assert.deepEqual(sharingMark(VIEW), { label: "Shared through GitHub", paused: false,
+    title: "octo/app shares the Board and questions between PMs. Open the Team settings" });
+  const all = sharingMark({ ...VIEW, visibility: "PUBLIC", share_progress: true, questions_stopped: true });
+  assert.deepEqual([all.label, all.paused], ["Questions stopped", true]);
+  assert.equal(all.title, "octo/app shares the Board and questions between PMs, and how far running work is. Everybody can read it. " +
+    "Questions between PMs are stopped. Open the Team settings");
+  assert.equal(sharingMark({ ...VIEW, board_shared: false, share_progress: true, questions_stopped: true }).paused, false, "without the Board there are no questions");
 });

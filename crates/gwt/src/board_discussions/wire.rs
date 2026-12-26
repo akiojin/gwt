@@ -135,6 +135,15 @@ pub fn encode(entry: &BoardEntry, question: Option<&str>, root: &Path) -> Result
     let mask = |text: &str| mask_shared_text(text, root);
     let mask_all = |values: &[String]| values.iter().map(|value| mask(value)).collect::<Vec<_>>();
     let optional = |value: &Option<String>| value.as_deref().map(mask);
+    // References are typed by the author too, so only what is one leaves.
+    let reference = |id: &str| is_entry_id(id) && mask(id) == id;
+    let asked = entry
+        .person_question
+        .iter()
+        .map(|asked| &*asked.question_id);
+    if !question.into_iter().chain(asked).all(reference) {
+        return Err("bad_reference".into());
+    }
     let meta = Meta {
         id: entry.id.clone(),
         kind: entry.kind.clone(),
@@ -144,10 +153,25 @@ pub fn encode(entry: &BoardEntry, question: Option<&str>, root: &Path) -> Result
         closed_question: question.map(|id| ClosedQuestion {
             question_id: id.to_string(),
         }),
-        person_question: entry.person_question.clone(),
-        discussion: entry.discussion.clone().map(|act| mask_act(act, &mask)),
-        parent: entry.parent_id.clone(),
-        resolves: entry.resolves_entry_ids.clone(),
+        person_question: entry
+            .person_question
+            .clone()
+            .map(|question| PersonQuestion {
+                to: optional(&question.to),
+                ..question
+            }),
+        discussion: entry
+            .discussion
+            .clone()
+            .filter(|act| act_ids(act).into_iter().all(reference))
+            .map(|act| mask_act(act, &mask)),
+        parent: entry.parent_id.clone().filter(|id| reference(id)),
+        resolves: entry
+            .resolves_entry_ids
+            .iter()
+            .filter(|id| reference(id))
+            .cloned()
+            .collect(),
         title: optional(&entry.title),
         title_summary: optional(&entry.title_summary),
         state: optional(&entry.state),
@@ -201,6 +225,35 @@ pub fn encode(entry: &BoardEntry, question: Option<&str>, root: &Path) -> Result
         return Err("too_long".into());
     }
     Ok(comment)
+}
+
+/// Ids of Board entries: gwt's own, or a comment a person wrote on GitHub.
+fn is_entry_id(id: &str) -> bool {
+    match id.strip_prefix(REMOTE_COMMENT_ID) {
+        Some(comment) => {
+            (1..=100).contains(&comment.len())
+                && comment
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"_-=".contains(&byte))
+        }
+        None => uuid::Uuid::parse_str(id).is_ok(),
+    }
+}
+
+fn act_ids(act: &BoardDiscussionAct) -> Vec<&str> {
+    match act {
+        BoardDiscussionAct::AskQuestion => vec![],
+        BoardDiscussionAct::CloseQuestion { question_id, .. } => vec![question_id],
+        BoardDiscussionAct::OpenDisagreement { finding_ids } => {
+            finding_ids.iter().map(String::as_str).collect()
+        }
+        BoardDiscussionAct::AddEvidence {
+            disagreement_id, ..
+        }
+        | BoardDiscussionAct::CloseDisagreement {
+            disagreement_id, ..
+        } => vec![disagreement_id],
+    }
 }
 
 fn mask_act(act: BoardDiscussionAct, mask: &impl Fn(&str) -> String) -> BoardDiscussionAct {
@@ -408,8 +461,8 @@ mod tests {
             "Ends early --> <!-- gwt-board-body --> `@types/node` and @someone\n```\n@keep\n```",
         );
         post.title = Some("A <!-- title --> @owner".into());
-        post.parent_id = Some("parent".into());
-        post.resolves_entry_ids = vec!["blocked-1".into()];
+        post.parent_id = Some(format!("{REMOTE_COMMENT_ID}DC_kwDOAb-1_x"));
+        post.resolves_entry_ids = vec![uuid::Uuid::new_v4().to_string()];
         post.origin_session_id = Some("session-secret".into());
         post.origin_branch = Some("feat/x".into());
         post.mentions = vec![
@@ -449,7 +502,7 @@ mod tests {
         post.state = Some("API_PASS=hunter2".into());
         post.author = "me@example.com".into();
         post.discussion = Some(BoardDiscussionAct::CloseQuestion {
-            question_id: "q".into(),
+            question_id: uuid::Uuid::new_v4().to_string(),
             ending: QuestionEnding::Resolved,
             evidence: vec!["/home/someone/proof.txt".into()],
         });
@@ -458,6 +511,65 @@ mod tests {
             assert!(!sent.contains(private), "{private} in {sent}");
         }
         assert!(sent.contains("src/a.rs"));
+        assert!(sent.contains("close_question"));
+    }
+
+    /// An agent types these itself, so whatever it types there must be an id.
+    #[test]
+    fn a_reference_that_is_not_an_id_stays_here() {
+        let root = Path::new("/Users/someone/app");
+        let token = format!("ghp_{}", "b2".repeat(18));
+        let real = uuid::Uuid::new_v4().to_string();
+        let typed = [
+            token.clone(),
+            format!("{REMOTE_COMMENT_ID}{token}"),
+            format!("{REMOTE_COMMENT_ID}hunter2 secret"),
+            REMOTE_COMMENT_ID.to_string(),
+            "/Users/someone/app/hunter2".into(),
+            "me@example.com".into(),
+            format!("{real} hunter2"),
+        ];
+        let private = [token.as_str(), "hunter2", "someone", "example.com"];
+        for id in &typed {
+            let mut post = entry(BoardEntryKind::Decision, "fine");
+            post.parent_id = Some(id.clone());
+            post.resolves_entry_ids = vec![id.clone(), real.clone()];
+            for act in [
+                BoardDiscussionAct::CloseQuestion {
+                    question_id: id.clone(),
+                    ending: QuestionEnding::Resolved,
+                    evidence: vec![],
+                },
+                BoardDiscussionAct::OpenDisagreement {
+                    finding_ids: [real.clone(), id.clone()],
+                },
+                BoardDiscussionAct::AddEvidence {
+                    disagreement_id: id.clone(),
+                    evidence: vec![],
+                },
+            ] {
+                post.discussion = Some(act);
+                let sent = encode(&post, None, root).unwrap();
+                for word in private {
+                    assert!(!sent.contains(word), "{word} in {sent}");
+                }
+                let back = read(sent).unwrap();
+                assert_eq!(back.parent_id, None);
+                assert_eq!(back.resolves_entry_ids, std::slice::from_ref(&real));
+                assert_eq!(back.discussion, None);
+            }
+            assert!(encode(&post, Some(id), root).is_err());
+            post.person_question = Some(PersonQuestion {
+                question_id: id.clone(),
+                to: None,
+            });
+            assert!(encode(&post, None, root).is_err());
+            post.person_question = Some(PersonQuestion {
+                question_id: real.clone(),
+                to: Some(token.clone()),
+            });
+            assert!(!encode(&post, None, root).unwrap().contains(&token));
+        }
     }
 
     #[test]
@@ -465,7 +577,7 @@ mod tests {
         let root = Path::new("/r");
         let status = entry(BoardEntryKind::Status, "local only");
         assert!(read(encode(&status, None, root).unwrap()).is_none());
-        let answer = encode(&status, Some("q-1"), root).unwrap();
+        let answer = encode(&status, Some(&uuid::Uuid::new_v4().to_string()), root).unwrap();
         assert!(answer.contains("· answer"));
         assert_eq!(read(answer).unwrap().kind, BoardEntryKind::Status);
         assert!(read(format!("{POST}{{broken{END}\n{BODY}\nx")).is_none());

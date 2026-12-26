@@ -69,7 +69,7 @@ pub(crate) fn capture_restored_launch(
         current,
         feedback: LaunchFeedbackContext {
             client_id: "__issue_monitor__".into(),
-            title: "Issues".into(),
+            title: "Scheduler".into(),
             scheduler_issue_number: Some(issue),
             scheduler_delivery_id: None,
             scheduler_project_root: Some(root.into()),
@@ -382,7 +382,7 @@ pub(crate) fn reject_preflight_launch(
             source: None,
             feedback: LaunchFeedbackContext {
                 client_id: "__issue_monitor__".into(),
-                title: "Issues".into(),
+                title: "Scheduler".into(),
                 scheduler_issue_number: Some(issue),
                 scheduler_delivery_id: expected.map(|expected| expected.delivery_id.clone()),
                 scheduler_project_root: Some(root.into()),
@@ -501,11 +501,17 @@ pub(crate) fn reject_preflight_launch(
             .pending_launch_deliveries
             .iter()
             .any(|delivery| delivery.issue_number == issue)
+            // A refusal that only makes the Issue wait leaves a retry instead.
             || (source.is_none()
                 && !after
                     .failed_issues
                     .iter()
-                    .any(|failed| failed.issue_number == issue && failed.message == detail))
+                    .any(|failed| failed.issue_number == issue && failed.message == detail)
+                && !after.autonomous_records.iter().any(|record| {
+                    record.issue_number == issue
+                        && record.retry_not_before.is_some()
+                        && record.last_failure_message.as_deref() == Some(detail.as_str())
+                }))
         {
             return Err("Monitor preflight failure readback changed".into());
         }
