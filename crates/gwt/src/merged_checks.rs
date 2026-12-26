@@ -236,6 +236,7 @@ mod tests {
             met,
             evidence: evidence.into(),
             owner_approval: None,
+            measured_by: None,
             delivery: Some(crate::scheduler_settlement::ProvenDelivery {
                 pr_number: 31,
                 reviewed_sha: "aaa".into(),
