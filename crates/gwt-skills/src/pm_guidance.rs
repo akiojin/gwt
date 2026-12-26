@@ -1498,7 +1498,9 @@ body cannot hold `plan` / `tasks` sections.
   change something: the level, the reasoning, the scope or the cause.
 - When the acceptance criteria of a running Issue change, gwt tells its agent
   once and the row carries `criteria_change` with the ids that were added,
-  reworded or removed. Nothing stops. If the running work no longer fits, or the
+  reworded or removed. `told_at` says when the agent got the notice, and
+  `read_at` when it read the Issue with the new criteria. While there is no
+  `read_at`, do not take it that the agent knows. Nothing stops. If the running work no longer fits, or the
   change was a mistake, decide it now: correct the Issue, or stop the work. The
   change costs one more review before the merge.
 - Use `scheduler.priority.move` to set an Issue's order, including before it
