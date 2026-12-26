@@ -14224,7 +14224,7 @@ impl AppRuntime {
                 self.finished_work_events(client_id, context, request_id)
             }
             FrontendEvent::LoadThemes { request_id } => {
-                self.theme_events(client_id, context, request_id, None)
+                self.theme_events(client_id, context, request_id, themes::ThemeRequest::Read)
             }
             FrontendEvent::Repository {
                 request_id,
@@ -14250,9 +14250,22 @@ impl AppRuntime {
             FrontendEvent::SetProjectEnvironmentSet { name } => {
                 self.project_environment_set_events(&client_id, &context.project_root, Some(name))
             }
-            FrontendEvent::DeleteTheme { number, request_id } => {
-                self.theme_events(client_id, context, request_id, Some(number))
-            }
+            FrontendEvent::DeleteTheme { number, request_id } => self.theme_events(
+                client_id,
+                context,
+                request_id,
+                themes::ThemeRequest::Delete(number),
+            ),
+            FrontendEvent::ChangeTheme {
+                number,
+                request_id,
+                change,
+            } => self.theme_events(
+                client_id,
+                context,
+                request_id,
+                themes::ThemeRequest::Change(number, change),
+            ),
             FrontendEvent::ListAgentBackends { agent } => vec![OutboundEvent::reply(
                 client_id,
                 gwt::agent_backend_dispatch::list_event(agent),
