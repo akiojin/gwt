@@ -24,6 +24,9 @@ const COPY = {
   terminals: "Open terminals",
   open: "Open",
   close: "Close",
+  resume: "Resume",
+  resuming: "Resuming…",
+  putBack: "Put it back in the queue",
   reload: "Read from GitHub again",
   back: "Tasks",
   theme: "View theme",
@@ -186,6 +189,38 @@ function Section({ section, selected, actions }) {
   );
 }
 
+// What did not go on by itself stands first, each with its reason and the ways on.
+function NotResumed({ view, actions }) {
+  return (
+    <section className="task-section task-left" data-task-section="not-resumed" aria-label={view.title}>
+      <div className="task-section__head"><h2>{view.title}</h2></div>
+      <div className="task-rows" role="list" aria-label={view.title}>
+        {view.rows.map(row => {
+          const name = row.number ? `#${row.number}` : row.title;
+          return (
+            <div key={row.key} className="knowledge-row task-terminal" role="listitem" data-not-resumed={row.key}>
+              <span className="task-row__text">
+                <span className="task-row__title">{row.number ? <span className="knowledge-row-number">{name}</span> : null}{row.title}</span>
+                <small><span data-key="reason">{row.reason}</span></small>
+              </span>
+              <span className="task-left__ways">
+                {row.resume ? <button type="button" className="wizard-button is-compact" data-action="resume-left" aria-label={`${COPY.resume} ${name}`} disabled={row.resume.busy}
+                  onClick={() => actions.resume(row.resume.session)}>{row.resume.busy ? COPY.resuming : COPY.resume}</button> : null}
+                {row.putBack ? <button type="button" className="wizard-button is-compact" data-action="put-back-left" aria-label={`${COPY.putBack}: ${name}`}
+                  onClick={() => actions.putBack(row)}>{COPY.putBack}</button> : null}
+                <button type="button" className="wizard-button is-compact" data-action="open-left" aria-label={`${COPY.open} ${name}`}
+                  onClick={() => row.number ? actions.open(row.number) : actions.openLoneAgent(row.windowId)}>{COPY.open}</button>
+              </span>
+            </div>
+          );
+        })}
+        {view.more ? <button type="button" className="task-more" data-action="show-left" onClick={() => actions.show("left", view.more.next)}>
+          <Chevron open />{COPY.more(view.more.rest)}</button> : null}
+      </div>
+    </section>
+  );
+}
+
 function LooseWork({ loose, actions }) {
   return (
     <>
@@ -275,6 +310,7 @@ function List({ view, selected, actions }) {
       {view.progress ? <p className="task-note" role="status">{view.progress}</p> : null}
       {view.searchNote ? <p className="task-note issue-search-gap" role="status">{view.searchNote}</p> : null}
       {view.themeNote ? <p className="task-note">{view.themeNote}</p> : null}
+      {view.notResumed ? <NotResumed view={view.notResumed} actions={actions} /> : null}
       {view.empty ? (
         <div className="task-empty issue-list-empty" data-kind={view.empty.kind}>
           <h2>{view.empty.title}</h2>

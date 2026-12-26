@@ -18329,6 +18329,9 @@ const COPY = {
   terminals: "Open terminals",
   open: "Open",
   close: "Close",
+  resume: "Resume",
+  resuming: "Resuming…",
+  putBack: "Put it back in the queue",
   reload: "Read from GitHub again",
   back: "Tasks",
   theme: "View theme",
@@ -18533,6 +18536,65 @@ function Section({ section, selected, actions }) {
     ] })
   ] });
 }
+function NotResumed({ view, actions }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "task-section task-left", "data-task-section": "not-resumed", "aria-label": view.title, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "task-section__head", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: view.title }) }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-rows", role: "list", "aria-label": view.title, children: [
+      view.rows.map((row) => {
+        const name = row.number ? `#${row.number}` : row.title;
+        return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "knowledge-row task-terminal", role: "listitem", "data-not-resumed": row.key, children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "task-row__text", children: [
+            /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "task-row__title", children: [
+              row.number ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "knowledge-row-number", children: name }) : null,
+              row.title
+            ] }),
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("small", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { "data-key": "reason", children: row.reason }) })
+          ] }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "task-left__ways", children: [
+            row.resume ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+              "button",
+              {
+                type: "button",
+                className: "wizard-button is-compact",
+                "data-action": "resume-left",
+                "aria-label": `${COPY.resume} ${name}`,
+                disabled: row.resume.busy,
+                onClick: () => actions.resume(row.resume.session),
+                children: row.resume.busy ? COPY.resuming : COPY.resume
+              }
+            ) : null,
+            row.putBack ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+              "button",
+              {
+                type: "button",
+                className: "wizard-button is-compact",
+                "data-action": "put-back-left",
+                "aria-label": `${COPY.putBack}: ${name}`,
+                onClick: () => actions.putBack(row),
+                children: COPY.putBack
+              }
+            ) : null,
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+              "button",
+              {
+                type: "button",
+                className: "wizard-button is-compact",
+                "data-action": "open-left",
+                "aria-label": `${COPY.open} ${name}`,
+                onClick: () => row.number ? actions.open(row.number) : actions.openLoneAgent(row.windowId),
+                children: COPY.open
+              }
+            )
+          ] })
+        ] }, row.key);
+      }),
+      view.more ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: "task-more", "data-action": "show-left", onClick: () => actions.show("left", view.more.next), children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Chevron, { open: true }),
+        COPY.more(view.more.rest)
+      ] }) : null
+    ] })
+  ] });
+}
 function LooseWork({ loose, actions }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     loose.agents.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "task-section", "data-task-section": "one-off", "aria-label": COPY.oneOff, children: [
@@ -18658,6 +18720,7 @@ function List({ view, selected, actions }) {
     view.progress ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-note", role: "status", children: view.progress }) : null,
     view.searchNote ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-note issue-search-gap", role: "status", children: view.searchNote }) : null,
     view.themeNote ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-note", children: view.themeNote }) : null,
+    view.notResumed ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(NotResumed, { view: view.notResumed, actions }) : null,
     view.empty ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-empty issue-list-empty", "data-kind": view.empty.kind, children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: view.empty.title }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: view.empty.text }),

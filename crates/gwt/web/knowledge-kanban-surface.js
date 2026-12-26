@@ -9,7 +9,7 @@ import { givenUp, startWaitLabel, startWaitsOf, stuckView, unheardView, waitsFor
 import { decisionWaitsView } from "./project-page-metadata.js";
 import { createStartNotes } from "./start-notes.js";
 import { createIssueTalk } from "./issue-talk.js";
-import { TASK_GROUPS, looseWork, otherNameNotes, runNote, selectionView, taskState, tasksView } from "./tasks-view.js";
+import { TASK_GROUPS, looseWork, notResumedView, otherNameNotes, runNote, selectionView, taskState, tasksView } from "./tasks-view.js";
 import { monitorDiagnostic } from "./agent-completion-notifications.js";
 // The Issues window: its cached entries, search and detail requests, the
 // scheduler controls, and what the window shows. It is drawn by IssueWindow.jsx.
@@ -3539,6 +3539,8 @@ export function createKnowledgeKanbanSurface({
         return {
           number: entry.number, title: entry.title || `Issue #${entry.number}`, group, position: entry.queue_position ?? null,
           idle: group === "active" && statuses.length > 0 && !statuses.some(status => ["running", "starting"].includes(status)),
+          // How it goes back into the queue, when a person can put it there.
+          putBack: ["requeue-issue", "queue-push"].find(action => issueRowActionAvailable(action, { entry, work })) ?? null,
           movable: issueQueueMovable(issueQueueColumn(entry, work, local)),
           who: [...new Set(agents.map(target => [windowRoleBadgeLabel?.(target) || target.agent_id || "Agent",
             onReview(entry, target) && "Review", agentModel(target.id)].filter(Boolean).join(" · ")))],
@@ -3592,7 +3594,10 @@ export function createKnowledgeKanbanSurface({
         const list = tasksView({ tasks, themes: themes.themes, filter: state.issueListFilter, query: state.query, closed: all.length - entries.length,
           picked: state.queueSelection, folds: state.taskFolds, shown: state.tasksShown,
           ready: !state.loading && !state.error, searchGap: state.semanticGap });
-        return { ...list, loose, empty: loose.agents.length || loose.terminals.length ? null : list.empty, split, results: state.viewMode === "results" ? resultsView(finishedWork.store.read(), { tokens: todayTokens(), verification: schedulerModel.read().status?.verification_capacity }) : null,
+        const left = split || state.query.trim() || !["open", "active"].includes(state.issueListFilter) ? null : notResumedView({ tasks, windows, issueOf: windowIssue,
+          left: windowCatalogModel?.read().catalog.appState.tabs.flatMap(tab => tab.workspace?.not_resumed || []),
+          busy: isKnowledgeRelatedResumePending, shown: state.tasksShown.left });
+        return { ...list, loose, notResumed: left, empty: loose.agents.length || loose.terminals.length ? null : list.empty, split, results: state.viewMode === "results" ? resultsView(finishedWork.store.read(), { tokens: todayTokens(), verification: schedulerModel.read().status?.verification_capacity }) : null,
           finished: state.issueListFilter === "finished" ? finishedView(finishedWork.store.read(), { query: state.query }) : null, query: state.query, autonomy: projectAutonomy(),
           run: issueRunView(queue.length, tasks.filter(task => task.group === "active" && !task.idle).length),
           selection: selectionView({ tasks, picked: state.queueSelection, queue }), feedback: state.queueFeedback || "",
@@ -3614,6 +3619,11 @@ export function createKnowledgeKanbanSurface({
           open: number => openTask(number) || requestKnowledgeDetail(windowId, state.kind, number),
           openTheme, openShell, openReports, openWindow, openLoneAgent,
           closeWindow: id => send({ kind: "close_window", id }),
+          resume: change(session => resumeKnowledgeRelatedSession({ session_id: session })),
+          putBack: change(({ number, putBack }) => {
+            if (putBack === "requeue-issue") send({ kind: "issue_monitor_requeue", issue_number: number });
+            else sendIssueQueueChange(windowId, state, { kind: "issue_monitor_queue_push", issue_numbers: [number] });
+          }),
           create: () => openNewIssue(),
           openSettings: () => document.dispatchEvent(new document.defaultView.CustomEvent("settings:open", { detail: { section: "issues" } })),
           openCapacity: () => {
@@ -3717,11 +3727,11 @@ export function createKnowledgeKanbanSurface({
             }
             if (windowCatalogModel) {
               state.monitorSubscriptions.push(windowCatalogModel.subscribeFrame(model =>
-                JSON.stringify(model.catalog.appState.tabs.flatMap(tab => tab.workspace?.windows || [])
+                JSON.stringify([model.catalog.appState.tabs.flatMap(tab => tab.workspace?.not_resumed || []), model.catalog.appState.tabs.flatMap(tab => tab.workspace?.windows || [])
                   .map(windowData => [windowData.id, windowData.session_id, windowData.linked_issue_number, windowData.purpose_title,
                     windowData.placement?.kind === "issue_preview" ? windowData.placement.issue_number : null,
                     Object.hasOwn(model.catalog.runtimeStates, windowData.id)
-                      ? model.catalog.runtimeStates[windowData.id] : windowData.status])), () => {
+                      ? model.catalog.runtimeStates[windowData.id] : windowData.status])]), () => {
                 if (mounted) renderKnowledgeBridge(windowData.id);
               }));
             }

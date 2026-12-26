@@ -1,7 +1,7 @@
 // What the Tasks screen shows (issue-window-sole-work-surface FR-059 to FR-064).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { looseWork, runNote, selectionView, tasksView } from "../tasks-view.js";
+import { looseWork, notResumedView, runNote, selectionView, tasksView } from "../tasks-view.js";
 
 const task = (number, group = "backlog", extra = {}) => ({ number, title: `Task ${number}`, group, position: null, idle: false,
   movable: ["queued", "backlog"].includes(group), who: [], reason: "", notes: [], pills: [], ...extra });
@@ -104,4 +104,20 @@ test("work without an issue stands under the whole list: agents by title and too
   });
   assert.deepEqual(at({ filter: "active" }), { agents: at({}).agents.slice(0, 1), terminals: [] });
   for (const options of [{ query: "parser" }, { filter: "waiting" }, { filter: "finished" }]) assert.deepEqual(at(options), { agents: [], terminals: [] });
+});
+
+test("agents that did not go on are one line for each task, with only the ways on that fit (FR-076)", () => {
+  const windows = [1, 2, 3, 4].map(number => ({ id: `w${number}`, session_id: `s${number}`, linked_issue_number: number }));
+  windows.push({ id: "alone", session_id: "s5", purpose_title: "Try a font" }, { id: "pm", session_id: "s6", is_pm: true });
+  const left = [["s1", "interrupted_repeatedly"], ["s2", "place_missing"], ["s3", "too_old"], ["s4", "too_old"], ["s5", "too_old"], ["s6", "too_old"], ["gone", "too_old"]]
+    .map(([session_id, reason]) => ({ session_id, reason, message: `why ${session_id}` }));
+  const tasks = [task(1, "error", { putBack: "requeue-issue" }), task(2, "backlog", { putBack: "queue-push" }), task(3, "queued"), task(4, "active")];
+  const view = extra => notResumedView({ left, windows, tasks, issueOf: data => data.linked_issue_number, ...extra });
+  assert.equal(view().title, "3 tasks did not go on when gwt was opened again");
+  assert.deepEqual(view().rows.map(row => [row.number, row.title, row.reason, row.resume?.session ?? null, row.putBack]),
+    [[1, "Task 1", "why s1", "s1", "requeue-issue"], [2, "Task 2", "why s2", null, "queue-push"], [null, "Try a font", "why s5", "s5", null]],
+    "a task that waits its turn or is worked on is not among them");
+  assert.deepEqual([view({ shown: 1 }).rows.length, view({ shown: 1 }).more.rest], [1, 2]);
+  assert.equal(view({ left: [] }), null);
+  assert.equal(view({ left: left.slice(0, 1) }).title, "1 task did not go on when gwt was opened again");
 });

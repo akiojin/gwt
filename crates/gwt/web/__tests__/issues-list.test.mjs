@@ -399,6 +399,28 @@ test("a task nobody worked on yet shows its question, answered there, and what i
   assert.equal(asked("load_task_notes").length, reads, "a task that began has all this in its conversation");
 });
 
+test("after gwt was opened again, the list begins with the tasks that did not go on (FR-076)", async t => {
+  const stopped = { id: "w1", preset: "agent", session_id: "s1", linked_issue_number: 1, status: "stopped" };
+  const catalog = left => ({ catalog: { appState: { tabs: [{ workspace: { windows: [{ id: "win-1" }, stopped], not_resumed: left } }] }, runtimeStates: {} } });
+  const windowCatalogModel = createUiStateStore(catalog([{ session_id: "s1", reason: "too_old", message: "This agent had not worked for a long time." }]));
+  const opened = [];
+  const page = await mount({ surface: { windowCatalogModel, getWorkspaceWindows: () => [{ id: "win-1", preset: "issue" }, stopped],
+    launchPending: { isPending: () => false, begin: () => true }, openTask: (number, options) => options?.probe || opened.push(number) > 0 } });
+  t.after(page.close);
+  page.show([issue(1, "agent_failed"), issue(2)]);
+  const box = () => page.body.querySelector('[data-task-section="not-resumed"]');
+  assert.match(box().textContent, /1 task did not go on when gwt was opened again.*#1Issue 1.*not worked for a long time/s);
+  assert.equal(page.body.querySelector(".task-section"), box());
+  page.action("resume-left").click();
+  assert.deepEqual(page.sent.filter(({ kind }) => kind === "resume_workspace_agent").map(message => message.session_id), ["s1"]);
+  page.action("put-back-left").click();
+  assert.deepEqual(page.sent.at(-1), { kind: "issue_monitor_requeue", issue_number: 1 });
+  page.action("open-left").click();
+  assert.deepEqual(opened, [1]);
+  page.filter("waiting").click();
+  assert.equal(box(), null);
+});
+
 test("a project without issues says how work starts and leads to Home", async t => {
   let home = 0;
   const page = await mount({ surface: { openHome: () => { home += 1; } } });

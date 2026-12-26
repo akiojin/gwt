@@ -177,3 +177,22 @@ export function looseWork({ windows, filter = "open", query = "", issueOf, toolO
       .map(data => ({ id: data.id, title: titleOf(data) || "Terminal", meta: data.branch || "" })),
   };
 }
+
+// Agents that did not go on after gwt was opened again (FR-076), one line for
+// each task. A task that is queued, worked on or done goes its own way.
+const GOES_ON = new Set(["active", "queued", "done"]);
+// Its conversation can be opened again, and nothing but a person holds it.
+const RESUMABLE = new Set(["interrupted_repeatedly", "too_old"]);
+export function notResumedView({ left = [], windows, tasks, issueOf, busy = () => false, shown = WAITING_SHOWN }) {
+  const byNumber = new Map(tasks.map(task => [task.number, task])), rows = new Map();
+  for (const { session_id: session, reason, message } of left) {
+    const data = windows.find(item => item.session_id === session && !item.is_pm), number = data && issueOf(data), task = byNumber.get(number);
+    if (!data || (number ? !task || GOES_ON.has(task.group) : false)) continue;
+    rows.set(number || data.id, { key: String(number || data.id), number: number || null, windowId: data.id, title: task?.title || data.purpose_title || data.title || "One-off task", reason: message,
+      resume: RESUMABLE.has(reason) ? { session, busy: Boolean(busy(session)) } : null, putBack: task?.putBack ?? null });
+  }
+  const all = [...rows.values()];
+  if (!all.length) return null;
+  return { title: `${all.length === 1 ? "1 task" : `${all.length} tasks`} did not go on when gwt was opened again`, rows: all.slice(0, shown),
+    more: all.length > shown ? { rest: all.length - shown, next: shown + PAGE } : null };
+}
