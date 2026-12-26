@@ -1367,7 +1367,7 @@ impl LaunchWizardState {
         let tool = self.effective_agent_id().to_string();
         let level = super::model_ranks::first_level_offered(
             std::slice::from_ref(&tool),
-            crate::issue_monitor::first_level(None),
+            crate::scheduler::first_level(None),
         );
         let model = match super::model_ranks::model_for(&tool, level) {
             super::model_ranks::RankedModel::Model(model) => Some(model),
@@ -1378,7 +1378,7 @@ impl LaunchWizardState {
         self.apply_restored_reasoning(super::options::reasoning_step(
             &tool,
             Some(&self.model),
-            crate::issue_monitor::first_reasoning(None),
+            crate::scheduler::first_reasoning(None),
         ));
         self.sync_reasoning_state();
         self.codex_fast_mode &=

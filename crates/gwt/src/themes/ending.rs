@@ -18,8 +18,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{themes_view, ThemeRefusal, ThemesView};
 use crate::{
-    issue_monitor::AgentAssignmentDecider,
-    issue_monitor_settlement::{certify_theme, settle_issue, IssueSettlement},
+    scheduler::AgentAssignmentDecider,
+    scheduler_settlement::{certify_theme, settle_issue, IssueSettlement},
 };
 
 const STATE_MARKER: &str = "<!-- gwt-theme-state ";
@@ -667,11 +667,11 @@ fn open_issues(theme: &ThemeIssue) -> Vec<u64> {
 
 /// Which of `issues` wait in this computer's queue, in its order.
 fn queued(project_root: &Path, issues: &[u64]) -> std::io::Result<Vec<u64>> {
-    let path = crate::issue_monitor_prefs_path_for_repo_path(project_root);
+    let path = crate::scheduler_prefs_path_for_repo_path(project_root);
     if !path.exists() {
         return Ok(Vec::new());
     }
-    let prefs = crate::load_issue_monitor_prefs(&path)?;
+    let prefs = crate::load_scheduler_prefs(&path)?;
     Ok(prefs
         .terminal_queues
         .get(&crate::process::current_hostname())
@@ -685,17 +685,15 @@ fn queued(project_root: &Path, issues: &[u64]) -> std::io::Result<Vec<u64>> {
 fn change_queue(
     project_root: &Path,
     issues: &[u64],
-    change: impl FnOnce(&mut crate::IssueMonitorState),
+    change: impl FnOnce(&mut crate::SchedulerState),
 ) -> std::io::Result<()> {
     if issues.is_empty() {
         return Ok(());
     }
-    let path = crate::issue_monitor_prefs_path_for_repo_path(project_root);
-    crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
-        let mut monitor = crate::IssueMonitorState::with_prefs(
-            crate::IssueMonitorConfig::default(),
-            prefs.clone(),
-        );
+    let path = crate::scheduler_prefs_path_for_repo_path(project_root);
+    crate::try_mutate_scheduler_prefs(&path, |prefs| {
+        let mut monitor =
+            crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
         change(&mut monitor);
         *prefs = monitor.prefs();
         Ok(())
@@ -779,8 +777,8 @@ mod tests {
     }
 
     fn queue(project: &Path) -> Vec<u64> {
-        let path = crate::issue_monitor_prefs_path_for_repo_path(project);
-        crate::load_issue_monitor_prefs(&path)
+        let path = crate::scheduler_prefs_path_for_repo_path(project);
+        crate::load_scheduler_prefs(&path)
             .unwrap()
             .terminal_queues
             .values()

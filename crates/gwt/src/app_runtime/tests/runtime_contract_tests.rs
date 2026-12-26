@@ -1479,7 +1479,7 @@ fn app_runtime_legacy_issue_create_routes_to_issues_and_keeps_distinct_views() {
     let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
     for preset in [
         WindowPreset::Issue,
-        WindowPreset::IssueMonitor,
+        WindowPreset::Scheduler,
         WindowPreset::Spec,
         WindowPreset::Work,
         WindowPreset::Branches,

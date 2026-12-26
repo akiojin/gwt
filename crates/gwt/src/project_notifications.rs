@@ -12,7 +12,7 @@ use std::{
 use gwt_core::repo_hash::ProjectKey;
 use serde::{Deserialize, Serialize, Serializer};
 
-use crate::{issue_monitor::MonitorNotificationTransition, WindowProcessStatus};
+use crate::{scheduler::MonitorNotificationTransition, WindowProcessStatus};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]

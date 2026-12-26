@@ -19,7 +19,7 @@ fn what_happens_while_no_page_is_open_is_told_to_the_next_one() {
     let mut runtime = aggregate_test_runtime(temp.path());
     let [a, b] = ["a", "b"].map(|id| runtime.project_key_for_tab(id).unwrap().clone());
     let clients = crate::ClientHub::default().collecting_notice_signals();
-    let toast = |level: &str| BackendEvent::IssueMonitorToast {
+    let toast = |level: &str| BackendEvent::SchedulerToast {
         host_notice: false,
         notification_transition: None,
         notification_transition_id: None,

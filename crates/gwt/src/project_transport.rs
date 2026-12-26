@@ -165,12 +165,12 @@ impl OutboundEvent {
 
     /// Host update notifications share the toast wire shape, but never carry
     /// an Issue owner. Keep this exception separate from project broadcasts:
-    /// allowing IssueMonitorToast in broadcast would also admit project toasts.
+    /// allowing SchedulerToast in broadcast would also admit project toasts.
     /// Callers supply only host update text; the constructor fixes the owner to None.
     pub fn global_update_notice(level: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
             target: DispatchTarget::All,
-            event: BackendEvent::IssueMonitorToast {
+            event: BackendEvent::SchedulerToast {
                 host_notice: true,
                 notification_transition: None,
                 notification_transition_id: None,
@@ -587,8 +587,8 @@ fn defers_serialization(event: &BackendEvent) -> bool {
         BackendEvent::ActiveWorkProjectionPatch { .. }
             | BackendEvent::BoardEntries { .. }
             | BackendEvent::TerminalSnapshot { .. }
-            | BackendEvent::IssueMonitorInbox { .. }
-            | BackendEvent::IssueMonitorStatus { .. }
+            | BackendEvent::SchedulerInbox { .. }
+            | BackendEvent::SchedulerStatus { .. }
     )
 }
 
@@ -643,7 +643,7 @@ fn prepare_outbound_with_payload(
         }
         // Issue #5561: an inbox replaces the previous one and carries every
         // Issue body, so a client that is not draining keeps only the newest.
-        crate::BackendEvent::IssueMonitorInbox { .. } => {
+        crate::BackendEvent::SchedulerInbox { .. } => {
             (Some("issue_monitor_inbox".to_string()), None, None)
         }
         _ => (None, None, None),
@@ -1594,12 +1594,14 @@ impl ClientHub {
     }
 
     pub fn take_notice_signals(&self) -> Vec<crate::notices::NoticeSignal> {
-        self.notice_signals.as_ref().map_or_else(Vec::new, |signals| {
-            signals
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take()
-        })
+        self.notice_signals
+            .as_ref()
+            .map_or_else(Vec::new, |signals| {
+                signals
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take()
+            })
     }
 
     pub fn dispatch(&self, events: Vec<OutboundEvent>) {
@@ -2840,10 +2842,10 @@ impl AgentPaneSessionScope {
                     responder: None,
                 })
             }
-            FrontendEvent::AgentIssueMonitorScanNow {
+            FrontendEvent::AgentSchedulerScanNow {
                 expected_project_scope,
                 launch_now,
-            } => Some(AgentFrontendRequest::IssueMonitorScanNow {
+            } => Some(AgentFrontendRequest::SchedulerScanNow {
                 expected_project_scope,
                 launch_now,
             }),
@@ -5042,11 +5044,11 @@ mod tests {
             "canonical PM replays must reach the runtime's durable project gate even when the target is absent from the current projection"
         );
         assert!(matches!(
-            scope.filter_inbound(FrontendEvent::AgentIssueMonitorScanNow {
+            scope.filter_inbound(FrontendEvent::AgentSchedulerScanNow {
                 expected_project_scope: "scope-123".to_string(),
                 launch_now: Some(42),
             }),
-            Some(AgentFrontendRequest::IssueMonitorScanNow {
+            Some(AgentFrontendRequest::SchedulerScanNow {
                 expected_project_scope,
                 launch_now: Some(42),
             }) if expected_project_scope == "scope-123"
@@ -5657,16 +5659,15 @@ mod tests {
                 window_id: "pane".into(),
                 state: crate::WindowProcessStatus::Stopped,
             },
-            BackendEvent::IssueMonitorInbox { items: Vec::new() },
+            BackendEvent::SchedulerInbox { items: Vec::new() },
             BackendEvent::BoardEntries {
                 id: "board".into(),
                 entries: Vec::new(),
                 has_more_before: false,
             },
-            BackendEvent::IssueMonitorStatus {
+            BackendEvent::SchedulerStatus {
                 status: Box::new(
-                    crate::IssueMonitorState::new(crate::IssueMonitorConfig::default())
-                        .status_view(),
+                    crate::SchedulerState::new(crate::SchedulerConfig::default()).status_view(),
                 ),
             },
             BackendEvent::TerminalStatus {
@@ -6066,7 +6067,7 @@ mod tests {
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let outbound = OutboundEvent::reply(
             "client",
-            BackendEvent::IssueMonitorLaunchFailed {
+            BackendEvent::SchedulerLaunchFailed {
                 issue_number: 5187,
                 message: "launch failed while the error ledger is unavailable".into(),
             },
@@ -6087,7 +6088,7 @@ mod tests {
         };
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
-        let event = BackendEvent::IssueMonitorToast {
+        let event = BackendEvent::SchedulerToast {
             host_notice: false,
             notification_transition: None,
             notification_transition_id: None,
@@ -6109,7 +6110,7 @@ mod tests {
             OutboundEvent::global_update_notice("error", "host update error"),
             OutboundEvent::reply(
                 "client",
-                BackendEvent::IssueMonitorLaunchFailed {
+                BackendEvent::SchedulerLaunchFailed {
                     issue_number: 4735,
                     message: "unknown launch error".into(),
                 },
@@ -6353,13 +6354,13 @@ mod tests {
     // Issue #5561: every inbox broadcast carries every Issue body. A client
     // that stops draining must hold only the newest inbox, not one per scan.
     #[test]
-    fn client_queue_keeps_only_the_latest_issue_monitor_inbox() {
+    fn client_queue_keeps_only_the_latest_scheduler_inbox() {
         let queue = ClientQueue::default();
         let mut latest = None;
         for _ in 0..3 {
             let prepared = prepare_owned_outbound(OutboundEvent::project(
                 project_a(),
-                BackendEvent::IssueMonitorInbox { items: Vec::new() },
+                BackendEvent::SchedulerInbox { items: Vec::new() },
             ));
             latest = Some(prepared.payload.clone());
             queue.enqueue(&prepared);

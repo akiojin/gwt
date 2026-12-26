@@ -164,18 +164,18 @@ fn a_project_that_starts_tasks_by_itself_names_the_first_ones_in_line() {
     let mut inbox = vec![pm_wake_inbox_item(41, Merged)];
     inbox.extend([42, 43, 44, 45, 46, 47].map(|number| pm_wake_inbox_item(number, Queued)));
     runtime.replace_knowledge_monitor_snapshot(&root, &inbox);
-    let queue: Vec<gwt::issue_monitor::IssueMonitorTerminalQueueEntry> = [45, 44, 43, 46, 47]
+    let queue: Vec<gwt::scheduler::SchedulerTerminalQueueEntry> = [45, 44, 43, 46, 47]
         .map(|number| {
             serde_json::from_value(serde_json::json!({"number": number, "queued_at": ""})).unwrap()
         })
         .into();
     runtime.replace_knowledge_terminal_queue(&root, &queue);
     let starts_tasks = |runtime: &AppRuntime, enabled| {
-        let mut status = test_monitor(gwt::IssueMonitorConfig::default()).status_view();
+        let mut status = test_monitor(gwt::SchedulerConfig::default()).status_view();
         status.enabled = enabled;
         let context = runtime.project_context("a").unwrap();
         let state = runtime.project_state(&context).unwrap();
-        state.issue_monitor_status_cache.replace(Some(status));
+        state.scheduler_status_cache.replace(Some(status));
     };
 
     starts_tasks(&runtime, false);

@@ -136,7 +136,7 @@ impl AppRuntime {
             let first = list.tasks.len();
             let mut pm_error = false;
             let state = self.project_state_for_tab(&tab.id);
-            let inbox = state.map(|state| state.issue_monitor_inbox_cache.borrow());
+            let inbox = state.map(|state| state.scheduler_inbox_cache.borrow());
             let inbox = inbox
                 .as_ref()
                 .and_then(|inbox| inbox.as_deref())
@@ -234,16 +234,16 @@ impl AppRuntime {
     fn next_in_line(
         &self,
         tab: &ProjectTabRuntime,
-        inbox: &[gwt::IssueMonitorInboxItem],
+        inbox: &[gwt::SchedulerInboxItem],
         shown: &[SideTaskView],
     ) -> Vec<SideNextView> {
         let starts_tasks = self.project_state_for_tab(&tab.id).is_some_and(|state| {
-            let status = state.issue_monitor_status_cache.borrow();
+            let status = state.scheduler_status_cache.borrow();
             status.as_ref().is_some_and(|status| status.enabled)
         });
         // Finding the places asks the disk where the project is, so only a
         // project with tasks in line does it.
-        let waits = |item: &&gwt::IssueMonitorInboxItem| {
+        let waits = |item: &&gwt::SchedulerInboxItem| {
             item.state == MonitorInboxState::Queued
                 && !shown
                     .iter()

@@ -27,7 +27,7 @@ pub(super) struct AccountSwitchState {
     turn_completed_at: Option<Instant>,
     input_writes: usize,
     next_check: Option<UtcTimestamp>,
-    waiting_window: Option<crate::IssueMonitorWindowObservation>,
+    waiting_window: Option<crate::SchedulerWindowObservation>,
 }
 
 impl AccountSwitchState {
@@ -208,10 +208,10 @@ impl OwnerState {
     pub(super) fn request_quota_account_switch(
         &mut self,
         id: &str,
-        failure: &crate::IssueMonitorFailure,
+        failure: &crate::SchedulerFailure,
         now: UtcTimestamp,
     ) -> bool {
-        let crate::IssueMonitorFailure::ProviderUsageLimit { resets_at, .. } = failure else {
+        let crate::SchedulerFailure::ProviderUsageLimit { resets_at, .. } = failure else {
             return false;
         };
         let Some(runtime) = self.runtimes.get(id) else {
@@ -618,7 +618,7 @@ impl OwnerState {
             .agent
             .as_ref()
             .expect("ready account switch");
-        state.waiting_window = Some(crate::IssueMonitorWindowObservation {
+        state.waiting_window = Some(crate::SchedulerWindowObservation {
             monitor_owned: agent.snapshot.launch_route == gwt_agent::LaunchRoute::Autonomous,
             window_id: id.into(),
             issue_number: agent.snapshot.linked_issue_number,
@@ -739,7 +739,7 @@ impl OwnerState {
 
     pub(super) fn account_switch_observations(
         &self,
-    ) -> impl Iterator<Item = crate::IssueMonitorWindowObservation> + '_ {
+    ) -> impl Iterator<Item = crate::SchedulerWindowObservation> + '_ {
         self.account_switches
             .values()
             .filter_map(|state| state.waiting_window.clone())
@@ -842,8 +842,7 @@ fn other_environment_names(
             .map(|env| env.name.clone())
             .collect();
     }
-    let Ok(prefs) =
-        crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(root))
+    let Ok(prefs) = crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(root))
     else {
         return Vec::new();
     };

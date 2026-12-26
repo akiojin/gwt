@@ -260,10 +260,10 @@ impl LaunchWizardState {
     /// candidate pool, and it must preview the exact profile the save writes —
     /// so it reads it through the same builder the save uses. `None` when the
     /// current selection is not a launchable agent target.
-    pub fn preview_launch_profile(&self) -> Option<crate::IssueMonitorLaunchProfile> {
+    pub fn preview_launch_profile(&self) -> Option<crate::SchedulerLaunchProfile> {
         match self.build_launch_request().ok()? {
             LaunchWizardLaunchRequest::Agent(config) => {
-                Some(crate::IssueMonitorLaunchProfile::from(config.as_ref()))
+                Some(crate::SchedulerLaunchProfile::from(config.as_ref()))
             }
             LaunchWizardLaunchRequest::Shell(_) => None,
         }
@@ -764,15 +764,14 @@ mod tests {
         }
 
         request.force_skip_permissions_for_autonomous(true);
-        request
-            .record_permission_launch_source(gwt_agent::PermissionLaunchSource::SilentIssueMonitor);
+        request.record_permission_launch_source(gwt_agent::PermissionLaunchSource::SilentScheduler);
 
         match request {
             LaunchWizardLaunchRequest::Agent(config) => {
                 let decision = &config.permission_decision;
                 assert_eq!(
                     decision.source,
-                    gwt_agent::PermissionLaunchSource::SilentIssueMonitor
+                    gwt_agent::PermissionLaunchSource::SilentScheduler
                 );
                 assert!(decision.skip_forced);
                 // The argv was materialized before the monitor forced the
@@ -922,14 +921,14 @@ mod tests {
     /// from the saved profile and launches. The resulting Claude `LaunchConfig`
     /// must not carry Fast Mode.
     #[test]
-    fn issue_monitor_profile_switched_to_claude_launches_without_fast_mode() {
+    fn scheduler_profile_switched_to_claude_launches_without_fast_mode() {
         // Step 1-2 of the reported reproduction: a Codex launch with Fast Mode
         // writes Issues head profile.
         let codex_config = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::Codex)
             .fast_mode(true)
             .build();
-        let mut prefs = crate::IssueMonitorPrefs::default();
-        prefs.set_head_launch_profile(crate::IssueMonitorLaunchProfile::from(&codex_config));
+        let mut prefs = crate::SchedulerPrefs::default();
+        prefs.set_head_launch_profile(crate::SchedulerLaunchProfile::from(&codex_config));
         assert!(
             prefs.launch_profile.as_ref().expect("head").fast_mode,
             "the Codex launch really did opt into Fast Mode"
@@ -939,12 +938,12 @@ mod tests {
         // `claude` while the pre-#4228 single bit is still set.
         let dir = tempdir().expect("tempdir");
         let path = dir.path().join("issue-monitor.json");
-        let mut stuck_prefs = serde_json::to_value(crate::IssueMonitorPrefs::default())
+        let mut stuck_prefs = serde_json::to_value(crate::SchedulerPrefs::default())
             .expect("serialize default prefs");
         stuck_prefs["launch_profile"] =
             serde_json::json!({"agent_id":"claude","codex_fast_mode":true});
         std::fs::write(&path, stuck_prefs.to_string()).expect("write stuck prefs");
-        let stuck = crate::load_issue_monitor_prefs(&path)
+        let stuck = crate::load_scheduler_prefs(&path)
             .expect("load stuck prefs")
             .launch_profile
             .expect("head profile");
@@ -988,7 +987,7 @@ mod tests {
             (Some(saved), false, default),
             (None, true, default),
         ] {
-            let mut profile = crate::IssueMonitorLaunchProfile::from(
+            let mut profile = crate::SchedulerLaunchProfile::from(
                 &gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::Codex).build(),
             );
             profile.windows_shell = shell;
@@ -1021,7 +1020,7 @@ mod tests {
             // Not in the project's Docker setup any more.
             (Some("gone"), Some(Recreate), ("web", Start)),
         ] {
-            let prefs = crate::IssueMonitorPrefs {
+            let prefs = crate::SchedulerPrefs {
                 execution_environments: vec![crate::ProjectExecutionEnvironment {
                     environment_id: "claude".into(),
                     tool: "claude".into(),
@@ -1085,7 +1084,7 @@ mod tests {
             .fast_mode(true)
             .build();
         let mismatched: LaunchWizardPreviousProfile =
-            crate::IssueMonitorLaunchProfile::from(&codex_config).into();
+            crate::SchedulerLaunchProfile::from(&codex_config).into();
         assert_eq!(mismatched.agent_id, "codex");
         assert!(mismatched.fast_mode);
 

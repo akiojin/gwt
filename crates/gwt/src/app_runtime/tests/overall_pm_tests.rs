@@ -563,7 +563,7 @@ fn a_pm_its_limit_stopped_goes_on_with_another_contract() {
             } else {
                 runtime.pm_periodic_wake_events_for_monitor_at(
                     &root,
-                    &gwt::IssueMonitorState::new(Default::default()),
+                    &gwt::SchedulerState::new(Default::default()),
                     "2027-01-01T00:00:00Z",
                 );
             }
@@ -608,7 +608,7 @@ fn the_list_of_projects_counts_what_landed_today_and_says_what_it_could_not_read
     let temp = tempdir().unwrap();
     let _home = ScopedGwtHome::set(temp.path());
     let (mut runtime, _probe, _window) = owner_browser_input_fixture(temp.path());
-    let records = gwt::issue_monitor_prefs_path_for_repo_path(&runtime.tabs[0].project_root)
+    let records = gwt::scheduler_prefs_path_for_repo_path(&runtime.tabs[0].project_root)
         .with_file_name("work-results.jsonl");
     std::fs::create_dir_all(records.parent().unwrap()).unwrap();
     let line = |issue: u64, at: &str, event: &str| {

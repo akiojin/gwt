@@ -249,12 +249,12 @@ fn grok_question_denial_exposes_the_handoff_reason_on_stderr() {
         .expect("save Grok Session");
     let _session_id = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, &session.id);
 
-    let prefs_path = gwt::issue_monitor::issue_monitor_prefs_path_for_repo_path(&worktree);
-    let mut prefs = gwt::IssueMonitorPrefs::default();
-    let mut other = gwt::issue_monitor::AutonomousIssueRecord::new(4474);
-    other.phase = gwt::issue_monitor::AutonomousPhase::NeedsHuman;
+    let prefs_path = gwt::scheduler::scheduler_prefs_path_for_repo_path(&worktree);
+    let mut prefs = gwt::SchedulerPrefs::default();
+    let mut other = gwt::scheduler::AutonomousIssueRecord::new(4474);
+    other.phase = gwt::scheduler::AutonomousPhase::NeedsHuman;
     prefs.autonomous_records.push(other);
-    gwt::issue_monitor::save_issue_monitor_prefs(&prefs_path, &prefs).unwrap();
+    gwt::scheduler::save_scheduler_prefs(&prefs_path, &prefs).unwrap();
 
     let mut env = TestEnv::new(worktree);
     env.stdin = serde_json::json!({
@@ -290,12 +290,12 @@ fn grok_question_denial_exposes_the_handoff_reason_on_stderr() {
     assert!(!stdout.contains("It is parked for a human"), "{stdout}");
     assert!(!stdout.contains("slot has been released"), "{stdout}");
 
-    let mut prefs = gwt::issue_monitor::load_issue_monitor_prefs(&prefs_path).unwrap();
-    let mut owner = gwt::issue_monitor::AutonomousIssueRecord::new(3716);
-    owner.phase = gwt::issue_monitor::AutonomousPhase::NeedsHuman;
-    owner.needs_human_kind = Some(gwt::issue_monitor::NeedsHumanKind::StrandedExecutionGeneration);
+    let mut prefs = gwt::scheduler::load_scheduler_prefs(&prefs_path).unwrap();
+    let mut owner = gwt::scheduler::AutonomousIssueRecord::new(3716);
+    owner.phase = gwt::scheduler::AutonomousPhase::NeedsHuman;
+    owner.needs_human_kind = Some(gwt::scheduler::NeedsHumanKind::StrandedExecutionGeneration);
     prefs.autonomous_records.push(owner);
-    gwt::issue_monitor::save_issue_monitor_prefs(&prefs_path, &prefs).unwrap();
+    gwt::scheduler::save_scheduler_prefs(&prefs_path, &prefs).unwrap();
     env.stdout.clear();
     env.stderr.clear();
     env.stdin = question_input;

@@ -9,10 +9,10 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use gwt::issue_monitor_worker::try_advance_autonomous_in_flight;
+use gwt::scheduler_worker::try_advance_autonomous_in_flight;
 use gwt::{
-    AutonomousPhase, IssueMonitorConfig, IssueMonitorIssue, IssueMonitorIssueState,
-    IssueMonitorPrefs, IssueMonitorState, MonitorInboxState,
+    AutonomousPhase, MonitorInboxState, SchedulerConfig, SchedulerIssue, SchedulerIssueState,
+    SchedulerPrefs, SchedulerState,
 };
 
 const BODY: &str = "## Acceptance Criteria\n- [ ] AC-1: returns 200\n";
@@ -46,34 +46,34 @@ esac
 exit 0
 "#;
 
-fn auto_issue() -> IssueMonitorIssue {
-    IssueMonitorIssue {
+fn auto_issue() -> SchedulerIssue {
+    SchedulerIssue {
         author_login: None,
         number: 42,
         title: "Issue 42".to_string(),
         labels: vec!["auto-merge".to_string()],
-        state: IssueMonitorIssueState::Open,
+        state: SchedulerIssueState::Open,
         body: Some(BODY.to_string()),
         url: None,
-        readiness: gwt::IssueMonitorReadiness::NotApplicable,
+        readiness: gwt::SchedulerReadiness::NotApplicable,
         updated_at: Some("2026-06-29T00:00:00Z".to_string()),
     }
 }
 
-fn reviewed_monitor() -> IssueMonitorState {
+fn reviewed_monitor() -> SchedulerState {
     let mut monitor = test_monitor_with_prefs(
-        IssueMonitorConfig::default(),
-        IssueMonitorPrefs {
+        SchedulerConfig::default(),
+        SchedulerPrefs {
             enabled: true,
             autonomous_mode: true,
-            ..IssueMonitorPrefs::default()
+            ..SchedulerPrefs::default()
         },
     );
     monitor.terminal_queue_push(&[42], "operator", "2026-06-29T00:00:00Z");
-    gwt::scan_issue_monitor_candidates(&mut monitor, &[auto_issue()], "2026-06-29T00:00:00Z");
+    gwt::scan_scheduler_candidates(&mut monitor, &[auto_issue()], "2026-06-29T00:00:00Z");
     monitor.capture_acceptance_snapshot(
         42,
-        gwt::issue_monitor_gate::classify_acceptance_criteria(BODY).snapshot(),
+        gwt::scheduler_gate::classify_acceptance_criteria(BODY).snapshot(),
     );
     monitor.begin_review(42, 7, SHA);
     monitor.record_review_verdict(42, true);
@@ -182,7 +182,7 @@ fn autonomous_merge_pipeline_executes_through_mock_gh() {
     assert_eq!(monitor.queued_issue_numbers(), vec![42]);
     assert_eq!(
         monitor.prefs().queued_launch_session_strategies.get(&42),
-        Some(&gwt::IssueMonitorLaunchSessionStrategy::FreshRequired),
+        Some(&gwt::SchedulerLaunchSessionStrategy::FreshRequired),
     );
 
     cleanup(&tmp);
@@ -194,10 +194,10 @@ fn cleanup(tmp: &Path) {
 
 // These lifecycle fixtures model an ordinary repository with resolved provenance.
 fn test_monitor_with_prefs(
-    config: gwt::IssueMonitorConfig,
-    prefs: gwt::IssueMonitorPrefs,
-) -> gwt::IssueMonitorState {
-    let mut monitor = gwt::IssueMonitorState::with_prefs(config, prefs);
+    config: gwt::SchedulerConfig,
+    prefs: gwt::SchedulerPrefs,
+) -> gwt::SchedulerState {
+    let mut monitor = gwt::SchedulerState::with_prefs(config, prefs);
     monitor.set_source_repository(Some(("example", "repo")));
     monitor
 }

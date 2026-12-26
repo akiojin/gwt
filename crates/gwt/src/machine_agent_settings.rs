@@ -9,16 +9,16 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::issue_monitor::{
-    IssueMonitorMaxActiveChange, IssueMonitorMaxActiveChangeSource, IssueMonitorMaxActiveMode,
-    IssueMonitorPrefs,
+use crate::scheduler::{
+    SchedulerMaxActiveChange, SchedulerMaxActiveChangeSource, SchedulerMaxActiveMode,
+    SchedulerPrefs,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Policy {
-    pub mode: IssueMonitorMaxActiveMode,
+    pub mode: SchedulerMaxActiveMode,
     pub manual_limit: Option<usize>,
-    pub last_change: Option<IssueMonitorMaxActiveChange>,
+    pub last_change: Option<SchedulerMaxActiveChange>,
     /// How much work runs at once on this computer (work-slots FR-004), also
     /// while Auto may lower it. Unset until [`settle_worker_count`] decided it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -31,13 +31,13 @@ pub const NEW_COMPUTER_WORKERS: usize = 2;
 impl Policy {
     /// "Do less while this computer is busy" (work-slots FR-005).
     pub fn lowers_when_busy(&self) -> bool {
-        self.mode == IssueMonitorMaxActiveMode::Auto
+        self.mode == SchedulerMaxActiveMode::Auto
     }
 }
 
 #[derive(Serialize, Deserialize)]
 struct AppliedControl {
-    change: IssueMonitorMaxActiveChange,
+    change: SchedulerMaxActiveChange,
     previous_policy: Policy,
 }
 
@@ -93,8 +93,9 @@ fn read_stored(path: &Path) -> io::Result<Option<StoredPolicy>> {
     let stored: StoredPolicy = serde_json::from_str(&content)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     match (stored.policy.mode, stored.policy.manual_limit) {
-        (IssueMonitorMaxActiveMode::Auto, None)
-        | (IssueMonitorMaxActiveMode::Manual, Some(1..)) => Ok(Some(stored)),
+        (SchedulerMaxActiveMode::Auto, None) | (SchedulerMaxActiveMode::Manual, Some(1..)) => {
+            Ok(Some(stored))
+        }
         _ => Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "invalid machine agent policy",
@@ -121,7 +122,7 @@ pub fn ensure_migrated() -> io::Result<Policy> {
 
 pub fn set(
     max_active_agents_override: Option<usize>,
-    source: IssueMonitorMaxActiveChangeSource,
+    source: SchedulerMaxActiveChangeSource,
     changed_at: &str,
 ) -> io::Result<Policy> {
     set_with_control_id(
@@ -135,11 +136,11 @@ pub fn set(
 /// Apply a durable control once, even when a project receipt must be retried.
 pub fn set_with_control_id(
     max_active_agents_override: Option<usize>,
-    source: IssueMonitorMaxActiveChangeSource,
+    source: SchedulerMaxActiveChangeSource,
     changed_at: &str,
     control_id: &str,
 ) -> io::Result<Policy> {
-    let change = IssueMonitorMaxActiveChange {
+    let change = SchedulerMaxActiveChange {
         changed_at: changed_at.to_string(),
         source,
         max_active_agents_override,
@@ -157,7 +158,7 @@ pub fn set_with_control_id(
     };
     let stored = stored.unwrap_or(StoredPolicy {
         policy: Policy {
-            mode: IssueMonitorMaxActiveMode::Auto,
+            mode: SchedulerMaxActiveMode::Auto,
             manual_limit: None,
             last_change: None,
             worker_count: None,
@@ -171,9 +172,9 @@ pub fn set_with_control_id(
 /// boundary. A replay uses its original machine inputs while retaining today's
 /// machine policy; project inputs must still match that original observation.
 pub(crate) fn checked_update(
-    prefs: &IssueMonitorPrefs,
+    prefs: &SchedulerPrefs,
     expected_token: Option<&str>,
-    change: Option<&IssueMonitorMaxActiveChange>,
+    change: Option<&SchedulerMaxActiveChange>,
     control_id: &str,
 ) -> io::Result<Policy> {
     if let Some(change) = change {
@@ -205,7 +206,7 @@ pub(crate) fn checked_update(
             tracing::warn!(control_id, "project receipt has no matching machine control; read current settings and submit a fresh explicit Max active change");
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                crate::issue_monitor::ISSUE_MONITOR_CONFIG_CONFLICT_ERROR,
+                crate::scheduler::SCHEDULER_CONFIG_CONFLICT_ERROR,
             ));
         } else {
             &stored.policy
@@ -213,15 +214,15 @@ pub(crate) fn checked_update(
     } else {
         &stored.policy
     };
-    crate::issue_monitor::apply_machine_policy_to_prefs(&mut observed, comparison_policy);
-    crate::issue_monitor::check_expected_issue_monitor_config_token(&observed, expected_token)?;
+    crate::scheduler::apply_machine_policy_to_prefs(&mut observed, comparison_policy);
+    crate::scheduler::check_expected_scheduler_config_token(&observed, expected_token)?;
     match change {
         Some(change) => apply_unlocked(stored, change, control_id),
         None => Ok(stored.policy),
     }
 }
 
-fn validate_change(change: &IssueMonitorMaxActiveChange) -> io::Result<()> {
+fn validate_change(change: &SchedulerMaxActiveChange) -> io::Result<()> {
     if change.max_active_agents_override == Some(0) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -231,10 +232,7 @@ fn validate_change(change: &IssueMonitorMaxActiveChange) -> io::Result<()> {
     Ok(())
 }
 
-fn validate_replay(
-    applied: &AppliedControl,
-    change: &IssueMonitorMaxActiveChange,
-) -> io::Result<()> {
+fn validate_replay(applied: &AppliedControl, change: &SchedulerMaxActiveChange) -> io::Result<()> {
     if applied.change != *change {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -246,7 +244,7 @@ fn validate_replay(
 
 fn apply_unlocked(
     mut stored: StoredPolicy,
-    change: &IssueMonitorMaxActiveChange,
+    change: &SchedulerMaxActiveChange,
     control_id: &str,
 ) -> io::Result<Policy> {
     if let Some(applied) = stored.applied_controls.get(control_id) {
@@ -265,9 +263,9 @@ fn apply_unlocked(
     );
     stored.policy = Policy {
         mode: if change.max_active_agents_override.is_some() {
-            IssueMonitorMaxActiveMode::Manual
+            SchedulerMaxActiveMode::Manual
         } else {
-            IssueMonitorMaxActiveMode::Auto
+            SchedulerMaxActiveMode::Auto
         },
         manual_limit: change.max_active_agents_override,
         last_change: Some(change.clone()),
@@ -372,7 +370,7 @@ fn lock() -> io::Result<gwt_core::operation_deadline::NamedFileLock> {
 
 fn save(stored: &StoredPolicy) -> io::Result<()> {
     let bytes = serde_json::to_vec_pretty(stored).map_err(io::Error::other)?;
-    crate::issue_monitor::durable_atomic_write_siblings(&path(), &last_good_path(), &bytes)
+    crate::scheduler::durable_atomic_write_siblings(&path(), &last_good_path(), &bytes)
 }
 
 #[derive(Default, Deserialize)]
@@ -380,7 +378,7 @@ fn save(stored: &StoredPolicy) -> io::Result<()> {
 struct LegacyPrefs {
     schema_version: Option<u32>,
     max_active_agents: Option<usize>,
-    max_active_agents_mode: Option<IssueMonitorMaxActiveMode>,
+    max_active_agents_mode: Option<SchedulerMaxActiveMode>,
     max_active_last_change: Option<serde_json::Value>,
 }
 
@@ -405,7 +403,7 @@ fn legacy_policy() -> io::Result<Policy> {
         }
         let mode = legacy
             .max_active_agents_mode
-            .unwrap_or(IssueMonitorMaxActiveMode::Manual);
+            .unwrap_or(SchedulerMaxActiveMode::Manual);
         let changed_at = legacy
             .max_active_last_change
             .as_ref()
@@ -414,13 +412,13 @@ fn legacy_policy() -> io::Result<Policy> {
                 gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(changed_at).ok()
             })
             .unwrap_or_else(|| gwt_core::timestamp::UtcTimestamp::from(modified));
-        let rank = (mode == IssueMonitorMaxActiveMode::Auto, changed_at, path);
+        let rank = (mode == SchedulerMaxActiveMode::Auto, changed_at, path);
         if selected.as_ref().is_none_or(|(current, _)| rank > *current) {
             selected = Some((
                 rank,
                 Policy {
                     mode,
-                    manual_limit: (mode == IssueMonitorMaxActiveMode::Manual)
+                    manual_limit: (mode == SchedulerMaxActiveMode::Manual)
                         .then_some(legacy.max_active_agents.unwrap_or(1).max(1)),
                     last_change: legacy
                         .max_active_last_change
@@ -431,7 +429,7 @@ fn legacy_policy() -> io::Result<Policy> {
         }
     }
     Ok(selected.map(|(_, policy)| policy).unwrap_or(Policy {
-        mode: IssueMonitorMaxActiveMode::Auto,
+        mode: SchedulerMaxActiveMode::Auto,
         manual_limit: None,
         last_change: None,
         worker_count: None,
@@ -506,7 +504,7 @@ fn workers_before() -> io::Result<Option<usize>> {
 
 /// The settings of every project of this computer, or `None` while one of
 /// them cannot be read.
-pub(crate) fn projects() -> io::Result<Option<Vec<IssueMonitorPrefs>>> {
+pub(crate) fn projects() -> io::Result<Option<Vec<SchedulerPrefs>>> {
     let entries = match fs::read_dir(gwt_core::paths::gwt_projects_dir()) {
         Ok(entries) => Some(entries),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
@@ -518,7 +516,7 @@ pub(crate) fn projects() -> io::Result<Option<Vec<IssueMonitorPrefs>>> {
         if !path.try_exists()? {
             continue;
         }
-        match crate::load_issue_monitor_prefs(&path) {
+        match crate::load_scheduler_prefs(&path) {
             Ok(prefs) => projects.push(prefs),
             Err(error) => {
                 tracing::warn!(%error, "what this computer takes over is decided once every project can be read");
@@ -559,14 +557,14 @@ pub fn set_workers(
     // Versions before this one read `mode` and `manual_limit` only.
     stored.policy = Policy {
         mode: if lower {
-            IssueMonitorMaxActiveMode::Auto
+            SchedulerMaxActiveMode::Auto
         } else {
-            IssueMonitorMaxActiveMode::Manual
+            SchedulerMaxActiveMode::Manual
         },
         manual_limit,
-        last_change: Some(IssueMonitorMaxActiveChange {
+        last_change: Some(SchedulerMaxActiveChange {
             changed_at: changed_at.to_string(),
-            source: IssueMonitorMaxActiveChangeSource::Gui,
+            source: SchedulerMaxActiveChangeSource::Gui,
             max_active_agents_override: manual_limit,
         }),
         worker_count: Some(count),
@@ -630,18 +628,18 @@ mod tests {
     fn unreadable_settings_answer_from_the_last_good_copy() {
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
-        let source = IssueMonitorMaxActiveChangeSource::Gui;
+        let source = SchedulerMaxActiveChangeSource::Gui;
         set(Some(3), source, "2026-12-24T00:00:00Z").unwrap();
         let project = gwt_core::paths::gwt_projects_dir()
             .join("one")
             .join("project-state/issue-monitor.json");
-        crate::save_issue_monitor_prefs(&project, &IssueMonitorPrefs::default()).unwrap();
+        crate::save_scheduler_prefs(&project, &SchedulerPrefs::default()).unwrap();
 
         for broken in [&b"{"[..], b"\xff", br#"{"mode":"manual","manual_limit":0}"#] {
             fs::write(path(), broken).unwrap();
             assert_eq!(load().unwrap().unwrap().manual_limit, Some(3));
             assert_eq!(
-                crate::load_issue_monitor_prefs(&project)
+                crate::load_scheduler_prefs(&project)
                     .unwrap()
                     .max_active_agents,
                 3
@@ -681,7 +679,7 @@ mod tests {
         fs::write(&auto, "{").unwrap();
 
         let policy = ensure_migrated().unwrap();
-        assert_eq!(policy.mode, IssueMonitorMaxActiveMode::Auto);
+        assert_eq!(policy.mode, SchedulerMaxActiveMode::Auto);
         assert_eq!(policy.manual_limit, None);
         assert_eq!(policy.last_change, None);
         assert_eq!(load().unwrap(), Some(policy));
@@ -732,7 +730,7 @@ mod tests {
         }
 
         let policy = ensure_migrated().unwrap();
-        assert_eq!(policy.mode, IssueMonitorMaxActiveMode::Manual);
+        assert_eq!(policy.mode, SchedulerMaxActiveMode::Manual);
         assert_eq!(policy.manual_limit, Some(7));
         assert_eq!(policy.last_change, None);
     }
@@ -746,8 +744,8 @@ mod tests {
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let project =
             gwt_core::paths::gwt_projects_dir().join("a/project-state/issue-monitor.json");
-        crate::save_issue_monitor_prefs(&project, &IssueMonitorPrefs::default()).unwrap();
-        let prefs = crate::load_issue_monitor_prefs(&project).unwrap();
+        crate::save_scheduler_prefs(&project, &SchedulerPrefs::default()).unwrap();
+        let prefs = crate::load_scheduler_prefs(&project).unwrap();
         let token = prefs.config_token();
         let policy = load().unwrap().unwrap();
         let before = fs::read(path()).unwrap();
@@ -763,7 +761,7 @@ mod tests {
             policy
         );
         assert_eq!(fs::read(path()).unwrap(), before);
-        let error = set(Some(2), IssueMonitorMaxActiveChangeSource::Gui, "now").unwrap_err();
+        let error = set(Some(2), SchedulerMaxActiveChangeSource::Gui, "now").unwrap_err();
         assert!(
             error.to_string().contains("settings lock deadline"),
             "{error}"
@@ -798,7 +796,7 @@ mod tests {
 
         let changed = set(
             Some(4),
-            IssueMonitorMaxActiveChangeSource::Gui,
+            SchedulerMaxActiveChangeSource::Gui,
             "verbatim timestamp",
         )
         .unwrap();
@@ -808,23 +806,18 @@ mod tests {
         assert_eq!(load().unwrap(), Some(changed));
         assert_eq!(
             load().unwrap().unwrap().last_change,
-            Some(IssueMonitorMaxActiveChange {
+            Some(SchedulerMaxActiveChange {
                 changed_at: "verbatim timestamp".to_string(),
-                source: IssueMonitorMaxActiveChangeSource::Gui,
+                source: SchedulerMaxActiveChangeSource::Gui,
                 max_active_agents_override: Some(4),
             })
         );
-        let auto = set(
-            None,
-            IssueMonitorMaxActiveChangeSource::JsonOperation,
-            "later",
-        )
-        .unwrap();
-        assert_eq!(auto.mode, IssueMonitorMaxActiveMode::Auto);
+        let auto = set(None, SchedulerMaxActiveChangeSource::JsonOperation, "later").unwrap();
+        assert_eq!(auto.mode, SchedulerMaxActiveMode::Auto);
         assert_eq!(auto.manual_limit, None);
         assert_eq!(auto.last_change.unwrap().max_active_agents_override, None);
         assert_eq!(
-            set(Some(0), IssueMonitorMaxActiveChangeSource::Gui, "bad")
+            set(Some(0), SchedulerMaxActiveChangeSource::Gui, "bad")
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::InvalidInput
@@ -839,7 +832,7 @@ mod tests {
     }
 
     fn project(name: &str, enabled: bool, agents: usize) -> PathBuf {
-        let mut prefs = serde_json::to_value(IssueMonitorPrefs::default()).unwrap();
+        let mut prefs = serde_json::to_value(SchedulerPrefs::default()).unwrap();
         prefs["enabled"] = json!(enabled);
         let members: Vec<_> = (0..agents)
             .map(|index| {
@@ -866,12 +859,7 @@ mod tests {
                 project(name, *enabled, *agents);
             }
             if let Some(limit) = fixed {
-                set(
-                    Some(limit),
-                    IssueMonitorMaxActiveChangeSource::Gui,
-                    "before",
-                )
-                .unwrap();
+                set(Some(limit), SchedulerMaxActiveChangeSource::Gui, "before").unwrap();
                 // The version before this one kept no number of its own.
                 let mut stored: serde_json::Value =
                     serde_json::from_slice(&fs::read(path()).unwrap()).unwrap();
@@ -921,10 +909,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let seen = |policy: Policy| (policy.mode, policy.manual_limit, policy.worker_count);
-        let (auto, manual) = (
-            IssueMonitorMaxActiveMode::Auto,
-            IssueMonitorMaxActiveMode::Manual,
-        );
+        let (auto, manual) = (SchedulerMaxActiveMode::Auto, SchedulerMaxActiveMode::Manual);
         assert_eq!(
             seen(set_workers(Some(5), None, "1").unwrap()),
             (auto, None, Some(5))
@@ -938,7 +923,7 @@ mod tests {
             (manual, Some(3), Some(3))
         );
         // The older controls say the same with one field.
-        let source = IssueMonitorMaxActiveChangeSource::JsonOperation;
+        let source = SchedulerMaxActiveChangeSource::JsonOperation;
         assert_eq!(seen(set(None, source, "4").unwrap()), (auto, None, Some(3)));
         assert_eq!(
             seen(set(Some(6), source, "5").unwrap()),
@@ -957,7 +942,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
-        let source = IssueMonitorMaxActiveChangeSource::JsonOperation;
+        let source = SchedulerMaxActiveChangeSource::JsonOperation;
         set_with_control_id(Some(5), source, "same-second", "a").unwrap();
         let _fault = gwt_core::test_support::ScopedEnvOverride::set(
             "GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE",
@@ -988,23 +973,20 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
-        let prefs = IssueMonitorPrefs::default();
+        let prefs = SchedulerPrefs::default();
         let mut observed = prefs.clone();
-        crate::issue_monitor::apply_machine_policy_to_prefs(
-            &mut observed,
-            &ensure_migrated().unwrap(),
-        );
+        crate::scheduler::apply_machine_policy_to_prefs(&mut observed, &ensure_migrated().unwrap());
         let stale_token = observed.config_token();
         let current = set_with_control_id(
             Some(3),
-            IssueMonitorMaxActiveChangeSource::Gui,
+            SchedulerMaxActiveChangeSource::Gui,
             "other-project",
             "other",
         )
         .unwrap();
-        let change = IssueMonitorMaxActiveChange {
+        let change = SchedulerMaxActiveChange {
             changed_at: "requested".to_string(),
-            source: IssueMonitorMaxActiveChangeSource::JsonOperation,
+            source: SchedulerMaxActiveChangeSource::JsonOperation,
             max_active_agents_override: Some(7),
         };
         assert_eq!(
@@ -1021,7 +1003,7 @@ mod tests {
         );
         assert_eq!(load().unwrap(), Some(current.clone()));
 
-        crate::issue_monitor::apply_machine_policy_to_prefs(&mut observed, &current);
+        crate::scheduler::apply_machine_policy_to_prefs(&mut observed, &current);
         let latest_token = observed.config_token();
         let bytes = fs::read(path()).unwrap();
         assert_eq!(
@@ -1042,16 +1024,13 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
-        let prefs = IssueMonitorPrefs::default();
+        let prefs = SchedulerPrefs::default();
         let mut observed = prefs.clone();
-        crate::issue_monitor::apply_machine_policy_to_prefs(
-            &mut observed,
-            &ensure_migrated().unwrap(),
-        );
+        crate::scheduler::apply_machine_policy_to_prefs(&mut observed, &ensure_migrated().unwrap());
         let original_token = observed.config_token();
-        let change = IssueMonitorMaxActiveChange {
+        let change = SchedulerMaxActiveChange {
             changed_at: "first".to_string(),
-            source: IssueMonitorMaxActiveChangeSource::JsonOperation,
+            source: SchedulerMaxActiveChangeSource::JsonOperation,
             max_active_agents_override: Some(7),
         };
         let _fault = gwt_core::test_support::ScopedEnvOverride::set(
@@ -1065,13 +1044,8 @@ mod tests {
                 .to_string()
                 .contains("parent sync failure")
         );
-        let later = set_with_control_id(
-            Some(3),
-            IssueMonitorMaxActiveChangeSource::Gui,
-            "later",
-            "b",
-        )
-        .unwrap();
+        let later = set_with_control_id(Some(3), SchedulerMaxActiveChangeSource::Gui, "later", "b")
+            .unwrap();
         assert_eq!(
             checked_update(&prefs, Some(&original_token), Some(&change), "a").unwrap(),
             later
@@ -1085,8 +1059,8 @@ mod tests {
                 .kind(),
             io::ErrorKind::WouldBlock
         );
-        let divergent = IssueMonitorMaxActiveChange {
-            source: IssueMonitorMaxActiveChangeSource::Gui,
+        let divergent = SchedulerMaxActiveChange {
+            source: SchedulerMaxActiveChangeSource::Gui,
             ..change.clone()
         };
         assert_eq!(

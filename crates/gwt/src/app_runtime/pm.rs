@@ -302,17 +302,17 @@ impl std::fmt::Debug for PmWakeDelivery {
 /// Issue #8526: a row that waits for a decision to start is the PM's own. When
 /// the work fails, the row leaves this state while it runs and returns to it,
 /// so each new wait is a new signal.
-fn waits_for_assignment(item: &gwt::IssueMonitorInboxItem) -> bool {
+fn waits_for_assignment(item: &gwt::SchedulerInboxItem) -> bool {
     item.exclusion_reason
         .as_deref()
-        .is_some_and(|reason| reason.starts_with(gwt::issue_monitor::ASSIGNMENT_REQUIRED))
+        .is_some_and(|reason| reason.starts_with(gwt::scheduler::ASSIGNMENT_REQUIRED))
 }
 
 /// What one monitor inbox snapshot contributes to the wake decision: every
 /// issue the monitor is holding, plus an extra marker for the rows a human
 /// must look at. A signal string appearing for the first time is "new
 /// activity"; the sets are compared, never interpreted.
-fn pm_wake_signals(inbox: &[gwt::IssueMonitorInboxItem]) -> std::collections::BTreeSet<String> {
+fn pm_wake_signals(inbox: &[gwt::SchedulerInboxItem]) -> std::collections::BTreeSet<String> {
     let mut signals = std::collections::BTreeSet::new();
     for item in inbox {
         signals.insert(format!("issue:{}", item.issue.number));
@@ -1149,7 +1149,7 @@ impl AppRuntime {
                 match pm_registry::take_pm_settings_migration_notice(&root) {
                     Ok(Some(message)) => events.push(OutboundEvent::reply(
                         &reply_to,
-                        BackendEvent::IssueMonitorToast {
+                        BackendEvent::SchedulerToast {
                             host_notice: false,
                             notification_transition: None,
                             notification_transition_id: None,
@@ -1678,7 +1678,7 @@ impl AppRuntime {
     pub(crate) fn pm_wake_decision_at(
         &mut self,
         project_root: &Path,
-        inbox: &[gwt::IssueMonitorInboxItem],
+        inbox: &[gwt::SchedulerInboxItem],
         now: &str,
     ) -> Option<PmWakeDecision> {
         let context = self.project_context_for_root(project_root)?;
@@ -1715,8 +1715,8 @@ impl AppRuntime {
         // Monitor off = the user parked the project (the Stop-gate driver's
         // rule). Consume the delta: re-enabling is a GUI action with a human
         // present, not a moment to replay stale news.
-        let monitor_prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(project_root);
-        let monitor_enabled = gwt::load_issue_monitor_prefs(&monitor_prefs_path)
+        let monitor_prefs_path = gwt::scheduler_prefs_path_for_repo_path(project_root);
+        let monitor_enabled = gwt::load_scheduler_prefs(&monitor_prefs_path)
             .map(|prefs| prefs.enabled)
             .unwrap_or(false);
         if !monitor_enabled {
@@ -1948,11 +1948,10 @@ impl AppRuntime {
         {
             return None;
         }
-        let enabled = gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(
-            project_root,
-        ))
-        .map(|prefs| prefs.enabled)
-        .unwrap_or(false);
+        let enabled =
+            gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(project_root))
+                .map(|prefs| prefs.enabled)
+                .unwrap_or(false);
         let prefs =
             pm_registry::load_pm_prefs(&pm_registry::pm_prefs_path_for_repo_path(project_root))
                 .ok()?;
@@ -2149,10 +2148,10 @@ impl AppRuntime {
         project_root: &Path,
         now: &str,
     ) -> Option<PmWakeDecision> {
-        let monitor_prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(project_root);
-        let monitor_prefs = gwt::load_issue_monitor_prefs(&monitor_prefs_path).ok()?;
+        let monitor_prefs_path = gwt::scheduler_prefs_path_for_repo_path(project_root);
+        let monitor_prefs = gwt::load_scheduler_prefs(&monitor_prefs_path).ok()?;
         let monitor =
-            gwt::IssueMonitorState::with_prefs(gwt::IssueMonitorConfig::default(), monitor_prefs);
+            gwt::SchedulerState::with_prefs(gwt::SchedulerConfig::default(), monitor_prefs);
         self.pm_periodic_wake_decision_for_monitor_at(project_root, &monitor, now)
     }
 
@@ -2160,7 +2159,7 @@ impl AppRuntime {
     pub(crate) fn pm_periodic_wake_decision_for_monitor_at(
         &mut self,
         project_root: &Path,
-        monitor: &gwt::IssueMonitorState,
+        monitor: &gwt::SchedulerState,
         now: &str,
     ) -> Option<PmWakeDecision> {
         self.pm_periodic_wake_decision_for_monitor_with_standing_work_at(
@@ -2175,7 +2174,7 @@ impl AppRuntime {
     fn pm_periodic_wake_decision_for_monitor_with_standing_work_at(
         &mut self,
         project_root: &Path,
-        _monitor: &gwt::IssueMonitorState,
+        _monitor: &gwt::SchedulerState,
         now: &str,
         _standing_durable_work: Option<bool>,
     ) -> Result<PmWakeDecision, PmPeriodicWakeSkip> {
@@ -2268,7 +2267,7 @@ impl AppRuntime {
     pub(crate) fn pm_periodic_wake_events_for_monitor_at(
         &mut self,
         project_root: &Path,
-        monitor: &gwt::IssueMonitorState,
+        monitor: &gwt::SchedulerState,
         now: &str,
     ) -> Vec<OutboundEvent> {
         self.pm_periodic_wake_events_for_monitor_with_standing_work_at(
@@ -2282,7 +2281,7 @@ impl AppRuntime {
     pub(crate) fn pm_periodic_wake_events_for_prepared_monitor_at(
         &mut self,
         project_root: &Path,
-        monitor: &gwt::IssueMonitorState,
+        monitor: &gwt::SchedulerState,
         now: &str,
         standing_durable_work: bool,
     ) -> Vec<OutboundEvent> {
@@ -2297,7 +2296,7 @@ impl AppRuntime {
     fn pm_periodic_wake_events_for_monitor_with_standing_work_at(
         &mut self,
         project_root: &Path,
-        monitor: &gwt::IssueMonitorState,
+        monitor: &gwt::SchedulerState,
         now: &str,
         standing_durable_work: Option<bool>,
     ) -> Vec<OutboundEvent> {
@@ -2471,11 +2470,11 @@ impl AppRuntime {
         project_root: &Path,
         now: &str,
     ) -> Vec<OutboundEvent> {
-        let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(project_root);
-        let Ok(prefs) = gwt::load_issue_monitor_prefs(&prefs_path) else {
+        let prefs_path = gwt::scheduler_prefs_path_for_repo_path(project_root);
+        let Ok(prefs) = gwt::load_scheduler_prefs(&prefs_path) else {
             return Vec::new();
         };
-        let monitor = gwt::IssueMonitorState::with_prefs(gwt::IssueMonitorConfig::default(), prefs);
+        let monitor = gwt::SchedulerState::with_prefs(gwt::SchedulerConfig::default(), prefs);
         self.pm_periodic_wake_events_for_monitor_at(project_root, &monitor, now)
     }
 
@@ -2485,7 +2484,7 @@ impl AppRuntime {
     pub(crate) fn pm_wake_events(
         &mut self,
         project_root: &Path,
-        inbox: &[gwt::IssueMonitorInboxItem],
+        inbox: &[gwt::SchedulerInboxItem],
     ) -> Vec<OutboundEvent> {
         let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
         let Some(decision) = self.pm_wake_decision_at(project_root, inbox, &now) else {
@@ -3552,7 +3551,7 @@ impl AppRuntime {
         };
         OutboundEvent::project(
             context.project_key.clone(),
-            BackendEvent::IssueMonitorToast {
+            BackendEvent::SchedulerToast {
                 host_notice: false,
                 notification_transition: None,
                 notification_transition_id: None,
@@ -3754,7 +3753,7 @@ impl AppRuntime {
         );
         vec![OutboundEvent::project(
             context.project_key.clone(),
-            BackendEvent::IssueMonitorToast {
+            BackendEvent::SchedulerToast {
                 host_notice: false,
                 notification_transition: None,
                 notification_transition_id: None,
@@ -4708,10 +4707,9 @@ mod delivery_tests {
             let (proxy, recorded) = AppEventProxy::stub();
             runtime.proxy = proxy;
             let capture = PromptCapture::begin(&repo);
-            let monitor = gwt::IssueMonitorState::with_prefs(
-                gwt::IssueMonitorConfig::default(),
-                gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(&repo))
-                    .unwrap(),
+            let monitor = gwt::SchedulerState::with_prefs(
+                gwt::SchedulerConfig::default(),
+                gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&repo)).unwrap(),
             );
             // test-hygiene: allow-wall-clock-deadline Epoch for the injected ScopedOperationClock only; no real-time ordering assertion, kept behind the production operation budget.
             let start = std::time::Instant::now() - Duration::from_secs(1000);
@@ -4800,10 +4798,9 @@ mod delivery_tests {
         let (spawner, tasks) = BlockingTaskSpawner::queued();
         runtime.blocking_tasks = spawner;
         let capture = PromptCapture::begin(&repo);
-        let monitor = gwt::IssueMonitorState::with_prefs(
-            gwt::IssueMonitorConfig::default(),
-            gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(&repo))
-                .unwrap(),
+        let monitor = gwt::SchedulerState::with_prefs(
+            gwt::SchedulerConfig::default(),
+            gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&repo)).unwrap(),
         );
         let now = "2026-10-10T01:00:00Z";
         runtime.pm_periodic_wake_events_for_prepared_monitor_at(&repo, &monitor, now, true);
@@ -4889,10 +4886,9 @@ mod delivery_tests {
         let (proxy, recorded) = AppEventProxy::stub();
         runtime.proxy = proxy;
         let capture = PromptCapture::begin(&repo);
-        let monitor = gwt::IssueMonitorState::with_prefs(
-            gwt::IssueMonitorConfig::default(),
-            gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(&repo))
-                .unwrap(),
+        let monitor = gwt::SchedulerState::with_prefs(
+            gwt::SchedulerConfig::default(),
+            gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&repo)).unwrap(),
         );
         // test-hygiene: allow-wall-clock-deadline Epoch for the injected ScopedOperationClock only; no real-time ordering assertion.
         let start = std::time::Instant::now() - Duration::from_secs(10_000);
@@ -4983,10 +4979,9 @@ mod delivery_tests {
         let (proxy, recorded) = AppEventProxy::stub();
         runtime.proxy = proxy;
         let capture = PromptCapture::begin(&repo);
-        let monitor = gwt::IssueMonitorState::with_prefs(
-            gwt::IssueMonitorConfig::default(),
-            gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(&repo))
-                .unwrap(),
+        let monitor = gwt::SchedulerState::with_prefs(
+            gwt::SchedulerConfig::default(),
+            gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&repo)).unwrap(),
         );
         runtime.pm_periodic_wake_events_for_prepared_monitor_at(
             &repo,
@@ -5103,10 +5098,9 @@ mod delivery_tests {
                 detail: None,
             });
         }
-        let monitor = gwt::IssueMonitorState::with_prefs(
-            gwt::IssueMonitorConfig::default(),
-            gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(&repo))
-                .unwrap(),
+        let monitor = gwt::SchedulerState::with_prefs(
+            gwt::SchedulerConfig::default(),
+            gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&repo)).unwrap(),
         );
 
         runtime.pm_periodic_wake_events_for_prepared_monitor_at(
@@ -5135,10 +5129,9 @@ mod delivery_tests {
         let temp = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(temp.path());
         let (repo, mut runtime, window_id) = pm_wake_fixture(&temp);
-        let monitor = gwt::IssueMonitorState::with_prefs(
-            gwt::IssueMonitorConfig::default(),
-            gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(&repo))
-                .unwrap(),
+        let monitor = gwt::SchedulerState::with_prefs(
+            gwt::SchedulerConfig::default(),
+            gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&repo)).unwrap(),
         );
         let stall_path = pm_registry::pm_wake_stall_path_for_repo_path(&repo);
         // A delivery that never completes: the residue the Issue could not see.
@@ -5210,10 +5203,9 @@ mod delivery_tests {
         runtime.blocking_tasks = BlockingTaskSpawner::queued().0;
         runtime.proxy = AppEventProxy::stub().0;
         let _capture = PromptCapture::begin(&repo);
-        let monitor = gwt::IssueMonitorState::with_prefs(
-            gwt::IssueMonitorConfig::default(),
-            gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(&repo))
-                .unwrap(),
+        let monitor = gwt::SchedulerState::with_prefs(
+            gwt::SchedulerConfig::default(),
+            gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&repo)).unwrap(),
         );
         assert_eq!(pm_registry::load_pm_wake_delivered_at(&repo), None);
 
@@ -5226,11 +5218,11 @@ mod delivery_tests {
 
         // The scheduled completion returns before the decision: this scan is
         // not the one in flight. Nothing in the GUI records a reason.
-        let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
-        let events = runtime.issue_monitor_scheduled_scan_prepared_events(
-            crate::app_runtime::PreparedScheduledIssueMonitorScan {
+        let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
+        let events = runtime.scheduler_scheduled_scan_prepared_events(
+            crate::app_runtime::PreparedScheduledSchedulerScan {
                 project_root: repo.clone(),
-                prefs_stamp: crate::app_runtime::issue_monitor_prefs_metadata_stamp(&prefs_path),
+                prefs_stamp: crate::app_runtime::scheduler_prefs_metadata_stamp(&prefs_path),
                 prefs_path,
                 now: issue_7694_after(&delivered, 300),
                 source: Err("not the scan in flight".into()),
@@ -5287,10 +5279,9 @@ mod delivery_tests {
         runtime.blocking_tasks = BlockingTaskSpawner::queued().0;
         runtime.proxy = AppEventProxy::stub().0;
         let _capture = PromptCapture::begin(&repo);
-        let monitor = gwt::IssueMonitorState::with_prefs(
-            gwt::IssueMonitorConfig::default(),
-            gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(&repo))
-                .unwrap(),
+        let monitor = gwt::SchedulerState::with_prefs(
+            gwt::SchedulerConfig::default(),
+            gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&repo)).unwrap(),
         );
         let stall_path = pm_registry::pm_wake_stall_path_for_repo_path(&repo);
         let start = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();

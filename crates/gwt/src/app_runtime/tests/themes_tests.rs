@@ -194,8 +194,8 @@ fn finished_work_is_read_from_the_records_with_its_titles() {
             "2026-04-20T00:00:00Z",
         ))
         .unwrap();
-    let records = gwt::issue_monitor_prefs_path_for_repo_path(&fixture.repo)
-        .with_file_name("work-results.jsonl");
+    let records =
+        gwt::scheduler_prefs_path_for_repo_path(&fixture.repo).with_file_name("work-results.jsonl");
     std::fs::create_dir_all(records.parent().unwrap()).unwrap();
     std::fs::write(
         &records,

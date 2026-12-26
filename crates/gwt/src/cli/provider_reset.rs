@@ -29,13 +29,12 @@ pub(super) fn run<E: CliEnv>(
     command: ProviderResetCommand,
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
-    let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(env.repo_path());
+    let prefs_path = crate::scheduler_prefs_path_for_repo_path(env.repo_path());
     match command {
         ProviderResetCommand::Proposals {
             min_reset_wait_secs,
         } => {
-            let prefs =
-                crate::load_issue_monitor_prefs(&prefs_path).map_err(SpecOpsError::LocalIo)?;
+            let prefs = crate::load_scheduler_prefs(&prefs_path).map_err(SpecOpsError::LocalIo)?;
             out.push_str(&json!({
                 "min_reset_wait_secs": min_reset_wait_secs,
                 "proposals": provider_reset::proposals(&prefs.provider_quota_holds, gwt_core::timestamp::UtcTimestamp::now(), min_reset_wait_secs),
@@ -151,7 +150,7 @@ fn perform<E: CliEnv>(
 }
 
 fn held_until(prefs_path: &Path, provider: &str) -> Result<Option<String>, String> {
-    let prefs = crate::load_issue_monitor_prefs(prefs_path).map_err(|error| error.to_string())?;
+    let prefs = crate::load_scheduler_prefs(prefs_path).map_err(|error| error.to_string())?;
     Ok(prefs.provider_quota_holds.get(provider).cloned())
 }
 

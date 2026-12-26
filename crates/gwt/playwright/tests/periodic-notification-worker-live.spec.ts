@@ -7,7 +7,7 @@ import { gotoLiveGwt, sendLiveGwtEvent, withLiveGwtBackendLock } from "./_helper
 
 const BASE = process.env.GWT_PLAYWRIGHT_BASE_URL ?? "";
 const HOME = process.env.GWT_PLAYWRIGHT_CHECK_HOME ?? "";
-const HANDLERS = ["ProviderUsageSnapshot", "IssueMonitorCapacityChanged"];
+const HANDLERS = ["ProviderUsageSnapshot", "SchedulerCapacityChanged"];
 type Fixture = { project: string; repo_hash: string; pid: number; started_at: string; git_head: string; sha256: Record<string, string> };
 type LogRow = { file: string; raw: string; record: any };
 

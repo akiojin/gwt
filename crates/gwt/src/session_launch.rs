@@ -414,7 +414,7 @@ pub fn github_writer_for_session(repo: &Path, session: &gwt_agent::Session) -> G
     let is_pm = session_is_pm(repo, &session.id);
     let pm_session_id = (!is_pm).then(|| registered_pm_session(repo)).flatten();
     let project = (is_pm || pm_session_id.is_some())
-        .then(|| crate::issue_monitor_worker::github_remote_owner_and_repo(repo).ok())
+        .then(|| crate::scheduler_worker::github_remote_owner_and_repo(repo).ok())
         .flatten()
         .map(|(_, name)| name);
     let detail = if is_pm {
@@ -735,10 +735,9 @@ pub fn initialize_launch_session(
     session.docker_service = config.docker_service.clone();
     session.docker_lifecycle_intent = config.docker_lifecycle_intent;
     session.linked_issue_number = config.linked_issue_number;
-    session.review_dispatch =
-        crate::issue_monitor_review::review_dispatch_session_from_env(|name| {
-            config.env_vars.get(name).cloned()
-        });
+    session.review_dispatch = crate::scheduler_review::review_dispatch_session_from_env(|name| {
+        config.env_vars.get(name).cloned()
+    });
     session.launch_route = config.launch_route;
     session.launch_command = config.command.clone();
     session.launch_args = config.args.clone();
