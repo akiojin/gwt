@@ -502,22 +502,6 @@ fn execute_reqwest(
 // HttpIssueClient
 // ---------------------------------------------------------------------------
 
-/// A repository-trusted Discussion containing a potential Board root.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BoardDiscussion {
-    pub id: String,
-    pub number: u64,
-    pub body: String,
-}
-
-/// One page of repository Discussions before Board marker decoding.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BoardDiscussionsPage {
-    pub discussions: Vec<BoardDiscussion>,
-    pub cursor: Option<String>,
-    pub has_next_page: bool,
-}
-
 /// A repository-trusted top-level Discussion comment and its server identity.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiscussionComment {
@@ -525,15 +509,6 @@ pub struct DiscussionComment {
     pub body: String,
     pub author: String,
     pub created_at: UtcTimestamp,
-}
-
-/// One page of top-level comments from a GitHub Discussion.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DiscussionCommentsPage {
-    pub discussion_id: String,
-    pub comments: Vec<DiscussionComment>,
-    pub cursor: Option<String>,
-    pub has_next_page: bool,
 }
 
 /// Identity returned after creating a Discussion in this client's repository.
@@ -1497,188 +1472,6 @@ impl<T: HttpTransport> HttpIssueClient<T> {
                 Ok(response.body)
             })(),
         )
-    }
-
-    /// Discover repository-trusted Board roots through the shared GraphQL budget.
-    pub fn board_discussions(&self, after: Option<&str>) -> Result<BoardDiscussionsPage, ApiError> {
-        let operation = "board discussions";
-        let invalid = |message: &str| ApiError::Parse {
-            operation: operation.to_string(),
-            message: message.to_string(),
-        };
-        let value = self.graphql(
-            r#"query($owner: String!, $repo: String!, $after: String) {
-                repository(owner: $owner, name: $repo) {
-                    discussions(first: 50, after: $after, orderBy: {field: CREATED_AT, direction: ASC}) {
-                        nodes { id number body author { login __typename } authorAssociation }
-                        pageInfo { endCursor hasNextPage }
-                    }
-                }
-                rateLimit { cost remaining resetAt }
-            }"#,
-            json!({"owner": self.owner, "repo": self.repo, "after": after}),
-        )?;
-        let connection = value
-            .pointer("/data/repository/discussions")
-            .filter(|connection| connection.is_object())
-            .ok_or_else(|| invalid("repository.discussions missing or invalid"))?;
-        let nodes = connection
-            .get("nodes")
-            .and_then(Value::as_array)
-            .ok_or_else(|| invalid("repository.discussions.nodes missing or invalid"))?;
-        let discussions = nodes
-            .iter()
-            .filter(|node| graphql_author_is_trusted(node))
-            .map(|node| {
-                let id = required_string(node, "id", operation)?;
-                if id.is_empty() {
-                    return Err(invalid("discussion.id is empty"));
-                }
-                Ok(BoardDiscussion {
-                    id,
-                    number: required_u64(node, "number", operation)?,
-                    body: required_string(node, "body", operation)?,
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let page_info = connection
-            .get("pageInfo")
-            .ok_or_else(|| invalid("repository.discussions.pageInfo missing"))?;
-        let has_next_page = page_info
-            .get("hasNextPage")
-            .and_then(Value::as_bool)
-            .ok_or_else(|| {
-                invalid("repository.discussions.pageInfo.hasNextPage missing or invalid")
-            })?;
-        let cursor = match page_info.get("endCursor") {
-            Some(Value::String(cursor)) if !cursor.is_empty() => Some(cursor.clone()),
-            Some(Value::Null) if !has_next_page => None,
-            _ => {
-                return Err(invalid(
-                    "repository.discussions.pageInfo.endCursor missing or invalid",
-                ))
-            }
-        };
-        Ok(BoardDiscussionsPage {
-            discussions,
-            cursor,
-            has_next_page,
-        })
-    }
-
-    /// Read top-level Discussion comments through the shared GraphQL budget.
-    pub fn discussion_comments(
-        &self,
-        number: u64,
-        after: Option<&str>,
-    ) -> Result<DiscussionCommentsPage, ApiError> {
-        let operation = "discussion comments";
-        let invalid = |message: &str| ApiError::Parse {
-            operation: operation.to_string(),
-            message: message.to_string(),
-        };
-        let value = self.graphql(
-            r#"query($owner: String!, $repo: String!, $number: Int!, $after: String) {
-                repository(owner: $owner, name: $repo) {
-                    discussion(number: $number) {
-                        id
-                        comments(first: 100, after: $after) {
-                            nodes { id body author { login __typename } createdAt authorAssociation }
-                            pageInfo { endCursor hasNextPage }
-                        }
-                    }
-                }
-                rateLimit { cost remaining resetAt }
-            }"#,
-            json!({"owner": self.owner, "repo": self.repo, "number": number, "after": after}),
-        )?;
-        let discussion = value
-            .pointer("/data/repository/discussion")
-            .filter(|discussion| discussion.is_object())
-            .ok_or_else(|| invalid("discussion missing or invalid"))?;
-        let discussion_id = required_string(discussion, "id", operation)?;
-        if discussion_id.is_empty() {
-            return Err(invalid("discussion.id is empty"));
-        }
-        let comments = discussion
-            .get("comments")
-            .filter(|comments| comments.is_object())
-            .ok_or_else(|| invalid("discussion.comments missing or invalid"))?;
-        let nodes = comments
-            .get("nodes")
-            .and_then(Value::as_array)
-            .ok_or_else(|| invalid("discussion.comments.nodes missing or invalid"))?;
-        let trusted_comments = nodes
-            .iter()
-            // Payload metadata is not proof of authority: importing a blocked
-            // or resolving post mutates local escalations and PM wake input.
-            .filter(|node| graphql_author_is_trusted(node))
-            .map(|node| {
-                let id = required_string(node, "id", operation)?;
-                let author = node
-                    .pointer("/author/login")
-                    .and_then(Value::as_str)
-                    .filter(|author| !author.is_empty())
-                    .ok_or_else(|| invalid("comment.author.login missing or invalid"))?;
-                if id.is_empty() {
-                    return Err(invalid("comment.id is empty"));
-                }
-                let created_at = required_string(node, "createdAt", operation)?;
-                let created_at = UtcTimestamp::parse_rfc3339(&created_at)
-                    .ok_or_else(|| invalid("comment.createdAt invalid"))?;
-                Ok(DiscussionComment {
-                    id,
-                    body: required_string(node, "body", operation)?,
-                    author: author.to_string(),
-                    created_at,
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let page_info = comments
-            .get("pageInfo")
-            .ok_or_else(|| invalid("discussion.comments.pageInfo missing"))?;
-        let has_next_page = page_info
-            .get("hasNextPage")
-            .and_then(Value::as_bool)
-            .ok_or_else(|| {
-                invalid("discussion.comments.pageInfo.hasNextPage missing or invalid")
-            })?;
-        let cursor = match page_info.get("endCursor") {
-            Some(Value::String(cursor)) if !cursor.is_empty() => Some(cursor.clone()),
-            Some(Value::Null) if !has_next_page => None,
-            _ => {
-                return Err(invalid(
-                    "discussion.comments.pageInfo.endCursor missing or invalid",
-                ))
-            }
-        };
-        Ok(DiscussionCommentsPage {
-            discussion_id,
-            comments: trusted_comments,
-            cursor,
-            has_next_page,
-        })
-    }
-
-    /// Add a top-level Discussion comment through the shared GraphQL budget.
-    pub fn add_discussion_comment(&self, discussion_id: &str, body: &str) -> Result<(), ApiError> {
-        let value = self.graphql(
-            r#"mutation($discussionId: ID!, $body: String!) {
-                addDiscussionComment(input: {discussionId: $discussionId, body: $body}) {
-                    comment { id }
-                }
-            }"#,
-            json!({"discussionId": discussion_id, "body": body}),
-        )?;
-        value
-            .pointer("/data/addDiscussionComment/comment/id")
-            .and_then(Value::as_str)
-            .filter(|id| !id.is_empty())
-            .ok_or_else(|| ApiError::Parse {
-                operation: "add discussion comment".to_string(),
-                message: "created comment.id missing or invalid".to_string(),
-            })?;
-        Ok(())
     }
 
     /// Create a Discussion only after resolving its category in this repository.
@@ -4399,6 +4192,20 @@ impl<T: HttpTransport> IssueClient for HttpIssueClient<T> {
         Ok(())
     }
 
+    fn list_open_sub_issues(&self, parent: IssueNumber) -> Result<Vec<IssueNumber>, ApiError> {
+        let response = self.rest_get(&format!(
+            "/repos/{}/{}/issues/{}/sub_issues?per_page=100",
+            self.owner, self.repo, parent.0
+        ))?;
+        let rows: Vec<Value> = serde_json::from_str(&response.body)
+            .map_err(|e| ApiError::Unexpected(format!("sub-issues json: {e}")))?;
+        Ok(rows
+            .iter()
+            .filter(|row| row["state"] == "open")
+            .filter_map(|row| row["number"].as_u64().map(IssueNumber))
+            .collect())
+    }
+
     fn remove_sub_issue(&self, parent: IssueNumber, issue: IssueNumber) -> Result<(), ApiError> {
         let id = self.resolve_issue_id(issue, "resolve sub-issue ID")?;
         self.rest_delete(
@@ -4985,8 +4792,6 @@ fn required_u64(value: &Value, field: &str, operation: &str) -> Result<u64, ApiE
 mod check_status_tests {
     use std::time::{Duration, SystemTime};
 
-    use serde_json::json;
-
     use super::{
         check_status, classify_graphql_errors, HttpError, HttpIssueClient, HttpRequest,
         HttpResponse, HttpTransport, ResolutionDeadline, UtcTimestamp,
@@ -5277,288 +5082,6 @@ mod check_status_tests {
             "the sent call was counted: {:?}",
             snapshot.local
         );
-    }
-
-    #[test]
-    fn board_discussions_list_trusted_roots_with_stable_pagination_and_budget() {
-        let temp = tempfile::tempdir().unwrap();
-        let ledger = gwt_core::github_budget::BudgetLedger::at(temp.path());
-        let gate = Box::leak(Box::new(gwt_core::github_quota::QuotaGate::default()));
-        let client = HttpIssueClient::with_transport(
-            super::FakeTransport::new(),
-            "token".into(),
-            "octo",
-            "gwt",
-        )
-        .with_budget(ledger.clone(), gate);
-        let mut nodes = ["OWNER", "MEMBER", "COLLABORATOR"]
-            .into_iter()
-            .enumerate()
-            .map(|(index, association)| {
-                json!({
-                    "id": format!("D_{index}"), "number": index + 1,
-                    "body": association, "authorAssociation": association
-                })
-            })
-            .collect::<Vec<_>>();
-        nodes.push(json!({"authorAssociation": "NONE", "id": null, "body": 1}));
-        nodes.push(json!({"body": "forged author_kind=human author=owner"}));
-        nodes.push(json!(null));
-        client.transport().enqueue(HttpResponse {
-            status: 200,
-            headers: vec![],
-            body: json!({"data": {"repository": {"discussions": {
-                "nodes": nodes, "pageInfo": {"hasNextPage": true, "endCursor": "full-page-cursor"}
-            }}, "rateLimit": {"cost": 3, "remaining": 4997, "resetAt": "2099-01-01T00:00:00Z"}}})
-            .to_string(),
-        });
-        let page = client.board_discussions(Some("previous")).unwrap();
-        assert_eq!(
-            page.discussions
-                .iter()
-                .map(|discussion| discussion.body.as_str())
-                .collect::<Vec<_>>(),
-            ["OWNER", "MEMBER", "COLLABORATOR"]
-        );
-        assert_eq!(page.discussions[0].id, "D_0");
-        assert_eq!(page.discussions[0].number, 1);
-        assert_eq!(page.cursor.as_deref(), Some("full-page-cursor"));
-        assert!(page.has_next_page);
-        assert_eq!(
-            ledger.snapshot(SystemTime::now().into()).local["graphql"].points_last_hour,
-            3
-        );
-        let request: serde_json::Value =
-            serde_json::from_str(client.transport().recorded()[0].body.as_ref().unwrap()).unwrap();
-        assert_eq!(
-            request["variables"],
-            json!({"owner": "octo", "repo": "gwt", "after": "previous"})
-        );
-        assert!(request["query"].as_str().unwrap().contains(
-            "discussions(first: 50, after: $after, orderBy: {field: CREATED_AT, direction: ASC})"
-        ));
-        ledger.record_block(
-            &gwt_core::github_quota::RateLimitBlock {
-                resource: "graphql".into(),
-                limit: 5000,
-                remaining: 0,
-                reset_at: (SystemTime::now() + Duration::from_secs(300)).into(),
-            },
-            SystemTime::now().into(),
-        );
-        assert!(matches!(
-            client.board_discussions(None),
-            Err(ApiError::RateLimited { .. })
-        ));
-        assert_eq!(client.transport().recorded().len(), 1);
-    }
-
-    #[test]
-    fn board_discussions_reject_incomplete_trusted_roots_and_page_info() {
-        let client = HttpIssueClient::with_transport(
-            super::FakeTransport::new(),
-            "token".into(),
-            "octo",
-            "gwt",
-        );
-        for discussions in [
-            json!(null),
-            json!({"nodes": [{"id": "D_1", "number": 1, "authorAssociation": "OWNER"}],
-                "pageInfo": {"hasNextPage": false, "endCursor": null}}),
-            json!({"nodes": [{"id": "", "number": 1, "body": "root", "authorAssociation": "MEMBER"}],
-                "pageInfo": {"hasNextPage": false, "endCursor": null}}),
-            json!({"nodes": [{"id": "D_1", "body": "root", "authorAssociation": "COLLABORATOR"}],
-                "pageInfo": {"hasNextPage": false, "endCursor": null}}),
-            json!({"nodes": [], "pageInfo": {"hasNextPage": true, "endCursor": null}}),
-        ] {
-            client.transport().enqueue(HttpResponse {
-                status: 200,
-                headers: vec![],
-                body: json!({"data": {"repository": {"discussions": discussions}}}).to_string(),
-            });
-            assert!(matches!(
-                client.board_discussions(None),
-                Err(ApiError::Parse { .. })
-            ));
-        }
-    }
-
-    #[test]
-    fn discussion_sync_reads_and_posts_through_the_shared_graphql_budget() {
-        let temp = tempfile::tempdir().unwrap();
-        let ledger = gwt_core::github_budget::BudgetLedger::at(temp.path());
-        let gate = Box::leak(Box::new(gwt_core::github_quota::QuotaGate::default()));
-        let client = HttpIssueClient::with_transport(
-            super::FakeTransport::new(),
-            "token".into(),
-            "octo",
-            "gwt",
-        )
-        .with_budget(ledger.clone(), gate);
-        client.transport().enqueue(HttpResponse {
-            status: 200, headers: vec![],
-            body: r#"{"data":{"repository":{"discussion":{"id":"D_1","comments":{"nodes":[{"id":"C_1","body":"message","author":{"login":"owner"},"createdAt":"2026-10-16T01:00:00+01:00","authorAssociation":"OWNER"}],"pageInfo":{"hasNextPage":false,"endCursor":"cursor"}}}},"rateLimit":{"cost":3,"remaining":4997,"resetAt":"2099-01-01T00:00:00Z"}}}"#.into(),
-        });
-        let page = client.discussion_comments(42, Some("previous")).unwrap();
-        assert_eq!(page.discussion_id, "D_1");
-        assert_eq!(
-            page.comments,
-            [super::DiscussionComment {
-                id: "C_1".into(),
-                body: "message".into(),
-                author: "owner".into(),
-                created_at: UtcTimestamp::parse_rfc3339("2026-10-16T00:00:00Z").unwrap(),
-            }]
-        );
-        assert_eq!(page.cursor.as_deref(), Some("cursor"));
-        assert_eq!(
-            ledger.snapshot(SystemTime::now().into()).local["graphql"].points_last_hour,
-            3
-        );
-        client.transport().enqueue(HttpResponse {
-            status: 200,
-            headers: vec![],
-            body: r#"{"data":{"addDiscussionComment":{"comment":{"id":"C_1"}}}}"#.into(),
-        });
-        client
-            .add_discussion_comment(&page.discussion_id, "message")
-            .unwrap();
-        assert_eq!(
-            ledger.snapshot(SystemTime::now().into()).local["graphql"].calls_last_hour,
-            2
-        );
-        let requests = client.transport().recorded();
-        let read: serde_json::Value =
-            serde_json::from_str(requests[0].body.as_ref().unwrap()).unwrap();
-        assert_eq!(read["variables"]["after"], "previous");
-        assert!(read["query"]
-            .as_str()
-            .unwrap()
-            .contains("rateLimit { cost remaining resetAt }"));
-        let posted: serde_json::Value =
-            serde_json::from_str(requests[1].body.as_ref().unwrap()).unwrap();
-        assert_eq!(posted["variables"]["body"], "message");
-        assert!(!posted["query"].as_str().unwrap().contains("replyToId"));
-        assert!(!posted["query"].as_str().unwrap().contains("rateLimit"));
-        ledger.record_block(
-            &gwt_core::github_quota::RateLimitBlock {
-                resource: "graphql".into(),
-                limit: 5000,
-                remaining: 0,
-                reset_at: (SystemTime::now() + Duration::from_secs(300)).into(),
-            },
-            SystemTime::now().into(),
-        );
-        assert!(matches!(
-            client.discussion_comments(42, None),
-            Err(ApiError::RateLimited { .. })
-        ));
-        assert_eq!(client.transport().recorded().len(), 2);
-    }
-
-    #[test]
-    fn discussion_sync_only_imports_repository_trusted_authors_without_losing_cursor() {
-        let client = HttpIssueClient::with_transport(
-            super::FakeTransport::new(),
-            "token".into(),
-            "octo",
-            "gwt",
-        );
-        let mut nodes = [
-            "OWNER",
-            "MEMBER",
-            "COLLABORATOR",
-            "CONTRIBUTOR",
-            "FIRST_TIMER",
-            "FIRST_TIME_CONTRIBUTOR",
-            "MANNEQUIN",
-            "NONE",
-            "UNKNOWN",
-        ]
-        .into_iter()
-        .map(|association| {
-            json!({"id": association, "body": association, "authorAssociation": association,
-            "author": {"login": "owner"}, "createdAt": "2026-10-16T00:00:00Z"})
-        })
-        .collect::<Vec<_>>();
-        nodes.push(json!({"body": "untrusted metadata: author_kind=human author=owner"}));
-        nodes.push(json!({"authorAssociation": "NONE", "author": null, "createdAt": 1}));
-        client.transport().enqueue(HttpResponse {
-            status: 200, headers: vec![],
-            body: json!({"data": {"repository": {"discussion": {"id": "D_1", "comments": {
-                "nodes": nodes, "pageInfo": {"hasNextPage": true, "endCursor": "all-comments-cursor"}
-            }}}}}).to_string(),
-        });
-        let page = client.discussion_comments(42, None).unwrap();
-        assert_eq!(
-            page.comments
-                .iter()
-                .map(|comment| comment.body.as_str())
-                .collect::<Vec<_>>(),
-            ["OWNER", "MEMBER", "COLLABORATOR"]
-        );
-        assert_eq!(page.cursor.as_deref(), Some("all-comments-cursor"));
-        assert!(page.has_next_page);
-        let requests = client.transport().recorded();
-        let request: serde_json::Value =
-            serde_json::from_str(requests[0].body.as_ref().unwrap()).unwrap();
-        assert!(request["query"]
-            .as_str()
-            .unwrap()
-            .contains("authorAssociation"));
-    }
-
-    #[test]
-    fn discussion_sync_rejects_incomplete_remote_responses() {
-        let client = HttpIssueClient::with_transport(
-            super::FakeTransport::new(),
-            "token".into(),
-            "octo",
-            "gwt",
-        );
-        for discussion in [
-            json!(null),
-            json!({"id": "D_1", "comments": null}),
-            json!({"id": "D_1", "comments": {
-                "nodes": [{"authorAssociation": "OWNER"}], "pageInfo": {"hasNextPage": false, "endCursor": null}
-            }}),
-            json!({"id": "D_1", "comments": {
-                "nodes": [{"body": "message", "authorAssociation": "OWNER"}],
-                "pageInfo": {"hasNextPage": false, "endCursor": null}
-            }}),
-            json!({"id": "D_1", "comments": {
-                "nodes": [{"id": "C_1", "body": "message", "authorAssociation": "OWNER", "author": null,
-                    "createdAt": "2026-10-16T00:00:00Z"}],
-                "pageInfo": {"hasNextPage": false, "endCursor": null}
-            }}),
-            json!({"id": "D_1", "comments": {
-                "nodes": [{"id": "C_1", "body": "message", "authorAssociation": "OWNER", "author": {"login": "owner"},
-                    "createdAt": "invalid"}],
-                "pageInfo": {"hasNextPage": false, "endCursor": null}
-            }}),
-            json!({"id": "D_1", "comments": {
-                "nodes": [], "pageInfo": {"hasNextPage": true, "endCursor": null}
-            }}),
-        ] {
-            client.transport().enqueue(HttpResponse {
-                status: 200,
-                headers: vec![],
-                body: json!({"data": {"repository": {"discussion": discussion}}}).to_string(),
-            });
-            assert!(matches!(
-                client.discussion_comments(42, None),
-                Err(ApiError::Parse { .. })
-            ));
-        }
-        client.transport().enqueue(HttpResponse {
-            status: 200,
-            headers: vec![],
-            body: json!({"data": {"addDiscussionComment": {"comment": null}}}).to_string(),
-        });
-        assert!(matches!(
-            client.add_discussion_comment("D_1", "message"),
-            Err(ApiError::Parse { .. })
-        ));
     }
 
     #[test]
