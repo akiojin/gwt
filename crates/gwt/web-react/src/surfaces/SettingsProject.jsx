@@ -88,6 +88,8 @@ export function SettingsProject({ windowId, active, project, reportsNote, stores
     {/* Which GitHub identity this project uses. */}
     <MountPoint mount={mounts.githubIdentity} active={active && Boolean(project.root)} keep />
     <DrawnBy data-settings-environments="" start={mounts.environments} value={view} />
+    {/* Its containers, when it uses Docker Compose. */}
+    <MountPoint mount={mounts.containers} active={active && Boolean(project.root)} />
     {project.root ? <>
       <EnvironmentVariables id={`settings-${windowId}-environment-set`} store={stores.environmentSets} project={project} actions={actions} />
       <MountPoint mount={mounts.scripts} />

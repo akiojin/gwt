@@ -4,6 +4,7 @@ import { MessageStorage } from "../surfaces/MessageStorage.jsx";
 import { LogsWindow } from "../surfaces/LogEntries.jsx";
 import { PmOverview } from "../surfaces/PmOverview.jsx";
 import { PmSettingsPanel } from "../surfaces/PmSettingsPanel.jsx";
+import { ProjectContainers } from "../surfaces/ProjectContainers.jsx";
 import { StandingInstructions } from "../surfaces/StandingInstructions.jsx";
 import { UpdateModal } from "../surfaces/UpdateModal.jsx";
 export { ensureUpdateShell, setUpdateDetailVisibility, removeLegacyUpdateSurfaces } from "../hosts/update.js";
@@ -151,6 +152,7 @@ const islands = Object.freeze({
   "own-computers": OwnComputers,
   "team-settings": TeamSettings,
   "pm-overview": PmOverview,
+  "project-containers": ProjectContainers,
   "standing-instructions": StandingInstructions,
   "task-conversation": TaskConversation,
   "split-surfaces": SplitSurfaces,

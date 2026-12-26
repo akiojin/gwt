@@ -63,6 +63,7 @@ node_check crates/gwt/web/bug-report.js
 node_check crates/gwt/web/developer-mode.js
 node_check crates/gwt/web/team-settings.js
 node_check crates/gwt/web/pm-overview.js
+node_check crates/gwt/web/project-containers.js
 node_check crates/gwt/web/provider-usage-surface.js
 node_check crates/gwt/web/terminal-attachments.js
 node_check crates/gwt/web/project-index-search-surface.js

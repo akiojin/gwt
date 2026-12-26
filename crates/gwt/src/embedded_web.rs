@@ -156,6 +156,7 @@ root_js_modules! {
     "team-settings.js" => "createTeamSettings",
     // SPEC settings-and-profiles FR-039/FR-040: Settings > PM. app.js imports it.
     "pm-overview.js" => "createPmOverview",
+    "project-containers.js" => "createProjectContainers",
     // SPEC-2809 — Console window for external process stdout/stderr live
     // tail (5 fixed kind tabs: gh / git / docker / agent / runner).
     // SPEC-2014 2026-05-29 amendment — Launch Agent setting controls.

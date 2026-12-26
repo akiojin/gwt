@@ -16,6 +16,7 @@
 // - mountPmSettings(host): the Project Manager's state and rules. Returns what ends it.
 // - pmOverview, standingInstructions: how every PM is, and what they always
 //   follow (pm-overview.js). Read while their section is open.
+// - projectContainers: the containers of the project (project-containers.js).
 // - projectHooks: the person's scripts for this project (project-hooks.js).
 // - projectMemory: what its agents learned (project-memory.js).
 // - mountProjectsFolder(host): where new projects go. Returns the mounted island.
@@ -97,6 +98,7 @@ export function createSettingsSurface({
   teamSettings = null,
   pmOverview = null,
   standingInstructions = null,
+  projectContainers = null,
   ownComputers = null,
   copyText = async text => { await document.defaultView.navigator.clipboard.writeText(text); return true; },
   scheduleFrame,
@@ -517,6 +519,7 @@ export function createSettingsSurface({
         send(message);
       } }) }),
       scripts: projectHooks && (host => released(projectHooks.mount(host))),
+      containers: projectContainers && (host => projectContainers.mount(host)),
       memory: projectMemory && (host => released(projectMemory.mount(host))),
       team: teamSettings && (host => teamSettings.mount(host)),
       pmOverview: pmOverview && (host => pmOverview.mount(host)),
