@@ -12230,6 +12230,14 @@ exit 0
             &tmp.path().join("bin"),
             &tmp.path().join("gh-calls.log"),
         );
+        let mut path_entries = vec![fake_gh.parent().unwrap().to_path_buf()];
+        if let Some(existing) = std::env::var_os("PATH") {
+            path_entries.extend(std::env::split_paths(&existing));
+        }
+        let _path = gwt_core::test_support::ScopedEnvOverride::set(
+            "PATH",
+            std::env::join_paths(path_entries).expect("join PATH"),
+        );
         let _gh = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
 
         let row = |number: u64, body: &str| SchedulerIssue {
@@ -12785,6 +12793,8 @@ case "$*" in
     printf '%s\n' '{"required_status_checks":{"contexts":["Rust","check-source-branch"]},"allow_force_pushes":{"enabled":false}}' ;;
   *repos/owner/repo/branches/develop/protection)
     printf '%s\n' '{"required_status_checks":{"contexts":["Rust"]},"allow_force_pushes":{"enabled":false}}' ;;
+  'pr view 7 --json mergeCommit')
+    printf '%s\n' '{"mergeCommit":null}' ;;
   'pr view 7 --json statusCheckRollup,headRefOid,state,mergeable,mergeStateStatus,baseRefName,reviewDecision')
     cat "$GWT_TEST_GATE_FIXTURES/pr.json" ;;
   issue\ view\ 42\ *)
