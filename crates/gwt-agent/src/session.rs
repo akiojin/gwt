@@ -655,6 +655,11 @@ pub struct SessionRuntimeState {
     /// that no identified tool call remains in flight.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_tool_calls: Option<BTreeSet<String>>,
+    /// Whether the last finished turn left something of the agent's going: a
+    /// command in the background, or a time at which it goes on by itself.
+    /// `None` when its CLI does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_work_going: Option<bool>,
     /// When the most recent managed hook event finished successfully,
     /// protocol output included (Issue #3541). `hook.health` compares it with
     /// the newest hook failure to tell "recovered" from "unresolved".
@@ -2287,6 +2292,7 @@ impl SessionRuntimeState {
             child_started_at: None,
             source_event: None,
             active_tool_calls: None,
+            left_work_going: None,
             last_completed_hook_event_at: None,
             last_completed_hook_outcome: None,
             current_hook_event: None,
