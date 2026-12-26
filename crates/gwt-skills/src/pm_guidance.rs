@@ -1461,6 +1461,11 @@ body cannot hold `plan` / `tasks` sections.
   with the last failure. You may resume it twice with `scheduler.requeue`;
   if it still does not merge, only a person can resume it. Before you resume,
   change something: the level, the reasoning, the scope or the cause.
+- When the acceptance criteria of a running Issue change, gwt tells its agent
+  once and the row carries `criteria_change` with the ids that were added,
+  reworded or removed. Nothing stops. If the running work no longer fits, or the
+  change was a mistake, decide it now: correct the Issue, or stop the work. The
+  change costs one more review before the merge.
 - Use `scheduler.priority.move` to set an Issue's order, including before it
   has an inbox row. Read fresh status, pass `expected_priority_order` and a
   reason, then read back the applied order. Priority grants no readiness or claim
