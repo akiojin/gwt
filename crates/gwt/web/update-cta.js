@@ -495,7 +495,7 @@ export function createUpdateCtaController({
     return cta;
   }
 
-  function handleIssueMonitorStatus(monitorStatus) {
+  function handleSchedulerStatus(monitorStatus) {
     const drain = monitorStatus?.update_drain;
     if (drain && drain.version) {
       if (drain.version === cancelledDownloadVersion) return;
@@ -950,7 +950,7 @@ export function createUpdateCtaController({
     handleUpdateDownloadStatus,
     handleUpdateApplyError,
     handleUpdateApplyPendingPersisted,
-    handleIssueMonitorStatus,
+    handleSchedulerStatus,
     handleUpdateAutoApply,
     handleUpdateRestartImpact,
     showAvailable,

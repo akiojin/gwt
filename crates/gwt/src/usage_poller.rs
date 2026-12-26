@@ -248,17 +248,17 @@ mod tests {
         let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
         let root = temp.path().join("project");
         std::fs::create_dir(&root).unwrap();
-        let mut monitor = gwt::IssueMonitorState::with_prefs(
+        let mut monitor = gwt::SchedulerState::with_prefs(
             Default::default(),
-            gwt::IssueMonitorPrefs {
+            gwt::SchedulerPrefs {
                 enabled: true,
                 autonomous_mode: true,
                 ..Default::default()
             },
         );
         monitor.terminal_queue_push(&[42], "owner", "2026-11-29T05:14:00Z");
-        gwt::save_issue_monitor_prefs(
-            &gwt::issue_monitor_prefs_path_for_repo_path(&root),
+        gwt::save_scheduler_prefs(
+            &gwt::scheduler_prefs_path_for_repo_path(&root),
             &monitor.prefs(),
         )
         .unwrap();

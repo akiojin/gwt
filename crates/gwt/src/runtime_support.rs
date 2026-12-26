@@ -297,7 +297,7 @@ pub fn synthetic_branch_entry(branch_name: &str) -> BranchListEntry {
 
 pub fn knowledge_kind_for_preset(preset: WindowPreset) -> Option<KnowledgeKind> {
     match preset {
-        WindowPreset::Settings | WindowPreset::Issue | WindowPreset::IssueMonitor => {
+        WindowPreset::Settings | WindowPreset::Issue | WindowPreset::Scheduler => {
             Some(KnowledgeKind::Issue)
         }
         WindowPreset::Spec => Some(KnowledgeKind::Issue),
@@ -649,11 +649,11 @@ fn parse_owner_repo_pair(value: &str) -> Option<(String, String)> {
 pub fn parse_github_remote_url(url: &str) -> Option<(String, String)> {
     // The shared parser does not know the retired `git://` form.
     if let Some(path) = url.strip_prefix("git://github.com/") {
-        return gwt::issue_monitor_worker::parse_github_remote_url(&format!(
+        return gwt::scheduler_worker::parse_github_remote_url(&format!(
             "https://github.com/{path}"
         ));
     }
-    gwt::issue_monitor_worker::parse_github_remote_url(url)
+    gwt::scheduler_worker::parse_github_remote_url(url)
 }
 
 #[cfg(test)]
@@ -810,9 +810,9 @@ mod tests {
     }
 
     #[test]
-    fn legacy_issue_monitor_preset_uses_unified_issue_knowledge_kind() {
+    fn legacy_scheduler_preset_uses_unified_issue_knowledge_kind() {
         assert_eq!(
-            knowledge_kind_for_preset(WindowPreset::IssueMonitor),
+            knowledge_kind_for_preset(WindowPreset::Scheduler),
             Some(gwt::KnowledgeKind::Issue)
         );
     }

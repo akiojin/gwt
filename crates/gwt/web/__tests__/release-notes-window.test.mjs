@@ -439,7 +439,7 @@ test("a waiting update lists what it waits for, opens a task and can stop waitin
   } });
   load({ current_version: "9.37.0" });
   available();
-  const drain = blocking => cta.handleIssueMonitorStatus({ update_drain: { version: "9.38.0", reason: "auto", since: "2026-12-25T00:00:00Z", blocking } });
+  const drain = blocking => cta.handleSchedulerStatus({ update_drain: { version: "9.38.0", reason: "auto", since: "2026-12-25T00:00:00Z", blocking } });
   drain([
     { kind: "active_pane", window_id: "tab-2::agent-1", label: "Beta: Tidy", state: "running" },
     { kind: "active_pane", window_id: "tab-9::agent-1", label: "Gone: Builder", state: "starting" },

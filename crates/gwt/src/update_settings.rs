@@ -5,9 +5,9 @@ use std::{fs, io, path::Path};
 use gwt_config::Settings;
 use serde::{Deserialize, Serialize};
 
-use crate::issue_monitor::{
-    issue_monitor_prefs_path_for_repo_path, load_issue_monitor_prefs, IssueMonitorPrefs,
-    IssueMonitorUpdateDrain, IssueMonitorUpdateDrainReason,
+use crate::scheduler::{
+    load_scheduler_prefs, scheduler_prefs_path_for_repo_path, SchedulerPrefs, SchedulerUpdateDrain,
+    SchedulerUpdateDrainReason,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -15,7 +15,7 @@ pub struct Status {
     pub auto_apply_updates: Option<bool>,
     pub auto_apply_updates_effective: bool,
     /// The project's current admission hold, rather than saved inactive metadata.
-    pub update_drain: Option<IssueMonitorUpdateDrain>,
+    pub update_drain: Option<SchedulerUpdateDrain>,
     /// Issue #7248: the last settled apply, shown in Settings status.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_apply_result: Option<gwt_core::update::UpdateApplyResult>,
@@ -169,7 +169,7 @@ pub fn staged_update() -> Option<StagedUpdate> {
 /// Status reads preserve raw drain metadata and never migrate or write either source.
 pub fn status(project_root: &Path) -> io::Result<Status> {
     let auto_apply_updates = configured()?;
-    let prefs = load_issue_monitor_prefs(&issue_monitor_prefs_path_for_repo_path(project_root))?;
+    let prefs = load_scheduler_prefs(&scheduler_prefs_path_for_repo_path(project_root))?;
     let mut update_drain = prefs.effective_update_drain().cloned();
     if let Some(drain) = update_drain.as_mut() {
         let wait = gwt_core::update::load_update_wait_observation(project_root).filter(|wait| {
@@ -206,13 +206,13 @@ struct LegacyPrefs {
 /// Preserve an old drain's origin before project preferences discard the old
 /// update override. Explicit legacy OFF identifies a manual-click drain even
 /// when the project's autonomous mode was ON.
-pub(crate) fn decode_project_prefs(content: &str) -> Result<IssueMonitorPrefs, serde_json::Error> {
+pub(crate) fn decode_project_prefs(content: &str) -> Result<SchedulerPrefs, serde_json::Error> {
     decode_stored_project_prefs(content).map(|(prefs, _)| prefs)
 }
 
 fn decode_stored_project_prefs(
     content: &str,
-) -> Result<(IssueMonitorPrefs, Option<bool>), serde_json::Error> {
+) -> Result<(SchedulerPrefs, Option<bool>), serde_json::Error> {
     // A serde flatten buffer loses JSON's numeric map-key conversion, which
     // monitor launch maps require. Keep JSON's own value deserializer instead.
     let mut value: serde_json::Value = serde_json::from_str(content)?;
@@ -225,9 +225,9 @@ fn decode_stored_project_prefs(
     if let Some(continuity) = value.get("last_auto_max_active_agents").cloned() {
         value["max_active_agents"] = continuity;
     }
-    let mut prefs = IssueMonitorPrefs::from_stored(value)?;
+    let mut prefs = SchedulerPrefs::from_stored(value)?;
     if let Some(drain) = prefs.update_drain.as_mut().filter(|drain| {
-        drain.reason == IssueMonitorUpdateDrainReason::Auto && drain.automatic.is_none()
+        drain.reason == SchedulerUpdateDrainReason::Auto && drain.automatic.is_none()
     }) {
         drain.automatic = legacy_override;
     }
@@ -474,9 +474,9 @@ mod tests {
             } else {
                 let saved = prefs_path("saved");
                 fs::write(&saved, "{}").unwrap();
-                crate::issue_monitor::save_issue_monitor_prefs(
+                crate::scheduler::save_scheduler_prefs(
                     &saved,
-                    &crate::issue_monitor::IssueMonitorPrefs::default(),
+                    &crate::scheduler::SchedulerPrefs::default(),
                 )
                 .unwrap();
             }
@@ -564,9 +564,9 @@ mod tests {
             let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
             let project_root = home.path().join("repo");
             fs::create_dir_all(&project_root).unwrap();
-            let path = crate::issue_monitor::issue_monitor_prefs_path_for_repo_path(&project_root);
+            let path = crate::scheduler::scheduler_prefs_path_for_repo_path(&project_root);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
-            let mut stored = serde_json::to_value(crate::issue_monitor::IssueMonitorPrefs {
+            let mut stored = serde_json::to_value(crate::scheduler::SchedulerPrefs {
                 autonomous_mode: true,
                 ..Default::default()
             })
@@ -575,11 +575,11 @@ mod tests {
                 stored["auto_apply_updates"] = serde_json::json!(value);
             }
             fs::write(&path, stored.to_string()).unwrap();
-            let mut prefs = crate::issue_monitor::load_issue_monitor_prefs(&path).unwrap();
+            let mut prefs = crate::scheduler::load_scheduler_prefs(&path).unwrap();
             assert_eq!(super::configured().unwrap(), None, "loads stay read-only");
             let custom_path = home.path().join("custom-monitor.json");
             fs::write(&custom_path, stored.to_string()).unwrap();
-            crate::issue_monitor::save_issue_monitor_prefs(&custom_path, &prefs).unwrap();
+            crate::scheduler::save_scheduler_prefs(&custom_path, &prefs).unwrap();
             assert_eq!(
                 super::configured().unwrap(),
                 None,
@@ -589,7 +589,7 @@ mod tests {
             if legacy_override.is_none() {
                 prefs.autonomous_mode = false;
             }
-            crate::issue_monitor::save_issue_monitor_prefs(&path, &prefs).unwrap();
+            crate::scheduler::save_scheduler_prefs(&path, &prefs).unwrap();
 
             assert_eq!(super::configured().unwrap(), Some(migrated));
             let saved: serde_json::Value =
@@ -600,7 +600,7 @@ mod tests {
 
             super::set(Some(!migrated)).unwrap();
             fs::write(&path, stored.to_string()).unwrap();
-            crate::issue_monitor::save_issue_monitor_prefs(&path, &prefs).unwrap();
+            crate::scheduler::save_scheduler_prefs(&path, &prefs).unwrap();
             assert_eq!(super::configured().unwrap(), Some(!migrated));
         }
     }
@@ -611,21 +611,19 @@ mod tests {
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let project_root = home.path().join("repo");
         fs::create_dir_all(&project_root).unwrap();
-        let prefs_path =
-            crate::issue_monitor::issue_monitor_prefs_path_for_repo_path(&project_root);
-        let mut monitor = crate::issue_monitor::IssueMonitorState::new(
-            crate::issue_monitor::IssueMonitorConfig {
+        let prefs_path = crate::scheduler::scheduler_prefs_path_for_repo_path(&project_root);
+        let mut monitor =
+            crate::scheduler::SchedulerState::new(crate::scheduler::SchedulerConfig {
                 enabled: true,
                 ..Default::default()
-            },
-        );
+            });
         monitor.set_update_drain_with_origin(
-            crate::issue_monitor::IssueMonitorUpdateDrainReason::Auto,
+            crate::scheduler::SchedulerUpdateDrainReason::Auto,
             "9.110.0",
             "2026-10-05T19:10:00Z",
             Some(true),
         );
-        crate::issue_monitor::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).unwrap();
+        crate::scheduler::save_scheduler_prefs(&prefs_path, &monitor.prefs()).unwrap();
         let before = fs::read(&prefs_path).unwrap();
         gwt_core::update::log_update_event(
             "pending_waiting",
@@ -681,7 +679,7 @@ mod tests {
         let mut prefs = monitor.prefs();
         for (enabled, deferred) in [(false, false), (true, true)] {
             prefs.enabled = enabled;
-            crate::issue_monitor::save_issue_monitor_prefs(&prefs_path, &prefs).unwrap();
+            crate::scheduler::save_scheduler_prefs(&prefs_path, &prefs).unwrap();
             gwt_core::update::persist_pending_update_manifest(
                 &gwt_core::update::PendingUpdateManifest {
                     version: "9.110.0".into(),
@@ -705,7 +703,7 @@ mod tests {
                 "status must preserve raw prefs"
             );
             assert_eq!(
-                crate::issue_monitor::load_issue_monitor_prefs(&prefs_path)
+                crate::scheduler::load_scheduler_prefs(&prefs_path)
                     .unwrap()
                     .update_drain,
                 prefs.update_drain

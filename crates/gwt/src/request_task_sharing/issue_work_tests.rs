@@ -4,7 +4,7 @@ use gwt_core::test_support::fixture_git_command;
 
 use super::super::{run, tests::Fixture, View};
 use super::*;
-use crate::{IssueMonitorConfig, IssueMonitorPrefs};
+use crate::{SchedulerConfig, SchedulerPrefs};
 
 fn at(seconds: i64) -> UtcTimestamp {
     UtcTimestamp::from_unix_seconds(seconds).unwrap()
@@ -225,14 +225,14 @@ fn work_that_exists_only_here_is_not_offered() {
 
 #[test]
 fn the_scheduler_decides_what_is_said_and_a_running_agent_is_not_offered() {
-    let prefs: IssueMonitorPrefs = serde_json::from_value({
-        let mut prefs = serde_json::to_value(IssueMonitorPrefs::default()).unwrap();
+    let prefs: SchedulerPrefs = serde_json::from_value({
+        let mut prefs = serde_json::to_value(SchedulerPrefs::default()).unwrap();
         prefs["launched_issues"] = serde_json::json!([{"issue_number":7,"window_id":"tab-1::a"}]);
         prefs["launched_claims"] = serde_json::json!({"7":"c1"});
         prefs
     })
     .unwrap();
-    let mut monitor = IssueMonitorState::with_prefs(IssueMonitorConfig::default(), prefs.clone());
+    let mut monitor = SchedulerState::with_prefs(SchedulerConfig::default(), prefs.clone());
     let [running] = observe(&monitor, &[]).try_into().unwrap();
     assert_eq!(running.issue, 7);
     assert_eq!(running.state, WorkState::Working);
@@ -241,14 +241,14 @@ fn the_scheduler_decides_what_is_said_and_a_running_agent_is_not_offered() {
     let fixture = Fixture::new();
     pass(&fixture, "desk", 1, &[running]);
     fixture.on("desk", |project| {
-        let path = crate::issue_monitor_prefs_path_for_repo_path(project);
-        crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
+        let path = crate::scheduler_prefs_path_for_repo_path(project);
+        crate::save_scheduler_prefs(&path, &prefs).unwrap();
         let error = refuse_running(project, 7).unwrap_err().to_string();
         assert!(error.contains("issue.monitor.stop"), "{error}");
         refuse_running(project, 8).unwrap();
     });
 
-    let target = crate::IssueMonitorStopTarget {
+    let target = crate::SchedulerStopTarget {
         issue_number: 7,
         claim_id: Some("c1".into()),
         delivery_id: None,

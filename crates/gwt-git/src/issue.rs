@@ -137,8 +137,8 @@ pub fn fetch_queued_issue_listing(owner: &str, repo: &str) -> Result<IssueListin
 /// Fetch the ordinary open listing and the complete queue label collection.
 /// Queue labels and payloads come from the latter; the former retains its cap
 /// signal so queue completeness never authorizes whole-repository absence.
-pub fn fetch_issue_monitor_listing(owner: &str, repo: &str) -> Result<IssueListing> {
-    fetch_issue_monitor_listing_with(owner, repo, fetch_issue_page)
+pub fn fetch_scheduler_listing(owner: &str, repo: &str) -> Result<IssueListing> {
+    fetch_scheduler_listing_with(owner, repo, fetch_issue_page)
 }
 
 fn fetch_issue_page(path: &str) -> std::result::Result<String, String> {
@@ -271,8 +271,8 @@ where
     })
 }
 
-/// Injectable core of [`fetch_issue_monitor_listing`].
-pub fn fetch_issue_monitor_listing_with<F>(
+/// Injectable core of [`fetch_scheduler_listing`].
+pub fn fetch_scheduler_listing_with<F>(
     owner: &str,
     repo: &str,
     mut fetch: F,
@@ -505,7 +505,7 @@ mod tests {
         let mut general_calls = 0;
         let mut queued_calls = 0;
         for tick in 0..2 {
-            let listing = fetch_issue_monitor_listing_with("acme", "widgets", |path| {
+            let listing = fetch_scheduler_listing_with("acme", "widgets", |path| {
                 fetch_issue_page_with_cache(
                     cache.path(),
                     path,
@@ -765,7 +765,7 @@ mod tests {
 
     #[test]
     fn queue_label_monitor_listing_unions_rows_without_promoting_incomplete_open_lists() {
-        let listing = fetch_issue_monitor_listing_with("acme", "widgets", |path| {
+        let listing = fetch_scheduler_listing_with("acme", "widgets", |path| {
             let (link, rows) = if path.contains("labels=gwt-queued") {
                 (String::new(), r#"[{"number":42,"title":"Canonical","state":"open","labels":[{"name":"gwt-queued"}]},{"number":99,"state":"open","labels":[{"name":"gwt-queued"}]}]"#)
             } else {
@@ -789,7 +789,7 @@ mod tests {
 
     #[test]
     fn queue_label_monitor_listing_rejects_a_failed_label_read() {
-        let error = fetch_issue_monitor_listing_with("acme", "widgets", |path| {
+        let error = fetch_scheduler_listing_with("acme", "widgets", |path| {
             if path.contains("labels=gwt-queued") {
                 Err("HTTP 502 label list".to_string())
             } else {

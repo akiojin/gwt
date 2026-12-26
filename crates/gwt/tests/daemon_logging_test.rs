@@ -165,7 +165,7 @@ fn issue_5644_daemon_start_persists_scan_stage_and_total_timings() {
         .join(&scope.repo_hash)
         .join("project-state/issue-monitor.json");
     fs::create_dir_all(prefs_path.parent().unwrap()).unwrap();
-    let prefs = gwt::IssueMonitorPrefs {
+    let prefs = gwt::SchedulerPrefs {
         enabled: true,
         ..Default::default()
     };
@@ -295,7 +295,7 @@ fn issue_5644_daemon_start_persists_scan_stage_and_total_timings() {
         panic!("expected status, got {response:?}");
     };
     assert!(
-        status.issue_monitor.is_some(),
+        status.scheduler.is_some(),
         "Monitor worker publishes status"
     );
 }

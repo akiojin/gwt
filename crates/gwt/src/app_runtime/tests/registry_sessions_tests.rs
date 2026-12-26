@@ -1132,7 +1132,7 @@ fn is_identifier_like_title_classifies_shapes() {
 }
 
 #[test]
-fn issue_monitor_launch_succeeded_ack_is_non_scanning_and_persists() {
+fn scheduler_launch_succeeded_ack_is_non_scanning_and_persists() {
     // Issue #3222: the launch-success ACK used to re-enter the full
     // scan+claim flow on a fresh disk snapshot that could not see other
     // in-flight claims, re-claiming them (same-owner renewal) and spawning
@@ -1146,16 +1146,16 @@ fn issue_monitor_launch_succeeded_ack_is_non_scanning_and_persists() {
     init_repo(&repo);
 
     // Seed an in-flight claim (Launching, no window bound yet) on disk.
-    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
-    let prefs = gwt::IssueMonitorPrefs {
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
+    let prefs = gwt::SchedulerPrefs {
         enabled: true,
-        launching_issues: vec![gwt::IssueMonitorLaunchingIssue {
+        launching_issues: vec![gwt::SchedulerLaunchingIssue {
             issue_number: 42,
             claimed_at: None,
         }],
-        ..gwt::IssueMonitorPrefs::default()
+        ..gwt::SchedulerPrefs::default()
     };
-    gwt::save_issue_monitor_prefs(&prefs_path, &prefs).expect("seed prefs");
+    gwt::save_scheduler_prefs(&prefs_path, &prefs).expect("seed prefs");
 
     let tab = sample_project_tab(
         "tab-1",
@@ -1169,7 +1169,7 @@ fn issue_monitor_launch_succeeded_ack_is_non_scanning_and_persists() {
 
     let (owner, pane) = registry_monitor_pane(&mut runtime, "tab-1", "agent-1", 42);
 
-    let events = runtime.issue_monitor_launch_succeeded_and_drain(&repo, 42, "tab-1::agent-1");
+    let events = runtime.scheduler_launch_succeeded_and_drain(&repo, 42, "tab-1::agent-1");
 
     // The ACK may scan for a fresh snapshot, but must NOT claim/launch: no
     // settings-required wizard, no "launch requested" toast.
@@ -1178,14 +1178,14 @@ fn issue_monitor_launch_succeeded_ack_is_non_scanning_and_persists() {
             !matches!(event.event, BackendEvent::LaunchWizardState { .. }),
             "ACK must not open the launch wizard (settings-required prompt)"
         );
-        if let BackendEvent::IssueMonitorToast { message, .. } = &event.event {
+        if let BackendEvent::SchedulerToast { message, .. } = &event.event {
             assert!(
                 !message.contains("launch requested"),
                 "ACK must not trigger launches: {message}"
             );
         }
     }
-    let persisted = gwt::load_issue_monitor_prefs(&prefs_path).expect("reload");
+    let persisted = gwt::load_scheduler_prefs(&prefs_path).expect("reload");
     assert!(
         persisted
             .launched_issues
@@ -1211,7 +1211,7 @@ fn issue_monitor_launch_succeeded_ack_is_non_scanning_and_persists() {
 }
 
 #[test]
-fn issue_monitor_windows_closed_requeue_is_non_scanning() {
+fn scheduler_windows_closed_requeue_is_non_scanning() {
     // Issue #3222 (same re-entrancy class): closing a monitor window requeues
     // + persists and may rescan for the snapshot, but must not claim/launch.
     let temp = tempfile::TempDir::new().expect("tempdir");
@@ -1221,23 +1221,22 @@ fn issue_monitor_windows_closed_requeue_is_non_scanning() {
     std::fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
 
-    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
-    let prefs = gwt::IssueMonitorPrefs {
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
+    let prefs = gwt::SchedulerPrefs {
         enabled: true,
-        launched_issues: vec![gwt::IssueMonitorLaunchedIssue {
+        launched_issues: vec![gwt::SchedulerLaunchedIssue {
             issue_number: 42,
             window_id: "tab-1::agent-1".to_string(),
         }],
-        ..gwt::IssueMonitorPrefs::default()
+        ..gwt::SchedulerPrefs::default()
     };
-    gwt::save_issue_monitor_prefs(&prefs_path, &prefs).expect("seed prefs");
+    gwt::save_scheduler_prefs(&prefs_path, &prefs).expect("seed prefs");
 
     let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
     let (mut runtime, _recorded) =
         sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
 
-    let events =
-        runtime.issue_monitor_windows_closed_events(&repo, &["tab-1::agent-1".to_string()]);
+    let events = runtime.scheduler_windows_closed_events(&repo, &["tab-1::agent-1".to_string()]);
 
     // Close may scan for a fresh snapshot, but must NOT claim/launch — a
     // re-claim here could instantly respawn the just-closed window or
@@ -1247,14 +1246,14 @@ fn issue_monitor_windows_closed_requeue_is_non_scanning() {
             !matches!(event.event, BackendEvent::LaunchWizardState { .. }),
             "window close must not open the launch wizard"
         );
-        if let BackendEvent::IssueMonitorToast { message, .. } = &event.event {
+        if let BackendEvent::SchedulerToast { message, .. } = &event.event {
             assert!(
                 !message.contains("launch requested"),
                 "window close must not trigger launches: {message}"
             );
         }
     }
-    let persisted = gwt::load_issue_monitor_prefs(&prefs_path).expect("reload");
+    let persisted = gwt::load_scheduler_prefs(&prefs_path).expect("reload");
     assert!(
         persisted.launched_issues.is_empty(),
         "closed window is released from the launched set"
@@ -1265,22 +1264,22 @@ fn issue_monitor_windows_closed_requeue_is_non_scanning() {
 /// transport or file locks, so a pane.close acknowledgement must enqueue that
 /// lifecycle work with the PTY finalizer instead of executing it on Tao.
 #[test]
-fn issue_monitor_close_ack_defers_control_transport_to_finalizer() {
+fn scheduler_close_ack_defers_control_transport_to_finalizer() {
     let temp = tempfile::TempDir::new().expect("tempdir");
     let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     std::fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
-    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
-    let prefs = gwt::IssueMonitorPrefs {
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
+    let prefs = gwt::SchedulerPrefs {
         enabled: true,
-        launching_issues: vec![gwt::IssueMonitorLaunchingIssue {
+        launching_issues: vec![gwt::SchedulerLaunchingIssue {
             issue_number: 42,
             claimed_at: None,
         }],
-        ..gwt::IssueMonitorPrefs::default()
+        ..gwt::SchedulerPrefs::default()
     };
-    gwt::save_issue_monitor_prefs(&prefs_path, &prefs).expect("seed prefs");
+    gwt::save_scheduler_prefs(&prefs_path, &prefs).expect("seed prefs");
     let tab = sample_project_tab_with_window_at(
         "tab-1",
         "agent-1",
@@ -1291,9 +1290,9 @@ fn issue_monitor_close_ack_defers_control_transport_to_finalizer() {
     let (mut runtime, _) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
     let (owner, pane) = registry_monitor_pane(&mut runtime, "tab-1", "agent-1", 42);
     let root = runtime.tab("tab-1").unwrap().project_root.clone();
-    runtime.issue_monitor_launch_succeeded_and_drain(&root, 42, "tab-1::agent-1");
+    runtime.scheduler_launch_succeeded_and_drain(&root, 42, "tab-1::agent-1");
     assert_eq!(
-        gwt::load_issue_monitor_prefs(&prefs_path)
+        gwt::load_scheduler_prefs(&prefs_path)
             .unwrap()
             .launched_issues[0]
             .window_id,
@@ -1305,7 +1304,7 @@ fn issue_monitor_close_ack_defers_control_transport_to_finalizer() {
     let events = runtime.close_window_events("tab-1::agent-1");
     assert!(!events.is_empty());
     assert_eq!(
-        gwt::load_issue_monitor_prefs(&prefs_path)
+        gwt::load_scheduler_prefs(&prefs_path)
             .expect("queued prefs")
             .launched_issues
             .len(),
@@ -1320,7 +1319,7 @@ fn issue_monitor_close_ack_defers_control_transport_to_finalizer() {
         .expect("queued monitor close finalizer");
     finalizer();
     assert!(
-        gwt::load_issue_monitor_prefs(&prefs_path)
+        gwt::load_scheduler_prefs(&prefs_path)
             .expect("finalized prefs")
             .launched_issues
             .is_empty(),
@@ -1353,25 +1352,25 @@ fn a_launch_whose_agent_window_vanished_releases_its_slot_on_the_scheduled_tick(
     std::fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
 
-    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
-    gwt::save_issue_monitor_prefs(
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
+    gwt::save_scheduler_prefs(
         &prefs_path,
-        &gwt::IssueMonitorPrefs {
+        &gwt::SchedulerPrefs {
             enabled: true,
-            launched_issues: vec![gwt::IssueMonitorLaunchedIssue {
+            launched_issues: vec![gwt::SchedulerLaunchedIssue {
                 issue_number: 42,
                 window_id: "tab-1::agent-24".to_string(),
             }],
             launch_confirmations: std::collections::BTreeMap::from([(
                 42,
-                gwt::issue_monitor::IssueMonitorLaunchConfirmation {
+                gwt::scheduler::SchedulerLaunchConfirmation {
                     window_id: "tab-1::agent-24".to_string(),
                     claim_id: None,
                     delivery_id: None,
                     confirmed_at: "2026-08-17T08:55:00Z".to_string(),
                 },
             )]),
-            ..gwt::IssueMonitorPrefs::default()
+            ..gwt::SchedulerPrefs::default()
         },
     )
     .expect("seed prefs");
@@ -1389,13 +1388,13 @@ fn a_launch_whose_agent_window_vanished_releases_its_slot_on_the_scheduled_tick(
     let (spawner, tasks) = BlockingTaskSpawner::queued();
     runtime.blocking_tasks = spawner;
 
-    runtime.issue_monitor_scheduled_tick_events_at("2026-08-17T08:56:59Z");
+    runtime.scheduler_scheduled_tick_events_at("2026-08-17T08:56:59Z");
     tasks
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .pop()
         .expect("queued registration-pending worker")();
-    let pending = gwt::load_issue_monitor_prefs(&prefs_path).expect("prefs before deadline");
+    let pending = gwt::load_scheduler_prefs(&prefs_path).expect("prefs before deadline");
     assert_eq!(
         pending.launched_issues.len(),
         1,
@@ -1416,9 +1415,9 @@ fn a_launch_whose_agent_window_vanished_releases_its_slot_on_the_scheduled_tick(
             sample_runtime_with_events(temp.path(), vec![tab.clone()], Some("tab-1"));
         let (spawner, tasks) = BlockingTaskSpawner::queued();
         runtime.blocking_tasks = spawner;
-        runtime.issue_monitor_scheduled_tick_events_at(now);
+        runtime.scheduler_scheduled_tick_events_at(now);
         assert_eq!(
-            gwt::load_issue_monitor_prefs(&prefs_path)
+            gwt::load_scheduler_prefs(&prefs_path)
                 .expect("prefs before worker")
                 .launched_issues
                 .len(),
@@ -1430,7 +1429,7 @@ fn a_launch_whose_agent_window_vanished_releases_its_slot_on_the_scheduled_tick(
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .pop()
             .expect("queued scheduled worker")();
-        gwt::load_issue_monitor_prefs(&prefs_path).expect("reload")
+        gwt::load_scheduler_prefs(&prefs_path).expect("reload")
     };
     let persisted = observe_absence("2026-08-17T08:57:00Z");
     assert!(
@@ -1458,14 +1457,14 @@ fn issue_4328_scheduled_scan_preserves_a_launch_registered_after_canvas_capture(
     let repo = temp.path().join("repo");
     std::fs::create_dir_all(&repo).expect("create repo");
     init_repo_with_initial_commit(&repo);
-    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
-    gwt::save_issue_monitor_prefs(
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
+    gwt::save_scheduler_prefs(
         &prefs_path,
-        &gwt::IssueMonitorPrefs {
-            max_active_agents_mode: gwt::issue_monitor::IssueMonitorMaxActiveMode::Manual,
+        &gwt::SchedulerPrefs {
+            max_active_agents_mode: gwt::scheduler::SchedulerMaxActiveMode::Manual,
             enabled: true,
             max_active_agents: 1,
-            ..gwt::IssueMonitorPrefs::default()
+            ..gwt::SchedulerPrefs::default()
         },
     )
     .expect("seed enabled monitor");
@@ -1480,7 +1479,7 @@ fn issue_4328_scheduled_scan_preserves_a_launch_registered_after_canvas_capture(
     let (mut runtime, _) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
     let (spawner, tasks) = BlockingTaskSpawner::queued();
     runtime.blocking_tasks = spawner;
-    runtime.issue_monitor_scheduled_tick_events_at("2026-09-14T13:43:32Z");
+    runtime.scheduler_scheduled_tick_events_at("2026-09-14T13:43:32Z");
 
     let fresh = runtime
         .tab_mut("tab-1")
@@ -1492,8 +1491,8 @@ fn issue_4328_scheduled_scan_preserves_a_launch_registered_after_canvas_capture(
     runtime.set_window_status("tab-1", &fresh.id, WindowProcessStatus::Running);
     let window_id = combined_window_id("tab-1", &fresh.id);
     let (owner, pane) = registry_monitor_pane(&mut runtime, "tab-1", &fresh.id, 4258);
-    runtime.issue_monitor_launch_succeeded_and_drain(&repo, 4258, &window_id);
-    let before = gwt::load_issue_monitor_prefs(&prefs_path).expect("ACKed prefs");
+    runtime.scheduler_launch_succeeded_and_drain(&repo, 4258, &window_id);
+    let before = gwt::load_scheduler_prefs(&prefs_path).expect("ACKed prefs");
     assert_eq!(
         before.launched_issues.len(),
         1,
@@ -1506,7 +1505,7 @@ fn issue_4328_scheduled_scan_preserves_a_launch_registered_after_canvas_capture(
         .pop()
         .expect("queued scheduled worker")();
 
-    let persisted = gwt::load_issue_monitor_prefs(&prefs_path).expect("prefs after scan");
+    let persisted = gwt::load_scheduler_prefs(&prefs_path).expect("prefs after scan");
     assert_eq!(
         persisted.launched_issues, before.launched_issues,
         "a stale canvas cannot release the fresh #4258 launch"
@@ -1514,17 +1513,17 @@ fn issue_4328_scheduled_scan_preserves_a_launch_registered_after_canvas_capture(
     assert!(runtime.tracked_window_exists(&window_id));
     assert_eq!(persisted.launched_issues[0].window_id, pane.id);
     assert!(pane.pty.try_wait().unwrap().is_none());
-    let mut monitor = test_monitor_with_prefs(gwt::IssueMonitorConfig::default(), persisted);
+    let mut monitor = test_monitor_with_prefs(gwt::SchedulerConfig::default(), persisted);
     monitor.set_gui_connected(true);
-    monitor.record_candidate(gwt::IssueMonitorIssue {
+    monitor.record_candidate(gwt::SchedulerIssue {
         author_login: None,
         number: 4328,
         title: "Next queued issue".to_string(),
         labels: vec!["auto-improve".to_string()],
-        state: gwt::IssueMonitorIssueState::Open,
+        state: gwt::SchedulerIssueState::Open,
         body: None,
         url: None,
-        readiness: gwt::IssueMonitorReadiness::NotApplicable,
+        readiness: gwt::SchedulerReadiness::NotApplicable,
         updated_at: None,
     });
     assert!(
@@ -1553,16 +1552,16 @@ fn a_launch_whose_agent_window_still_exists_keeps_its_slot_on_the_scheduled_tick
     std::fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
 
-    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
-    gwt::save_issue_monitor_prefs(
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
+    gwt::save_scheduler_prefs(
         &prefs_path,
-        &gwt::IssueMonitorPrefs {
+        &gwt::SchedulerPrefs {
             enabled: true,
-            launched_issues: vec![gwt::IssueMonitorLaunchedIssue {
+            launched_issues: vec![gwt::SchedulerLaunchedIssue {
                 issue_number: 42,
                 window_id: "tab-1::agent-24".to_string(),
             }],
-            ..gwt::IssueMonitorPrefs::default()
+            ..gwt::SchedulerPrefs::default()
         },
     )
     .expect("seed prefs");
@@ -1579,7 +1578,7 @@ fn a_launch_whose_agent_window_still_exists_keeps_its_slot_on_the_scheduled_tick
     let (spawner, tasks) = BlockingTaskSpawner::queued();
     runtime.blocking_tasks = spawner;
 
-    runtime.issue_monitor_scheduled_tick_events_at("2026-08-17T09:00:00Z");
+    runtime.scheduler_scheduled_tick_events_at("2026-08-17T09:00:00Z");
 
     tasks
         .lock()
@@ -1587,7 +1586,7 @@ fn a_launch_whose_agent_window_still_exists_keeps_its_slot_on_the_scheduled_tick
         .pop()
         .expect("queued scheduled worker")();
 
-    let persisted = gwt::load_issue_monitor_prefs(&prefs_path).expect("reload");
+    let persisted = gwt::load_scheduler_prefs(&prefs_path).expect("reload");
     assert_eq!(
         persisted
             .launched_issues
@@ -1600,7 +1599,7 @@ fn a_launch_whose_agent_window_still_exists_keeps_its_slot_on_the_scheduled_tick
 }
 
 #[test]
-fn issue_monitor_launch_success_is_persisted_to_the_window_owner_project() {
+fn scheduler_launch_success_is_persisted_to_the_window_owner_project() {
     let temp = tempfile::TempDir::new().expect("tempdir");
     let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
     let repo_a = temp.path().join("repo-a");
@@ -1610,27 +1609,27 @@ fn issue_monitor_launch_success_is_persisted_to_the_window_owner_project() {
     init_repo_with_initial_commit(&repo_a);
     init_repo_with_initial_commit(&repo_b);
 
-    let prefs_a_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo_a);
-    let prefs_b_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo_b);
-    gwt::save_issue_monitor_prefs(
+    let prefs_a_path = gwt::scheduler_prefs_path_for_repo_path(&repo_a);
+    let prefs_b_path = gwt::scheduler_prefs_path_for_repo_path(&repo_b);
+    gwt::save_scheduler_prefs(
         &prefs_a_path,
-        &gwt::IssueMonitorPrefs {
-            launched_issues: vec![gwt::IssueMonitorLaunchedIssue {
+        &gwt::SchedulerPrefs {
+            launched_issues: vec![gwt::SchedulerLaunchedIssue {
                 issue_number: 900,
                 window_id: "project-a::sentinel".to_string(),
             }],
-            ..gwt::IssueMonitorPrefs::default()
+            ..gwt::SchedulerPrefs::default()
         },
     )
     .expect("seed repo A prefs");
-    gwt::save_issue_monitor_prefs(
+    gwt::save_scheduler_prefs(
         &prefs_b_path,
-        &gwt::IssueMonitorPrefs {
-            launching_issues: vec![gwt::IssueMonitorLaunchingIssue {
+        &gwt::SchedulerPrefs {
+            launching_issues: vec![gwt::SchedulerLaunchingIssue {
                 issue_number: 42,
                 claimed_at: None,
             }],
-            ..gwt::IssueMonitorPrefs::default()
+            ..gwt::SchedulerPrefs::default()
         },
     )
     .expect("seed repo B prefs");
@@ -1655,13 +1654,12 @@ fn issue_monitor_launch_success_is_persisted_to_the_window_owner_project() {
 
     assert_eq!(
         runtime
-            .issue_monitor_tab_id_for_project_root(&repo_b)
+            .scheduler_tab_id_for_project_root(&repo_b)
             .as_deref(),
         Some("project-b"),
         "daemon launch/review routing resolves the owner tab without switching active tabs"
     );
-    let events =
-        runtime.issue_monitor_launch_succeeded_and_drain(&repo_b, 42, "project-b::agent-1");
+    let events = runtime.scheduler_launch_succeeded_and_drain(&repo_b, 42, "project-b::agent-1");
 
     assert!(
         events.iter().all(|event| matches!(&event.target, DispatchTarget::Project(key) if key == &runtime.project_context("project-b").expect("owner context").project_key)),
@@ -1669,23 +1667,23 @@ fn issue_monitor_launch_success_is_persisted_to_the_window_owner_project() {
     );
 
     assert_eq!(
-        runtime.issue_monitor_issue_number_for_window(&repo_b, &pane.id),
+        runtime.scheduler_issue_number_for_window(&repo_b, &pane.id),
         Some(42),
         "heartbeat routing resolves a launched mapping after pending feedback is consumed"
     );
-    let prefs_a = gwt::load_issue_monitor_prefs(&prefs_a_path).expect("reload repo A");
+    let prefs_a = gwt::load_scheduler_prefs(&prefs_a_path).expect("reload repo A");
     assert_eq!(
         prefs_a.launched_issues,
-        vec![gwt::IssueMonitorLaunchedIssue {
+        vec![gwt::SchedulerLaunchedIssue {
             issue_number: 900,
             window_id: "project-a::sentinel".to_string(),
         }],
         "the active project must remain unchanged"
     );
-    let prefs_b = gwt::load_issue_monitor_prefs(&prefs_b_path).expect("reload repo B");
+    let prefs_b = gwt::load_scheduler_prefs(&prefs_b_path).expect("reload repo B");
     assert_eq!(
         prefs_b.launched_issues,
-        vec![gwt::IssueMonitorLaunchedIssue {
+        vec![gwt::SchedulerLaunchedIssue {
             issue_number: 42,
             window_id: pane.id.clone(),
         }],
@@ -1706,27 +1704,27 @@ fn closing_an_inactive_project_window_requeues_only_its_owner_project() {
     init_repo_with_initial_commit(&repo_a);
     init_repo_with_initial_commit(&repo_b);
 
-    let prefs_a_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo_a);
-    let prefs_b_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo_b);
-    gwt::save_issue_monitor_prefs(
+    let prefs_a_path = gwt::scheduler_prefs_path_for_repo_path(&repo_a);
+    let prefs_b_path = gwt::scheduler_prefs_path_for_repo_path(&repo_b);
+    gwt::save_scheduler_prefs(
         &prefs_a_path,
-        &gwt::IssueMonitorPrefs {
-            launched_issues: vec![gwt::IssueMonitorLaunchedIssue {
+        &gwt::SchedulerPrefs {
+            launched_issues: vec![gwt::SchedulerLaunchedIssue {
                 issue_number: 900,
                 window_id: "project-a::agent-1".to_string(),
             }],
-            ..gwt::IssueMonitorPrefs::default()
+            ..gwt::SchedulerPrefs::default()
         },
     )
     .expect("seed repo A prefs");
-    gwt::save_issue_monitor_prefs(
+    gwt::save_scheduler_prefs(
         &prefs_b_path,
-        &gwt::IssueMonitorPrefs {
-            launching_issues: vec![gwt::IssueMonitorLaunchingIssue {
+        &gwt::SchedulerPrefs {
+            launching_issues: vec![gwt::SchedulerLaunchingIssue {
                 issue_number: 42,
                 claimed_at: None,
             }],
-            ..gwt::IssueMonitorPrefs::default()
+            ..gwt::SchedulerPrefs::default()
         },
     )
     .expect("seed repo B prefs");
@@ -1748,9 +1746,9 @@ fn closing_an_inactive_project_window_requeues_only_its_owner_project() {
     let (mut runtime, recorded_events) =
         sample_runtime_with_events(temp.path(), vec![tab_a, tab_b], Some("project-a"));
     let (owner, pane) = registry_monitor_pane(&mut runtime, "project-b", "agent-1", 42);
-    runtime.issue_monitor_launch_succeeded_and_drain(&repo_b, 42, "project-b::agent-1");
+    runtime.scheduler_launch_succeeded_and_drain(&repo_b, 42, "project-b::agent-1");
     assert_eq!(
-        gwt::load_issue_monitor_prefs(&prefs_b_path)
+        gwt::load_scheduler_prefs(&prefs_b_path)
             .unwrap()
             .launched_issues[0]
             .window_id,
@@ -1774,16 +1772,16 @@ fn closing_an_inactive_project_window_requeues_only_its_owner_project() {
     let completion = apply_recorded_window_close_finalized(&mut runtime, &recorded_events);
     assert!(completion.iter().all(|event| matches!(&event.target, DispatchTarget::Project(key) if key == &runtime.project_context("project-b").expect("owner context").project_key)));
 
-    let prefs_a = gwt::load_issue_monitor_prefs(&prefs_a_path).expect("reload repo A");
+    let prefs_a = gwt::load_scheduler_prefs(&prefs_a_path).expect("reload repo A");
     assert_eq!(
         prefs_a.launched_issues,
-        vec![gwt::IssueMonitorLaunchedIssue {
+        vec![gwt::SchedulerLaunchedIssue {
             issue_number: 900,
             window_id: "project-a::agent-1".to_string(),
         }],
         "closing another project's window must not consume the active project's slot"
     );
-    let prefs_b = gwt::load_issue_monitor_prefs(&prefs_b_path).expect("reload repo B");
+    let prefs_b = gwt::load_scheduler_prefs(&prefs_b_path).expect("reload repo B");
     assert!(
         prefs_b.launched_issues.is_empty(),
         "the owner project's launched slot is released"
@@ -1803,15 +1801,15 @@ fn closing_an_inactive_project_tab_requeues_its_owned_monitor_windows() {
     init_repo_with_initial_commit(&repo_a);
     init_repo_with_initial_commit(&repo_b);
 
-    let prefs_b_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo_b);
-    gwt::save_issue_monitor_prefs(
+    let prefs_b_path = gwt::scheduler_prefs_path_for_repo_path(&repo_b);
+    gwt::save_scheduler_prefs(
         &prefs_b_path,
-        &gwt::IssueMonitorPrefs {
-            launching_issues: vec![gwt::IssueMonitorLaunchingIssue {
+        &gwt::SchedulerPrefs {
+            launching_issues: vec![gwt::SchedulerLaunchingIssue {
                 issue_number: 42,
                 claimed_at: None,
             }],
-            ..gwt::IssueMonitorPrefs::default()
+            ..gwt::SchedulerPrefs::default()
         },
     )
     .expect("seed repo B prefs");
@@ -1827,7 +1825,7 @@ fn closing_an_inactive_project_tab_requeues_its_owned_monitor_windows() {
     let (mut runtime, recorded_events) =
         sample_runtime_with_events(temp.path(), vec![tab_a, tab_b], Some("project-a"));
     let (owner, pane) = registry_monitor_pane(&mut runtime, "project-b", "agent-1", 42);
-    runtime.issue_monitor_launch_succeeded_and_drain(&repo_b, 42, "project-b::agent-1");
+    runtime.scheduler_launch_succeeded_and_drain(&repo_b, 42, "project-b::agent-1");
     let (spawner, finalizers) = BlockingTaskSpawner::queued();
     runtime.blocking_tasks = spawner;
 
@@ -1835,13 +1833,13 @@ fn closing_an_inactive_project_tab_requeues_its_owned_monitor_windows() {
 
     assert!(events.iter().all(|event| !matches!(
         event.event,
-        BackendEvent::IssueMonitorStatus { .. } | BackendEvent::IssueMonitorInbox { .. }
+        BackendEvent::SchedulerStatus { .. } | BackendEvent::SchedulerInbox { .. }
     )));
     let before_finalizer =
-        gwt::load_issue_monitor_prefs(&prefs_b_path).expect("reload repo B before finalizer");
+        gwt::load_scheduler_prefs(&prefs_b_path).expect("reload repo B before finalizer");
     assert_eq!(
         before_finalizer.launched_issues,
-        vec![gwt::IssueMonitorLaunchedIssue {
+        vec![gwt::SchedulerLaunchedIssue {
             issue_number: 42,
             window_id: pane.id.clone(),
         }],
@@ -1857,10 +1855,10 @@ fn closing_an_inactive_project_tab_requeues_its_owned_monitor_windows() {
     let completion = apply_recorded_window_close_finalized(&mut runtime, &recorded_events);
     assert!(completion.iter().all(|event| !matches!(
         event.event,
-        BackendEvent::IssueMonitorStatus { .. } | BackendEvent::IssueMonitorInbox { .. }
+        BackendEvent::SchedulerStatus { .. } | BackendEvent::SchedulerInbox { .. }
     )));
 
-    let prefs_b = gwt::load_issue_monitor_prefs(&prefs_b_path).expect("reload repo B");
+    let prefs_b = gwt::load_scheduler_prefs(&prefs_b_path).expect("reload repo B");
     assert!(
         prefs_b.launched_issues.is_empty(),
         "closing an inactive tab releases its own launched slot"
@@ -1870,7 +1868,7 @@ fn closing_an_inactive_project_tab_requeues_its_owned_monitor_windows() {
 }
 
 #[test]
-fn issue_monitor_agent_failure_is_persisted_to_the_window_owner_project() {
+fn scheduler_agent_failure_is_persisted_to_the_window_owner_project() {
     let _env_lock = env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1888,16 +1886,16 @@ fn issue_monitor_agent_failure_is_persisted_to_the_window_owner_project() {
             true,
         );
 
-    let prefs_a_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo_a);
-    let prefs_b_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo_b);
-    gwt::save_issue_monitor_prefs(
+    let prefs_a_path = gwt::scheduler_prefs_path_for_repo_path(&repo_a);
+    let prefs_b_path = gwt::scheduler_prefs_path_for_repo_path(&repo_b);
+    gwt::save_scheduler_prefs(
         &prefs_a_path,
-        &gwt::IssueMonitorPrefs {
-            launched_issues: vec![gwt::IssueMonitorLaunchedIssue {
+        &gwt::SchedulerPrefs {
+            launched_issues: vec![gwt::SchedulerLaunchedIssue {
                 issue_number: 900,
                 window_id: "project-a::agent-1".to_string(),
             }],
-            ..gwt::IssueMonitorPrefs::default()
+            ..gwt::SchedulerPrefs::default()
         },
     )
     .expect("seed repo A prefs");
@@ -1956,17 +1954,17 @@ fn issue_monitor_agent_failure_is_persisted_to_the_window_owner_project() {
     assert!(
         events
             .iter()
-            .any(|event| matches!(event.event, BackendEvent::IssueMonitorToast { .. })),
+            .any(|event| matches!(event.event, BackendEvent::SchedulerToast { .. })),
         "the owner-routed failure still notifies the operator"
     );
 
-    let prefs_a = gwt::load_issue_monitor_prefs(&prefs_a_path).expect("reload repo A");
+    let prefs_a = gwt::load_scheduler_prefs(&prefs_a_path).expect("reload repo A");
     assert!(
         prefs_a.failed_issues.is_empty(),
         "the active project must not receive another project's failure"
     );
     assert_eq!(prefs_a.launched_issues[0].issue_number, 900);
-    let prefs_b = gwt::load_issue_monitor_prefs(&prefs_b_path).expect("reload repo B");
+    let prefs_b = gwt::load_scheduler_prefs(&prefs_b_path).expect("reload repo B");
     assert_eq!(prefs_b.failed_issues.len(), 1);
     assert_eq!(prefs_b.failed_issues[0].issue_number, 42);
     assert!(

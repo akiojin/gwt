@@ -57,6 +57,6 @@ export function subscribeProjectOwnerHealth(document, model, { send = null } = {
   pages.get(document).send = send;
   return pages.get(document).strip.watchOwnerHealth(model);
 }
-export const renderIssueMonitorStatus = (document, status) => subscribeOperatorSummary(document, atOnce({ autoRun: status,
+export const renderSchedulerStatus = (document, status) => subscribeOperatorSummary(document, atOnce({ autoRun: status,
   queued: status.queue_len ?? 0, active: status.active_count ?? 0, maxActive: status.max_active_agents ?? 1 }));
 export { initOperatorShell };

@@ -188,7 +188,7 @@ impl AppRuntime {
             let first = list.tasks.len();
             let mut pm_error = false;
             let state = self.project_state_for_tab(&tab.id);
-            let inbox = state.map(|state| state.issue_monitor_inbox_cache.borrow());
+            let inbox = state.map(|state| state.scheduler_inbox_cache.borrow());
             let inbox = inbox
                 .as_ref()
                 .and_then(|inbox| inbox.as_deref())

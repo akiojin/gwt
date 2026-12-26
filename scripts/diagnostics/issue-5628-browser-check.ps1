@@ -81,7 +81,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Could not resolve checkout HEAD for browser evidence.' }
     $sha256 = [ordered]@{}
     foreach ($relativePath in @('target/debug/gwt.exe', 'target/debug/gwtd.exe', 'crates/gwt/src/main.rs',
-        'crates/gwt/web/settings-surface.js', 'crates/gwt/src/app_runtime/mod.rs', 'crates/gwt/src/issue_monitor.rs')) {
+        'crates/gwt/web/settings-surface.js', 'crates/gwt/src/app_runtime/mod.rs', 'crates/gwt/src/scheduler.rs')) {
         $sha256[$relativePath] = (Get-FileHash -LiteralPath (Join-Path $checkout $relativePath) -Algorithm SHA256).Hash
     }
     @{project=$checkout;repo_hash=$repoHash;pid=$process.Id;started_at=$process.StartTime.ToUniversalTime().ToString('o');

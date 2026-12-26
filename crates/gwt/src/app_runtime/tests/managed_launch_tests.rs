@@ -35,10 +35,10 @@ fn issues_launch_refused_for_permissions_settles_its_delivery_with_the_reason() 
         &config.env_vars,
     );
     assert!(config.permission_decision.is_diagnostic());
-    let mut feedback = issue_monitor_feedback(3165);
-    feedback.issue_monitor_delivery_id = Some(delivery_id.clone());
-    feedback.issue_monitor_project_root = Some(fixture.project_root.clone());
-    feedback.issue_monitor_session_mode = Some(gwt_agent::SessionMode::Normal);
+    let mut feedback = scheduler_feedback(3165);
+    feedback.scheduler_delivery_id = Some(delivery_id.clone());
+    feedback.scheduler_project_root = Some(fixture.project_root.clone());
+    feedback.scheduler_session_mode = Some(gwt_agent::SessionMode::Normal);
     let (spawner, tasks) = BlockingTaskSpawner::queued();
     fixture.runtime.blocking_tasks = spawner;
 
@@ -50,11 +50,11 @@ fn issues_launch_refused_for_permissions_settles_its_delivery_with_the_reason() 
 
     assert!(
         events.iter().any(|event| matches!(&event.event,
-            BackendEvent::IssueMonitorLaunchFailed { issue_number: 3165, message }
+            BackendEvent::SchedulerLaunchFailed { issue_number: 3165, message }
                 if message.contains("launch refused"))),
         "{events:?}"
     );
-    let prefs = gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(
+    let prefs = gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(
         &fixture.project_root,
     ))
     .unwrap();
@@ -162,7 +162,7 @@ fn producing_permission_checks_precede_gui_rows() {
         let stale = completed.clone();
         let refused = runtime.handle_launch_permission_checked(*completed);
         assert!(refused.iter().any(|event| matches!(&event.event,
-            BackendEvent::IssueMonitorToast { message, .. } if message.contains("launch refused:") && message.contains("Recovery:"))),
+            BackendEvent::SchedulerToast { message, .. } if message.contains("launch refused:") && message.contains("Recovery:"))),
             "the actual native refusal must carry its recovery action: {refused:?}");
         let record = gwt::cli::permission_readiness::load(&repo)
             .unwrap()
@@ -214,7 +214,7 @@ fn producing_permission_checks_precede_gui_rows() {
             };
             let failure = runtime.handle_launch_permission_checked(*failed);
             assert!(failure.iter().any(|event| matches!(&event.event,
-                BackendEvent::IssueMonitorToast { message, .. } if message.contains("record could not be confirmed"))));
+                BackendEvent::SchedulerToast { message, .. } if message.contains("record could not be confirmed"))));
             assert!(runtime.tabs[0].workspace.persisted().windows.is_empty());
             assert!(runtime.pending_launch_completions.is_empty());
             fs::remove_dir(gate).unwrap();
@@ -392,8 +392,8 @@ fn native_final_permission_guard_rechecks_materialized_skip_after_an_allowed_aud
                 profile_config_path: profile.clone(),
                 agent_capability_issuer: None,
                 prepared_manual_launch_claim: None,
-                issue_monitor_trust_candidate: None,
-                issue_monitor_launch: false,
+                scheduler_trust_candidate: None,
+                scheduler_launch: false,
                 pm_restore_prior: None,
             },
             |_| {},
@@ -4701,7 +4701,7 @@ fn app_runtime_duplicate_pty_error_after_live_hook_keeps_active_agent_for_recove
 /// Hook arrivals are the real progress signal — `PreToolUse` / `PostToolUse` /
 /// `UserPromptSubmit` each mean one unit of work actually happened.
 #[test]
-fn agent_hook_arrival_refreshes_the_issue_monitor_activity_clock() {
+fn agent_hook_arrival_refreshes_the_scheduler_activity_clock() {
     let _env_lock = env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -4788,7 +4788,7 @@ fn agent_hook_arrival_refreshes_the_issue_monitor_activity_clock() {
 /// working steadily — never published again after launch, so its
 /// `last_activity_at` froze while it worked.
 #[test]
-fn issue_monitor_heartbeat_throttle_counts_from_the_last_publication() {
+fn scheduler_heartbeat_throttle_counts_from_the_last_publication() {
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let mut runtime = sample_runtime(temp.path(), Vec::new(), None);
@@ -4800,7 +4800,7 @@ fn issue_monitor_heartbeat_throttle_counts_from_the_last_publication() {
     };
 
     let due = [0, 30, 59, 61, 90, 121]
-        .map(|secs| runtime.take_issue_monitor_heartbeat_slot(window_id, at(secs)));
+        .map(|secs| runtime.take_scheduler_heartbeat_slot(window_id, at(secs)));
 
     assert_eq!(due, [true, false, false, true, false, true]);
     assert_eq!(
@@ -4814,7 +4814,7 @@ fn issue_monitor_heartbeat_throttle_counts_from_the_last_publication() {
 /// that does not depend on hooks, so the canvas observation the Monitor judges
 /// carries when this pane last wrote anything.
 #[test]
-fn issue_monitor_window_observation_carries_the_last_pane_output_time() {
+fn scheduler_window_observation_carries_the_last_pane_output_time() {
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let tab = sample_project_tab_with_window(
@@ -4828,7 +4828,7 @@ fn issue_monitor_window_observation_carries_the_last_pane_output_time() {
     insert_test_pane_runtime(&mut runtime, &window_id);
     let observed = |runtime: &AppRuntime| {
         runtime
-            .issue_monitor_window_snapshot_for_tab("tab-1", "2026-09-22T12:40:00Z")
+            .scheduler_window_snapshot_for_tab("tab-1", "2026-09-22T12:40:00Z")
             .expect("snapshot")
             .windows
             .into_iter()
@@ -4862,7 +4862,7 @@ fn issue_4905_window_observation_carries_session_identity_for_hook_delivery() {
         .set_session_id("codex-1", Some("session-41".into())));
     let runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
     let snapshot = runtime
-        .issue_monitor_window_snapshot_for_tab("tab-1", "2026-10-15T00:00:01Z")
+        .scheduler_window_snapshot_for_tab("tab-1", "2026-10-15T00:00:01Z")
         .unwrap();
     let observed = serde_json::to_value(&snapshot.windows[0]).unwrap();
     assert_eq!(observed["session_id"], "session-41");
@@ -5077,13 +5077,13 @@ fn provider_usage_limit_exit_is_typed_as_a_quota_hold() {
         sample_active_agent_session("tab-1", &window_id),
     );
 
-    let failure = runtime.issue_monitor_failure_for_window(
+    let failure = runtime.scheduler_failure_for_window(
         &window_id,
         CODEX_USAGE_LIMIT_SCREEN,
         gwt_agent::SessionMode::Normal,
     );
 
-    let gwt::IssueMonitorFailure::ProviderUsageLimit {
+    let gwt::SchedulerFailure::ProviderUsageLimit {
         provider,
         resets_at,
         evidence,
@@ -5106,7 +5106,7 @@ fn provider_usage_limit_exit_is_typed_as_a_quota_hold() {
         Some("codex_usage_limit")
     );
 
-    let payload = AppRuntime::issue_monitor_agent_failed_payload_with_failure(
+    let payload = AppRuntime::scheduler_agent_failed_payload_with_failure(
         &window_id,
         CODEX_USAGE_LIMIT_SCREEN,
         Some(3510),
@@ -5147,13 +5147,13 @@ fn a_claude_usage_limit_exit_is_attributed_to_the_panes_own_agent() {
         .active_agent_sessions
         .insert(window_id.clone(), session);
 
-    let failure = runtime.issue_monitor_failure_for_window(
+    let failure = runtime.scheduler_failure_for_window(
         &window_id,
         &current_claude_usage_limit_screen(),
         gwt_agent::SessionMode::Normal,
     );
 
-    let gwt::IssueMonitorFailure::ProviderUsageLimit {
+    let gwt::SchedulerFailure::ProviderUsageLimit {
         provider,
         resets_at,
         ..
@@ -5527,7 +5527,7 @@ fn app_runtime_start_work_wizard_injects_hermes_launch_choices() {
 }
 
 #[test]
-fn app_runtime_issue_monitor_configure_profile_wizard_injects_hermes_launch_choices() {
+fn app_runtime_scheduler_configure_profile_wizard_injects_hermes_launch_choices() {
     let _env_lock = env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -5544,7 +5544,7 @@ fn app_runtime_issue_monitor_configure_profile_wizard_injects_hermes_launch_choi
 
     let events = runtime.handle_frontend_event(
         "client-1".to_string(),
-        FrontendEvent::IssueMonitorConfigureProfile,
+        FrontendEvent::SchedulerConfigureProfile,
     );
 
     let view = events
@@ -5556,5 +5556,5 @@ fn app_runtime_issue_monitor_configure_profile_wizard_injects_hermes_launch_choi
             _ => None,
         })
         .expect("launch wizard view");
-    assert_hermes_choices_injected(view, "open_issue_monitor_configure_profile_wizard_events");
+    assert_hermes_choices_injected(view, "open_scheduler_configure_profile_wizard_events");
 }
