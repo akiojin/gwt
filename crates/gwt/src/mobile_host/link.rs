@@ -616,6 +616,7 @@ impl Link {
         authority.revoke(device_id)?;
         authority.save(&path).map_err(DeviceUpdateError::Storage)?;
         drop(authority);
+        super::keep_back_words_of(device_id);
         self.release_device(device_id);
         Ok(())
     }
