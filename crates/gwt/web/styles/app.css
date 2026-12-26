@@ -2367,8 +2367,11 @@ body {
 .account-choice__mode:has(input:checked) { border-color: var(--color-accent); }
 .account-choice label input { flex: none; margin: 2px 0 0; accent-color: var(--color-accent); }
 .account-choice label > span:not([class]) { display: flex; flex: 1; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
+/* The reason goes under the name where both do not fit, so no name breaks inside a word. */
+.account-choice__row { display: flex; flex: 1; flex-wrap: wrap; gap: 0 var(--space-3); min-width: 0; }
+.account-choice__row > span:not([class]) { display: flex; flex: 1 1 16rem; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
 .account-choice b { color: var(--color-text-strong); font-weight: 600; }
-.account-choice label > span:not([class]) > span, .account-choice__reason { color: var(--color-text-muted); font-size: var(--type-xs); }
+.account-choice label span:not([class]) > span, .account-choice__reason { color: var(--color-text-muted); font-size: var(--type-xs); }
 .account-choice__list, .account-choice__used { margin: 0; padding: 0; list-style: none; }
 .account-choice__list { border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); }
 .account-choice__list > li + li { border-top: 1px solid var(--color-border); }
