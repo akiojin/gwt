@@ -72,18 +72,21 @@ const COPY = {
   newer: "New",
 };
 
-// Minimal `major.minor.patch` comparison (FR-015). Returns -1 / 0 / 1, or
-// null when either value is unparseable so the action stays disabled.
+// `major.minor.patch-rc.N` comparison (FR-015): a candidate comes before the
+// release it leads to. Returns -1 / 0 / 1, or null when either value is
+// unparseable so the action stays disabled.
 function compareVersions(a, b) {
   const parse = value => {
-    const parts = String(value ?? "").trim().replace(/^v/, "").split(".").slice(0, 3)
-      .map(part => Number.parseInt(part, 10));
-    return parts.length < 3 || parts.some(Number.isNaN) ? null : parts;
+    const [core, ...rest] = String(value ?? "").trim().replace(/^v/, "").split("-");
+    const parts = core.split(".").slice(0, 3).map(part => Number.parseInt(part, 10));
+    if (parts.length < 3) return null;
+    const candidate = rest.length ? Number.parseInt(rest.join("-").replace(/^\D*/, ""), 10) : Infinity;
+    return [...parts, candidate].some(Number.isNaN) ? null : [...parts, candidate];
   };
   const left = parse(a);
   const right = parse(b);
   if (!left || !right) return null;
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < left.length; i++) {
     if (left[i] !== right[i]) return left[i] < right[i] ? -1 : 1;
   }
   return 0;
