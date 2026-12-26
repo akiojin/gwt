@@ -147,6 +147,7 @@ pub mod spec_assignments;
 pub mod spec_tasks;
 pub mod spotlight;
 pub mod standing_instructions;
+pub mod start_note;
 pub mod start_work;
 pub mod system_settings;
 pub mod task_registration;

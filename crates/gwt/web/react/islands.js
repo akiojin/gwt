@@ -8722,10 +8722,39 @@ function Place({ place, actions }) {
     ] }) }, number)) })
   ] });
 }
+function StartNote({ note, number, actions }) {
+  const [draft, setDraft] = (0, import_useDraft.useDraft)(note.draft, (value) => actions.draft("start-note", value));
+  const text = draft ?? note.text, changed = text.trim() !== note.text;
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("details", { className: "issue-start-note", "data-start-note": "", open: Boolean(note.text || note.error || note.draft), children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("summary", { children: note.text ? "Note for the agent" : "Leave a note for the agent" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", { className: "issue-start-note__form", onSubmit: (event) => {
+      event.preventDefault();
+      actions.saveStartNote();
+    }, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+        "textarea",
+        {
+          rows: 2,
+          maxLength: 2e3,
+          value: text,
+          "data-issue-draft": `start-note:${number}`,
+          "aria-label": `Note for the agent that starts on task #${number}`,
+          placeholder: "For example: keep the keyboard shortcut as it is.",
+          disabled: !note.read || note.saving,
+          onChange: (event) => setDraft(event.target.value)
+        }
+      ),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "issue-body-form__note", children: "The agent gets it when it starts on this task from this computer. It is not posted on GitHub." }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CompactButton, { type: "submit", action: "save-start-note", primary: true, disabled: !note.read || note.saving || !changed, children: note.saving ? "Saving…" : changed || !note.text ? "Save note" : "Saved" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(EditError, { error: note.error })
+    ] })
+  ] });
+}
 function Issue({ view, actions }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Header, { view, actions }),
     view.place && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Place, { place: view.place, actions }),
+    view.startNote && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(StartNote, { note: view.startNote, number: view.number, actions }),
     view.failure && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("section", { className: "issue-detail-failure", "aria-label": `Task #${view.number} failure`, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Facts, { facts: view.failure }) }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Progress, { label: "Acceptance criteria", ...view.acceptance }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Body, { view, actions })
@@ -8825,8 +8854,8 @@ function Row({ row, actions }) {
             type: "button",
             className: "icon-button workspace-overview-row-action",
             "data-action": "launch-workspace-row",
-            title: "Launch Agent",
-            "aria-label": `Launch Agent on ${row.branch}`,
+            title: "Start an agent",
+            "aria-label": `Start an agent on ${row.branch}`,
             onClick: (event) => {
               event.stopPropagation();
               actions.launch(row.branch);
@@ -8839,8 +8868,8 @@ function Row({ row, actions }) {
   );
 }
 function List({ view, actions }) {
-  if (!view.total) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Empty, { children: "No Workspaces" });
-  const none = view.ready ? void 0 : "No cleanup-ready Workspaces";
+  if (!view.total) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Empty, { children: "No work without a task" });
+  const none = view.ready ? void 0 : "Nothing here can be cleaned up now";
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "workspace-overview-bulk-cleanup", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
       "button",
@@ -8852,18 +8881,18 @@ function List({ view, actions }) {
         title: none,
         "aria-label": none,
         onClick: actions.cleanUpReady,
-        children: `Clean Up Ready (${view.ready})`
+        children: `Clean up what is finished (${view.ready})`
       }
     ) }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "workspace-overview-list", role: "listbox", "aria-label": "Workspaces", children: view.rows.length ? view.rows.map((row) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Row, { row, actions }, row.id)) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Empty, { children: "No Workspaces in this filter" }) })
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "workspace-overview-list", role: "listbox", "aria-label": "Work without a task", children: view.rows.length ? view.rows.map((row) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Row, { row, actions }, row.id)) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Empty, { children: "Nothing in this filter" }) })
   ] });
 }
 const UnassignedAgents = ({ agents }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "workspace-agent-queue", "data-role": "unassigned-agents", children: [
-  /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "workspace-overview-section-label", children: "Unassigned Agents" }),
+  /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "workspace-overview-section-label", children: "Agents without a task or branch" }),
   agents.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "workspace-overview-agent-list", children: agents.map((agent, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("article", { className: "workspace-overview-agent-row", "data-status": agent.status, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "workspace-overview-agent-name", children: agent.name }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "workspace-overview-agent-meta", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Meta, { values: agent.meta }) })
-  ] }, index)) }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Empty, { children: "No Unassigned Agents" })
+  ] }, index)) }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Empty, { children: "None" })
 ] });
 const Section = ({ title, name, className = "", children, ...section }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: `workspace-detail-section${className}`, "data-section": name, ...section, children: [
   /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { className: "workspace-detail-section-title", children: title }),
@@ -8980,11 +9009,11 @@ function Work({ work, actions }) {
       agent.name ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "workspace-detail-work-heading", children: agent.name }, `${index}:name`) : null,
       agent.session ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Session, { session: agent.session, actions }, index) : null
     ]),
-    sessions ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Empty, { className: " workspace-detail-session-guidance", children: "No previous session to open. Continue work can start a new one." })
+    sessions ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Empty, { className: " workspace-detail-session-guidance", children: 'No previous session to open. "Continue work" starts a new one.' })
   ] });
 }
 function Works({ works, more, actions }) {
-  if (!works.length) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Empty, { children: "No Work yet" });
+  if (!works.length) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Empty, { children: "No agent has worked here yet" });
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "workspace-detail-work-list", children: works.map((work, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Work, { work, actions }, work.id || index)) }),
     more ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "workspace-detail-more-sessions workspace-overview-empty", children: `+${more} more sessions` }) : null
@@ -9013,20 +9042,19 @@ function Detail({ detail, actions }) {
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { className: "workspace-detail-title", children: detail.purpose || /* @__PURE__ */ (0, import_jsx_runtime.jsx)(BranchName, { name: detail.place }) }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "workspace-detail-subtitle", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Meta, { values: detail.subtitle }) })
     ] }) }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Section, { title: "Progress Summary", children: detail.progress ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Text, { children: detail.progress }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Empty, { children: "No progress summary yet" }) }),
-    detail.hooks ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Hooks, { hooks: detail.hooks }) : null,
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Section, { title: "Current State", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Section, { title: "Work", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Works, { works: detail.works, more: detail.moreSessions, actions }) }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Section, { title: "Where it stands", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Facts, { rows: state.rows }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Text, { children: detail.progress }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Text, { children: state.latest }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Text, { className: " is-warning", children: state.blocked }),
-      state.rows.length || state.latest || state.blocked ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Empty, { children: "No current state" })
+      state.rows.length || detail.progress || state.latest || state.blocked ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Empty, { children: "Nothing is told about it yet" })
     ] }),
-    detail.execution ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Execution, { execution: detail.execution }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Section, { title: "Branch", name: "branch-context", children: detail.branch ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Facts, { rows: [{ label: "Branch", value: detail.branch }] }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", "data-action": "launch-workspace", onClick: () => actions.launch(detail.branch), children: "Launch Agent" })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", "data-action": "launch-workspace", onClick: () => actions.launch(detail.branch), children: "Start an agent" })
     ] }) : null }),
-    worktree ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Section, { title: "Worktree", name: "worktree-context", children: [
+    worktree ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Section, { title: "Folder", name: "worktree-context", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Facts, { rows: worktree.path ? [{ label: "Path", value: worktree.path }] : [] }),
       worktree.cleanup ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
         "button",
@@ -9038,30 +9066,30 @@ function Detail({ detail, actions }) {
           title: worktree.cleanup.blocked || void 0,
           "aria-label": worktree.cleanup.blocked || void 0,
           onClick: () => actions.cleanUp(detail.id),
-          children: "Clean Up"
+          children: "Clean up"
         }
       ) : null
     ] }) : null,
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Section, { title: "Agents & Sessions", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Works, { works: detail.works, more: detail.moreSessions, actions }) }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Section, { title: "Linked Work", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Facts, { rows: linked.owner ? [{ label: "Owner", value: linked.owner }] : [], children: [
-        linked.pr ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: "PR" }),
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dd", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PullRequest, { pr: linked.pr }) })
-        ] }) : null,
-        linked.prState ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: "PR state" }),
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dd", { children: linked.prState })
-        ] }) : null
+    linked.owner || linked.pr || linked.prState ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Section, { title: "Linked to", children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Facts, { rows: linked.owner ? [{ label: "Owner", value: linked.owner }] : [], children: [
+      linked.pr ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: "PR" }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dd", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PullRequest, { pr: linked.pr }) })
+      ] }) : null,
+      linked.prState ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: "PR state" }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dd", { children: linked.prState })
+      ] }) : null
+    ] }) }) : null,
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("details", { className: "workspace-linked-diagnostics", "data-section": "records", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("summary", { className: "workspace-linked-diagnostics-summary", children: detail.recordsNeedLook ? "gwt's records of this work · something needs a look" : "gwt's records of this work" }),
+      detail.execution ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Execution, { execution: detail.execution }) : null,
+      detail.hooks ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Hooks, { hooks: detail.hooks }) : null,
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Section, { title: "History", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Facts, { rows: detail.lifecycle }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Events, { events: detail.events, limit: detail.eventsShown })
       ] }),
-      linked.refs.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(BoardRefs, { refs: linked.refs, focus: actions.focusLogMessage }) : null,
-      linked.owner || linked.pr || linked.prState || linked.refs.length ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Empty, { children: "No linked work" })
-    ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Section, { title: "Lifecycle", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Facts, { rows: detail.lifecycle }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Events, { events: detail.events, limit: detail.eventsShown })
-    ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Section, { title: "Context", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Facts, { rows: detail.purpose ? [{ label: "Purpose", value: detail.purpose }] : [] }) })
+      linked.refs.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(BoardRefs, { refs: linked.refs, focus: actions.focusLogMessage }) : null
+    ] })
   ] });
 }
 function IssueOther({ store, actions }) {
@@ -9079,13 +9107,13 @@ function IssueOther({ store, actions }) {
     (0, import_scroll.scrollToNearest)(row);
   };
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("details", { className: "issue-other-group workspace-overview-root", onKeyDown, children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("summary", { className: "issue-other-summary", children: `Other (${view.rows.length})` }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("summary", { className: "issue-other-summary", children: `Work without a task (${view.rows.length})` }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "workspace-overview-shell", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { ref: list, className: "workspace-overview-list-pane", "aria-label": "Other workspaces", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { ref: list, className: "workspace-overview-list-pane", "aria-label": "List of work without a task", children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)(List, { view, actions }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)(UnassignedAgents, { agents: view.agents })
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("section", { className: "workspace-overview-detail-pane", "aria-label": "Other work detail", children: view.detail ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Detail, { detail: view.detail, actions }, view.detail.id) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Empty, { children: "No Workspace selected" }) })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("section", { className: "workspace-overview-detail-pane", "aria-label": "The selected work", children: view.detail ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Detail, { detail: view.detail, actions }, view.detail.id) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Empty, { children: "Select a piece of work" }) })
     ] })
   ] });
 }
@@ -13790,6 +13818,7 @@ var import_react_dom = require("react-dom");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
 var import_createFocusTrap = require("src/hosts/createFocusTrap.js");
 var import_focus = require("src/hosts/focus.js");
+var import_TaskMark = require("src/components/TaskMark.jsx");
 const selectView = (state) => state;
 const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
 const COPY = {
@@ -13799,15 +13828,15 @@ const COPY = {
   gone: "This theme is not open any more.",
   retry: "Try again",
   truncated: "This repository has more open issues than one read covers. Only themes among the most recently updated issues are listed.",
-  progress: (total, completed) => `${plural(total, "issue")} under it · ${completed} completed`,
+  progress: (total, completed) => `${plural(total, "task")} under it · ${completed} completed`,
   back: "Tasks",
-  kind: (total) => `Theme · ${plural(total, "issue")} under it`,
+  kind: (total) => `Theme · ${plural(total, "task")} under it`,
   github: (number) => `This theme is a GitHub Issue: #${number}`,
   openGithub: "Open on GitHub",
   about: "About this theme",
   edit: "Edit description and conditions",
   doneWhen: "Done when",
-  doneWhenDefault: "Every issue under it is completed.",
+  doneWhenDefault: "Every task under it is completed.",
   evidence: (text) => `Shown by: ${text}`,
   purposeField: "What this theme is for",
   doneWhenField: "Done when (one condition per line)",
@@ -13825,9 +13854,9 @@ const COPY = {
   openConversation: "Show in conversation",
   noSummary: "This theme has no description.",
   progressTitle: "Progress",
-  issues: "Issues under this theme",
-  issuesPartial: (shown, total) => `Showing the first ${shown} of ${total} issues. Open the theme on GitHub to see the rest.`,
-  noIssues: "No issues sit under this theme yet. The PM adds them as the work is planned.",
+  issues: "Tasks under this theme",
+  issuesPartial: (shown, total) => `Showing the first ${shown} of ${total} tasks. Open the theme on GitHub to see the rest.`,
+  noIssues: "No tasks sit under this theme yet. The PM adds them as the work is planned.",
   issueOpen: "Open",
   issueCompleted: "Completed",
   otherRepository: "In another repository — opens on GitHub",
@@ -13850,11 +13879,11 @@ const COPY = {
   unfinishedConfirm: "Put it back",
   unfinishedSending: "Putting it back…",
   deleteTitle: "Delete this theme",
-  deleteLead: "Deleting is the only way to correct a theme that was recorded by mistake. It closes the theme's GitHub Issue and keeps the issues under it. Themes cannot be merged. To move an issue to another theme, tell the Project Manager.",
+  deleteLead: "Deleting is the only way to correct a theme that was recorded by mistake. It closes the theme's GitHub Issue and keeps the tasks under it. Themes cannot be merged. To move a task to another theme, tell the Project Manager.",
   deleteButton: "Delete theme",
   dialogTitle: "Delete this theme?",
   dialogBody: (title, number) => `"${title}" leaves the Tasks screen: GitHub Issue #${number} is closed on GitHub as not planned.`,
-  dialogImpact: (total) => `${total === 1 ? "The 1 issue" : `The ${total} issues`} under it ${total === 1 ? "stays as it is" : "stay as they are"}.`,
+  dialogImpact: (total) => `${total === 1 ? "The 1 task" : `The ${total} tasks`} under it ${total === 1 ? "stays as it is" : "stay as they are"}.`,
   dialogUndo: "Nothing is erased. Reopen the Issue on GitHub to bring the theme back.",
   deleting: "Deleting…",
   cancel: "Cancel"
@@ -13987,12 +14016,15 @@ function ThemeDetail({ view, theme, actions, headingRef }) {
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "project-themes__group", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: COPY.issues }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "project-themes__list", "data-theme-issues": true, children: theme.issues.map((issue) => {
+        const now = issue.completed ? null : view.states[issue.number];
         const text = /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+          now ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TaskMark.TaskMark, { state: now.mark }) : null,
           /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "project-themes__row-text", children: [
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "project-themes__row-title", children: `${issue.title} (#${issue.number})` }),
-            issue.inRepository ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "project-themes__meta", children: COPY.otherRepository })
+            issue.inRepository ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "project-themes__meta", children: COPY.otherRepository }),
+            now?.reason ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "project-themes__meta", "data-theme-issue-reason": true, "data-failed": now.failed || void 0, children: now.reason }) : null
           ] }),
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "project-themes__badge", "data-status": issue.completed ? "completed" : "open", children: issue.completed ? COPY.issueCompleted : COPY.issueOpen }),
+          now ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "task-row__state", title: now.help, children: now.state }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "project-themes__badge", "data-status": issue.completed ? "completed" : "open", children: issue.completed ? COPY.issueCompleted : COPY.issueOpen }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "project-themes__chevron", "aria-hidden": "true", children: "›" })
         ] });
         return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: issue.inRepository ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "project-themes__row", "data-theme-issue": issue.number, onClick: () => actions.openIssue(issue.number), children: text }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { className: "project-themes__row", "data-theme-issue": issue.number, href: issue.url, target: "_blank", rel: "noopener noreferrer", children: text }) }, issue.url || issue.number);

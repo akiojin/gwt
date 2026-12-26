@@ -35,7 +35,7 @@ async function boot(page: Page, preset = "issue") {
   await expect(page.locator(".issue-bridge-root")).toBeVisible();
   await expect(page.locator("html")).toHaveAttribute("data-theme",
     test.info().project.name.includes("light") ? "light" : "dark");
-  await expect(page.locator(".issue-other-summary")).toHaveText("Other (2)");
+  await expect(page.locator(".issue-other-summary")).toHaveText("Work without a task (2)");
 }
 
 const row = (page: Page, id: string) => page.locator(
@@ -51,6 +51,7 @@ test("Work detail preserves all six managed hook states and pending metadata", a
   await boot(page);
   await page.locator(".issue-other-summary").click();
   await row(page, "other-paused").click();
+  await page.locator('.workspace-overview-detail-pane details[data-section="records"] > summary').click();
   const section = page.locator('.workspace-overview-detail-pane [data-section="managed-hooks"]');
   await expect(section).toHaveCount(0);
   for (const [status, label] of [
@@ -108,7 +109,7 @@ test("Work projection snapshots and patches update Other while retaining session
   await expect(row(page, "other-paused").locator(".workspace-attention-reason")).toHaveText("Await token");
   const linkedReason = page.locator('.knowledge-row[data-issue-number="4556"] [data-key="reason"]');
   await expect(linkedReason).toHaveText("Await token");
-  const attention = "Workspaces needing attention 2\nLinked issue: Await token\nIndependent work: Await token";
+  const attention = "Work needing attention 2\nLinked issue: Await token\nIndependent work: Await token";
   await expect(blockCell).toHaveAttribute("title", attention);
   // The agent aggregate is unchanged: a new reason must still reach the strip.
   await page.evaluate(() => {
@@ -136,7 +137,7 @@ test("Work projection snapshots and patches update Other while retaining session
   await expect(row(page, "other-paused")).toHaveAttribute("data-attention", "paused");
   await expect(row(page, "other-paused").locator(".workspace-attention-reason")).toHaveCount(0);
   await expect(linkedReason).toHaveCount(0);
-  await expect(blockCell).toHaveAttribute("title", "Workspaces needing attention 0");
+  await expect(blockCell).toHaveAttribute("title", "Work needing attention 0");
   await expect(other.locator('[data-action="resume-session"]')).toBeVisible();
   await page.evaluate(() => {
     const fixture = window as any;
@@ -396,6 +397,17 @@ test("Other holds only work without a task, and steps aside for a search", async
   await expect(row(page, "remote-start:feature/remote")).toBeVisible();
   await expect(row(page, "remote-start:feature/linked")).toHaveCount(0);
   await page.screenshot({ path: test.info().outputPath("issue-other.png") });
+  // What can be done with the work is on top; gwt's own records stay folded.
+  const detail = page.locator(".workspace-overview-detail-pane");
+  await expect(detail.locator('[data-action="continue-work"]')).toBeVisible();
+  await expect(detail.locator('details[data-section="records"]')).not.toHaveAttribute("open");
+  await expect(other).not.toContainText(/Workspace|Launch Agent/);
+  for (const [width, height] of [[1440, 900], [390, 844]]) {
+    await page.setViewportSize({ width, height });
+    await detail.locator('[data-action="continue-work"]').scrollIntoViewIfNeeded();
+    await page.screenshot({ path: test.info().outputPath(`work-without-task-${width}.png`) });
+  }
+  await page.setViewportSize({ width: 1600, height: 1100 });
 
   // A search looks at the tasks, so work without one steps aside until it is cleared.
   await page.locator(".knowledge-search").fill("no matching issue");
@@ -456,7 +468,7 @@ test("Remote branch snapshots replace Other rows and preserve branch launch", as
   await expect(row(page, "remote-start:feature/remote")).toHaveCount(0);
   await expect(row(page, "remote-start:feature/other")).toHaveCount(0);
   await expect(row(page, "remote-start:feature/linked")).toHaveCount(0);
-  await expect(page.locator(".issue-other-summary")).toHaveText("Other (2)");
+  await expect(page.locator(".issue-other-summary")).toHaveText("Work without a task (2)");
   const replacement = row(page, "remote-start:feature/replacement");
   await expect(replacement).toHaveCount(1);
   await expect(replacement.locator(".workspace-overview-remote")).toHaveText("Remote");
@@ -470,7 +482,7 @@ test("Remote branch snapshots replace Other rows and preserve branch launch", as
   await emitBranches("tab-other::issue-1", []);
   await expect(replacement).toHaveCount(0);
   await expect(row(page, "other-paused")).toBeVisible();
-  await expect(page.locator(".issue-other-summary")).toHaveText("Other (1)");
+  await expect(page.locator(".issue-other-summary")).toHaveText("Work without a task (1)");
 });
 
 test("Other keeps branch launch, conversation resume and backend-approved cleanup reachable", async ({ page }) => {

@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { createFocusTrap } from "../hosts/createFocusTrap.js";
 import { focusElement } from "../hosts/focus.js";
+import { TaskMark } from "../components/TaskMark.jsx";
 
 // One theme of a project (Issue #7643, SPEC #7007 T-025), opened from the
 // Tasks screen, which lists the themes. The store carries the view the host
@@ -19,15 +20,15 @@ const COPY = {
   gone: "This theme is not open any more.",
   retry: "Try again",
   truncated: "This repository has more open issues than one read covers. Only themes among the most recently updated issues are listed.",
-  progress: (total, completed) => `${plural(total, "issue")} under it · ${completed} completed`,
+  progress: (total, completed) => `${plural(total, "task")} under it · ${completed} completed`,
   back: "Tasks",
-  kind: total => `Theme · ${plural(total, "issue")} under it`,
+  kind: total => `Theme · ${plural(total, "task")} under it`,
   github: number => `This theme is a GitHub Issue: #${number}`,
   openGithub: "Open on GitHub",
   about: "About this theme",
   edit: "Edit description and conditions",
   doneWhen: "Done when",
-  doneWhenDefault: "Every issue under it is completed.",
+  doneWhenDefault: "Every task under it is completed.",
   evidence: text => `Shown by: ${text}`,
   purposeField: "What this theme is for",
   doneWhenField: "Done when (one condition per line)",
@@ -45,9 +46,9 @@ const COPY = {
   openConversation: "Show in conversation",
   noSummary: "This theme has no description.",
   progressTitle: "Progress",
-  issues: "Issues under this theme",
-  issuesPartial: (shown, total) => `Showing the first ${shown} of ${total} issues. Open the theme on GitHub to see the rest.`,
-  noIssues: "No issues sit under this theme yet. The PM adds them as the work is planned.",
+  issues: "Tasks under this theme",
+  issuesPartial: (shown, total) => `Showing the first ${shown} of ${total} tasks. Open the theme on GitHub to see the rest.`,
+  noIssues: "No tasks sit under this theme yet. The PM adds them as the work is planned.",
   issueOpen: "Open",
   issueCompleted: "Completed",
   otherRepository: "In another repository — opens on GitHub",
@@ -70,11 +71,11 @@ const COPY = {
   unfinishedConfirm: "Put it back",
   unfinishedSending: "Putting it back…",
   deleteTitle: "Delete this theme",
-  deleteLead: "Deleting is the only way to correct a theme that was recorded by mistake. It closes the theme's GitHub Issue and keeps the issues under it. Themes cannot be merged. To move an issue to another theme, tell the Project Manager.",
+  deleteLead: "Deleting is the only way to correct a theme that was recorded by mistake. It closes the theme's GitHub Issue and keeps the tasks under it. Themes cannot be merged. To move a task to another theme, tell the Project Manager.",
   deleteButton: "Delete theme",
   dialogTitle: "Delete this theme?",
   dialogBody: (title, number) => `"${title}" leaves the Tasks screen: GitHub Issue #${number} is closed on GitHub as not planned.`,
-  dialogImpact: total => `${total === 1 ? "The 1 issue" : `The ${total} issues`} under it ${total === 1 ? "stays as it is" : "stay as they are"}.`,
+  dialogImpact: total => `${total === 1 ? "The 1 task" : `The ${total} tasks`} under it ${total === 1 ? "stays as it is" : "stay as they are"}.`,
   dialogUndo: "Nothing is erased. Reopen the Issue on GitHub to bring the theme back.",
   deleting: "Deleting…",
   cancel: "Cancel",
@@ -234,15 +235,21 @@ function ThemeDetail({ view, theme, actions, headingRef }) {
         <h2>{COPY.issues}</h2>
         <ul className="project-themes__list" data-theme-issues>
           {theme.issues.map(issue => {
+            const now = issue.completed ? null : view.states[issue.number];
             const text = (
               <>
+                {now ? <TaskMark state={now.mark} /> : null}
                 <span className="project-themes__row-text">
                   <span className="project-themes__row-title">{`${issue.title} (#${issue.number})`}</span>
                   {issue.inRepository ? null : <span className="project-themes__meta">{COPY.otherRepository}</span>}
+                  {now?.reason ? <span className="project-themes__meta" data-theme-issue-reason data-failed={now.failed || undefined}>{now.reason}</span> : null}
                 </span>
-                <span className="project-themes__badge" data-status={issue.completed ? "completed" : "open"}>
-                  {issue.completed ? COPY.issueCompleted : COPY.issueOpen}
-                </span>
+                {/* The same words as the task's row on the Tasks screen. */}
+                {now ? <span className="task-row__state" title={now.help}>{now.state}</span> : (
+                  <span className="project-themes__badge" data-status={issue.completed ? "completed" : "open"}>
+                    {issue.completed ? COPY.issueCompleted : COPY.issueOpen}
+                  </span>
+                )}
                 <span className="project-themes__chevron" aria-hidden="true">›</span>
               </>
             );

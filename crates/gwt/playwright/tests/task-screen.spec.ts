@@ -216,6 +216,11 @@ for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 
       const held = screen.getByRole("alert").filter({ hasText: "Waiting for you" });
       await expect(held).toContainText("The tool ended with code 1.");
       await expect(waits.or(stuck)).toHaveCount(0);
+      // What is left of it, and that no other task waits for it.
+      await page.evaluate(() => (window as any).__taskScreenEmit({ kind: "active_work_projection", projection: { id: "p", active_works: [{ id: "w1", title: "work/8231", status_category: "idle", status_text: "",
+        branch: "work/issue-8231", worktree_path: "/fixture/work/issue-8231", pr_number: 8240, agents: [{ session_id: "session-mika" }], works: [] }] } }));
+      await expect(held).toContainText("The branch work/issue-8231, its folder, PR #8240 and the conversation.");
+      await expect(held).toContainText("None waits for this one.");
       await photo(page, info, "task-given-up");
       expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
       await held.getByRole("button", { name: "Put it back in the queue" }).click();

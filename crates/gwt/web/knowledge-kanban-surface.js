@@ -7,7 +7,8 @@ import { createDetachedIslandContainer, createIslandContainer, focusElement, mou
 import { createFinishedWork, finishedView, resultsView } from "./finished-work.js";
 import { givenUp, startWaitLabel, startWaitsOf, stuckView, unheardView, waitsForAnswer } from "./monitor-issues.js";
 import { decisionWaitsView } from "./project-page-metadata.js";
-import { TASK_GROUPS, looseWork, otherNameNotes, runNote, selectionView, tasksView } from "./tasks-view.js";
+import { createStartNotes } from "./start-notes.js";
+import { TASK_GROUPS, looseWork, otherNameNotes, runNote, selectionView, taskState, tasksView } from "./tasks-view.js";
 import { monitorDiagnostic } from "./agent-completion-notifications.js";
 // The Issues window: its cached entries, search and detail requests, the
 // scheduler controls, and what the window shows. It is drawn by IssueWindow.jsx.
@@ -766,6 +767,7 @@ export function createKnowledgeKanbanSurface({
   loadIssueThemes = () => {},
   reloadIssueThemes = () => {},
   taskAddedModel = createUiStateStore({ reply: {} }),
+  startNoteModel,
   // The project's themes as `project-themes.js` derived them.
   issueThemes = () => ({ themes: [], truncated: false, completedToday: null }),
   finishedWork = createFinishedWork({ send: () => {} }),
@@ -2088,6 +2090,7 @@ export function createKnowledgeKanbanSurface({
       // reconnect restarts a degraded still-open window/query at 5 seconds.
       function handleKnowledgeTransportChange(online, recoverSnapshots = false) {
         const disconnected = knowledgeTransportOnline && !online;
+        if (disconnected) startNotes.disconnected();
         knowledgeTransportOnline = online;
         // The answer went to the lost connection. gwt finds a task it already
         // added by its words, so the same button is the way on.
@@ -2751,6 +2754,16 @@ export function createKnowledgeKanbanSurface({
         else state.issueDrafts.set(`${field}:${number}`, value);
       }
 
+      // The note for the agent, kept on this computer. Its draft goes once it
+      // was kept, and stays when that was refused.
+      const startNotes = createStartNotes({ send, repliesModel: startNoteModel, onChange({ number, saved }) {
+        for (const [windowId, state] of knowledgeBridgeStateMap) {
+          if (state.selectedNumber !== number || !state.drawing) continue;
+          if (saved) setIssueDraft(state, "start-note", number, undefined);
+          renderKnowledgeDetailOnly(windowId, state);
+        }
+      } });
+
       function submitIssueEdit(windowId, state, number, field, change, stopWindows = []) {
         state.issueEdit = { number, field, change, stopWindows, error: "" };
         dispatchKnowledgeDetailRequest(windowId, "issue", number, { issueChange: change });
@@ -3046,6 +3059,8 @@ export function createKnowledgeKanbanSurface({
           number,
           ...issueDetailHeaderView(context, detail, at),
           place: open ? issuePlaceView(windowId, context) : null,
+          startNote: detail.state?.toLowerCase() === "open" && ["queued", "backlog"].includes(issueListGroupForEntry(entry, windowId))
+            ? { ...startNotes.view(number), draft: issueDraft(state, "start-note", number) } : null,
           failure: issueDetailFailure(entry, context.work, context.localLive),
           acceptance: { items: criteria, done: criteria.filter(item => item.done).length, total: criteria.length },
           ...issueDetailBodyView(context, detail, at),
@@ -3108,6 +3123,10 @@ export function createKnowledgeKanbanSurface({
             if (!body.trim() || issueEditPending(state(), number())) return;
             if (body.trimEnd() === previous.replace(/\r\n/g, "\n").trimEnd()) cancel("body");
             else submit("body", { kind: "body", body, previous });
+          },
+          saveStartNote() {
+            const text = draftOf("start-note");
+            if (text !== undefined) startNotes.save(number(), text.trim());
           },
           postComment() {
             const body = String(draftOf("comment") || "").trim();
@@ -4064,8 +4083,18 @@ export function createKnowledgeKanbanSurface({
       const isFinished = number => [...knowledgeBridgeStateMap.values()].some(state => state.kind === "issue"
         && (state.baseEntries || state.entries || []).some(entry => entry.number === number && issueQueueColumn(entry) === "done"));
 
+      // What the list says of each of these tasks, for the theme that holds them.
+      function taskStates(numbers) {
+        const [windowId, state] = [...knowledgeBridgeStateMap].find(([, candidate]) => candidate.kind === "issue") ?? [];
+        if (!state) return {};
+        const windows = issueProjectWindows(windowId), wanted = new Set(numbers);
+        return Object.fromEntries(filteredIssueEntries({ entries: state.baseEntries || state.entries, query: "" })
+          .filter(entry => wanted.has(entry.number)).map(entry => [entry.number, taskState(issueTask(entry, windows))]));
+      }
+
       return {
         isFinished,
+        taskStates,
         schedulerModel,
         knowledgeBridgeStateMap,
         issueContextForNumber,
