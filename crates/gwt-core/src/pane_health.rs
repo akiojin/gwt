@@ -86,6 +86,10 @@ pub fn tail_signal(tail: &str) -> TailSignal {
     TailSignal::None
 }
 
+/// A child that started this soon after its agent is part of the agent. It says
+/// nothing about work, and callers leave it out of `processes`.
+pub const STANDING_CHILD_SECS: u64 = 30;
+
 /// A missing census is uncertainty, never evidence that a pane has no children.
 pub fn classify(state: PaneState, tail: TailSignal, processes: Option<&[LiveProcess]>) -> Health {
     use Classification::*;
