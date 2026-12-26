@@ -2,7 +2,9 @@
 //! (Issue #8083); every run is audited, reported and, when lasting, left as a
 //! keep-or-undo Decide card. Caller-supplied approval booleans never authorize.
 use super::{CliEnv, CliParseError};
-use gwt_core::pm_authorization::{self as authority, Authorization, OperationIntent};
+use gwt_core::pm_authorization::{
+    self as authority, Authorization, ConfirmedAuthorization, OperationIntent,
+};
 use gwt_github::SpecOpsError;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -402,6 +404,69 @@ fn reviewed_auto_merge_pr<E: CliEnv>(env: &mut E, p: &AutoMergeInput) -> io::Res
     )
 }
 
+/// Start copying Board posts to the repository's Discussions, once the user
+/// approved it on a card. No other authority replaces that.
+fn allow_board_copy<E: CliEnv>(
+    env: &mut E,
+    repo: &Path,
+    intent: &OperationIntent,
+    authorization: &Authorization,
+) -> io::Result<Value> {
+    let denied = |message: &str| io::Error::new(io::ErrorKind::PermissionDenied, message);
+    if authorization.instruction_id.is_some() || authorization.approval_id.is_some() {
+        return Err(denied(
+            "board.config.set runs only after the user approves its card; call it without instruction_id and approval_id",
+        ));
+    }
+    let caller = super::pm::ambient_session_id()
+        .ok_or_else(|| denied("board.config.set requires the project's registered PM"))?;
+    let p: BindingInput = decode(&intent.params)?;
+    let (owner, name) = env.github_repository()?;
+    let before = board_snapshot(&read_board(repo)?);
+    let category = p.category.clone().unwrap_or_else(|| "General".into());
+    let outcome = authority::authorize_confirmed(repo, intent, &caller, before.clone(), || {
+        (
+            format!(
+                "Copy this project's decisions, blockers and handoffs to GitHub Discussions.\n\n\
+                 - Repository: {owner}/{name}\n- Category: {category}\n\n\
+                 Everybody who can open the repository can read them. If it is public, that is everybody on the internet. What is copied stays on GitHub."
+            ),
+            "gwt copies nothing until you approve this.".into(),
+        )
+    })?;
+    let answer = |status: &str, id: String, message: &str| {
+        Ok(json!({"status":status,"decision_id":id,"message":message}))
+    };
+    let attempt = match outcome {
+        ConfirmedAuthorization::Granted(attempt) => *attempt,
+        ConfirmedAuthorization::Waiting(id) => {
+            return answer("confirmation_required", id, "Nothing changed. The user has a Decide card; call this again with the same params after they approve it.");
+        }
+        ConfirmedAuthorization::Declined(id) => {
+            return answer("declined", id, "Nothing changed. The user did not approve this; do not ask again unless they bring it up.");
+        }
+    };
+    let result = bind_board(repo, owner, name, p.github_discussion, p.category).and_then(|after| {
+        let binding = read_board(repo)?
+            .github_discussion
+            .ok_or_else(|| io::Error::other("the Board binding was not saved"))?;
+        crate::board_discussion_sync::allow(repo, &binding)?;
+        Ok(after)
+    });
+    match result {
+        Ok(after) => {
+            attempt.finish(repo, true, after.clone())?;
+            Ok(
+                json!({"attempt_id":attempt.id,"before":before,"after":after,"audit_path":authority::audit_path(repo)}),
+            )
+        }
+        Err(error) => {
+            attempt.finish(repo, false, json!({"error":error.to_string()}))?;
+            Err(error)
+        }
+    }
+}
+
 fn execute<E: CliEnv>(
     env: &mut E,
     repo: &Path,
@@ -421,6 +486,9 @@ fn execute<E: CliEnv>(
     }
     if intent.operation == "project.execution.choose" {
         return super::project_execution_policy::choose(repo, intent, authorization);
+    }
+    if intent.operation == authority::BOARD_COPY {
+        return allow_board_copy(env, repo, intent, authorization);
     }
     // Read-only preflight precedes one-off consumption. No request may select
     // another repository; production env verifies the project's origin identity.
@@ -445,7 +513,7 @@ fn execute<E: CliEnv>(
         | "repository.branch_protection.update" => {
             env.pm_settings_snapshot(&intent.operation, &intent.params)?
         }
-        "discussion.create" | "board.config.set" => board_snapshot(&read_board(repo)?),
+        "discussion.create" => board_snapshot(&read_board(repo)?),
         _ => unreachable!(),
     };
     if intent.operation == "pr.auto_merge.enable" {
@@ -465,11 +533,6 @@ fn execute<E: CliEnv>(
             crate::update_settings::set(Some(p.auto_apply_updates))?;
             serde_json::to_value(crate::update_settings::status(repo)?).map_err(io::Error::other)
         }
-        "board.config.set" => {
-            let p: BindingInput = decode(&intent.params)?;
-            let (owner, name) = coordinates.clone().expect("repo preflight");
-            bind_board(repo, owner, name, p.github_discussion, p.category)
-        }
         "discussion.create" => {
             let p: DiscussionInput = decode(&intent.params)?;
             let discussion = env.create_github_discussion(&p.category, &p.title, &p.body)?;
@@ -478,7 +541,8 @@ fn execute<E: CliEnv>(
             let binding = if p.sync_board {
                 let (owner, name) = coordinates.clone().expect("repo preflight");
                 match bind_board(repo, owner, name, discussion.number, Some(p.category)) {
-                    Ok(binding) => json!({"status":"bound","binding":binding}),
+                    Ok(binding) => json!({"status":"bound","binding":binding,
+                        "copying":"Starts only after the user approves board.config.set."}),
                     Err(error) => {
                         json!({"status":"failed","reason":error.to_string(),"recovery_operation":"board.config.set","github_discussion":discussion.number})
                     }
@@ -934,6 +998,7 @@ mod tests {
 
     #[test]
     fn board_topics_can_be_enabled_with_category_without_creating_a_discussion() {
+        use gwt_core::decision_queue::{self as queue, AnsweredBy};
         let home = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(home.path());
         let _env_lock = crate::env_test_lock()
@@ -942,34 +1007,51 @@ mod tests {
         let repo = home.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         let _session = registered_pm(&repo);
-        let mut env = crate::cli::TestEnv::new(repo.clone());
-        let intent = OperationIntent {
-            operation: "board.config.set".into(),
-            params: json!({"category":"Announcements"}),
+        let work = gwt_core::paths::gwt_repo_local_work_dir(&repo);
+        let binding =
+            || gwt_config::ProjectBoardConfig::load_from_work_dir(&work).github_discussion;
+        let call = |params: Value| {
+            let mut env = crate::cli::TestEnv::new(repo.clone());
+            env.stdin = json!({"operation":"board.config.set","params":params}).to_string();
+            let code = crate::cli::json_envelope::dispatch(&mut env, "gwtd");
+            assert!(env.discussion_create_call_log.is_empty());
+            (code, String::from_utf8_lossy(&env.stdout).into_owned())
         };
-        let approval = pm_authorization::record_approval(
-            &repo,
-            &intent,
-            "Enable Board topics",
-            "Remove opt-in",
-            false,
-        )
-        .unwrap();
-        let mut params = intent.params.clone();
-        params["approval_id"] = approval.id.into();
-        env.stdin = json!({"operation":intent.operation,"params":params}).to_string();
-        assert_eq!(
-            crate::cli::json_envelope::dispatch(&mut env, "gwtd"),
-            0,
-            "{}",
-            String::from_utf8_lossy(&env.stderr)
-        );
-        let config = gwt_config::ProjectBoardConfig::load_from_work_dir(
-            &gwt_core::paths::gwt_repo_local_work_dir(&repo),
-        );
-        let serialized = serde_json::to_value(config.github_discussion.unwrap()).unwrap();
-        assert_eq!(serialized["category"], "Announcements");
-        assert!(env.discussion_create_call_log.is_empty());
+        let answer = |by| {
+            let waiting = queue::snapshot(&repo).unwrap();
+            let card = waiting
+                .items
+                .iter()
+                .find(|item| item.status == queue::DecisionStatus::Open)
+                .unwrap();
+            assert!(card.materials.contains("owner/repo"), "{}", card.materials);
+            assert!(card.materials.contains("everybody on the internet"));
+            queue::answer(&repo, &card.id, queue::APPROVE_OPERATION, by).unwrap();
+        };
+        let wanted = json!({"category":"Announcements"});
+
+        // Nothing but the user's own answer turns it on.
+        for id in ["approval_id", "instruction_id"] {
+            let mut params = wanted.clone();
+            params[id] = "mine".into();
+            assert_ne!(call(params).0, 0);
+        }
+        let (code, output) = call(wanted.clone());
+        assert_eq!(code, 0, "{output}");
+        assert!(output.contains("confirmation_required"), "{output}");
+        assert_eq!(binding(), None);
+        answer(AnsweredBy::Pm);
+        assert!(call(wanted.clone()).1.contains("declined"));
+        assert_eq!(binding(), None);
+
+        let other = json!({"category":"General"});
+        assert!(call(other.clone()).1.contains("confirmation_required"));
+        answer(AnsweredBy::User);
+        let (code, output) = call(other);
+        assert_eq!(code, 0, "{output}");
+        assert_eq!(binding().unwrap().category, "General");
+        let shown = crate::board_discussion_sync::view(&repo).unwrap();
+        assert_eq!((shown.problem, shown.detail), (None, None));
     }
 
     #[test]
@@ -1017,6 +1099,11 @@ mod tests {
             ),
             ("owner", "repo", 17)
         );
+        // Bound, but nothing is copied before the user allows it.
+        assert!(crate::board_discussion_sync::view(&repo)
+            .unwrap()
+            .detail
+            .is_some());
         let reply: Value = serde_json::from_slice(&env.stdout).unwrap();
         let output: Value = serde_json::from_str(reply["output"].as_str().unwrap()).unwrap();
         assert_eq!(output["after"]["discussion"]["number"], 17);
