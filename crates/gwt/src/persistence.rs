@@ -1463,7 +1463,7 @@ mod tests {
         for preset in [
             WindowPreset::Settings,
             WindowPreset::Issue,
-            WindowPreset::IssueMonitor,
+            WindowPreset::Scheduler,
             WindowPreset::Spec,
             WindowPreset::Work,
             WindowPreset::Branches,

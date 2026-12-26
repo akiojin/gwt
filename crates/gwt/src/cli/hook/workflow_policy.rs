@@ -148,7 +148,7 @@ pub fn evaluate(event: &HookEvent, worktree_root: &Path) -> Result<HookOutput, H
             .ok()
             .flatten(),
         )
-        .with_review_dispatch_session(crate::issue_monitor_review::review_dispatch_session_active())
+        .with_review_dispatch_session(crate::scheduler_review::review_dispatch_session_active())
         .with_pm_session(pm_identity_exempt_session_for_worktree(worktree_root));
     // Issue #4680: the survey and the registration it covers arrive in two
     // separate hook processes, so the observation has to be written here, on
@@ -432,7 +432,7 @@ Also supply `params.theme_check`: `{\"theme\":123}` for the theme this work belo
 /// from a file, a pipe or another program passes it unseen. Both contracts are
 /// about the operation, so the process that runs it asks again.
 pub(crate) fn operation_denial(operation: &str, repo_path: &Path) -> Option<String> {
-    let denial = if crate::issue_monitor_review::review_dispatch_session_active() {
+    let denial = if crate::scheduler_review::review_dispatch_session_active() {
         if !is_review_dispatch_denied_operation(operation) {
             return None;
         }
@@ -811,7 +811,7 @@ fn is_escalation_event(event: &HookEvent) -> bool {
 /// builds, including the review-dispatch and PM exemptions, so a refusal
 /// cannot advertise an escape the session does not actually need.
 pub(crate) fn identity_gate_closed(worktree_root: &Path) -> bool {
-    if crate::issue_monitor_review::review_dispatch_session_active()
+    if crate::scheduler_review::review_dispatch_session_active()
         || pm_identity_exempt_session_for_worktree(worktree_root)
     {
         return false;
@@ -823,7 +823,7 @@ pub(crate) fn identity_gate_closed(worktree_root: &Path) -> bool {
 /// `execution.status` can judge the caller it diagnoses rather than the
 /// ambient environment.
 pub(crate) fn identity_gate_closed_for_session(worktree_root: &Path, session_id: &str) -> bool {
-    if crate::issue_monitor_review::review_dispatch_session_active()
+    if crate::scheduler_review::review_dispatch_session_active()
         || pm_identity_exempt_session_for_worktree(worktree_root)
     {
         return false;
@@ -2143,7 +2143,7 @@ mod tests {
     }
 
     #[test]
-    fn issue_monitor_json_operations_have_the_expected_policy_classification() {
+    fn scheduler_json_operations_have_the_expected_policy_classification() {
         assert!(is_read_only_json_envelope_operation("scheduler.status"));
         // SPEC #3914 FR-011: reading the candidate pool mutates nothing.
         assert!(is_read_only_json_envelope_operation("scheduler.profiles"));

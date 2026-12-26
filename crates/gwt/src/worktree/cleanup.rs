@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 
 use super::removal::{self, Outcome, Target};
 use crate::cli::worktree_gc;
-use crate::issue_monitor::{IssueClosureEvidence, IssueClosureRecord, IssueClosureState};
+use crate::scheduler::{IssueClosureEvidence, IssueClosureRecord, IssueClosureState};
 
 /// Append-only history under the project data directory.
 pub const RECORD_FILE_NAME: &str = "worktree-cleanup.jsonl";
@@ -199,7 +199,7 @@ pub fn set_project_mode(
 pub(super) fn maybe_spawn(
     project_root: &Path,
     config: &WorktreeCleanupConfig,
-    monitor: &crate::IssueMonitorState,
+    monitor: &crate::SchedulerState,
 ) {
     let mode = if config.is_off_everywhere() {
         WorktreeCleanupMode::Off
@@ -308,10 +308,9 @@ fn due_issues<'a>(
 /// Issue may have been reopened since the scan. An Issue only missing from the
 /// list of open ones counts once its cached copy says it is closed.
 fn still_completed(project_root: &Path, issue: u64) -> Result<(), String> {
-    let prefs = crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(
-        project_root,
-    ))
-    .map_err(|error| format!("task state unknown: {error}"))?;
+    let prefs =
+        crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(project_root))
+            .map_err(|error| format!("task state unknown: {error}"))?;
     let record = prefs
         .closure_records
         .iter()

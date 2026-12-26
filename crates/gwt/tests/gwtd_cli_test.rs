@@ -146,9 +146,9 @@ fn auto_feedback_real_worker_has_no_consent_auth_process_or_raw_sinks() {
     let repo = tempfile::tempdir().unwrap();
     let _home = ScopedGwtHome::set(home.path());
     init_gwt_origin_repo(repo.path());
-    gwt::issue_monitor::save_issue_monitor_prefs(
-        &gwt::issue_monitor::issue_monitor_prefs_path_for_repo_path(repo.path()),
-        &gwt::issue_monitor::IssueMonitorPrefs {
+    gwt::scheduler::save_scheduler_prefs(
+        &gwt::scheduler::scheduler_prefs_path_for_repo_path(repo.path()),
+        &gwt::scheduler::SchedulerPrefs {
             autonomous_mode: true,
             ..Default::default()
         },
@@ -320,9 +320,9 @@ fn auto_feedback_real_worker_has_no_consent_auth_process_or_raw_sinks() {
     }
     // The actual worker is alive while intake has returned. Revoke policy
     // before releasing admission: no HTTP request or consent fallback follows.
-    gwt::issue_monitor::save_issue_monitor_prefs(
-        &gwt::issue_monitor::issue_monitor_prefs_path_for_repo_path(repo.path()),
-        &gwt::issue_monitor::IssueMonitorPrefs::default(),
+    gwt::scheduler::save_scheduler_prefs(
+        &gwt::scheduler::scheduler_prefs_path_for_repo_path(repo.path()),
+        &gwt::scheduler::SchedulerPrefs::default(),
     )
     .unwrap();
     drop(upstream_lock);
@@ -345,9 +345,9 @@ fn auto_feedback_real_worker_has_no_consent_auth_process_or_raw_sinks() {
         );
         std::thread::sleep(Duration::from_millis(100));
     }
-    gwt::issue_monitor::save_issue_monitor_prefs(
-        &gwt::issue_monitor::issue_monitor_prefs_path_for_repo_path(repo.path()),
-        &gwt::issue_monitor::IssueMonitorPrefs {
+    gwt::scheduler::save_scheduler_prefs(
+        &gwt::scheduler::scheduler_prefs_path_for_repo_path(repo.path()),
+        &gwt::scheduler::SchedulerPrefs {
             autonomous_mode: true,
             ..Default::default()
         },
@@ -547,7 +547,7 @@ fn auto_feedback_real_worker_has_no_consent_auth_process_or_raw_sinks() {
     assert!(fresh);
     assert!(known_auto.owned.is_none());
     fs::write(
-        gwt::issue_monitor::issue_monitor_prefs_path_for_repo_path(repo.path()),
+        gwt::scheduler::scheduler_prefs_path_for_repo_path(repo.path()),
         "{unreadable native prefs",
     )
     .unwrap();
@@ -2041,7 +2041,7 @@ fn run_store_landing_envelope(
 }
 
 #[test]
-fn issue_monitor_status_names_the_project_store_it_resolved() {
+fn scheduler_status_names_the_project_store_it_resolved() {
     let fixture = store_landing_fixture();
     let expected = compute_repo_hash(STORE_LANDING_ORIGIN);
 
@@ -2080,7 +2080,7 @@ fn issue_monitor_status_names_the_project_store_it_resolved() {
 }
 
 #[test]
-fn issue_monitor_status_reports_the_same_store_from_a_linked_worktree() {
+fn scheduler_status_reports_the_same_store_from_a_linked_worktree() {
     let fixture = store_landing_fixture();
     let expected = compute_repo_hash(STORE_LANDING_ORIGIN);
 
@@ -2111,7 +2111,7 @@ fn issue_monitor_status_reports_the_same_store_from_a_linked_worktree() {
 }
 
 #[test]
-fn issue_monitor_write_reports_an_isolated_path_fallback_landing() {
+fn scheduler_write_reports_an_isolated_path_fallback_landing() {
     let home = tempfile::tempdir().expect("home tempdir");
     let unresolvable = tempfile::tempdir().expect("project tempdir");
     let expected = compute_path_hash(unresolvable.path());
@@ -2151,7 +2151,7 @@ fn issue_monitor_write_reports_an_isolated_path_fallback_landing() {
 }
 
 #[test]
-fn issue_monitor_status_lists_the_candidates_of_an_ambiguous_layout_root() {
+fn scheduler_status_lists_the_candidates_of_an_ambiguous_layout_root() {
     let fixture = store_landing_fixture();
     let second = fixture.layout_root.join("aa-other.git");
     store_landing_git(

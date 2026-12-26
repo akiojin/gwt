@@ -57,7 +57,7 @@ fn github_apps_event(
     action: GithubAppsAction,
 ) -> BackendEvent {
     let repository = root
-        .and_then(|root| gwt::issue_monitor_worker::github_remote_owner_and_repo(root).ok())
+        .and_then(|root| gwt::scheduler_worker::github_remote_owner_and_repo(root).ok())
         .map(|(owner, name)| format!("{owner}/{name}"))
         .unwrap_or_default();
     let scope = root.map(|root| gwt_core::paths::project_scope_hash(root).to_string());
