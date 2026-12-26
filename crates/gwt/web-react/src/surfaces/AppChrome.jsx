@@ -230,6 +230,7 @@ export function AppHeaderNav({ store, side, onChoose, onFollow, hosts: { head, m
 function SideHead({ model }) {
   return (
     <>
+      <span className="app-side__logo" aria-hidden="true">g</span>
       <span className="app-head__brand">{model.brand}</span>
       {model.device ? <span className="app-head__device" title="This computer">{model.device}</span> : null}
     </>

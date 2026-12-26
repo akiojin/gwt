@@ -4854,6 +4854,7 @@ function AppHeaderNav({ store, side, onChoose, onFollow, hosts: { head, main, ..
 }
 function SideHead({ model }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "app-side__logo", "aria-hidden": "true", children: "g" }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "app-head__brand", children: model.brand }),
     model.device ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "app-head__device", title: "This computer", children: model.device }) : null
   ] });
