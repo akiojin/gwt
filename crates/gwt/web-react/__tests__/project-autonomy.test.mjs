@@ -94,10 +94,10 @@ test("the Start that turns automatic work on says so first", () => {
   const page = mount({ ...stopped, start_notice: true });
   const dialog = () => page.document.querySelector("[data-project-start-dialog] [role=dialog]");
   page.click(page.action());
-  assert.match(dialog().textContent, /Start automatic work\?/);
+  assert.match(dialog().textContent, /Run automatically\?/);
   assert.match(dialog().textContent, /without asking you first/);
   assert.match(dialog().textContent, /public GitHub repository/);
-  assert.match(dialog().textContent, /turn this off with Autonomous in Settings/);
+  assert.match(dialog().textContent, /turn off "Work without asking" in Project settings/);
   assert.deepEqual(page.sent, [], "nothing starts before the user goes on");
 
   page.click(page.document.querySelector("[data-project-stop-cancel]"));
@@ -115,10 +115,10 @@ test("the Start that turns automatic work on says so first", () => {
   assert.deepEqual(page.sent.at(-1), true);
 });
 
-test("only one half running is Partly running with Start and Stop; missing inputs show Unknown", () => {
-  for (const autonomy of [{ monitor_enabled: false, pm_paused: false }, { monitor_enabled: true, pm_paused: true }]) {
+test("only one half running says which one, with Start and Stop; missing inputs show Unknown", () => {
+  for (const [autonomy, words] of [[{ monitor_enabled: false, pm_paused: false }, "Only the PM runs"], [{ monitor_enabled: true, pm_paused: true }, "Running without the PM"]]) {
     const page = mount({ ...autonomy, active_agents: 0 });
-    assert.equal(page.state().textContent, "Partly running");
+    assert.equal(page.state().textContent, words);
     const actions = [...page.document.querySelectorAll("[data-project-autonomy-action]")];
     assert.deepEqual(actions.map(button => button.getAttribute("data-project-autonomy-action")), ["start", "stop"]);
     page.click(actions[0]);

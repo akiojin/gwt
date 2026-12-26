@@ -39,7 +39,7 @@ test("Issue #5333: Issues naming across Issues, Settings and notifications (isol
 
   await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
   await expect(page.locator('.workspace-window[data-preset="issue"]')).toBeVisible({ timeout: 30_000 });
-  await expect(page.locator("#op-strip-issue-monitor")).toHaveAttribute("title", /^Open Issues \| Run automatically:/);
+  await expect(page.locator("#op-strip-issue-monitor")).toHaveAttribute("title", /^Open Tasks \| Run automatically:/);
   await capture("issues");
 
   await chooseInNavigation(page, '.project-screens [data-surface="settings"]');
@@ -53,7 +53,7 @@ test("Issue #5333: Issues naming across Issues, Settings and notifications (isol
     message: "gwt has not checked the tasks for a while. The task list may be out of date." });
   await page.locator("#op-notifications-button").click();
   await expect(page.locator("#notification-center")).toBeVisible();
-  await expect(page.locator("#notification-center")).toContainText("Issues");
+  await expect(page.locator("#notification-center")).toContainText("gwt has not checked the tasks for a while.");
   await expect(page.locator("#notification-center")).toContainText("#5333");
   await capture("notifications");
   const retiredName = new RegExp(["issue", "monitor"].join("\\s+"), "i");

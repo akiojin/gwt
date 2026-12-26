@@ -24,10 +24,11 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
+use gwt_core::per_key::PerKey;
 
 /// The check name registered as a required status check.
 pub const REVIEW_CHECK_NAME: &str = "Independent Review";
@@ -532,13 +533,11 @@ impl ReviewCheckApi for GitHubReviewChecks {
     }
 }
 
-#[derive(Default)]
-struct Publisher {
-    credentials_missing_since: Option<Instant>,
-    repositories: HashMap<String, (ReviewCheckLedger, GitHubReviewChecks)>,
-}
+static CREDENTIALS_MISSING_SINCE: Mutex<Option<Instant>> = Mutex::new(None);
 
-static PUBLISHER: OnceLock<Mutex<Publisher>> = OnceLock::new();
+/// Held while GitHub is asked, so there is one for each repository.
+static PUBLISHERS: PerKey<String, Option<(ReviewCheckLedger, GitHubReviewChecks)>> =
+    PerKey::new(64);
 
 /// Publish the review check of every open PR. Runs in the daemon's scan and
 /// never fails it: a host without the App credentials publishes nothing.
@@ -548,27 +547,25 @@ pub(crate) fn publish_review_checks(
     repo_path: &Path,
     inventory: Option<&gwt_git::pr_status::OpenPrInventory>,
 ) {
-    let mut publisher = PUBLISHER
-        .get_or_init(Mutex::default)
+    let publisher = PUBLISHERS.of(&repository.to_string());
+    let mut publisher = publisher
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if !publisher.repositories.contains_key(repository) {
-        if publisher
-            .credentials_missing_since
-            .is_some_and(|since| since.elapsed() < CREDENTIAL_RETRY)
-        {
+    if publisher.is_none() {
+        let missing_since = || {
+            CREDENTIALS_MISSING_SINCE
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+        };
+        if missing_since().is_some_and(|since| since.elapsed() < CREDENTIAL_RETRY) {
             return;
         }
         let Some(credentials) = load_credentials() else {
-            publisher.credentials_missing_since = Some(Instant::now());
+            *missing_since() = Some(Instant::now());
             return;
         };
         match GitHubReviewChecks::new(GITHUB_API, repository, credentials) {
-            Ok(api) => {
-                publisher
-                    .repositories
-                    .insert(repository.to_string(), (ReviewCheckLedger::default(), api));
-            }
+            Ok(api) => *publisher = Some((ReviewCheckLedger::default(), api)),
             Err(error) => {
                 tracing::warn!(%error, "review check publisher unavailable");
                 return;
@@ -590,7 +587,7 @@ pub(crate) fn publish_review_checks(
         },
     };
     let desired = desired_review_checks(monitor, &inventory.heads);
-    if let Some((ledger, api)) = publisher.repositories.get_mut(repository) {
+    if let Some((ledger, api)) = publisher.as_mut() {
         reconcile_review_checks(&desired, ledger, api);
     }
 }

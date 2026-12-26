@@ -146,7 +146,7 @@ function telemetryCountsView(counts, branches) {
   const inline = Math.max(0, Number(counts.running_inline ?? 0));
   return {
     running, inline, idle: Number(counts.idle ?? 0), error: Number(counts.error ?? 0),
-    runningNote: inline ? `${inline} of ${running} running agents are inline terminals in the Issue window` : "",
+    runningNote: inline ? `${inline} of ${running} running agents are shown inside Tasks` : "",
     // SPEC #5016 AC-HS1: the server's BLOCK count, the agents that need someone.
     waiting: Number(counts.waiting ?? 0),
     branches: "branches" in counts ? counts.branches ?? "—" : branches,
@@ -161,9 +161,9 @@ function schedulerView({ status = {}, projectStatus, attention = "", counts = { 
   const waits = decisionWaitsView(status.decision_waits, projectStatus?.kind);
   return {
     state: view.state, value: view.value, alert: view.alert || Boolean(waits?.stopped), needsHuman, waits,
-    label: [`Open Issues: ${view.value}`, detail, waiting, waits?.text].filter(Boolean).join(". "),
+    label: [`Open Tasks: ${view.value}`, detail, waiting, waits?.text].filter(Boolean).join(". "),
     // Issue #8516: say what this is; the full value stays here when the strip ellipsizes it.
-    title: ["Open Issues", view.title, detail, waiting, waits?.text, "While it is on, tasks start in the PM's order as places open."].filter(Boolean).join(" | "),
+    title: ["Open Tasks", view.title, detail, waiting, waits?.text, "While it is on, tasks start in the PM's order as places open."].filter(Boolean).join(" | "),
   };
 }
 

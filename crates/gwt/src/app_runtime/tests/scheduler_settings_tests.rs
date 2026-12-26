@@ -671,7 +671,7 @@ fn app_runtime_scheduler_configure_profile_saves_global_profile_without_launchin
         matches!(
             &event.event,
             BackendEvent::SchedulerToast { message, issue_number, .. }
-                if message == "Issues settings opened" && issue_number.is_none()
+                if message == "Scheduler settings opened" && issue_number.is_none()
         )
     }));
     let view = events
@@ -763,7 +763,7 @@ fn app_runtime_scheduler_configure_profile_saves_global_profile_without_launchin
             matches!(
                 &event.event,
                 BackendEvent::SchedulerToast { message, issue_number, .. }
-                    if message == "Issues settings saved" && issue_number.is_none()
+                    if message == "Scheduler settings saved" && issue_number.is_none()
             )
         }),
         "global profile save must commit successfully: {saved_events:#?}"
@@ -1049,7 +1049,7 @@ fn app_runtime_scheduler_agent_settings_sets_are_added_reordered_and_saved_in_or
     assert!(
         saved_events.iter().any(|event| matches!(
             &event.event,
-            BackendEvent::SchedulerToast { message, .. } if message == "Issues settings saved"
+            BackendEvent::SchedulerToast { message, .. } if message == "Scheduler settings saved"
         )),
         "Agent Settings save failed: {saved_events:#?}"
     );
@@ -1402,7 +1402,7 @@ fn app_runtime_scheduler_agent_settings_save_refuses_a_pool_changed_elsewhere() 
 
     assert!(!events.iter().any(|event| matches!(
         &event.event,
-        BackendEvent::SchedulerToast { message, .. } if message == "Issues settings saved"
+        BackendEvent::SchedulerToast { message, .. } if message == "Scheduler settings saved"
     )));
     let view = agent_settings_view(&events);
     assert!(
@@ -1488,7 +1488,7 @@ fn app_runtime_scheduler_profile_save_reports_authority_epoch_overflow() {
     assert!(!events.iter().any(|event| matches!(
         &event.event,
         BackendEvent::SchedulerToast { message, .. }
-            if message == "Issues settings saved"
+            if message == "Scheduler settings saved"
     )));
     let wizard = events
         .iter()
@@ -1501,7 +1501,7 @@ fn app_runtime_scheduler_profile_save_reports_authority_epoch_overflow() {
         .expect("overflow keeps wizard open");
     assert_eq!(
         wizard.error.as_deref(),
-        Some("Failed to save Issues settings: authority epoch overflow")
+        Some("Failed to save the scheduler settings: authority epoch overflow")
     );
     let persisted = gwt::load_scheduler_prefs(&prefs_path).expect("reload prefs");
     assert_eq!(persisted.effect_authority_epoch, u64::MAX);
@@ -1912,7 +1912,7 @@ fn app_runtime_scheduler_profile_save_switches_the_head_to_a_second_provider() {
         events.iter().any(|event| matches!(
             &event.event,
             BackendEvent::SchedulerToast { message, .. }
-                if message == "Issues settings saved"
+                if message == "Scheduler settings saved"
         )),
         "profile save must commit successfully: {events:?}"
     );
@@ -2010,7 +2010,7 @@ fn app_runtime_scheduler_profile_save_compensates_unowned_unsupported_deliveries
             events.iter().any(|event| matches!(
                 &event.event,
                 BackendEvent::SchedulerToast { message, .. }
-                    if message == "Issues settings saved"
+                    if message == "Scheduler settings saved"
             )),
             "{events:?}"
         );

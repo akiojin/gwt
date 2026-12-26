@@ -29,7 +29,7 @@ function Badge({ badge, className = "knowledge-row-badge", ...rest }) {
 }
 
 function ActionBand({ view, onRun }) {
-  return <div className="knowledge-detail-actions issue-detail-actions" role="group" aria-label={`Issue #${view.number} actions`} data-phase={view.band.phase}>
+  return <div className="knowledge-detail-actions issue-detail-actions" role="group" aria-label={`Task #${view.number} actions`} data-phase={view.band.phase}>
     {view.band.actions.map(action => action.href
       ? <ExternalLink key={action.id} className="wizard-button is-compact primary" data-action={action.id} href={action.href}>{action.label}</ExternalLink>
       : <IssueAction key={action.id} action={action} onRun={onRun} />)}
@@ -42,13 +42,13 @@ function Facts({ facts }) {
 }
 
 function Tiers({ tiers, actions }) {
-  return <section className="issue-detail-tier knowledge-section" aria-label={`Tier for Issue #${tiers.number}`}>
+  return <section className="issue-detail-tier knowledge-section" aria-label={`Tier for task #${tiers.number}`}>
     {tiers.running && <div className="knowledge-detail-subtitle">{tiers.running}</div>}
     <div className="knowledge-detail-subtitle">{tiers.next}</div>
     {tiers.hint && <p className="knowledge-detail-subtitle">{tiers.hint}</p>}
     {tiers.chips.map(chip => <Badge key={chip.key} actions={actions} badge={chip} className="knowledge-monitor-chip" />)}
     <button type="button" className="wizard-button is-compact" data-action="raise-issue-tier" {...explainedProps({ text: tiers.reason, key: `raise-issue-tier-${tiers.number}` })}
-      aria-label={`Raise one tier for Issue #${tiers.number}`} disabled={tiers.disabled} onClick={actions.raiseTier}>Raise one tier</button>
+      aria-label={`Raise one tier for task #${tiers.number}`} disabled={tiers.disabled} onClick={actions.raiseTier}>Raise one tier</button>
     <p className="knowledge-detail-subtitle">{tiers.reason}</p>
   </section>;
 }
@@ -75,7 +75,7 @@ function EditError({ error }) {
 function TitleForm({ title, number, actions }) {
   const [draft, setDraft] = useDraft(title.draft, value => actions.draft("title", value));
   return <form className="issue-title-form" onSubmit={event => { event.preventDefault(); actions.saveTitle(); }}>
-    <input type="text" required maxLength={256} value={draft} data-issue-draft={`title:${number}`} aria-label={`Title of Issue #${number}`}
+    <input type="text" required maxLength={256} value={draft} data-issue-draft={`title:${number}`} aria-label={`Title of task #${number}`}
       disabled={title.busy} onChange={event => setDraft(event.target.value)}
       onKeyDown={event => {
         if (event.key !== "Escape") return;
@@ -93,7 +93,7 @@ function Title({ title, number, actions }) {
   if (title.draft !== undefined) return <TitleForm title={title} number={number} actions={actions} />;
   return <div className="issue-detail-title-row">
     <h3 className="knowledge-detail-title issue-detail-title">{title.text}</h3>
-    {title.editable && <CompactButton action="rename-issue" aria-label={`Rename Issue #${number}`} onClick={() => actions.edit("title")}>Rename</CompactButton>}
+    {title.editable && <CompactButton action="rename-issue" aria-label={`Rename task #${number}`} onClick={() => actions.edit("title")}>Rename</CompactButton>}
   </div>;
 }
 
@@ -120,7 +120,10 @@ function Header({ view, actions }) {
     {view.queuedBy && <Provenance queuedBy={view.queuedBy} />}
     {view.priority && <>
       <div className="issue-detail-priority">{view.priority.label}</div>
-      <div className="issue-detail-priority-assignment">{view.priority.assignment}</div>
+      {view.priority.assignment && <div className="issue-detail-priority-assignment">
+        {`Set by ${view.priority.assignment.by}`}
+        {view.priority.assignment.time && <> · <time dateTime={view.priority.assignment.time.at} title={view.priority.assignment.time.title}>{view.priority.assignment.time.text}</time></>}
+      </div>}
     </>}
     <ActionBand view={view} onRun={actions.run} />
     <div className="issue-detail-home">
@@ -156,7 +159,7 @@ function Progress({ label, items, done, total, onRemove, children }) {
 
 function CloseConfirm({ view, actions }) {
   const { number, closing } = view;
-  return <section className="issue-close-confirm" role="group" aria-label={`Close Issue #${number}`}>
+  return <section className="issue-close-confirm" role="group" aria-label={`Close task #${number}`}>
     <b>{`Close #${number}?`}</b>
     <ul>
       {closing.agents && <li>{`${closing.agents} stops working on it.`}</li>}
@@ -174,7 +177,7 @@ function CloseConfirm({ view, actions }) {
 }
 
 function Agents({ view, actions }) {
-  return <section className="knowledge-section issue-detail-agents" aria-label={`Agents on Issue #${view.number}`}>
+  return <section className="knowledge-section issue-detail-agents" aria-label={`Agents on task #${view.number}`}>
     <div className="knowledge-section-title">{`Agents · ${view.agents.length}`}</div>
     <ul className="issue-detail-agent-list">{view.agents.map(agent =>
       <li key={agent.windowId} className="issue-detail-agent" data-window-id={agent.windowId}>
@@ -192,7 +195,7 @@ function Agents({ view, actions }) {
 
 function PullRequest({ view }) {
   const { number, url, facts } = view.pullRequest;
-  return <section className="knowledge-section issue-pull-request" aria-label={`Pull request of Issue #${view.number}`}>
+  return <section className="knowledge-section issue-pull-request" aria-label={`Pull request of task #${view.number}`}>
     <div className="knowledge-section-title">{"Pull request "}{url
       ? <ExternalLink href={url}>{`#${number}`}</ExternalLink> : <span>{`#${number}`}</span>}</div>
     <Facts facts={facts} />
@@ -211,14 +214,14 @@ function Operation({ id, title, status, children }) {
 
 function Operations({ view, actions, onPastSessions }) {
   const { priority, sessions } = view.operations;
-  return <section className="knowledge-section issue-detail-operations" aria-label={`Issue #${view.number} operations`}>
+  return <section className="knowledge-section issue-detail-operations" aria-label={`Task #${view.number} operations`}>
     <div className="knowledge-section-title">Operations</div>
     <Operation id="priority" title="Priority" status={priority.status}>
       {priority.actions.map(action => <IssueAction key={action.id} action={action} onRun={actions.run} />)}
     </Operation>
     <Operation id="sessions" title="Sessions" status={sessions.status}>
       {sessions.open && <IssueAction action={sessions.open} onRun={actions.run} />}
-      {sessions.past && <CompactButton action="show-past-sessions" aria-label={`Show past sessions for Issue #${view.number}`}
+      {sessions.past && <CompactButton action="show-past-sessions" aria-label={`Show past sessions for task #${view.number}`}
         onClick={onPastSessions}>Past sessions</CompactButton>}
     </Operation>
   </section>;
@@ -258,7 +261,7 @@ function SubtaskForm({ draft: kept, number, actions }) {
 function DescriptionForm({ description, number, actions }) {
   const [draft, setDraft] = useDraft(description.draft, value => actions.draft("body", value));
   return <form className="issue-body-form" onSubmit={event => { event.preventDefault(); actions.saveDescription(); }}>
-    <textarea rows={12} value={draft} data-issue-draft={`body:${number}`} aria-label={`Description of Issue #${number}`}
+    <textarea rows={12} value={draft} data-issue-draft={`body:${number}`} aria-label={`Description of task #${number}`}
       disabled={description.busy} onChange={event => setDraft(event.target.value)} />
     <p className="issue-body-form__note">Saving rewrites the description on GitHub.</p>
     <div className="issue-body-form__buttons">
@@ -275,7 +278,7 @@ function Description({ description, number, actions }) {
     <summary className="knowledge-section-title">Description</summary>
     {draft !== undefined ? <DescriptionForm description={description} number={number} actions={actions} /> : <>
       {editable && <button type="button" className="wizard-button is-compact issue-body-edit" data-action="edit-issue-body"
-        aria-label={content ? `Edit the description of Issue #${number}` : undefined} onClick={() => actions.edit("body")}>{content ? "Edit" : "Add a description"}</button>}
+        aria-label={content ? `Edit the description of task #${number}` : undefined} onClick={() => actions.edit("body")}>{content ? "Edit" : "Add a description"}</button>}
       {content && <Content content={content} className="knowledge-section-body" />}
     </>}
   </details>;
@@ -285,14 +288,14 @@ function CommentForm({ comments, number, actions }) {
   const [draft, setDraft] = useDraft(comments.draft, value => actions.draft("comment", value));
   return <form className="issue-comment-form" onSubmit={event => { event.preventDefault(); actions.postComment(); }}>
     <textarea rows={2} value={draft} placeholder="Write a comment. It is posted on the GitHub issue." data-issue-draft={`comment:${number}`}
-      aria-label={`Comment on Issue #${number}`} disabled={comments.busy} onChange={event => setDraft(event.target.value)} />
+      aria-label={`Comment on task #${number}`} disabled={comments.busy} onChange={event => setDraft(event.target.value)} />
     <CompactButton type="submit" action="post-issue-comment" primary disabled={comments.busy || !draft.trim()}>{comments.posting ? "Posting…" : "Comment"}</CompactButton>
     <EditError error={comments.error} />
   </form>;
 }
 
 function Comments({ comments, number, actions }) {
-  return <section className="knowledge-section issue-comments" aria-label={`Comments on Issue #${number}`}>
+  return <section className="knowledge-section issue-comments" aria-label={`Comments on task #${number}`}>
     <div className="knowledge-section-title">Comments<span className="issue-comments-count">{comments.items.length}</span></div>
     {comments.items.length === 0 && <p className="issue-comments-empty">No comments yet.</p>}
     {/* A long report stays folded, so the conversation stays readable. */}
@@ -377,6 +380,9 @@ function Place({ place, actions }) {
   return <section className="issue-place" aria-label="Where this task stands">
     <h4>{place.title}</h4>
     <div className="issue-detail-wait" role="status">{place.waits.map(wait => <p key={wait}>{withIssueLinks(wait, actions.openIssue)}</p>)}</div>
+    {place.help && <div className="issue-place__help">{place.help.kind === "ask"
+      ? <CompactButton action="ask-for-criteria" onClick={actions.askForCriteria}>{place.help.label}</CompactButton>
+      : <a className="wizard-button is-compact" data-action="open-branch-settings" href={place.help.href} target="_blank" rel="noopener noreferrer">{place.help.label}</a>}</div>}
     {place.near.length > 0 && <ol>{place.near.map(({ number, title, position, current }) => <li key={number}>
       <button type="button" data-near-task={number} aria-current={current ? "true" : undefined} disabled={current} onClick={() => actions.openIssue(number)}>
         <span>{position}</span>{`#${number} ${title}`}</button></li>)}</ol>}
@@ -387,7 +393,7 @@ function Issue({ view, actions }) {
   return <>
     <Header view={view} actions={actions} />
     {view.place && <Place place={view.place} actions={actions} />}
-    {view.failure && <section className="issue-detail-failure" aria-label={`Issue #${view.number} failure`}><Facts facts={view.failure} /></section>}
+    {view.failure && <section className="issue-detail-failure" aria-label={`Task #${view.number} failure`}><Facts facts={view.failure} /></section>}
     <Progress label="Acceptance criteria" {...view.acceptance} />
     <Body view={view} actions={actions} />
   </>;
@@ -402,7 +408,7 @@ function Pane({ view, actions }) {
   return <>
     {view.head && <Tabs begun={view.begun} actions={actions} />}
     {view.notice && <IssueNotice notice={view.notice} onOpen={actions.openNotice} />}
-    {view.waiting && <div className="knowledge-detail-empty">{view.waiting}{view.waiting === "Select an Issue"
+    {view.waiting && <div className="knowledge-detail-empty">{view.waiting}{view.waiting === "Select a task"
       && <div className="issue-detail-hint">Select a card to see its acceptance criteria and next action.</div>}</div>}
     {/* Another issue starts at its top, with nothing opened or typed. */}
     {view.issue && <Issue key={view.issue.number} view={view.issue} actions={actions} />}

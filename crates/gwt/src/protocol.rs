@@ -1502,12 +1502,18 @@ pub enum FrontendEvent {
     SetUpdateHours {
         hours: crate::update_settings::UpdateHours,
     },
-    /// The mark of this project in the navigation; none goes back to the one
-    /// from its name. Answered by [`BackendEvent::ProjectMark`].
+    /// The mark of this project in the navigation: letters, or a picture as a
+    /// PNG in Base64. Neither goes back to the one from its name. Answered by
+    /// [`BackendEvent::ProjectMark`].
     SetProjectMark {
         #[serde(default)]
         mark: Option<String>,
+        #[serde(default)]
+        picture: Option<String>,
     },
+    /// The pictures in this project's repository that look like its icon.
+    /// Answered by [`BackendEvent::ProjectPictures`].
+    ListProjectPictures,
     /// Read the current project's complete saved launch profile pool.
     #[serde(rename = "get_issue_monitor_profiles")]
     GetSchedulerProfiles,
@@ -1755,11 +1761,6 @@ pub enum FrontendEvent {
     OpenScheduler,
     #[serde(rename = "list_issue_monitor")]
     ListScheduler,
-    QuickRegisterIssue {
-        title: String,
-        #[serde(default)]
-        launch: bool,
-    },
     #[serde(rename = "issue_monitor_launch_now")]
     SchedulerLaunchNow {
         issue_number: u64,
@@ -2337,6 +2338,10 @@ pub struct SideProjectView {
     /// The mark a person chose; none is made from the title.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mark: Option<String>,
+    /// Where the picture a person chose is. The letters stand in for it when
+    /// it cannot be shown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picture: Option<String>,
     /// Tasks at work, not agents: several agents can share one task.
     pub running: usize,
     /// A task of it failed.
@@ -3833,6 +3838,11 @@ pub enum BackendEvent {
     /// Whether the mark of a project was saved. The mark itself comes with the
     /// list above, to every page.
     ProjectMark {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    ProjectPictures {
+        pictures: Vec<crate::project_pictures::RepositoryPicture>,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
@@ -6357,6 +6367,7 @@ impl BackendEvent {
             BackendEvent::SystemSettings { .. } => "system_settings",
             BackendEvent::MachineSettings { .. } => "machine_settings",
             BackendEvent::ProjectMark { .. } => "project_mark",
+            BackendEvent::ProjectPictures { .. } => "project_pictures",
             BackendEvent::BoardAuthStatus { .. } => "board_auth_status",
             BackendEvent::ProjectBoardConfig { .. } => "project_board_config",
             BackendEvent::SystemSettingsUpdated { .. } => "system_settings_updated",
@@ -6717,7 +6728,7 @@ mod tests {
             .split("fn scheduler_control_error_events(")
             .nth(1)
             .unwrap()
-            .split("fn quick_register_issue_events(")
+            .split("fn local_scheduler_events_with_policy(")
             .next()
             .unwrap();
         assert!(

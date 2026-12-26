@@ -395,7 +395,7 @@ test("recordError dedups by key: repeats bump the occurrence count on ONE error 
   assert.equal(first.querySelector(".notification-center__count")?.textContent, "×2", "occurrence count is visible");
   assert.equal(center.unreadCount(), 1, "one unread row, not two");
   assert.equal(center.unreadHasError(), true);
-  center.recordError({ key: "issue-window:w1:load", title: "Issue window", message: "gh: rate_limited" });
+  center.recordError({ key: "issue-window:w1:load", title: "Tasks", message: "gh: rate_limited" });
   assert.equal(center.count(), 2, "different keys are different rows");
   center.recordError({ key: "issue-monitor:last_error" });
   assert.match(first.querySelector(".notification-center__title").textContent, /Issues/);
@@ -404,7 +404,7 @@ test("recordError dedups by key: repeats bump the occurrence count on ONE error 
 
 test("resolveError marks the row resolved and read; a later recurrence re-flags the SAME row unread", () => {
   const { document, center } = setup();
-  const row = center.recordError({ key: "k", title: "Issue window", message: "boom" });
+  const row = center.recordError({ key: "k", title: "Tasks", message: "boom" });
   assert.equal(center.unreadCount(), 1);
   assert.equal(center.resolveError("k"), true);
   assert.equal(row.dataset.resolved, "true");
@@ -413,7 +413,7 @@ test("resolveError marks the row resolved and read; a later recurrence re-flags 
   assert.equal(center.count(), 1, "history keeps the record");
   assert.equal(center.resolveError("unknown"), false);
 
-  const again = center.recordError({ key: "k", title: "Issue window", message: "boom" });
+  const again = center.recordError({ key: "k", title: "Tasks", message: "boom" });
   assert.equal(again, row, "recurrence reuses the row instead of piling up duplicates");
   assert.equal(row.dataset.resolved, "false");
   assert.equal(row.querySelector(".notification-center__count")?.textContent, "×2");

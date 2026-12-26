@@ -69,7 +69,13 @@ fn embedded_web_status_strip_and_tab_title_use_plain_words() {
     let strip = status_strip_jsx();
     assert!(strip.contains("connected ? \"Connected\" : \"Disconnected\""));
     for label in [
-        "Project", "Running", "Idle", "Blocked", "Work", "Auto-run", "Load",
+        "Project",
+        "Running",
+        "Idle",
+        "Blocked",
+        "Work",
+        "Run automatically",
+        "Load",
     ] {
         assert!(
             strip.contains(&format!(
@@ -1578,14 +1584,14 @@ fn embedded_web_window_role_badges_identify_every_window_surface() {
     // used to collapse into a single "Issue" badge, so an open window could not
     // say which face it was. Each face now carries its own label.
     assert!(
-        js.contains(r#"issue: "Issue""#)
-            && js.contains(r#"issue_monitor: "Issues""#)
+        js.contains(r#"issue: "Tasks""#)
+            && js.contains(r#"issue_monitor: "Scheduler""#)
             && js.contains(r#"spec: "SPEC""#),
         "expected the three Issue-family presets to carry distinguishable role labels",
     );
     // SPEC-3885: legacy Work presets now open the Issue surface.
     assert!(
-        js.contains(r#"work: "Issue""#) && js.contains(r#"workspace: "Issue""#),
+        js.contains(r#"work: "Tasks""#) && js.contains(r#"workspace: "Tasks""#),
         "expected legacy Work presets to identify the Issue surface",
     );
     assert!(

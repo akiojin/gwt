@@ -6,6 +6,7 @@ use std::{
 };
 
 use crate::{
+    model_connection::MODEL_KEY_ENV,
     session::{
         GWT_BIN_PATH_ENV, GWT_CONTINUE_WORK_READY_NONCE_ENV, GWT_HOOK_FORWARD_TOKEN_ENV,
         GWT_HOOK_FORWARD_URL_ENV, GWT_PANE_WS_URL_ENV, GWT_SESSION_ID_ENV,
@@ -41,6 +42,17 @@ const INHERITED_LAUNCH_ENV_KEYS: &[&str] = &[
     GWT_SESSION_ID_ENV,
     GWT_SESSION_RUNTIME_PATH_ENV,
     GWT_WORKTREE_HASH_ENV,
+    // The key of the parent's account.
+    MODEL_KEY_ENV,
+];
+/// What gwt may have set for the parent agent's account. The person can set
+/// the same names, so they only go when gwt was started inside an agent.
+const PARENT_ACCOUNT_ENV_KEYS: &[&str] = &[
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_BASE_URL",
+    "COPILOT_GITHUB_TOKEN",
+    "OPENAI_API_KEY",
+    "OPENAI_BASE_URL",
 ];
 
 /// The ID an agent CLI gives its own conversation, as the commands it runs see
@@ -583,15 +595,29 @@ fn inherited_terminal_color_suppressor_remove_env() -> Vec<String> {
 fn inherited_launch_scope_remove_env() -> Vec<String> {
     merged_remove_env(
         &inherited_terminal_color_suppressor_remove_env(),
-        &INHERITED_LAUNCH_ENV_KEYS
-            .iter()
-            .map(|key| (*key).to_string())
+        &inherited_launch_env_keys()
+            .map(str::to_string)
             .collect::<Vec<_>>(),
     )
 }
 
+/// The names an agent must not get from the environment gwt itself runs in.
+fn inherited_launch_env_keys() -> impl Iterator<Item = &'static str> {
+    let inside_agent =
+        gwt_core::env::var_os(GWT_SESSION_ID_ENV).is_some_and(|session| !session.is_empty());
+    let parent_account = if inside_agent {
+        PARENT_ACCOUNT_ENV_KEYS
+    } else {
+        &[]
+    };
+    INHERITED_LAUNCH_ENV_KEYS
+        .iter()
+        .chain(parent_account)
+        .copied()
+}
+
 fn remove_inherited_launch_env(env: &mut HashMap<String, String>) {
-    for key in INHERITED_LAUNCH_ENV_KEYS {
+    for key in inherited_launch_env_keys() {
         remove_env_key(env, key);
     }
 }
@@ -1495,6 +1521,47 @@ mod tests {
             child.env_remove(key);
         }
         assert!(child.envs(env).status().unwrap().success());
+    }
+
+    /// gwt can be started in an agent's terminal, and starts agents of its own.
+    #[test]
+    fn an_agent_does_not_get_the_account_of_the_agent_gwt_was_started_in() {
+        use gwt_core::test_support::ScopedEnvOverride;
+        let account = [MODEL_KEY_ENV]
+            .iter()
+            .chain(PARENT_ACCOUNT_ENV_KEYS)
+            .map(|key| (key.to_string(), "of-the-parent".to_string()));
+        let left = |base: HashMap<String, String>| {
+            let (env, removed) = LaunchEnvironment::from_base_env(base).into_parts();
+            let mut left: Vec<_> = env
+                .into_iter()
+                .filter(|(key, value)| {
+                    let removed = removed.contains(key);
+                    assert!(!removed, "{key} is set and removed");
+                    value == "of-the-parent"
+                })
+                .map(|(key, _)| key)
+                .collect();
+            left.sort();
+            left
+        };
+
+        let inside = ScopedEnvOverride::set(GWT_SESSION_ID_ENV, "parent");
+        assert!(left(hydrate_host_base_env(account.clone())).is_empty());
+        assert!(left(account.clone().collect()).is_empty());
+        // What this launch sets itself still arrives.
+        let (mut env, mut removed) = (HashMap::new(), Vec::new());
+        env.insert("ANTHROPIC_BASE_URL".to_string(), "http://mine".to_string());
+        LaunchEnvironment::from_base_env(account.clone()).apply_to_parts(&mut env, &mut removed);
+        assert_eq!(env["ANTHROPIC_BASE_URL"], "http://mine");
+        drop(inside);
+
+        // Outside an agent these are the person's own settings.
+        let _outside = ScopedEnvOverride::unset(GWT_SESSION_ID_ENV);
+        assert_eq!(
+            left(hydrate_host_base_env(account)),
+            PARENT_ACCOUNT_ENV_KEYS
+        );
     }
 
     #[test]

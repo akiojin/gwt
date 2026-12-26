@@ -360,13 +360,81 @@ test.describe("Machine settings", () => {
     }
     await page.setViewportSize({ width: 1440, height: 1000 });
     await field.press("Enter");
-    expect(await sent(page, "set_project_mark")).toEqual([{ kind: "set_project_mark", mark: "X" }]);
+    expect(await sent(page, "set_project_mark")).toEqual([{ kind: "set_project_mark", mark: "X", picture: null }]);
     await page.evaluate(() => (window as any).__settingsEmit({ kind: "project_mark" }));
     await list("X");
     await expect(field).toHaveCount(0);
     await expect(row.getByRole("button", { name: "Change", exact: true })).toBeFocused();
     await expect(icons).toHaveText(["GS", "X", "GT", "B"]);
     await page.screenshot({ path: info.outputPath("settings-mark-chosen.png") });
+  });
+
+  // FR-044 and project-per-browser-tab FR-046. The browser draws the images, so
+  // only here is it seen that every kind of them works and can be told apart.
+  test("an image is the mark of a project in both themes", async ({ page }, info) => {
+    const key = await page.evaluate(() => location.pathname.split("/").filter(Boolean).at(-1)!);
+    const svg = (body: string) => `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">${body}</svg>`;
+    const lines = (colour: string) => svg(`<path d="M8 32h48M32 8v48" stroke="${colour}" stroke-width="8"/><script>window.__ran = true</script><image href="http://127.0.0.1:9/outside.png" width="1" height="1"/>`);
+    const icons: Record<string, string> = {
+      "assets/icon.svg": svg('<rect width="64" height="64" rx="14" fill="teal"/><circle cx="32" cy="32" r="16" fill="white"/>'),
+      "docs/logo-dark.svg": lines("black"), "docs/logo-light.svg": lines("white"),
+    };
+    const address = (text: string) => `data:image/svg+xml;base64,${Buffer.from(text).toString("base64")}`;
+    const kept = new Map<string, Buffer>();
+    await page.route("**/project-pictures/*", route => route.fulfill({ contentType: "image/png", body: kept.get(new URL(route.request().url()).pathname) ?? "no image" }));
+    const outside: string[] = [];
+    page.on("request", request => { if (request.url().includes("outside.png")) outside.push(request.url()); });
+    const list = (pictures: Record<string, string>) => page.evaluate(({ key, pictures }) => (window as any).__settingsEmit({ kind: "side_list", full: true, removed: [],
+      projects: [["1", "game-server"], [key, "gwt"], ["2", "photo-tools"], ["3", "browser-terminal"]].map(([id, title]) => ({
+        project_key: String(id).padStart(16, "0"), title, picture: pictures[title], running: 0, error: false, disconnected: false })),
+      tasks: [{ id: "t1", project_key: key, title: "Keep the relay open", state: "running", issue_number: 7, window_id: null, started_at_ms: 1 }],
+    }), { key, pictures });
+    await list({});
+    await openSettingsTab(page.locator(".settings-root"), "issues");
+    const row = page.locator("[data-settings-mark]"), use = row.getByRole("button", { name: "Use this mark", exact: true });
+    await row.getByRole("button", { name: "Change", exact: true }).click();
+    expect(await sent(page, "list_project_pictures")).toHaveLength(1);
+    await page.evaluate(pictures => (window as any).__settingsEmit({ kind: "project_pictures", pictures }),
+      Object.entries(icons).map(([path, text]) => ({ path, data: address(text) })));
+    const chosen = row.locator(".settings-mark-chosen img");
+    const pick = async (path: string) => {
+      await row.getByRole("button", { name: path, exact: true }).click();
+      await expect(row.getByRole("button", { name: path, exact: true })).toHaveAttribute("aria-pressed", "true");
+      const png = Buffer.from((await chosen.getAttribute("src"))!.split(",")[1], "base64");
+      expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([128, 128]);
+      return png;
+    };
+    kept.set("/project-pictures/dark.png", await pick("docs/logo-dark.svg"));
+    kept.set("/project-pictures/light.png", await pick("docs/logo-light.svg"));
+    const file = row.locator("[data-mark-file]");
+    await file.setInputFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("no image") });
+    await expect(row.getByRole("alert")).toHaveText("Choose a PNG, JPEG, SVG, WebP, GIF or ICO file.");
+    await file.setInputFiles({ name: "broken.png", mimeType: "image/png", buffer: Buffer.from("no image") });
+    await expect(row.getByRole("alert")).toHaveText("This file could not be read as an image. Choose another one.");
+    await file.setInputFiles({ name: "my-icon.svg", mimeType: "image/svg+xml", buffer: Buffer.from(icons["assets/icon.svg"]) });
+    await expect(row.locator(".settings-mark-chosen")).toHaveText("my-icon.svg");
+    kept.set("/project-pictures/own.png", await pick("assets/icon.svg"));
+    for (const [width, height] of WIDTHS) {
+      await page.setViewportSize({ width, height });
+      await use.scrollIntoViewIfNeeded();
+      expect(await page.locator(".settings-body").evaluate(node => node.scrollWidth <= node.clientWidth), `fits at ${width}px`).toBe(true);
+      await page.screenshot({ path: info.outputPath(`settings-mark-image-${width}.png`) });
+    }
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await use.click();
+    expect(await sent(page, "set_project_mark")).toEqual([{ kind: "set_project_mark", mark: null, picture: kept.get("/project-pictures/own.png")!.toString("base64") }]);
+    await page.evaluate(() => (window as any).__settingsEmit({ kind: "project_mark" }));
+    await list({ gwt: "/project-pictures/own.png", "game-server": "/project-pictures/dark.png", "photo-tools": "/project-pictures/light.png", "browser-terminal": "/project-pictures/gone.png" });
+    const marks = page.locator("[data-side-projects] .side-row__icon");
+    await expect(marks.locator("img")).toHaveCount(3);
+    await expect(marks.nth(3), "an image that is gone leaves the letter").toHaveText("B");
+    await expect(page.locator('[data-side-task="t1"] .side-row__icon img')).toHaveAttribute("src", "/project-pictures/own.png");
+    expect(await marks.locator("img").evaluateAll(images => images.map(image => (image as HTMLImageElement).naturalWidth))).toEqual([128, 128, 128]);
+    await expect(page.locator('link[rel="icon"]')).toHaveAttribute("href", /data%3Aimage%2Fpng/);
+    await page.screenshot({ path: info.outputPath("settings-mark-image-chosen.png") });
+    await page.locator("[data-side-projects]").screenshot({ path: info.outputPath("settings-mark-image-navigation.png") });
+    expect(await page.evaluate(() => (window as any).__ran)).toBeUndefined();
+    expect(outside).toEqual([]);
   });
 
   // issue-monitor-autonomous-mode FR-177.
@@ -555,7 +623,9 @@ test.describe("Machine settings", () => {
   });
 
   test("the team is read when its tab opens, and the questions stop from there", async ({ page }) => {
-    expect(await sent(page, "team")).toEqual([]);
+    // The mark beside the project's name reads what is shared from this computer.
+    const read = async () => (await sent(page, "team")).filter((message: any) => message.action !== "sharing");
+    expect(await read()).toEqual([]);
     await openSettingsTab(page, "team");
     const panel = page.locator('[data-settings-panel="team"]');
     await expect(panel.getByText(/everybody can read it/)).toBeVisible();
@@ -566,7 +636,7 @@ test.describe("Machine settings", () => {
     await expect(stop).toBeChecked();
     await expect(panel.getByText(/^Stopped\./)).toBeVisible();
     await expect(panel.getByText("#8 Sign in again")).toBeVisible();
-    expect((await sent(page, "team")).map((message: any) => message.action)).toEqual(["status", "stop_questions"]);
+    expect((await read()).map((message: any) => message.action)).toEqual(["status", "stop_questions"]);
   });
 
   test("work that is stopped here is offered to a person and taken back", async ({ page }) => {
@@ -579,7 +649,7 @@ test.describe("Machine settings", () => {
     await expect(panel.getByLabel("Issue number", { exact: true })).toHaveValue("");
     await panel.getByRole("button", { name: "Take back", exact: true }).click();
     await expect(panel.getByText(/^You offered this to mio/)).toHaveCount(0);
-    expect((await sent(page, "team")).slice(1).map((message: any) => [message.issue, message.change.kind])).toEqual([[12, "hand_over"], [12, "withdraw"]]);
+    expect((await sent(page, "team")).filter((message: any) => message.change).map((message: any) => [message.issue, message.change.kind])).toEqual([[12, "hand_over"], [12, "withdraw"]]);
   });
 
   test("the person's own computers share through an address that is entered here", async ({ page }, info) => {
@@ -675,7 +745,7 @@ test.describe("Machine settings", () => {
     const ask = panel.getByRole("group", { name: "Other people will be able to read these messages" });
     await expect(ask).toContainText("octo/app is public: everybody on the internet can read them.");
     await expect(share).not.toBeChecked();
-    await pictures("settings-share-ask", ask);
+    await pictures("settings-share-ask", ask.getByRole("button", { name: "Share them", exact: true }));
     await ask.getByRole("button", { name: "Do not share", exact: true }).click();
     await expect(ask).toBeHidden();
     expect(await sent(page, "update_board_discussions")).toEqual([]);
