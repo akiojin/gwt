@@ -258,6 +258,45 @@ test.describe("Machine settings", () => {
     }
   });
 
+  // Issue #6476: the phone connection, turned off with a phone still allowed,
+  // and while a new phone is being allowed.
+  test("the phone connection fits every width", async ({ page }, info) => {
+    const settings = page.locator(".settings-root"), phone = settings.locator(".phone-connection");
+    const inAMinute = Math.floor(Date.now() / 1000) + 240;
+    const base = {
+      available: true, enabled: true, page: "https://phone.example", pairing: { stage: "none" } as object,
+      devices: [{ device_id: "d1", name: "A phone with a rather long name", project: "p", expires_at: 1893456000, revoked: false }],
+      link: { repository: "octo/gwt-mobile-link", github_problem: null, revocations_left: 0, last_failure: null },
+    };
+    const waiting = { stage: "waiting", request_id: "r1", name: "Pixel", check_code: "012345", expires_at: inAMinute };
+    const states = {
+      off: { ...base, enabled: false, link: { ...base.link, revocations_left: 1 } },
+      waiting: { ...base, pairing: { ...waiting, asking: false, problem: null } },
+      window: { ...base, pairing: { ...waiting, asking: true, problem: null } },
+      problem: { ...base, pairing: { ...waiting, asking: false, problem: "The window closed without an answer." } },
+    };
+    let view: object = states.off;
+    await page.route("**/internal/mobile/panel", route => route.fulfill({ json: view }));
+    for (const [name, state] of Object.entries(states)) {
+      view = state;
+      await page.reload();
+      for (const [width, height] of WIDTHS) {
+        await page.setViewportSize({ width, height });
+        await openSettingsTab(settings, "system");
+        await expect(phone.getByText("Allowed phones (1)")).toBeVisible();
+        if (name === "off") await expect(phone.getByRole("button", { name: "Turn on", exact: true })).toBeVisible();
+        else await expect(phone.getByText("012 345", { exact: true })).toBeVisible();
+        await expect(phone.getByRole("button", { name: "Allow", exact: true })).toHaveCount(["waiting", "problem"].includes(name) ? 1 : 0);
+        expect(await settings.locator(".settings-body").evaluate(node => node.scrollWidth <= node.clientWidth),
+          `${name} does not scroll sideways at ${width}px`).toBe(true);
+        await phone.scrollIntoViewIfNeeded();
+        const shot = info.outputPath(`phone-connection-${name}-${width}.png`);
+        await page.screenshot({ path: shot });
+        await info.attach(`phone-connection-${name}-${width}`, { path: shot, contentType: "image/png" });
+      }
+    }
+  });
+
   // FR-038, AC-028 and AC-029.
   test("the settings of this computer and of the project are two screens", async ({ page }, info) => {
     const settings = page.locator(".settings-root"), scope = settings.locator(".settings-scope");
