@@ -390,6 +390,7 @@ mod tests {
             vec![UserHookAudit {
                 timing: UserHookTiming::Stop,
                 script: notify.to_string_lossy().into_owned(),
+                on: true,
                 state: ScriptState::Ready,
             }]
         );

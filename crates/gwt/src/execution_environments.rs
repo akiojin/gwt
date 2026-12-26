@@ -759,7 +759,7 @@ impl Store {
             .collect()
     }
 
-    pub(crate) fn for_project(self, root: &Path) -> io::Result<Self> {
+    pub fn for_project(self, root: &Path) -> io::Result<Self> {
         let prefs = crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(root))?;
         Ok(self.with_accounts_of(&prefs))
     }
