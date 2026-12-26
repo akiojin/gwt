@@ -65,6 +65,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         workClosePendingKey,
       } from "/launch-pending-controller.js";
       import { createConfirmSheet } from "/confirm-sheet.js";
+      import { createStartByHand } from "/start-by-hand.js";
       import { createConnectionOverlay } from "/connection-overlay.js";
       import { createChatNotices, noticeMark } from "/chat-notices.js";
       // Issue #3365 — render-key exception safety + degradation visibility.
@@ -434,7 +435,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             "request",
           ]),
           mutatedBy: Object.freeze([
-            "openIssueLaunchWizard",
             "sendWizardAction",
             "applyLaunchWizardStateEvent",
             "applyLaunchWizardOpenErrorEvent",
@@ -1182,6 +1182,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         updateThemeConnection(connected);
         updateRepositoryConnection(connected);
         handleLaunchWizardTransportChange(connected);
+        if (connected) startByHand.connected();
         if (!connected) {
           executionEnvironments.connectionLost();
           finishedWork.disconnected();
@@ -3690,6 +3691,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         handleKnowledgeTransportChange,
         showTasksView,
         taskStates,
+        waitingTasks,
+        taskRoom,
         refreshVisibleKnowledgeWindows,
       } = createKnowledgeKanbanSurface({
         confirm: confirmSheet.ask,
@@ -3731,7 +3734,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         focusWindowLocally,
         sendWindowFocus: showAgentTerminal,
         focusOrSpawnPreset,
-        openIssueLaunchWizard,
+        startByHand: options => startByHand.open(options),
         launchPending,
         // SPEC-3671 FR-007 / FR-008: the Issue preview mounts the shared terminal
         // runtime read-only, so the live output streams but no input path exists.
@@ -3821,14 +3824,6 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         projects: appChrome.side,
         copyText: text => writeClipboardText(text),
       });
-
-      function openIssueLaunchWizard(windowId, issueNumber) {
-        send({
-          kind: "open_issue_launch_wizard",
-          id: windowId,
-          issue_number: issueNumber,
-        });
-      }
 
       function sendWizardAction(action, { queueIfDisconnected = true } = {}) {
         const message = {
@@ -3963,6 +3958,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       });
 
       const workspaceOverviewSurface = createIssueOtherSurface({
+        startByHand: options => startByHand.open(options),
         confirm: confirmSheet.ask,
         onChanged: (windowId) => renderKnowledgeBridge(windowId),
         activeWorkspace,
@@ -3996,14 +3992,26 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         currentProject: () => activeProjectTab()?.project_root || "",
       });
 
+      // Every start a person makes opens this one sheet.
+      const startByHand = createStartByHand({
+        document, send, sendAction: sendWizardAction, requestWorkAdvisory,
+        waitingTasks,
+        room: taskRoom,
+        similarWork: { opens: result => indexResultOpens(result?.target), open: openIndexResultTarget },
+        currentProject: () => activeProjectTab()?.project_root || "",
+      });
+
       const launchWizardStateModel = createUiStateStore(null);
       launchWizardStateModel.subscribe(state => state, state => {
-        if (state) applyLaunchWizardStateEvent(state);
+        if (state && !startByHand.applyWizard(state.wizard)) applyLaunchWizardStateEvent(state);
       });
+
+      const startByHandChoicesModel = createUiStateStore(null);
+      startByHandChoicesModel.subscribe(event => event, event => { if (event) startByHand.applyChoices(event); });
 
       const launchWizardOpenErrorModel = createUiStateStore(null);
       launchWizardOpenErrorModel.subscribe(error => error, error => {
-        if (error) applyLaunchWizardOpenErrorEvent(error);
+        if (error && !startByHand.applyOpenError(error)) applyLaunchWizardOpenErrorEvent(error);
       });
 
       function projectAutonomyControl(options) {
@@ -4799,7 +4807,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
 
       const workAdvisoryResultModel = createUiStateStore(null);
       workAdvisoryResultModel.subscribe(event => event, event => {
-        if (event) applyWorkAdvisoryResultEvent(event);
+        if (event && !startByHand.applyAdvisory(event)) applyWorkAdvisoryResultEvent(event);
       });
 
       const projectNotificationModel = createUiStateStore(null);
@@ -5225,6 +5233,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           case "remote_start_work_branches":
             remoteStartWorkBranchesModel.update(() => ({ ...event }));
             break;
+          case "start_by_hand_choices":
+            startByHandChoicesModel.update(() => event);
+            break;
           case "start_note":
             startNoteModel.update(() => event);
             break;
@@ -5430,6 +5441,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         agentActivityModel.dispose();
         switchModel.dispose();
         launchWizardVisibilityModel.dispose();
+        startByHand.visibilityModel.dispose();
       });
 
       window.addEventListener(
@@ -5695,7 +5707,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         document, send, repliesModel: repositoryRepliesModel,
         onOpenIssue: number => runIssueWindowHeaderAction("open-issue", { linked_issue_number: number }),
         onOpenWindow: requestWindowFrame,
-        onStart: branch => send({ kind: "open_launch_wizard", id: REPOSITORY_SCREEN_ID, branch_name: branch }),
+        onStart: branch => startByHand.open({ branch }),
         onCleanUp: checked => openCheckedCleanup(REPOSITORY_SCREEN_ID, checked),
         copyText: text => navigator.clipboard.writeText(text),
       });
@@ -5934,7 +5946,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         // error-only local close, cancel dispatch) lives in the launch
         // wizard surface; it preventDefaults and returns true when the
         // wizard modal consumed the event.
-        if (handleWizardEscapeKeydown(event)) {
+        if (startByHand.escape(event) || handleWizardEscapeKeydown(event)) {
           return;
         }
         // SPEC-3064 Phase 3 (E7): the migration-modal Esc path (Accept-only

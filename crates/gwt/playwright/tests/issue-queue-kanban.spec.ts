@@ -1498,6 +1498,41 @@ test("selected tasks are moved from the bar", async ({ page }) => {
   await expect(row(page, 2).getByRole("checkbox")).not.toBeChecked();
 });
 
+test("one sheet starts by hand, from the list and from a task (launch-wizard AC-127)", async ({ page }, info) => {
+  const sheet = page.getByRole("dialog", { name: "Start by hand" });
+  const started = () => page.evaluate(() => (window as any).__queueMessages.filter((message: any) => message.kind === "start_by_hand"));
+  const answer = () => page.evaluate(() => (window as any).__queueEvent({ kind: "start_by_hand_choices",
+    request_id: (window as any).__queueMessages.findLast((message: any) => message.kind === "load_start_by_hand").request_id,
+    tools: [{ tool: null, name: "gwt picks" }, { tool: "claude", name: "Claude Code" }], local_branches: ["feature/kept"], remote_branches: [], docker: false }));
+  await page.locator('[data-action="start-by-hand"]').click();
+  await answer();
+  await expect(sheet.getByRole("combobox", { name: "Task", exact: true })).toHaveValue("3");
+  await expect(sheet.getByLabel("Branch")).toContainText("feature/kept");
+  // The one place of this project is taken.
+  await expect(sheet).toContainText("One task already runs");
+  await expect(sheet.getByRole("button", { name: "Start", exact: true })).toBeDisabled();
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    expect(await sheet.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+    await page.screenshot({ path: info.outputPath(`start-by-hand-${width}.png`) });
+  }
+  await page.setViewportSize({ width: 1600, height: 1100 });
+  await sheet.getByRole("button", { name: "Terminal only" }).click();
+  await sheet.getByRole("button", { name: "Start", exact: true }).click();
+  await expect.poll(started).toEqual([expect.objectContaining({ target: "terminal", issue_number: null, branch: null })]);
+  const report = (wizard: unknown) => page.evaluate(state => (window as any).__queueEvent({ kind: "launch_wizard_state", wizard: state }), wizard);
+  await report({ one_go: true, runtime_resolution_pending: true, runtime_resolution_message: "Looking at the branch" });
+  await expect(sheet).toContainText("Looking at the branch");
+  await report(null);
+  await expect(sheet).toHaveCount(0);
+  await expect(page.locator("#wizard-modal")).not.toHaveClass(/\bopen\b/);
+
+  await act(page, 2, "launch-agent");
+  await expect(sheet.getByRole("combobox", { name: "Task", exact: true })).toHaveValue("2");
+  await page.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
+});
+
 test("opening a task keeps issue body, acceptance and provenance in the place of the list", async ({page}) => {
   const detail=page.locator(".knowledge-detail-pane");
   for (const [number,source] of [[3,"Operator"],[4,"Earlier version"]] as const) {

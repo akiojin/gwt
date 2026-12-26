@@ -77,8 +77,13 @@ fn conversations_of(session: &Session) -> impl Iterator<Item = &str> {
 
 /// Read what the agents of `issue_number` used from their own transcripts.
 pub fn read(project_root: &Path, issue_number: u64) -> std::io::Result<TaskTokens> {
-    let sessions =
-        gwt_agent::session_ledger::load_sessions_shared(&gwt_core::paths::gwt_sessions_dir())?;
+    let sessions = match gwt_agent::session_ledger::load_sessions_shared(
+        &gwt_core::paths::gwt_sessions_dir(),
+    ) {
+        // No agent has run on this computer yet.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        sessions => sessions?,
+    };
     let root = dunce::canonicalize(project_root)?;
     let on_task = |session: &Session| {
         session.linked_issue_number == Some(issue_number)

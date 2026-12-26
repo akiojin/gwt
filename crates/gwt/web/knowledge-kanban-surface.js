@@ -9,7 +9,7 @@ import { givenUp, startWaitLabel, startWaitsOf, stuckView, unheardView, waitsFor
 import { decisionWaitsView } from "./project-page-metadata.js";
 import { createStartNotes } from "./start-notes.js";
 import { howItRuns } from "./task-sessions.js";
-import { TASK_GROUPS, looseWork, otherNameNotes, runNote, selectionView, taskState, tasksView } from "./tasks-view.js";
+import { TASK_GROUPS, looseWork, otherNameNotes, runNote, selectionView, startableTasks, taskState, tasksView } from "./tasks-view.js";
 import { monitorDiagnostic } from "./agent-completion-notifications.js";
 // The Issues window: its cached entries, search and detail requests, the
 // scheduler controls, and what the window shows. It is drawn by IssueWindow.jsx.
@@ -20,7 +20,7 @@ import { monitorDiagnostic } from "./agent-completion-notifications.js";
 // - pendingIndexOpenTargetsByPreset: index-open handoff targets by preset.
 // - knowledgeKindForPreset(preset): Issue/SPEC kind mapping.
 // - focusWindowLocally(windowId) / sendWindowFocus(windowId): focus paths.
-// - openIssueLaunchWizard(windowId, issueNumber): launch wizard entry.
+// - startByHand({ issue }): the sheet that starts an agent by hand.
 
 // - launchPending: shared Resume/Launch pending controller.
 import { createLaunchOperationId, workClosePendingKey } from "./launch-pending-controller.js";
@@ -796,7 +796,7 @@ export function createKnowledgeKanbanSurface({
   focusWindowLocally,
   sendWindowFocus,
   focusOrSpawnPreset,
-  openIssueLaunchWizard,
+  startByHand = null,
   launchPending,
   // SPEC-3671 FR-007 / FR-008 / FR-010: the Issue preview pane. The terminal
   // runtime factory is the shared one from app.js; `readOnly` keeps every input
@@ -3303,7 +3303,7 @@ export function createKnowledgeKanbanSurface({
             }
             return;
           case "launch-agent":
-            openIssueLaunchWizard(windowId, entry.number);
+            startByHand?.({ issue: entry.number });
             return;
           case "windowize-issue-preview":
             if (target?.id) {
@@ -3486,6 +3486,7 @@ export function createKnowledgeKanbanSurface({
             || requestKnowledgeDetail(windowId, state.kind, number),
           openTheme, openShell, openReports, openWindow, openLoneAgent,
           closeWindow: id => send({ kind: "close_window", id }),
+          startByHand,
           create: () => openNewIssue(),
           openSettings: () => document.dispatchEvent(new document.defaultView.CustomEvent("settings:open", { detail: { section: "issues" } })),
           openCapacity: () => {
@@ -4011,9 +4012,25 @@ export function createKnowledgeKanbanSurface({
           .filter(entry => wanted.has(entry.number)).map(entry => [entry.number, taskState(issueTask(entry, windows))]));
       }
 
+      // What "Start by hand" can offer: the tasks that wait, in their order.
+      function waitingTasks() {
+        const [windowId, state] = [...knowledgeBridgeStateMap].find(([, candidate]) => candidate.kind === "issue") ?? [];
+        if (!state) return [];
+        const windows = issueProjectWindows(windowId);
+        return startableTasks(filteredIssueEntries({ entries: state.baseEntries || state.entries, query: "" })
+          .filter(entry => issueEntryStateKey(entry) === "open").map(entry => issueTask(entry, windows)));
+      }
+      // How many tasks run now, and how many may.
+      function taskRoom() {
+        const { counts, statusObserved } = schedulerModel.read();
+        return statusObserved && counts.maxActive ? { active: counts.active, max: counts.maxActive } : null;
+      }
+
       return {
         isFinished,
         taskStates,
+        waitingTasks,
+        taskRoom,
         schedulerModel,
         knowledgeBridgeStateMap,
         issueContextForNumber,

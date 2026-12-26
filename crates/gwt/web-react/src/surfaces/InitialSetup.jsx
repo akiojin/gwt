@@ -104,9 +104,9 @@ function AppRow({ app, onMount }) {
   const element = useRef(null);
   useEffect(() => onMount(element.current), [onMount]);
   return (
-    <li className="gwt-initial__check" data-setup-check="github-app" data-state={app.ready ? "ready" : "missing"}>
+    <li className="gwt-initial__check" data-setup-check="github-app" data-state={!app.possible ? "skipped" : app.ready ? "ready" : "missing"}>
       <div className="gwt-initial__row">
-        <span className="gwt-initial__mark" aria-hidden="true">{app.ready ? "✓" : app.order}</span>
+        <span className="gwt-initial__mark" aria-hidden="true">{!app.possible ? "–" : app.ready ? "✓" : app.order}</span>
         <div className="gwt-initial__app" ref={element} />
       </div>
     </li>

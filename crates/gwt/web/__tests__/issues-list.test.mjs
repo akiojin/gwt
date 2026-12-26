@@ -36,7 +36,7 @@ async function mount({ windows = [], surface: extra = {} } = {}) {
     windowMap: new Map([[win.id, body]]), workspaceWindowById: id => id === win.id ? win : null,
     getWorkspaceWindows: () => [win, ...windows], pendingIndexOpenTargetsByPreset: new Map(),
     knowledgeKindForPreset: () => "issue", focusWindowLocally() {}, sendWindowFocus() {}, focusOrSpawnPreset() {},
-    openIssueLaunchWizard() {}, launchPending: {},
+    startByHand() {}, launchPending: {},
     agentActivityModel: createUiStateStore({ snapshot: { host_id: "host", observed_at: "2026-12-24T00:00:00Z" }, byIssue, agents: [], count: windows.length, issueCount: 0, pmCount: 0 }),
     windowDisplayTitle: item => item.id, windowRoleBadgeLabel: () => "Codex", ...extra,
   });

@@ -321,8 +321,22 @@ pub fn map_status_to_state(status: u16) -> UsageState {
     UsageState::Unavailable { reason }
 }
 
+/// How long the endpoint may take to answer. Every row of the usage waits for
+/// this one, and so does the notice that a limit is over.
+const ANSWER_LIMIT: std::time::Duration = std::time::Duration::from_secs(15);
+
 /// Fetch account usage from the undocumented OAuth usage endpoint.
 pub async fn fetch_claude_account(
+    creds: &ClaudeCreds,
+    user_agent: &str,
+    now: UtcTimestamp,
+) -> ProviderUsage {
+    fetch_claude_account_from(OAUTH_USAGE_URL, ANSWER_LIMIT, creds, user_agent, now).await
+}
+
+async fn fetch_claude_account_from(
+    url: &str,
+    answer_limit: std::time::Duration,
     creds: &ClaudeCreds,
     user_agent: &str,
     now: UtcTimestamp,
@@ -332,7 +346,8 @@ pub async fn fetch_claude_account(
     let account_id = creds.account_id.clone();
     let client = reqwest::Client::new();
     let resp = client
-        .get(OAUTH_USAGE_URL)
+        .get(url)
+        .timeout(answer_limit)
         .header(
             reqwest::header::AUTHORIZATION,
             format!("Bearer {}", creds.access_token),
@@ -682,6 +697,24 @@ mod tests {
             claude_keychain_service(Some(Path::new("/Users/me/.gwt/accounts/claude/claude-2"))),
             "Claude Code-credentials-d8bb6d14"
         );
+    }
+
+    /// provider-usage-and-rate-limits FR-006: a server that takes the request
+    /// and never answers holds up no other row.
+    #[tokio::test]
+    async fn an_endpoint_that_never_answers_is_given_up() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let creds = ClaudeCreds {
+            access_token: "fixture".into(),
+            subscription_type: None,
+            account_id: None,
+            account_label: None,
+        };
+        let limit = std::time::Duration::from_millis(200);
+        // Without the limit this read never ends.
+        let row = fetch_claude_account_from(&url, limit, &creds, "gwt", UtcTimestamp::now()).await;
+        assert!(matches!(row.state, UsageState::Unavailable { .. }));
     }
 
     #[test]

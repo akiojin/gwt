@@ -611,6 +611,9 @@ pub struct LaunchWizardView {
     /// Actions of the page answered so far. Until its own action is counted
     /// here, the page keeps showing what was just chosen (launch-wizard FR-188).
     pub answered_actions: u64,
+    /// It was started from the one sheet, which asks for nothing more
+    /// (launch-wizard FR-192).
+    pub one_go: bool,
     pub launch_materialization_message: Option<String>,
     pub primary_action_label: String,
     pub primary_action_enabled: bool,
@@ -1464,4 +1467,7 @@ pub struct LaunchWizardState {
     issue_tool: Option<usize>,
     /// The place that a launch on an Issue takes.
     issue_place: Option<String>,
+    /// Where a start from the one sheet runs. It is not asked about again
+    /// (launch-wizard FR-192).
+    one_go: Option<gwt_agent::LaunchRuntimeTarget>,
 }

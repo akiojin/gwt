@@ -102,6 +102,7 @@ impl LaunchWizardState {
             issue_tools: Vec::new(),
             issue_tool: None,
             issue_place: None,
+            one_go: None,
         };
         state.branch_name = state.context.normalized_branch_name.clone();
         state.sync_selected_agent_options();
@@ -411,6 +412,7 @@ impl LaunchWizardState {
         self.runtime_confirmed = false;
         self.settings_revisited = false;
         self.resolved_branch_name = Some(self.branch_name.clone());
+        self.place_one_go();
     }
 
     pub fn set_hydration_error(&mut self, error: String) {
