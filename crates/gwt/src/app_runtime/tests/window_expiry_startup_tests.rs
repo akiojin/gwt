@@ -66,7 +66,7 @@ fn a_committed_quota_hold_carries_the_screen_text_and_poller_reading_as_evidence
         instant("2026-09-02T09:00:00Z"),
     );
 
-    let Some(gwt::IssueMonitorFailure::ProviderUsageLimit {
+    let Some(gwt::SchedulerFailure::ProviderUsageLimit {
         provider,
         evidence: Some(evidence),
         ..
@@ -96,7 +96,7 @@ fn a_committed_quota_hold_carries_the_screen_text_and_poller_reading_as_evidence
     assert_eq!(evidence.poller_limit_reached, Some(true));
     assert_eq!(
         evidence.poller_windows,
-        vec![gwt::IssueMonitorProviderQuotaPollerWindow {
+        vec![gwt::SchedulerProviderQuotaPollerWindow {
             kind: "weekly".to_string(),
             used_percent: 100,
         }]
@@ -528,23 +528,23 @@ fn completed_restore_reaches_exact_close(bookkeeping_warning: bool) {
         HookOutput::Silent
     );
 
-    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
-    let mut prefs = gwt::load_issue_monitor_prefs(&prefs_path).unwrap();
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
+    let mut prefs = gwt::load_scheduler_prefs(&prefs_path).unwrap();
     prefs.enabled = true;
     prefs.launched_issues = if bookkeeping_warning {
         vec![]
     } else {
-        vec![gwt::IssueMonitorLaunchedIssue {
+        vec![gwt::SchedulerLaunchedIssue {
             issue_number: 42,
             window_id: owner_id.clone(),
         }]
     };
     prefs.closure_records = if bookkeeping_warning {
-        vec![gwt::issue_monitor::IssueClosureRecord {
+        vec![gwt::scheduler::IssueClosureRecord {
             issue_number: 42,
             generation: 1,
-            state: gwt::issue_monitor::IssueClosureState::Closed,
-            evidence: gwt::issue_monitor::IssueClosureEvidence::DirectRelease,
+            state: gwt::scheduler::IssueClosureState::Closed,
+            evidence: gwt::scheduler::IssueClosureEvidence::DirectRelease,
             issue_updated_at: None,
             reopened_after_close: false,
         }]
@@ -552,15 +552,15 @@ fn completed_restore_reaches_exact_close(bookkeeping_warning: bool) {
     } else {
         vec![].into()
     };
-    gwt::save_issue_monitor_prefs(&prefs_path, &prefs).expect("seed exact Monitor delivery");
+    gwt::save_scheduler_prefs(&prefs_path, &prefs).expect("seed exact Monitor delivery");
     // The real owner publishes its first census on the five-second cadence.
     // Observe that input before asserting the original exact occupied count.
     // test-hygiene: allow-wall-clock-deadline Bounds the real owner's OS-process census observation; its worker retains the production five-second cadence.
     let census_deadline = Instant::now() + Duration::from_secs(10);
     let accounting = loop {
-        let accounting = gwt::IssueMonitorState::with_prefs(
-            gwt::IssueMonitorConfig::default(),
-            gwt::load_issue_monitor_prefs(&prefs_path).unwrap(),
+        let accounting = gwt::SchedulerState::with_prefs(
+            gwt::SchedulerConfig::default(),
+            gwt::load_scheduler_prefs(&prefs_path).unwrap(),
         );
         if !bookkeeping_warning
             || accounting
@@ -579,7 +579,7 @@ fn completed_restore_reaches_exact_close(bookkeeping_warning: bool) {
     };
     if bookkeeping_warning {
         let snapshot = runtime
-            .issue_monitor_window_snapshot_for_tab_cached(
+            .scheduler_window_snapshot_for_tab_cached(
                 "tab-1",
                 &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
             )
@@ -640,7 +640,7 @@ fn completed_restore_reaches_exact_close(bookkeeping_warning: bool) {
         runtime.restore_work_terminality(&session, &repo, Some(&owner_id)),
         RestoreAdmission::RefuseTerminal(reason)
     );
-    assert!(gwt::load_issue_monitor_prefs(&prefs_path)
+    assert!(gwt::load_scheduler_prefs(&prefs_path)
         .expect("read settlement")
         .launched_issues
         .is_empty());
@@ -733,11 +733,11 @@ fn completed_restore_reaches_exact_close(bookkeeping_warning: bool) {
                 .expect("fixture's sole owner")
                 .shutdown(),
         );
-        let closed_prefs = gwt::load_issue_monitor_prefs(&prefs_path).unwrap();
+        let closed_prefs = gwt::load_scheduler_prefs(&prefs_path).unwrap();
         let accounting =
-            gwt::IssueMonitorState::with_prefs(gwt::IssueMonitorConfig::default(), closed_prefs);
+            gwt::SchedulerState::with_prefs(gwt::SchedulerConfig::default(), closed_prefs);
         let snapshot = runtime
-            .issue_monitor_window_snapshot_for_tab_cached(
+            .scheduler_window_snapshot_for_tab_cached(
                 "tab-1",
                 &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
             )
@@ -766,9 +766,8 @@ fn completed_restore_reaches_exact_close(bookkeeping_warning: bool) {
 #[test]
 fn terminal_convergence_observer_settles_monitor_owned_delivery_before_eligibility() {
     use crate::app_runtime::terminal_convergence::{
-        observe_terminal_windows_in_background,
-        settle_issue_monitor_terminal_delivery_in_background, TerminalCloseEligibility,
-        TerminalCloseReason, TerminalWindowSnapshot,
+        observe_terminal_windows_in_background, settle_scheduler_terminal_delivery_in_background,
+        TerminalCloseEligibility, TerminalCloseReason, TerminalWindowSnapshot,
     };
     let _env_lock = env_test_lock()
         .lock()
@@ -782,25 +781,25 @@ fn terminal_convergence_observer_settles_monitor_owned_delivery_before_eligibili
     std::fs::create_dir_all(&sessions_dir).expect("sessions dir");
     let window_id = "tab-1::agent-42".to_string();
 
-    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
     let mut seeded = test_monitor_with_prefs(
-        gwt::IssueMonitorConfig::default(),
-        gwt::IssueMonitorPrefs {
+        gwt::SchedulerConfig::default(),
+        gwt::SchedulerPrefs {
             enabled: true,
-            launched_issues: vec![gwt::IssueMonitorLaunchedIssue {
+            launched_issues: vec![gwt::SchedulerLaunchedIssue {
                 issue_number: 42,
                 window_id: window_id.clone(),
             }],
             launched_claims: std::collections::BTreeMap::from([(42, "claim-live".to_string())]),
-            ..gwt::IssueMonitorPrefs::default()
+            ..gwt::SchedulerPrefs::default()
         },
     );
     assert_eq!(seeded.record_attempt(42), 1, "one attempt already spent");
-    gwt::save_issue_monitor_prefs(&prefs_path, &seeded.prefs()).expect("seed prefs");
+    gwt::save_scheduler_prefs(&prefs_path, &seeded.prefs()).expect("seed prefs");
 
     // Settlement bridge: exact identity commits, stale identity is refused.
     assert!(
-        settle_issue_monitor_terminal_delivery_in_background(
+        settle_scheduler_terminal_delivery_in_background(
             &repo,
             "tab-1::agent-99",
             42,
@@ -809,20 +808,15 @@ fn terminal_convergence_observer_settles_monitor_owned_delivery_before_eligibili
         .is_err(),
         "a window the Monitor does not bind cannot settle the launch"
     );
-    let persisted = gwt::load_issue_monitor_prefs(&prefs_path).expect("reload prefs");
+    let persisted = gwt::load_scheduler_prefs(&prefs_path).expect("reload prefs");
     assert_eq!(
         persisted.launched_issues.len(),
         1,
         "a refused settlement mutates nothing"
     );
-    settle_issue_monitor_terminal_delivery_in_background(
-        &repo,
-        &window_id,
-        42,
-        Duration::from_secs(5),
-    )
-    .expect("exact settlement commits through the local fallback");
-    let persisted = gwt::load_issue_monitor_prefs(&prefs_path).expect("reload prefs");
+    settle_scheduler_terminal_delivery_in_background(&repo, &window_id, 42, Duration::from_secs(5))
+        .expect("exact settlement commits through the local fallback");
+    let persisted = gwt::load_scheduler_prefs(&prefs_path).expect("reload prefs");
     assert!(
         persisted.launched_issues.is_empty(),
         "the settlement released the Monitor slot"
@@ -839,20 +833,20 @@ fn terminal_convergence_observer_settles_monitor_owned_delivery_before_eligibili
 
     // Observer classification: a durable closed-Issue record is eligible; a
     // Session without an Issue link is not.
-    gwt::save_issue_monitor_prefs(
+    gwt::save_scheduler_prefs(
         &prefs_path,
-        &gwt::IssueMonitorPrefs {
+        &gwt::SchedulerPrefs {
             enabled: true,
-            closure_records: vec![gwt::issue_monitor::IssueClosureRecord {
+            closure_records: vec![gwt::scheduler::IssueClosureRecord {
                 issue_number: 42,
                 generation: 1,
-                state: gwt::issue_monitor::IssueClosureState::Closed,
-                evidence: gwt::issue_monitor::IssueClosureEvidence::DirectRelease,
+                state: gwt::scheduler::IssueClosureState::Closed,
+                evidence: gwt::scheduler::IssueClosureEvidence::DirectRelease,
                 issue_updated_at: None,
                 reopened_after_close: false,
             }]
             .into(),
-            ..gwt::IssueMonitorPrefs::default()
+            ..gwt::SchedulerPrefs::default()
         },
     )
     .expect("seed closed prefs");
@@ -925,12 +919,12 @@ fn app_runtime_startup_auto_resume_refuses_closed_issue_window_and_disables_rest
             worktree.to_str().expect("worktree path"),
         ],
     );
-    gwt::save_issue_monitor_prefs(
-        &gwt::issue_monitor_prefs_path_for_repo_path(&worktree),
-        &gwt::IssueMonitorPrefs {
+    gwt::save_scheduler_prefs(
+        &gwt::scheduler_prefs_path_for_repo_path(&worktree),
+        &gwt::SchedulerPrefs {
             enabled: true,
             merged_issues: vec![42].into(),
-            ..gwt::IssueMonitorPrefs::default()
+            ..gwt::SchedulerPrefs::default()
         },
     )
     .expect("seed prefs");
@@ -1139,7 +1133,7 @@ fn monitor_owned_pre_pty_launch_failure_is_committed_then_closed_while_manual_is
         source.linked_issue_number = issue;
         source.agent_name = Some(name.into());
         source.agent_member_id =
-            gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(&repo))
+            gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&repo))
                 .unwrap()
                 .agent_roster
                 .unwrap()
@@ -1168,14 +1162,14 @@ fn monitor_owned_pre_pty_launch_failure_is_committed_then_closed_while_manual_is
     let project_key = gwt_core::paths::project_scope_hash(&repo);
     let owned_id = format!("{project_key}::agent-42");
     let manual_id = format!("{project_key}::agent-7");
-    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
-    let mut prefs = gwt::load_issue_monitor_prefs(&prefs_path).unwrap();
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
+    let mut prefs = gwt::load_scheduler_prefs(&prefs_path).unwrap();
     prefs.enabled = true;
-    prefs.launched_issues = vec![gwt::IssueMonitorLaunchedIssue {
+    prefs.launched_issues = vec![gwt::SchedulerLaunchedIssue {
         issue_number: 42,
         window_id: owned_id.clone(),
     }];
-    gwt::save_issue_monitor_prefs(&prefs_path, &prefs).unwrap();
+    gwt::save_scheduler_prefs(&prefs_path, &prefs).unwrap();
     Cache::new(issue_cache_root(&repo))
         .write_snapshot(&sample_issue_snapshot(
             42,
@@ -1223,7 +1217,7 @@ fn monitor_owned_pre_pty_launch_failure_is_committed_then_closed_while_manual_is
         })
         .expect("actual exact Monitor window cleanup receipt");
     assert!(events.iter().any(|event| matches!(event, OwnerEvent::LaunchFailed { id, incarnation: generation, detail } if id == &owned_id && *generation == incarnation && detail.contains(failure))));
-    let persisted = gwt::load_issue_monitor_prefs(&prefs_path).unwrap();
+    let persisted = gwt::load_scheduler_prefs(&prefs_path).unwrap();
     assert!(
         persisted
             .failed_issues
@@ -1276,7 +1270,7 @@ fn monitor_owned_pre_pty_launch_failure_is_committed_then_closed_while_manual_is
         receipt.get("launch_failure").is_some(),
         "an actual unowned failed restore retains its diagnostic Session: {receipt}"
     );
-    let after_manual = gwt::load_issue_monitor_prefs(&prefs_path).unwrap();
+    let after_manual = gwt::load_scheduler_prefs(&prefs_path).unwrap();
     assert_eq!(
         after_manual.failed_issues, persisted.failed_issues,
         "a manual failure cannot report a Monitor failure"
@@ -1517,9 +1511,8 @@ fn bootstrap_settles_update_resume_marker_and_bypasses_auto_resume_freshness() {
         !update_drain_is_raised(&worktree),
         "the settling bootstrap releases the update_drain hold on disk"
     );
-    let restored =
-        gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(&worktree))
-            .expect("prefs after the settling bootstrap");
+    let restored = gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&worktree))
+        .expect("prefs after the settling bootstrap");
     assert!(
         restored.enabled,
         "the monitor stays enabled across the apply"

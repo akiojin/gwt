@@ -25,7 +25,7 @@ use gwt_github::{
 use serde::{Deserialize, Serialize};
 
 use super::issue_work;
-use crate::IssueMonitorState;
+use crate::SchedulerState;
 
 /// How many Issues one read asks GitHub about.
 const MAX_FRESH: usize = 30;
@@ -42,7 +42,7 @@ static RUNNING: LazyLock<Mutex<HashMap<PathBuf, ByClaim>>> = LazyLock::new(Mutex
 pub(crate) fn observe(
     project_root: &Path,
     config: &gwt_config::TeamConfig,
-    monitor: &IssueMonitorState,
+    monitor: &SchedulerState,
 ) {
     let mut running = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
     if config.share_progress {

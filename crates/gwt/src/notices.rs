@@ -22,8 +22,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{
-    issue_monitor::MonitorNotificationTransition, project_notifications::NotificationCategory,
-    project_transport::DispatchTarget, protocol::BackendEvent, WindowProcessStatus,
+    project_notifications::NotificationCategory, project_transport::DispatchTarget,
+    protocol::BackendEvent, scheduler::MonitorNotificationTransition, WindowProcessStatus,
 };
 
 /// Rows kept for each project, and for the machine.
@@ -147,7 +147,7 @@ impl NoticeSignal {
             _ => return None,
         };
         match event {
-            BackendEvent::IssueMonitorToast {
+            BackendEvent::SchedulerToast {
                 level,
                 message,
                 issue_number,
@@ -161,7 +161,7 @@ impl NoticeSignal {
                 message: message.clone(),
                 issue_number: *issue_number,
             }),
-            BackendEvent::IssueMonitorStatus { status } => Some(Self::Standing {
+            BackendEvent::SchedulerStatus { status } => Some(Self::Standing {
                 project_key: project_key?,
                 last_error: status.last_error.clone(),
                 blackout: status.agent_blackout.clone(),

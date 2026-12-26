@@ -90,7 +90,7 @@ macro_rules! window_scoped_state {
         $visit!($runtime, $id, window_lookup);
         $visit!($runtime, $id, profile_selections);
         $visit!($runtime, $id, restore_launch_windows);
-        $visit!($runtime, $id, issue_monitor_review_dispatch_windows);
+        $visit!($runtime, $id, scheduler_review_dispatch_windows);
         // Released only on specific relaunch / exit routes before Issue #4234,
         // so an ordinary close left one entry per window behind for the life of
         // the process.
@@ -118,7 +118,7 @@ macro_rules! window_scoped_state {
         $visit!($runtime, $id, released_provider_quota_notices);
         $visit!($runtime, $id, provider_api_error_holds);
         $visit!($runtime, $id, last_agent_activity);
-        $visit!($runtime, $id, last_issue_monitor_heartbeat);
+        $visit!($runtime, $id, last_scheduler_heartbeat);
     };
 }
 
@@ -372,7 +372,7 @@ impl AppRuntime {
         if let Err((reason, issue_number)) = updated {
             return vec![OutboundEvent::project(
                 project_key,
-                BackendEvent::IssueMonitorToast {
+                BackendEvent::SchedulerToast {
                     host_notice: false,
                     notification_transition: None,
                     notification_transition_id: None,
@@ -508,7 +508,7 @@ impl AppRuntime {
     /// committed by the daemon or the fail-closed local fallback. Re-entering
     /// the normal window-closed hook here would publish a second control for
     /// the same lifecycle edge and could requeue the just-failed issue.
-    pub(crate) fn close_window_after_issue_monitor_finalize_events(
+    pub(crate) fn close_window_after_scheduler_finalize_events(
         &mut self,
         id: &str,
     ) -> Vec<OutboundEvent> {
@@ -519,7 +519,7 @@ impl AppRuntime {
     fn close_window_outcome_with_monitor_notification(
         &mut self,
         id: &str,
-        notify_issue_monitor: bool,
+        notify_scheduler: bool,
         self_close_ticket: Option<crate::AgentSelfCloseCapabilityTicket>,
         peer_client_id: Option<String>,
     ) -> CloseWindowOutcome {
@@ -548,7 +548,7 @@ impl AppRuntime {
                 events: Vec::new(),
             };
         };
-        let issue_monitor_project_root = self.issue_monitor_project_root_for_window(id);
+        let scheduler_project_root = self.scheduler_project_root_for_window(id);
         let peer_reply = peer_client_id.and_then(|client_id| {
             let session_id = self
                 .active_agent_sessions
@@ -579,7 +579,7 @@ impl AppRuntime {
         }
         // Issue #4084: the review-dispatch marker dies with its window.
         self.invalidate_workspace_projection_patch(&context.tab_id);
-        self.issue_monitor_review_dispatch_windows.remove(id);
+        self.scheduler_review_dispatch_windows.remove(id);
         // Issue #4143 (AC-3): window ids are reassigned lowest-free, so an
         // in-flight restore marker must not outlive its window.
         self.record_restore_window_outcome(id, Err(super::startup::RestoreRefusal::WindowClosed));
@@ -590,8 +590,8 @@ impl AppRuntime {
         // visible removal and the event loop remain immediate.
         self.queue_accepted_window_close_finalizer(
             id,
-            issue_monitor_project_root,
-            notify_issue_monitor,
+            scheduler_project_root,
+            notify_scheduler,
             self_close_ticket,
             peer_reply,
         );
@@ -625,7 +625,7 @@ impl AppRuntime {
         &mut self,
         id: &str,
         project_root: Option<std::path::PathBuf>,
-        _notify_issue_monitor: bool,
+        _notify_scheduler: bool,
         _self_close_ticket: Option<crate::AgentSelfCloseCapabilityTicket>,
         peer_reply: Option<PeerPaneCloseReply>,
     ) {

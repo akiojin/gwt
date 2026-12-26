@@ -94,8 +94,8 @@ pub fn mutate_assignment_scope(
     };
     let scope = scope.normalized()?;
     let worktrees = session_worktrees(&roster, sessions_dir);
-    let path = crate::issue_monitor_prefs_path_for_repo_path(root);
-    let (saved, ()) = crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
+    let path = crate::scheduler_prefs_path_for_repo_path(root);
+    let (saved, ()) = crate::try_mutate_scheduler_prefs(&path, |prefs| {
         let roster = prefs
             .agent_roster
             .as_mut()
