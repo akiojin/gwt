@@ -10425,6 +10425,7 @@ __export(MigrationModal_exports, {
 });
 module.exports = __toCommonJS(MigrationModal_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
+var import_react = require("react");
 var import_useModalDialog = require("src/hosts/useModalDialog.js");
 const PHASE_LABELS = {
   confirm: "Getting ready",
@@ -10449,18 +10450,67 @@ function describeRecovery(recovery) {
       return "Nothing changed in the folder.";
     case "rolled_back":
       return "Everything was put back as it was.";
-    case "partial":
-      return "Some of it could not be put back. Look at the copy in .gwt-migration-backup/ before you go on.";
     default:
       return "";
   }
 }
+const Actions = ({ children }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "modal-footer", children });
+const Secondary = ({ onClick, children }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", onClick, children });
+const Primary = ({ onClick, children }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button primary", onClick, children });
+function Stopped({ m, onMigrate, onLeave }) {
+  const [leaving, setLeaving] = (0, import_react.useState)(false);
+  const known = m.recovery === "interrupted" || m.recovery === "partial";
+  if (leaving) return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: "Leave the folder as it is now?" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "migration-modal-subtitle", children: m.projectRoot }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "migration-modal-body", children: "Some of your files may be only in the copy, and gwt will no longer offer to put them back. The copy is not deleted: it stays in this folder as .gwt-migration-set-aside with the time." }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Actions, { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Secondary, { onClick: () => setLeaving(false), children: "Back" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Secondary, { onClick: () => onMigrate("keep"), children: "Leave it as it is" })
+    ] })
+  ] });
+  if (known || m.recovery === "by_hand") return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: m.recovery === "partial" ? "The folder could not be put back" : "gwt stopped while it changed this folder" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "migration-modal-subtitle", children: m.projectRoot }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "migration-modal-body", children: known ? "Your files are safe, but some are in a hidden folder right now. Nothing starts in this project until they are back." : "Your files are safe in the folder below, but gwt cannot tell where all of them belong. Move them back yourself, then leave the folder as it is." }),
+    m.recovery !== "interrupted" && m.message && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "migration-modal-error-message", children: m.message }),
+    known && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("ul", { className: "migration-modal-details", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: "“Put everything back” makes the folder what it was before the change." }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: "“Continue” does that first, and then changes the layout from the start." }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: "What is in the folder now moves to .gwt-migration-set-aside with the time. No file is deleted." })
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Actions, { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Secondary, { onClick: onLeave, children: "Not now" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Secondary, { onClick: () => setLeaving(true), children: "Leave as it is…" }),
+      known && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Secondary, { onClick: () => onMigrate(), children: "Continue" }),
+      known && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Primary, { onClick: () => onMigrate("restore"), children: "Put everything back" })
+    ] })
+  ] });
+  const settled = m.phase === "rolled_back";
+  const recovery = describeRecovery(m.recovery);
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: !settled ? "The layout could not change" : m.recovery === "rolled_back" ? "Everything is back as it was" : "The folder stays as it is" }),
+    settled ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "migration-modal-subtitle", children: m.projectRoot }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "migration-modal-body", children: m.recovery === "rolled_back" ? "What was in the folder until now is kept here:" : "The copy is kept here:" })
+    ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "migration-modal-subtitle", children: [
+      "While: ",
+      describePhase(m.phase)
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "migration-modal-error-message", children: m.message }),
+    !settled && recovery && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "migration-modal-recovery", children: recovery }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Actions, { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Secondary, { onClick: onLeave, children: "Not now" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Primary, { onClick: () => onMigrate(), children: settled ? "Change the layout" : "Try again" })
+    ] })
+  ] });
+}
 const unlockCommand = (path) => `git worktree unlock "${path.replaceAll(/["\\$`]/g, "\\$&")}"`;
-function MigrationModal({ model: m, modalEl, dialogEl, onMigrate, onLeave, onClose }) {
+function MigrationModal({ model: m, modalEl, dialogEl, onMigrate, onLeave }) {
   (0, import_useModalDialog.useModalDialog)(modalEl, dialogEl, m);
   if (!m?.open) return null;
   if (m.stage === "running") return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: "Changing how the folder is laid out" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: m.phase === "rolled_back" ? "Putting everything back" : "Changing how the folder is laid out" }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "migration-modal-subtitle", children: m.projectRoot }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "migration-modal-phase-label", id: "migration-modal-phase-label", children: describePhase(m.phase) }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
@@ -10474,19 +10524,7 @@ function MigrationModal({ model: m, modalEl, dialogEl, onMigrate, onLeave, onClo
     ),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "migration-modal-hint", children: "Keep gwt open. The copy in .gwt-migration-backup/ stays until this is done." })
   ] });
-  if (m.stage === "error") {
-    const recovery = describeRecovery(m.recovery);
-    return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: "The layout could not change" }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "migration-modal-subtitle", children: [
-        "While: ",
-        describePhase(m.phase)
-      ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "migration-modal-error-message", children: m.message }),
-      recovery && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "migration-modal-recovery", children: recovery }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "modal-footer", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button primary", onClick: onClose, children: "Close" }) })
-    ] });
-  }
+  if (m.stage === "error") return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Stopped, { m, onMigrate, onLeave }, `${m.recovery} ${m.phase}`);
   const locked = m.lockedWorktrees || [];
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: "Change how this folder is laid out" }),
@@ -10519,7 +10557,7 @@ function MigrationModal({ model: m, modalEl, dialogEl, onMigrate, onLeave, onClo
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "migration-modal-hint", children: "gwt first saves a full copy in .gwt-migration-backup/, and puts everything back by itself if a step fails. Until the layout changes, no agent starts in this project." }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "modal-footer", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", onClick: onLeave, children: "Not now" }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button primary", disabled: locked.length > 0, onClick: onMigrate, children: "Change the layout" })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button primary", disabled: locked.length > 0, onClick: () => onMigrate(), children: "Change the layout" })
     ] })
   ] });
 }

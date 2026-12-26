@@ -4592,6 +4592,12 @@ summary.profile-group-title:focus-visible {
   gap: var(--space-3);
   margin-top: 10px;
 }
+#migration-modal .modal-footer {
+  flex-wrap: wrap;
+}
+#migration-modal .modal-footer .wizard-button {
+  white-space: nowrap;
+}
 
 /* SPEC #6476 T-005lw/T-005md: every modal kept its 19-38px desktop control
    sizes on a phone. Checkboxes and toggles sit inside a label, so the label is
