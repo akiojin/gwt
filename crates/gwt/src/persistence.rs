@@ -406,6 +406,27 @@ pub fn pause_process_windows_for_restore(state: &mut PersistedWindowRegistry) {
     }
 }
 
+/// `Interrupted` is also what a live agent shows after its turn was cut short.
+/// Only its Session says that the process itself had ended by then.
+fn windows_that_ended_mid_turn(
+    state: &PersistedWindowRegistry,
+    sessions_dir: &Path,
+) -> std::collections::HashSet<String> {
+    state
+        .windows
+        .iter()
+        .filter(|window| {
+            window.preset.is_agent_terminal()
+                && window.status == WindowState::Interrupted
+                && window.session_id.as_deref().is_some_and(|id| {
+                    gwt_agent::Session::load(&sessions_dir.join(format!("{id}.toml")))
+                        .is_ok_and(|session| session.ended_mid_turn())
+                })
+        })
+        .map(|window| window.id.clone())
+        .collect()
+}
+
 pub const OWNER_OPERATION_PANE_PREFIX: &str = "project-pane";
 
 pub(crate) fn is_owner_operation_pane_id(id: &str) -> bool {
@@ -676,7 +697,14 @@ pub fn load_restored_workspace_state(
             "restored agent names could not be reserved"
         );
     }
+    let ended_mid_turn =
+        windows_that_ended_mid_turn(&workspace, &gwt_core::paths::gwt_sessions_dir());
     pause_process_windows_for_restore(&mut workspace);
+    for window in &mut workspace.windows {
+        if ended_mid_turn.contains(&window.id) {
+            window.status = WindowState::Interrupted;
+        }
+    }
     Ok(workspace)
 }
 
@@ -1958,6 +1986,46 @@ mod tests {
                 "a diagnostic window must not become an empty stopped placeholder"
             );
         }
+    }
+
+    /// AC-016 of SPEC core/agent-interruption-lifecycle: a live agent whose turn
+    /// was cut short shows the same state, and comes back paused as before.
+    #[test]
+    fn only_an_agent_that_ended_mid_turn_stays_interrupted_after_a_restart() {
+        let temp = tempdir().expect("tempdir");
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let project = temp.path().join("project");
+        std::fs::create_dir_all(&project).expect("project");
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        let mut state = default_workspace_state();
+        let template = state.windows.remove(0);
+        state.windows.clear();
+        for (id, ended) in [("ended", true), ("live", false)] {
+            let mut session =
+                gwt_agent::Session::new(&project, "work", gwt_agent::AgentId::ClaudeCode);
+            session.status = gwt_agent::AgentStatus::Interrupted;
+            session.restore_window_on_startup = !ended;
+            session.last_exit_code = ended.then_some(0);
+            session.save(&sessions).expect("session");
+            let mut window = template.clone();
+            window.id = id.into();
+            window.preset = WindowPreset::Agent;
+            window.status = WindowState::Interrupted;
+            window.persist = true;
+            window.session_id = Some(session.id);
+            state.windows.push(window);
+        }
+        save_workspace_state(&workspace_state_path(&project), &state).expect("save");
+        let restored = load_restored_workspace_state(&project).expect("restore");
+        let status = |id: &str| {
+            restored
+                .windows
+                .iter()
+                .find(|window| window.id == id)
+                .map(|window| window.status)
+        };
+        assert_eq!(status("ended"), Some(WindowState::Interrupted));
+        assert_eq!(status("live"), Some(WindowState::Stopped));
     }
 
     #[test]
