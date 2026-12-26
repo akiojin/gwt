@@ -107,7 +107,7 @@ test("Logs process selector reflects the model and changes the visible entries",
   surface.mountLogsWindow({ id: "logs-1", preset: "logs" }, body);
   const selector = body.querySelector(".logs-process-kind-select");
   assert.deepEqual(Array.from(selector.options, option => [option.value, option.textContent]), [
-    ["", "All processes"], ["messages", "Messages between agents"], ...["gh", "git", "docker", "agent", "runner"].map(kind => [kind, kind]),
+    ["", "All processes"], ["messages", "Messages between agents"], ["gh", "GitHub"], ["git", "Git"], ["docker", "Docker"], ["agent", "Tasks and PM"], ["runner", "Search index"],
   ]);
   assert.equal(selector.value, "git");
   assert.equal(body.querySelector(".logs-entry-message").textContent, "git");

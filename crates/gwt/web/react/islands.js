@@ -10000,7 +10000,7 @@ var import_jsx_runtime = require("react/jsx-runtime");
 var import_react = require("react");
 const LEVELS = [["debug", "All"], ["info", "Info and up"], ["warn", "Warnings and up"], ["error", "Errors only"]];
 const SCOPES = [["project", "Project logs"], ["global", "gwt logs"]];
-const KINDS = [["messages", "Messages between agents"], ...["gh", "git", "docker", "agent", "runner"].map((kind) => [kind, kind])];
+const KINDS = [["messages", "Messages between agents"], ["gh", "GitHub"], ["git", "Git"], ["docker", "Docker"], ["agent", "Tasks and PM"], ["runner", "Search index"]];
 const clock = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 const day = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" });
 const full = new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeStyle: "long" });

@@ -2,7 +2,7 @@
 id: logs-window
 title: Logs & 診断ウィンドウ — ログ表示・フィルタリング・通知・severity
 area: gui
-version: 9
+version: 10
 revision: 1
 status: current
 depends_on:
@@ -82,7 +82,7 @@ supersedes_issues:
 - **FR-004**: キーワードによるフィルタリングを提供する。
 - **FR-005**: error / warn レベルの通知バッジとジャンプ機能を提供する。
 - **FR-006**: ウィンドウは canvas workspace の共通 contract（move / focus / arrange / stack / persistence）に準拠する。（廃止済み、2026-12-25 に明記：自由配置キャンバスと窓の自由配置は廃止し、画面の固定レイアウトに置き換えた（設計正本 #7007 の決定。docs/design/issue-7007/spec-coverage.md 第4部）。ログは固定の画面で、窓の移動、並べ替え、重ねる操作の約束を持たない。削除せず明記して残す）
-- **FR-007**: Logs ウィンドウは Process kind chip フィルタ（`all` / `gh` / `git` / `docker` / `agent` / `runner`）を提供する。
+- **FR-007**: Logs ウィンドウは Process kind chip フィルタ（`all` / `gh` / `git` / `docker` / `agent` / `runner`）を提供する。選ぶ所に出す名前は、順に All processes、GitHub、Git、Docker、Tasks and PM、Search index とする（承認済みのモックとの違いを直す、2026-12-26）。
 - **FR-008**: Process kind フィルタは severity / keyword フィルタと直交し AND 結合される。
 - **FR-009**: Process line は live forward で表示され、ring buffer のサイズ上限（kind ごと 5000 行を初期値）を超えた行は古い順に破棄される。
 
@@ -184,3 +184,4 @@ supersedes_issues:
 - 束ね記録（2026-12-04、#8148 第30弾）: Issue #2011（GUI SPEC: Coordination and Diagnostics Windows）を本仕様と board-window（#2018）へ束ねた。根拠は #2011 本文自身の SUPERSEDED 宣言（#2018・#2019 への分割）とクローズコメント（issuecomment-4249404174）で、クローズ理由は分割による後継への移行であり不採用ではない。照合結果: #2011 本文に固有の FR／AC は無く（分割宣言と tasks のみ）、Logs & 診断ウィンドウ分（ドメイン所有 #1924）は本仕様が引き継ぎ、#2011 の plan が定めた原則（error／notification を window 単位で回復可能に扱う）は本仕様の通知・severity 契約が担う。
 - v8 r1（2026-12-26、#7007）：意味変更。ほかのプロジェクトのログの選択と、診断のファイルへの書き出しを定めた（FR-023 の置き換え、AC-020・AC-021 の追加）。
 - v9 r1（2026-12-26、#7007）：意味変更。スマホの幅で、操作の欄が場所を取り、記録が 3 件ほどしか見えなかったため、あまり使わない操作をたたむことにした（FR-027、AC-022）。
+- v10 r1（2026-12-26、#7007）：意味変更。処理の種類を、ふだんの名前で出すようにした（FR-007）。
