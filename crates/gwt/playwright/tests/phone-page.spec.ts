@@ -3,7 +3,8 @@ import path from "node:path";
 import { expect, test } from "@playwright/test";
 
 const ORIGIN = "https://phone.test";
-const CRATE = path.resolve(__dirname, "../..");
+// The runner copies the tests to a folder that holds none of the phone's page.
+const CRATE = path.join(process.env.GWT_PLAYWRIGHT_CHECKOUT_ROOT ?? path.resolve(__dirname, "../../../.."), "crates/gwt");
 const TYPES: Record<string, string> = { ".css": "text/css", ".js": "text/javascript", ".html": "text/html" };
 
 const VIEW = {
