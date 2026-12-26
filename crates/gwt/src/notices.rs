@@ -160,6 +160,17 @@ impl NoticeSignal {
     /// What `event` tells a project or every page. How something ended that a
     /// page of a project asked for belongs to the project as well;
     /// `project_of_page` finds it. The rest of a reply is that page's own.
+    /// Something a person should know about a project, without an issue.
+    pub fn project_info(project_key: String, message: String) -> Self {
+        Self::Issues {
+            project_key: Some(project_key),
+            level: "info".into(),
+            transition: None,
+            message,
+            issue_number: None,
+        }
+    }
+
     pub(crate) fn of(
         target: &DispatchTarget,
         event: &BackendEvent,

@@ -11,6 +11,7 @@ use std::{
 
 use fs2::FileExt;
 use gwt_core::{
+    file_version::FileVersion,
     operation_deadline::{self, NamedFileLock},
     timestamp::UtcTimestamp,
 };
@@ -1234,7 +1235,7 @@ impl Session {
     /// `load` must not silently rewrite `launch_args`. Callers that need
     /// legacy migration applied should use [`Session::load_and_migrate`].
     pub fn load(path: &Path) -> std::io::Result<Self> {
-        let stamp = SessionFileStamp::read(path);
+        let stamp = FileVersion::read(path);
         if let Some(session) = stamp
             .as_ref()
             .and_then(|stamp| loaded_sessions().get(path, stamp))
@@ -1242,7 +1243,7 @@ impl Session {
             return Ok(session);
         }
         let session = Self::parse_file(path)?;
-        if let Some(stamp) = stamp.filter(SessionFileStamp::is_settled) {
+        if let Some(stamp) = stamp.filter(FileVersion::is_settled) {
             loaded_sessions().insert(path, stamp, session.clone());
         }
         Ok(session)
@@ -3456,49 +3457,11 @@ fn hook_event_status(event: &str) -> Option<AgentStatus> {
     }
 }
 
-/// Which version of a Session file was read. Session files are replaced by
-/// rename; on Unix the inode and the change time also tell apart a rewrite
-/// that keeps the length and the modification time.
-#[derive(Clone, PartialEq, Eq)]
-struct SessionFileStamp {
-    modified: std::time::SystemTime,
-    len: u64,
-    #[cfg(unix)]
-    version: (u64, u64, i64, i64),
-}
-
-impl SessionFileStamp {
-    fn read(path: &Path) -> Option<Self> {
-        #[cfg(unix)]
-        use std::os::unix::fs::MetadataExt;
-        let metadata = std::fs::metadata(path).ok()?;
-        Some(Self {
-            modified: metadata.modified().ok()?,
-            len: metadata.len(),
-            #[cfg(unix)]
-            version: (
-                metadata.dev(),
-                metadata.ino(),
-                metadata.ctime(),
-                metadata.ctime_nsec(),
-            ),
-        })
-    }
-
-    /// A file written a moment ago can be written again under the same stamp,
-    /// on a filesystem with coarse timestamps.
-    fn is_settled(&self) -> bool {
-        self.modified
-            .elapsed()
-            .is_ok_and(|age| age >= Duration::from_secs(2))
-    }
-}
-
 /// Sessions as last parsed. The periodic readers of the live seats load the
 /// same few files several times every few seconds (Issue #8121). Every load
 /// compares the file's stamp again, so a write by any process is read.
 #[derive(Default)]
-struct LoadedSessions(std::collections::HashMap<PathBuf, (SessionFileStamp, Session)>);
+struct LoadedSessions(std::collections::HashMap<PathBuf, (FileVersion, Session)>);
 
 const LOADED_SESSIONS: usize = 256;
 
@@ -3511,14 +3474,14 @@ fn loaded_sessions() -> std::sync::MutexGuard<'static, LoadedSessions> {
 }
 
 impl LoadedSessions {
-    fn get(&self, path: &Path, stamp: &SessionFileStamp) -> Option<Session> {
+    fn get(&self, path: &Path, stamp: &FileVersion) -> Option<Session> {
         self.0
             .get(path)
             .filter(|(known, _)| known == stamp)
             .map(|(_, session)| session.clone())
     }
 
-    fn insert(&mut self, path: &Path, stamp: SessionFileStamp, session: Session) {
+    fn insert(&mut self, path: &Path, stamp: FileVersion, session: Session) {
         if self.0.len() >= LOADED_SESSIONS && !self.0.contains_key(path) {
             self.0.clear();
         }
@@ -3560,8 +3523,14 @@ mod tests {
             let loaded = Session::load(&path).unwrap();
             (loaded, SESSION_FILE_PARSES.with(std::cell::Cell::get))
         };
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() + Duration::from_secs(60))
+            .unwrap();
         assert_eq!(load().1, 1);
-        assert_eq!(load().1, 1, "a file written a moment ago");
+        assert_eq!(load().1, 1, "a file whose time may be written again");
         age(60);
         assert_eq!(load().1, 1);
         let (kept, parses) = load();

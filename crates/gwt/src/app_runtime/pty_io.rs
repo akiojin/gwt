@@ -1021,11 +1021,39 @@ impl AppRuntime {
         )
     }
 
+    /// Issue #9048: a window that still starts has no program to read a key.
+    /// The key is not kept for later: it could answer a question that shows
+    /// up while the program starts. The person is told to type it again.
+    fn input_while_starting(&self, id: &str, data: &str) -> Vec<OutboundEvent> {
+        if gwt_terminal::pty::is_terminal_report(data.as_bytes()) {
+            return Vec::new();
+        }
+        let Some(key) = self.project_key_for_window(id).cloned() else {
+            return Vec::new();
+        };
+        vec![OutboundEvent::project(
+            key,
+            BackendEvent::WindowCommandError {
+                id: id.to_string(),
+                operation: "input_while_starting".into(),
+                message: "the window is still starting".into(),
+            },
+        )]
+    }
+
     pub(crate) fn terminal_input_events(&mut self, id: &str, data: &str) -> Vec<OutboundEvent> {
         let kind = super::RemoteRuntimeCommandKind::Input {
             reply_client: None,
             request_id: None,
         };
+        if !self.runtimes.contains_key(id)
+            && self
+                .pending_launch_completions
+                .get(id)
+                .is_some_and(|pending| pending.launch_in_flight)
+        {
+            return self.input_while_starting(id, data);
+        }
         let Some(runtime) = self.runtimes.get_mut(id) else {
             return self.remote_command_refusal(id, &kind, "no remote pane is installed".into());
         };

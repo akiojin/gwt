@@ -43,6 +43,10 @@ pub trait CliEnv {
     fn client(&self) -> &Self::Client;
     fn cache_root(&self) -> PathBuf;
     fn repo_path(&self) -> &std::path::Path;
+    /// Owner and name of the GitHub repository [`Self::client`] talks to.
+    fn client_repository(&self) -> Option<(String, String)> {
+        crate::scheduler_worker::github_remote_owner_and_repo(self.repo_path()).ok()
+    }
     /// Issue #7707: the Session writing the next GitHub body. Test envs leave
     /// this empty unless a test injects a writer. Production reads the ambient
     /// Session.
@@ -414,6 +418,13 @@ impl<'a, C: IssueClient> IssueClient for ClientRef<'a, C> {
         replace_parent: bool,
     ) -> Result<(), gwt_github::client::ApiError> {
         self.inner.add_sub_issue(parent, issue, replace_parent)
+    }
+
+    fn list_open_sub_issues(
+        &self,
+        parent: IssueNumber,
+    ) -> Result<Vec<IssueNumber>, gwt_github::client::ApiError> {
+        self.inner.list_open_sub_issues(parent)
     }
 
     fn remove_sub_issue(

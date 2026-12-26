@@ -4814,6 +4814,11 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         // typed presentation (impact + next action) is the headline; the
         // original travels as history details.
         const presentation = windowCommandErrorPresentation(event);
+        // One card under one id, however many keys were pressed.
+        if (presentation.passing) {
+          showNoticeCard({ id: presentation.key, level: "info", title: presentation.title, message: presentation.message, timeoutMs: 10_000 });
+          return;
+        }
         notificationCenter.recordError({ key: presentation.key, category: "info", title: presentation.title, message: presentation.message, details: presentation.details, id: presentation.key,
           target: { type: "window", id: event.id } });
         // A failure stays until it is read or dismissed (notification-toast-center FR-030).
