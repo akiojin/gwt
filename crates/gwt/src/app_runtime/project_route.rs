@@ -58,7 +58,9 @@ pub(crate) struct ProjectRouteRequest {
 
 #[derive(Debug, Clone)]
 pub(crate) struct RecentProjectKeysResolved {
-    pub(crate) keys: Vec<(PathBuf, gwt_core::repo_hash::ProjectKey)>,
+    /// Path, key, and whether the folder was there to ask. The key of a
+    /// folder that is not there only stands for its path.
+    pub(crate) keys: Vec<(PathBuf, gwt_core::repo_hash::ProjectKey, bool)>,
     pub(crate) route: Option<ProjectRouteRequest>,
 }
 
@@ -69,6 +71,25 @@ pub(crate) struct ProjectRouteState {
     recent_keys: HashMap<PathBuf, gwt_core::repo_hash::ProjectKey>,
     /// Control-open callers keyed by their project navigation request id.
     open_waiters: Vec<(u64, ProjectOpenReply)>,
+}
+
+impl ProjectRouteState {
+    /// Closed projects whose folder is not there keep the address they had.
+    pub(super) fn at_startup(recent: &[gwt::RecentProjectEntry]) -> Self {
+        let recent_keys = recent
+            .iter()
+            .filter(|entry| !entry.path.is_dir())
+            .filter_map(|entry| {
+                let key = entry.project_key.as_deref()?;
+                let key = gwt_core::repo_hash::ProjectKey::parse(key).ok()?;
+                Some((entry.path.clone(), key))
+            })
+            .collect();
+        Self {
+            recent_keys,
+            ..Self::default()
+        }
+    }
 }
 
 impl AppRuntime {
@@ -115,7 +136,8 @@ impl AppRuntime {
                 .into_iter()
                 .map(|path| {
                     let key = gwt_core::paths::resolve_project_scope(&path).hash;
-                    (path, key)
+                    let read = path.is_dir();
+                    (path, key, read)
                 })
                 .collect();
             proxy.send(UserEvent::RecentProjectKeysResolved(
@@ -137,7 +159,7 @@ impl AppRuntime {
         key: &gwt_core::repo_hash::ProjectKey,
     ) -> Vec<OutboundEvent> {
         if let Some(path) = self.recent_path_for_key(key) {
-            return self.open_project_route_events(path, key.clone());
+            return self.open_project_route_events(key.clone(), path);
         }
         let route = ProjectRouteRequest {
             client_id: client_id.to_string(),
@@ -153,7 +175,18 @@ impl AppRuntime {
         &mut self,
         resolved: RecentProjectKeysResolved,
     ) -> Vec<OutboundEvent> {
-        self.project_route.recent_keys.extend(resolved.keys);
+        for (path, key, read) in resolved.keys {
+            if read {
+                if let Some(entry) = self
+                    .recent_projects
+                    .iter_mut()
+                    .find(|entry| entry.path == path)
+                {
+                    entry.project_key = Some(key.to_string());
+                }
+            }
+            self.project_route.recent_keys.insert(path, key);
+        }
         let mut events = vec![self.hub_state_broadcast()];
         if let Some(route) = resolved.route {
             let already_open = self
@@ -165,7 +198,7 @@ impl AppRuntime {
             }
             match self.recent_path_for_key(&route.project_key) {
                 Some(path) => {
-                    events.extend(self.open_project_route_events(path, route.project_key));
+                    events.extend(self.open_project_route_events(route.project_key, path));
                 }
                 None => events.push(project_not_found_reply(
                     &route.client_id,
@@ -176,34 +209,12 @@ impl AppRuntime {
         events
     }
 
-    /// What every page waiting at a listed project's address is told when it
-    /// could not be opened: why, and the name it has on the list. The failure
-    /// itself is in the log; it may hold a path.
-    pub(super) fn unopened_project_route_event(
-        &self,
-        key: &gwt_core::repo_hash::ProjectKey,
-        reason: gwt::UnopenedProjectReason,
-    ) -> OutboundEvent {
-        let title = self
-            .recent_projects
-            .iter()
-            .find(|entry| self.project_route.recent_keys.get(&entry.path) == Some(key))
-            .map(|entry| entry.title.clone())
-            .unwrap_or_default();
-        OutboundEvent::project(
-            key.clone(),
-            BackendEvent::ProjectNotFound {
-                project_key: key.to_string(),
-                unopened: Some(gwt::UnopenedProject { title, reason }),
-            },
-        )
-    }
-
     /// Another open took this one's turn. A page keeps waiting only while that
     /// other open is for the same project.
     pub(super) fn superseded_project_route_events(
         &self,
         key: &gwt_core::repo_hash::ProjectKey,
+        path: &Path,
     ) -> Vec<OutboundEvent> {
         let still_coming = self
             .project_contexts()
@@ -213,12 +224,46 @@ impl AppRuntime {
                 .pending_project_navigation
                 .as_ref()
                 .is_some_and(|request| {
-                    matches!(&request.source, ProjectNavigationSource::Route { project_key } if project_key == key)
+                    matches!(&request.source, ProjectNavigationSource::Route { project_key, .. } if project_key == key)
                 });
         if still_coming {
             return Vec::new();
         }
-        vec![self.unopened_project_route_event(key, gwt::UnopenedProjectReason::Superseded)]
+        let state = Some(gwt::ProjectFolderState::Superseded);
+        self.unopened_folder_events(key, path, state, String::new())
+    }
+
+    /// What the pages at `key` are told when their project did not open. They
+    /// asked for a project gwt knows, so they also hear where it looked.
+    pub(super) fn unopened_folder_events(
+        &self,
+        key: &gwt_core::repo_hash::ProjectKey,
+        path: &Path,
+        state: Option<gwt::ProjectFolderState>,
+        error: String,
+    ) -> Vec<OutboundEvent> {
+        let state = state.unwrap_or(gwt::ProjectFolderState::Failed);
+        let title = self
+            .recent_projects
+            .iter()
+            .find(|entry| entry.path == path)
+            .map_or_else(
+                || gwt::project_title_from_path(path),
+                |entry| entry.title.clone(),
+            );
+        vec![OutboundEvent::project(
+            key.clone(),
+            BackendEvent::ProjectNotFound {
+                project_key: key.to_string(),
+                folder: Some(gwt::ProjectFolderView {
+                    title,
+                    path: path.display().to_string(),
+                    detail: (state == gwt::ProjectFolderState::Failed).then_some(error),
+                    state,
+                }),
+                moved_to: None,
+            },
+        )]
     }
 
     /// `POST /internal/projects/open`: open `path` through the async
@@ -265,7 +310,26 @@ fn project_not_found_reply(
         client_id,
         BackendEvent::ProjectNotFound {
             project_key: key.to_string(),
-            unopened: None,
+            folder: None,
+            moved_to: None,
         },
     )
+}
+
+/// A project whose folder was away had the address of its path. Its pages go
+/// on to the address it has now that the folder could be read.
+pub(super) fn moved_address_event(
+    asked: &gwt_core::repo_hash::ProjectKey,
+    opened: &gwt_core::repo_hash::ProjectKey,
+) -> Option<OutboundEvent> {
+    (asked != opened).then(|| {
+        OutboundEvent::project(
+            asked.clone(),
+            BackendEvent::ProjectNotFound {
+                project_key: asked.to_string(),
+                folder: None,
+                moved_to: Some(opened.to_string()),
+            },
+        )
+    })
 }

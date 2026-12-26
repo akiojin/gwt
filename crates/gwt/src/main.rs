@@ -125,7 +125,8 @@ pub(crate) use runtime_support::{
     knowledge_kind_for_preset, local_branch_exists, normalize_branch_name,
     normalize_recent_project_path, normalize_recent_projects, origin_remote_ref,
     prune_missing_recent_projects, resolve_project_target, run_cli, same_worktree_path,
-    should_auto_start_restored_window, synthetic_branch_entry, usable_worktree_path_for_branch,
+    set_aside_projects_without_folder, should_auto_start_restored_window, synthetic_branch_entry,
+    usable_worktree_path_for_branch,
 };
 pub(crate) use update_front_door::spawn_startup_update_check;
 #[cfg(test)]
@@ -9551,11 +9552,13 @@ mod tests {
                 path: project.clone(),
                 title: "repo".to_string(),
                 kind: gwt::ProjectKind::Git,
+                project_key: None,
             },
             gwt::RecentProjectEntry {
                 path: project_dot.clone(),
                 title: "repo-dot".to_string(),
                 kind: gwt::ProjectKind::Git,
+                project_key: None,
             },
         ];
 

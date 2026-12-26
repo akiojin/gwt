@@ -2251,6 +2251,9 @@ pub struct ProfileEntryView {
     pub is_active: bool,
     #[serde(default)]
     pub assigned_project_count: usize,
+    /// Names of those projects, as far as gwt still lists them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assigned_projects: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -2525,6 +2528,35 @@ impl HomeProjectConversationView {
             error,
         }
     }
+}
+
+/// How the folder of a project was found when the project did not open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectFolderState {
+    /// Moved, renamed or deleted: the place that held it is there without it.
+    Gone,
+    /// The place that held it is not there either, or is empty, as after a
+    /// disk was unplugged.
+    Unreachable,
+    /// The system does not let gwt read it.
+    NoAccess,
+    /// It is there, and the project did not open for another reason.
+    Failed,
+    /// gwt was asked for another project before this one was ready.
+    Superseded,
+}
+
+/// The folder of a closed project whose page was opened. Only the pages at
+/// that project's own address receive it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectFolderView {
+    pub title: String,
+    pub path: String,
+    pub state: ProjectFolderState,
+    /// What went wrong, when the folder itself was there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 /// Lightweight project catalog. No workspace, terminal, or agent payloads.
@@ -3607,25 +3639,6 @@ pub struct ExecutionEnvironmentsView {
     pub project_accounts: Vec<ProjectAccountsView>,
 }
 
-/// A listed project that a browser asked for and gwt could not open. The
-/// address stays path-free, so the folder is named by its title only.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct UnopenedProject {
-    pub title: String,
-    pub reason: UnopenedProjectReason,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum UnopenedProjectReason {
-    /// Nothing is at the folder's place: it moved, or its disk is out of reach.
-    FolderMissing,
-    /// gwt was asked for another project before this one was ready.
-    Superseded,
-    /// Everything else. The cause is in the log.
-    Failed,
-}
-
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum BackendEvent {
@@ -3720,12 +3733,14 @@ pub enum BackendEvent {
     },
     /// Issue #4538 AC-1: a `/p/<hash>` client whose hash resolves to neither
     /// an open Project nor a Recent entry. Carries the hash only, never a path.
+    /// A project gwt knows but could not open also carries its `folder`, and
+    /// one that now has another address says so in `moved_to`.
     ProjectNotFound {
         project_key: String,
-        /// The project is on the list, but gwt could not open it. Absent when
-        /// no project matches the address.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        unopened: Option<UnopenedProject>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder: Option<ProjectFolderView>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        moved_to: Option<String>,
     },
     /// SPEC-2359 US-66 (T-527): canonical Rust name is Work-based; the wire
     /// `kind` stays `workspace_state` as the legacy adapter spelling so no
@@ -9157,6 +9172,7 @@ mod tests {
                     is_default: true,
                     is_active: true,
                     assigned_project_count: 0,
+                    assigned_projects: Vec::new(),
                 }],
                 os_env: vec![ProfileEnvEntryView {
                     key: "PATH".to_string(),

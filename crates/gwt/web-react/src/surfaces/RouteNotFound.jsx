@@ -1,28 +1,51 @@
 // What a project address that matches no project shows. The server's own
-// response for `/p/<invalid>` says the same. A listed project that would not
-// open says why, and lets the person try again.
-const UNOPENED = {
-  folder_missing: ["Project folder not found", "is not where gwt last saw it. It may have been moved, or its disk is not connected.",
-    "Put the folder back or connect the disk, then try again. If it moved for good, open it from its new place in Projects."],
-  superseded: ["This project did not open", "had to wait because another project was being opened.", "Try again."],
-  failed: ["This project did not open", "could not be opened.", "Check that you can open its folder on this computer, then try again."],
+// response for `/p/<invalid>` says the same. A project that gwt knows but
+// could not open says what happened to its folder and what to do next.
+const REASONS = {
+  gone: {
+    copy: "Its folder was moved, renamed or deleted.",
+    next: "If you moved or renamed it, open it from where it is now. gwt deleted nothing.",
+  },
+  unreachable: {
+    copy: "The disk or network drive that holds its folder does not seem to be connected.",
+    next: "Connect it, then look again. If the folder is somewhere else now, open it from there.",
+  },
+  no_access: {
+    copy: "This computer does not let gwt read its folder.",
+    next: "Allow gwt to read it, then look again.",
+  },
+  failed: {
+    copy: "Its folder is there, but gwt could not open it.",
+    next: "Once that is fixed, look again.",
+  },
+  superseded: {
+    copy: "gwt was asked to open another project before this one was ready.",
+    next: "Look again to open it now.",
+  },
 };
 
-function UnopenedProject({ title, reason, homeHref, retryHref }) {
-  const [heading, what, next] = UNOPENED[reason] || UNOPENED.failed;
-  return <main className="route-not-found" data-route-not-found="" data-unopened={reason}>
-    <h1 className="route-not-found__title">{heading}</h1>
-    <p className="route-not-found__copy">{title || "The project"} {what}</p>
+function ProjectFolder({ folder, projectsHref, openHref, onRetry }) {
+  const { copy, next } = REASONS[folder.state] || REASONS.failed;
+  const gone = folder.state === "gone";
+  const retry = <button type="button" key="retry" className={`wizard-button${gone ? "" : " primary"}`} data-route-retry="" onClick={onRetry}>Look again</button>;
+  const open = <a key="open" className={`wizard-button${gone ? " primary" : ""}`} data-route-open="" href={openHref}>Open its folder…</a>;
+  return <main className="route-not-found" data-route-not-found="" data-folder-state={folder.state}>
+    <h1 className="route-not-found__title">{folder.title} did not open</h1>
+    {folder.state === "superseded" ? <p className="route-not-found__copy">{copy}</p> : <>
+      <p className="route-not-found__copy">{copy} gwt looked here:</p>
+      <p className="route-not-found__path">{folder.path}</p>
+    </>}
+    {folder.detail ? <p className="route-not-found__copy" data-folder-detail="">What went wrong: {folder.detail}</p> : null}
     <p className="route-not-found__copy">{next}</p>
     <div className="route-not-found__actions">
-      <a className="wizard-button primary route-not-found__home" href={retryHref}>Try again</a>
-      <a className="wizard-button route-not-found__home" href={homeHref}>Go to Projects</a>
+      {gone ? [open, retry] : folder.state === "unreachable" ? [retry, open] : retry}
+      <a className="wizard-button" href={projectsHref}>Go to Projects</a>
     </div>
   </main>;
 }
 
-export function RouteNotFound({ homeHref, projectsHref, retryHref, unopened }) {
-  if (unopened) return <UnopenedProject {...unopened} homeHref={projectsHref} retryHref={retryHref} />;
+export function RouteNotFound({ homeHref, folder = null, ...ways }) {
+  if (folder) return <ProjectFolder folder={folder} {...ways} />;
   return <main className="route-not-found" data-route-not-found="">
     <h1 className="route-not-found__title">Project not found</h1>
     <p className="route-not-found__copy">This project URL does not match an open or recent gwt project.</p>

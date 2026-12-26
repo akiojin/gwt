@@ -199,10 +199,64 @@ pub fn normalize_recent_projects(
 /// Called once at load time so subsequent `persist()` writes a clean
 /// list back. A separate function (rather than baked into `dedupe_*`) so
 /// tests and callers can exercise the path predicate without filesystem.
+///
+/// One that was `open` when gwt ended stays this once, as a closed project, so
+/// that its page can say why it is not open any more.
 pub fn prune_missing_recent_projects(
     entries: Vec<gwt::RecentProjectEntry>,
+    open: &[PathBuf],
 ) -> Vec<gwt::RecentProjectEntry> {
-    prune_missing_recent_projects_with(entries, |path| !recent_project_was_deleted(path))
+    prune_missing_recent_projects_with(entries, |path| {
+        open.iter().any(|kept| kept == path) || !recent_project_was_deleted(path)
+    })
+}
+
+/// Take the projects whose folder was moved or deleted off the open ones.
+/// Returns the rest, and where those projects were. A folder that is only out
+/// of reach stays open: its disk may be connected a moment later.
+pub fn set_aside_projects_without_folder(
+    tabs: Vec<gwt::PersistedSessionTabState>,
+    recent: &[gwt::RecentProjectEntry],
+) -> (Vec<gwt::PersistedSessionTabState>, Vec<PathBuf>) {
+    let mut gone = Vec::new();
+    let tabs = tabs
+        .into_iter()
+        .filter(|tab| {
+            if !matches!(tab.project_root.try_exists(), Ok(false)) {
+                return true;
+            }
+            // The open folder can be a worktree inside the project's own.
+            let place = recent
+                .iter()
+                .map(|entry| &entry.path)
+                .filter(|path| tab.project_root.starts_with(path))
+                .max_by_key(|path| path.components().count());
+            match place {
+                Some(place) if recent_project_was_deleted(place) => {
+                    gone.push(place.clone());
+                    false
+                }
+                _ => true,
+            }
+        })
+        .collect();
+    (tabs, gone)
+}
+
+/// Why the folder of a project could not be opened.
+pub fn project_folder_state(path: &Path) -> gwt::ProjectFolderState {
+    use gwt::ProjectFolderState as State;
+    match path.try_exists() {
+        Ok(false) if recent_project_was_deleted(path) => State::Gone,
+        Ok(false) => State::Unreachable,
+        Ok(true) => match std::fs::read_dir(path) {
+            Ok(_) => State::Failed,
+            // A file has taken its name.
+            Err(_) if !path.is_dir() => State::Gone,
+            Err(_) => State::NoAccess,
+        },
+        Err(_) => State::NoAccess,
+    }
 }
 
 /// A missing folder is a deleted one only when the place that held it can still
@@ -1225,16 +1279,19 @@ mod tests {
                 path: PathBuf::from("/tmp/exists-a"),
                 title: "alive a".to_string(),
                 kind: gwt::ProjectKind::Git,
+                project_key: None,
             },
             gwt::RecentProjectEntry {
                 path: PathBuf::from("/tmp/missing-x"),
                 title: "deleted x".to_string(),
                 kind: gwt::ProjectKind::Git,
+                project_key: None,
             },
             gwt::RecentProjectEntry {
                 path: PathBuf::from("/tmp/exists-b"),
                 title: "alive b".to_string(),
                 kind: gwt::ProjectKind::Bare,
+                project_key: None,
             },
         ];
 
@@ -1259,6 +1316,7 @@ mod tests {
             title: path.display().to_string(),
             path,
             kind: gwt::ProjectKind::Git,
+            project_key: None,
         };
         let kept = [
             work.join("alive"),
@@ -1268,7 +1326,7 @@ mod tests {
         let mut entries: Vec<_> = kept.iter().cloned().map(entry).collect();
         entries.push(entry(work.join("deleted")));
 
-        let pruned = super::prune_missing_recent_projects(entries);
+        let pruned = super::prune_missing_recent_projects(entries, &[]);
 
         assert_eq!(
             pruned
@@ -1280,11 +1338,71 @@ mod tests {
     }
 
     #[test]
+    fn a_project_open_at_the_end_whose_folder_moved_starts_closed_and_is_explained_once() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let disk = temp.path().join("work");
+        let kept = disk.join("kept");
+        std::fs::create_dir_all(kept.join("develop")).expect("kept project");
+        let moved = disk.join("moved");
+        let unplugged = temp.path().join("disk/shop");
+        let entry = |path: &PathBuf| gwt::RecentProjectEntry {
+            path: path.clone(),
+            title: "Project".to_string(),
+            kind: gwt::ProjectKind::Git,
+            project_key: None,
+        };
+        let tab = |id: &str, root: PathBuf| gwt::PersistedSessionTabState {
+            id: id.to_string(),
+            title: "Project".to_string(),
+            project_root: root,
+            kind: gwt::ProjectKind::Git,
+        };
+        let recent = [entry(&kept), entry(&moved), entry(&unplugged)];
+
+        let (open, gone) = super::set_aside_projects_without_folder(
+            vec![
+                tab("kept", kept.join("develop")),
+                // One of its worktrees went; the project did not.
+                tab("worktree", kept.join("work/issue-1")),
+                tab("moved", moved.join("develop")),
+                tab("unplugged", unplugged.join("develop")),
+                tab("unknown", disk.join("never-listed")),
+            ],
+            &recent,
+        );
+
+        let ids: Vec<_> = open.iter().map(|tab| tab.id.as_str()).collect();
+        assert_eq!(ids, ["kept", "worktree", "unplugged", "unknown"]);
+        assert_eq!(gone, std::slice::from_ref(&moved));
+        let listed = super::prune_missing_recent_projects(recent.to_vec(), &gone);
+        assert!(listed.iter().any(|entry| entry.path == moved));
+        // The next start no longer finds it open, so the list drops it.
+        let later = super::prune_missing_recent_projects(listed, &[]);
+        assert!(!later.iter().any(|entry| entry.path == moved));
+    }
+
+    #[test]
+    fn a_folder_that_did_not_open_is_told_apart_from_a_disk_that_is_away() {
+        use gwt::ProjectFolderState as State;
+        let temp = tempfile::tempdir().expect("tempdir");
+        let here = temp.path().join("here");
+        std::fs::create_dir_all(&here).expect("folder");
+        std::fs::write(temp.path().join("a-file"), "text").expect("file");
+
+        let state = super::project_folder_state;
+        assert_eq!(state(&here), State::Failed);
+        assert_eq!(state(&temp.path().join("renamed")), State::Gone);
+        assert_eq!(state(&temp.path().join("a-file")), State::Gone);
+        assert_eq!(state(&temp.path().join("disk/shop")), State::Unreachable);
+    }
+
+    #[test]
     fn prune_missing_recent_projects_returns_input_when_all_paths_exist() {
         let entries = vec![gwt::RecentProjectEntry {
             path: PathBuf::from("/tmp/here"),
             title: "alive".to_string(),
             kind: gwt::ProjectKind::Git,
+            project_key: None,
         }];
         let pruned = super::prune_missing_recent_projects_with(entries.clone(), |_| true);
         assert_eq!(pruned.len(), 1);
@@ -1509,16 +1627,19 @@ upstream\tgit@github.com:anthropics/example.git (push)
                 path: tmp.path().to_path_buf(),
                 title: "workspace".to_string(),
                 kind: gwt::ProjectKind::Git,
+                project_key: None,
             },
             gwt::RecentProjectEntry {
                 path: tmp.path().join("develop"),
                 title: "develop".to_string(),
                 kind: gwt::ProjectKind::Git,
+                project_key: None,
             },
             gwt::RecentProjectEntry {
                 path: tmp.path().join("work/20260518"),
                 title: "20260518".to_string(),
                 kind: gwt::ProjectKind::Git,
+                project_key: None,
             },
         ];
 

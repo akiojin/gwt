@@ -31,7 +31,7 @@ test.describe("Machine settings", () => {
       const profiles = [
         { name: "default", description: "", env_vars: [], disabled_env: [], is_default: true, is_active: true, assigned_project_count: 0 },
         { name: "review", description: "For reviews", env_vars: [{ key: "SERVICE_TOKEN", value: secret }], disabled_env: ["HTTP_PROXY"],
-          is_default: false, is_active: false, assigned_project_count: 1 },
+          is_default: false, is_active: false, assigned_project_count: 3, assigned_projects: ["Atelier", "Settings Fixture"] },
       ];
       const workspace = { kind: "workspace_state", workspace: {
         app_version: "playwright", active_tab_id: "tab-1", recent_projects: [],
@@ -218,7 +218,10 @@ test.describe("Machine settings", () => {
         await openSettingsTab(settings, tab);
         const panel = settings.locator(`[data-settings-panel="${tab}"]`);
         await expect(panel).toBeVisible();
-        if (tab === "environment") await expect(panel.getByText('Variables in "review"')).toBeVisible();
+        if (tab === "environment") {
+          await expect(panel.getByText('Variables in "review"')).toBeVisible();
+          await expect(panel.locator('[data-profile="review"] .profile-row-meta')).toContainText("Assigned to Atelier, Settings Fixture and 1 more");
+        }
         if (tab === "pm") await expect(panel.getByText(/Claude Code/).first()).toBeVisible();
         if (tab === "work") await expect(panel.getByRole("spinbutton", { name: "Tasks at once", exact: true })).toHaveValue("3");
         if (tab === "board") await expect(panel.getByRole("switch", { name: "Quiet hours", exact: true })).toBeVisible();

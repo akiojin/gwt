@@ -816,6 +816,18 @@ test("project not found stops every reconnect for the route", () => {
   assert.equal(sockets.length, count);
 });
 
+test("a project that opened under another address takes its page there", () => {
+  const { context } = fixture({ routeProjectKey: projectA.project_key });
+  const visited = [];
+  context.projectUrlPath = key => `/p/${key}`;
+  context.window.location.replace = url => visited.push(url);
+  context.answer = { folder: undefined, movedTo: projectB.project_key };
+  vm.runInContext("projectRouteNotFoundModel.update(() => answer)", context);
+  assert.equal(visited.length, 1);
+  assert.ok(visited[0].startsWith(`/p/${projectB.project_key}`));
+  assert.equal(context.notFoundRendered, undefined);
+});
+
 test("a queued startup notification ignores a route that became missing", () => {
   for (const missing of [false, true]) {
     const queued = [], sent = [];
