@@ -1,5 +1,5 @@
 //! What the queue of this machine tells the other machines of a project, and
-//! what theirs tell this one (specs/monitor/issue-auto-improve-monitor.md,
+//! what theirs tell this one (issue-auto-improve-monitor,
 //! FR-162 to FR-166).
 //!
 //! Every machine keeps its own queue. The label `gwt-queued` says that some
