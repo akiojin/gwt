@@ -7543,6 +7543,18 @@ button.gwt-home__quote:hover { color: var(--color-text); }
   resize: vertical;
 }
 
+/* On a phone the text has a row of its own, and the buttons share the next. */
+@media (max-width: 600px) {
+  .gwt-home__draft {
+    flex-basis: 100%;
+    order: -1;
+  }
+
+  .gwt-home__compose-row [data-home-send] {
+    margin-inline-start: auto;
+  }
+}
+
 .gwt-home__project {
   max-width: 14rem;
   height: 36px;

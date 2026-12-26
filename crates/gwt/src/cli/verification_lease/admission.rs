@@ -635,6 +635,7 @@ impl BoardNotice<'_> {
             WaitReason::WorktreeClaim => "同じ worktree の検証予約を待機中",
             WaitReason::CargoTarget => "Cargo target は別の検証またはGCが使用中",
             WaitReason::HostAdmission => "ホストの検証枠を待機中",
+            WaitReason::DiskSpace => "ディスクの空き容量が足りるのを待機中",
         };
         let body = format!(
             "現在の状態: verify.run は admission 待ちです（{}s 経過、上限 {}s）。\n\n\
@@ -653,6 +654,22 @@ impl BoardNotice<'_> {
         if let Err(err) = crate::cli::board::run(env, command, &mut scratch) {
             tracing::warn!(error = %err, "verify.run admission: Board notice failed");
         }
+    }
+}
+
+/// A free slot is no use while the disk has no room for the check.
+fn host_wait_reason(
+    budgets: &[gwt_core::index_coordinator::VerificationDiskBudget],
+    free: impl Fn(&Path) -> Option<u64>,
+) -> WaitReason {
+    let short = budgets.iter().any(|budget| {
+        free(&budget.path)
+            .is_some_and(|free| free < budget.floor_bytes.saturating_add(budget.bytes))
+    });
+    if short {
+        WaitReason::DiskSpace
+    } else {
+        WaitReason::HostAdmission
     }
 }
 
@@ -1005,7 +1022,8 @@ fn admit_inner<E: CliEnv>(
                     deferral.queue_position = queue_position;
                     return Err(VerificationError::Deferred(Box::new(deferral)));
                 }
-                notice.maybe_post(env, started.elapsed(), max_wait, WaitReason::HostAdmission);
+                let reason = host_wait_reason(&budgets, |path| fs2::available_space(path).ok());
+                notice.maybe_post(env, started.elapsed(), max_wait, reason);
             }
             Err(CoordinatorError::Cancelled { attempt_id }) => {
                 return Err(cancelled(&attempt_id).into())
@@ -1106,6 +1124,27 @@ mod tests {
         assert!(summary.contains("admission 待ち"));
         assert!(summary.contains("\n\n理由: ホストの検証枠を待機中\n\n次:"));
         assert!(summary.contains("issue.monitor.wait"));
+    }
+
+    #[test]
+    fn a_wait_names_the_disk_when_it_has_no_room() {
+        let budgets = [gwt_core::index_coordinator::VerificationDiskBudget {
+            volume: "device:1".into(),
+            path: "/work".into(),
+            bytes: 6,
+            floor_bytes: 20,
+        }];
+        assert_eq!(
+            host_wait_reason(&budgets, |_| Some(25)),
+            WaitReason::DiskSpace
+        );
+        for free in [Some(26), None] {
+            assert_eq!(
+                host_wait_reason(&budgets, |_| free),
+                WaitReason::HostAdmission
+            );
+        }
+        assert_eq!(host_wait_reason(&[], |_| Some(0)), WaitReason::HostAdmission);
     }
 
     #[test]

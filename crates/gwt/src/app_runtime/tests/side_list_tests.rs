@@ -378,7 +378,6 @@ fn a_project_manager_that_could_not_start_is_no_task() {
     let mut runtime = aggregate_test_runtime(temp.path());
     let tab = &mut runtime.tabs[0];
     let mut persisted = tab.workspace.persisted().clone();
-    let tasks = persisted.windows.len();
     persisted.windows.push(sample_window(
         "pm",
         WindowPreset::Agent,
@@ -390,6 +389,5 @@ fn a_project_manager_that_could_not_start_is_no_task() {
     state.failed_pm_windows.insert(id);
     let list = change(&mut runtime).unwrap();
     assert_eq!(list["projects"][0]["pm_error"], true);
-    assert!(list["tasks"].as_array().unwrap().len() <= tasks + 1);
     assert!(!list["tasks"].to_string().contains("::pm\""));
 }

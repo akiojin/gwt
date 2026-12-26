@@ -2124,6 +2124,9 @@ pub(crate) struct ProjectRuntimeState {
     pub(crate) launch_wizard: Option<LaunchWizardSession>,
 }
 
+const NO_ACCOUNT_FOR_TASKS: &str =
+    "No account on this computer can work on tasks yet. Add one in Tools and accounts, then turn this on.";
+
 pub(crate) fn initial_project_states(
     incarnations: &HashMap<String, ProjectIncarnation>,
 ) -> HashMap<gwt_core::repo_hash::ProjectKey, ProjectRuntimeState> {
@@ -2154,7 +2157,7 @@ pub(crate) fn initial_project_states(
                     project_views: Default::default(),
                     pending_pm_launches: Default::default(),
                     failed_pm_windows: Default::default(),
-                    saved_pm_session: saved_pm_session,
+                    saved_pm_session,
                     pm_fallback_restarts: Default::default(),
                     startup_pm_wait_until: None,
                     seat_wait: Default::default(),
@@ -5313,7 +5316,7 @@ impl AppRuntime {
                     project_views: Default::default(),
                     pending_pm_launches: Default::default(),
                     failed_pm_windows: Default::default(),
-                    saved_pm_session: saved_pm_session,
+                    saved_pm_session,
                     pm_fallback_restarts: Default::default(),
                     startup_pm_wait_until: None,
                     seat_wait: Default::default(),
@@ -15011,10 +15014,7 @@ impl AppRuntime {
         }
         match fill_scheduler_launch_profiles(root) {
             Ok(true) => None,
-            Ok(false) => Some(
-                "No account on this computer can work on tasks yet. Add one in Tools and accounts, then turn this on."
-                    .to_string(),
-            ),
+            Ok(false) => Some(NO_ACCOUNT_FOR_TASKS.to_string()),
             Err(error) => Some(format!("The project could not start: {error}")),
         }
     }
@@ -15040,16 +15040,11 @@ impl AppRuntime {
         vec![
             OutboundEvent::reply(
                 client_id,
-                BackendEvent::SchedulerToast {
-                    host_notice: false,
-                    notification_transition: None,
-                    notification_transition_id: None,
-                    level: "error".to_string(),
+                BackendEvent::ProjectStartRefused {
+                    needs_account: message == NO_ACCOUNT_FOR_TASKS,
                     message,
-                    issue_number: None,
                 },
-            )
-            .with_error_project_root(project_root),
+            ),
             OutboundEvent::reply(
                 client_id,
                 BackendEvent::SchedulerStatus {

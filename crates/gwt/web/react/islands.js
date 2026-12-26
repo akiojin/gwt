@@ -2435,6 +2435,7 @@ function renderUiContent(document, content, className = "") {
 define("src/hosts/scroll.js", (module, require) => {
 var scroll_exports = {};
 __export(scroll_exports, {
+  followEnd: () => followEnd,
   restoreScrollAnchor: () => restoreScrollAnchor,
   scrollIntoCenter: () => scrollIntoCenter,
   scrollIntoContainer: () => scrollIntoContainer,
@@ -2446,6 +2447,16 @@ __export(scroll_exports, {
 module.exports = __toCommonJS(scroll_exports);
 function scrollToEnd(element) {
   if (element) element.scrollTop = element.scrollHeight;
+}
+function followEnd(element, following) {
+  const Observer = element?.ownerDocument?.defaultView?.ResizeObserver;
+  if (!Observer) return void 0;
+  const observer = new Observer(() => {
+    if (following()) scrollToEnd(element);
+  });
+  observer.observe(element);
+  for (const child of element.children) observer.observe(child);
+  return () => observer.disconnect();
 }
 function scrollToNearest(element) {
   element?.scrollIntoView?.({ block: "nearest" });
@@ -4001,7 +4012,7 @@ function MemberStats({ member, number }) {
     ["Active time", measured(member.active_seconds, hours)],
     ["Tokens", measured(member.tokens, number)]
   ];
-  return stats.map(([label, value]) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "roster-stat", children: [
+  return stats.map(([label, value]) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: `roster-stat${value === "Not measured" ? " roster-stat--unmeasured" : ""}`, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: value }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: label })
   ] }, label));
@@ -7024,6 +7035,7 @@ function HomeConversation({ store, actions, drafts }) {
       (0, import_scroll.scrollToEnd)(logRef.current);
     }
   }, [timelineKey, view.initialMessage, sought]);
+  (0, import_react.useLayoutEffect)(() => (0, import_scroll.followEnd)(logRef.current, () => following.current), [timelineKey]);
   function rememberScrollAnchor(log, loadingOlder = false) {
     const top = log.getBoundingClientRect().top;
     for (const { id } of topics) {
@@ -17585,6 +17597,7 @@ function Conversation({ view, actions }) {
       if (kept.node?.isConnected) (0, import_scroll.restoreScrollAnchor)(list.current, kept.node, kept.top);
     } else if (following.current) (0, import_scroll.scrollToEnd)(list.current);
   }, [first, last, view.items.length, view.failure, view.waits?.length, view.stuck?.reason, view.question, view.answered, view.checks?.left]);
+  (0, import_react.useLayoutEffect)(() => (0, import_scroll.followEnd)(list.current, () => following.current), [first, last, view.items.length]);
   const older = () => {
     const node = list.current?.querySelector("[data-item]");
     if (actions.loadOlder()) anchor.current = { first, node, top: node?.getBoundingClientRect?.().top ?? 0 };

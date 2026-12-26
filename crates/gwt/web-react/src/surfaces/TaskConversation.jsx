@@ -3,7 +3,7 @@ import { useStoreSelector } from "../store/useStoreSelector.js";
 import { MarkdownTree } from "../hosts/MarkdownTree.jsx";
 import { TerminalKeys } from "../components/TerminalKeys.jsx";
 import { TerminalHost } from "../hosts/TerminalHost.jsx";
-import { restoreScrollAnchor, scrollToEnd } from "../hosts/scroll.js";
+import { followEnd, restoreScrollAnchor, scrollToEnd } from "../hosts/scroll.js";
 import { TaskMark } from "../components/TaskMark.jsx";
 import { SessionFacts } from "../components/SessionFacts.jsx";
 import { AttachButton, ComposerFiles, SentFiles } from "../components/ComposerFiles.jsx";
@@ -368,6 +368,7 @@ function Conversation({ view, actions }) {
       if (kept.node?.isConnected) restoreScrollAnchor(list.current, kept.node, kept.top);
     } else if (following.current) scrollToEnd(list.current);
   }, [first, last, view.items.length, view.failure, view.waits?.length, view.stuck?.reason, view.question, view.answered, view.checks?.left]);
+  useLayoutEffect(() => followEnd(list.current, () => following.current), [first, last, view.items.length]);
   const older = () => {
     // What is at the top now stays where it is once older messages stand above.
     const node = list.current?.querySelector("[data-item]");

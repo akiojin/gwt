@@ -12010,7 +12010,7 @@ impl SchedulerState {
                         None => {
                             let count = self.request_autonomous_steering(
                                 issue_number,
-                                "stuck/idle timeout: the agent window is alive but made no progress within stuck_timeout_secs; send it a one-line instruction",
+                                "The agent has not moved on for a while, though its window is open. Write it one line to go on.",
                                 now,
                             );
                             AutonomousFailureOutcome::SteeringRequested { count }
@@ -12019,7 +12019,7 @@ impl SchedulerState {
                 } else {
                     self.record_classified_autonomous_failure(
                         issue_number,
-                        "stuck/idle timeout: no agent window is bound and no progress within stuck_timeout_secs",
+                        "The task has not moved on for a while, and no agent works on it.",
                         SchedulerFailureClass::Unknown,
                         now,
                     )
@@ -54104,7 +54104,7 @@ mod tests {
             .and_then(|record| record.steering.clone())
             .expect("steering request recorded");
         assert!(
-            steering.reason.contains("stuck/idle timeout"),
+            steering.reason.contains("has not moved on for a while"),
             "{steering:?}"
         );
         assert_eq!(steering.requested_at, "2026-06-29T01:00:00Z");
