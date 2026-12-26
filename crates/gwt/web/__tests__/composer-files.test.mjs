@@ -31,6 +31,6 @@ test("files are added as they are chosen, and one that failed says why and can b
   assert.deepEqual(shown(), [["a.png", "ready", ""], ["big.zip", "ready", ""]]);
   assert.match(composer.choose("s", Array.from({ length: 15 }, () => ({ name: "x" }))), /up to 16/);
   assert.equal(files.length, 2);
-  composer.remove("s", files[0].id);
+  composer.drop("s", files[0].id);
   assert.deepEqual([files.length, urls.revoked], [1, ["blob:1"]]);
 });

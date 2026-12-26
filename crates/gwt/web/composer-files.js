@@ -37,7 +37,7 @@ export function createComposerFiles({ upload, read, write, urls = globalThis.URL
       const file = read(sessionId).find(item => item.id === id);
       if (file?.state === "failed") void add(sessionId, file);
     },
-    remove(sessionId, id) {
+    drop(sessionId, id) {
       forget(read(sessionId).filter(file => file.id === id));
       write(sessionId, files => files.filter(file => file.id !== id));
     },

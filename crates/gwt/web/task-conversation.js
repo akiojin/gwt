@@ -152,6 +152,18 @@ function sessionFeed(session, identity) {
   return items;
 }
 
+const withPlaces = (draft, prompt) => [draft.replace(/\s+$/, ""), prompt].filter(Boolean).join("\n\n");
+
+function withFilesReply(session, event) {
+  const { sending } = session;
+  if (!sending) return session;
+  if (event.prompt) return { ...session, staged: { ids: session.files.map(file => file.id), prompt: event.prompt },
+    sending: { ...sending, placed: true, text: withPlaces(sending.draft, event.prompt) } };
+  // What was added is used up by the try, so each has to be added again.
+  return { ...withSent(session, false, event.error || "The files could not be added. Nothing was sent."),
+    files: session.files.map(file => ({ ...file, state: "failed", error: "Not sent.", uploaded: null })) };
+}
+
 // Whose conversations stand on the screen.
 const shownSessions = ({ task, reached }) => task ? [...task.sessions, ...(task.earlier || []).slice(0, reached)] : [];
 
@@ -261,7 +273,6 @@ export function createTaskConversation({ send, onRetry = () => "unavailable", on
     }
     if (!asked) change(sessionId, session => withSent(session, false, LOST));
   }
-  const withPlaces = (draft, prompt) => [draft.trimEnd(), prompt].filter(Boolean).join("\n\n");
 
   function readHistory(sessionId, output) {
     const asked = ask({ kind: "load_session_history", session_id: sessionId, ...(output ? { include_output: true } : {}) }, { kind: "session_history", sessionId, output });
@@ -280,6 +291,12 @@ export function createTaskConversation({ send, onRetry = () => "unavailable", on
   function followUp({ task, reached, tab, selected, sessions }) {
     for (const identity of shownSessions({ task, reached })) {
       const session = sessions[identity.id] ?? EMPTY_SESSION;
+      // Its files have their places, so the message goes now, once.
+      if (session.sending?.placed) {
+        change(identity.id, own => ({ ...own, sending: { ...own.sending, placed: false } }));
+        deliver(identity.id);
+        return;
+      }
       // The last output is large, so it is read when its terminal is looked at.
       const looked = (tab === "terminal" || unsupported(session)) && selected === identity.id;
       const output = looked && !session.output && !(session.record?.running ?? identity.running);
@@ -350,7 +367,7 @@ export function createTaskConversation({ send, onRetry = () => "unavailable", on
     removeFile(fileId) {
       const id = store.read()?.composer?.sessionId;
       if (!id) return;
-      files.remove(id, fileId);
+      files.drop(id, fileId);
       change(id, session => ({ ...session, sendError: "" }));
     },
     submit() {
@@ -408,20 +425,6 @@ export function createTaskConversation({ send, onRetry = () => "unavailable", on
     defer() { const { question } = state.read().task ?? {}; if (question) onAnswer(question, null); },
   };
 
-  function receiveFiles(sessionId, event) {
-    const { sending } = sessionOf(sessionId);
-    if (!sending) return;
-    if (event.prompt) {
-      change(sessionId, session => ({ ...session, staged: { ids: session.files.map(file => file.id), prompt: event.prompt },
-        sending: { ...sending, text: withPlaces(sending.draft, event.prompt) } }));
-      deliver(sessionId);
-      return;
-    }
-    // What was added is used up by the try, so each has to be added again.
-    change(sessionId, session => ({ ...withSent(session, false, event.error || "The files could not be added. Nothing was sent."),
-      files: session.files.map(file => ({ ...file, state: "failed", error: "Not sent.", uploaded: null })) }));
-  }
-
   // A reply that was under way when the connection went never comes.
   function lost() {
     waiting.clear();
@@ -440,16 +443,13 @@ export function createTaskConversation({ send, onRetry = () => "unavailable", on
     // How this one ended comes with the work's own outcome.
     if (event.outcome === "continuing") return true;
     waiting.delete(id);
-    if (event.kind === "session_files") {
-      receiveFiles(expected.sessionId, event);
-      return true;
-    }
     state.update(current => {
       const session = current.sessions[expected.sessionId];
       if (!session) return current;
       return withSession(current, expected.sessionId,
         event.kind === "session_history" ? withHistoryReply(session, event, expected)
           : event.kind === "session_work" ? withWorkReply(session, expected.workId, event)
+          : event.kind === "session_files" ? withFilesReply(session, event)
             : withSent(session, event.kind === "pane_send_result" ? Boolean(event.ok)
               : ["started", "continued_conversation", "started_with_handoff"].includes(event.outcome), event.error ?? event.message));
     });
