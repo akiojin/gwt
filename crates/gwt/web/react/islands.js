@@ -9261,17 +9261,18 @@ const Holder = ({ holder }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Sect
   /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Note, { children: holder.summary }),
   holder.reasons.map((reason) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Help, { children: reason }, reason))
 ] });
-function Advisory({ advisory }) {
+function Advisory({ advisory, actions }) {
   if (!advisory.loading && !advisory.results.length) return null;
   return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "launch-advisory", id: "wizard-work-advisory", children: advisory.loading ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "launch-advisory-loading", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "index-search-loading-dots", children: [0, 1, 2].map((dot) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "index-search-loading-dot" }, dot)) }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "launch-advisory-loading-text", children: "Searching related work…" })
   ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "launch-advisory-title", children: "Related prior work — review before starting" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "launch-advisory-title", children: "Similar work is already there. Open it, or go on to start anew." }),
     advisory.results.map((result, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "launch-advisory-item", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "launch-advisory-scope", children: result.scope || "work" }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "launch-advisory-item-title", children: result.title || "" }),
-      result.subtitle ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "launch-advisory-item-sub", children: result.subtitle }) : null
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "launch-advisory-scope", children: result.kind }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "launch-advisory-item-title", children: result.title }),
+      result.subtitle ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "launch-advisory-item-sub", children: result.subtitle }) : null,
+      result.opens ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "aria-label": `Open ${result.title}`, onClick: () => actions.openSimilar(index), children: "Open" }) : null
     ] }, index))
   ] }) });
 }
@@ -9287,7 +9288,7 @@ const Request = ({ request, actions }) => /* @__PURE__ */ (0, import_jsx_runtime
       onBlur: actions.settleRequest
     }
   ),
-  /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Advisory, { advisory: request.advisory })
+  /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Advisory, { advisory: request.advisory, actions })
 ] });
 const StartMethod = ({ method, blocked, actions }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
   "button",

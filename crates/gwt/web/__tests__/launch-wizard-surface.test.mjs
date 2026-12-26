@@ -343,6 +343,40 @@ test("a request can be written for the Plan Agent, and similar work is looked fo
   assert.equal(page.value(request), "", "a wizard that opens does not show the last request");
 });
 
+test("similar work opens from the list, and the request is there again for whoever starts anyway", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const page = await launchWizardHarness();
+  const request = ".launch-intake-input", open = () => page.show({ show_branch_controls: false });
+  const find = async text => {
+    await page.write(request, text);
+    t.mock.timers.tick(1000);
+    page.surface.applyWorkAdvisoryResultEvent({ request_id: page.searches.at(-1).request_id, results: [
+      { title: "Login of last month", scope: "works", target: { kind: "work", work_id: "w", issue_number: 7 } },
+      { title: "Work without an Issue", scope: "works", target: { kind: "work", work_id: "x" } }] });
+  };
+  open();
+  await find("Fix the login");
+  assert.deepEqual(page.texts(".launch-advisory-scope"), ["Earlier work", "Earlier work"]);
+  assert.deepEqual([...page.document.querySelectorAll(".launch-advisory button")].map(button => button.getAttribute("aria-label")),
+    ["Open Login of last month"], "what has no screen of its own offers no button");
+  page.click(".launch-advisory button");
+  assert.deepEqual([page.sent, page.opened], [[{ kind: "cancel" }], ["Login of last month"]]);
+  page.show(null);
+  open();
+  assert.equal(page.value(request), "Fix the login");
+  assert.deepEqual(page.last(), { kind: "set_initial_prompt", value: "Fix the login" }, "the new launch has it too");
+  page.show(null);
+  open();
+  assert.equal(page.value(request), "", "it comes back once");
+
+  await find("Fix the logout");
+  page.click(".launch-advisory button");
+  page.show(null);
+  page.project = "/two";
+  open();
+  assert.equal(page.value(request), "", "the text of one project is not shown in another");
+});
+
 test("a search whose answer was lost with the connection is made once more", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const page = await launchWizardHarness();

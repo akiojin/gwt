@@ -747,5 +747,7 @@ export function createProjectIndexSearchSurface({
     indexSearchStateMap,
     pendingIndexOpenTargetsByPreset,
     getIndexStatus,
+    openIndexResultTarget,
+    indexResultOpens: resultOpens,
   };
 }

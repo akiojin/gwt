@@ -846,6 +846,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         disposeIndexSearchWindow,
         pendingIndexOpenTargetsByPreset,
         getIndexStatus,
+        openIndexResultTarget,
+        indexResultOpens,
       } = createProjectIndexSearchSurface({
         send,
         sendWindowFocus: (id) => socketTransport.send({ kind: "focus_window", id }),
@@ -3946,6 +3948,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         document,
         sendWizardAction,
         requestWorkAdvisory,
+        // Similar work opens where a result of the search does.
+        similarWork: { opens: result => indexResultOpens(result?.target), open: openIndexResultTarget },
+        currentProject: () => activeProjectTab()?.project_root || "",
       });
 
       const launchWizardStateModel = createUiStateStore(null);
