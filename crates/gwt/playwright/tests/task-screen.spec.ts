@@ -40,6 +40,12 @@ async function openProject(page: Page, path = "") {
           workspace: { viewport: { x: 0, y: 0, zoom: 1 }, windows: [{ ...agent }] } }] } });
         (window as any).__taskScreenStop = (stop: object) => this.emit({ kind: "issue_monitor_status", status: { enabled: true, state: "active", queue_len: 0, active_count: 1, max_active_agents: 2,
           task_stops: [{ issue_number: 8231, ...stop }] } });
+        // The change of the task is in, and its agent has ended.
+        (window as any).__taskScreenMerged = () => {
+          agent.status = "stopped";
+          workspace();
+          this.emit({ kind: "issue_monitor_inbox", items: [{ state: "merged", issue: { number: 8231, title: "Split the output panel into tabs", state: "open", labels: [], url: "https://github.com/example/repo/issues/8231" } }] });
+        };
         (window as any).__taskScreenAgent = (change: object) => { Object.assign(agent, change); workspace(); };
         setTimeout(() => {
           this.readyState = 1;
@@ -54,7 +60,8 @@ async function openProject(page: Page, path = "") {
         const message = JSON.parse(raw);
         all.push(message);
         const reply = message.kind === "load_session_history" ? { kind: "session_history", history: {
-          record: { running: true, continuation: { available: false, keeps_conversation: true, unavailable: "running" } },
+          record: agent.status === "running" ? { running: true, continuation: { available: false, keeps_conversation: true, unavailable: "running" } }
+            : { running: false, continuation: { available: true, keeps_conversation: true } },
           conversation: message.session_id === "session-mika" ? conversation : { conversation_id: message.session_id, availability: "ready", older_messages: [], has_older: false, work: [],
             messages: [{ id: "e1", role: "user", text: "Find out why the panel jumps.", timestamp: "2026-12-24T01:00:00Z" },
               { id: "e2", role: "assistant", text: "Every run clears the panel, so its height changes.", timestamp: "2026-12-24T01:20:00Z" }] } } }
@@ -64,6 +71,7 @@ async function openProject(page: Page, path = "") {
           : message.kind === "defer_decision" ? { kind: "decision_result", id: message.id, decision_id: message.decision_id, action: "defer", ok: true }
           : message.kind === "agent_roster" ? { kind: "agent_roster", roster: { project_key: key, revision: 1, revision_decimal: "1", members: (window as any).__taskScreenMembers ?? [],
             past_complete: true, past_contributors: [], error: null, by_session: { "session-mika": { model: "sonnet-5", provider: "Claude" } } } }
+          : message.kind === "add_follow_up_task" ? { kind: "follow_up_task_result", issue_number: message.issue_number, created: 8240, title: "Remember which tab was open" }
           : message.kind === "stop_task" ? { kind: "stop_task_result", issue_number: message.issue_number }
           : message.kind === "answer_decision" ? { kind: "decision_result", id: message.id, decision_id: message.decision_id, action: "answer", ok: true }
           : message.kind === "load_task_notes" ? { kind: "task_notes", issue_number: message.issue_number, ...(window as any).__taskScreenNotes ?? { entries: [] } } : null;
@@ -144,6 +152,23 @@ for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 
       await photo(page, info, "task-stopped");
       expect((await sent(page)).filter(message => message.kind === "stop_task")).toMatchObject([
         { issue_number: 8231, how: "after_save", next: "hold", reason: "The other task comes first" }, { issue_number: 8231, how: "now" }]);
+    });
+
+    test("starts the next task from what is written once it is finished", async ({ page }, info) => {
+      const screen = await openProject(page);
+      await chooseInNavigation(page, '[data-side-task="t1"]');
+      await expect(screen.getByRole("textbox", { name: "Message to Claude Code" })).toBeVisible();
+      await page.evaluate(() => (window as any).__taskScreenMerged());
+      const text = screen.getByRole("textbox", { name: "What comes next" });
+      await text.fill("Remember which tab was open. It should come back after a restart.");
+      await photo(page, info, "task-finished");
+      await screen.getByRole("button", { name: "Add task" }).click();
+      await expect(screen.getByRole("status").filter({ hasText: "Added" })).toContainText("#8240 Remember which tab was open");
+      await expect(text).toHaveValue("");
+      await photo(page, info, "task-follow-up");
+      expect((await sent(page)).filter(message => message.kind === "add_follow_up_task")).toMatchObject([
+        { issue_number: 8231, text: "Remember which tab was open. It should come back after a restart." }]);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
     });
 
     test("goes on into the conversation of the agent who worked on it before", async ({ page }, info) => {

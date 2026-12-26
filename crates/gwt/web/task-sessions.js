@@ -82,7 +82,7 @@ function stopOf(status, number) {
 
 // An agent that was started by hand belongs to no issue; `loneWindow` names its
 // window, and that agent is the whole task.
-export function taskOf(number, { projectKey, title = "", loneWindow = null, catalog, activity, roster, telemetry, inbox, works = [], themeOf = () => null, status }) {
+export function taskOf(number, { projectKey, title = "", loneWindow = null, catalog, activity, roster, telemetry, inbox, works = [], themeOf = () => null, finishedOf = () => false, status }) {
   const automatic = issueRecord(status, number);
   const windows = (catalog.appState.tabs || []).filter(tab => tab.project_key === projectKey);
   const launches = new Map(windows.flatMap(tab => tab.workspace?.launches || []).map(launch => [launch.window_id, launch]));
@@ -132,7 +132,7 @@ export function taskOf(number, { projectKey, title = "", loneWindow = null, cata
   } : null;
   if (loneWindow) return { key: `${projectKey}:${loneWindow}`, number: null, title: text(title) || "One-off task", sessions, earlier, failure, theme: null, question: null, notes: [] };
   return { key: `${projectKey}:${number}`, number, title: text(title) || text(item?.issue?.title) || `Issue #${number}`, sessions, earlier, failure,
-    theme: themeOf(number) ?? null, stop: stopOf(status, number),
+    theme: themeOf(number) ?? null, finished: ["merged", "released"].includes(item?.state) || item?.issue?.state === "closed" || finishedOf(number), stop: stopOf(status, number),
     question: null, notes: [] };
 }
 

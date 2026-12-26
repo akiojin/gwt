@@ -97,7 +97,7 @@
 .task-talk__stop label { display: flex; gap: var(--space-2); cursor: pointer; }
 .task-talk__stop input[type="radio"] { flex: none; margin: var(--space-1) 0 0; }
 .task-talk__reason { box-sizing: border-box; min-width: 0; min-height: 36px; padding: 0 var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-md); color: var(--color-text); background: var(--color-canvas); font: inherit; }
-:is(.task-talk__stop, .task-talk__stopped, .task-talk__answered) small { display: block; color: var(--color-text-muted); font-size: var(--type-xs); }
+:is(.task-talk__stop, .task-talk__stopped, .task-talk__answered, .task-talk__composer) small { display: block; color: var(--color-text-muted); font-size: var(--type-xs); }
 .task-talk__stopped,
 .task-talk__answered { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
 .task-talk__stopped { padding: var(--space-2) var(--space-4); border-bottom: 1px solid var(--color-border); background: var(--color-surface); }

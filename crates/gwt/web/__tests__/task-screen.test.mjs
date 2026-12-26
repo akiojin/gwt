@@ -258,3 +258,34 @@ test("a task is stopped as a whole and follows what the scheduler says about it"
   assert.deepEqual(at.asked("issue_monitor_queue_push"), [{ kind: "issue_monitor_queue_push", issue_numbers: [7] }]);
   at.close();
 });
+
+test("what is written in a finished task becomes the next task, once", () => {
+  const at = page({ windows: [agentWindow("w1", { status: "stopped" })], inbox: { 7: { state: "merged", issue: { title: "Tidy", state: "open" } } } });
+  const asked = () => at.asked("add_follow_up_task"), form = () => at.host.querySelector("[data-follow-up]");
+  at.screen.open(7);
+  at.screen.setHost(at.host);
+  assert.equal(at.host.querySelectorAll("[data-action=send]").length, 0, "the agent before gets nothing more");
+  const write = text => { const box = form().querySelector("textarea"); box.value = text; box.dispatchEvent(new window.Event("input", { bubbles: true })); };
+  const submit = () => form().dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+  submit();
+  assert.deepEqual(asked(), [], "nothing is made of nothing");
+  write("Say it on the phone too.");
+  submit();
+  submit();
+  assert.deepEqual(asked(), [{ kind: "add_follow_up_task", request_id: asked()[0].request_id, issue_number: 7, text: "Say it on the phone too." }]);
+  const answer = extra => at.screen.receive({ kind: "follow_up_task_result", request_id: asked().at(-1).request_id, issue_number: 7, ...extra });
+  assert.equal(answer({ message: "No new task was made: offline" }), true);
+  assert.match(form().textContent, /No new task was made: offline/);
+  assert.equal(form().querySelector("textarea").value, "Say it on the phone too.", "the text is kept");
+  submit();
+  at.screen.connected();
+  assert.match(form().textContent, /The connection to gwt was lost/);
+  submit();
+  answer({ created: 12, title: "Say it on the phone too", message: "It is under no theme: offline." });
+  assert.match(form().textContent, /Added #12 Say it on the phone tooIt is under no theme/);
+  assert.equal(form().querySelector("textarea").value, "");
+  assert.equal(at.asked("list_issue_monitor").length, 1);
+  at.click("[data-action=open-follow-up]");
+  assert.ok(at.calls.includes("issue 12"));
+  at.close();
+});

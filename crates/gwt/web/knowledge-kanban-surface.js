@@ -4042,7 +4042,12 @@ export function createKnowledgeKanbanSurface({
         }
       });
 
+      // Whether the issue is closed or its change is in, as far as the lists know.
+      const isFinished = number => [...knowledgeBridgeStateMap.values()].some(state => state.kind === "issue"
+        && (state.baseEntries || state.entries || []).some(entry => entry.number === number && issueQueueColumn(entry) === "done"));
+
       return {
+        isFinished,
         issueMonitorModel,
         knowledgeBridgeStateMap,
         issueContextForNumber,

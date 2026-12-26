@@ -17,6 +17,7 @@ import { createUiStateStore } from "./ui-state-store.js";
 //     earlier: the same for those who worked on it before, the last one first,
 //     theme: { number, title } | null,
 //     stop: { state, line, detail, busy, error } | null,
+//     finished: whether its issue is closed or its change is in,
 //     answered: { id, question, answer, busy, error } | null, the last answer
 //     failure: { stopped, reason, detail, nextAt, automatic, others, kept, canRetry } | null,
 //     question: a card of `needs-you.js` with `busy` | null,
@@ -26,10 +27,13 @@ const EMPTY_SESSION = Object.freeze({
   stale: true, loaded: false, loading: false, loadingOlder: false, error: "", record: null, conversation: null, history: [],
   historyLimit: 0, hasOlder: false, work: [], opened: {}, output: null, sent: [], draft: "", sending: null, sendError: "",
 });
+// What is written in a finished task becomes a new task that follows it.
+const NO_FOLLOW_UP = Object.freeze({ draft: "", asked: null, error: "", made: null });
 // `reached` counts the earlier agents whose conversation was asked for.
-const EMPTY = Object.freeze({ task: null, reached: 0, selected: null, tab: null, sessions: {}, retrying: false, retryError: "" });
+const EMPTY = Object.freeze({ task: null, reached: 0, selected: null, tab: null, sessions: {}, retrying: false, retryError: "", followUp: NO_FOLLOW_UP });
 
 const LOST = "Not connected to gwt. Your text is kept; send it again when the connection is back.";
+const FOLLOW_UP_LOST = "The connection to gwt was lost. Your text is kept; sending it again does not make a second task.";
 const NOT_READ = "Not connected to gwt. The conversation is read again when the connection is back.";
 
 const timeOf = value => { const at = Date.parse(value ?? ""); return Number.isNaN(at) ? null : at; };
@@ -99,6 +103,12 @@ function withSent(session, ok, message) {
   return ok ? { ...session, sending: null, sendError: "", draft: session.draft === session.sending.text ? "" : session.draft,
     sent: [...session.sent, session.sending], stale: true }
     : { ...session, sending: null, sendError: message || "The text did not reach the agent. It is kept here." };
+}
+
+function withFollowUp(current, event) {
+  const { followUp } = current;
+  if (!event.created) return { ...current, followUp: { ...followUp, asked: null, error: event.message || "No new task was made." } };
+  return { ...current, followUp: { ...NO_FOLLOW_UP, made: { number: event.created, title: event.title || "", warning: event.message || "" } } };
 }
 
 function withSession(current, id, session) {
@@ -191,6 +201,8 @@ function taskConversationView(state) {
   const unread = read => !read.loaded && !read.error;
   const continuation = own?.record?.continuation;
   const running = Boolean(own?.record ? own.record.running : selected?.running);
+  // An agent still at work takes the text itself.
+  const followUp = task.finished && !running && !task.sessions.some(session => session.running) ? state.followUp : null;
   const refused = !running && own?.loaded && continuation && !continuation.available;
   return {
     key: task.key, number: task.number ?? null, title: task.title, tab, several,
@@ -207,7 +219,8 @@ function taskConversationView(state) {
     failure: task.failure ? { ...task.failure, retrying: state.retrying, error: state.retryError } : null,
     question: task.question ?? null,
     output: running ? { state: "live" } : own?.output ?? { state: "loading" },
-    composer: !selected ? null : {
+    followUp: followUp && { draft: followUp.draft, busy: followUp.asked !== null, error: followUp.error, made: followUp.made },
+    composer: !selected || followUp ? null : {
       sessionId: selected.id, name: selected.name, draft: own.draft, sending: own.sending !== null, error: own.sendError,
       blocked: refused ? continuation.unavailable : own.loaded || selected.running ? null : own.error ? "unread" : "loading",
       // Without its earlier conversation the agent starts from the record.
@@ -217,7 +230,7 @@ function taskConversationView(state) {
   };
 }
 
-export function createTaskConversation({ send, onRetry = () => "unavailable", onStop = () => {}, onPutBack = () => {}, onAnswer = () => {}, onTakeBack = () => {}, makeId = () => createLaunchOperationId("message"), requestsAfter = 0, scheduleFrame } = {}) {
+export function createTaskConversation({ send, onRetry = () => "unavailable", onStop = () => {}, onPutBack = () => {}, onAnswer = () => {}, onTakeBack = () => {}, onFollowUp = () => {}, makeId = () => createLaunchOperationId("message"), requestsAfter = 0, scheduleFrame } = {}) {
   const state = createUiStateStore(EMPTY, { scheduleFrame });
   const store = createUiStateStore(null, { scheduleFrame });
   // Requests this screen is still waiting for. A reply nobody waits for, such
@@ -269,7 +282,8 @@ export function createTaskConversation({ send, onRetry = () => "unavailable", on
       }) };
     });
   }
-  const unsubscribe = [state.subscribe(current => current, present), state.subscribe(current => current, followUp)];
+  const unsubscribe = [state.subscribe(current => current, present), state.subscribe(current => current, followUp),
+    state.subscribe(current => current.followUp.made?.number ?? null, number => { if (number) onFollowUp(number); })];
 
   function show(task) {
     const previous = state.read().task;
@@ -296,6 +310,10 @@ export function createTaskConversation({ send, onRetry = () => "unavailable", on
 
   // Read again what is on screen: after a reconnect, or when an agent changed.
   function refresh(sessionId) {
+    if (!sessionId && state.read().followUp.asked !== null) {
+      waiting.delete(state.read().followUp.asked);
+      state.update(current => ({ ...current, followUp: { ...current.followUp, asked: null, error: FOLLOW_UP_LOST } }));
+    }
     state.update(current => ({ ...current, sessions: Object.fromEntries(Object.entries(current.sessions)
       .map(([id, session]) => [id, !sessionId || id === sessionId ? { ...session, stale: true } : session])) }));
   }
@@ -322,6 +340,13 @@ export function createTaskConversation({ send, onRetry = () => "unavailable", on
         if (asked) waiting.set(id, { kind: "session_continue_result", sessionId });
       } else asked = ask({ kind: "pane_send_input", session_id: sessionId, text: `${text}\r` }, { kind: "pane_send_result", sessionId });
       if (!asked) change(sessionId, session => withSent(session, false, LOST));
+    },
+    editFollowUp(draft) { state.update(current => ({ ...current, followUp: { ...current.followUp, draft, error: "" } })); },
+    addFollowUp() {
+      const { task, followUp } = state.read(), text = followUp.draft.trim();
+      if (!text || followUp.asked !== null || !store.read()?.followUp) return;
+      const asked = ask({ kind: "add_follow_up_task", issue_number: task.number, text }, { kind: "follow_up_task_result" });
+      state.update(current => ({ ...current, followUp: { ...followUp, asked: asked ? sequence : null, error: asked ? "" : LOST } }));
     },
     loadOlder() {
       const { task, reached, sessions } = state.read(), shown = shownSessions({ task, reached });
@@ -378,6 +403,10 @@ export function createTaskConversation({ send, onRetry = () => "unavailable", on
     // How this one ended comes with the work's own outcome.
     if (event.outcome === "continuing") return true;
     waiting.delete(id);
+    if (event.kind === "follow_up_task_result") {
+      state.update(current => withFollowUp(current, event));
+      return true;
+    }
     state.update(current => {
       const session = current.sessions[expected.sessionId];
       if (!session) return current;

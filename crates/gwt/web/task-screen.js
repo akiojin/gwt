@@ -19,8 +19,9 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
     send, onStop: stopTask, onPutBack: putBack, requestsAfter: 1_000_000_000,
     onRetry: task => send({ kind: "issue_monitor_requeue", issue_number: task.number }),
     onAnswer: answerQuestion, onTakeBack: takeBackAnswer,
+    onFollowUp: () => send({ kind: "list_issue_monitor" }),
   });
-  const props = { store: talk.store, actions: { ...talk.actions, ...terminalActions, openIssue: () => onOpenIssue(place.read().number), openTheme: onOpenTheme }, openTerminal, onBack };
+  const props = { store: talk.store, actions: { ...talk.actions, ...terminalActions, openIssue: () => onOpenIssue(place.read().number), openTask: onOpenIssue, openTheme: onOpenTheme }, openTerminal, onBack };
   let island = null, drawn = null, wanted = null, onTerminal = false;
   // What was put on record about the task on the screen, read when it is shown
   // and again after the project's messages changed, one read at a time.

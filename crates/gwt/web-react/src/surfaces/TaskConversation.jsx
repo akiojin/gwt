@@ -297,6 +297,24 @@ function Composer({ composer, actions }) {
   );
 }
 
+// A finished task takes no more work: what is written here starts the next one.
+function FollowUp({ followUp, actions }) {
+  const { draft, busy, error, made } = followUp;
+  const submit = event => { event.preventDefault(); actions.addFollowUp(); };
+  return (
+    <form className="task-talk__composer" data-follow-up="" onSubmit={submit}>
+      {made ? <p role="status">Added <button type="button" className="text-button" data-action="open-follow-up" onClick={() => actions.openTask?.(made.number)}>#{made.number} {made.title}</button>{made.warning ? <small>{made.warning}</small> : null}</p> : null}
+      <textarea rows={2} aria-label="What comes next" placeholder="What comes next…" value={draft} readOnly={busy}
+        onInput={event => actions.editFollowUp(event.currentTarget.value)}
+        onKeyDown={event => {
+          if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent?.isComposing && event.keyCode !== 229) submit(event);
+        }} />
+      <button type="submit" className="wizard-button primary" data-action="add-follow-up" disabled={busy || !draft.trim()}>Add task</button>
+      <p className={error ? "task-talk__error" : "task-talk__quiet"} aria-live="polite">{error || (busy ? "Adding the task…" : "This task is finished, so this becomes a new task that follows it.")}</p>
+    </form>
+  );
+}
+
 function Conversation({ view, actions }) {
   const list = useRef(null);
   const following = useRef(true);
@@ -387,6 +405,7 @@ export function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal,
         {view.tab === "terminal" ? <Terminal view={view} actions={actions} openTerminal={openTerminal} /> : <Conversation key={view.key} view={view} actions={actions} />}
         {facts && selected?.facts?.length ? <aside className="task-talk__facts" aria-label="Session details"><SessionFacts facts={selected.facts} open={selected.open} /></aside> : null}
       </div>
+      {view.followUp && view.tab === "conversation" ? <FollowUp followUp={view.followUp} actions={actions} /> : null}
       {view.composer && view.tab === "conversation" ? <Composer composer={view.composer} actions={actions} /> : null}
     </section>
   );
