@@ -33,6 +33,7 @@ pub const INTEGRATION_BASE_REFS: [&str; 6] = [
 ];
 
 /// [`integration_base_branch`] from the output of [`INTEGRATION_BASE_REFS`].
+/// Ask [`chosen_base_branch`] first: the refs do not know what a person chose.
 pub fn integration_base_from_refs(for_each_ref_stdout: &str) -> String {
     parse_integration_base(for_each_ref_stdout).unwrap_or_else(|| FALLBACK_BRANCH.to_string())
 }

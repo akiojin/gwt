@@ -294,7 +294,7 @@ export function GithubAppSetup({ store, actions }) {
   const view = useStoreSelector(store, all);
   const { copy, setup } = view;
   return (
-    <div className="gwt-ghapp__setup" data-github-app-setup={setup.ready ? "ready" : setup.looking ? "looking" : "open"}>
+    <div className="gwt-ghapp__setup" data-github-app-setup={setup.ready ? "ready" : setup.impossible ? "impossible" : setup.looking ? "looking" : "open"}>
       <div className="gwt-ghapp__setup-row">
         <span className="gwt-ghapp__setup-text"><b>{copy.app}</b><span role="status">{setup.text}</span></span>
         {setup.button ? (

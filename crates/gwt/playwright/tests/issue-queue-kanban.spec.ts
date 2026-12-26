@@ -1141,29 +1141,6 @@ test("T-7a: the states of a task explain themselves with keyboard focus and hove
 });
 
 
-test("T-7b.2a: tier minimums and failures explain reported facts and clear on omission", async ({page}) => {
-  await confirm(page, [3, 4], { tier_facts: [
-    { issue_number: 3, recorded_launch_tier: 0, history_floor: 1, minimum_tier_override: 0,
-      agent_failures: 2, next_minimum_tier: 1 },
-    { issue_number: 4, history_floor: 0, minimum_tier_override: 2, agent_failures: 3, next_minimum_tier: 2 },
-  ] });
-  const chips = page.locator(".issue-detail-tier .knowledge-monitor-chip");
-  const popup = page.locator('.issue-control-explanation[id^="issue-control-explanation-"][role="tooltip"]');
-  await openTask(page, 4);
-  await expect(page.locator(".issue-detail-tier")).toBeVisible();
-  await expect(chips).toHaveCount(0);
-  await openTask(page, 3);
-  await expect(chips).toHaveText(["Min tier 0", "2 agent failures"]);
-  await page.mouse.move(1590, 1090);
-  await chips.first().focus();
-  await expect(popup).toContainText("not a profile lock");
-  await chips.last().focus();
-  await expect(popup).toContainText("Failures do not increase reasoning effort");
-  await page.screenshot({path: test.info().outputPath("issue-tier-chips.png")});
-  await page.evaluate(() => (window as any).__queueOmitTierFacts());
-  await expect(page.locator(".issue-detail-tier")).toHaveCount(0);
-});
-
 test("Issues list bursts render once and a hidden page still updates", async ({ page }) => {
   // The list can mount before its independently delivered live census.
   // Freeze rendering only after that initial authoritative snapshot is applied.
@@ -1521,6 +1498,41 @@ test("selected tasks are moved from the bar", async ({ page }) => {
   await expect(row(page, 2).getByRole("checkbox")).not.toBeChecked();
 });
 
+test("one sheet starts by hand, from the list and from a task (launch-wizard AC-127)", async ({ page }, info) => {
+  const sheet = page.getByRole("dialog", { name: "Start by hand" });
+  const started = () => page.evaluate(() => (window as any).__queueMessages.filter((message: any) => message.kind === "start_by_hand"));
+  const answer = () => page.evaluate(() => (window as any).__queueEvent({ kind: "start_by_hand_choices",
+    request_id: (window as any).__queueMessages.findLast((message: any) => message.kind === "load_start_by_hand").request_id,
+    tools: [{ tool: null, name: "gwt picks" }, { tool: "claude", name: "Claude Code" }], local_branches: ["feature/kept"], remote_branches: [], docker: false }));
+  await page.locator('[data-action="start-by-hand"]').click();
+  await answer();
+  await expect(sheet.getByRole("combobox", { name: "Task", exact: true })).toHaveValue("3");
+  await expect(sheet.getByLabel("Branch")).toContainText("feature/kept");
+  // The one place of this project is taken.
+  await expect(sheet).toContainText("One task already runs");
+  await expect(sheet.getByRole("button", { name: "Start", exact: true })).toBeDisabled();
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    expect(await sheet.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+    await page.screenshot({ path: info.outputPath(`start-by-hand-${width}.png`) });
+  }
+  await page.setViewportSize({ width: 1600, height: 1100 });
+  await sheet.getByRole("button", { name: "Terminal only" }).click();
+  await sheet.getByRole("button", { name: "Start", exact: true }).click();
+  await expect.poll(started).toEqual([expect.objectContaining({ target: "terminal", issue_number: null, branch: null })]);
+  const report = (wizard: unknown) => page.evaluate(state => (window as any).__queueEvent({ kind: "launch_wizard_state", wizard: state }), wizard);
+  await report({ one_go: true, runtime_resolution_pending: true, runtime_resolution_message: "Looking at the branch" });
+  await expect(sheet).toContainText("Looking at the branch");
+  await report(null);
+  await expect(sheet).toHaveCount(0);
+  await expect(page.locator("#wizard-modal")).not.toHaveClass(/\bopen\b/);
+
+  await act(page, 2, "launch-agent");
+  await expect(sheet.getByRole("combobox", { name: "Task", exact: true })).toHaveValue("2");
+  await page.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
+});
+
 test("opening a task keeps issue body, acceptance and provenance in the place of the list", async ({page}) => {
   const detail=page.locator(".knowledge-detail-pane");
   for (const [number,source] of [[3,"Operator"],[4,"Earlier version"]] as const) {
@@ -1531,6 +1543,19 @@ test("opening a task keeps issue body, acceptance and provenance in the place of
     await expect(detail.locator(".issue-detail-provenance")).toHaveText(`Queued by: ${source}`);
   }
   await expect(page.locator(".tasks-screen"), "the list waits behind it").toBeHidden();
+});
+
+test("a task's details say how it runs, and the PM is the one who changes it", async ({ page }) => {
+  await openTaskIssue(page.locator(".surface-knowledge"), 3);
+  const detail = page.locator(".knowledge-detail-pane"), run = detail.locator("[data-how-it-runs]");
+  await expect(run.locator(".issue-detail-operation-value")).toHaveText(["Bug fix", "Level 3", "High"]);
+  await expect(run.locator('[data-run-fact="account"]')).toContainText("The PM picked Codex");
+  await expect(run.locator('[data-run-fact="level"]')).toContainText("The PM decided it");
+  await expect(detail.getByRole("button", { name: /Settings/ })).toHaveCount(0);
+  expect(await run.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
+  await page.screenshot({ path: test.info().outputPath("task-how-it-runs.png") });
+  await run.getByRole("button", { name: "See the results so far" }).click();
+  await expect(page.locator(".work-results")).toBeVisible();
 });
 
 test("Issue #7645 shows delayed theme progress and edits issue subtasks", async ({ page }) => {
@@ -1558,59 +1583,6 @@ test("Issue #7645 shows delayed theme progress and edits issue subtasks", async 
   await detail.getByRole("button", { name: "Remove subtask Verify the change" }).click();
   await expect(detail.getByText("Verify the change", { exact: true })).toHaveCount(0);
   await expect(progress).toHaveAttribute("aria-valuemax", "1");
-});
-
-test("T-F2: tier raise is per-Issue, server-confirmed and retained beside the body", async ({page}) => {
-  const facts = { issue_number: 3, tier_count: 3, next_minimum_tier: 0,
-    next_launch: { tier: 1, agent_id: "claude", model: "sonnet", reasoning: "medium" } };
-  await confirm(page, [3, 4], { tier_config_token: "observed-config", tier_facts: [facts] });
-  await openTaskIssue(page.locator(".surface-knowledge"), 3);
-  const detail = page.locator(".knowledge-detail-pane");
-  const tiers = detail.locator(".issue-detail-tier");
-  await expect(tiers).toContainText("claude / sonnet / medium");
-  await expect(tiers).toContainText("launch-time checks");
-  await expect(detail).toContainText("Description for #3");
-  await expect(detail.locator(".issue-detail-provenance")).toHaveText("Queued by: Operator");
-  await detail.locator(".issue-detail-body .knowledge-section").filter({hasText:"Acceptance criteria"}).locator("summary").click();
-  await expect(detail).toContainText("AC-3: expected behavior");
-  await tiers.getByRole("button", {name:"Raise one tier for task #3", exact:true}).click();
-  await expect.poll(() => page.evaluate(() => (window as any).__queueMessages.filter((m:any) => m.kind === "set_issue_monitor_tier"))).toEqual([
-    { kind: "set_issue_monitor_tier", issue_number: 3, tier: 2, expected_config_token: "observed-config" },
-  ]);
-  await expect(tiers).toContainText("Next tier 1");
-  await confirm(page, [3, 4], { tier_config_token: "updated-config", tier_facts: [{...facts,
-    minimum_tier_override: 2, next_launch: {...facts.next_launch, tier:2} }] });
-  await expect(tiers).toContainText("Next tier 2");
-  await expect(detail.locator(".issue-detail-body .knowledge-section").filter({hasText:"Acceptance criteria"})).toHaveJSProperty("open", true);
-  await expect(tiers.getByRole("button", {name:/Raise one tier/})).toBeDisabled();
-  await expect(tiers).toContainText("Highest configured tier");
-  await confirm(page, [3, 4], { tier_facts: [{...facts, next_launch:undefined,
-    next_launch_unavailable_reason:"Every provider is held"}] });
-  await expect(tiers).toContainText("Every provider is held");
-  await expect(tiers.getByRole("button", {name:/Raise one tier/})).toBeDisabled();
-});
-
-test("T-F2: exact running profile stays distinct from the next override", async ({page}) => {
-  await confirm(page, [3, 4], { tier_config_token: "observed-config", tier_facts: [{ issue_number:5, tier_count:3,
-    next_launch:{tier:1,agent_id:"claude",model:"sonnet",reasoning:"medium"},
-    confirmed_launch:{tier:0,window_id:"tab-queue::agent-5",delivery_id:"delivery-5",
-      profile:{agent_id:"codex",model:"gpt-6-luna",reasoning:"low"}},
-  }] });
-  await openTaskIssue(page.locator(".surface-knowledge"), 5);
-  const tiers = page.locator(".issue-detail-tier");
-  await expect(tiers).toContainText("Running tier 0 · codex / gpt-6-luna / low");
-  await expect(tiers).toContainText("Next tier 1 · claude / sonnet / medium");
-  await expect(tiers).toContainText("A running agent keeps its current profile");
-  await page.screenshot({path:test.info().outputPath(`issue-4499-tier-actual-${test.info().project.name.includes("light") ? "light" : "dark"}.png`)});
-  await page.evaluate(() => (window as any).__queueActivity([]));
-  await expect(tiers).not.toContainText("Running tier");
-  await expect(tiers).not.toContainText("gpt-6-luna");
-  await page.evaluate(() => (window as any).__queueActivity([{ window_id:"tab-queue::agent-5",
-    session_id:"agent-5-session", runtime_incarnation:1, issue_number:5, is_pm:false }]));
-  await expect(tiers).toContainText("Running tier 0");
-  await page.evaluate(() => (window as any).__queueAgentState("stopped"));
-  await expect(tiers).not.toContainText("Running tier");
-  await expect(tiers).not.toContainText("gpt-6-luna");
 });
 
 test("the urgent mark and PM demotion preserve assignment provenance", async ({page}) => {
@@ -1952,7 +1924,7 @@ async function installBackend(page: Page, { includeAgent = false, observeSkipped
               message:"This issue cannot be closed as done: its acceptance criteria are not all confirmed. Ask the PM to check them, or close it as not needed."});
             return;
           }
-          fixture.__queueLastDetail={kind:"knowledge_detail",id:message.id,knowledge_kind:"issue",request_id:message.request_id,detail:{number:message.number,title:entries.find(e=>e.number===message.number)?.title,state:message.number===6?"closed":"open",labels:[],sections:[{title:"Description",body:`Description for #${message.number}`,body_html:`<p>Description for #${message.number}</p>`},{title:"Acceptance criteria",body:`AC-${message.number}: expected behavior`,body_html:`<p>AC-${message.number}: expected behavior</p>`}],related_works:[]}};
+          fixture.__queueLastDetail={kind:"knowledge_detail",id:message.id,knowledge_kind:"issue",request_id:message.request_id,detail:{number:message.number,title:entries.find(e=>e.number===message.number)?.title,state:message.number===6?"closed":"open",labels:[],sections:[{title:"Description",body:`Description for #${message.number}`,body_html:`<p>Description for #${message.number}</p>`},{title:"Acceptance criteria",body:`AC-${message.number}: expected behavior`,body_html:`<p>AC-${message.number}: expected behavior</p>`}],related_works:[],work:{kind:"bug_fix",level:"level_3",reasoning:"high",tool:"codex",level_decided:true,reasoning_decided:false,decided_by:"pm",decided_at:"2026-12-26T01:00:00Z"}}};
           if (includeTheme && message.number === 3) {
             const detail = fixture.__queueLastDetail.detail;
             fixture.__queueSubtasks ??= [{ text: "Confirm the issue", done: true, remove_at: 25 }];

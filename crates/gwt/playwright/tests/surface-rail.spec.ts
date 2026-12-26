@@ -46,7 +46,7 @@ test.describe("Surface rail", () => {
     await page.goto(surfaceAppUrl);
     await expect(windowById(page, "logs-window")).toBeVisible();
     const rail = page.locator(".project-screens");
-    await expect(rail.locator("[data-surface]")).toHaveText(["PM", /^Needs you/, "Tasks", "Agent history", "Specs", "Search", "Branches", "Logs", "Env vars", "Settings"]);
+    await expect(rail.locator("[data-surface]")).toHaveText(["PM", /^Needs you/, "Tasks", "Agent history", "Specs", "Search", "Branches", "Logs", "Settings"]);
     await chooseInNavigation(page, '.project-screens [data-surface="agents"]');
     await expect(page.locator('.agents-surface')).toBeVisible();
     await expect(rail.locator('[data-surface="agents"]')).toHaveAttribute("aria-current", "page");

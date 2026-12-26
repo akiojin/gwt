@@ -153,11 +153,16 @@ test.describe("The scripts of a project, and the tools gwt cannot follow", () =>
     await page.setViewportSize({ width: 1440, height: 900 });
 
     const remove = rows.nth(0).getByRole("button", { name: "Remove /gone/setup.sh: When a session starts", exact: true });
-    page.once("dialog", dialog => dialog.dismiss());
     await remove.click();
+    const asked = page.getByRole("alertdialog", { name: "Remove this script" });
+    await expect(asked).toContainText("The file stays.");
+    await expect(asked.getByRole("button", { name: "Cancel" })).toBeFocused();
+    await page.screenshot({ path: info.outputPath("confirm-sheet.png") });
+    await page.keyboard.press("Escape");
+    await expect(asked).toHaveCount(0);
     await expect(rows).toHaveCount(2);
-    page.once("dialog", dialog => dialog.accept());
     await remove.click();
+    await asked.getByRole("button", { name: "Remove" }).click();
     await expect(rows).toHaveCount(1);
     expect(errors, "zero console and page errors").toEqual([]);
   });

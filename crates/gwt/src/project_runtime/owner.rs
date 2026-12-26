@@ -6471,6 +6471,22 @@ impl OwnerState {
             .map(|checkpoint| (checkpoint, self.issuer.clone()));
         self.input_jobs += 1;
         spawn_owner_worker(move || {
+            if let (Some(refusal), Some(delivery)) = (
+                rejection.refusal.as_deref(),
+                rejection.expected_delivery.as_deref(),
+            ) {
+                let result =
+                    settle_refused_preparation(&root, delivery, &current, refusal).map(|settled| {
+                        serde_json::json!({
+                            "operation_id": operation_id, "settled": settled, "message": refusal,
+                        })
+                    });
+                let _ = sender.send(OwnerMessage::MonitorRejectionFinished {
+                    operation_id,
+                    result,
+                });
+                return;
+            }
             let result = super::monitor::reject_preflight_launch(
                 &root,
                 &id,
@@ -14610,6 +14626,33 @@ fn fail_unclaimed_monitor_admission(
     )
 }
 
+/// The GUI refused a delivery before any owner claimed it. Record the refusal
+/// itself, as a wait or as a failed launch, instead of letting the delivery
+/// run into the timeout for a missing window.
+fn settle_refused_preparation(
+    root: &Path,
+    delivery: &crate::scheduler::PendingSchedulerLaunchDelivery,
+    current: &AtomicBool,
+    refusal: &str,
+) -> Result<bool, String> {
+    let feedback = super::launch_payload::LaunchFeedbackContext {
+        client_id: "__issue_monitor__".into(),
+        title: "Issues".into(),
+        scheduler_issue_number: Some(delivery.issue_number),
+        scheduler_delivery_id: Some(delivery.delivery_id.clone()),
+        scheduler_project_root: Some(root.into()),
+        scheduler_session_mode: Some(gwt_agent::SessionMode::Normal),
+        scheduler_autonomous_handoff: None,
+        scheduler_autonomous_submit_started: false,
+        scheduler_review_dispatch: false,
+        pending_review_dispatch: None,
+    };
+    Ok(
+        retry_unclaimed_monitor_capacity(root, Some(&feedback), current, refusal)?
+            || fail_unclaimed_monitor_admission(root, Some(&feedback), current, refusal, true)?,
+    )
+}
+
 /// Settle only the same unclaimed delivery while this owner is current; never
 /// release another materializer's work or an Issue that already has a pane.
 fn settle_exact_unclaimed_monitor_delivery(
@@ -15105,6 +15148,67 @@ mod worker_tests {
             monitor.autonomous_record(42).unwrap().phase,
             crate::scheduler::AutonomousPhase::Idle
         );
+        }
+    }
+
+    /// A launch the GUI could not prepare is recorded with its own reason
+    /// right away: a wait spends no try, a real failure says what failed.
+    #[test]
+    fn a_refused_preparation_keeps_its_own_reason() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let path = crate::scheduler_prefs_path_for_repo_path(temp.path());
+        let delivery: crate::scheduler::PendingSchedulerLaunchDelivery =
+            serde_json::from_value(json!({
+                "delivery_id": "delivery-42", "issue_number": 42,
+                "branch_name": "work/issue-42", "linked_issue_kind": "issue",
+                "claim_id": "claim-42", "created_at": "2026-11-27T00:00:00Z"
+            }))
+            .unwrap();
+        let signed_out = crate::scheduler::provider_unauthenticated_message("codex");
+        let broken = "Cannot tell which branch the work starts from";
+        let current = AtomicBool::new(true);
+        for (refusal, waits) in [(signed_out.as_str(), true), (broken, false)] {
+            let mut monitor = crate::SchedulerState::with_prefs(
+                crate::SchedulerConfig::default(),
+                crate::SchedulerPrefs {
+                    pending_launch_deliveries: vec![delivery.clone()],
+                    ..Default::default()
+                },
+            );
+            monitor.terminal_queue_push(&[42], "test", "2026-11-27T00:00:00Z");
+            let mut claimed = monitor.prefs();
+            claimed.pending_launch_deliveries[0].materializer_id = Some("owner".into());
+            crate::save_scheduler_prefs(&path, &claimed).unwrap();
+            assert_eq!(
+                settle_refused_preparation(temp.path(), &delivery, &current, refusal),
+                Ok(false),
+                "a claimed delivery belongs to its owner"
+            );
+            crate::save_scheduler_prefs(&path, &monitor.prefs()).unwrap();
+            assert_eq!(
+                settle_refused_preparation(temp.path(), &delivery, &current, refusal),
+                Ok(true)
+            );
+            let after = crate::load_scheduler_prefs(&path).unwrap();
+            assert!(after.pending_launch_deliveries.is_empty());
+            let failed = after
+                .failed_issues
+                .iter()
+                .find(|row| row.issue_number == 42);
+            let retry = after
+                .autonomous_records
+                .iter()
+                .find(|record| record.issue_number == 42 && record.retry_not_before.is_some());
+            if waits {
+                assert_eq!(failed, None);
+                assert_eq!(
+                    retry.and_then(|record| record.last_failure_message.as_deref()),
+                    Some(refusal)
+                );
+            } else {
+                assert_eq!(failed.map(|row| row.message.as_str()), Some(refusal));
+            }
         }
     }
 

@@ -124,6 +124,17 @@ fn agent_start_renews_an_earlier_branch_scan() {
             )
         })
     });
+    // What other computers wrote is taken in as well (work-session-continuation
+    // FR-387), without another model call for the summaries.
+    wait_for_recorded_event("shared work records", &events, |events| {
+        events.iter().any(|event| {
+            matches!(
+                recorded_project_payload(event),
+                UserEvent::WorkEventsIngested { project_root, .. } if project_root == &repo
+            )
+        })
+    });
+    assert!(runtime.work_ai_summaries_due.borrow().is_empty());
 }
 
 /// A failure the scheduler could not store is offered again later. It must

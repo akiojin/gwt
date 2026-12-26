@@ -2,7 +2,7 @@
 id: work-session-continuation
 title: Workspace / Start Work — Work・Session・投影・継続の内部モデル
 area: workspace
-version: 6
+version: 7
 revision: 1
 status: current
 depends_on: []
@@ -1910,7 +1910,7 @@ Acceptance scenarios:
 
 #### Additional Functional Requirements (US-74)
 
-- **FR-387**: 一覧構築時に events.jsonl 取込 consumer を新設しなければならない。読込範囲は (1) ローカル各 worktree の checkout、(2) base branch、(3) fetch 済み remote-tracking branch（origin/*）上の `.gwt/work/events.jsonl`（checkout 不要の git blob 読出し）。取込は event-id の重複排除で home projection へ incremental merge し、既存の一度きり migration gate（`work_items.migration.json`）はこの consumer に置換する。
+- **FR-387**: 一覧構築時に events.jsonl 取込 consumer を新設しなければならない。読込範囲は (1) ローカル各 worktree の checkout、(2) base branch、(3) fetch 済み remote-tracking branch（origin/*）上の `.gwt/work/events.jsonl`（checkout 不要の git blob 読出し）。取込は event-id の重複排除で home projection へ incremental merge し、既存の一度きり migration gate（`work_items.migration.json`）はこの consumer に置換する。取込は、一覧を開いた時に加え、担当が作業を始めた時と終えた時にも、プロジェクトごとに 30 秒に 1 回まで行う。ほかのパソコンの記録が fetch で届いても、開き直さずに一覧へ出る。この取込では、AI の要約を頼み直さない（2026-12-26、#8153）。
 
 - **FR-388**: cross-machine の同一性は canonical branch 由来 ID（`work-<slug>-<hash8>`）を Workspace の束ねキーとしなければならない。session 由来 ID（`work-session-<uuid>`）の行は同一 branch の canonical Workspace 配下の Work として束ね、別 Workspace として分裂させてはならない。`workspace-<timestamp_millis>` / bare UUID の既存 mint は canonical ID へ統一し、旧 ID は互換 adapter で受理する。
 
@@ -3629,4 +3629,5 @@ Acceptance scenarios:
 - v3 r2（2026-12-24、#8150）：FR-482 に、取り込みの正本が specs/workspace/work-history-intake.md であることを注記した。条文は変えていない。
 - v4 r1（2026-12-25、#8153）：意味変更。Issue #4624 の起動時の確認に、同じ branch の push 済みの先端からの遅れを加えた。
 - v5 r1（2026-12-25、#8153）：意味変更。FR-386 に、調べた結果を残す期間と、調べ直す時を加えた。
-- v6 r1（2026-12-26、#7007）：意味変更。FR-352 に、Done と Discard を断った理由を画面へ返すことを加えた。
+- v6 r1（2026-12-26、#8153）：意味変更。FR-387 に、開いた後にも取り込む時と、AI の要約を頼み直さないことを加えた。
+- v7 r1（2026-12-26、#7007）：意味変更。FR-352 に、Done と Discard を断った理由を画面へ返すことを加えた。

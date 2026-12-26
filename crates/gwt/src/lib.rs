@@ -152,6 +152,7 @@ pub mod spec_assignments;
 pub mod spec_tasks;
 pub mod spotlight;
 pub mod standing_instructions;
+pub mod start_by_hand;
 pub mod start_note;
 pub mod start_work;
 pub mod system_settings;
@@ -352,15 +353,15 @@ pub use scheduler::{
     AutonomousReviewDispatch, AutonomousSteeringRequest, AutonomousWaitDeclaration,
     AutonomousWaitInvalidation, AutonomousWaitOutcome, DeliveringExit, EligibilityDecision,
     IssueReadinessFailure, IssueStartGate, IssueWorkSettings, IssueWorkSettingsChange,
-    IssueWorkSettingsRecord, LaunchProfileSelection, LaunchProfileSkip, MergedIssueDelivery,
-    MergedIssueSettlement, MergedIssueSettlementAction, MonitorInboxState, NeedsHumanKind,
-    PendingSchedulerEffect, ProjectCrew, ProjectCrewMember, ProjectEnvironmentChoice,
-    ProjectExecutionEnvironment, SchedulerAgentStatus, SchedulerAuthorityFence,
-    SchedulerAuthorityFenceState, SchedulerAuthorityLease, SchedulerCandidateSource,
-    SchedulerClaimIdentity, SchedulerConfig, SchedulerControlReceipt, SchedulerEffectAttemptKey,
-    SchedulerEffectPayload, SchedulerEffectState, SchedulerExecutionSettlement,
-    SchedulerFailedIssue, SchedulerFailoverOutcome, SchedulerFailure, SchedulerFailureClass,
-    SchedulerIdleKind, SchedulerIdlePaneClose, SchedulerIdleReconciliation,
+    IssueWorkSettingsRecord, IssueWorkView, LaunchProfileSelection, LaunchProfileSkip,
+    MergedIssueDelivery, MergedIssueSettlement, MergedIssueSettlementAction, MonitorInboxState,
+    NeedsHumanKind, PendingSchedulerEffect, ProjectCrew, ProjectCrewMember,
+    ProjectEnvironmentChoice, ProjectExecutionEnvironment, SchedulerAgentStatus,
+    SchedulerAuthorityFence, SchedulerAuthorityFenceState, SchedulerAuthorityLease,
+    SchedulerCandidateSource, SchedulerClaimIdentity, SchedulerConfig, SchedulerControlReceipt,
+    SchedulerEffectAttemptKey, SchedulerEffectPayload, SchedulerEffectState,
+    SchedulerExecutionSettlement, SchedulerFailedIssue, SchedulerFailoverOutcome, SchedulerFailure,
+    SchedulerFailureClass, SchedulerIdleKind, SchedulerIdlePaneClose, SchedulerIdleReconciliation,
     SchedulerIdleReleaseRequest, SchedulerIdleWindow, SchedulerInboxItem, SchedulerIssue,
     SchedulerIssueState, SchedulerLaunchBindingReconciliation, SchedulerLaunchIdentity,
     SchedulerLaunchPlan, SchedulerLaunchProfile, SchedulerLaunchProfileCandidate,
