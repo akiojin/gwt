@@ -4587,6 +4587,13 @@ impl OwnerState {
                 Err(error) => {
                     let _ = reply.send(Err(error));
                 }
+                // Keys from the terminal itself answer the question.
+                Ok(_) if text.is_some() && self.choice_is_open(&id) => {
+                    let _ = reply.send(Err(
+                        "This agent is asking a question on its screen, so nothing was sent. Answer it in the terminal first."
+                            .into(),
+                    ));
+                }
                 Ok(entry) => {
                     let started = std::time::Instant::now();
                     self.account_input_started(&id, incarnation);
@@ -11913,6 +11920,21 @@ impl OwnerState {
         } else {
             crate::WindowPreset::Shell
         }
+    }
+
+    fn choice_is_open(&self, id: &str) -> bool {
+        self.runtimes.get(id).is_some_and(|runtime| {
+            let provider = super::runtime_events::approval_provider(
+                runtime
+                    .agent
+                    .as_ref()
+                    .map(|agent| agent.active.agent_id.as_str()),
+            );
+            runtime.agent.is_some()
+                && runtime.pane.lock().is_ok_and(|pane| {
+                    crate::window_state::choice_is_open(provider, &pane.screen().contents())
+                })
+        })
     }
 
     pub(crate) fn begin_policy_input(&mut self, id: &str, bytes: &[u8]) {
