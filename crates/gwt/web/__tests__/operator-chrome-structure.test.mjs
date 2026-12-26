@@ -1128,6 +1128,12 @@ test("modal buttons follow the ghost / primary / destructive hierarchy (SPEC-303
     /\.wizard-button\.destructive[\s\S]{0,400}?color-mix\(in oklab, var\(--color-state-blocked\)/,
     ".wizard-button.destructive must tint from --color-state-blocked",
   );
+  // The last button of a confirmation is filled, with the colour pair the
+  // contrast test checks.
+  assert.match(
+    css,
+    /\.wizard-button\.destructive:not\(\.is-compact, :disabled\)\s*\{[^}]*background:\s*var\(--color-state-blocked\);\s*color:\s*var\(--color-danger-button-fg\)/,
+  );
   assert.doesNotMatch(
     css,
     /--color-state-danger, #c83a3a/,

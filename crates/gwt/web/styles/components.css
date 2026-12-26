@@ -4290,6 +4290,17 @@ button.workspace-board-ref:focus-visible {
   background: color-mix(in oklab, var(--color-state-blocked) 22%, transparent);
   border-color: var(--color-state-blocked);
 }
+/* The last button of a confirmation, the one that does it, is filled. The small
+   ones in a row, which only lead to it, keep the tint. */
+:root[data-theme] .wizard-button.destructive:not(.is-compact, :disabled) {
+  background: var(--color-state-blocked);
+  color: var(--color-danger-button-fg);
+  border-color: var(--color-state-blocked);
+}
+:root[data-theme] .wizard-button.destructive:not(.is-compact, :disabled):hover {
+  background: var(--color-danger-button-bg-hover);
+  border-color: var(--color-danger-button-bg-hover);
+}
 
 /* SPEC-3038 US-5 — modal titles speak the Mission Control display voice so
    every dialog (Add window / Launch Agent / pickers / confirms) opens with

@@ -44,6 +44,8 @@ const REQUIRED_PAIRS = [
   ["--color-state-idle", "--color-neutral-soft", NORMAL_AA, "idle badge label"],
   ["--color-text", "--color-info-soft", NORMAL_AA, "information badge label"],
   ["--color-button-fg", "--color-button-bg-hover", NORMAL_AA, "primary button label on hover"],
+  ["--color-danger-button-fg", "--color-state-blocked", NORMAL_AA, "last button of a confirmation that cannot be taken back"],
+  ["--color-danger-button-fg", "--color-danger-button-bg-hover", NORMAL_AA, "the same button on hover"],
   ["--color-link", "--color-canvas", NORMAL_AA, "link on canvas"],
   ["--color-link", "--color-surface", NORMAL_AA, "link on surface"],
   ["--color-link", "--color-surface-elevated", NORMAL_AA, "link on surface-elevated"],
