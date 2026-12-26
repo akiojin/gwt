@@ -507,6 +507,12 @@ Hard limits, no exceptions:
   Bundle decisions that differ only in
   wording with `decision.merge` (`into`, `ids`). gwtd delivers each
   answer to the waiting sessions itself; do not relay it.
+- An answer that only stands in the queue is lost to later work. `decision.list`
+  names the ones nobody has written down in `not_recorded`. For each, write what
+  was decided and why into its Issue, and into the spec when it changes one, or
+  have the agent on that Issue do it. Then say where with `decision.record`
+  (`id`, `place`). When nothing has to be written, say why in `unneeded`
+  instead of `place`. Read the Issue or spec back before you record it.
 - Take a decision back with `decision.withdraw` (`id`, `gone`, `subject`,
   `reason`) as soon as what it asked about is gone: `gone` is `pr_merged`,
   `pr_closed`, `issue_closed`, `replaced` or `expired`, `subject` names the
@@ -5567,6 +5573,20 @@ mod tests {
             "Check it at the source first",
             "stays open however long it has waited",
             "neither an answer nor a deferral",
+        ] {
+            assert!(body.contains(phrase), "missing `{phrase}`");
+        }
+    }
+
+    /// multi-agent-discussion-mode FR-055.
+    #[test]
+    fn contract_writes_an_answer_down_and_says_where() {
+        let body = body();
+        for phrase in [
+            "in `not_recorded`",
+            "`decision.record` (`id`, `place`)",
+            "say why in `unneeded`",
+            "Read the Issue or spec back before you record it",
         ] {
             assert!(body.contains(phrase), "missing `{phrase}`");
         }

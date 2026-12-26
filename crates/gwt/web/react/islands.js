@@ -10546,6 +10546,13 @@ const COPY = {
   changed: "The PM changed these first",
   toCheck: (count) => `${count} to check`,
   answered: "Answered",
+  find: "Find an earlier answer",
+  findHint: "Words from the question or the answer, or #42",
+  found: (count) => count === 1 ? "1 answer" : `${count} answers`,
+  notFound: "No earlier answer has these words.",
+  more: "Show older answers",
+  unrecorded: (count) => `${count} not written down yet`,
+  unrecordedHint: "The PM or the agent writes an answer into the task's Issue or the spec, so that later work finds it.",
   takenBack: "Taken back by the PM",
   deferred: "Decide later",
   own: "Answer in your own words",
@@ -10562,6 +10569,7 @@ const COPY = {
   decideHint: "The question waits for you again, and whoever went on without it is told to wait.",
   openTask: (number) => `Open task #${number}`
 };
+const FIND_FROM = 5;
 const Chevron = ({ open = null }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("svg", { className: "task-chevron", viewBox: "0 0 16 16", "aria-hidden": "true", focusable: "false", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: open === null ? "M6 4l4 4-4 4" : open ? "M4 10l4-4 4 4" : "M4 6l4 4 4-4" }) });
 function Time({ iso }) {
   const label = (0, import_time_labels.relativeTimeLabel)(iso);
@@ -10668,7 +10676,31 @@ function Answered({ row, busy, actions }) {
         }
       ) : null
     ] }),
+    row.record ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: `need-record${row.record.waits ? " need-record--waits" : ""}`, "data-need-record": true, title: row.record.waits ? COPY.unrecordedHint : void 0, children: row.record.text }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Outcome, { row })
+  ] });
+}
+function EarlierAnswers({ rows, find, busy, actions }) {
+  const [words, setWords] = (0, import_react.useState)(find.words);
+  const searching = words.trim() !== "";
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Section, { id: "answered", title: COPY.answered, count: find.unrecorded ? COPY.unrecorded(find.unrecorded) : searching ? COPY.found(find.count) : find.count, children: [
+    searching || find.count > FIND_FROM ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+      "input",
+      {
+        type: "search",
+        className: "settings-input need-find",
+        "aria-label": COPY.find,
+        placeholder: COPY.findHint,
+        value: words,
+        onInput: (event) => {
+          setWords(event.currentTarget.value);
+          actions.findAnswers(event.currentTarget.value);
+        }
+      }
+    ) : null,
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "need-rows", children: rows.map((row) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Answered, { row, busy, actions }, row.id)) }),
+    searching && !rows.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-home__note", role: "status", children: COPY.notFound }) : null,
+    find.count > rows.length && rows.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-need-more": true, onClick: actions.moreAnswers, children: COPY.more }) : null
   ] });
 }
 function TakenBack({ row, busy, actions }) {
@@ -10716,7 +10748,7 @@ function NeedsYou({ view, actions }) {
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: view.waiting === null ? COPY.unknownHint : COPY.emptyHint })
     ] }) : null,
     needs.changed.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Section, { id: "changed", title: COPY.changed, count: COPY.toCheck(needs.changed.length), children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "need-cards", children: cards(needs.changed) }) }) : null,
-    needs.answered.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Section, { id: "answered", title: COPY.answered, count: needs.answered.length, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "need-rows", children: needs.answered.map((row) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Answered, { row, busy, actions }, row.id)) }) }) : null,
+    needs.answered.length || needs.find.words ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(EarlierAnswers, { rows: needs.answered, find: needs.find, busy, actions }) : null,
     needs.takenBack.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Section, { id: "taken-back", title: COPY.takenBack, count: needs.takenBack.length, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "need-rows", children: needs.takenBack.map((row) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(TakenBack, { row, busy, actions }, row.id)) }) }) : null
   ] });
 }

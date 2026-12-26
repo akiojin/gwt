@@ -12495,12 +12495,14 @@ impl AppRuntime {
                 project_key,
                 history,
                 all_before,
+                answers,
             } => self.load_home_conversation_events(
                 client_id,
                 request_id,
                 project_key.as_deref(),
                 history,
                 all_before,
+                answers,
             ),
             FrontendEvent::HomeMessageMove {
                 message_id,

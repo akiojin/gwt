@@ -788,6 +788,9 @@ pub enum FrontendEvent {
         /// Read this project alone, for its own page (FR-031).
         #[serde(default)]
         project_key: Option<String>,
+        /// Which earlier answers that page shows.
+        #[serde(default)]
+        answers: gwt_core::decision_queue::AnswerSearch,
     },
     /// The owner sends a message of the overall PM's chat to other projects.
     HomeMessageMove {
@@ -2520,6 +2523,8 @@ pub struct HomeProjectConversationView {
     /// The latest answers. Only a project's own page reads the two lists.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub answered: Vec<gwt_core::decision_queue::AnsweredDecision>,
+    pub answered_count: usize,
+    pub unrecorded_count: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub conversation: Option<crate::pm_conversation::HomeConversationPage>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2560,6 +2565,8 @@ impl HomeProjectConversationView {
             decisions: queue.items,
             withdrawn: queue.withdrawn,
             answered: queue.answered,
+            answered_count: queue.answered_count,
+            unrecorded_count: queue.unrecorded_count,
             conversation: None,
             error,
         }

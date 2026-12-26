@@ -122,6 +122,11 @@ function splitAttachments(text) {
 const topicId = (projectKey, decisionId) => `${projectKey}:${decisionId}`;
 const isoTime = ms => new Date(ms).toISOString();
 
+const SHOWN_ANSWERS = 20;
+const NEWEST_ANSWERS = Object.freeze({ words: "", limit: SHOWN_ANSWERS });
+const isNewest = ({ words, limit }) => !words && limit === SHOWN_ANSWERS;
+const FIND_DELAY_MS = 250;
+
 const EMPTY_STATE = Object.freeze({
   pm: null,
   catalogLoaded: false, hasProjects: false, loaded: false, appliedRequest: 0, projects: [],
@@ -133,6 +138,8 @@ const EMPTY_STATE = Object.freeze({
   all: null,
   // The PM was asked to start from this chat, or why that was refused.
   pmStart: null,
+  // Which earlier answers a project's page shows. The queue finds them.
+  answers: NEWEST_ANSWERS,
 });
 
 const sameHold = (before, now) => JSON.stringify(before?.pmHold ?? null) === JSON.stringify(now.pmHold);
@@ -149,7 +156,7 @@ function withDecisions(state, event, olderPage = false) {
       pmAvailable: Boolean(project.pm_available), pmLimit: project.pm_limit ?? null, pmHold: project.pm_hold ?? null, pmPresent: project.pm_present ?? null,
       windowId: project.pm_window_id ?? null, held: project.held || [], newConversations: project.new_conversations || [], pmInterrupted: Boolean(project.pm_interrupted), error: project.error || null,
       decisions: project.decisions || [], waitingCount: project.waiting_count,
-      answered: project.answered || [], withdrawn: project.withdrawn || [],
+      answered: project.answered || [], answeredCount: project.answered_count ?? project.answered?.length ?? 0, unrecorded: project.unrecorded_count ?? 0, withdrawn: project.withdrawn || [],
       conversation: project.conversation,
       ...conversationHistory(priorProjects.get(project.project_key), project.conversation),
     };
@@ -243,7 +250,10 @@ function withDecisionResult(state, event) {
   const queue = event.decisions;
   const next = queue ? withProjects(state, state.projects.map(project => project.key !== pending.projectKey ? project
     : { ...project, decisions: queue.items || [], waitingCount: queue.waiting_count,
-      answered: queue.answered || [], withdrawn: queue.withdrawn || [] })) : state;
+      // This has the newest answers. A search is read again right after.
+      ...(isNewest(state.answers) ? { answered: queue.answered || [], answeredCount: queue.answered_count ?? queue.answered?.length ?? 0 }
+        : { answered: project.answered.filter(({ id }) => !(queue.items || []).some(item => item.id === id)) }),
+      unrecorded: queue.unrecorded_count ?? 0, withdrawn: queue.withdrawn || [] })) : state;
   if (!event.ok) {
     return { ...next, pending: null, failure: { topicId: pending.topicId,
       message: pending.reopen ? event.error || COPY.reopenRefused : pending.defer ? COPY.deferRefused : /no longer open/i.test(event.error) ? COPY.closed : COPY.answerRefused } };
@@ -476,7 +486,7 @@ function homeConversationView(state, route) {
     needs: route.decisions ? needsYouView(waiting.map(topic => ({ ...topic, project: route.only ? null : topic.project })), state.projects, {
       status: pending?.reopen ? { [pending.topicId]: COPY.reopening } : {},
       errors: state.failure?.topicId ? { [state.failure.topicId]: state.failure.message } : {},
-    }) : null,
+    }, state.answers.words) : null,
     decisionsUrl: !route.decisions && count > 0 ? HUB_DECISIONS_URL_PATH : null,
     initialMessage: route.project && route.message ? topicId(route.project, route.message) : null,
     busy: Boolean(pending),
@@ -674,7 +684,22 @@ export function createHomeConversation({
 
   // The one read of the decisions Home shows.
   function requestDecisions() {
-    if (!historyRequest) send({ kind: "load_home_conversation", request_id: ++requestSequence, ...ownProject });
+    if (!historyRequest) send({ kind: "load_home_conversation", request_id: ++requestSequence, ...ownProject, ...wantedAnswers() });
+  }
+
+  const wantedAnswers = () => {
+    const { answers } = state.read();
+    return isNewest(answers) ? {} : { answers };
+  };
+
+  // One read for what was typed, not one for every letter.
+  let findTimer = null;
+  function findAnswers(answers, delay) {
+    if (findTimer) win.clearTimeout(findTimer);
+    findTimer = null;
+    state.update(current => ({ ...current, answers }));
+    if (!delay) return requestDecisions();
+    findTimer = win.setTimeout(() => { findTimer = null; requestDecisions(); }, delay);
   }
 
   // The one send of a message to the PM of a project. The pane input path
@@ -747,7 +772,7 @@ export function createHomeConversation({
       const older = overall ? all.before != null && { all_before: all.before } : Object.keys(history).length && { history };
       if (!older) return false;
       const requestId = ++requestSequence;
-      if (send({ kind: "load_home_conversation", request_id: requestId, ...older, ...ownProject }) !== "sent") return false;
+      if (send({ kind: "load_home_conversation", request_id: requestId, ...older, ...ownProject, ...wantedAnswers() }) !== "sent") return false;
       historyRequest = requestId;
       olderPageRequest = overall ? requestId : null;
       win.setTimeout(() => { if (historyRequest === requestId) historyRequest = null; }, SEND_TIMEOUT_MS);
@@ -794,6 +819,13 @@ export function createHomeConversation({
     // waits again, and whoever went on without it is told.
     reopen(projectKey, decisionId) {
       sendDecision({ topicId: topicId(projectKey, decisionId), decisionId, projectKey, reopen: true });
+    },
+    findAnswers(words) {
+      findAnswers(words.trim() ? { words, limit: SHOWN_ANSWERS } : NEWEST_ANSWERS, FIND_DELAY_MS);
+    },
+    moreAnswers() {
+      const { answers } = state.read();
+      findAnswers({ ...answers, limit: answers.limit + SHOWN_ANSWERS });
     },
     reply(id) {
       if (decision(id)) return state.update(current => ({ ...current, replyTo: { id } }));
