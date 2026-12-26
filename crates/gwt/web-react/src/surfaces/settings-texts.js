@@ -1,12 +1,10 @@
 // What the settings say about the state they show.
 
-// What limits this project now: its agents, or the limit of this computer.
+// A project has no limit of its own (core/work-slots FR-008).
 export function projectCapacityNote(status) {
-  const limit = status?.max_active_agents, agents = status?.agent_roster_capacity;
+  const limit = status?.max_active_agents;
   if (!Number.isInteger(limit)) return "Not known yet.";
-  const things = count => `${count} thing${count === 1 ? "" : "s"}`;
-  if (!Number.isInteger(agents)) return `Up to ${things(limit)}, the limit of this computer.`;
-  return `Up to ${things(Math.min(limit, agents))}: the lower of ${agents} agent${agents === 1 ? "" : "s"} and this computer's limit of ${limit}.`;
+  return `Up to ${limit} task${limit === 1 ? "" : "s"}, the limit of this computer. All projects share it.`;
 }
 
 // How long measurements can be kept, in days. Any other saved value stays
@@ -64,6 +62,12 @@ export function setupCheckText(check) {
     if (check.reason === "identity_needed") return { text: "Git has no name or email address to record changes with.", attention: true };
     return { text: unknown };
   }
+  if (check.id === "node" || check.id === "docker") {
+    if (check.state === "ready") return { text: "Installed." };
+    if (check.reason !== "not_installed") return { text: unknown };
+    return { text: check.id === "node" ? "Not installed. Some agent tools need it to be installed."
+      : "Not installed. Only projects whose tasks run in Docker need it." };
+  }
   const name = SETUP_TOOL_NAMES[check.id] || check.id;
   if (check.state === "ready") return { text: `${name}: signed in` };
   return { text: `${name}: ${{ not_installed: "not installed", not_signed_in: "not signed in" }[check.reason] || "could not check"}` };
@@ -94,9 +98,9 @@ export function assignedText({ assigned_projects: names = [], assigned_project_c
 export function updateBlocker(blocker) {
   switch (blocker.kind) {
     case "active_pane": return `Agent: ${blocker.label} (${blocker.state})`;
-    case "pending_acquire_claim": return `Pending claim: #${blocker.issue_number}`;
-    case "active_execution": return `Active execution: ${blocker.worktree}`;
-    case "held_verification_lease": return `Verification: ${blocker.lease_id}`;
+    case "pending_acquire_claim": return `Task #${blocker.issue_number}, which is about to start`;
+    case "active_execution": return `A change being made in ${blocker.worktree}`;
+    case "held_verification_lease": return "A check of finished work";
     default: return blocker.kind || "Waiting for work to finish";
   }
 }

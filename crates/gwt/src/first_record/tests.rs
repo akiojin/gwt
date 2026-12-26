@@ -338,7 +338,7 @@ fn a_project_only_on_this_computer_takes_the_layout_of_gwt() {
     let (probe, _) = computer(Err("not asked"), None);
     start(&folder, None, probe.as_ref()).unwrap();
     let source = crate::project_inspection::ProjectSource::Folder(folder.clone());
-    let found = crate::project_inspection::inspect(&source, None, &probe).unwrap();
+    let found = crate::project_inspection::inspect(&source, None, &probe, &|_| {}).unwrap();
     let branch = said(&folder, &["symbolic-ref", "--short", "HEAD"]);
     assert_eq!(found.base_branch.as_deref(), Some(branch.as_str()));
     assert_eq!(found.repository, None);

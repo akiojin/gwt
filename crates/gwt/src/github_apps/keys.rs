@@ -52,6 +52,12 @@ impl OsSecretStore {
         unavailable: "This computer has no credential store that gwt can use, so an API key cannot be saved here.",
     };
 
+    /// The tokens of added Copilot accounts, by account.
+    pub const COPILOT_TOKENS: Self = Self {
+        service: crate::account_homes::COPILOT_KEYCHAIN_SERVICE,
+        unavailable: "This computer has no credential store that gwt can use, so a Copilot account cannot be added here.",
+    };
+
     fn ready(&self, name: &str) -> Result<(), String> {
         let safe = !name.is_empty()
             && name

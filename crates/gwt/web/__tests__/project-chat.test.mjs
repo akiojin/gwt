@@ -133,7 +133,7 @@ test("what the PM said can be replied to, and the reply leads back to it", async
   await click(chatHost.querySelector("[data-home-reply$='m-1']"));
   const chip = chatHost.querySelector("[data-home-replychip]");
   assert.match(chip.textContent, /Replying to.*Tests pass\. Merge it\?/);
-  assert.ok(chatHost.querySelector('input[type="file"]'), "a reply can carry files");
+  assert.ok(chatHost.querySelector('[data-action="add-files"]'), "a reply can carry files");
   await write(chatHost, "Yes, go on");
   const [send] = sent.filter(message => message.kind === "home_pm_send");
   assert.equal(send.project_key, KEY);
@@ -328,4 +328,16 @@ test("a message of a conversation the PM left is read from its own Session", asy
   reply(null, { error: "unreadable" });
   await settle();
   assert.match(chatHost.querySelector("[role=alert]").textContent, /can no longer be opened/);
+});
+
+// pm-conversation-home FR-062.
+test("a project's own chat does not repeat the project's name", async () => {
+  const shown = page();
+  shown.chat.setHost("chat", shown.chatHost);
+  answer(shown, { waiting_count: 1, decisions: [decision("d-1", "Merge it?")],
+    conversation: conversation([{ id: "u-1", role: "user", text: "Check it" }, { id: "m-1", role: "assistant", text: "Done." }]) });
+  await settle();
+  const metas = [...shown.chatHost.querySelectorAll("article:not([data-home-greeting]) .gwt-home__meta")].map(node => node.textContent);
+  assert.equal(metas.length, 3);
+  for (const meta of metas) assert.doesNotMatch(meta.replace("Alpha PM", ""), /Alpha/);
 });

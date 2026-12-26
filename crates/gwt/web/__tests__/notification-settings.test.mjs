@@ -119,6 +119,22 @@ test("a refused change goes back with its reason; an earlier answer does not und
   assert.match(settings.model.read().error, /must differ/);
 });
 
+// FR-031: the hours let a question through, and a second switch holds it too.
+test("quiet hours let a question through until the person holds those back too", async () => {
+  const page = setup();
+  const on = { ...SETTINGS, quiet_hours: { ...SETTINGS.quiet_hours, enabled: true, decisions: false } };
+  page.settings.applySettings({ settings: on, error: null });
+  page.click(".notification-settings__toggle");
+  await new Promise(resolve => setImmediate(resolve));
+  const row = [...page.document.querySelectorAll(".notification-settings__row")].at(-1);
+  assert.match(row.textContent, /^Hold questions back too/);
+  const hold = row.querySelector("input");
+  assert.equal(hold.checked, false);
+  hold.checked = true;
+  hold.dispatchEvent(new page.view.Event("click", { bubbles: true }));
+  assert.equal(page.sent.at(-1).settings.quiet_hours.decisions, true);
+});
+
 test("a change without a connection says so and keeps the saved value", () => {
   const settings = createNotificationSettings({ window: {}, send: () => "unavailable" });
   settings.applySettings({ settings: SETTINGS, error: null });

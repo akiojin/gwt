@@ -11,6 +11,7 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/hub-app.test.mjs \
   crates/gwt/web/__tests__/all-notices.test.mjs \
   crates/gwt/web/__tests__/notice-list.test.mjs \
+  crates/gwt/web/__tests__/github-sign-in.test.mjs \
   crates/gwt/web/__tests__/home-conversation.test.mjs \
   crates/gwt/web/__tests__/issues-list.test.mjs \
   crates/gwt/web/__tests__/home-screen.test.mjs \
@@ -113,6 +114,7 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/window-worktree-form.test.mjs \
   crates/gwt/web/__tests__/settings-system-tab.test.mjs \
   crates/gwt/web/__tests__/settings-issues.test.mjs \
+  crates/gwt/web/__tests__/settings-mock-gaps.test.mjs \
   crates/gwt/web/__tests__/settings-agent-backends-tab.test.mjs \
   crates/gwt/web/__tests__/launch-wizard-backend-picker.test.mjs \
   crates/gwt/web/__tests__/launch-controls.test.mjs \

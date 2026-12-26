@@ -1896,6 +1896,8 @@ mod tests {
             path: "/other-project".into(),
             title: "Other Project".into(),
             kind: ProjectKind::Git,
+            opened_at: None,
+            folder_gone: false,
             project_key: Some(foreign.to_string()),
         });
         assert!(!allows(workspace.clone(), &project));
@@ -2032,6 +2034,7 @@ mod tests {
                     recent_projects: Vec::new(),
                     github_limit: None,
                     github_sign_in: None,
+                    github_app_stop: None,
                 },
             },
             &project,

@@ -55,6 +55,18 @@ impl ProjectSource {
     }
 }
 
+/// What an inspection is reading now, in this order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InspectionStep {
+    /// The folder, or the repository on GitHub.
+    Source,
+    /// The branch to start from and the checks it requires.
+    Branches,
+    /// Tasks and instructions for agents.
+    Tasks,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct ProjectInspection {
     /// `owner/name` on GitHub, when the project has one.
@@ -136,15 +148,17 @@ impl SpaceReport {
 
 /// Inspect `source`. An error is only what leaves nothing to show: a
 /// repository that does not exist or that this sign-in cannot see, or a `base`
-/// that it does not have.
+/// that it does not have. `at` hears what is being read.
 pub fn inspect(
     source: &ProjectSource,
     base: Option<&str>,
     probe: &Arc<Probe>,
+    at: &(dyn Fn(InspectionStep) + Sync),
 ) -> Result<ProjectInspection, String> {
+    at(InspectionStep::Source);
     match source {
-        ProjectSource::Github(repository) => inspect_github(repository, base, probe),
-        ProjectSource::Folder(path) => inspect_folder(path, base, probe),
+        ProjectSource::Github(repository) => inspect_github(repository, base, probe, at),
+        ProjectSource::Folder(path) => inspect_folder(path, base, probe, at),
     }
 }
 
@@ -152,6 +166,7 @@ fn inspect_folder(
     path: &Path,
     base: Option<&str>,
     probe: &Arc<Probe>,
+    at: &(dyn Fn(InspectionStep) + Sync),
 ) -> Result<ProjectInspection, String> {
     if !path.is_dir() {
         return Err("This folder no longer exists. Choose another one.".into());
@@ -234,7 +249,7 @@ fn inspect_folder(
     let repository = format!("{owner}/{name}");
     // Offline, or without access: the folder itself still opens.
     Ok(
-        match inspect_github(&repository, chosen.as_deref(), probe) {
+        match inspect_github(&repository, chosen.as_deref(), probe, at) {
             Ok(remote) => ProjectInspection {
                 base_branch: remote.base_branch.or(report.base_branch),
                 branches: if remote.branches.is_empty() {
@@ -276,6 +291,7 @@ fn inspect_github(
     repository: &str,
     base: Option<&str>,
     probe: &Arc<Probe>,
+    at: &(dyn Fn(InspectionStep) + Sync),
 ) -> Result<ProjectInspection, String> {
     let well_formed = repository.split('/').count() == 2
         && repository.split('/').all(|part| {
@@ -304,6 +320,7 @@ fn inspect_github(
             ))
         }
     }
+    at(InspectionStep::Branches);
     let can_write = answer.body["permissions"]["push"].as_bool();
     let branch = base.unwrap_or("develop");
     let base_branch = match read(&format!("/branches/{}", encoded(branch))).map(|a| a.status) {
@@ -313,6 +330,7 @@ fn inspect_github(
         // Not knowing whether the branch exists is not its absence.
         _ => None,
     };
+    at(InspectionStep::Tasks);
     let (required_checks, branches, (issues, instructions)) = std::thread::scope(|scope| {
         let checks = scope.spawn(|| {
             base_branch

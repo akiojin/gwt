@@ -52,6 +52,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       import { createAppChrome } from "/app-chrome.js";
       import { createProjectChat } from "/project-chat.js";
       import { createTaskScreen } from "/task-screen.js";
+      import { taskOf } from "/task-sessions.js";
+      import { firstRunSetupUrlPath } from "/first-run-setup.js";
       import { accountsWaiting, renderProjectExecutionEnvironments } from "/project-execution-environments.js";
       import { createTerminalAttachments } from "/terminal-attachments.js";
       import { createProjectIndexSearchSurface } from "/project-index-search-surface.js";
@@ -73,7 +75,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       import { createWorkspaceRenderSync } from "/issue-render-sync.js";
       import { createRenderDegradationBanner } from "/render-degradation-banner.js";
       import { createWorkspaceStateNotice } from "/workspace-state-notice.js";
-      import { createUpdateCtaController, updateApplyFailureNotice, updateApplyResultNotice, updateCheckLabel } from "/update-cta.js";
+      import { createUpdateCtaController, updateApplyFailureNotice, updateApplyResultNotice, updateDoneNotice, updateCheckLabel } from "/update-cta.js";
       import { createAgentCompletionNotifier, projectNoticeName } from "/agent-completion-notifications.js";
       import { createBugReport } from "/bug-report.js";
       import { createGuide } from "/guide.js";
@@ -92,13 +94,14 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // SPEC-3431 FR-026 / FR-132: one shared PM settings controller feeds
       // every Settings window and owns both navigation entry points.
       import { createPmOverview, createStandingInstructions } from "/pm-overview.js";
+      import { createProjectCleanup } from "/project-cleanup.js";
       import { createProjectContainers } from "/project-containers.js";
       import { createPmSettingsPanel } from "/pm-settings-panel.js";
       import { createProjectAutonomyControl, projectAutonomyOperation } from "/project-autonomy.js";
       import { createPhoneConnection } from "/phone-connection.js";
       import { createGithubApps } from "/github-apps.js";
+      import { createNoticeStack } from "/toast-host.js";
       import { createGithubSignIn } from "/github-sign-in.js";
-      import { createToastStack } from "/toast-host.js";
       import { readImage } from "/project-picture.js";
       import { createProjectPageMetadata, projectAgentSummary } from "/project-page-metadata.js";
       import { chooseFiles, focusTerminal, focusWhenShown, focusWithoutScroll, mountIsland, moveTerminal, placeIslandContainer, setPageIcon, writeTerminal } from "/react/islands.js";
@@ -262,6 +265,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             .map(surface => [surface, () => surface === "issues" ? openTasks() : openSurface(surface)])),
           settings: () => openSettingsScreen("machine"),
           "project-settings": () => openSettingsScreen("project"),
+          "pm-settings": () => openToolSettings("pm"),
           team: () => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "team" } })),
           specs: () => { projectSpecs.forgetIssue(); openSurface("specs"); },
           history: () => openSurface("agents"),
@@ -370,6 +374,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       let updateRepositoryConnection = () => {};
       let projectSpecs = null;
       let taskScreen = null;
+      let readTaskStop = () => null;
       let taskTerminalId = null, terminalToFocus = null;
       // What an ended agent left, while the task's screen shows it.
       let lastOutput = null;
@@ -1084,6 +1089,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         setVersionState,
         openReleaseNotes: (version) => releaseNotesWindow.open(version || null),
         onStagedChange: () => releaseNotesWindow.refreshStaged(),
+        showLog: () => openMachineLog(),
         findTask: windowId => appChrome.taskInWindow(windowId),
         openTask: task => openWaitingTask(task),
       });
@@ -1859,6 +1865,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
 
       function windowDisplayTitle(windowData) {
         if (windowData?.preset === "profile") return presetRoleLabel("profile");
+        // A window saved by an earlier version still holds the old name.
+        if (windowData?.preset === "index") return "Search";
         const candidates = [
           windowData?.dynamic_title,
           windowData?.purpose_title,
@@ -2733,6 +2741,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         onPmAction: (id, { windowId }, { refused }) => {
           if (id === "github-app-install") appGuide.open();
           else if (id === "github-app-later") appGuide.dismiss();
+          else if (id === "github-app-retry") githubApps.recheck(answer => chatNotices.setAppCheck(answer));
           else if (id === "github-sign-in" || id === "github-permission") githubSignIn.start(id === "github-permission");
           else if (id === "pm-terminal") requestWindowFrame(windowId, { terminal: true });
           else if (id === "pm-accounts") openExecutionEnvironments();
@@ -2782,7 +2791,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // usage card, and Settings usage link live in
       // /provider-usage-surface.js. app.js keeps the receive() and Settings
       // call sites and wires them through this factory.
-      const { applyProviderUsageUi, getAccountUsage, renderUsagePanel, usageModel } = createProviderUsageSurface({
+      const { applyProviderUsageUi, getAccountUsage, usageModel } = createProviderUsageSurface({
         renderWorkspaceWindows: () => workspaceOverviewSurface.renderWindows(),
         // Issue #3862 — name popover session rows by their window title.
         sessionLabel: (sessionId) => {
@@ -2970,7 +2979,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       function syncSurfaceRail() {
         if (splitSurfaces) {
           selectSurface(splitSurfaces.activeSurface(), workspaceWindowById(splitSurfaces.activeWindowId()) || {});
-          screenHistory.seen(currentPlace());
+          const place = currentPlace();
+          screenHistory.seen(place);
+          appChrome.setOpenTask(place.screen === "task" ? { issue: place.issue, lone: place.lone, title: place.title } : null);
           return;
         }
         const focusedWindow = focusedId
@@ -3030,6 +3041,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       const {
         writeClipboardText,
         copyTerminalOutput,
+        pasteIntoTerminal,
         installTerminalCopyHandlers,
         installTerminalImagePasteHandlers,
         installTerminalFileDropHandlers,
@@ -3678,6 +3690,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // entries, the drawer chrome wiring, and the window-cleanup call
       // sites, wired through this factory.
       const {
+        taskNotesChanged,
         isFinished,
         issueContextForNumber,
         schedulerModel,
@@ -3721,6 +3734,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         openShell: () => openShell(),
         openWindow: id => openAgentWindow(id),
         openLoneAgent: id => openTask({ windowId: id }),
+        taskStop: number => readTaskStop(number),
+        taskReplies: taskReplyModel, projectKey: routeProjectKey,
         agentModel: id => worksTelemetryModel.read().by_window?.[id]?.model,
         agentAccount: id => worksTelemetryModel.read().by_window?.[id]?.environment,
         toolName: id => AGENT_ROLE_LABELS[normalizedAgentRoleKey(id)],
@@ -3791,6 +3806,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         openHome: () => window.location.assign(HUB_URL_PATH),
         openChat: () => openSurface("chat"),
         openDecisions: () => openSurface("needs"),
+        openAccounts: () => openExecutionEnvironments(),
+        openGithubSignIn: () => window.location.assign(firstRunSetupUrlPath("tools")),
         askProjectManager: issue => projectChat?.ask(issue),
         openTheme: number => {
           // The screen first: a heading on a hidden one cannot take the focus.
@@ -3822,6 +3839,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         renderLogs,
         resyncLogs,
         focusLogMessage,
+        openMachineLog,
         appendLiveLogEntry,
         jumpToUnreadLogs,
         mountLogsWindow,
@@ -4040,9 +4058,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         else alertsToasts.dismiss(id);
       }
 
-      function sendProjectAutonomy(running, force_stop, automatic) {
+      function sendProjectAutonomy(running, force_stop, automatic, now) {
         alertsToasts.dismiss("project-start-refused");
-        return send({ kind: "set_project_autonomy", running, ...(force_stop && { force_stop }), ...(automatic && { automatic }) });
+        return send({ kind: "set_project_autonomy", running, ...(force_stop && { force_stop }), ...(automatic && { automatic }), ...(now && { now }) });
       }
 
       // What the project stop/start of this page's own screens works on.
@@ -4159,6 +4177,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       const updateApplyResultModel = createUiStateStore(null);
       updateApplyResultModel.subscribe(result => result, result => {
         recordUpdateFailureNotice(updateApplyResultNotice(result));
+        const done = updateDoneNotice(result, { storage: window.localStorage });
+        if (done) notificationCenter.recordSurfaceNotice({ category: "info", condition: true, target: UPDATES_SCREEN, ...done });
       });
       // Issue #7248 AC-1: the CTA modal opens only for the flow it is
       // showing; every failure, in any CTA status, is recorded in the
@@ -4186,21 +4206,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // completion / attention / board mention). The pure controllers still
       // own firing/dedup/gating; these only render. CSS lives in app.css
       // (.toast-alerts*), so no styleText is injected here.
-      const alertsToasts = createToastStack({
-        document,
-        className: "toast-alerts",
-        ariaRole: "status",
-        ariaLive: "polite",
-        ariaLabel: "Agent notifications",
-        newestOnTop: true,
-        animateDismiss: true,
-        // The oldest card leaves first; the history keeps every notice.
-        maxRetained: 5,
-        levels: ["neutral", "info", "warn", "error", "done"],
-        defaultLevel: "neutral",
-      });
-      const operatorNoticeStack = document.getElementById("operator-notice-stack");
-      alertsToasts.mount(operatorNoticeStack || document.body);
+      const alertsToasts = createNoticeStack(document, document.getElementById("operator-notice-stack") || document.body);
       createNoticeCards({
         list: noticeList, includes: isNoticeHere, dismiss: alertsToasts.dismiss,
         show: (card, notice) => {
@@ -4420,7 +4426,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       const teamSettings = createTeamSettings({ send, replies: teamReplyModel, inProject: () => Boolean(socketProjectKey), openTask: issue => openTask({ issue }) });
       teamReplyModel.subscribe(reply => reply, reply => { if (reply && (reply.repository || !reply.error)) appChrome.setSharing(sharingMark(reply)); });
       const pmOverviewReplyModel = createUiStateStore(null);
-      const pmOverview = createPmOverview({ send, replies: pmOverviewReplyModel, projectKey: routeProjectKey,
+      const overallPmStartModel = createUiStateStore(null);
+      const pmOverview = createPmOverview({ send, replies: pmOverviewReplyModel, starts: overallPmStartModel, projectKey: routeProjectKey,
         changes: listener => sideListEvents.subscribe(event => event, listener),
         open: {
           home: () => window.location.assign(HUB_URL_PATH),
@@ -4431,6 +4438,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       const standingInstructions = createStandingInstructions({ send, replies: standingReplyModel });
       const containersReplyModel = createUiStateStore(null);
       const projectContainers = createProjectContainers({ send, replies: containersReplyModel });
+      const pmStatusModel = createUiStateStore({ kind: "loading", text: "" });
       const ownComputersReplyModel = createUiStateStore(null);
       const ownComputers = createOwnComputers({ send, replies: ownComputersReplyModel });
 
@@ -4464,11 +4472,16 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       } = createSettingsSurface({
         confirm: confirmSheet.ask,
         onOpenTools: toolActions.tools,
+        onOpenLogs: () => openMachineLog(),
         send,
         focusWindowLocally,
         activeProjectTab,
         focusOrSpawnPreset,
-        renderUsagePanel,
+        onOpenAccounts: () => document.dispatchEvent(new CustomEvent("environments:open", { detail: { view: "accounts" } })),
+        onOpenProjectChat: () => openSurface("chat"),
+        onCloseProject: () => closeProjectController.request(routeProjectKey),
+        pmStatusModel,
+        projectCleanup: createProjectCleanup({ send, repliesModel: repositoryRepliesModel }),
         mountPmSettings: host => { pmSettingsPanel.mount(host); return () => pmSettingsPanel.unmount(host); },
         projectHooks,
         projectMemory,
@@ -4786,6 +4799,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       schedulerModel.subscribe(model => model.statusObserved ? model.status : null,
         status => pmSettingsPanel.applyMonitorStatus(status));
       pmSettingsPanel.subscribeProjectStatus(projectStatus => {
+        pmStatusModel.update(() => projectStatus);
         projectPageMetadata.applyMonitor(schedulerModel.read(), projectStatus);
         pmLauncherModel.update(state => ({ ...state, paused: projectStatus.paused, projectStatus }));
         syncAppChromeProject();
@@ -4910,6 +4924,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         receiveHubState(catalog);
         chatNotices.setGithubLimit(catalog.github_limit);
         chatNotices.setGithubSignIn(catalog.github_sign_in);
+        chatNotices.setAppStop(catalog.github_app_stop?.projects.includes(routeProjectKey) ? catalog.github_app_stop : null);
         updatePmLauncher(activeWorkspace());
       });
 
@@ -5061,6 +5076,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           case "containers":
             containersReplyModel.update(() => event);
             break;
+          case "overall_pm_start":
+            overallPmStartModel.update(() => event);
+            break;
           case "standing_instructions":
             standingReplyModel.update(() => event);
             break;
@@ -5119,6 +5137,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             break;
           case "issue_monitor_queue_result":
             applySchedulerQueueResult(event);
+            taskReplyModel.update(() => event);
             break;
           case "issue_monitor_inbox":
             applyKnowledgeSchedulerInbox(event.items);
@@ -5403,6 +5422,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           case "project_pictures":
             applyProjectPictures(event);
             break;
+          case "projects_folder_look": projectsFolder.looked(event); break;
           case "machine_settings":
             // The folder's own row says what became of it.
             applyMachineSettings(projectsFolder.receive(event) ? { ...event, error: undefined } : event);
@@ -5490,6 +5510,13 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           alertsToasts.push({ id: "terminal-copy", level: copied ? "info" : "warn", title: copied ? "Copied" : "Nothing was copied",
             message: copied ? "" : "The clipboard did not take the text.", timeoutMs: 2000 });
         },
+        // Only where the browser lets a page read the clipboard at all.
+        pasteText: navigator.clipboard?.readText ? async id => {
+          if (!await pasteIntoTerminal(id)) alertsToasts.push({ id: "terminal-paste", level: "warn", title: "Nothing was pasted",
+            message: "The clipboard is empty, or the browser did not let gwt read it.", timeoutMs: 4000 });
+        } : null,
+        // The key that selects text while the agent's tool takes the mouse.
+        selectKey: /Mac/i.test(navigator.platform || "") ? "Option" : "Shift",
         attachFiles(id) {
           chooseFiles(document, files => { void sendDroppedFileAttachments(id, files); });
         },
@@ -5715,7 +5742,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // SPEC #7007: the Branches screen reads the repository each time it opens
       // and after a cleanup, never on a timer.
       const repositoryScreen = createRepositoryScreen({
-        document, send, repliesModel: repositoryRepliesModel,
+        document, send, repliesModel: repositoryRepliesModel, side: appChrome.side,
         onOpenIssue: number => runIssueWindowHeaderAction("open-issue", { linked_issue_number: number }),
         onOpenWindow: requestWindowFrame,
         onStart: branch => startByHand.open({ branch }),
@@ -5733,25 +5760,35 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       });
       const setSpecsHost = hostedScreen(projectSpecs.element, shown => { if (shown) projectSpecs.reload(); });
       // task-conversation-screen: one task, its conversation first.
+      const readTaskSources = () => ({
+        projectKey: routeProjectKey, catalog: windowCatalogModel.read().catalog, activity: agentActivityModel.read(),
+        roster: rosterModel.read(), telemetry: worksTelemetryModel.read(), inbox: schedulerModel.read().inboxByIssue,
+        works: activeWorkProjectionModel.read()?.projection?.active_works, status: schedulerModel.read().status,
+        themeOf: projectThemes.parentTheme, finishedOf: isFinished,
+        // Known once the Tasks screen has read its finished tasks; nothing is read for it.
+        finishedAtOf: number => finishedWork.store.read().finished?.find(task => task.issue_number === number)?.landed_at,
+        toolName: id => AGENT_ROLE_LABELS[normalizedAgentRoleKey(id)],
+      });
+      readTaskStop = number => taskOf(number, readTaskSources()).stop;
       taskScreen = createTaskScreen({
         document, send, project: routeProjectKey,
-        read: () => ({
-          projectKey: routeProjectKey, catalog: windowCatalogModel.read().catalog, activity: agentActivityModel.read(),
-          roster: rosterModel.read(), telemetry: worksTelemetryModel.read(), inbox: schedulerModel.read().inboxByIssue,
-          works: activeWorkProjectionModel.read()?.projection?.active_works, status: schedulerModel.read().status,
-          themeOf: projectThemes.parentTheme, finishedOf: isFinished, toolName: id => AGENT_ROLE_LABELS[normalizedAgentRoleKey(id)],
-        }),
-        sources: [windowCatalogModel, agentActivityModel, rosterModel, worksTelemetryModel, schedulerModel, activeWorkProjectionModel],
+        read: readTaskSources,
+        sources: [windowCatalogModel, agentActivityModel, rosterModel, worksTelemetryModel, schedulerModel, activeWorkProjectionModel, finishedWork.store],
         openTerminal: openTaskTerminal,
         terminalActions,
         onStop: stopAgentWindow,
         onOpen: () => { requestAgentRoster(); projectThemes.loadHierarchy(); },
         onOpenIssue: issue => runIssueWindowHeaderAction("open-issue", { linked_issue_number: issue }),
         onOpenTheme: number => { openSurface("themes"); projectThemes.openTheme(number); },
+        onOpenTask: issue => openTask({ issue }),
+        onReport: context => bugReport.open(context),
+        onAskPm: projectChat && (text => projectChat.continueDraft(text)),
+        onGo: to => ({ needs: () => openSurface("needs"), tasks: () => openTasks(), accounts: () => openExecutionEnvironments(),
+          limit: () => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "work" } })), github: () => window.location.assign(firstRunSetupUrlPath("tools")) })[to](),
         onBack: () => openTasks(),
       });
       // A question that was asked or answered changes how many wait.
-      decisionCountsModel.subscribe(state => state.own, () => taskScreen.receive({ kind: "task_notes_changed" }));
+      decisionCountsModel.subscribe(state => state.own, () => { taskScreen.receive({ kind: "task_notes_changed" }); taskNotesChanged(); });
       // The terminal moves here from its agent's window and goes back when the
       // screen is done with it. An ended agent shows what it left, read-only.
       function openTaskTerminal({ id, root, output }) {

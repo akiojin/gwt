@@ -114,6 +114,7 @@ pub mod preset;
 pub mod process;
 pub mod profile_dispatch;
 pub mod project_execution_policy;
+pub mod project_finder;
 pub mod project_inspection;
 pub mod project_lanes;
 pub mod project_memory;
@@ -316,8 +317,8 @@ pub use protocol::{
     ManagedHookSlowHandlerView, OwnChecksView, PausedAgent, PmAgentOption, ProfileEntryView,
     ProfileEnvEntryView, ProfileSnapshotView, ProjectAutonomyView, ProjectFolderState,
     ProjectFolderView, ProjectTabView, RecentProjectView, RunningAgentSummary, SideNextView,
-    SidePmState, SideProjectView, SideTaskState, SideTaskView, TaskConclusion, TaskDisagreement,
-    UiTraceEntry, UiTracePayload, WorkAgentView, WorkEventView, WorkItemView,
+    SidePmState, SideProjectView, SideTaskState, SideTaskView, TaskAnswer, TaskConclusion,
+    TaskDisagreement, UiTraceEntry, UiTracePayload, WorkAgentView, WorkEventView, WorkItemView,
     WorkspaceExecutionContainerView, WorkspaceExecutionDiagnosisView, WorkspaceHistoryAgentView,
     WorkspaceHistoryEventView, WorkspaceHistorySessionView, WorkspaceHistoryView,
     WorkspaceJournalEntryView, WorkspaceResumeSource, WorkspaceStateNoticeKind,
@@ -344,7 +345,7 @@ pub use scheduler::{
     scheduler_launch_delivery_notes, scheduler_launch_plan, scheduler_launch_profile_pool_summary,
     scheduler_launch_profile_summary, scheduler_launch_prompt, scheduler_launch_prompt_for_base,
     scheduler_launch_prompt_with_requeue_reason, scheduler_owner_branch_delivery,
-    scheduler_prefs_path_for_repo_path, select_launch_profile,
+    scheduler_prefs_path_for_repo_path, select_launch_profile, stop_project_for_person,
     take_autonomous_resume_prompt_from_prefs, take_start_answers,
     try_acquire_scheduler_local_fallback_lease, try_mutate_scheduler_prefs,
     try_mutate_scheduler_prefs_without_authority_fence, AutonomousHandoffDeliveryAttempt,

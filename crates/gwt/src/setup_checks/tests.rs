@@ -86,7 +86,25 @@ fn ready_machine() -> Vec<(&'static str, Answer)> {
             "git config --global --get user.email",
             Ok((0, "me@example.com\n")),
         ),
+        ("node --version", Ok((0, "v24.0.0"))),
+        ("docker --version", Ok((0, "Docker version 29.0.0"))),
     ]
+}
+
+// settings-and-profiles FR-032: some tools and projects need these two, and a
+// machine without them starts all the same.
+#[test]
+fn node_and_docker_are_named_and_hold_nothing_back() {
+    let missing = Err(io::ErrorKind::NotFound);
+    let checks = with(&[
+        ("node --version", missing),
+        ("docker --version", Err(io::ErrorKind::TimedOut)),
+    ]);
+    let not_installed = (CheckState::Missing, Some(CheckReason::NotInstalled));
+    assert_eq!(result(&checks, "node"), not_installed);
+    let timed_out = (CheckState::Unknown, Some(CheckReason::TimedOut));
+    assert_eq!(result(&checks, "docker"), timed_out);
+    assert!(can_continue(&checks, true));
 }
 
 fn with(changes: &[(&'static str, Answer)]) -> Vec<SetupCheck> {
@@ -115,7 +133,7 @@ fn a_ready_machine_has_nothing_to_do() {
             .iter()
             .map(|check| check.id.as_str())
             .collect::<Vec<_>>(),
-        ["claude", "codex", "github", "git"]
+        ["claude", "codex", "github", "git", "node", "docker"]
     );
     assert!(checks.iter().all(SetupCheck::is_ready), "{checks:?}");
     assert_eq!(checks[2].account.as_deref(), Some("octo"));

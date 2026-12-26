@@ -13,8 +13,9 @@ const SHAPES = {
   done: <><circle className="task-mark__solid" cx="8" cy="8" r="6.8" /><path className="task-mark__cut" d="M5.1 8.2l2 2 3.8-4.1" /></>,
 };
 
-export function TaskMark({ state, label }) {
-  const mark = useTurningMark(state === "running");
+// `still` keeps the mark of nothing running from turning.
+export function TaskMark({ state, label, still = false }) {
+  const mark = useTurningMark(state === "running" && !still);
   if (!SHAPES[state]) return null;
   return (
     <span className="task-mark" data-state={state} title={label}>

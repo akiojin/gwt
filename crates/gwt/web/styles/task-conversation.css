@@ -40,7 +40,8 @@
 .task-talk__status { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--color-state-active); font-size: var(--type-xs); white-space: nowrap; }
 .task-talk__status .task-mark { color: inherit; }
 .task-talk__status[data-state="waiting"] { color: var(--color-state-needs-input); }
-.task-talk__status:is([data-state="idle"], [data-state="stopped"], [data-state="unknown"]) { color: var(--color-state-idle); }
+.task-talk__status:is([data-state="idle"], [data-state="stopped"], [data-state="queued"], [data-state="unknown"]) { color: var(--color-state-idle); }
+.task-talk__status[data-state="done"] { color: var(--color-state-done); }
 .task-talk__status:is([data-state="error"], [data-state="interrupted"]) { color: var(--color-state-blocked); }
 .task-talk__tabs { display: flex; padding: var(--space-0-5); border-radius: var(--radius-md); background: var(--color-surface-elevated); }
 .task-talk__tabs button {
@@ -115,10 +116,16 @@
 .task-talk__body { display: flex; flex: 1; min-height: 0; }
 .task-talk__list,
 .task-talk__terminal { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
-.task-talk__list { gap: var(--space-3); padding: var(--space-4); overflow-y: auto; overflow-wrap: anywhere; }
+/* The conversation and its composer share one centred column, as wide as the
+   one with the PM (app.css, .home-screen). The session's details take the end. */
+.task-talk { --task-talk-side: 0px; }
+.task-talk:has(.task-talk__facts) { --task-talk-side: calc(18rem + 2 * var(--space-4) + 1px); }
+.task-talk__list,
+.task-talk__composer { --task-talk-gutter: max(var(--space-4), calc((100cqi - var(--task-talk-side) - 760px) / 2)); }
+.task-talk__list { gap: var(--space-3); padding: var(--space-4) var(--task-talk-gutter); overflow-y: auto; overflow-wrap: anywhere; }
 .task-talk__list > * { flex: none; }
 .task-talk__list > .text-button { align-self: center; }
-.task-talk__facts { flex: none; width: 18rem; padding: var(--space-4); border-inline-start: 1px solid var(--color-border); overflow-y: auto; }
+.task-talk__facts { flex: none; box-sizing: border-box; width: var(--task-talk-side); padding: var(--space-4); border-inline-start: 1px solid var(--color-border); overflow-y: auto; }
 .task-talk__used { margin-top: var(--space-4); }
 .task-talk__used h2 { margin: 0 0 var(--space-1); color: var(--color-text-strong); font-size: var(--type-sm); font-weight: 600; }
 .task-talk__used p { margin: 0; color: var(--color-text-muted); font-size: var(--type-caption); }
@@ -208,7 +215,11 @@ button.task-talk__line:hover { background: var(--color-surface-elevated); }
 .task-talk__quiet { color: var(--color-text-muted); }
 .task-talk__reply + .task-talk__reply { margin-top: var(--space-3); }
 
-.task-talk__launch { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.task-talk__ended { display: flex; align-items: center; gap: var(--space-2); color: var(--color-text-muted); }
+.task-talk__ended .task-mark { color: var(--color-state-done); }
+.task-talk__launch > p { display: flex; flex-wrap: wrap; gap: var(--space-2); margin: 0; }
+.task-talk__stages { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-4); margin: var(--space-2) 0 0; padding: 0; color: var(--color-text-muted); font-size: var(--type-xs); list-style: none; }
+.task-talk__stages > [data-stage-state="now"] { color: var(--color-text-strong); font-weight: 600; }
 .task-talk__failure,
 .task-talk__waits,
 .task-talk__question {
@@ -226,11 +237,52 @@ button.task-talk__line:hover { background: var(--color-surface-elevated); }
 .task-talk__failure h2,
 .task-talk__waits h2,
 .task-talk__question h2 { color: var(--color-text-strong); font-size: var(--type-md); font-weight: 600; }
-.task-talk__failure .wizard-button { justify-self: start; }
+.task-talk__failure-acts { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4); }
 .task-talk__waits > div { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-2); }
 .task-talk__question .need-card__body { padding: 0; }
+.task-talk__waits > .task-talk__reasons { display: grid; gap: var(--space-2); margin-top: 0; }
+.task-talk__reasons > div { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); }
+.task-talk__reasons p { flex: 1 1 16rem; min-width: 0; }
+.task-talk__reasons p .text-button { min-height: 0; font-size: inherit; }
+/* The task and its neighbours, by their turn. */
+.task-talk__near { display: grid; margin: var(--space-1) 0 0; padding: 0; list-style: none; }
+.task-talk__near button {
+  display: flex;
+  gap: var(--space-3);
+  align-items: center;
+  width: 100%;
+  min-height: 32px;
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--color-text);
+  background: none;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.task-talk__near button:hover:not(:disabled) { background: var(--color-surface-elevated); }
+.task-talk__near button[aria-current] { color: var(--color-text-strong); background: var(--color-surface-elevated); font-weight: 600; cursor: default; }
+.task-talk__near span:first-child { flex: none; min-width: 1.5rem; color: var(--color-text-muted); font-variant-numeric: tabular-nums; }
+.task-talk__near span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Above the terminal: a tool without a readable conversation is answered here. */
+.task-talk__asks {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  padding: var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--color-state-needs-input);
+  background: var(--color-surface);
+}
+.task-talk__asks p { flex: 1 1 16rem; min-width: 0; overflow-wrap: anywhere; }
+.task-talk__asks b { display: block; color: var(--color-text-strong); font-size: var(--type-xs); font-weight: 600; }
+.task-talk__terminal > .task-talk__question { flex: 0 1 auto; max-width: none; max-height: 60%; margin: var(--space-2) var(--space-4); overflow-y: auto; }
 
 .task-talk__tools { display: flex; flex: none; justify-content: flex-end; gap: var(--space-3); padding: var(--space-1) var(--space-4); }
+.task-talk__hint { margin-inline-end: auto; align-self: center; color: var(--color-text-muted); font-size: var(--type-xs); }
 /* A touch keyboard lacks these keys. */
 :is(.task-talk__keys, .split-pane__keys) { display: none; flex: none; gap: var(--space-1); padding: var(--space-1); border-top: 1px solid var(--color-border); }
 :is(.task-talk__keys, .split-pane__keys) button { flex: 1 1 0; min-width: 44px; min-height: 44px; border: 1px solid var(--color-border); border-radius: var(--radius-md); color: var(--color-text); background: var(--color-surface); font: inherit; }
@@ -238,7 +290,10 @@ button.task-talk__line:hover { background: var(--color-surface-elevated); }
   .task-talk__keys,
   .split-pane__body:has(> .surface-terminal:focus-within) + .split-pane__keys { display: flex; }
   .task-talk__tools .text-button { min-width: 44px; min-height: 44px; }
-  :is(.task-talk__question, .task-talk__answer, .task-files) :is(.text-button, .wizard-button) { min-height: 44px; }
+  .task-talk__near button { min-height: 44px; }
+  /* A finger holds no key. */
+  .task-talk__hint { display: none; }
+  :is(.task-talk__question, .task-talk__asks, .task-talk__waits, .task-talk__failure, .task-talk__answer, .task-files) :is(.text-button, .wizard-button) { min-height: 44px; }
   .task-files__attach,
   .task-files__remove { width: 44px; height: 44px; }
 }
@@ -250,14 +305,20 @@ button.task-talk__line:hover { background: var(--color-surface-elevated); }
 .task-talk__composer {
   display: grid;
   flex: none;
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  align-items: end;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
   gap: var(--space-1) var(--space-2);
-  padding: var(--space-3) var(--space-4);
-  border-top: 1px solid var(--color-border);
+  margin: var(--space-2) calc(var(--task-talk-gutter) + var(--task-talk-side)) var(--space-3) var(--task-talk-gutter);
+  padding: var(--space-2);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-lg);
   background: var(--color-surface);
 }
+/* One box, as in the chat with the PM (app.css, .gwt-home__box). */
+.task-talk__composer:focus-within { border-color: var(--color-focus-ring); }
 .task-talk__composer .task-files { grid-column: 1 / -1; }
+.task-talk__composer .task-files__attach { border: 0; background: none; }
+.task-talk__composer > [type="submit"] { grid-column: 2; justify-self: end; }
 .task-talk__answer { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: var(--space-2); }
 .task-talk__inside > .task-talk__answer { margin-top: var(--space-3); }
 .task-talk__answer > :is(p, .text-button) { grid-column: 1 / -1; justify-self: start; }
@@ -331,15 +392,27 @@ button.task-talk__line:hover { background: var(--color-surface-elevated); }
   font: inherit;
   resize: vertical;
 }
-.task-talk__composer p { grid-column: 1 / -1; min-height: 1.4em; font-size: var(--type-xs); }
+.task-talk__composer textarea {
+  grid-column: 1 / -1;
+  max-height: 12rem;
+  padding: var(--space-1) var(--space-2);
+  border: 0;
+  background: none;
+  line-height: 1.6;
+  resize: none;
+  field-sizing: content;
+}
+.task-talk__composer textarea:focus-visible { outline: none; }
+.task-talk__composer p { grid-column: 1 / -1; padding-inline: var(--space-2); font-size: var(--type-xs); }
 
 @container (max-width: 760px) {
   .task-talk__head,
   .task-talk__agents,
-  .task-talk__list,
-  .task-talk__composer { padding-inline: var(--space-3); }
+  .task-talk__list { padding-inline: var(--space-3); }
+  .task-talk__composer { margin-inline: var(--space-3); }
   .task-talk__tabs { flex: 1 1 100%; order: 9; }
   .task-talk__tabs button { flex: 1; min-height: 36px; }
+  .task-talk__hint { display: none; }
   .task-talk__body { flex-direction: column; }
   .task-talk__facts { order: -1; width: auto; max-height: 40%; border-inline-start: 0; border-bottom: 1px solid var(--color-border); }
   .task-talk__list > [data-item] > .task-talk__fold { margin-inline-start: 0; }

@@ -228,6 +228,9 @@ pub struct KnowledgeDetailView {
     pub related_works: Vec<KnowledgeRelatedWorkView>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subtasks: Vec<IssueSubtask>,
+    /// Its page on GitHub, when the repository's origin is there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
     /// How the task is run: its kind, level and reasoning, read when the task
     /// is opened. `None` where the project's saved settings cannot be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -528,9 +531,12 @@ pub fn fetch_uncached_issue_detail(
     number: u64,
 ) -> Result<KnowledgeDetailView, String> {
     match client.fetch(gwt_github::IssueNumber(number), None) {
-        Ok(gwt_github::FetchResult::Updated(snapshot)) => Ok(work_item_detail_view(
-            &CacheEntry::from_snapshot(snapshot),
-            &load_linked_branches(repo_path),
+        Ok(gwt_github::FetchResult::Updated(snapshot)) => Ok(with_github_page(
+            repo_path,
+            work_item_detail_view(
+                &CacheEntry::from_snapshot(snapshot),
+                &load_linked_branches(repo_path),
+            ),
         )),
         Ok(gwt_github::FetchResult::NotModified) => {
             Err(format!("GitHub did not return Issue #{number}."))
@@ -572,7 +578,10 @@ pub fn load_knowledge_bridge_detail(
         .load_entry(gwt_github::IssueNumber(number))
         .ok_or_else(|| format!("Issue #{number} not in local cache"))?;
     let linked_branches = load_linked_branches(repo_path);
-    Ok(work_item_detail_view(&entry, &linked_branches))
+    Ok(with_github_page(
+        repo_path,
+        work_item_detail_view(&entry, &linked_branches),
+    ))
 }
 
 const SUBTASK_MARKER: &str = "<!-- gwt-subtask --> ";
@@ -1187,6 +1196,17 @@ fn spec_list_item(
     item
 }
 
+/// FR-078: where the Issue stands on GitHub, read from the repository's own
+/// Git config files, so opening a detail starts no command.
+fn with_github_page(repo_path: &Path, detail: KnowledgeDetailView) -> KnowledgeDetailView {
+    let url = crate::scheduler_worker::configured_github_owner_and_repo(repo_path)
+        .zip(detail.number)
+        .map(|((owner, repo), number)| {
+            format!("https://github.com/{owner}/{repo}/issues/{number}")
+        });
+    KnowledgeDetailView { url, ..detail }
+}
+
 fn work_item_detail_view(
     entry: &CacheEntry,
     linked_branches: &HashMap<u64, Vec<String>>,
@@ -1276,6 +1296,7 @@ fn issue_detail_view(
         launch_issue_number: Some(entry.snapshot.number.0),
         related_works: Vec::new(),
         subtasks: issue_subtask_section(&entry.snapshot.body).items,
+        url: None,
         work: None,
     }
 }
@@ -1326,6 +1347,7 @@ fn spec_detail_view(entry: &CacheEntry) -> KnowledgeDetailView {
         launch_issue_number: Some(entry.snapshot.number.0),
         related_works: Vec::new(),
         subtasks: Vec::new(),
+        url: None,
         work: None,
     }
 }
@@ -1913,6 +1935,10 @@ Extra context.
 
         assert_eq!(detail.number, Some(43));
         assert_eq!(detail.title, "Requested cache entry");
+        assert_eq!(
+            detail.url.as_deref(),
+            Some("https://github.com/example/repo/issues/43")
+        );
         assert!(detail
             .sections
             .iter()

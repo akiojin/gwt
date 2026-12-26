@@ -14,7 +14,6 @@
 // - sessionLabel(sessionId) (optional): resolve a gwt session id to the
 //   window title the user knows it by (Issue #3862). Returning a falsy
 //   value falls back to a shortened session id.
-import { mountIsland } from "./react/islands.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { usagePoolAccountId } from "./execution-environments.js";
 
@@ -146,16 +145,6 @@ export function createProviderUsageSurface({
     };
   }
 
-  // Settings links to Accounts without duplicating the usage card.
-  const panels = new WeakMap();
-  function renderUsagePanel(panel) {
-    if (panels.has(panel)) return;
-    const openAccounts = () => {
-      document.dispatchEvent(new CustomEvent("environments:open", { detail: { view: "accounts" } }));
-    };
-    panels.set(panel, mountIsland("usage-settings", panel, { openAccounts }));
-  }
-
   // The receive API updates data without choosing which view renders.
   usageModel.subscribeFrame((snapshot) => snapshot, (snapshot) => {
     if (!snapshot) return;
@@ -170,7 +159,6 @@ export function createProviderUsageSurface({
   return {
     applyProviderUsageUi,
     getAccountUsage,
-    renderUsagePanel,
     usageForSession,
     usageModel,
   };

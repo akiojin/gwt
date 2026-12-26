@@ -540,6 +540,27 @@ test("AC-027: nothing is offered where installing would not help or is not the p
   }
 });
 
+test("AC-028: a check from the chat says that it asks, then what came of it", async () => {
+  let online = true;
+  const at = await opened(VIEW, { send: () => (online ? "sent" : "unavailable") });
+  await at.answer();
+  at.sent.length = 0;
+  const heard = [];
+  const check = () => at.apps.recheck(answer => heard.push(answer));
+  check();
+  check();
+  assert.deepEqual(at.actions(), [{ kind: "check" }], "one check at a time");
+  await at.answer(view("write_stopped", MADE, { identity: { kind: "app" } }));
+  assert.deepEqual(heard, [{ asking: true }, { error: "GitHub still does not let the App write here." }]);
+  check();
+  await at.answer(view("ready", MADE, { identity: { kind: "app" } }));
+  assert.deepEqual(heard.at(-1), { error: "" });
+  online = false;
+  check();
+  assert.match(heard.at(-1).error, /Not connected to gwt/);
+  at.restore();
+});
+
 test("a lost connection leaves nothing waiting", async () => {
   let online = true;
   const at = await opened(VIEW, { send: () => (online ? "sent" : "unavailable") });

@@ -6,7 +6,6 @@
 // - focusWindowLocally(windowId): local z-order focus bookkeeping.
 // - activeProjectTab(): active project tab accessor.
 // - focusOrSpawnPreset(preset): focus or open a preset window.
-// - renderUsagePanel(host): the Usage & Limits section.
 // - mountEnvironmentSets(windowData, host): the environment variable sets of
 //   the Profile surface, mounted when their section opens for the first time.
 // - mountNotificationSettings(host): this computer's notifications, mounted
@@ -27,9 +26,9 @@ import { createIslandContainer, mountIsland, placeIslandContainer, removeIslandC
 import { NO_SUPPORTED_AGENTS, createSupportedAgents, supportedAgentMaintained, supportedAgentsListed } from "./supported-agents.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { AUTOMATIC_REPORTS_NOTE } from "./control-explanations.js";
-import { SETUP_REVIEW_STEPS, firstRunSetupUrlPath } from "./first-run-setup.js";
+import { firstRunSetupUrlPath } from "./first-run-setup.js";
 
-const SETUP_STEPS = SETUP_REVIEW_STEPS.map(({ step, label }) => ({ step, label, href: firstRunSetupUrlPath(step) }));
+const SETUP_URL = firstRunSetupUrlPath("welcome");
 // Links of earlier versions to a section that is part of another one now.
 const MOVED_SECTIONS = { agents: "issues", hooks: "issues" };
 
@@ -73,21 +72,35 @@ const agentResourceWire = resource => ({
 const SAVED_SYSTEM_SETTINGS = ["language", "codexTrustManagedHooks", "boardProvider", "agentResource"];
 
 export function createSettingsSurface({
+  document = globalThis.document,
   confirm,
   onOpenTools = () => {},
+  // gwt's own log, which also holds what updates recorded.
+  onOpenLogs = () => {},
+  // What a button does that the page has no command for (`op:command`).
+  commands = {},
+  // A page without a project shows the settings of this computer alone.
+  machineOnly = false,
+  // What is left of each plan stands on the accounts.
+  onOpenAccounts = () => {},
+  onCloseProject = null,
+  // Where the PM of the open project is talked to.
+  onOpenProjectChat = () => {},
+  // What the PM of the open project does: { kind, text }.
+  pmStatusModel = createUiStateStore({ kind: "loading", text: "" }),
+  projectCleanup = null,
   send,
   focusWindowLocally,
   activeProjectTab,
   focusOrSpawnPreset,
-  renderUsagePanel,
-  mountPmSettings,
+  mountPmSettings = null,
   mountProjectsFolder,
   projectHooks = null,
   projectMemory = null,
-  renderProjectEnvironments,
-  mountEnvironmentSets,
+  renderProjectEnvironments = null,
+  mountEnvironmentSets = null,
   mountNotificationSettings,
-  mountMessageStorage,
+  mountMessageStorage = null,
   // The open projects with their marks (side-list.js).
   sideStore = createUiStateStore({ projects: [] }),
   // Draws a chosen image as the mark of a project.
@@ -100,7 +113,7 @@ export function createSettingsSurface({
   phoneConnection = null,
   signInToGithub,
   mountGithubApps,
-  mountGithubIdentity,
+  mountGithubIdentity = null,
   // SPEC developer-mode: the detailed records, under Measurement.
   developerMode = null,
   teamSettings = null,
@@ -180,7 +193,7 @@ export function createSettingsSurface({
   const stores = {
     system: systemSettingsModel, machine: machineSettingsModel, setup: setupChecksModel, issues: issueSettingsModel,
     update: globalUpdateModel, updateCheck: updateCheckModel, customAgents: customAgentsModel, customAgentEditor: customAgentEditorModel,
-    agentBackends: agentBackendsModel, environmentSets: projectEnvironmentSetsModel, projectManager: projectAutonomyPmModel,
+    agentBackends: agentBackendsModel, environmentSets: projectEnvironmentSetsModel, projectManager: projectAutonomyPmModel, pmStatus: pmStatusModel,
     projectMark: projectMarkModel, projectPictures: projectPicturesModel, projectBase: projectBaseModel, side: sideStore,
   };
   // The open windows, by the element that holds them.
@@ -272,6 +285,11 @@ export function createSettingsSurface({
         : "Failed to check login launch status."),
       autostartStatusKind: "error",
     }));
+  }
+
+  function checkAutostart() {
+    patchSystem({ autostartChecking: true, autostartStatusMessage: "", autostartStatusKind: "" });
+    send({ kind: "get_autostart_status" });
   }
 
   function setAutostart(enabled) {
@@ -502,10 +520,7 @@ export function createSettingsSurface({
     const shouldRequestAutostartStatus = recovering || (!autostart.autostartPending
       && !autostart.autostartChecking);
     if (shouldRequestAutostartStatus) {
-      systemSettingsModel.update(state => ({ ...state, autostartChecking: true,
-        autostartStatusMessage: "", autostartStatusKind: "",
-      }));
-      send({ kind: "get_autostart_status" });
+      checkAutostart();
     }
     const customAgents = customAgentsModel.read().catalog;
     if (recovering || (!customAgents.loading && customAgents.agents.length === 0)) {
@@ -535,7 +550,7 @@ export function createSettingsSurface({
   }
 
   const released = island => island && (() => island.unmount());
-  const command = id => document.dispatchEvent(new document.defaultView.CustomEvent("op:command", { detail: { id } }));
+  const command = id => (commands[id] ? commands[id]() : document.dispatchEvent(new document.defaultView.CustomEvent("op:command", { detail: { id } })));
 
   // What other surfaces put into this window.
   function createMounts(body, windowData, project) {
@@ -543,20 +558,19 @@ export function createSettingsSurface({
     return {
       projectsFolder: host => released(mountProjectsFolder(host)),
       githubApps: host => released(mountGithubApps(host)),
-      projectManager: host => mountPmSettings(host),
-      environmentSets: host => mountEnvironmentSets(windowData, host),
+      projectManager: mountPmSettings && (host => mountPmSettings(host)),
+      environmentSets: mountEnvironmentSets && (host => mountEnvironmentSets(windowData, host)),
       notifications: host => released(mountNotificationSettings(host)),
-      messageStorage: host => released(mountMessageStorage(host)),
+      messageStorage: mountMessageStorage && (host => released(mountMessageStorage(host))),
       developerMode: developerMode && (host => developerMode.mount(host)),
       phone: phoneConnection && (host => phoneConnection.mount(host)),
       ownComputers: ownComputers && (host => ownComputers.mount(host)),
-      usage: host => renderUsagePanel(host),
       // Issue #7728: one control for each window.
       autonomy: createProjectAutonomyControl && (host => {
         const control = createProjectAutonomyControl({
           projectTitle: () => project.name,
           switchLabel: "Run automatically",
-          send: (running, force_stop, automatic) => dispatch({ kind: "set_project_autonomy", running, ...(force_stop && { force_stop }), ...(automatic && { automatic }) }),
+          send: (running, force_stop, automatic, now) => dispatch({ kind: "set_project_autonomy", running, ...(force_stop && { force_stop }), ...(automatic && { automatic }), ...(now && { now }) }),
         });
         placeIslandContainer(control.element, host);
         return {
@@ -575,6 +589,7 @@ export function createSettingsSurface({
         send(message);
       } }) }),
       scripts: projectHooks && (host => released(projectHooks.mount(host))),
+      cleanup: projectCleanup && (host => projectCleanup.mount(host)),
       containers: projectContainers && (host => projectContainers.mount(host)),
       memory: projectMemory && (host => released(projectMemory.mount(host))),
       team: teamSettings && (host => teamSettings.mount(host, { openSharing: () => openSection(body, "board", true) })),
@@ -596,13 +611,14 @@ export function createSettingsSurface({
       openShortcuts: () => command("open-help"),
       openGuide: () => command("open-guide"),
       reportBug: () => command("report-bug"),
-      openTerminal: () => command("spawn-shell"),
-      openBranches: () => command("open-branches"),
-      openLogs: () => focusOrSpawnPreset("logs"),
+      openTerminal: machineOnly ? null : () => command("spawn-shell"),
+      openChat: onOpenProjectChat,
+      closeProject: onCloseProject,
+      retryAutostart: checkAutostart,
+      openLogs: onOpenLogs,
       manageTools: onOpenTools,
       copyText,
       checkForUpdates: () => send({ kind: "check_for_updates" }),
-      openUpdateLog: path => send({ kind: "open_update_log", ...(path && { log_path: path }) }),
       setAutoApplyUpdates, setUpdateHours, checkSetup: requestSetupChecks, signInToGithub, saveMachine, setAutostart, setAgentResource,
       setLanguage: language => {
         patchSystem({ language, statusMessage: "Saving…", statusKind: "info" });
@@ -669,8 +685,8 @@ export function createSettingsSurface({
     windows.set(body, opened);
     requestSettingsSnapshots();
     opened.island = mountIsland("settings-window", container, {
-      windowId: windowData.id, project, surfaceOwner, section, stores,
-      theme: getThemeManager?.(), setupSteps: SETUP_STEPS, reportsNote: AUTOMATIC_REPORTS_NOTE,
+      windowId: windowData.id, project, machineOnly, surfaceOwner, section, stores,
+      theme: getThemeManager?.(), setupUrl: SETUP_URL, reportsNote: AUTOMATIC_REPORTS_NOTE,
       actions: createActions(body, windowData, project), mounts: createMounts(body, windowData, project),
     });
     sectionOpened(body, opened, target);
@@ -697,6 +713,10 @@ export function createSettingsSurface({
   function openSettings({ section, target = section || "general", project_root: asked, surface_owner: owner } = {}) {
     if (target === "supported-agents") {
       onOpenTools();
+      return;
+    }
+    if (target === "usage") {
+      onOpenAccounts();
       return;
     }
     if (target === "index") {
