@@ -473,7 +473,9 @@ fn spawn_detached_operation(
 }
 
 fn runtime_error(err: gwt_core::GwtError) -> SpecOpsError {
-    SpecOpsError::from(ApiError::Unexpected(err.to_string()))
+    SpecOpsError::from(ApiError::Unexpected(
+        gwt_core::runtime::project_index_runtime_error_text(&err),
+    ))
 }
 
 #[cfg(test)]

@@ -50,6 +50,8 @@ async function openHub(page: Page, info: TestInfo, search = "", needsSetup = tru
       environments: [environment("claude", "claude", "claude", "Claude Code", "Claude Code"), environment("codex", "codex", "codex", "Codex", "Codex"),
         environment("codex:hermes", "codex", "hermes", "Hermes Agent", "ChatGPT (Hermes Agent)", "via")],
       pm: { saved: true, entries: ["claude", "codex", "codex:hermes"].map(environment_id => ({ environment_id })), available: [] },
+      other_companies: [["zai", "Z.ai", "GLM"], ["deepseek", "DeepSeek", "DeepSeek"], ["moonshot", "Moonshot AI", "Kimi"]].map(([id, name, product]) => ({ id, name, product,
+        tools: [{ tool: "claude", name: "Claude Code", installed: true }, { tool: "codex", name: "Codex", installed: true }] })),
       pool_providers: [{ tool: "claude", tool_name: "Claude Code", service_name: "Claude", api_key: { service: "Anthropic" } },
         { tool: "codex", tool_name: "Codex", service_name: "ChatGPT", api_key: { service: "OpenAI" } },
         { tool: "gh", tool_name: "GitHub Copilot", service_name: "GitHub Copilot" },
@@ -113,8 +115,12 @@ async function openHub(page: Page, info: TestInfo, search = "", needsSetup = tru
           environments.account_order = message.account_ids;
           this.reply({ kind: "execution_environments", view: { ...environments } });
         }
-        if (message.kind === "model_server" && message.action.kind === "look") this.reply({ kind: "model_server_look", address: message.action.address,
-          look: { models: ["qwen3-coder", "gpt-oss"], tools: environments.model_servers[0].tools, sends_in_clear: false } });
+        if (message.kind === "model_server" && message.action.kind === "look") {
+          const { address = "", company } = message.action;
+          this.reply({ kind: "model_server_look", address, company, look: { sends_in_clear: false,
+            ...(company ? { models: ["glm-5.4", "glm-5.3-flash"], tools: environments.other_companies[0].tools }
+              : { models: ["qwen3-coder", "gpt-oss"], tools: environments.model_servers[0].tools }) } });
+        }
         if (message.kind === "get_setup_checks") this.reply({ kind: "setup_checks", checks: found, can_continue: !bare });
         if (message.kind === "github_apps") this.reply({ kind: "github_apps", view: {
           repository: "", identity: { kind: "login" }, others: [], leftovers: [],
@@ -207,6 +213,8 @@ test.describe("Opening a project", () => {
     await open.getByRole("button", { name: "Look inside" }).click();
     await expect(open.getByRole("heading", { level: 2, name: "library-desk is ready to start" })).toBeVisible();
     await open.getByText("What gwt found").click();
+    // bug-report-sheet FR-014.
+    await expect(open.locator('[data-open-row="auto"]')).toContainText("Anyone can read them on GitHub.");
     await picture(page, info, "open-confirm");
     await expect(open.getByRole("button", { name: "Start" })).toBeEnabled();
 
@@ -273,6 +281,18 @@ test.describe("Agents and accounts of this computer", () => {
     await page.getByRole("button", { name: "Check the connection" }).click();
     await page.getByLabel("Model").selectOption("gpt-oss");
     await picture(page, info, "accounts-add-local-model");
+    // FR-034: gwt knows the address of another company.
+    await page.getByRole("button", { name: "← Choose another" }).click();
+    await page.locator('[data-maker="company:zai"]').click();
+    await expect(page.getByRole("heading", { level: 1, name: "Add a Z.ai GLM account" })).toBeVisible();
+    await page.getByLabel("Z.ai API key").fill("fixture-key");
+    await page.getByRole("button", { name: "Check the key" }).click();
+    await page.getByLabel("Model").selectOption("glm-5.3-flash");
+    await expect(page.getByText("Z.ai accepts this key")).toBeVisible();
+    await picture(page, info, "accounts-add-other-company");
+    await page.getByRole("button", { name: "Add", exact: true }).click();
+    await expect.poll(() => page.evaluate(() => (window as any).__sent.findLast((message: any) => message.kind === "model_server").action))
+      .toEqual({ kind: "add", company: "zai", model: "glm-5.3-flash", key: "fixture-key" });
   });
 
   test("tools-and-accounts FR-018: an account and a local model have their own details", async ({ page }, info) => {

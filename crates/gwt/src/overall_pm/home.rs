@@ -107,6 +107,9 @@ pub struct HomeOverallView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pm_limit: Option<crate::pm_limit::PmLimit>,
     pub replying: bool,
+    /// When the overall PM went on without its earlier conversation, and why.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub new_conversations: Vec<crate::pm_registry::PmNewConversation>,
     pub messages: Vec<Entry>,
     pub before: Option<String>,
     pub waiting_total: usize,
@@ -169,6 +172,7 @@ pub fn read(
         pm_state,
         pm_limit: None,
         replying,
+        new_conversations: new_conversations(),
         messages: Vec::new(),
         before: None,
         waiting_total: 0,
@@ -238,6 +242,17 @@ pub fn read(
     }
     view.messages.sort_by(|left, right| left.at.cmp(&right.at));
     view
+}
+
+fn new_conversations() -> Vec<crate::pm_registry::PmNewConversation> {
+    let prefs = crate::pm_registry::pm_prefs_path_for_repo_path(&super::home_root());
+    crate::pm_registry::load_pm_prefs(&prefs).map_or_else(
+        |error| {
+            tracing::warn!(%error, "when the overall PM began anew could not be read");
+            Vec::new()
+        },
+        crate::pm_registry::PmPrefs::conversation_breaks,
+    )
 }
 
 /// The overall PM's own repository, where the questions it asks wait (#9174).

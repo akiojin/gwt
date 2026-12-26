@@ -1,3 +1,4 @@
+import { AUTOMATIC_REPORTS_NOTE } from "./control-explanations.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
 import { accountChoice } from "./project-execution-environments.js";
@@ -133,6 +134,7 @@ function confirmView(state) {
       id: "auto", label: copy.rows.auto,
       value: readOnly ? copy.autoReadOnly
         : (found.required_checks == null ? copy.autoUnknown : found.required_checks ? copy.autoChecked : copy.autoUnchecked) + copy.pause,
+      note: readOnly ? "" : AUTOMATIC_REPORTS_NOTE,
     },
     { id: "crew", label: copy.rows.crew, value: copy.crew },
   ];

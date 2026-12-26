@@ -451,6 +451,30 @@ impl Pc {
     /// Turn phone connections off and on again.
     pub async fn turn_off_and_on(&self) {
         self.panel(json!({"action": "disable"})).unwrap();
+        self.turn_on().await;
+    }
+
+    /// Make the PC's private storage refuse every write, or accept it again.
+    pub fn refuse_writes(&self, refuse: bool) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let lock = self.home.path().join(".gwt/mobile/host/registry.lock");
+        let mode = if refuse { 0o644 } else { 0o600 };
+        std::fs::set_permissions(lock, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// Stand a folder where the list of phones is written, or take it away.
+    pub fn block_device_list(&self, block: bool) {
+        let list = self.home.path().join(".gwt/mobile/host/devices.json");
+        if block {
+            let _ = std::fs::remove_file(&list);
+            std::fs::create_dir(list).unwrap();
+        } else {
+            std::fs::remove_dir(list).unwrap();
+        }
+    }
+
+    /// Turn phone connections on, once the ones before have closed.
+    pub async fn turn_on(&self) {
         for _ in 0..50 {
             if self.panel(json!({"action": "enable"})).is_ok() {
                 return;
@@ -506,7 +530,7 @@ impl Pc {
 
     /// Answer the window that was left open.
     pub fn answer(&self, request_id: &str, answer: Result<bool, String>) {
-        let host = self.host.lock().unwrap();
+        let mut host = self.host.lock().unwrap();
         host.answer_phone(request_id, answer, (self.now)());
     }
 }
@@ -555,6 +579,7 @@ fn project_tab() -> ProjectTabView {
         kind: ProjectKind::Git,
         workspace: WorkspaceView {
             launches: Default::default(),
+            not_resumed: Default::default(),
             windows: default_workspace_state().windows,
             work_items: Vec::new(),
         },

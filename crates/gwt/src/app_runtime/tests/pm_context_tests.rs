@@ -4258,6 +4258,20 @@ fn check_pm_restart(
         .unwrap()
         .start_block
         .is_none());
+    // The chat tells of a conversation that was left behind, and why.
+    let told = || {
+        gwt::pm_registry::load_pm_prefs(&prefs_path)
+            .unwrap()
+            .conversation_breaks()
+            .into_iter()
+            .map(|began| began.reason.expect("a reason"))
+            .collect::<Vec<_>>()
+    };
+    match (new_conversation, native_handle) {
+        (true, _) => assert_eq!(told(), ["You asked for a new conversation."]),
+        (false, true) => assert!(told().is_empty(), "it goes on with its conversation"),
+        (false, false) => assert_eq!(told().len(), 1),
+    }
     if stopped {
         assert!(
             gwt_agent::Session::load(&runtime.sessions_dir.join("pm-session-live.toml")).is_ok()
@@ -4319,6 +4333,7 @@ fn check_pm_restart(
             let pending = &runtime.pending_launch_completions;
             assert_eq!(pending.len(), 1);
             assert!(!pending.values().next().unwrap().pm_restart_resume);
+            assert_eq!(told(), ["Original account unavailable"]);
         }
         let before = pending_request.expect("pending request before failed restart");
         let recovered = gwt_core::pm_request_tasks::TaskStore::for_repo(&repo)

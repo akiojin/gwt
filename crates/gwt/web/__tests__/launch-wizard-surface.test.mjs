@@ -165,6 +165,21 @@ test("few short choices stand side by side and many go into a list; arrows move,
   assert.equal(page.find('[role="radiogroup"][aria-label="Agent"] button').getAttribute("tabindex"), "0", "a group without a choice can still be reached");
 });
 
+// tools-and-accounts FR-035
+test("an account that gwt never picks by itself is chosen here, and brings its model", async () => {
+  const page = await launchWizardHarness();
+  page.show(settings({ model_is_chosen: true, selected_model: "opus" }));
+  assert.equal(page.find('select[aria-label="Account"]'), null, "there is nothing to choose between");
+  const account_options = [{ value: "", label: "gwt picks the account" }, { value: "model-server-1", label: "Z.ai …9c1d" }];
+  page.show(settings({ model_is_chosen: true, selected_model: "opus", account_options }));
+  assert.equal(page.selected("Account"), "");
+  assert.match(page.body(), /opus/);
+  page.show(settings({ model_is_chosen: true, selected_model: "opus", account_options, selected_account: "model-server-1", account_model: "glm-5.4" }));
+  assert.equal(page.selected("Account"), "model-server-1");
+  assert.match(page.body(), /glm-5\.4.*The model you chose for this account/s);
+  assert.doesNotMatch(page.body(), /opus/);
+});
+
 test("a saved model that is no longer offered stays, named as unavailable, with the reason beside it", async () => {
   const page = await launchWizardHarness();
   page.show(settings({ selected_agent_id: "codex", selected_model: "retired", model_options: [{ value: "current", label: "Current" }], model_fallback_notice: "Codex no longer offers retired." }));

@@ -2413,11 +2413,24 @@ fn removal_guard(registry: &Registry, member: &AgentMember) -> io::Result<()> {
     Ok(())
 }
 
+/// Every record of a conversation; none before the first one was kept.
+fn recorded_sessions(sessions: &Path) -> io::Result<Vec<std::sync::Arc<gwt_agent::Session>>> {
+    match gwt_agent::session_ledger::load_sessions_shared(sessions) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        read => read,
+    }
+}
+
 /// Take back the places gwt made beyond `count` (work-slots FR-007): an
 /// earlier version made one for every project an agent was shared by. Only a
 /// place that never held any work goes; what a person registered, and every
-/// place with an assignment or a history, stays. Returns how many went.
+/// place with an assignment, a history or a conversation, stays. Returns how
+/// many went.
 pub(crate) fn remove_unused_places(count: usize) -> io::Result<usize> {
+    let sessions = gwt_core::paths::gwt_sessions_dir();
+    // The first reading can take long. It is done before the lock, so that the
+    // one under it finds the records already read.
+    recorded_sessions(&sessions)?;
     let _guard = lock()?;
     let Some(mut registry) = load()?.filter(|registry| registry.phase == RegistryPhase::Active)
     else {
@@ -2472,6 +2485,17 @@ pub(crate) fn remove_unused_places(count: usize) -> io::Result<usize> {
                 .filter_map(|profile| profile.agent_member_id)
                 .filter_map(|id| resolve(&registry, key, &id).ok()),
         );
+    }
+    // A conversation without an Issue leaves nothing in the registry once it
+    // ends; only its own record says whose it was.
+    for session in recorded_sessions(&sessions)? {
+        let Some(id) = &session.agent_member_id else {
+            continue;
+        };
+        if used.insert(id.clone()) {
+            let known_as = registry.sources.values();
+            used.extend(known_as.filter_map(|source| source.aliases.get(id).cloned()));
+        }
     }
     let mut removed = BTreeSet::new();
     let roster = registry.roster.as_mut().expect("checked roster");
@@ -2827,10 +2851,9 @@ fn pm_conversation_is_running(sessions: &Path, session_id: &str) -> bool {
     if gwt_agent::validate_session_id_path_component(session_id).is_err() {
         return false;
     }
-    let Ok(sidecars) = gwt_agent::runtime_sidecars::runtime_sidecars(sessions, session_id) else {
-        return false;
-    };
-    sidecars.iter().any(|sidecar| {
+    let (sidecars, all) = gwt_agent::runtime_sidecars::sidecars_found(sessions, session_id);
+    // One that could not be looked for may be the running one.
+    !all || sidecars.iter().any(|sidecar| {
         gwt_agent::SessionRuntimeState::load(&sidecar.path).is_ok_and(|runtime| {
             runtime
                 .child_pid

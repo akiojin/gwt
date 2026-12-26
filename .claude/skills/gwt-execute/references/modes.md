@@ -6,6 +6,16 @@
 3. If the Issue has no SPEC body header, use direct mode.
 4. If no owner Issue exists, use standalone mode.
 
+## Design rules
+
+All three modes share this step. Before the first production edit, run
+`design.catalog.read`. When the project has a design catalog, read the items
+that apply and the `Design decisions` of the Issue, and the playbooks they name
+in the [gwt-techniques skill](../../gwt-techniques/references/choosing.md).
+When the work needs something other than those decisions, change that section
+first, with the reason, and the code after it. The independent review judges
+the pull request by both.
+
 ## Behavior-preserving branch
 
 All three modes share this branch. It is not a separate skill.

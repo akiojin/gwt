@@ -2,7 +2,7 @@
 id: hooks-redesign-gate-triage
 title: Hooks 再設計 — 3問テストによる gate triage・詰み解消・エージェント自力復旧
 area: skills
-version: 3
+version: 4
 revision: 1
 status: current
 depends_on:
@@ -158,6 +158,7 @@ Issue #5790（PM prompt-to-action obligation の到達可能性）: 既存の FR
 - **FR-018**: Effect classification は少なくとも `observe`、`reversible`、`protected` を区別しなければならない。Draft create/edit は reversible。Ready、merge、release、verified completion、authority/integrity/managed-identity changes、destructive/irreversible mutations、append-only external messages、review resolution は protected。
 - **FR-019**: Cause classification は structural governance failure、transient governance failure、external wait、not-ready、authority、integrity、managed identity、domain-invalid を区別しなければならない。transient fingerprint は operation、cause、repository/target、relevant state、execution generation を bind する。
 - **FR-020**: suspendible soft obligation は structural governance failure で即時に、同一 transient fingerprint の 3 回目の連続発生で suspend しなければならない。Success または fingerprint component の変更で counter は reset される。Authority、integrity、managed identity、destructive/irreversible effect、protected evidence は決して suspend も auto-expire もしない。
+- **FR-039**: FR-020 の suspend の対象は、担当が自分の操作で片付ける soft obligation のうち、GitHub の返事を待つもの（`issue_update` の `issue.comment`・`issue.spec.edit`、`pr` の `pr.create`・`pr.edit`）とする。`implementation` と `verification` は evidence なので suspend しない。`pr.ready` は protected なので数えない。数えるのは、回線の失敗、時間切れ、上限、途中までしか読めなかった場合で、GitHub が内容を見て断った失敗は数えず、数を 0 に戻す。fingerprint は、操作、原因、宛先、まだ開いている依頼、execution generation から作る。3 回目で Stop は warning に替わり、その依頼を待たない。依頼は開いたまま残し、`execution.complete` と Ready はこれまでどおり拒否する。操作の返事には `soft_failure`（数、上限、suspend したか）を付ける。suspend した記録は integrity hash 付きで残し、書き換えられた記録、読めない記録、別の Session の記録は数えない。
 - **FR-021**: observe/reversible effects に対する governance infrastructure failure は warning と structured audit を発し、ordinary work、Draft、read-only、Stop を block してはならない。Audit persistence failure は low-risk effects では warn し、protected effects では deny する。Protected fail-open は禁止である。
 - **FR-022**: semantic classifier は target repository、operation、effect を分類しなければならない。その最初の delivery slice は observe/non-destructive behavior に対して observation-only であり、新しい protected enforcement を activate してはならない。Shell-hook classification は pre-filter/diagnosis のみであり、authorization は exact operation/transport sink に残る。
 - **FR-023**: Protected remote mutation は canonical authority/readiness validation の後にのみ発行される exact single-use Authorized Transport Intent を使わなければならない。Writer、consumer、consumption fence、transport attempt、exact readback は classifier-driven protected enforcement と同じ final activation slice で配信されなければならない。Consumed、expired、mismatched、response-unknown、replayed intent は fail closed とする。
@@ -307,6 +308,7 @@ H3713 final review clarifications（原典）: PM prompt observation は receipt
 - **AC-068**（原典 AC-5790-3）: 実装セッションの同一依頼は従来どおり Stop を止め、正規 settlement で解放される。
 - **AC-069**（原典 AC-5790-4）: PM 再現と既知自動通知の除外、および似た人間の明示依頼の非除外をテストする。
 - **AC-070**（FR-038）: 次の場合に `workspace.ensure` が断り、現在の投影、作業一覧、作業イベントのファイルが 1 バイトも変わらない。(1) Host Session に Docker binding が残っている（割り当て先の Work が無い場合と、ある場合の両方）。(2) 検証の後、Session lease を取るまでに、runtime target か Docker binding が変わった（Host と Docker の両方）。(3) Docker Session の割り当て先の Work に、その Session の参照が無い。(1) は `execution.status` の復旧候補にも出ない。
+- **AC-071**（FR-039）: 同じ `issue.comment` が回線の失敗で 3 回続くと、1 回目と 2 回目の Stop は止まり、3 回目の Stop は warning を出して通る。依頼は開いたままで、完了と Ready は拒否される。原因、宛先、依頼、generation のどれかが変わるか、操作が GitHub に届くと、数え直しになる。`verify.run` と `pr.ready` の失敗、書き換えた記録では suspend しない。
 
 ## 非機能要件
 
@@ -352,3 +354,4 @@ data-model artifact（comment 5112948892）要約: ECR、generation ledger、bin
 - 2026-12-04: Issue #3393 から転記（version 1, revision 1）
 - 2026-12-25: 廃止した自己改善の仕組みを前提にした FR-016・AC-015・AC-031 に置き換えを明記した（version 2, revision 1、#8149）。文面は変えていない
 - 2026-12-25: v3 r1。意味変更。T-613／T-614 のうち、実行環境の確認の部分を FR-038 と AC-070 として定めた。Issue #3393 の tasks にだけあった条件で、実装には無かった。
+- 2026-12-26: v4 r1。意味変更。FR-020 の suspend の対象と数え方を FR-039・AC-071 に定めた。要件はあったが、対象が書かれておらず、実装も無かった（#3393）。

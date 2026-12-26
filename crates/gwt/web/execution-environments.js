@@ -370,23 +370,39 @@ export function accountColumn(view, rows) {
       canSignIn: row.state.kind === "signed_out" && Boolean(row.account?.canSignIn), signInTool: account.tool,
     }];
   });
-  const lastOn = column.filter(row => row.kind !== "local" && !off.has(row.id)).length === 1;
+  const lastOn = column.filter(row => !row.server && !off.has(row.id)).length === 1;
   return column.map((row, index) => ({
     ...row, place: index + 1, on: !off.has(row.id),
-    onlyOne: lastOn && row.kind !== "local" && !off.has(row.id),
+    onlyOne: lastOn && !row.server && !off.has(row.id),
     canMoveUp: index > 0, canMoveDown: index < column.length - 1,
   }));
 }
 
 function serverRow(server) {
+  const { company } = server;
+  if (company) {
+    const key = `API key ••••${server.key_end || ""}`;
+    const maker = company.product.startsWith(company.name) ? "" : company.name;
+    return {
+      ...serverState(server), kind: "company", maker, product: company.product,
+      name: server.given_name || key, title: `${company.product} ${server.given_name || key}`,
+      detail: [server.given_name ? key : "", server.model].filter(Boolean).join(" · "),
+    };
+  }
   const host = server.address.replace(/^https?:\/\//, "");
   const named = server.name !== host;
   const about = [server.model, server.key_end ? `API key ••••${server.key_end}` : ""].filter(Boolean).join(" · ");
   return {
-    id: server.id, kind: "local", maker: "", product: "Local model", server,
+    ...serverState(server), kind: "local", maker: "", product: "Local model",
     name: named ? server.name : host, title: `Local model ${named ? server.name : host}`, detail: named ? [host, about].filter(Boolean).join(" · ") : about,
+  };
+}
+
+function serverState(server) {
+  return {
+    id: server.id, server,
     tools: server.tools.map(tool => ({ id: tool.tool, name: tool.name, installed: tool.installed })), usage: null,
-    state: server.not_ready ? { kind: "settings", label: server.not_ready } : { kind: "available", label: "" },
+    state: server.not_ready ? { kind: "settings", label: server.not_ready } : { kind: "available", label: "Used only when you choose it" },
     canSignIn: false,
   };
 }
@@ -411,8 +427,8 @@ export function moveRequest(column, id, to) {
 const NO_HOOKS = "gwt cannot stop a forbidden command in this tool.";
 const hookNote = (view, tool) => view?.tools_without_hooks?.includes(tool) ? NO_HOOKS : null;
 
-// What can be added: every maker's accounts with the ways to use them, and a
-// local model. A choice that is not available stays listed with its reason.
+// What can be added: every maker's accounts with the ways to use them, the keys
+// of other companies, and a local model. A choice that is not available stays listed with its reason.
 export function addChoices(view) {
   const choices = (view?.pool_providers || []).map(option => {
     const maker = MAKERS[option.tool] || "";
@@ -426,7 +442,11 @@ export function addChoices(view) {
       ],
     };
   });
-  return view ? [...choices, { id: "local", maker: "", product: "Local model", toolName: "", blockedReason: null, ways: [{ kind: "local", label: "Local model" }] }] : [];
+  const companies = (view?.other_companies || []).map(({ id, name, product, tools, refusal }) => ({
+    id: `company:${id}`, company: id, maker: product.startsWith(name) ? "" : name, product, tool: null, toolName: tools.map(tool => tool.name).join(", "),
+    blockedReason: refusal || null, ways: [{ kind: "company", label: "API key", service: name }],
+  }));
+  return view ? [...choices, ...companies, { id: "local", maker: "", product: "Local model", toolName: "", blockedReason: null, ways: [{ kind: "local", label: "Local model" }] }] : [];
 }
 
 // The other tools that can use the plan of one account, for its details.
@@ -603,7 +623,7 @@ export function createExecutionEnvironments({
   }
   // `model_server_look`: what a server offers, before anything is saved.
   function applyLook(event) {
-    model.update(state => (state.look?.address === event.address
+    model.update(state => (state.look && state.look.address === event.address && state.look.company === (event.company || null)
       ? { ...state, look: { ...state.look, checking: false, found: event.look || null, error: event.error || null } } : state));
   }
   function applyLoginEvent(event) {
@@ -692,10 +712,10 @@ export function createExecutionEnvironments({
     onUse: (account_id, on) => request({ kind: "set_account_used", account_id, on }),
     onSaveApiKey: (tool, key) => request({ kind: "save_api_key_account", tool, key }, { name: "environments", key: null }),
     // The key is asked for again when the server is added: no state keeps it.
-    onLook: (address, key) => {
-      model.update(state => ({ ...state, error: null, look: { address, checking: true, found: null, error: null } }));
-      if (send({ kind: "model_server", action: { kind: "look", address, ...(key && { key }) } }) === "unavailable") {
-        applyLook({ address, error: "The connection is unavailable. Try again when it reconnects." });
+    onLook: ({ address = "", company = null, key }) => {
+      model.update(state => ({ ...state, error: null, look: { address, company, checking: true, found: null, error: null } }));
+      if (send({ kind: "model_server", action: { kind: "look", ...(company ? { company } : { address }), ...(key && { key }) } }) === "unavailable") {
+        applyLook({ address, company, error: "The connection is unavailable. Try again when it reconnects." });
       }
     },
     onForgetLook: () => { if (model.read().look) model.update(state => ({ ...state, look: null })); },

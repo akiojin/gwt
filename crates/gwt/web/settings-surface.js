@@ -583,6 +583,7 @@ export function createSettingsSurface({
         if (window.confirm(`Delete custom agent "${id}"?`)) send({ kind: "delete_custom_agent", agent_id: id });
       },
       setAutonomous: enabled => projectSend(project.root)({ kind: "set_issue_monitor_autonomous_mode", enabled }),
+      setDeliveryLimits: change => projectSend(project.root)({ kind: "set_issue_monitor_delivery_limits", change }),
       openWork: () => openSettings({ section: "work" }),
       chooseEnvironmentSet: name => chooseEnvironmentSet(project.root, name),
       cleanMark,

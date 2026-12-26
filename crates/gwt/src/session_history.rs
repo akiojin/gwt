@@ -19,6 +19,79 @@ pub struct SessionRecordView {
     pub ended_at: Option<String>,
     pub running: bool,
     pub continuation: SessionContinuationView,
+    /// Why gwt did not bring it back when it was opened again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub not_resumed: Option<SessionNotResumedView>,
+}
+
+/// An agent that did not go on after gwt was opened again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SessionNotResumedView {
+    pub session_id: String,
+    pub reason: SessionNotResumedReason,
+    /// The reason as one plain sentence.
+    pub message: String,
+    /// When gwt decided it, RFC 3339.
+    pub at: String,
+}
+
+impl SessionNotResumedView {
+    pub fn now(session_id: &str, reason: SessionNotResumedReason) -> Self {
+        Self {
+            session_id: session_id.to_owned(),
+            reason,
+            message: reason.message().to_owned(),
+            at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_millis(),
+        }
+    }
+}
+
+/// Only reasons a person can do something about, or would ask for. Finished
+/// work and a pane that was closed on purpose have none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionNotResumedReason {
+    PlaceMissing,
+    InterruptedRepeatedly,
+    TooOld,
+    NoConversation,
+    /// Its earlier run has ended, so only a new conversation can go on.
+    NeedsNewConversation,
+    NewerAgent,
+    AutomaticStopped,
+    WaitsForPerson,
+    EarlierFailure,
+    /// The queue gave its place away.
+    PlaceInQueueLost,
+    Blocked,
+    RecordUnreadable,
+}
+
+impl SessionNotResumedReason {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::PlaceMissing => "The folder this agent worked in no longer exists.",
+            Self::InterruptedRepeatedly => {
+                crate::project_runtime::installation::INTERRUPTED_REPEATEDLY_DETAIL
+            }
+            Self::TooOld => "This agent had not worked for a long time.",
+            Self::NoConversation => {
+                "The tool recorded no conversation this agent could go back to."
+            }
+            Self::NeedsNewConversation => {
+                "The earlier run of this agent has ended, so only a new conversation can go on."
+            }
+            Self::NewerAgent => "A newer agent of the same task came back instead.",
+            Self::AutomaticStopped => "Automatic work was stopped for this task.",
+            Self::WaitsForPerson => "This task waits for your decision.",
+            Self::EarlierFailure => {
+                "An earlier start of this task failed, so it waits to be put back into the queue."
+            }
+            Self::PlaceInQueueLost => "This task had already left the queue place of this agent.",
+            Self::Blocked => "The work of this agent is marked as blocked.",
+            Self::RecordUnreadable => "The saved record of this agent could not be read.",
+        }
+    }
 }
 
 /// Whether text written here can go on from this Session.
@@ -91,6 +164,7 @@ impl SessionRecordView {
     pub fn new(
         session: &gwt_agent::Session,
         running: bool,
+        not_resumed: Option<SessionNotResumedView>,
         place_exists: impl FnOnce() -> bool,
     ) -> Self {
         use gwt_agent::AgentStatus;
@@ -122,6 +196,7 @@ impl SessionRecordView {
             }),
             running,
             continuation: SessionContinuationView::new(session, running, place_exists),
+            not_resumed: not_resumed.filter(|_| !running),
         }
     }
 }

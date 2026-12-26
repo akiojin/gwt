@@ -25,6 +25,8 @@ use std::{
     time::Instant,
 };
 
+use gwt::session_history::{SessionNotResumedReason, SessionNotResumedView};
+
 use super::continuation::ActiveOwnerLiveness;
 #[cfg(test)]
 use super::launch_config_from_persisted_session;
@@ -268,6 +270,44 @@ impl RestoreRefusal {
         }
     }
 
+    /// The reason a person is told, when there is something to tell. Finished
+    /// work, a closed pane and an agent that is back already need no word, and
+    /// a failed launch has its own detail.
+    fn told_reason(self) -> Option<SessionNotResumedReason> {
+        use SessionNotResumedReason as Reason;
+        Some(match self {
+            Self::WorktreeMissing => Reason::PlaceMissing,
+            Self::InterruptedRepeatedly => Reason::InterruptedRepeatedly,
+            Self::Stale => Reason::TooOld,
+            Self::NoResumeSession => Reason::NoConversation,
+            Self::FreshSessionRequired => Reason::NeedsNewConversation,
+            Self::DuplicateResumeSession | Self::DuplicateOwnerIssue => Reason::NewerAgent,
+            Self::TerminalFactsUnreadable(_) => Reason::RecordUnreadable,
+            Self::MonitorHold(cause) => match cause {
+                "monitor_stopped" => Reason::AutomaticStopped,
+                "needs_human" => Reason::WaitsForPerson,
+                "failure_hold" => Reason::EarlierFailure,
+                "execution_blocked" => Reason::Blocked,
+                _ => Reason::PlaceInQueueLost,
+            },
+            Self::IntakePruned
+            | Self::LaunchNotStarted
+            | Self::WindowClosed
+            | Self::WindowNotOpen
+            | Self::NotAutoResumeCandidate
+            | Self::LandedWorktree
+            | Self::EmptyLandedWorktree
+            | Self::DiagnosticWindow
+            | Self::WorktreeAlreadyRestoring
+            | Self::ClosedWorkDiagnostic
+            | Self::CompletedWork
+            | Self::AlreadyRunning
+            | Self::NoProjectTab
+            | Self::TabNotRestorable
+            | Self::TerminalWork(_) => return None,
+        })
+    }
+
     /// True for decisions taken about a window the user actually left open.
     ///
     /// The earlier filters walk every Session TOML this machine ever wrote
@@ -296,6 +336,8 @@ pub(crate) struct RestoreAdmissionLog {
     counts: std::collections::BTreeMap<String, usize>,
     suppressed: usize,
     started_at: Instant,
+    /// Refusals the screens have not been told yet.
+    told: Vec<SessionNotResumedView>,
 }
 
 impl Default for RestoreAdmissionLog {
@@ -304,6 +346,7 @@ impl Default for RestoreAdmissionLog {
             counts: std::collections::BTreeMap::new(),
             suppressed: 0,
             started_at: Instant::now(),
+            told: Vec::new(),
         }
     }
 }
@@ -339,6 +382,11 @@ impl RestoreAdmissionLog {
         }
         *self.counts.entry(reason).or_default() += 1;
         self.suppressed += 1;
+        self.told.extend(
+            refusal
+                .told_reason()
+                .map(|reason| SessionNotResumedView::now(session_id, reason)),
+        );
     }
 
     /// `reason=count` pairs, ordered, or `none` when nothing was suppressed.
@@ -1069,6 +1117,11 @@ impl AppRuntime {
                         );
                     }
                     admission.refuse(&session.id, refusal);
+                    // Every Session this computer ever saved passes here. Only
+                    // one whose window was still open is missed by anyone.
+                    if !startup_auto_resume_window_was_open(&session) {
+                        admission.told.retain(|view| view.session_id != session.id);
+                    }
                     continue;
                 }
             }
@@ -1125,6 +1178,8 @@ impl AppRuntime {
         // a worktree may disappear after preparation, and the PTY spawn that
         // actually restores a window completes asynchronously — so the counts
         // are only final once every prepared window has settled.
+        // No page is open yet; each one reads this with its first state.
+        self.keep_not_resumed(&mut admission);
         self.pending_startup_restore_log = Some(admission);
         self.report_refused_issue_seats(refused_seats);
     }
@@ -1620,8 +1675,9 @@ impl AppRuntime {
         scope: &'static str,
         previous_windows: &HashSet<String>,
         restored: usize,
-        admission: RestoreAdmissionLog,
-    ) {
+        mut admission: RestoreAdmissionLog,
+    ) -> Vec<OutboundEvent> {
+        let told = self.tell_not_resumed(&mut admission);
         let pending = self
             .restore_launch_windows
             .keys()
@@ -1639,19 +1695,52 @@ impl AppRuntime {
                 waiting_for_policy: false,
             });
         }
+        told
+    }
+
+    /// Keep what `admission` refused for the screens.
+    fn keep_not_resumed(&mut self, admission: &mut RestoreAdmissionLog) -> HashSet<String> {
+        let told = std::mem::take(&mut admission.told);
+        let sessions = told.iter().map(|view| view.session_id.clone()).collect();
+        self.not_resumed
+            .extend(told.into_iter().map(|view| (view.session_id.clone(), view)));
+        sessions
+    }
+
+    /// Keep what `admission` refused, and send it to the projects whose
+    /// windows it concerns.
+    fn tell_not_resumed(&mut self, admission: &mut RestoreAdmissionLog) -> Vec<OutboundEvent> {
+        let sessions = self.keep_not_resumed(admission);
+        if sessions.is_empty() {
+            return Vec::new();
+        }
+        self.project_contexts()
+            .into_iter()
+            .filter(|context| {
+                self.tab(&context.tab_id).is_some_and(|tab| {
+                    tab.workspace.persisted().windows.iter().any(|window| {
+                        window
+                            .session_id
+                            .as_ref()
+                            .is_some_and(|id| sessions.contains(id))
+                    })
+                })
+            })
+            .map(|context| self.workspace_state_broadcast(&context))
+            .collect()
     }
 
     pub(super) fn record_restore_window_outcome(
         &mut self,
         window_id: &str,
         outcome: Result<(), RestoreRefusal>,
-    ) {
+    ) -> Vec<OutboundEvent> {
         let Some(index) = self
             .pending_restore_summaries
             .iter()
             .position(|summary| summary.pending.contains(window_id))
         else {
-            return;
+            return Vec::new();
         };
         let summary = &mut self.pending_restore_summaries[index];
         summary.pending.remove(window_id);
@@ -1666,12 +1755,16 @@ impl AppRuntime {
                 summary.admission.refuse(session_id, reason);
             }
         }
+        let mut summary = self.pending_restore_summaries.remove(index);
+        let told = self.tell_not_resumed(&mut summary.admission);
         if summary.pending.is_empty() && !summary.waiting_for_policy {
-            let summary = self.pending_restore_summaries.remove(index);
             summary
                 .admission
                 .emit_summary(summary.scope, summary.restored);
+        } else {
+            self.pending_restore_summaries.insert(index, summary);
         }
+        told
     }
 
     pub(super) fn startup_auto_resume_ready_events(&mut self) -> Vec<OutboundEvent> {
@@ -1984,6 +2077,7 @@ impl AppRuntime {
             events.append(&mut spawned);
         }
         self.report_refused_issue_seats(refused_seats);
+        events.extend(self.tell_not_resumed(&mut summary.admission));
         if queued_sweep {
             summary.pending.extend(
                 self.restore_launch_windows
@@ -2088,9 +2182,12 @@ impl AppRuntime {
         // Preparation and surface readiness are asynchronous. Recheck the cwd
         // at the shared spawn boundary, including an explicit user restart.
         if !session.worktree_path.is_dir() {
-            RestoreAdmissionLog::default().refuse(&session.id, RestoreRefusal::WorktreeMissing);
-            return Vec::new();
+            let mut admission = RestoreAdmissionLog::default();
+            admission.refuse(&session.id, RestoreRefusal::WorktreeMissing);
+            return self.tell_not_resumed(&mut admission);
         }
+        // This is a new attempt, so the last answer no longer holds.
+        self.not_resumed.remove(&session.id);
         self.spawn_prepared_restored_agent_session(
             tab_id,
             session,
@@ -2509,12 +2606,12 @@ impl AppRuntime {
             }
         }
         self.report_refused_issue_seats(refused_seats);
-        self.defer_restore_summary(
+        events.extend(self.defer_restore_summary(
             "open project restore",
             &previous_windows,
             restored,
             admission,
-        );
+        ));
         events
     }
 

@@ -555,7 +555,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           active_tab_id: appState.active_tab_id,
           tabs: (appState.tabs || []).map(tab => ({ ...tab,
             // The project list names a tab before its windows arrive.
-            workspace: { loaded: Boolean(tab.workspace), windows: tab.workspace?.windows || [] },
+            workspace: { loaded: Boolean(tab.workspace), windows: tab.workspace?.windows || [],
+              // Agents still being started, and those that did not go on (task-sessions.js).
+              launches: tab.workspace?.launches || [], not_resumed: tab.workspace?.not_resumed || [] },
           })),
         };
         const runtimeStates = Object.fromEntries(windowRuntimeStateMap);

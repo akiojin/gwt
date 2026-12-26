@@ -1856,20 +1856,21 @@ fn regenerate_managed_hook_configs_for_targets(
                 format!("failed to regenerate Claude hook settings: {error}"),
             )
         });
+        let result = result.map(|write| crate::hook_ledger::settle(&[write]));
         settle_hook_config(worktree, ManagedAssetTarget::ClaudeCode, optional, result)?;
     }
     if targets.contains(&ManagedAssetTarget::Codex) {
         // The workspace-home copy of `.codex/hooks.json` resolves to the main
         // checkout for every linked worktree, so this one write is shared.
         let result = with_shared_repo_asset_lock(worktree, || {
-            generate_codex_hooks_for_mode(worktree, codex_hook_discovery_mode).map_err(
-                |error| {
+            let writes = generate_codex_hooks_for_mode(worktree, codex_hook_discovery_mode)
+                .map_err(|error| {
                     hook_config_error(
                         "codex",
                         format!("failed to regenerate Codex hook settings: {error}"),
                     )
-                },
-            )?;
+                })?;
+            crate::hook_ledger::settle(&writes);
             for path in gwt_skills::codex_hooks_paths_for_codex_discovery(
                 worktree,
                 CodexHookDiscoveryMode::Both,

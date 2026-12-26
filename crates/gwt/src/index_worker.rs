@@ -2726,8 +2726,12 @@ pub fn execute_claimed_project_index_refresh(claim: RefreshClaim) -> Result<Path
         return Err(message);
     };
     execute_claimed_refresh(claim, |intent| {
-        gwt_core::runtime::ensure_project_index_runtime()
-            .map_err(|error| format!("project index runtime ensure failed: {error}"))?;
+        gwt_core::runtime::ensure_project_index_runtime().map_err(|error| {
+            format!(
+                "project index runtime ensure failed: {}",
+                gwt_core::runtime::project_index_runtime_error_text(&error)
+            )
+        })?;
         execute_claimed_refresh_inner(intent, &project.project_root, &project.index_root)
     })
     .map(|()| project.project_root)

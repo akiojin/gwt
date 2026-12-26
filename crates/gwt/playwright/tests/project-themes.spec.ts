@@ -136,6 +136,8 @@ async function installThemesBackend(page: Page, themes: unknown[], options: { re
           }
           this.emit({ kind: "themes", request_id: message.request_id, view: view() });
         }
+        // The Project Manager took what the page told it.
+        if (message.kind === "home_pm_send") this.emit({ kind: "pane_send_result", ok: true, window_id: "tab-1::pm", error: null, request_id: message.request_id });
         if (message.kind === "delete_theme") {
           if (refuseDelete) {
             this.emit({ kind: "theme_error", request_id: message.request_id, message: refuseDelete });

@@ -114,7 +114,13 @@ test.describe("Machine settings", () => {
         },
         own_machines: ({ request_id, action, address }) => {
           if (action === "connect") Object.assign(computers, { address, last_success: "2026-12-25T01:20:00Z", waiting: 1,
-            computers: [{ name: "laptop-with-a-long-name.local", changed_at: "2026-12-25T01:10:00Z", requests: 3, work: 1 }],
+            computers: [{ name: "laptop-with-a-long-name.local", changed_at: "2026-12-25T01:10:00Z",
+              requests: [
+                { title: "Move the photos off the old laptop", goal: "Every photo is in one place, and the old laptop can be given away.", status: "in_progress", next: "Check that nothing is missing", change_waiting: false },
+                { title: "Order the desk", goal: "A desk that fits under the window.", status: "waiting", next: "The size of the room", change_waiting: true },
+                { title: "A-name-without-any-space-that-is-far-wider-than-a-phone-and-has-to-break-somewhere", goal: "", status: "completed", change_waiting: false },
+              ],
+              work: [{ issue: 412, title: "Sign-in fails after a restart", state: "working", doing: "Reading the log of the last start" }] }],
             unreadable: [{ machine: "m-2", reason: "The document was made by another version of gwt. Update gwt on both machines." }] });
           if (action === "turn_off") Object.assign(computers, { address: null, computers: [], unreadable: [], waiting: 0, last_success: null });
           return { kind: "own_machines", request_id, ...structuredClone(computers) };
@@ -350,6 +356,34 @@ test.describe("Machine settings", () => {
     await page.screenshot({ path: info.outputPath("settings-mark-chosen.png") });
   });
 
+  // issue-monitor-autonomous-mode FR-177.
+  test("how long gwt waits for a merge and how often it corrects are chosen for the project", async ({ page }, info) => {
+    await openSettingsTab(page.locator(".settings-root"), "issues");
+    const status = (merge_wait_minutes: number, fix_rounds: number) => page.evaluate(limits => (window as any).__settingsEmit({
+      kind: "issue_monitor_status", status: { enabled: true, autonomous_mode: false, active_count: 0, max_active_agents: 3,
+        delivery_limits: { ...limits, defaults: { merge_wait_minutes: 60, fix_rounds: 5 } } } }), { merge_wait_minutes, fix_rounds });
+    await status(60, 5);
+    const wait = page.getByRole("combobox", { name: "Wait for a merge", exact: true });
+    const rounds = page.getByRole("spinbutton", { name: "Corrections of one pull request", exact: true });
+    await expect(wait).toHaveValue("60");
+    for (const [width, height] of WIDTHS) {
+      await page.setViewportSize({ width, height });
+      await rounds.scrollIntoViewIfNeeded();
+      expect(await page.locator(".settings-body").evaluate(node => node.scrollWidth <= node.clientWidth), `fits at ${width}px`).toBe(true);
+      const shot = info.outputPath(`settings-delivery-limits-${width}.png`);
+      await page.screenshot({ path: shot });
+      await info.attach(`settings-delivery-limits-${width}`, { path: shot, contentType: "image/png" });
+    }
+    await wait.selectOption("1440");
+    await rounds.fill("2");
+    await rounds.press("Enter");
+    expect((await sent(page, "set_issue_monitor_delivery_limits")).map((message: any) => message.change))
+      .toEqual([{ merge_wait_minutes: 1440 }, { fix_rounds: 2 }]);
+    await status(1440, 2);
+    await expect(wait).toHaveValue("1440");
+    await expect(rounds).toHaveValue("2");
+  });
+
   // settings-and-profiles FR-039, FR-040.
   test("the PM tab lists every Project Manager and what they always follow", async ({ page }, info) => {
     await openSettingsTab(page, "pm");
@@ -526,9 +560,13 @@ test.describe("Machine settings", () => {
     await card.getByLabel("Repository address").fill(address);
     await connect.click();
     await expect(card.getByText(address)).toBeVisible();
+    await expect(card.getByText("Order the desk")).toBeHidden();
+    await card.getByText("Requests and work", { exact: true }).click();
+    await expect(card.getByText("Order the desk")).toBeVisible();
+    await expect(card.getByText("#412 Sign-in fails after a restart")).toBeVisible();
     for (const [width, height] of WIDTHS) {
       await page.setViewportSize({ width, height });
-      await card.getByText("A computer that cannot be read").scrollIntoViewIfNeeded();
+      await card.getByText("Requests and work", { exact: true }).scrollIntoViewIfNeeded();
       expect(await page.locator(".settings-body").evaluate(node => node.scrollWidth <= node.clientWidth),
         `the address does not push the card wider at ${width}px`).toBe(true);
       const shot = info.outputPath(`settings-own-computers-${width}.png`);

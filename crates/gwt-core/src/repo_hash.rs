@@ -452,18 +452,19 @@ impl SharedCandidate {
 /// configuration chain each time. A resolved path is kept while its inputs
 /// stand; judging that costs their metadata only.
 fn shared_repository_identity_candidate(repo_root: &Path) -> Option<RepoIdentityCandidate> {
-    static SHARED: std::sync::Mutex<Option<HashMap<PathBuf, SharedCandidate>>> =
+    static SHARED: std::sync::Mutex<Option<HashMap<PathBuf, std::sync::Arc<SharedCandidate>>>> =
         std::sync::Mutex::new(None);
     let lock = || {
         SHARED
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     };
-    if let Some(shared) = lock()
+    // Judged without the lock: the folder of one project may not answer, and
+    // the others must not wait for it (Issue #9051).
+    let known = lock()
         .as_ref()
-        .and_then(|shared| shared.get(repo_root))
-        .filter(|shared| shared.stands())
-    {
+        .and_then(|shared| shared.get(repo_root).cloned());
+    if let Some(shared) = known.filter(|shared| shared.stands()) {
         return shared.candidate.clone();
     }
     let (candidate, shared) = with_repo_identity_memo(|memo| {
@@ -495,7 +496,7 @@ fn shared_repository_identity_candidate(repo_root: &Path) -> Option<RepoIdentity
             if kept.len() >= SHARED_CANDIDATE_LIMIT && !kept.contains_key(repo_root) {
                 kept.clear();
             }
-            kept.insert(repo_root.to_path_buf(), shared);
+            kept.insert(repo_root.to_path_buf(), std::sync::Arc::new(shared));
         }
         None => {
             kept.remove(repo_root);
