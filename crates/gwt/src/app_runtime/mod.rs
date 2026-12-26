@@ -2644,6 +2644,9 @@ pub struct AppRuntime {
     pub(crate) scheduler_review_dispatch_windows: HashSet<String>,
     pub(crate) terminal_close_candidates:
         HashMap<String, terminal_convergence::TerminalCloseCandidate>,
+    /// The launch (Session and lifecycle generation) each window had while its
+    /// Issue was not stopped.
+    pub(crate) windows_seen_before_a_stop: HashMap<String, (String, Option<u64>)>,
     /// One background terminal-convergence scan at a time.
     pub(crate) terminal_convergence_scan_in_flight: bool,
     /// When a scan last looked for seats without work.
@@ -5791,6 +5794,7 @@ impl AppRuntime {
             decision_answer_sequence: 0,
             scheduler_review_dispatch_windows: HashSet::new(),
             terminal_close_candidates: HashMap::new(),
+            windows_seen_before_a_stop: HashMap::new(),
             terminal_convergence_scan_in_flight: false,
             idle_seats_checked_at: None,
             update_drain_scan_in_flight: false,

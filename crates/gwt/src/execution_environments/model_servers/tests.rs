@@ -306,6 +306,39 @@ fn a_file_of_a_newer_gwt_is_left_alone() {
     assert!(keys.saved.borrow().is_empty(), "no key without a row");
 }
 
+#[test]
+fn a_server_that_cannot_take_work_now_says_why_before_a_start() {
+    let home = tempfile::tempdir().expect("home");
+    let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+    let keys = Keys::default();
+    let (address, behaviour) = server(Behaviour {
+        key: Some(KEY),
+        ..open_server()
+    });
+    let saved = add(&keys, &new(&address, Some(KEY))).expect("with a key");
+    assert_eq!(not_answering(&saved, Some(KEY)), None);
+
+    let refused = not_answering(&saved, Some("another-key")).expect("refused");
+    assert!(refused.contains("refused this API key"), "{refused}");
+    behaviour.lock().unwrap().models = vec!["large"];
+    assert_eq!(
+        not_answering(&saved, Some(KEY)),
+        Some(NotReady::ModelGone.to_string())
+    );
+
+    let free = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let gone = format!("http://{}", free.local_addr().expect("address"));
+    drop(free);
+    let stopped = ModelServer {
+        address: gone,
+        name: "Desk".into(),
+        ..saved
+    };
+    let reason = not_answering(&stopped, Some(KEY)).expect("stopped");
+    assert!(reason.contains("Desk does not answer"), "{reason}");
+    assert!(!reason.contains(KEY));
+}
+
 /// tools-and-accounts FR-034, runtime-environment-model FR-035 to FR-039.
 #[test]
 fn a_key_of_another_company_is_added_without_an_address() {
@@ -358,6 +391,7 @@ fn a_key_of_another_company_is_added_without_an_address() {
     behaviour.lock().unwrap().models = vec!["glm-6"];
     let gone = refresh(&keys, &added.id).expect("refresh");
     assert_eq!(gone.not_ready(), Some(NotReady::ModelGoneAtCompany));
+    assert_eq!(not_answering(&gone, Some(KEY)), None, "not one to start");
 
     let mut config = gwt_agent::AgentLaunchBuilder::new(AgentId::Codex).build();
     let before = config.args.clone();

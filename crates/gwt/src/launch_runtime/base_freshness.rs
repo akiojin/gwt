@@ -315,6 +315,41 @@ mod tests {
         .unwrap();
     }
 
+    /// The folder of a worktree on a drive that is not connected is gone too.
+    #[test]
+    fn a_launch_drops_only_the_entry_of_its_own_branch() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(temp.path().join("home"));
+        let (repo, worktree) = stale_worktree(temp.path());
+        let drive = temp.path().join("drive");
+        run_git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "work/elsewhere",
+                drive.join("other").to_str().unwrap(),
+                "origin/develop",
+            ],
+        );
+        fs::rename(&drive, temp.path().join("unplugged")).unwrap();
+        fs::remove_dir_all(&worktree).unwrap();
+
+        let mut started = None;
+        resolve_launch_worktree_request(
+            &repo,
+            Some(BRANCH),
+            &mut None,
+            &mut started,
+            &mut HashMap::new(),
+        )
+        .unwrap();
+        assert!(started.unwrap().join("README.md").exists());
+        fs::rename(temp.path().join("unplugged"), &drive).unwrap();
+        run_git(&drive.join("other"), &["status"]);
+    }
+
     fn report(worktree: &Path) -> String {
         let snapshot = crate::board_provider::load_snapshot(worktree).unwrap();
         let entry = snapshot
