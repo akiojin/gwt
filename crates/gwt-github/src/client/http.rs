@@ -3826,19 +3826,23 @@ const THEME_LISTING_MAX_PAGES: usize = 10;
 const MAX_EVENT_PAGES: usize = 500;
 
 const LIST_THEMES_QUERY: &str = r#"
-query($owner:String!,$repo:String!,$after:String){
+query($owner:String!,$repo:String!,$after:String,$label:String!,$ended:Boolean!){
   rateLimit{cost remaining resetAt nodeCount}
   repository(owner:$owner, name:$repo){
     issues(states:OPEN, first:100, after:$after, orderBy:{field:UPDATED_AT,direction:DESC}){
-      nodes{
-        number title body url
-        labels(first:20){ nodes{ name } }
-        subIssuesSummary{ total completed }
-        subIssues(first:100){ nodes{ number title state url repository{ nameWithOwner } } }
-      }
+      nodes{ ...theme }
       pageInfo{ hasNextPage endCursor }
     }
+    ended: issues(states:CLOSED, labels:[$label], first:20, orderBy:{field:UPDATED_AT,direction:DESC}) @include(if:$ended){
+      nodes{ ...theme }
+    }
   }
+}
+fragment theme on Issue{
+  number title body url
+  labels(first:20){ nodes{ name } }
+  subIssuesSummary{ total completed }
+  subIssues(first:100){ nodes{ number title state url repository{ nameWithOwner } } }
 }
 "#;
 
@@ -4320,12 +4324,26 @@ impl<T: HttpTransport> IssueClient for HttpIssueClient<T> {
         for _ in 0..THEME_LISTING_MAX_PAGES {
             let value = self.graphql(
                 LIST_THEMES_QUERY,
-                json!({ "owner": self.owner, "repo": self.repo, "after": after }),
+                json!({
+                    "owner": self.owner,
+                    "repo": self.repo,
+                    "after": after,
+                    "label": super::THEME_LABEL,
+                    // The closed ones come with the first page only.
+                    "ended": after.is_null(),
+                }),
             )?;
+            let themes = |issues: &Value| -> Vec<ThemeIssue> {
+                let nodes = issues["nodes"].as_array().into_iter().flatten();
+                nodes
+                    .filter_map(|node| parse_theme_issue(node, &repository))
+                    .collect()
+            };
             let issues = &value["data"]["repository"]["issues"];
-            for node in issues["nodes"].as_array().into_iter().flatten() {
-                listing.themes.extend(parse_theme_issue(node, &repository));
-            }
+            listing.themes.extend(themes(issues));
+            listing
+                .ended
+                .extend(themes(&value["data"]["repository"]["ended"]));
             if issues["pageInfo"]["hasNextPage"].as_bool() != Some(true) {
                 return Ok(listing);
             }

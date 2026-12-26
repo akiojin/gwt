@@ -585,19 +585,23 @@ impl Default for FakeIssueClient {
 
 /// The seeded themes, then the stored Issues that are themes, each with the
 /// issues put under it through the client.
-fn listed_themes(state: &FakeState) -> Vec<ThemeIssue> {
+/// The themes in one state: the seeded ones, which count as open until their
+/// Issue is closed, and the stored Issues that are themes. A seeded theme whose
+/// Issue is stored shows that Issue's body.
+fn listed_themes(state: &FakeState, wanted: IssueState) -> Vec<ThemeIssue> {
     let url = |number: IssueNumber| format!("https://github.com/example/repo/issues/{}", number.0);
     let mut stored: Vec<_> = state
         .issues
         .values()
         .filter(|issue| {
-            issue.state == IssueState::Open
+            issue.state == wanted
                 && !state
                     .themes
                     .iter()
                     .any(|theme| theme.number == issue.number)
                 && (issue.labels.iter().any(|label| label == THEME_LABEL)
-                    || state.parents.values().any(|parent| *parent == issue.number))
+                    || (wanted == IssueState::Open
+                        && state.parents.values().any(|parent| *parent == issue.number)))
         })
         .map(|issue| ThemeIssue {
             number: issue.number,
@@ -610,7 +614,26 @@ fn listed_themes(state: &FakeState) -> Vec<ThemeIssue> {
         })
         .collect();
     stored.sort_by_key(|theme| theme.number);
-    let mut themes = state.themes.clone();
+    let mut themes: Vec<_> = state
+        .themes
+        .iter()
+        .filter(|theme| {
+            let issue = state.issues.get(&theme.number);
+            issue.map_or(IssueState::Open, |issue| issue.state) == wanted
+                && (wanted == IssueState::Open
+                    || issue
+                        .is_some_and(|issue| issue.labels.iter().any(|label| label == THEME_LABEL)))
+        })
+        .cloned()
+        .map(|mut theme| {
+            if let Some(issue) = state.issues.get(&theme.number) {
+                if !issue.body.is_empty() {
+                    theme.body = issue.body.clone();
+                }
+            }
+            theme
+        })
+        .collect();
     themes.append(&mut stored);
     let mut placed: Vec<_> = state.parents.iter().collect();
     placed.sort();
@@ -979,7 +1002,8 @@ impl IssueClient for FakeIssueClient {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.record(&mut state, "list_themes", "*");
         Ok(ThemeListing {
-            themes: listed_themes(&state),
+            themes: listed_themes(&state, IssueState::Open),
+            ended: listed_themes(&state, IssueState::Closed),
             truncated: false,
         })
     }
@@ -999,7 +1023,7 @@ impl IssueClient for FakeIssueClient {
             number,
             state: issue.map_or(IssueState::Open, |issue| issue.state),
             theme_label: issue.is_some_and(|issue| issue.labels.iter().any(|l| l == THEME_LABEL)),
-            sub_issues_total: listed_themes(&state)
+            sub_issues_total: listed_themes(&state, IssueState::Open)
                 .iter()
                 .find(|theme| theme.number == number)
                 .map_or(0, |theme| theme.sub_issues_total),

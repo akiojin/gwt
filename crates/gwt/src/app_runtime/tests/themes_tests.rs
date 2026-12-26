@@ -91,7 +91,13 @@ fn themes_reply(fixture: &mut ThemesFixture, event: serde_json::Value) -> serde_
         .filter(|event| event.target == DispatchTarget::Client("themes".into()))
         .map(|event| serde_json::to_value(&event.event).unwrap())
         .filter(|value| {
-            ["themes", "theme_error", "finished_work"].contains(&value["kind"].as_str().unwrap())
+            [
+                "themes",
+                "theme_error",
+                "finished_work",
+                "follow_up_task_result",
+            ]
+            .contains(&value["kind"].as_str().unwrap())
         })
         .collect();
     assert_eq!(replies.len(), 1, "one reply to the requesting client");
@@ -128,6 +134,48 @@ fn themes_screen_reads_themes_and_what_was_completed_today() {
     assert_eq!(themes[0]["issues_total"], 2);
     assert_eq!(themes[0]["issues_completed"], 1);
     assert_eq!(themes[0]["issues"][1]["state"], "closed");
+}
+
+// SPEC gui/theme-management FR-019 to FR-022: a change answers with the themes
+// as they are then, and a refusal with its reason.
+#[test]
+fn a_theme_is_described_stopped_and_started_again_from_the_screen() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut fixture = themes_fixture(temp.path(), true);
+    fixture.client.seed(sample_issue_snapshot(
+        7,
+        "Theme 7",
+        &["gwt-theme"],
+        "What the theme is for.",
+        "2026-04-20T00:00:00Z",
+    ));
+    let mut change = |change: serde_json::Value| {
+        let mut event = serde_json::json!({"kind": "change_theme", "number": 7, "request_id": 5});
+        for (key, value) in change.as_object().unwrap() {
+            event[key] = value.clone();
+        }
+        themes_reply(&mut fixture, event)
+    };
+
+    let reply = change(serde_json::json!({"change": "describe",
+        "words": {"purpose": "New words.", "done_when": ["It works"]},
+        "previous": {"purpose": "What the theme is for.", "done_when": []}}));
+    assert_eq!(reply["request_id"], 5);
+    assert_eq!(reply["view"]["themes"][0]["purpose"], "New words.");
+    assert_eq!(reply["view"]["themes"][0]["done_when"][0], "It works");
+
+    let reply = change(serde_json::json!({"change": "stop"}));
+    assert_eq!(reply["view"]["themes"], serde_json::json!([]));
+    assert_eq!(reply["view"]["ended"][0]["state"]["kind"], "stopped");
+
+    let reply = change(serde_json::json!({"change": "unfinished", "why": "Not yet"}));
+    assert_eq!(reply["kind"], "theme_error");
+    assert_eq!(reply["message"], "Theme #7 is not finished.");
+
+    let reply = change(serde_json::json!({"change": "restart"}));
+    assert_eq!(reply["view"]["themes"][0]["number"], 7);
+    assert_eq!(reply["view"]["ended"], serde_json::json!([]));
 }
 
 // issue-window-sole-work-surface FR-065: the records are read when asked, off
@@ -247,4 +295,38 @@ fn themes_screen_says_why_a_project_without_github_has_no_themes() {
     assert_eq!(reply["kind"], "theme_error");
     assert_eq!(reply["request_id"], 6);
     assert!(!reply["message"].as_str().unwrap().is_empty());
+}
+
+// task-conversation-screen FR-027, AC-024: GitHub is written off the event
+// loop and the screen that asked learns the new task's number.
+#[test]
+fn a_follow_up_of_a_finished_task_answers_with_the_new_task() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut fixture = themes_fixture(temp.path(), true);
+    let finished = fixture
+        .client
+        .create_issue("Work", "body", &[])
+        .unwrap()
+        .number;
+    let request = serde_json::json!({
+        "kind": "add_follow_up_task", "request_id": 4,
+        "issue_number": finished.0, "text": "Fix the print view. No hurry."
+    });
+    let refused = themes_reply(&mut fixture, request.clone());
+    assert!(refused.get("created").is_none());
+    assert!(refused["message"]
+        .as_str()
+        .unwrap()
+        .contains("not finished"));
+
+    fixture
+        .client
+        .set_state(finished, IssueState::Closed, None)
+        .unwrap();
+    let made = themes_reply(&mut fixture, request);
+    assert_eq!(made["issue_number"], finished.0);
+    assert_eq!(made["title"], "Fix the print view");
+    assert!(made.get("message").is_none(), "{made}");
+    assert_ne!(made["created"], finished.0);
 }

@@ -933,6 +933,7 @@ mod tests {
         let create = || crate::themes::ThemeDecision::Create {
             title: "Search in the log screen".into(),
             summary: "Add search to the log screen.".into(),
+            done_when: Vec::new(),
         };
 
         // The theme gate holds Stop once, independent of the Q&A report.
