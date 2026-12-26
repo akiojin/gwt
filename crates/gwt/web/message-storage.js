@@ -9,10 +9,18 @@ const NOT_SHARED = { enabled: false, category: "General", unsent: 0, refused: 0,
 
 // - send(message): forward a frontend event over the WebSocket bridge.
 // - projectRoot(): the open project's folder, or "" when there is none.
-export function createMessageStorage({ send, projectRoot }) {
+// - onSharingChanged(): sharing was switched on or off.
+export function createMessageStorage({ send, projectRoot, onSharingChanged = () => {} }) {
   const store = createUiStateStore({});
   // The project whose answer is still awaited.
   let awaited = null;
+
+  let known = {};
+  store.subscribe(state => state, state => {
+    const changed = Object.keys(state).some(root => known[root] && known[root].sharing.enabled !== state[root].sharing.enabled);
+    known = state;
+    if (changed) onSharingChanged();
+  });
 
   // The answer to every request of this page: `project_board_config`.
   function applyProjectMessagesConfig(event) {

@@ -3797,7 +3797,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         requestAnimationFrame(refreshVisibleKnowledgeWindows));
 
       const { receive: applyProjectMessagesConfig, mount: mountMessageStorage, connected: messageStorageConnected } = createMessageStorage({ send,
-        projectRoot: () => activeProjectTab()?.project_root || "" });
+        projectRoot: () => activeProjectTab()?.project_root || "", onSharingChanged: () => teamSettings.askSharing() });
       const {
         logStateMap,
         ensureLogState,
