@@ -8232,7 +8232,8 @@ impl AppRuntime {
                 }
                 if prefs.advance_effect_authority_epoch().is_none() {
                     return Err(
-                        "Failed to save the scheduler settings: authority epoch overflow".to_string()
+                        "Failed to save the scheduler settings: authority epoch overflow"
+                            .to_string(),
                     );
                 }
                 if let Some(profiles) = sets.as_ref() {
@@ -8263,7 +8264,8 @@ impl AppRuntime {
                 return vec![self.launch_wizard_state_outbound(&context)];
             }
             Err(error) => {
-                session.wizard.error = Some(format!("Failed to save the scheduler settings: {error}"));
+                session.wizard.error =
+                    Some(format!("Failed to save the scheduler settings: {error}"));
                 self.store_launch_wizard(session);
                 return vec![self.launch_wizard_state_outbound(&context)];
             }
