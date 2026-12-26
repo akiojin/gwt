@@ -247,7 +247,7 @@ function issueWaitReason({ entry, state, status, counts, at = value => value }) 
     const { provider, reset_at: until } = status?.quota_hold ?? {};
     return project(`The AI tool's limit is reached. The queue goes on ${until ? at(until) : "when it resets"}.${freeResetHint({ provider, until })}`);
   }
-  if (state === "settings_required") return project("The agent settings are not saved yet. Save them in Settings, and the queue goes on.");
+  if (state === "settings_required") return project("No account on this computer can work on tasks yet. Add one in Tools and accounts, then turn this off and on again.");
   if (state === "error") return project("The last check of the queue failed. gwt tries again by itself.");
   if (entry?.monitor_state === "not_ready") {
     return { scope: "issue", text: startWaitLabel(startWaitsOf(entry)[0]) || String(entry.exclusion_reason || entry.error_message || "").trim()
@@ -951,7 +951,7 @@ export function createKnowledgeKanbanSurface({
           "monitor:agent_failed": "The launched agent did not complete this issue successfully.",
           "monitor:blocked_by_claim": "Another agent holds the execution claim, so the scheduler will not start the same work twice.",
           "monitor:skipped": "The scheduler skipped this task during its scan.",
-          "monitor:needs_human": "This issue needs a human decision before automatic work can continue.",
+          "monitor:needs_human": "This issue needs a human decision before the work can go on.",
           "monitor:held": "The PM deliberately stopped this issue. It stays held until an explicit recovery decision.",
           "agent:running": "The agent is working on this issue.",
           "agent:starting": "The agent session is starting.",
@@ -1084,17 +1084,6 @@ export function createKnowledgeKanbanSurface({
       const knowledgeAutoRefreshModel = createUiStateStore({ revision: 0 });
       const knowledgeCompletionViewModel = createUiStateStore({ windowId: null });
 
-
-      function schedulerSettingsSourceLabel(source) {
-        switch (source) {
-          case "saved":
-            return "Saved";
-          case "last_settings":
-            return "Last settings";
-          default:
-            return "Missing saved profile";
-        }
-      }
 
       // Issue #4366 AC-6b: what launches actually use while a provider hold
       // diverts them. Rendered on its own line so the saved settings above it
@@ -3504,12 +3493,10 @@ export function createKnowledgeKanbanSurface({
         return {
           running, queued, doneToday: completedToday,
           held: Boolean(held),
-          note: runNote({ state: statusObserved ? projectAutonomyState(autonomy).state : "unknown", agents: autonomy?.active_agents, queued, held }),
+          note: runNote({ state: statusObserved ? projectAutonomyState(autonomy).state : "unknown", agents: autonomy?.active_agents, queued, held, tasksOn: autonomy?.monitor_enabled === true }),
           waits: statusObserved ? decisionWaitsView(status.decision_waits, pmKind) : null,
-          setup: status.enabled === false && counts.active === 0 && ["default", "last_settings"].includes(status.launch_profile_source)
-            ? "No agent settings are saved yet. Save them in Settings, then turn this on." : "",
           limit: counts.maxActive ? `Up to ${counts.maxActive} at once` : "Settings",
-          limitTitle: [`Agent settings ${schedulerSettingsSourceLabel(status.launch_profile_source)}: ${status.launch_profile_summary || "configure before auto start"}`,
+          limitTitle: [status.launch_profile_source === "saved" ? `Agent settings Saved: ${status.launch_profile_summary}` : "Tasks start with your accounts, in the order of Tools and accounts.",
             schedulerEffectiveLaunchText(status.effective_launch_profile)].filter(Boolean).join("\n"),
           capacity: capacity && { attention: capacity.attention, label: capacity.badge },
           failure: diagnostics ? "Details of the failure" : "",

@@ -173,6 +173,7 @@ test.describe("Machine settings", () => {
           { id: "claude", state: "ready" },
           { id: "github", state: "missing", reason: "permission_needed", account: "octo", missing: ["workflow"] },
           { id: "git", state: "ready", account: "Aoi", email: "aoi@example.test" },
+          { id: "python", state: "missing", reason: "not_installed", versions: "Python 3.10 to 3.14", install_command: "brew install python@3.13" },
         ] }),
         get_notification_settings: () => ({ kind: "notification_settings", settings: notifications, error: null }),
         update_notification_settings: ({ settings }) => {

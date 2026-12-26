@@ -67,13 +67,13 @@ export function projectOperationStatus(pm, paused, monitor, execution) {
   const auto = monitorPresentation(monitor ?? {});
   const effective = execution?.effective_state;
   let { state, label } = auto;
-  let patrol = "Autonomous loop active";
+  let patrol = "Patrol active";
   if (paused || effective === "stopped" || effective === "stopping") {
     state = effective === "stopping" ? "project_stopping" : "project_stopped";
     label = effective === "stopping" ? "Project stopping" : "Project stopped";
-    patrol = "Autonomous loop stopped with the project";
+    patrol = "Patrol stopped with the project";
   } else if (monitor?.enabled === false || monitor?.state === "disabled") {
-    patrol = "Scheduler stopped";
+    patrol = "Run automatically is off";
   } else if (pm.kind === "starting") {
     state = "pm_starting";
     label = "PM starting";
@@ -95,9 +95,9 @@ export function projectOperationStatus(pm, paused, monitor, execution) {
     } else if (monitor?.enabled !== true) {
       state = "unknown";
       label = "Unknown";
-      patrol = "Scheduler status unavailable";
+      patrol = "Run automatically: unknown";
     } else if (auto.state === "error" || auto.state === "auth_required" || auto.state === "quota_hold") {
-      patrol = `Scheduler: ${auto.label}`;
+      patrol = `Run automatically: ${auto.label}`;
     }
   }
   if (pm.kind !== "running") patrol = "";
@@ -122,7 +122,7 @@ const text = (value) => (typeof value === "string" ? value : "");
 
 // SPEC 5016 AC-HS1: the one derived state for operator attention. Agent
 // counts come from the server aggregate; the waiting queue, the combined
-// judgment-waiting value and the Auto-run status come from the Issues model;
+// judgment-waiting value and the "Run automatically" status come from the Issues model;
 // stuck work and its reasons come from the Work projection. The status strip,
 // the tab title and the Works heading read only this value.
 function deriveOperatorSummary({ aggregate = {}, monitor = null, projectStatus, stuck = "" } = {}) {

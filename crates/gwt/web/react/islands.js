@@ -159,13 +159,13 @@ function projectOperationStatus(pm, paused, monitor, execution) {
   const auto = monitorPresentation(monitor ?? {});
   const effective = execution?.effective_state;
   let { state, label } = auto;
-  let patrol = "Autonomous loop active";
+  let patrol = "Patrol active";
   if (paused || effective === "stopped" || effective === "stopping") {
     state = effective === "stopping" ? "project_stopping" : "project_stopped";
     label = effective === "stopping" ? "Project stopping" : "Project stopped";
-    patrol = "Autonomous loop stopped with the project";
+    patrol = "Patrol stopped with the project";
   } else if (monitor?.enabled === false || monitor?.state === "disabled") {
-    patrol = "Scheduler stopped";
+    patrol = "Run automatically is off";
   } else if (pm.kind === "starting") {
     state = "pm_starting";
     label = "PM starting";
@@ -187,9 +187,9 @@ function projectOperationStatus(pm, paused, monitor, execution) {
     } else if (monitor?.enabled !== true) {
       state = "unknown";
       label = "Unknown";
-      patrol = "Scheduler status unavailable";
+      patrol = "Run automatically: unknown";
     } else if (auto.state === "error" || auto.state === "auth_required" || auto.state === "quota_hold") {
-      patrol = `Scheduler: ${auto.label}`;
+      patrol = `Run automatically: ${auto.label}`;
     }
   }
   if (pm.kind !== "running") patrol = "";
@@ -368,6 +368,21 @@ function createProjectPageMetadata({
     acknowledge();
   });
   return { setProjectName, setPicture, update, resetConnection, reportAttention, summary, applyMonitor, applyStuck };
+}
+});
+
+define("../web/setup-python.js", (module, require) => {
+var setup_python_exports = {};
+__export(setup_python_exports, {
+  pythonText: () => pythonText
+});
+module.exports = __toCommonJS(setup_python_exports);
+function pythonText({ versions, found = [], install_command: command = "" }) {
+  return {
+    command,
+    needs: `Needs ${versions}.${found.length ? ` Found, but not usable: ${found.join("; ")}.` : ""}`,
+    next: command ? "To install it, run this in a terminal, then press Check again." : "Install one of them with your system's package manager, then press Check again."
+  };
 }
 });
 
@@ -5008,7 +5023,7 @@ const COPY = {
   send: "Send this report",
   sending: "Sending…",
   automaticTitle: "Automatic reports",
-  automaticState: (on) => on == null ? "gwt could not read whether Autonomous is on in this project." : on ? "Autonomous is on in this project now." : "Autonomous is off in this project now.",
+  automaticState: (on) => on == null ? 'gwt could not read whether "Work without asking" is on in this project.' : on ? '"Work without asking" is on in this project now.' : '"Work without asking" is off in this project now.',
   loading: "Loading reports…",
   none: "No reports yet.",
   author: { user: "You", agent: "Agent", automatic: "Automatic" },
@@ -5142,7 +5157,7 @@ function History({ state, actions }) {
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "bug-report__automatic", "aria-labelledby": "bug-report-automatic", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { id: "bug-report-automatic", children: COPY.automaticTitle }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "bug-report__meta", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { children: "Autonomous." }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", { children: "Work without asking." }),
         " ",
         state.note
       ] }),
@@ -8168,6 +8183,7 @@ function InitialSetup({ store, actions }) {
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "gwt-initial__list", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_ProjectsFolder.ProjectsFolder, { ...actions.folder, place: "setup" }) })
       ] }) : null,
       view.tools ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Checks, { part: "tools", group: view.tools, view, actions }) : null,
+      view.optional ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Checks, { part: "optional", group: view.optional, view, actions }) : null,
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-initial__go", children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { "data-setup-about": true, children: view.about }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-initial__nav", children: [
@@ -12454,7 +12470,8 @@ var import_ProjectExecutionStatus = require("src/surfaces/ProjectExecutionStatus
 const COPY = {
   unknown: "Unknown",
   running: "Running",
-  partial: "Partly running",
+  pmOnly: "Only the PM runs",
+  tasksOnly: "Running without the PM",
   stopped: "Stopped",
   stopPending: (agents) => `Stop pending · ${agents} ${agents === 1 ? "agent" : "agents"} finishing`,
   stop: "Stop…",
@@ -12464,8 +12481,8 @@ const COPY = {
   dialogBody: "New assignments and the Project Manager patrol stop now. Agents that are already working finish their current work first (Stop pending), then the project is Stopped. Until then, Keep running takes the stop back.",
   cancel: "Cancel",
   confirm: "Stop project",
-  noticeTitle: "Start automatic work?",
-  noticeBody: "From this start on, agents in this project work through the queued issues without asking you first. A task starts only while GitHub protects the base branch with at least one required check, and a pull request merges only when those checks allow it. When gwt itself has a problem, it files a short report in gwt's public GitHub repository without asking, and leaves out any text that you or an agent wrote. You can turn this off with Autonomous in Settings, under Issues. gwt tells you this once per project.",
+  noticeTitle: "Run automatically?",
+  noticeBody: `From this start on, agents in this project work through the queued issues without asking you first. A task starts only while GitHub protects the base branch with at least one required check, and a pull request merges only when those checks allow it. When gwt itself has a problem, it files a short report in gwt's public GitHub repository without asking, and leaves out any text that you or an agent wrote. To have them ask you again, turn off "Work without asking" in Project settings. gwt tells you this once per project.`,
   noticeConfirm: "Start"
 };
 function projectAutonomyState(autonomy) {
@@ -12473,7 +12490,7 @@ function projectAutonomyState(autonomy) {
     return { state: "unknown", label: COPY.unknown };
   }
   if (autonomy.monitor_enabled && !autonomy.pm_paused) return { state: "running", label: COPY.running };
-  if (autonomy.monitor_enabled || !autonomy.pm_paused) return { state: "partial", label: COPY.partial };
+  if (autonomy.monitor_enabled || !autonomy.pm_paused) return { state: "partial", label: autonomy.monitor_enabled ? COPY.tasksOnly : COPY.pmOnly };
   const agents = Number.isSafeInteger(autonomy.active_agents) ? autonomy.active_agents : 0;
   if (agents > 0) return { state: "stop_pending", label: COPY.stopPending(agents) };
   return { state: "stopped", label: COPY.stopped };
@@ -12483,7 +12500,7 @@ function KeepRunning({ autonomy, onSetRunning }) {
   if (projectAutonomyState(autonomy).state !== "stop_pending") return null;
   return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "task-link", "data-action": "keep-running", onClick: () => onSetRunning?.(true), children: COPY.resume });
 }
-function ProjectAutonomy({ autonomy, projectTitle = "", onSetRunning, switchLabel = "", execution = null }) {
+function ProjectAutonomy({ autonomy, projectTitle = "", onSetRunning, switchLabel = "", showState = false, execution = null }) {
   const view = projectAutonomyState(autonomy);
   const rootRef = (0, import_react.useRef)(null);
   const actionRef = (0, import_react.useRef)(null);
@@ -12573,6 +12590,10 @@ function ProjectAutonomy({ autonomy, projectTitle = "", onSetRunning, switchLabe
   const overdueWork = details.length > 0 && `Overdue · ${details.join(", ")}`;
   const control = /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "project-autonomy", ref: rootRef, "data-state": view.state, children: [
     switchLabel ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+      showState && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "project-autonomy__state", role: "status", "data-project-autonomy-state": true, "data-state": view.state, children: view.label }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(KeepRunning, { autonomy, onSetRunning })
+      ] }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
         "button",
         {
@@ -15670,6 +15691,7 @@ var import_SettingsRow = require("src/components/SettingsRow.jsx");
 var import_focus = require("src/hosts/focus.js");
 var import_MountPoint = require("src/hosts/MountPoint.jsx");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
+var import_setup_python = require("../web/setup-python.js");
 var import_settings_texts = require("src/surfaces/settings-texts.js");
 const selectState = (state) => state;
 const FRAME = { frame: true };
@@ -15825,7 +15847,8 @@ function SetupChecks({ store, actions }) {
   const read = (check) => pending && !checks ? { text: "Checking…" } : (0, import_settings_texts.setupCheckText)(check);
   const find = (id) => checks?.find((check) => check.id === id);
   const github = read(find("github"));
-  const tools = checks?.filter((check) => check.id !== "github" && check.id !== "git") || [];
+  const tools = checks?.filter((check) => !["github", "git", "python"].includes(check.id)) || [];
+  const python = find("python") && (0, import_setup_python.pythonText)(find("python"));
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "settings-card", "data-setup-checks": true, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_SettingsRow.SettingsRow, { title: "GitHub", details: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { "data-setup-part": "github", className: `settings-help${github.attention ? " settings-row-attention" : ""}`, children: github.text }),
@@ -15836,6 +15859,15 @@ function SetupChecks({ store, actions }) {
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(GitIdentity, { git: find("git"), found: read(find("git")), pending, error, onSave: actions.checkSetup }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Agent tools", details: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { "data-setup-part": "tools", children: tools.length ? tools.map((check) => (0, import_settings_texts.setupCheckText)(check).text).join(" · ") : read(null).text }), children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsButton, { "data-action": "manage-agent-tools", onClick: actions.manageTools, children: "Manage tools" }) }),
+    python ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Python", details: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_SettingsRow.Help, { "data-setup-part": "python", className: "settings-help settings-row-attention", children: [
+        "Only searching needs it. ",
+        python.needs,
+        " ",
+        python.next
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { className: "settings-value", "data-setup-part": "python-command", hidden: !python.command, children: python.command })
+    ] }), children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsButton, { "data-setup-part": "python-terminal", hidden: !python.command, onClick: actions.openTerminal, children: "Open a terminal" }) }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "settings-status settings-card-error", "data-setup-part": "error", role: "alert", children: error })
   ] });
 }
@@ -15857,7 +15889,7 @@ function SettingsGeneral({ id, active, project, theme, setupSteps, stores, actio
         import_SettingsRow.SettingsRow,
         {
           title: "Auto-apply updates",
-          help: "Applies across all projects when at least one open project has Autonomous enabled. Updates wait until agents finish.",
+          help: "Applies across all projects when at least one open project works without asking. Updates wait until agents finish.",
           details: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { "data-update-settings-status": true, role: "status", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(UpdateState, { store: stores.update, projectRoot: project.root, onOpenLog: actions.openUpdateLog }) }),
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)(UpdateCheck, { store: stores.updateCheck })
@@ -16377,18 +16409,18 @@ function HowWorkRuns({ project, state, pmPaused, reportsNote, actions, mounts })
     project.root ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: "Open a project first." }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { className: "settings-card-title", children: "How work runs" }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("fieldset", { className: "settings-card settings-project-work", "aria-label": "How work runs", disabled: !status, children: [
-      mounts.autonomy ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Project", help: "Stopping starts nothing new. Agents already working finish first.", stacked: true, "data-settings-launch-action": "project-autonomy", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_MountPoint.DrawnBy, { className: "react-island", start: mounts.autonomy, value: autonomy, ...(0, import_explained.explainedProps)(PROJECT) }) }) : null,
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Autonomous", help: "Eligible issues start without waiting for your approval.", "data-settings-launch-action": "monitor-autonomous", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+      mounts.autonomy ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Run automatically", help: "Tasks start in the PM's order as places open. Turned off, nothing new starts, and agents already working finish first.", "data-settings-launch-action": "project-autonomy", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_MountPoint.DrawnBy, { className: "react-island", start: mounts.autonomy, value: autonomy, ...(0, import_explained.explainedProps)(PROJECT) }) }) : null,
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Work without asking", help: "Agents go on without waiting for your approval.", "data-settings-launch-action": "monitor-autonomous", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
         import_SettingsControls.SettingsSwitch,
         {
           "data-action": "monitor-autonomous",
-          "aria-label": "Autonomous",
+          "aria-label": "Work without asking",
           disabled: !status,
           checked: status?.autonomous_mode === true,
           onSwitch: actions.setAutonomous,
           ...(0, import_explained.explainedProps)({
             key: "settings-monitor-autonomous",
-            text: `Allow eligible issues to run without waiting for human approval. ${reportsNote} Sending needs a GitHub token in GH_TOKEN or GITHUB_TOKEN; GitHub CLI sign-in alone keeps the reports unsent. This is separate from Auto capacity.`
+            text: `Agents start eligible tasks and go on without waiting for your approval. ${reportsNote} Sending needs a GitHub token in GH_TOKEN or GITHUB_TOKEN; GitHub CLI sign-in alone keeps the reports unsent. This is separate from Auto capacity.`
           })
         }
       ) }),
@@ -16868,8 +16900,8 @@ function AutoRun({ store, view, formatElapsed, onOpen }) {
       onClick: onOpen,
       className: `op-status-strip__cell op-status-strip__cell--issue-monitor${monitor.alert ? " op-status-strip__cell--alert" : ""}`,
       children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-status-strip__label", children: "Auto-run" }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-status-strip__value", id: "op-strip-issue-monitor-value", "aria-label": "Auto-run status", children: monitor.value }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-status-strip__label", children: "Run automatically" }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-status-strip__value", id: "op-strip-issue-monitor-value", "aria-label": "Run automatically", children: monitor.value }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-status-strip__sub", id: "op-strip-needs-human", hidden: !monitor.needsHuman, children: monitor.needsHuman }),
         monitor.waits ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(DecisionWaits, { waits: monitor.waits, view, formatElapsed }) : null
       ]
@@ -17652,8 +17684,7 @@ function RunBar({ run, autonomy, actions }) {
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { role: "status", "data-role": "run-note", "data-held": run.held || void 0, children: run.note }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_ProjectAutonomy.KeepRunning, { ...autonomy })
       ] }),
-      run.waits ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "task-run__waits", role: "status", "data-role": "decision-waits", "data-stopped": run.waits.stopped || void 0, children: run.waits.text }) : null,
-      run.setup ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "task-run__setup", role: "status", children: run.setup }) : null
+      run.waits ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "task-run__waits", role: "status", "data-role": "decision-waits", "data-stopped": run.waits.stopped || void 0, children: run.waits.text }) : null
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-run__counts", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [

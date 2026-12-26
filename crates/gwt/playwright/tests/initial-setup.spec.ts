@@ -30,6 +30,8 @@ async function openHub(page: Page, info: TestInfo, search = "", needsSetup = tru
       missing("claude", "not_installed", { tool: tool("Claude Code", { install: { command: "npm install -g @anthropic-ai/claude-code", source: "npm" } }) }),
       missing("codex", "not_signed_in", { tool: tool("Codex", { api_key: { service: "OpenAI" } }) }),
       checks[2], missing("github", "not_signed_in"), missing("git", "identity_needed"),
+      missing("python", "not_installed", { versions: "Python 3.10 to 3.14", install_command: "brew install python@3.13",
+        found: ["/usr/bin/python3 is Python 3.9.6"] }),
     ];
     const view = (crew: any, needs_setup: boolean) => ({ kind: "first_run_setup", view: {
       tools: [{ name: "Claude Code", tool: "claude", installed: true }], members: [], pm: null, needs_setup, name_max_chars: 40, crew,
@@ -199,6 +201,11 @@ test.describe("The first setup", () => {
     await expect(setup.getByText("4 left: Git, GitHub, gwt's GitHub App and a tool with an account.")).toBeVisible();
     await expect(setup.getByRole("button", { name: "Sign in: GitHub" })).toBeDisabled();
     await expect(setup.getByRole("button", { name: "Create: gwt's GitHub App" })).toBeDisabled();
+    // setup-prerequisites-discoverability FR-007: only searching needs Python.
+    const python = setup.locator('[data-setup-part="optional"]');
+    await expect(python).toContainText("You can start without it");
+    await expect(python).toContainText("Needs Python 3.10 to 3.14.");
+    await expect(python.getByText("brew install python@3.13")).toBeVisible();
     await expect(setup.getByRole("button", { name: "Start" })).toBeDisabled();
     await picture(page, info, "setup-bare");
   });

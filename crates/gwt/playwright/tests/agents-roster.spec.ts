@@ -624,8 +624,8 @@ test.describe("Agents approved baseline", () => {
       f.monitorActive(1, 2);
     });
     await expect(patrol).toBeVisible();
-    await expect(patrol).toHaveText("Autonomous loop active");
-    await expect(strip).toHaveAttribute("title", /Autonomous loop active/);
+    await expect(patrol).toHaveText("Patrol active");
+    await expect(strip).toHaveAttribute("title", /Patrol active/);
     await page.evaluate(() => (window as any).__agentsFixture.pmStarting());
     const line = panel.locator('[data-role="pm-running-as"]');
     await expect(line).not.toContainText("Running as:");
@@ -645,8 +645,8 @@ test.describe("Agents approved baseline", () => {
     await expect(strip).toHaveAttribute("data-state", "project_stopped");
     await expect(page.locator("#op-strip-needs-human")).toContainText("2");
     await page.evaluate(() => (window as any).__agentsFixture.setDedicatedPm("m-idle"));
-    await expect(patrol).toHaveText("Autonomous loop stopped with the project");
-    await expect(strip).toHaveAttribute("title", /Autonomous loop stopped with the project/);
+    await expect(patrol).toHaveText("Patrol stopped with the project");
+    await expect(strip).toHaveAttribute("title", /Patrol stopped with the project/);
   });
 
   test("Issue #8530 shows the PM restart refusal next to the repair action", async ({ page }, info) => {

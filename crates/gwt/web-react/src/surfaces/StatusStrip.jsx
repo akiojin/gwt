@@ -67,8 +67,8 @@ function AutoRun({ store, view, formatElapsed, onOpen }) {
   return (
     <button type="button" id="op-strip-issue-monitor" data-state={monitor.state} aria-label={monitor.label} title={monitor.title} onClick={onOpen}
       className={`op-status-strip__cell op-status-strip__cell--issue-monitor${monitor.alert ? " op-status-strip__cell--alert" : ""}`}>
-      <span className="op-status-strip__label">Auto-run</span>
-      <span className="op-status-strip__value" id="op-strip-issue-monitor-value" aria-label="Auto-run status">{monitor.value}</span>
+      <span className="op-status-strip__label">Run automatically</span>
+      <span className="op-status-strip__value" id="op-strip-issue-monitor-value" aria-label="Run automatically">{monitor.value}</span>
       <span className="op-status-strip__sub" id="op-strip-needs-human" hidden={!monitor.needsHuman}>{monitor.needsHuman}</span>
       {monitor.waits ? <DecisionWaits waits={monitor.waits} view={view} formatElapsed={formatElapsed} /> : null}
     </button>
