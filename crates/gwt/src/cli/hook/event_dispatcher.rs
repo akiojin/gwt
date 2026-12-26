@@ -1800,6 +1800,16 @@ mod tests {
     /// execution generation of its owner Issue, saved under the test HOME.
     fn bound_issue_session(worktree: &Path, issue: u64) -> Session {
         use crate::cli::execution_state::{self, ExecutionOwnerKey, ExecutionOwnerKind};
+        gwt_core::process::run_git_logged(
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/example/repo.git",
+            ],
+            Some(worktree),
+        )
+        .unwrap();
         let mut session = Session::new(worktree, format!("work/issue-{issue}"), AgentId::Codex);
         session.linked_issue_number = Some(issue);
         let owner = ExecutionOwnerKey {
