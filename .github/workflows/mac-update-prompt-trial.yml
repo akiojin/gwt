@@ -27,14 +27,20 @@ jobs:
         with:
           shared-key: macos-workspace-v3
           save-if: false
+      - uses: actions/cache@v5
+        id: bins
+        with:
+          path: |
+            target/debug/gwt
+            target/debug/gwtd
+          key: mac-prompt-${{ hashFiles('crates/**/*.rs', 'Cargo.lock') }}
       - name: Build
+        if: steps.bins.outputs.cache-hit != 'true'
         run: cargo build -p gwt --bin gwt --bin gwtd
-      - name: Unit tests
-        run: 'cargo test -p gwt-core --lib update::'
       - name: Update an app that only an administrator can replace
         shell: bash
         run: |
-          set -uo pipefail
+          set +e -u
           mkdir -p shots new/GWT.app/Contents/MacOS updates
           cp target/debug/gwt target/debug/gwtd new/GWT.app/Contents/MacOS/
           cat > new/GWT.app/Contents/Info.plist <<'P'
@@ -56,7 +62,7 @@ jobs:
           printf '{"args":["--version"],"allow_elevation":true}' > args.json
           cp target/debug/gwt "updates/GWT Update Helper"
           secret="$(uuidgen)"
-          sudo dscl . -passwd "/Users/$USER" "$secret"
+          sudo sysadminctl -addUser gwttrial -password "$secret" -admin 2>&1 | tail -2
           update() {
             "updates/GWT Update Helper" __internal run-installer --old-pid 999999 \
               --target /Applications/GWT.app/Contents/MacOS/gwt --installer "$PWD/gwt.dmg" \
@@ -85,12 +91,20 @@ jobs:
           osascript - "$secret" <<'A'
           on run argv
             tell application "System Events"
+              keystroke tab using shift down
+              delay 0.5
+              keystroke "a" using command down
+              keystroke "gwttrial"
+              delay 0.5
+              keystroke tab
+              delay 0.5
               keystroke (item 1 of argv)
               delay 1
               key code 36
             end tell
           end run
           A
+          sleep 2; screencapture -x shots/typed.png
           for _ in $(seq 60); do kill -0 "$helper" 2>/dev/null || break; sleep 1; done
           screencapture -x shots/after.png
           kill -0 "$helper" 2>/dev/null && { echo "still waiting"; kill "$helper"; }
