@@ -2307,7 +2307,6 @@ impl OwnerState {
                             OwnerCommand::Health
                                 | OwnerCommand::Close { .. }
                                 | OwnerCommand::Stop { .. }
-                                | OwnerCommand::ReleaseSeat { .. }
                                 | OwnerCommand::PendingCancelExact { .. }
                         ) =>
                 {
