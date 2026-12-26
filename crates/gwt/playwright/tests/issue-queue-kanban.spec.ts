@@ -32,7 +32,8 @@ test.beforeEach(async ({ page }, info) => {
   await installBackend(page, {
     narrowSettings,
     inboxFirst: info.title.startsWith("Issue #5287"),
-    includeAgent: info.title.startsWith("AC-M1/M2:") || info.title.startsWith("T-F2:") || info.title.startsWith("T-7a:") || info.title.startsWith("T-7b.2b.2:") || info.title.startsWith("Issue #4862") || info.title.startsWith("Issue #6141"),
+    includeAgent: info.title.startsWith("AC-M1/M2:") || info.title.startsWith("T-F2:") || info.title.startsWith("T-7a:") || info.title.startsWith("T-7b.2b.2:") || info.title.startsWith("Issue #4862") || info.title.startsWith("Issue #6141") || info.title.startsWith("stopping a task"),
+    holdEntries: info.title.startsWith("while the tasks are read"),
     observeSkipped: info.title.startsWith("a task the scheduler skipped"),
     includeTheme: info.title.startsWith("Issue #7645"),
     manyThemes: info.title.startsWith("the Tasks screen shows"),
@@ -1091,6 +1092,108 @@ test("a task that is not ready says what a person can do (scheduler FR-100)", as
   }
 });
 
+// One picture at each width, with nothing past the edge of the page.
+async function pictures(page: Page, name: string, shown: Locator) {
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await shown.scrollIntoViewIfNeeded();
+    await expect(shown).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+    const path = test.info().outputPath(`${name}-${width}.png`);
+    await page.screenshot({ path });
+    await test.info().attach(`${name}-${width}`, { path, contentType: "image/png" });
+  }
+}
+
+// issue-window-sole-work-surface FR-073.
+test("stopping a task from its Issue asks how, as its conversation does", async ({ page }) => {
+  await openTaskIssue(page.locator(".surface-knowledge"), 5);
+  const detail = page.locator(".knowledge-detail-pane");
+  await detail.locator(".knowledge-row-menu summary").click();
+  await detail.locator('[data-action="stop-agent"]').click();
+  const form = detail.getByRole("form", { name: "Stop task #5?" });
+  await expect(form.getByRole("radio")).toHaveCount(4);
+  const stops = () => page.evaluate(() => (window as any).__queueMessages.filter((message: any) => ["stop_task", "stop_window"].includes(message.kind)));
+  expect(await stops()).toEqual([]);
+  await pictures(page, "task-issue-stop", form);
+  await form.getByRole("button", { name: "Stop task", exact: true }).click();
+  await expect.poll(stops).toEqual([{ kind: "stop_task", request_id: expect.any(Number), issue_number: 5, how: "after_save", next: "hold" }]);
+});
+
+// issue-window-sole-work-surface FR-075.
+test("a task nobody worked on yet shows its question and what is on record", async ({ page }) => {
+  await confirm(page, [3]);
+  const detail = await openTask(page, 3);
+  const asked = () => page.evaluate(() => (window as any).__queueMessages.findLast((message: any) => message.kind === "load_task_notes")?.request_id);
+  await expect.poll(asked).toBeTruthy();
+  const post = (id: string, kind: string, title: string, body: string, extra = {}) => ({ id, kind, title, body, author: "Codex", author_kind: "agent", origin_agent_name: "Codex",
+    related_owners: ["#3"], created_at: "2026-12-25T01:03:00Z", updated_at: "2026-12-25T01:03:00Z", ...extra });
+  await page.evaluate(event => (window as any).__queueEvent(event), { kind: "task_notes", request_id: await asked(), issue_number: 3,
+    entries: [post("n1", "decision", "One tab for each command", "A second run reuses its tab."), post("n2", "handoff", "The styles are ready", "What is left: the keyboard."),
+      post("n3", "question", "Is the shortcut taken?", "Another screen may use it."), post("n4", "status", "", "Not needed any more.", { parent_id: "n3", discussion: { question_id: "n3", ending: "withdrawn" } })],
+    question: { id: "d1", issue: 3, question: "Should a finished command keep its tab?", options: ["Keep it until it is closed", "Close it after ten minutes"], recommendation: "Keep it until it is closed" } });
+  const record = detail.locator(".issue-record");
+  await expect(record.locator("[data-question]")).toContainText("Should a finished command keep its tab?");
+  await expect(record.locator("[data-note]")).toHaveCount(3);
+  await expect(record).toContainText("Withdrawn");
+  await expect(detail.locator('[data-action="answer-on-home"]')).toHaveCount(0);
+  await pictures(page, "task-issue-on-record", record);
+  await record.getByRole("button", { name: /Keep it until it is closed/ }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__queueMessages.filter((message: any) => message.kind === "answer_decision").map((message: any) => message.decision_id))).toEqual(["d1"]);
+});
+
+// issue-window-sole-work-surface FR-074, FR-077.
+test("a task says what came of a queue change and leads to what removes each reason", async ({ page }) => {
+  await confirm(page, [3]);
+  await page.evaluate(() => (window as any).__queueInbox([{ issue: { number: 3 }, state: "queued", start_waits: [
+    { code: "auto_start_stopped", message: "Tasks do not start by themselves, because Run automatically is off." },
+    { code: "tool_sign_in", message: "Sign in to the tool again. Its sign-in or key is missing or expired." },
+    { code: "slots_full", message: "All 2 places are in use." }] }]));
+  const detail = await openTask(page, 3);
+  const help = detail.locator(".issue-place__help");
+  await expect(help.getByRole("switch", { name: "Run automatically" })).toBeVisible();
+  await expect(help.getByRole("button", { name: "Open Tools and accounts" })).toBeVisible();
+  await expect(help.getByRole("button", { name: "Change how many work at once" })).toBeVisible();
+  await page.evaluate(() => (window as any).__queueEvent({ kind: "issue_monitor_queue_result", operation: "push", issue_numbers: [3], error: "not added.",
+    held: [{ issue_number: 3, machine: "studio", until: "2026-12-26T15:00:00Z", working: false }] }));
+  await expect(detail.locator(".issue-queue-feedback")).toHaveText("Not added. Issue #3 is in the queue of studio.");
+  await expect(detail.getByRole("button", { name: "Add here anyway", exact: true })).toBeVisible();
+  await pictures(page, "task-issue-ways-out", help);
+});
+
+// issue-window-sole-work-surface FR-076.
+test("the tasks that did not go on after gwt was opened again stand first", async ({ page }) => {
+  await page.evaluate(() => {
+    const fixture = window as any, tab = fixture.__queueWorkspace.tabs[0].workspace;
+    fixture.__queueActivity([]);
+    const stopped = (number: number) => ({ id: `tab-queue::left-${number}`, session_id: `left-${number}`, title: `Agent ${number}`, preset: "agent", agent_id: "codex", linked_issue_number: number,
+      geometry: { x: 80, y: 80, width: 900, height: 600 }, z_index: 2, status: "stopped", persist: true, minimized: false, maximized: false, placement: { kind: "canvas" } });
+    tab.windows.push(stopped(1), stopped(2));
+    tab.not_resumed = [{ session_id: "left-1", reason: "too_old", message: "This agent had not worked for a long time.", at: "2026-12-26T01:00:00Z" },
+      { session_id: "left-2", reason: "place_missing", message: "The folder this agent worked in no longer exists.", at: "2026-12-26T01:00:00Z" }];
+    fixture.__queueEvent({ kind: "workspace_state", workspace: fixture.__queueWorkspace });
+  });
+  const left = page.locator('[data-task-section="not-resumed"]');
+  await expect(left.locator("h2")).toHaveText("2 tasks did not go on when gwt was opened again");
+  await expect(left.locator('[data-not-resumed="1"]').getByRole("button")).toHaveText(["Resume", "Put it back in the queue", "Open"]);
+  await expect(left.locator('[data-not-resumed="2"]').getByRole("button")).toHaveText(["Put it back in the queue", "Open"]);
+  await pictures(page, "tasks-not-resumed", left);
+});
+
+// issue-window-sole-work-surface FR-079.
+test("while the tasks are read their shape stands there, and a failed read can be tried again", async ({ page }) => {
+  const status = page.locator('.tasks-screen > .task-note[role="status"]');
+  await expect(status).toHaveText("Reading the tasks…");
+  await expect(page.locator('[data-issue-list-filter="open"]')).toHaveText("All —");
+  await pictures(page, "tasks-reading", page.locator(".task-unread"));
+  await page.evaluate(() => (window as any).__queueLoadError());
+  const again = page.locator('[data-action="load-again"]');
+  await expect(again).toBeVisible();
+  await pictures(page, "tasks-not-read", again);
+  await again.click();
+  await expect(status).toBeVisible();
+});
+
 test("T-7a: the states of a task explain themselves with keyboard focus and hover", async ({ page }) => {
   const popup = page.locator('.issue-control-explanation[id^="issue-control-explanation-"][role="tooltip"]');
   const controlMessages = () => page.evaluate(() => (window as any).__queueMessages.filter((message: any) =>
@@ -1792,9 +1895,9 @@ test("an unfocused Issue window reflects a launch while animation frames are sus
   await expect(inGroup(page, "queued", 3)).toHaveCount(0);
 });
 
-async function installBackend(page: Page, { includeAgent = false, observeSkipped = false, inboxFirst = false, narrowSettings = false, includeTheme = false, manyThemes = false, holdMonitorStatus = false } = {}) {
+async function installBackend(page: Page, { includeAgent = false, observeSkipped = false, inboxFirst = false, narrowSettings = false, includeTheme = false, manyThemes = false, holdMonitorStatus = false, holdEntries = false } = {}) {
   const projectKey=new URL(liveUrl||APP_URL).pathname.split("/")[2];
-  await page.addInitScript(({projectKey, includeAgent, observeSkipped, inboxFirst, narrowSettings, includeTheme, manyThemes, holdMonitorStatus})=>{
+  await page.addInitScript(({projectKey, includeAgent, observeSkipped, inboxFirst, narrowSettings, includeTheme, manyThemes, holdMonitorStatus, holdEntries})=>{
     const fixture=window as any;
     fixture.__queueMessages=[];
     const status:any={enabled:false,state:"disabled",active_count:1,max_active_agents:1,
@@ -1920,7 +2023,7 @@ async function installBackend(page: Page, { includeAgent = false, observeSkipped
         else if(["load_knowledge_bridge","search_knowledge_bridge"].includes(message.kind)) {
           fixture.__queueLoad={id:message.id,knowledge_kind:"issue",request_id:message.request_id};
           if (message.kind==="load_knowledge_bridge") fixture.__queueBaseLoad=fixture.__queueLoad;
-          if (!inboxFirst) this.emit({kind:"knowledge_entries",...fixture.__queueLoad,entries,selected_number:null,refresh_enabled:true});
+          if (!inboxFirst && !holdEntries) this.emit({kind:"knowledge_entries",...fixture.__queueLoad,entries,selected_number:null,refresh_enabled:true});
         }
         else if(message.kind==="load_finished_work") {
           const at = (days:number, hour:number) => { const day = new Date(); day.setDate(day.getDate() - days); day.setHours(hour, 5, 0, 0); return day.toISOString(); };
@@ -1980,5 +2083,5 @@ async function installBackend(page: Page, { includeAgent = false, observeSkipped
       close(){this.readyState=3;this.dispatchEvent(new CloseEvent("close"));}
     }
     Object.defineProperty(window,"WebSocket",{configurable:true,value:FixtureSocket});
-  },{projectKey, includeAgent, observeSkipped, inboxFirst, narrowSettings, includeTheme, manyThemes, holdMonitorStatus});
+  },{projectKey, includeAgent, observeSkipped, inboxFirst, narrowSettings, includeTheme, manyThemes, holdMonitorStatus, holdEntries});
 }

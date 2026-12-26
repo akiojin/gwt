@@ -6406,6 +6406,12 @@ a.gwt-hub__project:hover,
   overflow-wrap: anywhere;
   white-space: normal;
 }
+/* A question and the choice of how to stop can be long, so then the whole Issue
+   scrolls under its tabs. */
+.issue-bridge-root .issue-preview-shell:has(> :is(.issue-record, .task-talk__stop)) { overflow: hidden auto; }
+.issue-preview-shell:has(> :is(.issue-record, .task-talk__stop)) > * { flex: none; }
+.issue-preview-shell:has(> :is(.issue-record, .task-talk__stop)) > .issue-detail-tabs { position: sticky; top: 0; z-index: 1; background: inherit; }
+.issue-preview-shell:has(> :is(.issue-record, .task-talk__stop)) > .issue-detail-body { overflow: visible; }
 /* On a phone the detail takes the whole area side by side as well. */
 @container (max-width: 600px) {
   .issue-bridge-root[data-view-mode="split"] .issue-list-shell { grid-template-columns: minmax(0, 1fr); }

@@ -53,7 +53,7 @@ export function createIssueTalk({ send, project, repliesModel, isShown = () => t
   const change = part => { record = { ...record, ...part }; onChange(record.number); };
   const mark = part => change({ question: { ...record.question, ...part } });
 
-  function receiveNotes(event) {
+  function takeNotes(event) {
     reading = null;
     const asked = event.question, entries = event.entries || [];
     if (!event.error && asked?.id !== settled) settled = null;
@@ -80,7 +80,7 @@ export function createIssueTalk({ send, project, repliesModel, isShown = () => t
     const requestId = ask({ kind: "reopen_decision", id: project, decision_id: answered.id });
     change({ answered: { ...answered, busy: Boolean(requestId), requestId, error: requestId ? "" : DISCONNECTED } });
   }
-  function receiveDecision(event) {
+  function takeDecision(event) {
     const { question, answered } = record, mine = event.id === project;
     if (mine && question?.busy && event.request_id === question.requestId) {
       if (!event.ok) mark({ busy: false, status: null, error: event.error || "The answer was not recorded." });
@@ -98,17 +98,18 @@ export function createIssueTalk({ send, project, repliesModel, isShown = () => t
     read();
   }
 
-  function receive(event) {
+  // The page has committed the reply to `repliesModel`; this view takes its own.
+  function follows(event) {
     if (!event) return;
     if (event.kind === "stop_task_result" && stopping.requestId && event.request_id === stopping.requestId) {
       stopping = { ...stopping, requestId: null, error: event.error || "" };
       onChange(stopping.number);
-    } else if (event.kind === "task_notes" && reading && event.request_id === reading) receiveNotes(event);
+    } else if (event.kind === "task_notes" && reading && event.request_id === reading) takeNotes(event);
     else if (event.kind === "task_notes_changed") read();
-    else if (event.kind === "decision_result") receiveDecision(event);
+    else if (event.kind === "decision_result") takeDecision(event);
     else answers.receive(event);
   }
-  repliesModel?.subscribe(event => event, receive);
+  repliesModel?.subscribe(event => event, follows);
 
   // A reply that was on its way does not come any more.
   function disconnected() {
