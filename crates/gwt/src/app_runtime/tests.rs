@@ -2858,6 +2858,7 @@ fn scheduler_autonomous_record(
         pr_number: None,
         reviewed_sha: None,
         review_passed: None,
+        corrected_delivery: None,
         wait: None,
         wait_control: None,
         needs_human_kind: None,
