@@ -1457,6 +1457,14 @@ body cannot hold `plan` / `tasks` sections.
   or `work_failed` (with the `failure`). Decide, then queue it again with
   `scheduler.queue.push`, or take it out with `scheduler.queue.remove`
   when it should not start.
+- `issue_gone:N` in a wake: GitHub answers that the queued Issue #N is not in
+  this repository any more. The ones behind it go on. Check with `issue.view`,
+  then take it out with `scheduler.queue.remove`, and register the work again
+  if it is still needed.
+- `tool_sign_in:<tool>` in a wake: that tool is signed out, so queued Issues
+  wait for it. Tell the user which tool to sign in to. Do not queue the Issues
+  again: they start by themselves after the sign-in, and the wait spends no
+  attempt.
 - `queued_work` in `scheduler.schedule.read` shows what each queued Issue
   starts with, and whether `level` and `reasoning` were decided or are first
   values. To change them before it starts, push it again with the new values; the

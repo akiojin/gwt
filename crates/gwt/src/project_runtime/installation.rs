@@ -2606,7 +2606,12 @@ impl SchedulerSpawnAdmissionInput {
                         ),
                     ]
                 } else if is_scheduler_prefs_path(path) {
-                    vec![SchedulerAdmissionFileStamp::read_prefs_fence(path, None)]
+                    // Another project: unreadable settings hold nothing here.
+                    SchedulerAdmissionFileStamp::read_prefs_fence(path, None)
+                        .ok()
+                        .map(Ok)
+                        .into_iter()
+                        .collect()
                 } else if *path == capacity_path {
                     vec![SchedulerAdmissionFileStamp::read_with_role(
                         path,
@@ -2620,7 +2625,7 @@ impl SchedulerSpawnAdmissionInput {
                 }
             })
             .collect::<std::io::Result<Vec<_>>>()
-            .map_err(|error| format!("Cannot inspect Monitor spawn admission: {error}"))?;
+            .map_err(|error| format!("{}{error}", crate::scheduler::ADMISSION_READ_REFUSAL))?;
         tracing::info!(
             target: "gwt.launch.timing",
             phase = "monitor_admission_metadata",
@@ -2698,7 +2703,7 @@ pub(super) fn prepare_scheduler_spawn_capacity(
 ) -> Result<crate::SchedulerState, String> {
     let prefs =
         crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(project_root))
-            .map_err(|error| format!("Monitor capacity read failed: {error}"))?;
+            .map_err(|error| format!("{}{error}", crate::scheduler::CAPACITY_READ_REFUSAL))?;
     let dependency_roots = monitor_dependency_roots(&prefs, issue_number);
     let mut monitor = crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs);
     crate::scheduler_worker::bind_scheduler_source_repository(&mut monitor, project_root);
@@ -2712,7 +2717,9 @@ pub(super) fn prepare_scheduler_spawn_capacity(
                     for path in [source.join("meta.json"), source.join("body.md")] {
                         dependencies.push(
                             SchedulerAdmissionFileStamp::read_issue_cache(&path).map_err(
-                                |error| format!("Cannot inspect Monitor spawn admission: {error}"),
+                                |error| {
+                                    format!("{}{error}", crate::scheduler::ADMISSION_READ_REFUSAL)
+                                },
                             )?,
                         );
                     }
@@ -2731,7 +2738,10 @@ pub(super) fn prepare_scheduler_spawn_capacity(
                             dependencies.push(
                                 SchedulerAdmissionFileStamp::read_issue_cache(&path).map_err(
                                     |error| {
-                                        format!("Cannot inspect Monitor spawn admission: {error}")
+                                        format!(
+                                            "{}{error}",
+                                            crate::scheduler::ADMISSION_READ_REFUSAL
+                                        )
                                     },
                                 )?,
                             );
@@ -2766,20 +2776,29 @@ fn monitor_dependency_roots(prefs: &crate::SchedulerPrefs, issue_number: u64) ->
 pub fn prepare_host_update_drain_launch_hold(
     project_roots: &[PathBuf],
 ) -> Result<Option<String>, String> {
-    let pending = gwt_core::update::load_pending_update_manifest().filter(|manifest| {
+    // Without a newer version waiting, no drain can hold a launch.
+    let Some(pending) = gwt_core::update::load_pending_update_manifest().filter(|manifest| {
         gwt_core::update::pending_version_is_newer(&manifest.version, env!("CARGO_PKG_VERSION"))
-    });
+    }) else {
+        return Ok(None);
+    };
     let mut hold = None;
     for project_root in project_roots {
-        let prefs = crate::scheduler::load_scheduler_prefs_for_running_version(
+        let prefs = match crate::scheduler::load_scheduler_prefs_for_running_version(
             &crate::scheduler_prefs_path_for_repo_path(project_root),
-        )
-        .map_err(|error| format!("Cannot check host update_drain admission: {error}"))?;
-        if let Some(drain) = prefs.effective_update_drain().filter(|drain| {
-            pending
-                .as_ref()
-                .is_some_and(|manifest| manifest.version == drain.version)
-        }) {
+        ) {
+            Ok(prefs) => prefs,
+            // One project's broken settings must not stop the other projects.
+            Err(error) => {
+                tracing::warn!(project_root = %project_root.display(), %error,
+                    "host update_drain check skipped a project whose settings cannot be read");
+                continue;
+            }
+        };
+        if let Some(drain) = prefs
+            .effective_update_drain()
+            .filter(|drain| pending.version == drain.version)
+        {
             hold.get_or_insert_with(|| {
                 let release = if drain.reason == crate::SchedulerUpdateDrainReason::Auto {
                     format!(
@@ -2794,7 +2813,8 @@ pub fn prepare_host_update_drain_launch_hold(
                     )
                 };
                 format!(
-                    "Host update_drain for v{} in {} since {} holds new agent launches; {}",
+                    "{}{} in {} since {} holds new agent launches; {}",
+                    crate::scheduler::UPDATE_DRAIN_REFUSAL,
                     drain.version,
                     project_root.display(),
                     drain.since,
@@ -3760,7 +3780,8 @@ pub(crate) fn prepare_owner_agent_admission(
         if !review_dispatch {
             if let Some(reason) = monitor.launch_dependency_exclusion(issue_number) {
                 return Err(format!(
-                    "Issues dependency admission refused Issue #{issue_number}: {reason}"
+                    "{}{issue_number}: {reason}",
+                    crate::scheduler::DEPENDENCY_ADMISSION_REFUSAL
                 ));
             }
         }

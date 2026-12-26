@@ -547,6 +547,8 @@ pub(crate) struct CandidateSnapshot {
     pub rows: BTreeMap<u64, crate::issue_cache::MonitorWorkingSetRow>,
     pub confirmed: BTreeSet<u64>,
     pub deferred: Option<u64>,
+    /// Queued numbers GitHub answered do not exist.
+    pub absent: BTreeSet<u64>,
 }
 
 impl CandidateSnapshot {
@@ -598,7 +600,11 @@ impl CandidateSnapshot {
         let root = crate::issue_cache::issue_cache_root_for_repo_path(project_root)
             .unwrap_or_else(|| crate::issue_cache::issue_cache_root_for_repo_slug(owner, repo));
         let set = crate::issue_cache::load_monitor_working_set(&root, &format!("{owner}/{repo}"));
-        let targets = monitor.monitor_working_set_targets(&crate::process::current_hostname());
+        let absent = set.as_ref().map(|set| &set.absent);
+        let targets = monitor.monitor_working_set_targets(
+            &crate::process::current_hostname(),
+            absent.unwrap_or(&BTreeSet::new()),
+        );
         Self::select(
             set.as_ref(),
             &targets,
@@ -622,6 +628,12 @@ impl CandidateSnapshot {
         result.generation = set.generation;
         result.repository = set.repository.clone();
         result.queue = set.queue.clone();
+        result.absent = set
+            .queue
+            .iter()
+            .filter(|number| set.absent.contains(number))
+            .copied()
+            .collect();
         let version = working_set_queue_version(prefs);
         for number in &targets.head {
             let Some(row) = set.rows.get(number).filter(|row| {
@@ -756,6 +768,9 @@ impl CandidateSnapshot {
                     .urgent_assignments
                     .insert(*number, assignment.clone());
             }
+        }
+        for number in &self.absent {
+            monitor.record_absent_issue(*number);
         }
         loaded
     }
