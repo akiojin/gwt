@@ -217,6 +217,19 @@ test("an unconfirmed answer is released after its bounded wait", async () => {
   assert.equal(topics().length, 2);
 });
 
+test("with no project open, Home says what a message needs", async () => {
+  const { home, load } = fixture();
+  load([], []);
+  const status = () => home().querySelector(".gwt-home__composer-status").textContent;
+  const write = async value => { handlers(home().querySelector(".gwt-home__draft")).onChange({ target: { value } }); await settle(); };
+  assert.equal(status(), "");
+  await write("Please check the cart");
+  assert.match(status(), /^Open a project first\./);
+  assert.equal(home().querySelector("[data-home-send]").disabled, true);
+  await write("");
+  assert.equal(status(), "");
+});
+
 test("a PM timeout leaves delivery uncertain rather than claiming the message was not sent", async () => {
   const { app, home, load, timers } = fixture();
   load([alpha], [twoProjects[0]]);

@@ -152,6 +152,22 @@ test("an action link lands on the Projects view", () => {
   assert.equal(fixture("?view=unknown").document.querySelector("[data-hub]").dataset.hubView, "home");
 });
 
+test("a screen that needs a project says so when none is open", () => {
+  const { app, document, sockets } = fixture();
+  sockets[0].open();
+  sockets[0].deliver(hubState([], []));
+  const said = () => document.querySelector("[data-hub-needs-project]");
+  assert.equal(said().hidden, true);
+  for (const [open, words] of [[app.openSettings, /gwt settings are shown/], [() => app.openInProject("updates"), /gwt updates/], [() => app.openInProject("bug"), /report about gwt/], [() => app.runCommand("open-logs"), /This screen belongs to a project/]]) {
+    open();
+    assert.equal(document.querySelector("[data-hub]").dataset.hubView, "projects");
+    assert.match(said().textContent, /^Open a project first\./);
+    assert.match(said().textContent, words);
+  }
+  app.showView("home");
+  assert.equal(said().hidden, true, "it goes with the screen it was said on");
+});
+
 test("empty catalog states are explicit", () => {
   const { document, sockets } = fixture();
   sockets[0].open();

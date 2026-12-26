@@ -6727,6 +6727,7 @@ const COPY = {
   sendReply: "Reply",
   project: "Send to project",
   chooseProject: "Choose a project…",
+  noProject: "Open a project first. Its Project Manager reads what you write here.",
   needProject: "Choose the project this is for, or name it with @Project name.",
   noPm: (project) => `No Project Manager is running for ${project}. Open the project to start one.`,
   guide: {
@@ -7025,7 +7026,7 @@ function HomeConversation({ store, actions, drafts }) {
   const answering = Boolean(composer.replyTo && !composer.replyTo.message);
   const target = answering ? { key: composer.replyTo.projectKey } : composer.replyTo ? projects.find((project) => project.key === composer.replyTo.projectKey) ?? null : mentioned ?? projects.find((project) => project.key === chosenProject) ?? (projects.length === 1 ? projects[0] : null);
   const needsProject = !composer.replyTo && !target && projects.length > 1 && draft.trim() !== "";
-  const pmHint = answering || !target ? "" : target.hint || (target.pmAvailable ? "" : COPY.noPm(target.title));
+  const pmHint = answering ? "" : !projects.length ? draft.trim() && !view.overall ? COPY.noProject : "" : !target ? "" : target.hint || (target.pmAvailable ? "" : COPY.noPm(target.title));
   const reachable = answering || Boolean(target?.pmAvailable && target.sendable);
   const canSend = Boolean(draft.trim()) && Boolean(target) && !view.busy && reachable && !uploading;
   const canAttach = !answering && !view.busy && !uploading;
@@ -7719,7 +7720,7 @@ var import_ProjectAutonomy = require("src/surfaces/ProjectAutonomy.jsx");
 var import_TaskMark = require("src/components/TaskMark.jsx");
 const selectState = (state) => state;
 function HubNotices({ store }) {
-  const { offline, opened, error } = (0, import_useStoreSelector.useStoreSelector)(store, selectState);
+  const { offline, opened, error, needs } = (0, import_useStoreSelector.useStoreSelector)(store, selectState);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-hub__offline", role: "status", hidden: !offline, children: offline }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-hub__notice", role: "status", hidden: !opened, children: opened ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
@@ -7730,6 +7731,7 @@ function HubNotices({ store }) {
       ] }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { className: "gwt-hub__notice-link", href: opened.href, "data-project-key": opened.key, children: "Go to the project" })
     ] }) : null }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-hub__notice", role: "status", "data-hub-needs-project": "", hidden: !needs, children: needs }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-hub__error", role: "alert", hidden: !error, children: error })
   ] });
 }
@@ -14312,6 +14314,7 @@ const COPY = {
   stopsAutomatic: "Automatic updates turn off, so that gwt does not update again by itself. You can turn them on again on this screen.",
   goBack: (version) => `Go back to ${version}`,
   changes: "What changed",
+  builders: "Changes for the people who build gwt",
   changesLead: "Open a version to read the details.",
   loading: "Loading release notes…",
   changelog: "Open the full changelog",
@@ -14510,13 +14513,27 @@ function ReleaseAction({ version, currentVersion, blocked, apply, confirm }) {
     }
   );
 }
+const FOR_USERS = ["features", "bug fixes", "performance", "revert"];
+function byReader({ sections }) {
+  const rank = (section) => FOR_USERS.indexOf(String(section.heading || "").trim().toLowerCase());
+  const users = sections.filter((section) => !section.heading || rank(section) >= 0).sort((left, right) => rank(left) - rank(right));
+  return { users, builders: sections.filter((section) => !users.includes(section)) };
+}
+function Section({ section }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { children: [
+    section.heading ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { children: section.heading }) : null,
+    section.content ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_MarkdownTree.MarkdownTree, { nodes: section.content.nodes }) : section.items?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { children: section.items.map((item, i) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: item }, i)) }) : null
+  ] });
+}
 function countsOf(entry) {
-  return entry.sections.filter((section) => section.items?.length).map((section) => `${section.heading || "Changes"} ${section.items.length}`).join(" · ");
+  const { users, builders } = byReader(entry);
+  return [...users, ...builders].filter((section) => section.items?.length).map((section) => `${section.heading || "Changes"} ${section.items.length}`).join(" · ");
 }
 const Release = (0, import_react.memo)(function Release2({ entry, open, focus, currentVersion, blocked, toggle, apply, confirm }) {
   const row = (0, import_react.useRef)(null);
   const comparison = compareVersions(entry.version, currentVersion);
   const detailId = `release-${entry.version}`;
+  const { users, builders } = byReader(entry);
   (0, import_react.useEffect)(() => {
     if (focus) (0, import_focus.revealBlock)(row.current);
   }, [focus]);
@@ -14540,10 +14557,11 @@ const Release = (0, import_react.memo)(function Release2({ entry, open, focus, c
       }
     ),
     open ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-updates__detail", id: detailId, children: [
-      entry.sections.map((section, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { children: [
-        section.heading ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { children: section.heading }) : null,
-        section.content ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_MarkdownTree.MarkdownTree, { nodes: section.content.nodes }) : section.items?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { children: section.items.map((item, i) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: item }, i)) }) : null
-      ] }, index)),
+      users.map((section, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Section, { section }, index)),
+      builders.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("details", { className: "gwt-updates__builders", open: !users.length, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("summary", { children: COPY.builders }),
+        builders.map((section, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Section, { section }, index))
+      ] }) : null,
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ReleaseAction, { version: entry.version, currentVersion, blocked, apply, confirm })
     ] }) : null
   ] });
