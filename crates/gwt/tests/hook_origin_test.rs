@@ -148,10 +148,13 @@ fn aftermath(
 
     let ran = home.join("script-ran");
     // The event does not wait for the user's script.
+    // test-hygiene: allow-wall-clock-deadline it only bounds a script that never runs; the file it writes decides.
     let deadline = Instant::now() + Duration::from_secs(10);
     let stdout = String::from_utf8(output.stdout).unwrap();
     let expects_script = event == "Stop" && !stdout.contains("block");
+    // test-hygiene: allow-wall-clock-deadline reads the bound declared above.
     while expects_script && !ran.exists() && Instant::now() < deadline {
+        // test-hygiene: allow-short-duration polling interval; the bound is the deadline, not this sleep.
         std::thread::sleep(Duration::from_millis(20));
     }
     Aftermath {
