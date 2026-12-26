@@ -10,7 +10,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{AuthorKind, BoardEntry, BoardEntryKind};
+use super::{AuthorKind, BoardEntry, BoardEntryKind, BoardMentionTargetKind};
 use crate::timestamp::UtcTimestamp;
 
 pub const DISCUSSION_INDEX_FILE_NAME: &str = "discussion-index.json";
@@ -249,6 +249,57 @@ pub struct Closing<E> {
     pub evidence: Vec<String>,
 }
 
+/// An agent whose word an open question or disagreement waits for. A post calls
+/// it by mentioning its Session or its branch; a whole tool (`agent:codex`) is
+/// nobody in particular and is only notified (agent-seat-and-conversation
+/// FR-038).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DiscussionCall {
+    /// `session:<id>` or `branch:<name>`.
+    pub agent: String,
+    /// The post that called it.
+    pub entry_id: String,
+    pub by: String,
+}
+
+/// Whom `entry` calls, without its own author.
+fn calls(entry: &BoardEntry) -> impl Iterator<Item = DiscussionCall> + '_ {
+    entry
+        .mentions
+        .iter()
+        .filter(|mention| {
+            matches!(
+                mention.target_kind,
+                BoardMentionTargetKind::Session | BoardMentionTargetKind::Branch
+            )
+        })
+        .map(|mention| mention.typed_key())
+        .filter(|agent| !wrote(entry, agent))
+        .map(|agent| DiscussionCall {
+            agent,
+            entry_id: entry.id.clone(),
+            by: entry.author.clone(),
+        })
+}
+
+fn wrote(entry: &BoardEntry, agent: &str) -> bool {
+    let is = |kind: &str, value: &Option<String>| {
+        value
+            .as_deref()
+            .is_some_and(|value| agent.strip_prefix(kind) == Some(value))
+    };
+    is("session:", &entry.origin_session_id) || is("branch:", &entry.origin_branch)
+}
+
+/// `entry` answers for its author, and calls whom it mentions.
+fn answer_and_call(awaiting: &mut Vec<DiscussionCall>, entry: &BoardEntry) {
+    awaiting.retain(|call| !wrote(entry, &call.agent));
+    for call in calls(entry) {
+        awaiting.retain(|waiting| waiting.agent != call.agent);
+        awaiting.push(call);
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BoardQuestion {
     pub entry_id: String,
@@ -260,6 +311,12 @@ pub struct BoardQuestion {
     /// Set when the question is put to another person.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub person: Option<PersonThread>,
+    /// Whose answer it waits for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub awaiting: Vec<DiscussionCall>,
+    /// Replies already on this thread, so a reply to a reply still counts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    thread: Vec<String>,
 }
 
 /// A question to another person and what was said about it.
@@ -336,6 +393,9 @@ pub struct BoardDisagreement {
     thread: Vec<String>,
     #[serde(default)]
     pub closing: Option<Closing<DisagreementEnding>>,
+    /// Whose word it waits for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub awaiting: Vec<DiscussionCall>,
 }
 
 impl BoardDisagreement {
@@ -350,7 +410,6 @@ impl BoardDisagreement {
             self.last_author = Some(speaker.to_string());
             self.turns_without_evidence += 1;
         }
-        self.thread.push(entry.id.clone());
     }
 }
 
@@ -507,8 +566,16 @@ impl BoardDiscussionStore {
     }
 
     fn discuss(&mut self, entry: &BoardEntry) -> bool {
+        if entry.discussion.is_none() && self.person_reply(entry) {
+            return true;
+        }
+        let heard = self.hear(entry);
+        self.act(entry) || heard
+    }
+
+    fn act(&mut self, entry: &BoardEntry) -> bool {
         match &entry.discussion {
-            None => self.reply(entry),
+            None => false,
             Some(BoardDiscussionAct::AskQuestion) => {
                 if entry.kind != BoardEntryKind::Question
                     || self.questions.iter().any(|q| q.entry_id == entry.id)
@@ -530,6 +597,8 @@ impl BoardDiscussionStore {
                             replies: Vec::new(),
                             agent_replies: 0,
                         }),
+                    awaiting: calls(entry).collect(),
+                    thread: Vec::new(),
                 });
                 true
             }
@@ -547,6 +616,7 @@ impl BoardDiscussionStore {
                     return false;
                 };
                 question.closing = Some(closing(entry, *ending, evidence));
+                question.awaiting.clear();
                 true
             }
             Some(BoardDiscussionAct::OpenDisagreement { finding_ids }) => {
@@ -562,6 +632,7 @@ impl BoardDiscussionStore {
                     last_author: None,
                     thread: Vec::new(),
                     closing: None,
+                    awaiting: calls(entry).collect(),
                 });
                 true
             }
@@ -573,7 +644,6 @@ impl BoardDiscussionStore {
                 };
                 open.turns_without_evidence = 0;
                 open.last_author = None;
-                open.thread.push(entry.id.clone());
                 true
             }
             Some(BoardDiscussionAct::CloseDisagreement {
@@ -585,6 +655,7 @@ impl BoardDiscussionStore {
                     return false;
                 };
                 open.closing = Some(closing(entry, *ending, evidence));
+                open.awaiting.clear();
                 true
             }
         }
@@ -623,25 +694,90 @@ impl BoardDiscussionStore {
         true
     }
 
-    fn reply(&mut self, entry: &BoardEntry) -> bool {
-        if self.person_reply(entry) {
-            return true;
-        }
-        let Some(parent) = &entry.parent_id else {
-            return false;
+    /// Take `entry` into the threads it was written in: under the post that
+    /// opened them, under a reply there, or by naming them.
+    fn hear(&mut self, entry: &BoardEntry) -> bool {
+        let named = match &entry.discussion {
+            Some(BoardDiscussionAct::AddEvidence {
+                disagreement_id, ..
+            }) => Some(disagreement_id),
+            _ => None,
         };
-        let Some(open) = self
-            .disagreements
-            .iter_mut()
-            .find(|d| d.closing.is_none() && (&d.entry_id == parent || d.thread.contains(parent)))
-        else {
-            return false;
+        let under = |id: &String, thread: &[String]| {
+            !thread.contains(&entry.id)
+                && (named == Some(id)
+                    || entry
+                        .parent_id
+                        .as_ref()
+                        .is_some_and(|parent| parent == id || thread.contains(parent)))
         };
-        if open.thread.contains(&entry.id) {
-            return false;
+        // A question of its own answers this thread, and calls and is counted
+        // in the one it opens.
+        let opens = matches!(
+            entry.discussion,
+            Some(BoardDiscussionAct::AskQuestion | BoardDiscussionAct::OpenDisagreement { .. })
+        );
+        let mut heard = false;
+        let mut take = |thread: &mut Vec<String>, awaiting: &mut Vec<DiscussionCall>| {
+            if opens {
+                let before = awaiting.len();
+                awaiting.retain(|call| !wrote(entry, &call.agent));
+                heard |= before != awaiting.len();
+            } else {
+                answer_and_call(awaiting, entry);
+                thread.push(entry.id.clone());
+                heard = true;
+            }
+        };
+        for question in &mut self.questions {
+            if question.closing.is_none()
+                && question.person.is_none()
+                && under(&question.entry_id, &question.thread)
+            {
+                take(&mut question.thread, &mut question.awaiting);
+            }
         }
-        open.turn(entry);
-        true
+        for item in &mut self.disagreements {
+            if item.closing.is_none() && under(&item.entry_id, &item.thread) {
+                if entry.discussion.is_none() {
+                    item.turn(entry);
+                }
+                take(&mut item.thread, &mut item.awaiting);
+            }
+        }
+        heard
+    }
+
+    pub fn awaits_anyone(&self) -> bool {
+        self.questions.iter().any(|it| !it.awaiting.is_empty())
+            || self.disagreements.iter().any(|it| !it.awaiting.is_empty())
+    }
+
+    /// The open threads that wait for the agent of `session_id` on `branch`,
+    /// each with the post that called it.
+    pub fn calls_for<'a>(
+        &'a self,
+        session_id: &'a str,
+        branch: &'a str,
+    ) -> impl Iterator<Item = (&'a str, &'a DiscussionCall)> {
+        let is_for = move |call: &DiscussionCall| {
+            call.agent.strip_prefix("session:") == Some(session_id)
+                || (!branch.is_empty() && call.agent.strip_prefix("branch:") == Some(branch))
+        };
+        let questions = self
+            .open_questions()
+            .map(|item| (item.entry_id.as_str(), &item.awaiting));
+        let disagreements = self
+            .open_disagreements()
+            .map(|item| (item.entry_id.as_str(), &item.awaiting));
+        questions
+            .chain(disagreements)
+            .filter_map(move |(id, awaiting)| {
+                awaiting
+                    .iter()
+                    .find(|call| is_for(call))
+                    .map(|call| (id, call))
+            })
     }
 
     fn open_disagreement(&mut self, id: &str) -> Option<&mut BoardDisagreement> {
@@ -886,6 +1022,116 @@ mod tests {
         assert_eq!(store.open_disagreements().count(), 0);
         turns(&mut store, &["a", "b", "a", "b"]);
         assert!(!store.disagreements[0].is_stalled(), "closed items rest");
+    }
+
+    /// agent-seat-and-conversation FR-038.
+    #[test]
+    fn a_called_agent_is_awaited_until_it_answers() {
+        let by = |mut entry: BoardEntry, session: &str| {
+            entry.origin_session_id = Some(session.into());
+            entry.origin_branch = Some(format!("work/{session}"));
+            entry
+        };
+        let mention = |entry: &mut BoardEntry, whom: &[&str]| {
+            entry.mentions = whom.iter().map(|it| it.parse().unwrap()).collect();
+        };
+        let mut ask = by(
+            entry(
+                "a",
+                BoardEntryKind::Question,
+                Some(BoardDiscussionAct::AskQuestion),
+            ),
+            "s-a",
+        );
+        mention(
+            &mut ask,
+            &[
+                "session:s-b",
+                "branch:work/s-c",
+                "agent:codex",
+                "session:s-a",
+            ],
+        );
+        let mut store = BoardDiscussionStore::from_entries([&ask]);
+        let waits = |store: &BoardDiscussionStore, session: &str| {
+            let branch = format!("work/{session}");
+            let call = store
+                .calls_for(session, &branch)
+                .next()
+                .map(|(id, call)| (id.to_string(), call.entry_id.clone()));
+            call
+        };
+        assert_eq!(store.questions[0].awaiting.len(), 2, "not a tool or itself");
+        assert_eq!(waits(&store, "s-b"), Some((ask.id.clone(), ask.id.clone())));
+        assert!(waits(&store, "s-c").is_some());
+
+        let other = by(reply("d", &ask), "s-d");
+        assert!(store.apply_entry(&other));
+        assert!(waits(&store, "s-b").is_some(), "someone else answered");
+        // A reply to a reply is on the thread, and calls the author back.
+        let mut answer = by(reply("b", &other), "s-b");
+        mention(&mut answer, &["session:s-a"]);
+        assert!(store.apply_entry(&answer));
+        assert!(!store.apply_entry(&answer), "one post counts once");
+        assert_eq!(waits(&store, "s-b"), None);
+        assert_eq!(
+            waits(&store, "s-a"),
+            Some((ask.id.clone(), answer.id.clone()))
+        );
+        let mut again = by(reply("a", &answer), "s-a");
+        mention(&mut again, &["session:s-b"]);
+        store.apply_entry(&again);
+        assert_eq!(waits(&store, "s-a"), None);
+        assert_eq!(waits(&store, "s-b").unwrap().1, again.id);
+        // Asking back is an answer to this thread.
+        let mut back = by(reply("b", &again), "s-b");
+        back.kind = BoardEntryKind::Question;
+        back.discussion = Some(BoardDiscussionAct::AskQuestion);
+        store.apply_entry(&back);
+        assert_eq!(waits(&store, "s-b"), None);
+
+        store.apply_entry(&entry(
+            "a",
+            BoardEntryKind::Status,
+            Some(BoardDiscussionAct::CloseQuestion {
+                question_id: ask.id.clone(),
+                ending: QuestionEnding::Withdrawn,
+                evidence: vec![],
+            }),
+        ));
+        assert_eq!(waits(&store, "s-c"), None, "nobody is awaited any more");
+
+        let mut open = by(
+            entry(
+                "a",
+                BoardEntryKind::Impact,
+                Some(BoardDiscussionAct::OpenDisagreement {
+                    finding_ids: ["left".into(), "right".into()],
+                }),
+            ),
+            "s-a",
+        );
+        mention(&mut open, &["session:s-b"]);
+        store.apply_entry(&open);
+        assert_eq!(waits(&store, "s-b").unwrap().0, open.id);
+        // Naming the thread is enough; it need not be written under it.
+        store.apply_entry(&by(
+            entry(
+                "b",
+                BoardEntryKind::Impact,
+                Some(BoardDiscussionAct::AddEvidence {
+                    disagreement_id: open.id.clone(),
+                    evidence: vec!["run 55".into()],
+                }),
+            ),
+            "s-b",
+        ));
+        assert_eq!(waits(&store, "s-b"), None);
+        let saved = serde_json::to_string(&store).unwrap();
+        assert_eq!(
+            serde_json::from_str::<BoardDiscussionStore>(&saved).unwrap(),
+            store
+        );
     }
 
     #[test]

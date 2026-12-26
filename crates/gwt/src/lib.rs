@@ -46,6 +46,7 @@ pub mod daemon_supervisor;
 pub mod daily_tokens;
 pub mod decision_premises;
 pub mod design_catalog;
+pub mod discussion_call;
 mod discussion_resume;
 pub mod disk_space;
 pub mod earlier_agents;
@@ -306,7 +307,7 @@ pub use protocol::{
     IndexSearchResult, IndexSearchScope, IndexSearchTarget, LayoutRecovery,
     LocalAgentActivityAgentView, LocalAgentActivityView, LogMessageView, LogScopeSelection,
     ManagedHookHealthView, ManagedHookPendingDiscussionView, ManagedHookPendingGoalView,
-    ManagedHookSlowHandlerView, OwnChecksView, PmAgentOption, ProfileEntryView,
+    ManagedHookSlowHandlerView, OwnChecksView, PausedAgent, PmAgentOption, ProfileEntryView,
     ProfileEnvEntryView, ProfileSnapshotView, ProjectAutonomyView, ProjectFolderState,
     ProjectFolderView, ProjectTabView, RecentProjectView, RunningAgentSummary, SideNextView,
     SidePmState, SideProjectView, SideTaskState, SideTaskView, TaskConclusion, TaskDisagreement,
