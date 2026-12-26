@@ -231,7 +231,6 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `OpenScheduler` | GUI 内部 | — | Issues 画面へのクライアント側の遷移を記録する。 |
 | `ListScheduler` | 対応 | `scheduler.status` | Issues の実行状態を取得する。 |
 | `AddTask` | 対応 | `issue.create`, `pm.theme.link`, `scheduler.queue.push` | タスクを、内容とテーマを付けて足し、望めば待ち行列に入れる（specs/gui/theme-management.md FR-025）。 |
-| `QuickRegisterIssue` | 一部対応 | `issue.create` | Issue の作成を行える。GUI には作成後に起動ウィザードへ進む選択がある。 |
 | `SchedulerLaunchNow` | GUI 内部 | — | Issue の手動起動ウィザードを開く。ウィザードで起動を確定する。 |
 | `SchedulerRequeue` | 対応 | `scheduler.requeue` | 失敗済みで稼働中の実行がない Issue をキューへ戻す。 |
 | `SchedulerConfigureIssue` | GUI 内部 | — | 個別 Issue の起動設定ウィザードを開く。 |

@@ -50,7 +50,9 @@ struct RepositoryLabelsCache {
 
 // Recheck the file after entering the worker lane so concurrent first opens
 // share the persisted catalog instead of duplicating the remote read.
-static REPOSITORY_LABELS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// Held while GitHub is asked, so there is one for each repository.
+static REPOSITORY_LABELS: gwt_core::per_key::PerKey<PathBuf, ()> =
+    gwt_core::per_key::PerKey::new(64);
 
 pub fn load_repository_labels(repo_path: &Path, refresh: bool) -> RepositoryLabelsSnapshot {
     let repo_root = gh_repo_cwd(repo_path);
@@ -99,7 +101,8 @@ fn load_repository_labels_with(
     refresh: bool,
     fetch: impl FnMut(&str) -> Result<String, String>,
 ) -> RepositoryLabelsSnapshot {
-    let _guard = REPOSITORY_LABELS_LOCK
+    let labels = REPOSITORY_LABELS.of(&cache_root.to_path_buf());
+    let _guard = labels
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let path = cache_root.join("repository-labels.json");
@@ -3248,6 +3251,22 @@ mod tests {
             panic!("failed refresh must leave the persisted catalog intact")
         });
         assert_eq!(retained.labels, first.labels);
+    }
+
+    /// Issue #9051: the labels of one repository are read while GitHub has not
+    /// answered for another.
+    #[test]
+    fn labels_of_one_repository_do_not_wait_for_another() {
+        let (one, two) = (tempdir().unwrap(), tempdir().unwrap());
+        let label =
+            |name: &str| format!("HTTP/2 200 OK\n\n[{{\"name\":\"{name}\",\"color\":\"123abc\"}}]");
+        let first = load_repository_labels_with(one.path(), "o/one", false, |_| {
+            let second =
+                load_repository_labels_with(two.path(), "o/two", false, |_| Ok(label("two")));
+            assert_eq!(second.labels[0].name, "two");
+            Ok(label("one"))
+        });
+        assert_eq!(first.labels[0].name, "one");
     }
 
     #[test]

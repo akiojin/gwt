@@ -314,10 +314,11 @@ impl LoadedEntry {
     }
 }
 
+type LoadedEntries = std::collections::HashMap<(PathBuf, bool), Arc<LoadedEntry>>;
+
 /// Loaded entries by Issue directory and comment scope (Issue #8121).
-fn loaded_entries() -> &'static Mutex<std::collections::HashMap<(PathBuf, bool), LoadedEntry>> {
-    static LOADED: OnceLock<Mutex<std::collections::HashMap<(PathBuf, bool), LoadedEntry>>> =
-        OnceLock::new();
+fn loaded_entries() -> &'static Mutex<LoadedEntries> {
+    static LOADED: OnceLock<Mutex<LoadedEntries>> = OnceLock::new();
     LOADED.get_or_init(Mutex::default)
 }
 
@@ -994,12 +995,13 @@ impl Cache {
         }
         let meta_bytes = read_payload(&dir.join("meta.json")).ok()?;
         let key = (dir, artifact_comments_only);
-        if let Some(loaded) = loaded_entries()
+        // Judged without the lock, so that no other project waits for the disk.
+        let known = loaded_entries()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&key)
-            .filter(|loaded| loaded.stands(&meta_bytes))
-        {
+            .cloned();
+        if let Some(loaded) = known.filter(|loaded| loaded.stands(&meta_bytes)) {
             return Some(loaded.entry.clone());
         }
         let meta: CacheMeta = serde_json::from_slice(&meta_bytes).ok()?;
@@ -1088,11 +1090,11 @@ impl Cache {
         }
         loaded.insert(
             key,
-            LoadedEntry {
+            Arc::new(LoadedEntry {
                 meta: meta_bytes,
                 payloads,
                 entry: entry.clone(),
-            },
+            }),
         );
         Some(entry)
     }

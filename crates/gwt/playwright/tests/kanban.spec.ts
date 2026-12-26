@@ -1091,7 +1091,7 @@ test.describe("Issue Bridge load recovery", () => {
     await expect(executionSettings).toBeVisible();
     await expect(executionSettings.locator(".issue-bridge-root")).toHaveCount(0);
     await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
-    // SPEC #3885 T-033: quick register lives in the new-task dialog.
+    // SPEC #3885 T-033: a task is added in the new-task dialog.
     await issueSurface.locator('[data-action="issue-new"]').click();
     const popover = page.locator(".modal-backdrop.issue-new-popover.open .modal-shell");
     await expect(popover).toBeVisible();

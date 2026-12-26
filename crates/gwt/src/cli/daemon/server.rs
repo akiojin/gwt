@@ -9691,6 +9691,23 @@ fn log_claim_project_policy_holds(monitor: &crate::SchedulerState) {
     let Some(root) = monitor.wait_project_root() else {
         return;
     };
+    // The policy is read from the project's files, so before the lock that all
+    // projects share.
+    let none_withheld = monitor.no_claim_is_withheld();
+    let holds: Vec<_> = monitor
+        .pending_effects()
+        .iter()
+        .filter_map(|effect| match effect.payload {
+            crate::SchedulerEffectPayload::AcquireClaim { issue_number, .. } => Some(issue_number),
+            _ => None,
+        })
+        .map(|issue_number| {
+            let hold = (!none_withheld)
+                .then(|| monitor.claim_project_policy_hold(issue_number))
+                .flatten();
+            (issue_number, hold)
+        })
+        .collect();
     let mut logged = LOGGED
         .get_or_init(Default::default)
         .lock()
@@ -9701,16 +9718,8 @@ fn log_claim_project_policy_holds(monitor: &crate::SchedulerState) {
                 matches!(effect.payload, crate::SchedulerEffectPayload::AcquireClaim { issue_number, .. } if issue_number == *issue)
             })
     });
-    let none_withheld = monitor.no_claim_is_withheld();
-    for effect in monitor.pending_effects() {
-        let crate::SchedulerEffectPayload::AcquireClaim { issue_number, .. } = effect.payload
-        else {
-            continue;
-        };
+    for (issue_number, hold) in holds {
         let key = (root.to_path_buf(), issue_number);
-        let hold = (!none_withheld)
-            .then(|| monitor.claim_project_policy_hold(issue_number))
-            .flatten();
         match hold {
             Some(reason) if logged.get(&key) != Some(&reason) => {
                 tracing::warn!(issue_number, %reason, "Issues claim withheld by Project execution policy");
