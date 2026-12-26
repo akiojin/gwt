@@ -1,7 +1,8 @@
 //! Discovery for the Work history that takes in only what was added
 //! (Issue #8150, the `work-history-intake` spec).
 //!
-//! A source is one worktree or one origin ref. Only sources whose revision
+//! A source is one worktree, one origin ref, or the store of the events that
+//! recovery moved out of the worktrees. Only sources whose revision
 //! moved are looked into, and only content nobody read before is read.
 
 #[cfg(test)]
@@ -23,11 +24,11 @@ use gwt_git::blob::{WorkEventBlobContents, WorkEventTrees};
 
 use super::{
     group_snapshot, is_ignorable_work_event_store_entry, is_work_event_bucket_name,
-    shard_snapshot_path, validate_work_event_shard, work_event_shard_path_hash,
-    workspace_state_load_error, worktree_group_name, worktree_group_scans, LocalGroupScan,
-    VerifiedGroupLookup, WorkEventsIngestSummary, WorkEventsRebuildCause, WorkEventsSourceKind,
-    EVENTS_TREE_DIR, EVENTS_TREE_PATH, SOURCE_CONTEXT_FINGERPRINT_VERSION, SOURCE_REF,
-    SOURCE_WORKTREE,
+    scan_recovered_events, shard_snapshot_path, validate_work_event_shard,
+    work_event_shard_path_hash, workspace_state_load_error, worktree_group_name,
+    worktree_group_scans, LocalGroupScan, VerifiedGroupLookup, WorkEventsIngestSummary,
+    WorkEventsRebuildCause, WorkEventsSourceKind, EVENTS_TREE_DIR, EVENTS_TREE_PATH,
+    SOURCE_CONTEXT_FINGERPRINT_VERSION, SOURCE_RECOVERED, SOURCE_REF, SOURCE_WORKTREE,
 };
 use crate::worktree_inventory::WorktreeEntry;
 
@@ -89,6 +90,7 @@ pub(super) fn ingest(
     if let Some(entries) = entries {
         take_in_worktrees(&mut history, entries, &mut summary)?;
     }
+    take_in_recovered(&mut history, project_root, &mut summary)?;
     phases.mark("worktree_scan");
     match gwt_git::refs::list_origin_refs_with_commit(project_root) {
         Ok(refs) => take_in_refs(&mut history, project_root, &refs, &mut summary)?,
@@ -189,6 +191,48 @@ fn take_in_worktrees(
     for name in vanished {
         history.remove_source(&name);
         let _ = std::fs::remove_file(shard_snapshot_path(&scans_dir, &name));
+    }
+    Ok(())
+}
+
+/// Issue #8302: an event that was moved before any pass read it is nowhere
+/// else.
+fn take_in_recovered(
+    history: &mut WorkHistory,
+    project_root: &Path,
+    summary: &mut WorkEventsIngestSummary,
+) -> gwt_core::Result<()> {
+    let scans_dir = history.dir().join("worktree-scans");
+    let folded = history
+        .revisions()
+        .filter(|(name, _)| *name == SOURCE_RECOVERED)
+        .map(|(name, revision)| (name.to_owned(), revision.to_owned()))
+        .collect::<HashMap<_, _>>();
+    let lookup = std::cell::Cell::new(Some(VerifiedGroupLookup::Intake(&folded)));
+    let store = gwt_core::paths::gwt_recovered_work_events_dir_for_repo_path(project_root);
+    let group = match scan_recovered_events(store, &scans_dir, &lookup) {
+        Ok(Some(group)) => group,
+        Ok(None) => return Ok(()),
+        Err(error) => {
+            tracing::warn!(%error, "work history: recovered event discovery failed");
+            return Ok(());
+        }
+    };
+    let place = SourcePlace::default();
+    if group.verified_snapshot || history.is_current(SOURCE_RECOVERED, &group.snapshot, &place) {
+        summary.sources_skipped += 1;
+        return Ok(());
+    }
+    match held_by_worktree(history, &group) {
+        Ok(held) => {
+            summary.sources_ingested += 1;
+            history.set_source(SOURCE_RECOVERED, &group.snapshot, place, held);
+        }
+        // The scan is kept as it was, so the next pass looks again.
+        Err(Unread::Source(error)) => {
+            tracing::warn!(%error, "work history: recovered event read failed");
+        }
+        Err(Unread::History(error)) => return Err(error),
     }
     Ok(())
 }

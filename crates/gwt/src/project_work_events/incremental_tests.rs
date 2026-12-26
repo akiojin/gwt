@@ -227,6 +227,43 @@ fn a_worktree_that_left_the_branch_leaves_the_work() {
     assert_eq!(project.item("work-linked").events.len(), 1);
 }
 
+/// AC-013, Issue #8302: an event that recovery moved away before any pass
+/// read it is in the history, once, under the branch it names.
+#[test]
+fn an_event_moved_away_by_recovery_is_in_the_history_once() {
+    let project = Project::new();
+    write_shard(&project.repo, "evt-main", "work-main");
+    let linked = project.worktree("linked", "work/linked");
+    let line = |id| portable_line(id, "work-linked", "work/linked");
+    write_shard_line(&linked, "evt-read", &line("evt-read"));
+    project.pass();
+    write_shard_line(&linked, "evt-unread", &line("evt-unread"));
+    let moved =
+        crate::cli::verification_record::archive_untracked_work_events_for_recovery(&linked);
+    assert_eq!(moved.unwrap(), 2);
+
+    let events = |project: &Project| {
+        let mut ids: Vec<_> = project
+            .item("work-linked")
+            .events
+            .iter()
+            .map(|event| event.id.clone())
+            .collect();
+        ids.sort();
+        ids
+    };
+    let summary = project.pass();
+    assert_eq!(summary.rebuild_trigger, None);
+    assert_eq!(events(&project), ["evt-read", "evt-unread"]);
+    let containers = project.item("work-linked").execution_containers;
+    assert_eq!(containers[0].branch.as_deref(), Some("work/linked"));
+
+    let works = std::fs::read(project.works()).unwrap();
+    let settled = project.pass();
+    assert_eq!((settled.sources_ingested, settled.changed()), (0, false));
+    assert_eq!(std::fs::read(project.works()).unwrap(), works);
+}
+
 /// FR-016: Works nobody can read come back from the sources, and what only
 /// the corpus still holds comes back with them.
 #[test]
