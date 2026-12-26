@@ -2693,7 +2693,14 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             reject_unknown_params(
                 params,
                 &[
-                    "original", "decision", "title", "summary", "number", "note", "reason",
+                    "original",
+                    "decision",
+                    "title",
+                    "summary",
+                    "done_when",
+                    "number",
+                    "note",
+                    "reason",
                 ],
                 "pm.theme.record",
             )?;
@@ -2702,6 +2709,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 "create" => crate::themes::ThemeDecision::Create {
                     title: text("title")?,
                     summary: text("summary")?,
+                    done_when: optional_string_vec(params, "done_when")?,
                 },
                 "update" => crate::themes::ThemeDecision::Update {
                     number: required_u64(params, "number")?,
@@ -2742,6 +2750,48 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             CliCommand::Pm(crate::cli::pm::PmCommand::ThemeUnlink {
                 theme: required_u64(params, "theme")?,
                 issue: required_u64(params, "issue")?,
+            })
+        }
+        "pm.theme.describe" => {
+            reject_unknown_params(
+                params,
+                &["number", "summary", "done_when"],
+                "pm.theme.describe",
+            )?;
+            CliCommand::Pm(crate::cli::pm::PmCommand::ThemeDescribe {
+                number: required_u64(params, "number")?,
+                summary: optional_string(params, "summary")?,
+                done_when: lookup(params, "done_when")
+                    .is_some()
+                    .then(|| optional_string_vec(params, "done_when"))
+                    .transpose()?,
+            })
+        }
+        "pm.theme.finish" => {
+            reject_unknown_params(params, &["number", "met"], "pm.theme.finish")?;
+            let met = lookup(params, "met")
+                .map(|met| serde_json::from_value(met.clone()))
+                .transpose()
+                .map_err(|_| CliParseError::InvalidValue {
+                    flag: "met",
+                    reason: "expected a list of {\"condition\":\"...\",\"evidence\":\"...\"}",
+                })?;
+            CliCommand::Pm(crate::cli::pm::PmCommand::ThemeFinish {
+                number: required_u64(params, "number")?,
+                met: met.unwrap_or_default(),
+            })
+        }
+        "pm.theme.stop" => {
+            reject_unknown_params(params, &["number"], "pm.theme.stop")?;
+            CliCommand::Pm(crate::cli::pm::PmCommand::ThemeStop {
+                number: required_u64(params, "number")?,
+            })
+        }
+        "pm.theme.restart" => {
+            reject_unknown_params(params, &["number", "why"], "pm.theme.restart")?;
+            CliCommand::Pm(crate::cli::pm::PmCommand::ThemeRestart {
+                number: required_u64(params, "number")?,
+                why: optional_string(params, "why")?,
             })
         }
         "pm.report.list" => CliCommand::Pm(crate::cli::pm::PmCommand::ReportList {
