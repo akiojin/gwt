@@ -11388,6 +11388,17 @@ impl SchedulerState {
         record.attempts
     }
 
+    /// Tell the failed tries as `disk` recorded them. They are an account of
+    /// what happened, so a replayed control does not date them again, and a
+    /// record written before they were kept stays without them.
+    pub(crate) fn keep_recorded_tries(&mut self, disk: &SchedulerPrefs) {
+        for recorded in &disk.autonomous_records {
+            if let Some(record) = self.autonomous_records.get_mut(&recorded.issue_number) {
+                record.tries.clone_from(&recorded.tries);
+            }
+        }
+    }
+
     fn record_classified_attempt(
         &mut self,
         issue_number: u64,

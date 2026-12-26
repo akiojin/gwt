@@ -5883,6 +5883,7 @@ fn try_apply_accepted_scheduler_control_with_disk_migration_observed(
                             _ => converged_result,
                         };
                     converged.set_last_control_receipt(receipt.clone());
+                    converged.keep_recorded_tries(disk);
                     // Authority change is historical receipt evidence; compare
                     // project-owned fields independently of the shared policy.
                     if converged_result != Some(receipt.should_scan)
