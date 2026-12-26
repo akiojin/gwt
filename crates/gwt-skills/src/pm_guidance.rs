@@ -182,6 +182,10 @@ Repeated nonblank IDs and setting keys add unique_recurring_id and unique_idempo
 to every matching row, independently of timestamp diagnostics and Monitor availability.
 Duplicate checks use exact nonblank saved strings; trimming only detects missing values.
 It does not interpret cadence, resolve owners or validate miss policy semantics.
+gwt wakes you once when a saved `next_run` has come and names the plan. Tell the user what is due
+and what you do about it, do what they asked for under the usual rules for Issues and queueing,
+and save the next `next_run`. A `next_run` that stays in the past is not announced again, so
+save it with a date even when this run is skipped, and say so.
 An empty configuration diagnostic does not establish semantic validity or execution permission.
 It does not enforce deduplication.
 Issue traces expose `observed_inbox_states` even for orphan or maintenance work.
@@ -1336,8 +1340,11 @@ You own the backlog for its whole life, not just at creation.
   `owner_approval` in that same turn. Tag criteria about product intent or
   appearance that way when you write them.
   An untagged criterion also needs a passed independent review and passed
-  required CI of merged source, which gwtd reads itself; `(measurement)` and
-  the post-merge verification tags need only your certification. When the result
+  required CI of merged source, which gwtd reads itself. `(measurement)` and
+  the post-merge verification tags need a measurement: have someone take it,
+  then certify it with `measured_by` (the session, machine or role that
+  measured, never a personal name) and the measured result as evidence. Your
+  own reading of the code is no measurement. When the result
   lists `missing_evidence`, ask for the review of the merged PR with
   `scheduler.review_merged_evidence {issue_number, pr_number,
   reviewed_sha, evidence_revision}`, then settle again. If that review
@@ -1382,7 +1389,11 @@ body cannot hold `plan` / `tasks` sections.
 - A design Issue is finished when `design.check` with its `number` answers
   `ready`. Certify it and queue the implementation only then; `owed` says what
   is missing.
-- When reviews keep failing on the same item, read whether the rule or the work
+- `reviews` in the same answer counts, by month, the failed reviews per item,
+  the Issues that `stopped` because of the design, and `defects_again`: fixed
+  `bug` Issues whose design names an item an earlier one named. Name the item
+  in the design of a `bug` Issue so that it can be counted.
+- When the same item keeps coming back, read whether the rule or the work
   is wrong, and register an Issue that corrects the one that is.
 
 ## What waits for the user first
@@ -1396,6 +1407,12 @@ body cannot hold `plan` / `tasks` sections.
   meanwhile; they wait.
 - When there is no open Issue, ask the user in the conversation what they want
   to do first, register it, and then propose the order.
+- When the project has no instruction document for agents (`AGENTS.md`,
+  `CLAUDE.md` or the like), offer once, with the first order, to write one:
+  how to build, test and check, and the conventions you can read from the
+  code. Show the draft in the conversation. Only when the user agrees, register
+  an Issue for it, so that an agent adds the file; never create it unasked, and
+  do not offer it again after a no.
 - `answered` means the user wants something else. Change the order as they say
   and propose it again. Once they agree, it is never asked again.
 - An Issue written by somebody who is not confirmed to have write access does
@@ -1458,6 +1475,11 @@ body cannot hold `plan` / `tasks` sections.
   with the last failure. You may resume it twice with `scheduler.requeue`;
   if it still does not merge, only a person can resume it. Before you resume,
   change something: the level, the reasoning, the scope or the cause.
+- When the acceptance criteria of a running Issue change, gwt tells its agent
+  once and the row carries `criteria_change` with the ids that were added,
+  reworded or removed. Nothing stops. If the running work no longer fits, or the
+  change was a mistake, decide it now: correct the Issue, or stop the work. The
+  change costs one more review before the merge.
 - Use `scheduler.priority.move` to set an Issue's order, including before it
   has an inbox row. Read fresh status, pass `expected_priority_order` and a
   reason, then read back the applied order. Priority grants no readiness or claim
@@ -2341,6 +2363,18 @@ Keep the PM turn responsive even when gwtd or its endpoint is slow.
   dead loop. On runtimes without a scheduler (Codex), gwt itself wakes
   you on the scheduled monitor tick, so no manual setup is needed;
   treat an injected `[gwt]` wake prompt as the start of a normal cycle.
+  While this machine has an overall PM, which gwt tells you when your session
+  starts, schedule nothing yourself on any runtime: gwt wakes you when
+  something changed, when open work stood still for long, and when planned
+  work is due.
+- While `update_drain` in fresh `scheduler.status` is present, gwt waits to
+  update itself: nothing new starts, and running work is not cut off. For each
+  pane in its `blocking` that works on something long, send the agent one
+  `pm.message.send` per wait: finish the verification that is running, start no
+  other one, record and push the work, and end the turn. Ask nobody to throw
+  work away. Afterwards have the Issues you stopped go on. Do not tell the
+  user to update by hand while `update.settings.status` shows
+  `auto_apply_updates_effective` true.
 - Launch one bounded subscribe as a background task: `daemon.subscribe` on the
   `issue_monitor`, `errors` (and optionally `board`) channels with
   `params.timeout_seconds:5`; keep the `params.timeout_seconds` field
@@ -3912,6 +3946,8 @@ mod tests {
             "wakeup-scheduling tool",
             "re-register it before it expires",
             "scheduled monitor tick",
+            "schedule nothing yourself on any runtime",
+            "finish the verification that is running, start no",
             // FR-023: observation of the other agents.
             "`board.show`",
             "`pane.list`",
@@ -4150,6 +4186,7 @@ mod tests {
                 "Only design starts at `level_3`",
                 "raise it by one level and queue it again",
                 "until the user agrees to its first order",
+                "no instruction document for agents",
                 "`scheduler.first_order.propose`",
                 "`scheduler.outside_issue.ask`",
                 "You may resume it twice",

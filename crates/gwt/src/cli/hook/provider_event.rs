@@ -222,6 +222,28 @@ fn keep_for_next_prompt(session: Option<&str>, text: &str) {
     }
 }
 
+/// [`super::block_bash_policy::refusal_after_a_failed_check`] in the form the provider reads.
+pub(super) fn refusal_after_a_failed_check(
+    provider: &str,
+    native_event: &str,
+    input: &str,
+) -> Option<HookOutput> {
+    let normalized = normalize_provider_payload(provider, native_event, input).ok()?;
+    if normalized.event != "PreToolUse" {
+        return None;
+    }
+    let refusal =
+        super::block_bash_policy::refusal_after_a_failed_check(&normalized.payload.to_string())?;
+    Some(match refusal {
+        HookOutput::PreToolUsePermission { deny_reason, .. }
+            if ProviderKind::parse(provider) == Some(ProviderKind::Hermes) =>
+        {
+            HookOutput::stop_block(deny_reason)
+        }
+        refusal => refusal,
+    })
+}
+
 pub fn normalize_provider_payload(
     provider: &str,
     native_event: &str,

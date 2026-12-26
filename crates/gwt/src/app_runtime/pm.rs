@@ -33,8 +33,7 @@ use gwt::persistence::WindowProcessStatus;
 // `pm_registry::PM_CYCLE_REPORTING_CLAUSE` for why it is shared.
 use gwt::pm_registry::{
     self, PmLaunchProfile, PmRegistration, PM_CYCLE_REPORTING_CLAUSE,
-    PM_GWTD_EXECUTION_WAKE_CLAUSE, PM_PERIODIC_WAKE_INSTRUCTION, PM_REQUEST_TASK_WAKE_CLAUSE,
-    PM_STEERING_WAKE_CLAUSE,
+    PM_GWTD_EXECUTION_WAKE_CLAUSE, PM_REQUEST_TASK_WAKE_CLAUSE, PM_STEERING_WAKE_CLAUSE,
 };
 use gwt::project_runtime::pm_delivery::{
     pm_status_from_launch_prefs, pm_wake_runtime_is_busy, PmPeriodicWakeInput, PmWakeInput,
@@ -327,6 +326,15 @@ fn pm_wake_signals(inbox: &[gwt::SchedulerInboxItem]) -> std::collections::BTree
         }
         if waits_for_assignment(item) {
             signals.insert(format!("assign:{}", item.issue.number));
+        }
+        // managed-hooks-v2 FR-065: each change is news of its own.
+        if let Some(change) = &item.criteria_change {
+            signals.insert(format!(
+                "criteria_changed:{} at {} ({})",
+                item.issue.number,
+                change.noticed_at,
+                change.describe()
+            ));
         }
     }
     signals
@@ -2168,21 +2176,21 @@ impl AppRuntime {
         monitor: &gwt::SchedulerState,
         now: &str,
     ) -> Option<PmWakeDecision> {
-        self.pm_periodic_wake_decision_for_monitor_with_standing_work_at(
+        self.pm_periodic_wake_decision_for_monitor_with_tick_at(
             project_root,
             monitor,
             now,
-            None,
+            &Default::default(),
         )
         .ok()
     }
 
-    fn pm_periodic_wake_decision_for_monitor_with_standing_work_at(
+    pub(crate) fn pm_periodic_wake_decision_for_monitor_with_tick_at(
         &mut self,
         project_root: &Path,
         _monitor: &gwt::SchedulerState,
         now: &str,
-        _standing_durable_work: Option<bool>,
+        tick: &gwt::pm_quiet::Tick,
     ) -> Result<PmWakeDecision, PmPeriodicWakeSkip> {
         use PmPeriodicWakeSkip as Skip;
         let state = self
@@ -2243,6 +2251,12 @@ impl AppRuntime {
         if self.pm_wake_pane_is_busy(&window_id, &loop_state, interval_secs, now) {
             return Err(Skip::PaneBusy);
         }
+        let reason = tick.reason(project_root, now).ok_or(Skip::NotOwed)?;
+        if let Err(error) = tick.woken(project_root, &reason, now) {
+            tracing::warn!(%error, "what the PM was woken for could not be recorded");
+            return Err(Skip::LoopStateUnwritable);
+        }
+        let instruction = reason.instruction();
         let wake_id = Some(uuid::Uuid::new_v4().to_string());
         if let Err(error) = pm_registry::save_pm_loop_state(
             &loop_path,
@@ -2263,7 +2277,7 @@ impl AppRuntime {
             unconfirmed: false,
             idle_notifications: Default::default(),
             prompt: format!(
-                "{PM_PERIODIC_WAKE_INSTRUCTION} {PM_REQUEST_TASK_WAKE_CLAUSE} {PM_STEERING_WAKE_CLAUSE} {PM_GWTD_EXECUTION_WAKE_CLAUSE} \
+                "{instruction} {PM_REQUEST_TASK_WAKE_CLAUSE} {PM_STEERING_WAKE_CLAUSE} {PM_GWTD_EXECUTION_WAKE_CLAUSE} \
                  {PM_CYCLE_REPORTING_CLAUSE}\r",
             ),
         })
@@ -2276,11 +2290,11 @@ impl AppRuntime {
         monitor: &gwt::SchedulerState,
         now: &str,
     ) -> Vec<OutboundEvent> {
-        self.pm_periodic_wake_events_for_monitor_with_standing_work_at(
+        self.pm_periodic_wake_events_for_monitor_with_tick_at(
             project_root,
             monitor,
             now,
-            None,
+            &Default::default(),
         )
     }
 
@@ -2289,22 +2303,17 @@ impl AppRuntime {
         project_root: &Path,
         monitor: &gwt::SchedulerState,
         now: &str,
-        standing_durable_work: bool,
+        tick: &gwt::pm_quiet::Tick,
     ) -> Vec<OutboundEvent> {
-        self.pm_periodic_wake_events_for_monitor_with_standing_work_at(
-            project_root,
-            monitor,
-            now,
-            Some(standing_durable_work),
-        )
+        self.pm_periodic_wake_events_for_monitor_with_tick_at(project_root, monitor, now, tick)
     }
 
-    fn pm_periodic_wake_events_for_monitor_with_standing_work_at(
+    fn pm_periodic_wake_events_for_monitor_with_tick_at(
         &mut self,
         project_root: &Path,
         monitor: &gwt::SchedulerState,
         now: &str,
-        standing_durable_work: Option<bool>,
+        tick: &gwt::pm_quiet::Tick,
     ) -> Vec<OutboundEvent> {
         // A PM that its limit stopped cannot take up a round, so it does not
         // wait for one before it moves.
@@ -2320,11 +2329,11 @@ impl AppRuntime {
         {
             return events;
         }
-        let decision = match self.pm_periodic_wake_decision_for_monitor_with_standing_work_at(
+        let decision = match self.pm_periodic_wake_decision_for_monitor_with_tick_at(
             project_root,
             monitor,
             now,
-            standing_durable_work,
+            tick,
         ) {
             Ok(decision) => decision,
             Err(PmPeriodicWakeSkip::NotOwed) => {
@@ -2338,11 +2347,13 @@ impl AppRuntime {
             }
         };
         if let Some(events) = self.move_pm_off_its_limit(project_root) {
+            gwt::pm_quiet::missed(project_root);
             return events;
         }
         match self.write_pm_wake_prompt(&decision) {
             Ok(PmWakeWrite::Queued) => Vec::new(),
             Ok(PmWakeWrite::Discarded) => {
+                gwt::pm_quiet::missed(project_root);
                 self.note_pm_periodic_wake_stall(project_root, "delivery_discarded", None, now)
             }
             Ok(PmWakeWrite::Injected) => {
@@ -2365,6 +2376,7 @@ impl AppRuntime {
                     window_id = %decision.window_id,
                     "PM periodic wake prompt injection failed"
                 );
+                gwt::pm_quiet::missed(project_root);
                 self.note_pm_periodic_wake_stall(project_root, "delivery_failed", None, now)
             }
         }
@@ -2492,6 +2504,10 @@ impl AppRuntime {
         project_root: &Path,
         inbox: &[gwt::SchedulerInboxItem],
     ) -> Vec<OutboundEvent> {
+        // While the overall PM is in use, the scheduled tick notices changes.
+        if gwt::overall_pm::enabled() {
+            return Vec::new();
+        }
         let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
         let Some(decision) = self.pm_wake_decision_at(project_root, inbox, &now) else {
             return Vec::new();
@@ -2849,6 +2865,9 @@ impl AppRuntime {
             }
             Ok(PmWakeWrite::Queued) => {}
             outcome => {
+                if matches!(outcome, Ok(PmWakeWrite::Discarded) | Err(_)) {
+                    gwt::pm_quiet::missed(&project_root);
+                }
                 let reason = match outcome {
                     Ok(PmWakeWrite::Discarded) => "delivery_discarded",
                     Ok(PmWakeWrite::Deferred) => "delivery_deferred",
@@ -4729,7 +4748,7 @@ mod delivery_tests {
                 &repo,
                 &monitor,
                 "2026-10-10T01:00:00Z",
-                true,
+                &Default::default(),
             );
             let _clock = gwt_core::operation_deadline::ScopedOperationClock::set(
                 start + Duration::from_secs(1),
@@ -4771,11 +4790,11 @@ mod delivery_tests {
                 .is_empty());
 
             let decision = runtime
-                .pm_periodic_wake_decision_for_monitor_with_standing_work_at(
+                .pm_periodic_wake_decision_for_monitor_with_tick_at(
                     &repo,
                     &monitor,
                     "2026-10-10T01:10:00Z",
-                    Some(true),
+                    &Default::default(),
                 )
                 .expect("a fresh tick after the full quiet interval");
             runtime.runtimes.get_mut(&window_id).unwrap().incarnation += 1;
@@ -4809,7 +4828,12 @@ mod delivery_tests {
             gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&repo)).unwrap(),
         );
         let now = "2026-10-10T01:00:00Z";
-        runtime.pm_periodic_wake_events_for_prepared_monitor_at(&repo, &monitor, now, true);
+        runtime.pm_periodic_wake_events_for_prepared_monitor_at(
+            &repo,
+            &monitor,
+            now,
+            &Default::default(),
+        );
         pm_registry::set_pm_paused(&repo, true).unwrap();
         let task = tasks.lock().unwrap().remove(0);
         task();
@@ -4826,7 +4850,12 @@ mod delivery_tests {
         pm_registry::set_pm_paused(&repo, false).unwrap();
         runtime.pm_wake_delivery_complete(delivery);
         // A same-second fresh scan must replace, rather than revive, the old wake.
-        runtime.pm_periodic_wake_events_for_prepared_monitor_at(&repo, &monitor, now, true);
+        runtime.pm_periodic_wake_events_for_prepared_monitor_at(
+            &repo,
+            &monitor,
+            now,
+            &Default::default(),
+        );
         for task in std::mem::take(&mut *tasks.lock().unwrap()) {
             task();
         }
@@ -4923,7 +4952,7 @@ mod delivery_tests {
             &repo,
             &monitor,
             "2026-10-10T01:00:00Z",
-            true,
+            &Default::default(),
         );
         let results = drain_wake_deliveries(&mut runtime, &tasks, &recorded);
 
@@ -4993,7 +5022,7 @@ mod delivery_tests {
             &repo,
             &monitor,
             "2026-10-10T01:00:00Z",
-            true,
+            &Default::default(),
         );
         let results = drain_wake_deliveries(&mut runtime, &tasks, &recorded);
 
@@ -5113,7 +5142,7 @@ mod delivery_tests {
             &repo,
             &monitor,
             "2026-10-10T01:00:00Z",
-            true,
+            &Default::default(),
         );
         let results = drain_wake_deliveries(&mut runtime, &tasks, &recorded);
 
@@ -5152,7 +5181,12 @@ mod delivery_tests {
             cancellation: None,
         });
         let tick = |runtime: &mut AppRuntime, now: &str| {
-            runtime.pm_periodic_wake_events_for_prepared_monitor_at(&repo, &monitor, now, true);
+            runtime.pm_periodic_wake_events_for_prepared_monitor_at(
+                &repo,
+                &monitor,
+                now,
+                &Default::default(),
+            );
         };
 
         tick(&mut runtime, "2026-10-10T01:00:00Z");
@@ -5236,7 +5270,7 @@ mod delivery_tests {
                 monitor: None,
                 status: None,
                 error: None,
-                standing_durable_work: true,
+                pm_tick: Default::default(),
                 gone_question_issues: Default::default(),
             },
         );
@@ -5246,7 +5280,7 @@ mod delivery_tests {
             &temp.path().join("closed-project"),
             &monitor,
             &issue_7694_after(&delivered, 300),
-            true,
+            &Default::default(),
         );
         assert_eq!(
             pm_registry::load_pm_wake_stall(&pm_registry::pm_wake_stall_path_for_repo_path(&repo)),
@@ -5308,7 +5342,7 @@ mod delivery_tests {
                 &repo,
                 &monitor,
                 &issue_7694_after(&start, secs),
-                true,
+                &Default::default(),
             );
         }
         assert!(pm_registry::load_pm_wake_stall(&stall_path).is_some());

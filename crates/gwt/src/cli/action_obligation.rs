@@ -486,6 +486,60 @@ pub fn classify_prompt(prompt: &str) -> Option<ObligationKind> {
     Some(ObligationKind::Implementation)
 }
 
+/// managed-hooks-v2 FR-152: the prompt takes back what was asked for before.
+/// Returns what the prompt says after that, which may ask for something else.
+///
+/// Only words that can mean nothing else count, and only at the start. A bare
+/// "やめて" or "no" may answer a question of the agent, and "drop the tests"
+/// takes back a part: both leave the request as it is.
+#[must_use]
+pub fn withdrawal(prompt: &str) -> Option<&str> {
+    static JAPANESE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?x)^\W*
+            (?:(?:
+                ごめん(?:なさい|ね)?|すみません|
+                (?:それ|これ|(?:その|この)(?:件|話|作業|依頼|指示|タスク))(?:は|を|も)?|
+                (?P<earlier>
+                    やっぱり?|やはり|もう|全部|
+                    (?:さっき|先ほど|さきほど|前)の(?:件|話|作業|依頼|お願い|頼み|指示|修正|変更|タスク)?(?:は|を|も)?|
+                    (?:(?:さっき|先ほど|さきほど)、?)?(?:頼んだ|お願いした|言った)(?:こと|件|作業|の|修正|変更)(?:は|を|も)?
+                )
+            )[\s、,，]*)*
+            (?:
+                (?P<bare>やめて|やめ(?:ます|る|にします|にして)|なしにして)|
+                (?:中止|取り消し|取消|キャンセル)(?:し(?:て|ます)|て|ます|で)|
+                なかったことにして
+            )
+            (?:おいて|ください|下さい|お願いします|ね)*
+            \s*(?:$|[。．.!！、,，\n])",
+        )
+        .expect("valid Japanese withdrawal pattern")
+    });
+    static ENGLISH: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(?xi)^\W*
+            (?:(?:actually|ok(?:ay)?|sorry|wait|no|please)(?-u:\b)[\s,.]*)*
+            (?:
+                never\s*mind|
+                forget\s+(?:it|that|about\s+(?:it|that)|what\s+i\s+(?:said|asked))|
+                (?:cancel|scrap)\s+(?:it|that|this|(?:the|my|that|this)\s+(?:request|task|work|change|fix))|
+                stop\s+working\s+on\s+(?:it|this|that)
+            )
+            (?:\s+(?:please|after\s+all|thanks|thank\s+you))*
+            \s*(?:$|[.!,;\n])",
+        )
+        .expect("valid English withdrawal pattern")
+    });
+    let end = match JAPANESE.captures(prompt) {
+        Some(found) if found.name("bare").is_none() || found.name("earlier").is_some() => {
+            found.get(0)?.end()
+        }
+        _ => ENGLISH.find(prompt)?.end(),
+    };
+    Some(&prompt[end..])
+}
+
 fn prompt_digest(prompt: &str) -> String {
     format!("{:x}", Sha256::digest(prompt.trim().as_bytes()))[..16].to_string()
 }
@@ -574,32 +628,68 @@ fn mark_locked(
     save(worktree, &state)
 }
 
+/// managed-hooks-v2 FR-153: what the user took back is owed no more. It stays on
+/// record with the reason. The caller holds the lease.
+fn settle_withdrawn_locked(worktree: &Path, session_id: &str, evidence: &str) -> io::Result<()> {
+    let Some(mut state) = load(worktree)? else {
+        return Ok(());
+    };
+    if state.session_id != session_id || !integrity_ok(&state) {
+        return Ok(());
+    }
+    let mut open = state
+        .obligations
+        .iter_mut()
+        .filter(|entry| entry.settled.is_none())
+        .peekable();
+    if open.peek().is_none() {
+        return Ok(());
+    }
+    for entry in open {
+        entry.settled = Some(ObligationSettlement {
+            evidence: evidence.to_string(),
+            settled_at: gwt_core::timestamp::UtcTimestamp::now(),
+        });
+    }
+    save(worktree, &state)
+}
+
 /// UserPromptSubmit entry: arm the gate for producing prompts. Same lease
 /// posture as the intake marker — short bounded wait, unleased fallback,
 /// because a dropped arming fails OPEN (T-149 review convention).
 pub fn mark_from_prompt(worktree: &Path, session_id: &str, prompt: &str) -> io::Result<bool> {
-    let Some(base_kind) = classify_prompt(prompt) else {
+    let withdrawn = withdrawal(prompt);
+    let base_kind = classify_prompt(withdrawn.unwrap_or(prompt));
+    if withdrawn.is_none() && base_kind.is_none() {
         return Ok(false);
+    }
+    let apply = || {
+        if withdrawn.is_some() {
+            let evidence = if base_kind.is_some() {
+                "superseded: the user asked for something else instead"
+            } else {
+                "cancelled: the user took the request back"
+            };
+            settle_withdrawn_locked(worktree, session_id, evidence)?;
+        }
+        let Some(base_kind) = base_kind else {
+            return Ok(());
+        };
+        let kind = classify_prompt_for_worktree(worktree, prompt, base_kind);
+        mark_locked(worktree, session_id, prompt, kind)
     };
     match crate::cli::trusted_store::with_write_lease_wait(
         worktree,
         prompt_write_lease_wait(),
-        || {
-            let kind = classify_prompt_for_worktree(worktree, prompt, base_kind);
-            mark_locked(worktree, session_id, prompt, kind)
-        },
+        apply,
     ) {
-        Err(err) if err.kind() == ErrorKind::WouldBlock => {
-            // This fail-open path cannot share the lease with execution state,
-            // but it must still avoid reusing a classification sampled before
-            // the bounded wait.
-            let kind = classify_prompt_for_worktree(worktree, prompt, base_kind);
-            mark_locked(worktree, session_id, prompt, kind)?;
-            Ok(true)
-        }
-        Err(err) => Err(err),
-        Ok(()) => Ok(true),
+        // This fail-open path cannot share the lease with execution state, but
+        // it must still avoid reusing a classification sampled before the
+        // bounded wait.
+        Err(err) if err.kind() == ErrorKind::WouldBlock => apply()?,
+        other => other?,
     }
+    Ok(base_kind.is_some())
 }
 
 fn prompt_write_lease_wait() -> std::time::Duration {
@@ -874,6 +964,82 @@ mod tests {
 
     // T-240 core: request-form producing prompts arm typed kinds; status
     // and design questions never arm.
+    // managed-hooks-v2 FR-152.
+    #[test]
+    fn only_clear_words_take_a_request_back() {
+        for (prompt, rest) in [
+            ("やっぱりやめて", ""),
+            ("ごめん、やっぱり、やめてください。", ""),
+            ("さっきの修正はやめてください", ""),
+            ("さっき頼んだ件は取り消してください！", ""),
+            ("その作業はキャンセルで", ""),
+            ("もう、なしにしてください", ""),
+            (
+                "やっぱりやめて、代わりに文書を直して",
+                "代わりに文書を直して",
+            ),
+            ("Actually, never mind", ""),
+            ("Please cancel that request after all.", ""),
+            ("Forget it. Fix the docs instead", " Fix the docs instead"),
+        ] {
+            assert_eq!(withdrawal(prompt), Some(rest), "{prompt}");
+        }
+        for prompt in [
+            // It may answer a question of the agent.
+            "やめて",
+            "それはやめてください",
+            "no",
+            "不要です",
+            // It takes back a part.
+            "やっぱりテストの追加はやめて",
+            "never mind the typo, fix the bug",
+            "cancel the running job",
+            // It asks, or tells of it.
+            "やっぱりやめてもいい？",
+            "キャンセルしても大丈夫ですか",
+            "やっぱりやめていたのはなぜ？",
+            "バグを修正して。やっぱりやめて、とは言わない",
+            "",
+        ] {
+            assert_eq!(withdrawal(prompt), None, "{prompt}");
+        }
+    }
+
+    // managed-hooks-v2 FR-153.
+    #[test]
+    fn a_request_that_was_taken_back_is_not_owed() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".gwt")).unwrap();
+        let say = |session: &str, prompt: &str| mark_from_prompt(dir.path(), session, prompt);
+        let evidence = || {
+            let state = load(dir.path()).unwrap().unwrap();
+            assert!(integrity_ok(&state));
+            let settled = state.obligations.into_iter().map(|entry| entry.settled);
+            settled
+                .map(|settled| settled.map(|settled| settled.evidence))
+                .collect::<Vec<_>>()
+        };
+        assert!(!say("sess-1", "やっぱりやめて").unwrap());
+        assert!(load(dir.path()).unwrap().is_none(), "nothing was asked for");
+
+        say("sess-1", "バグを修正して").unwrap();
+        assert!(!say("sess-2", "やっぱりやめて").unwrap());
+        assert_eq!(evidence(), [None], "another session takes nothing back");
+        assert!(!say("sess-1", "やっぱりやめて").unwrap());
+        assert!(open_kinds(dir.path(), "sess-1").is_empty());
+        let cancelled = Some("cancelled: the user took the request back".to_string());
+        assert_eq!(evidence(), std::slice::from_ref(&cancelled));
+
+        say("sess-1", "バグを修正して").unwrap();
+        assert!(say("sess-1", "さっきのは取り消して。テストを追加して").unwrap());
+        assert_eq!(
+            open_kinds(dir.path(), "sess-1"),
+            [ObligationKind::Verification]
+        );
+        let replaced = Some("superseded: the user asked for something else instead".to_string());
+        assert_eq!(evidence(), [cancelled, replaced, None]);
+    }
+
     #[test]
     fn classifier_types_producing_prompts_and_ignores_questions() {
         assert_eq!(

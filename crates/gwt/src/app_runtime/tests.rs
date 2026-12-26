@@ -840,6 +840,7 @@ fn sample_window(
         session_id: None,
         linked_issue_number: None,
         runtime_started_at_ms: None,
+        released: false,
         surface_owner: None,
         is_pm: false,
         pm_activity: None,
@@ -2183,6 +2184,7 @@ fn sample_runtime_with_events(
         scheduler_review_dispatch_windows: HashSet::new(),
         terminal_close_candidates: HashMap::new(),
         terminal_convergence_scan_in_flight: false,
+        idle_seats_checked_at: None,
         update_drain_scan_in_flight: false,
         update_hours: Default::default(),
         project_marks: Default::default(),
@@ -2846,6 +2848,7 @@ fn scheduler_autonomous_record(
         attempts,
         non_agent_attempts: 0,
         acceptance_snapshot: None,
+        criteria_change: None,
         review_criteria: None,
         retry_not_before: None,
         retry_hold_reason: None,
@@ -12020,6 +12023,7 @@ fn commit_pm_worktree_change(worktree: &Path, file: &str, contents: &str, messag
 fn pm_wake_inbox_item(number: u64, state: gwt::MonitorInboxState) -> gwt::SchedulerInboxItem {
     gwt::SchedulerInboxItem {
         stuck: None,
+        criteria_change: None,
         start_waits: Vec::new(),
         dependency: None,
         issue: gwt::SchedulerIssue {
