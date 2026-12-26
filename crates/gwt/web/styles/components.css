@@ -3051,7 +3051,7 @@ button.op-runtime-health-detail__process {
   border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-2);
-  padding: var(--space-6);
+  padding: var(--space-3) var(--space-4) var(--space-4);
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--space-4) var(--space-6);
@@ -3064,13 +3064,16 @@ button.op-runtime-health-detail__process {
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
+  margin: 0 calc(-1 * var(--space-4));
+  padding: 0 var(--space-4) var(--space-3);
+  border-bottom: 1px solid var(--color-border);
 }
 
 .op-hotkey-card__title {
   font-family: var(--font-display);
   font-weight: 600;
   letter-spacing: var(--tracking-normal);
-  font-size: var(--type-lg);
+  font-size: var(--type-sm);
   margin: 0;
   color: var(--color-display-fg);
 }
@@ -5064,7 +5067,7 @@ button.workspace-board-ref:focus-visible {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-4);
-  padding: var(--space-3) var(--space-4);
+  padding: var(--space-3) var(--space-10);
   border-bottom: 1px solid var(--color-border);
   background: var(--color-canvas);
 }
@@ -5347,7 +5350,7 @@ button.workspace-board-ref:focus-visible {
   margin: 0;
   font-family: var(--font-body);
   font-size: var(--type-xs);
-  color: var(--color-text-muted);
+  color: var(--color-text-faint);
   line-height: 1.5;
 }
 
