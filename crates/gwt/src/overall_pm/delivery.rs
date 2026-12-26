@@ -251,6 +251,25 @@ fn due_of(queue: Vec<Delivery>, at: UtcTimestamp) -> Due {
     }
 }
 
+/// What this PM has not begun on for `seconds` or more: when the oldest came,
+/// how many there are, and whether the owner's words are among them.
+pub(super) fn kept_waiting(
+    key: &str,
+    at: UtcTimestamp,
+    seconds: i64,
+) -> io::Result<Option<(UtcTimestamp, usize, bool)>> {
+    let old: Vec<(UtcTimestamp, bool)> = read()?
+        .iter()
+        .filter(|delivery| delivery.to == key)
+        .filter_map(|delivery| {
+            let came = UtcTimestamp::parse_rfc3339(&delivery.at)?;
+            (at.whole_seconds_since(came) >= seconds).then(|| (came, delivery.is_from_owner()))
+        })
+        .collect();
+    let oldest = old.iter().map(|(came, _)| *came).min();
+    Ok(oldest.map(|oldest| (oldest, old.len(), old.iter().any(|(_, owner)| *owner))))
+}
+
 /// Whether the owner's words wait for this PM.
 pub fn owner_waits_for(key: &str) -> bool {
     waiting().is_ok_and(|waiting| {

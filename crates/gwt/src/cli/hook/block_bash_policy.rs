@@ -6,7 +6,7 @@
 use std::{io::Read, path::Path};
 
 use super::{
-    block_cd_command, block_file_ops, block_git_branch_ops, block_git_dir_override,
+    block_cd_command, block_file_ops, block_git_branch_ops, block_git_dir_override, block_git_push,
     effect_classifier,
     executed_commands::{
         command_name as normalize_command_name, executed_argvs, is_env_assignment,
@@ -31,7 +31,8 @@ fn evaluate_bash_command_without_observation(
         .or_else(|| block_git_dir_override::evaluate_bash_command_in(command, command_cwd))
         .or_else(|| evaluate_long_pr_ci_polling_sleep(command))
         .or_else(|| evaluate_gwt_key_access(command))
-        .or_else(|| github_mutation_policy(command));
+        .or_else(|| github_mutation_policy(command))
+        .or_else(|| block_git_push::evaluate_bash_command(command, command_cwd));
     if decision.is_none() {
         record_agent_gh_spend(command, &gwt_core::github_budget::BudgetLedger::global());
     }
@@ -91,6 +92,16 @@ pub(crate) fn evaluate_without_observation(
         event.command_workdir().as_deref(),
     )
     .unwrap_or(HookOutput::Silent))
+}
+
+/// What these rules refuse stays refused when another check of the same call
+/// failed. Everything else goes on (SPEC hooks-redesign FR-021).
+pub(super) fn refusal_after_a_failed_check(input: &str) -> Option<HookOutput> {
+    let event = HookEvent::read_from_str(input).ok()??;
+    let root = super::worktree::detect_worktree_root();
+    evaluate_without_observation(&event, &root)
+        .ok()
+        .filter(|output| *output != HookOutput::Silent)
 }
 
 pub fn handle() -> Result<HookOutput, HookError> {
@@ -400,8 +411,8 @@ Blocked command: {command}"
 /// mutation subcommands, GraphQL mutation documents, and `curl` mutations
 /// against a GitHub API host. Read-only calls, including workflow
 /// endpoints, stay available. `git push` remains the sanctioned PR handoff
-/// path (classified as a mutation sink but policed by the PR gates, not
-/// here). Approved wrapper intents and `hub` coverage are T-217 follow-ups.
+/// path; `block_git_push` decides what it may change. Approved wrapper
+/// intents and `hub` coverage are T-217 follow-ups.
 fn evaluate_github_mutation_sinks(command: &str) -> Option<HookOutput> {
     for words in executed_argvs(command) {
         let segment = words.join(" ");
@@ -1173,8 +1184,8 @@ mod tests {
         }
     }
 
-    // git push stays sanctioned — it is the PR handoff path and the PR
-    // gates own its policy (T-212 classification note).
+    // git push stays sanctioned — it is the PR handoff path. What it may
+    // change is `block_git_push`'s to decide.
     #[test]
     fn git_push_stays_allowed() {
         assert!(

@@ -56,6 +56,8 @@ pub(crate) struct TerminalWindowObservation {
     pub(crate) session_id: String,
     pub(crate) lifecycle_generation: Option<u64>,
     pub(crate) eligibility: TerminalCloseEligibility,
+    /// The seat had no work for long enough (agent-seat-and-conversation FR-024).
+    pub(crate) without_work: bool,
 }
 
 /// A window whose terminal eligibility was first observed at `since`.
@@ -158,15 +160,19 @@ pub(crate) fn settle_scheduler_terminal_delivery_in_background(
 
 /// The background observer: classify every snapshot and settle Monitor-owned
 /// deliveries before granting eligibility. Never touches the GUI.
+///
+/// `idle_seats_at` also asks which idle windows are seats without work.
 pub(crate) fn observe_terminal_windows_in_background(
     sessions_dir: &Path,
     snapshots: Vec<TerminalWindowSnapshot>,
     commit_timeout: Duration,
+    idle_seats_at: Option<gwt_core::timestamp::UtcTimestamp>,
 ) -> Vec<TerminalWindowObservation> {
     observe_terminal_windows_with_monitor_loader(
         sessions_dir,
         snapshots,
         commit_timeout,
+        idle_seats_at,
         load_terminal_monitor,
     )
 }
@@ -175,6 +181,7 @@ fn observe_terminal_windows_with_monitor_loader(
     sessions_dir: &Path,
     snapshots: Vec<TerminalWindowSnapshot>,
     commit_timeout: Duration,
+    idle_seats_at: Option<gwt_core::timestamp::UtcTimestamp>,
     mut load_monitor: impl FnMut(&Path) -> Option<gwt::SchedulerState>,
 ) -> Vec<TerminalWindowObservation> {
     // A tick shares each repository snapshot, including unreadable prefs. Settlement
@@ -183,6 +190,7 @@ fn observe_terminal_windows_with_monitor_loader(
     snapshots
         .into_iter()
         .map(|snapshot| {
+            let mut without_work = false;
             let session_path = sessions_dir.join(format!("{}.toml", snapshot.session_id));
             let eligibility = match gwt_agent::Session::load(&session_path) {
                 // Issue #7035: a review window shares its Issue with the bound
@@ -209,6 +217,17 @@ fn observe_terminal_windows_with_monitor_loader(
                         monitor,
                     );
                     let eligibility = classify_terminal_window(&facts);
+                    if let Some(now) = idle_seats_at {
+                        let kept =
+                            gwt::idle_seats::may_release(&session, &facts, monitor, sessions_dir, now)
+                                .err();
+                        without_work = kept.is_none();
+                        tracing::debug!(
+                            window_id = %snapshot.window_id,
+                            kept,
+                            "looked for a seat without work"
+                        );
+                    }
                     let monitor_owned = facts
                         .monitor
                         .as_ref()
@@ -255,6 +274,7 @@ fn observe_terminal_windows_with_monitor_loader(
                 session_id: snapshot.session_id,
                 lifecycle_generation: snapshot.lifecycle_generation,
                 eligibility,
+                without_work,
             }
         })
         .collect()
@@ -272,17 +292,27 @@ impl AppRuntime {
         now: Instant,
     ) -> Vec<OutboundEvent> {
         let events = self.close_expired_terminal_window_candidates_at(now);
-        self.schedule_terminal_convergence_scan();
+        self.schedule_terminal_convergence_scan_at(now);
         events
     }
 
     /// Snapshot every Issue-linked Agent window and run one background scan
     /// if none is in flight. Only in-memory state is read here.
-    pub(crate) fn schedule_terminal_convergence_scan(&mut self) {
+    fn schedule_terminal_convergence_scan_at(&mut self, now: Instant) {
         if self.terminal_convergence_scan_in_flight {
             return;
         }
-        let snapshots = self.terminal_window_snapshots();
+        let mut snapshots = self.terminal_window_snapshots();
+        let idle_seats_at = self
+            .idle_seats_checked_at
+            .is_none_or(|checked| {
+                now.saturating_duration_since(checked) >= gwt::idle_seats::CHECK_EVERY
+            })
+            .then(gwt_core::timestamp::UtcTimestamp::now);
+        if idle_seats_at.is_some() {
+            self.idle_seats_checked_at = Some(now);
+            snapshots.extend(self.released_seat_snapshots());
+        }
         if snapshots.is_empty() {
             self.terminal_close_candidates.clear();
             return;
@@ -303,6 +333,7 @@ impl AppRuntime {
                     &sessions_dir,
                     snapshots,
                     commit_timeout,
+                    idle_seats_at,
                 );
                 (grace, observations)
             }));
@@ -370,6 +401,91 @@ impl AppRuntime {
             .collect()
     }
 
+    /// The windows of released seats. Their Issue may have ended since, and then
+    /// nothing is left to continue.
+    fn released_seat_snapshots(&self) -> Vec<TerminalWindowSnapshot> {
+        self.tabs
+            .iter()
+            .flat_map(|tab| {
+                tab.workspace
+                    .persisted()
+                    .windows
+                    .iter()
+                    .filter(|window| window.released)
+                    .map(move |window| (tab, window))
+            })
+            .filter_map(|(tab, window)| {
+                let window_id = combined_window_id(&tab.id, &window.id);
+                Some(TerminalWindowSnapshot {
+                    monitor_window_id: window_id.clone(),
+                    window_id,
+                    session_id: window.session_id.clone()?,
+                    project_root: tab.project_root.clone(),
+                    worktree_path: tab.project_root.clone(),
+                    window_status: window.status,
+                    lifecycle_generation: None,
+                })
+            })
+            .collect()
+    }
+
+    fn window_is_released(&self, window_id: &str, session_id: &str) -> bool {
+        self.window_lookup
+            .get(window_id)
+            .and_then(|address| self.addressed_window(address))
+            .is_some_and(|window| {
+                window.released && window.session_id.as_deref() == Some(session_id)
+            })
+    }
+
+    pub(crate) fn mark_seat_released(&mut self, window_id: &str) {
+        if let Some(address) = self.window_lookup.get(window_id).cloned() {
+            if let Some(tab) = self.tab_mut(&address.tab_id) {
+                tab.workspace.set_released(&address.raw_id);
+            }
+        }
+    }
+
+    /// End the process of a seat without work. The owner refuses it once more
+    /// when the agent is in use by the time the command arrives.
+    fn release_idle_seat_events(
+        &mut self,
+        observation: &TerminalWindowObservation,
+    ) -> Vec<OutboundEvent> {
+        let id = &observation.window_id;
+        let same_launch = self
+            .active_agent_sessions
+            .get(id)
+            .is_some_and(|active| active.session_id == observation.session_id)
+            && self
+                .window_lifecycle_generations
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(id)
+                .copied()
+                == observation.lifecycle_generation;
+        if !same_launch || self.window_status(id) != Some(WindowProcessStatus::Idle) {
+            return Vec::new();
+        }
+        let Some(runtime) = self.runtimes.get(id).filter(|runtime| {
+            !runtime
+                .has_unsent_user_input
+                .load(std::sync::atomic::Ordering::Acquire)
+        }) else {
+            return Vec::new();
+        };
+        let command = gwt::project_runtime::events::OwnerCommand::ReleaseSeat {
+            id: runtime.owner_pane_id.clone(),
+            incarnation: runtime.incarnation,
+        };
+        tracing::info!(
+            window_id = %id,
+            session_id = %observation.session_id,
+            "ending the process of a seat without work"
+        );
+        self.queue_remote_runtime_command(id, command, super::RemoteRuntimeCommandKind::ReleaseSeat)
+    }
+
     /// Apply one scan's observations: start a grace candidate for each
     /// eligible window, reset it on eligibility loss or identity change, and
     /// drop candidates for windows the scan no longer saw.
@@ -395,7 +511,23 @@ impl AppRuntime {
             .collect();
         self.terminal_close_candidates
             .retain(|window_id, _| observed.contains(window_id));
+        let mut events = Vec::new();
         for observation in observations {
+            if self.window_is_released(&observation.window_id, &observation.session_id) {
+                // Its process ended long ago, so there is nothing to wait for.
+                if matches!(
+                    observation.eligibility,
+                    TerminalCloseEligibility::Eligible(_)
+                ) {
+                    events.extend(
+                        self.close_window_after_scheduler_finalize_events(&observation.window_id),
+                    );
+                }
+                continue;
+            }
+            if observation.without_work {
+                events.extend(self.release_idle_seat_events(&observation));
+            }
             match observation.eligibility {
                 TerminalCloseEligibility::Eligible(reason) => {
                     let identity_matches = self
@@ -432,7 +564,8 @@ impl AppRuntime {
                 }
             }
         }
-        self.close_expired_terminal_window_candidates(now, true)
+        events.extend(self.close_expired_terminal_window_candidates(now, true));
+        events
     }
 
     /// FR-046: close every candidate whose grace elapsed, after revalidating
@@ -605,6 +738,7 @@ mod tests {
                 &sessions_dir,
                 snapshots.clone(),
                 Duration::from_secs(5),
+                None,
                 |path| {
                     *reads.entry(path.to_path_buf()).or_default() += 1;
                     (path != failed_path).then(|| {
@@ -664,6 +798,7 @@ mod tests {
                     lifecycle_generation: Some(1),
                 }],
                 Duration::from_secs(5),
+                None,
                 |_| {
                     Some(gwt::SchedulerState::with_prefs(
                         gwt::SchedulerConfig::default(),
