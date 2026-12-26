@@ -142,6 +142,7 @@ function Header({ view, actions }) {
     <div className="issue-detail-home">
       {home.answer && <CompactButton action="answer-on-home" primary onClick={actions.answerOnHome}>Answer in Needs you</CompactButton>}
       <CompactButton action="ask-pm" onClick={actions.askPm}>Ask the PM about this</CompactButton>
+      {view.github && <ExternalLink className="wizard-button is-compact" data-action="open-on-github" href={view.github}>Open on GitHub</ExternalLink>}
       {home.close && <CompactButton action="close-issue" onClick={() => actions.edit("close")}>Close issue</CompactButton>}
     </div>
   </div>;

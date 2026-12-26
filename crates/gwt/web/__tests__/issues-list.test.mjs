@@ -448,6 +448,16 @@ test("each reason a task waits has its way out beside it, where gwt has one (FR-
   assert.deepEqual(running, [true]);
 });
 
+test("a task opens on GitHub once its Issue was read, wherever the repository is there (FR-078)", async t => {
+  const page = await mount();
+  t.after(page.close);
+  page.show([issue(1)]);
+  page.openDetail(issue(1));
+  assert.equal(page.action("open-on-github"), null);
+  page.openDetail(issue(1), { url: "https://github.com/o/r/issues/1" });
+  assert.equal(page.action("open-on-github").getAttribute("href"), "https://github.com/o/r/issues/1");
+});
+
 test("a project without issues says how work starts and leads to Home", async t => {
   let home = 0;
   const page = await mount({ surface: { openHome: () => { home += 1; } } });

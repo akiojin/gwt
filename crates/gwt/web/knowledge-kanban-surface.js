@@ -2935,6 +2935,7 @@ export function createKnowledgeKanbanSurface({
               ? { id: action, label: "Open PR", href: work.pr_url } : issueRowActionView(action, context)),
             overflow: band.overflow.map(action => issueRowActionView(action, context)),
           },
+          github: detail.url || "",
           home: { answer: entry.monitor_state === "needs_human" && issueStopReason(entry) === null, close: open && !closing },
         };
       }
