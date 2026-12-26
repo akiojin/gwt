@@ -3004,7 +3004,11 @@ mod tests {
 
     #[test]
     fn the_first_step_of_the_rail_returns_to_the_first_choice() {
-        for from in [WizardPhase::Settings, WizardPhase::Runtime, WizardPhase::Confirm] {
+        for from in [
+            WizardPhase::Settings,
+            WizardPhase::Runtime,
+            WizardPhase::Confirm,
+        ] {
             let mut state = manual_setup_to_runtime_step("feature/current");
             state.apply(LaunchWizardAction::GotoStep { phase: from });
             assert_eq!(state.view().phase, from);

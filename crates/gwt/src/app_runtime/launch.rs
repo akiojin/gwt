@@ -1288,14 +1288,18 @@ impl AppRuntime {
         }
         let reply = {
             let (client_id, work_id) = (client_id.to_string(), work_id.clone());
+            let close_kind = close_kind.clone();
             move |error: Option<&str>| {
                 OutboundEvent::reply(
                     client_id.clone(),
                     gwt::BackendEvent::WorkCloseResult {
                         work_id: work_id.clone(),
-                        error: error.map(
-                            gwt::project_runtime::agent_dispatch::work_close_refusal_for_page,
-                        ),
+                        close_kind: close_kind.clone(),
+                        ok: error.is_none(),
+                        changed: None,
+                        retryable: error.is_some(),
+                        error: error
+                            .map(gwt::project_runtime::agent_dispatch::work_close_refusal_for_page),
                     },
                 )
             }

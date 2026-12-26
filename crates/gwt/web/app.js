@@ -508,7 +508,11 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       const specRepliesModel = createUiStateStore({ reply: null });
       // task-conversation-screen: the last answer to a task's screen.
       const taskReplyModel = createUiStateStore(null);
-      taskReplyModel.subscribe(reply => reply, reply => { if (reply) taskScreen?.receive(reply); });
+      taskReplyModel.subscribe(reply => reply, reply => {
+        if (!reply) return;
+        taskScreen?.receive(reply);
+        projectChat?.receiveSession(reply);
+      });
       let routeProjectMissing = false;
       // Issue #2694 Phase C — per-connection dispatcher so queued messages
       // from a closed socket cannot flush into the next reconnect session
@@ -2709,6 +2713,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           hubSocket.send(JSON.stringify(message));
           return "sent";
         },
+        sendToProject: message => send(message),
         onOpenThemes: () => openTasks(),
         onOpenTask: (_key, issue) => openTask({ issue }),
         onAskPm: () => openSurface("chat"),
@@ -5686,7 +5691,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         document, send, repliesModel: themeRepliesModel, // An issue under a theme opens in the Issues screen, like an Issue link
         // in a window header.
         onOpenIssue: number => runIssueWindowHeaderAction("open-issue", { linked_issue_number: number }),
-        onOpenConversation: ({ messageId }) => projectChat?.openMessage(messageId),
+        onOpenConversation: ({ messageId, sessionId }) => projectChat?.openMessage(messageId, sessionId),
         getProjectKey: activeProjectKey,
         onHierarchyChange: () => { renderAllKnowledgeBridgeWindows(); taskScreen?.redraw(); },
         onTellProjectManager: text => projectChat?.tell(text),

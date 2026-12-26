@@ -506,6 +506,7 @@ fn attach_registry_sessions_caps_total_agents_on_the_wire() {
             stuck: None,
             session_id: format!("rec-{index:02}"),
             window_id: None,
+            agent_color: None,
             agent_id: format!("custom-agent-{index:02}"),
             agent_name: None,
             display_name: format!("Claude {index:02}"),

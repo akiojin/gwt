@@ -1662,7 +1662,12 @@ fn app_runtime_close_work_done_removes_paused_work_from_active_surface() {
     assert_eq!(paused_view.active_works[0].lifecycle_state, "paused");
 
     // Close (Done): the Work leaves the active surface.
-    let events = runtime.close_work(&runtime.test_context(), "client-1", stopped_work_id.as_str(), "done");
+    let events = runtime.close_work(
+        &runtime.test_context(),
+        "client-1",
+        stopped_work_id.as_str(),
+        "done",
+    );
     assert!(
         events.is_empty(),
         "close_work schedules the refreshed projection off the event-loop path"
@@ -1835,7 +1840,7 @@ fn app_runtime_close_work_blocks_when_owning_agent_is_live() {
     assert_eq!(answers.len(), 1, "{answers:?}");
     assert!(matches!(&answers[0], OutboundEvent {
         target: DispatchTarget::Client(client),
-        event: BackendEvent::WorkCloseResult { work_id: refused, error: Some(error) },
+        event: BackendEvent::WorkCloseResult { work_id: refused, ok: false, error: Some(error), .. },
         ..
     } if client == "client-1"
         && refused == &work_id
