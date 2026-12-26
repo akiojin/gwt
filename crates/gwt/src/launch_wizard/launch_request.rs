@@ -1750,6 +1750,12 @@ mod tests {
         state
     }
 
+    fn antigravity_install_command() -> String {
+        gwt_agent::builtin_agent_descriptor_for_command("agy")
+            .and_then(|descriptor| descriptor.distribution.install_shell_command())
+            .expect("Antigravity has an installer")
+    }
+
     /// SPEC-3864 FR-005 / FR-013 (AC-5): an uninstalled pre-install agent
     /// exposes an install affordance.
     #[test]
@@ -1762,9 +1768,7 @@ mod tests {
         assert_eq!(setup.kind, "install");
         assert!(setup.title.contains("not installed"), "{}", setup.title);
         assert!(
-            setup
-                .detail
-                .contains("curl -fsSL https://antigravity.google/cli/install.sh | bash"),
+            setup.detail.contains(&antigravity_install_command()),
             "{}",
             setup.detail
         );
@@ -1863,9 +1867,8 @@ mod tests {
                         .as_ref()
                         .expect("command args override");
                     assert!(
-                        args.iter().any(|arg| arg.contains(
-                            "curl -fsSL https://antigravity.google/cli/install.sh | bash"
-                        )),
+                        args.iter()
+                            .any(|arg| arg.contains(&antigravity_install_command())),
                         "{args:?}"
                     );
                     assert!(config.command_override.is_some());

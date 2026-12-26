@@ -251,7 +251,7 @@ impl AppRuntime {
 
     pub(super) fn user_facing_launch_error_detail(detail: &str) -> String {
         if let Some(hint) = Self::missing_binary_install_hint(detail) {
-            return hint.to_string();
+            return hint;
         }
         if detail.contains(gwt_agent::EXECUTION_BINDING_OWNER_MISMATCH) {
             return format!("{detail}{EXECUTION_BINDING_OWNER_MISMATCH_RECOVERY}");
@@ -259,14 +259,24 @@ impl AppRuntime {
         detail.to_string()
     }
 
-    fn missing_binary_install_hint(detail: &str) -> Option<&'static str> {
-        MISSING_BINARY_INSTALL_HINTS
-            .iter()
-            .find(|(command, _)| {
-                Self::is_missing_binary_error(detail, command)
-                    || Self::is_unresolved_preflight_runner_error(detail, command)
-            })
-            .map(|(_, hint)| *hint)
+    fn missing_binary_install_hint(detail: &str) -> Option<String> {
+        Self::missing_binary_install_hint_on(detail, cfg!(windows))
+    }
+
+    /// The hint for the platform named. The table spells the Unix command, and
+    /// a tool with an installer of its own has another one on Windows.
+    fn missing_binary_install_hint_on(detail: &str, windows: bool) -> Option<String> {
+        let (command, hint) = MISSING_BINARY_INSTALL_HINTS.iter().find(|(command, _)| {
+            Self::is_missing_binary_error(detail, command)
+                || Self::is_unresolved_preflight_runner_error(detail, command)
+        })?;
+        let route = gwt_agent::builtin_agent_descriptor_for_command(command)
+            .map(|descriptor| descriptor.distribution);
+        let on = |windows| route.and_then(|route| route.install_shell_command_on(windows));
+        Some(match (windows, on(false), on(true)) {
+            (true, Some(unix), Some(windows)) => hint.replace(&unix, &windows),
+            _ => hint.to_string(),
+        })
     }
 
     /// The supported tool this launch did not find on the computer.
@@ -356,7 +366,31 @@ mod install_hint_tests {
     fn raw_spawn_failure_still_maps_to_install_hint() {
         let detail = "Unable to spawn agy: No viable candidates found in PATH";
         let user = AppRuntime::user_facing_launch_error_detail(detail);
-        assert!(user.contains("antigravity.google/cli/install.sh"), "{user}");
+        assert!(user.contains(&install_command("agy")), "{user}");
+    }
+
+    /// `curl … | bash` is no use to a person on Windows.
+    #[test]
+    fn a_hint_names_the_command_of_the_platform_it_is_read_on() {
+        for tool in ["agy", "muse"] {
+            let detail = format!("Unable to spawn {tool}: No viable candidates found in PATH");
+            let hint = |windows| {
+                AppRuntime::missing_binary_install_hint_on(&detail, windows).expect("a hint")
+            };
+            assert!(
+                hint(false).contains("/install.sh | bash"),
+                "{}",
+                hint(false)
+            );
+            assert!(hint(true).contains("/install.ps1 | iex"), "{}", hint(true));
+            assert!(!hint(true).contains("curl"), "{}", hint(true));
+        }
+    }
+
+    fn install_command(tool: &str) -> String {
+        gwt_agent::builtin_agent_descriptor_for_command(tool)
+            .and_then(|descriptor| descriptor.distribution.install_shell_command())
+            .expect("a tool with an installer")
     }
 
     // clean-environment-bootstrap AC-005.
@@ -381,7 +415,7 @@ mod install_hint_tests {
     fn preflight_unresolved_runner_maps_to_install_hint() {
         let detail = "Antigravity CLI installed runner failed its health check. installed executable not resolved. Install it with `curl -fsSL https://antigravity.google/cli/install.sh | bash` and relaunch.";
         let user = AppRuntime::user_facing_launch_error_detail(detail);
-        assert!(user.contains("antigravity.google/cli/install.sh"), "{user}");
+        assert!(user.contains(&install_command("agy")), "{user}");
         assert!(user.contains("not found in PATH"), "{user}");
 
         let opencode = "OpenCode installed runner failed its health check. installed executable not resolved. Install it with `npm i -g opencode-ai` and relaunch.";
