@@ -1,7 +1,7 @@
 //! What a prompt asks to be done with work that was asked for before: put it on
 //! hold, change what it covers, or something that is not clear (managed-hooks-v2
 //! FR-152, FR-153). Taking a request back is
-//! [`action_obligation::withdrawal`](super::action_obligation::withdrawal).
+//! [`action_obligation::withdrawal`](super::withdrawal).
 //!
 //! Only words are read here, and only words that can mean one thing decide
 //! anything. For the rest the agent is told to ask.
@@ -10,7 +10,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use super::action_obligation::classify_prompt;
+use super::classify_prompt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UserDirective {
@@ -102,7 +102,7 @@ pub fn user_directive(prompt: &str) -> Option<UserDirective> {
         )
     });
 
-    let withdrawn = super::action_obligation::withdrawal(prompt).is_some();
+    let withdrawn = super::withdrawal(prompt).is_some();
     if withdrawn {
         return None;
     }

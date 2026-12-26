@@ -17,9 +17,12 @@ use std::path::Path;
 
 use super::{envelope::stop_hook_active_from, HookOutput};
 use crate::cli::{
-    action_obligation::{self, ObligationKind},
+    action_obligation::{
+        self,
+        user_directive::{self, UserDirective},
+        ObligationKind,
+    },
     execution_state,
-    user_directive::{self, UserDirective},
 };
 
 /// A Completed execution cannot run a new verification matrix. Only an

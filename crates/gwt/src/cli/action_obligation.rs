@@ -31,10 +31,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::user_directive::{self, UserDirective};
 use gwt_core::timestamp::UtcTimestamp;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+pub(crate) mod user_directive;
+
+use user_directive::UserDirective;
 
 /// Worktree-relative path of the obligation state mirror.
 pub const ACTION_OBLIGATION_STATE_RELATIVE: &str = ".gwt/skill-state/action-obligations.json";
