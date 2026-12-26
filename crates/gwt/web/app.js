@@ -3021,6 +3021,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       const {
         writeClipboardText,
         copyTerminalOutput,
+        pasteIntoTerminal,
         installTerminalCopyHandlers,
         installTerminalImagePasteHandlers,
         installTerminalFileDropHandlers,
@@ -5512,6 +5513,13 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           alertsToasts.push({ id: "terminal-copy", level: copied ? "info" : "warn", title: copied ? "Copied" : "Nothing was copied",
             message: copied ? "" : "The clipboard did not take the text.", timeoutMs: 2000 });
         },
+        // Only where the browser lets a page read the clipboard at all.
+        pasteText: navigator.clipboard?.readText ? async id => {
+          if (!await pasteIntoTerminal(id)) alertsToasts.push({ id: "terminal-paste", level: "warn", title: "Nothing was pasted",
+            message: "The clipboard is empty, or the browser did not let gwt read it.", timeoutMs: 4000 });
+        } : null,
+        // The key that selects text while the agent's tool takes the mouse.
+        selectKey: /Mac/i.test(navigator.platform || "") ? "Option" : "Shift",
         attachFiles(id) {
           chooseFiles(document, files => { void sendDroppedFileAttachments(id, files); });
         },

@@ -246,6 +246,7 @@ button.task-talk__line:hover { background: var(--color-surface-elevated); }
 .task-talk__terminal > .task-talk__question { flex: 0 1 auto; max-width: none; max-height: 60%; margin: var(--space-2) var(--space-4); overflow-y: auto; }
 
 .task-talk__tools { display: flex; flex: none; justify-content: flex-end; gap: var(--space-3); padding: var(--space-1) var(--space-4); }
+.task-talk__hint { margin-inline-end: auto; align-self: center; color: var(--color-text-muted); font-size: var(--type-xs); }
 /* A touch keyboard lacks these keys. */
 :is(.task-talk__keys, .split-pane__keys) { display: none; flex: none; gap: var(--space-1); padding: var(--space-1); border-top: 1px solid var(--color-border); }
 :is(.task-talk__keys, .split-pane__keys) button { flex: 1 1 0; min-width: 44px; min-height: 44px; border: 1px solid var(--color-border); border-radius: var(--radius-md); color: var(--color-text); background: var(--color-surface); font: inherit; }
@@ -253,6 +254,8 @@ button.task-talk__line:hover { background: var(--color-surface-elevated); }
   .task-talk__keys,
   .split-pane__body:has(> .surface-terminal:focus-within) + .split-pane__keys { display: flex; }
   .task-talk__tools .text-button { min-width: 44px; min-height: 44px; }
+  /* A finger holds no key. */
+  .task-talk__hint { display: none; }
   :is(.task-talk__question, .task-talk__asks, .task-talk__answer, .task-files) :is(.text-button, .wizard-button) { min-height: 44px; }
   .task-files__attach,
   .task-files__remove { width: 44px; height: 44px; }
@@ -372,6 +375,7 @@ button.task-talk__line:hover { background: var(--color-surface-elevated); }
   .task-talk__composer { margin-inline: var(--space-3); }
   .task-talk__tabs { flex: 1 1 100%; order: 9; }
   .task-talk__tabs button { flex: 1; min-height: 36px; }
+  .task-talk__hint { display: none; }
   .task-talk__body { flex-direction: column; }
   .task-talk__facts { order: -1; width: auto; max-height: 40%; border-inline-start: 0; border-bottom: 1px solid var(--color-border); }
   .task-talk__list > [data-item] > .task-talk__fold { margin-inline-start: 0; }

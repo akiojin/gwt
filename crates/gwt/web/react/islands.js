@@ -18183,7 +18183,13 @@ function Terminal({ view, actions, openTerminal }) {
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button primary is-compact", "data-action": "answer-in-conversation", onClick: () => actions.openTab("conversation"), children: "Answer in the conversation" })
     ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Question, { question: view.question, actions }),
     actions.copyOutput && (live || output.state === "ready") ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-talk__tools", role: "group", "aria-label": "Terminal actions", children: [
+      live && actions.selectKey ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "task-talk__hint", children: [
+        "Hold ",
+        actions.selectKey,
+        " to select text"
+      ] }) : null,
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-action": "copy-output", title: "Copy the selected text, or the lines on screen", onClick: () => actions.copyOutput(id), children: "Copy" }),
+      live && actions.pasteText ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-action": "paste-text", title: "Paste the text or the picture you copied", onClick: () => actions.pasteText(id), children: "Paste" }) : null,
       live ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-action": "attach-files", title: "Attach files to this agent", onClick: () => actions.attachFiles(id), children: "Attach" }) : null
     ] }) : null,
     live || output.state === "ready" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(

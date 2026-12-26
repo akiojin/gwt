@@ -231,6 +231,8 @@ test("a terminal can be copied from, given files and sent the keys a phone lacks
   for (const key of page.container.querySelectorAll('[aria-label="Keys"] button')) key.dispatchEvent(new window.Event("click", { bubbles: true }));
   assert.deepEqual(done, [["copyOutput", "w-a"], ["attachFiles", "w-a"], ...["\u001b", "\t", "\u001b[A", "\u001b[B", "\u0003"].map(data => ["sendKey", "w-a", data])]);
 
+  assert.equal(page.container.querySelector("[data-action=paste-text]"), null, "no Paste where the browser keeps the clipboard to itself");
+
   // What an ended agent left can only be copied.
   page.model.show(task([agent("a", { running: false, state: "stopped", windowId: null })]));
   page.history("a", [], { running: false });
@@ -569,4 +571,18 @@ test("a question stands above the terminal, and is answered there when no conver
   assert.equal(readable.container.querySelector("[data-task]").dataset.tab, "conversation");
   assert.ok(readable.container.querySelector('[data-question] [data-home-option="1"]'));
   readable.close();
+});
+
+test("a running agent's terminal takes a paste, and says how text is selected in it", () => {
+  const pasted = [], page = screen(task([agent("a")]), { terminalActions: { copyOutput() {}, attachFiles() {}, pasteText: id => pasted.push(id), selectKey: "Shift" } });
+  page.history("a", [words("m1", "assistant", "Done.", 1)]);
+  page.click('[data-view="terminal"]');
+  assert.deepEqual(page.text(".task-talk__tools > *"), ["Hold Shift to select text", "Copy", "Paste", "Attach"]);
+  page.click("[data-action=paste-text]");
+  assert.deepEqual(pasted, ["w-a"]);
+  page.model.show(task([agent("a", { running: false, state: "stopped", windowId: null })]));
+  page.history("a", [], { running: false });
+  page.history("a", [], { running: false, output: "b2s=" });
+  assert.deepEqual(page.text(".task-talk__tools > *"), ["Copy"], "nothing can be pasted into what an ended agent left");
+  page.close();
 });
