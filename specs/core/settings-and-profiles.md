@@ -3,7 +3,7 @@ id: settings-and-profiles
 title: 設定とプロファイル — 一般設定・環境プロファイル・AI プロバイダ設定
 area: core
 version: 16
-revision: 1
+revision: 2
 status: current
 depends_on:
   - work-slots
@@ -140,7 +140,7 @@ operator として、Settings ウィンドウから narrative 出力（Workspace
 
 - **FR-024**: 端末全体の設定は、上に横並びのタブで分ける。順番と名前は General／PM／Work／Environment variables／Notifications & Board／Measurement／System とし、設定を開いた直後は General を出す。エージェントとツール（Custom Agents、Agent Backends、Usage & Limits）とプロジェクトの設定（This project、Team。Team の中身は specs/core/team-work-on-github.md の FR-024〜FR-029）は、専用の画面ができるまで、見出しで分けた同じ並びから開けるままにする。前からあるリンクの行き先（節の名前）は、そのまま使える。無くなった Supported Agents への行き先は「ツールとアカウント」のツールの一覧を、Hook Center への行き先は This project を開く。本人が足したスクリプトの一覧（specs/skills/skill-system-and-hooks.md の FR-216）は This project に置く。
 - **FR-025**: 設定は1項目を1行とし、左に名前と短い説明、右に操作を置く。同じ対象の行は1つの枠にまとめる。オン／オフはスイッチで出す。狭い幅では、説明と操作を縦に積み、横にはあふれさせない。押せない操作には、理由をその行に書く。
-- **FR-026**: General には、配色（Auto／Light／Dark）、narrative 出力の言語（FR-007〜FR-010）、プロジェクトを置く場所（FR-036）、端末で使うシェル（FR-027）、設定の保存先（FR-028）、gwt の更新（自動で当てる切り替え、今すぐ確かめる操作、待っている理由、前回の結果と失敗の記録）、キーボードの操作の一覧、使い方（FR-038）、gwt の不具合の報告（bug-report-sheet FR-001）、最初の設定の見直しを置く。配色はヘッダーの切り替えと同じ値を使い、どちらで変えても両方に出る。
+- **FR-026**: General には、配色（Auto／Light／Dark）、narrative 出力の言語（FR-007〜FR-010）、プロジェクトを置く場所（FR-036）、端末で使うシェル（FR-027）、設定の保存先（FR-028）、gwt の更新（自動で当てる切り替え、自動の時だけ出る更新する時間（installer-and-update FR-RC6）、今すぐ確かめる操作、待っている理由、前回の結果と失敗の記録）、キーボードの操作の一覧、使い方（FR-038）、gwt の不具合の報告（bug-report-sheet FR-001）、最初の設定の見直しを置く。配色はヘッダーの切り替えと同じ値を使い、どちらで変えても両方に出る。
 - **FR-027**: 端末で使うシェルは、Automatic（ログインシェル。無ければ端末にあるもの）か、この端末に入っているシェルから選ぶ。保存先は `[terminal].shell`。値は gwt が示した候補の中だけを受け付け、それ以外は保存せずに理由を返す。次に開く端末から効き、動いている端末とエージェントの起動には影響しない。保存したシェルが後で無くなった時は、Automatic と同じ動きをし、見つからないことを画面に出す。
 - **FR-028**: 設定の保存先は、読み取りだけで出す。ホームの部分は `~` に縮める。画面から移す操作は置かない。
 - **FR-029**: System には、メニューバー（トレイ）でできることの説明、ログイン時の起動（登録の状態、失敗の理由、もう一度試す操作）、ログを開く操作を置く。答え待ちの件数をトレイのアイコンに重ねる表示は、まだ作っていないので、切り替えを出さない。スマホの接続は specs/gui/mobile-remote-access.md が持つ。
@@ -218,6 +218,7 @@ operator として、Settings ウィンドウから narrative 出力（Workspace
 
 ## 変更履歴
 
+- v16 r2（2026-12-26）：FR-026 に、更新する時間を選ぶ行を足した。規則は installer-and-update が持つ。
 - v16 r1（2026-12-26、全体のモックの反映）：意味変更。General に、使い方の一覧と、gwt の不具合の報告の入口を置くことを、FR-026・FR-038・AC-028 に足した。
 - v15 r1（2026-12-25、#7007、#8149、オーナー決定）：意味変更。FR-024 から Supported Agents と Hook Center を外した。ツールは specs/core/tools-and-accounts.md の FR-028〜FR-030 が持ち、本人が足したスクリプトは This project に移した。
 - v14 r1（2026-12-25、#7007、#8149、オーナー決定）：意味変更。エージェントの台帳をなくすのに合わせ、PM の状態と操作を「PM」のタブに置くことを、FR-037・AC-027 に足した。
