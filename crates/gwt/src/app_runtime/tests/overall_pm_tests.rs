@@ -323,7 +323,14 @@ fn home_shows_decisions_in_the_chat_and_tells_the_overall_pm_the_answer() {
 }
 
 #[test]
-fn a_pm_that_waits_for_its_quota_says_when_it_goes_on() {
+fn a_pm_that_waits_for_its_quota_keeps_what_is_said_until_it_goes_on() {
+    // Its own channel does not need the overall PM.
+    for overall in [true, false] {
+        keeps_what_is_said_until_the_quota_is_back(overall);
+    }
+}
+
+fn keeps_what_is_said_until_the_quota_is_back(overall: bool) {
     let temp = tempdir().unwrap();
     let _home = ScopedGwtHome::set(temp.path());
     let (mut runtime, probe, window) = owner_browser_input_fixture(temp.path());
@@ -334,7 +341,9 @@ fn a_pm_that_waits_for_its_quota_says_when_it_goes_on() {
         .unwrap()
         .pm_sessions
         .insert(context.project_root.clone(), session);
-    turn_on();
+    if overall {
+        turn_on();
+    }
     look(&mut runtime);
     runtime.window_details.insert(
         window.clone(),
@@ -394,6 +403,89 @@ fn a_pm_that_waits_for_its_quota_says_when_it_goes_on() {
     assert!(shown.get("pm_limit").is_none());
     look(&mut runtime);
     assert!(words(&channel(&mut runtime)).is_empty());
+    // What was passed on cannot be taken back.
+    let late = hub(
+        &mut runtime,
+        serde_json::json!({"kind": "home_message_cancel",
+            "message_id": shown["held"][0]["id"], "request_id": 10}),
+    );
+    assert_eq!(late[0]["ok"], false);
+}
+
+/// AC-041: the chat learns why the PM does not answer.
+#[test]
+fn a_pm_that_does_not_answer_says_why() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, probe, window) = owner_browser_input_fixture(temp.path());
+    let context = runtime.test_context();
+    let root = context.project_root.clone();
+    let session = probe.session.as_ref().unwrap().id.clone();
+    let hold = |runtime: &mut AppRuntime| {
+        hub(
+            runtime,
+            serde_json::json!({"kind": "load_home_conversation", "request_id": 1}),
+        )
+        .remove(0)["projects"][0]["pm_hold"]
+            .clone()
+    };
+    let sessions = |runtime: &mut AppRuntime| {
+        std::mem::take(&mut runtime.project_state_mut(&context).unwrap().pm_sessions)
+    };
+    sessions(&mut runtime);
+    assert_eq!(hold(&mut runtime), serde_json::json!({"why": "stopped"}));
+    let prefs = gwt::pm_registry::pm_prefs_path_for_repo_path(&root);
+    gwt::pm_registry::record_pm_start_block(
+        &prefs,
+        gwt::pm_registry::PmStartBlock::new(
+            gwt::pm_registry::PmStartBlockKind::LaunchFailed,
+            "claude was not found",
+        ),
+    )
+    .unwrap();
+    let stopped = hold(&mut runtime);
+    assert_eq!(stopped["block"]["kind"], "launch_failed");
+    assert_eq!(stopped["block"]["reason"], "claude was not found");
+    assert_eq!(stopped["block"]["restart_clears_it"], true);
+
+    let state = runtime.project_state_mut(&context).unwrap();
+    state.pending_pm_worktree_preparations.insert(root.clone());
+    assert_eq!(hold(&mut runtime), serde_json::json!({"why": "starting"}));
+
+    let state = runtime.project_state_mut(&context).unwrap();
+    state.pending_pm_worktree_preparations.clear();
+    state.pm_sessions.insert(root, session);
+    runtime.runtimes.get_mut(&window).unwrap().status = WindowProcessStatus::Idle;
+    assert_eq!(hold(&mut runtime), serde_json::Value::Null);
+    runtime.runtimes.get_mut(&window).unwrap().status = WindowProcessStatus::Waiting;
+    runtime
+        .window_details
+        .insert(window.clone(), "Approval needed".into());
+    assert_eq!(
+        hold(&mut runtime),
+        serde_json::json!({"why": "asking", "detail": "Approval needed"})
+    );
+    // Without an account nothing runs in its terminal, so words are kept.
+    runtime.window_details.insert(
+        window.clone(),
+        "Waiting to resume (no signed-in account for this tool)".into(),
+    );
+    assert_eq!(hold(&mut runtime)["why"], "no_account");
+    let key = context.project_key.to_string();
+    let sent = hub(
+        &mut runtime,
+        serde_json::json!({"kind": "home_pm_send", "project_key": key,
+            "text": "Go on\r", "request_id": 5}),
+    );
+    assert_eq!(sent[0]["ok"], true, "{sent:?}");
+    let held = gwt::overall_pm::delivery::held().unwrap();
+    assert_eq!(held[&key][0].text, "Go on");
+    // The quota has its own notice, with the time.
+    runtime.window_details.insert(
+        window,
+        "Claude usage limit reached \u{2014} resumes after 2026-12-24T15:00:00Z".into(),
+    );
+    assert_eq!(hold(&mut runtime), serde_json::Value::Null);
 }
 
 /// AC-025. A PM that its limit stopped has no round of its own, and the

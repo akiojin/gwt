@@ -52,6 +52,7 @@ the terminal-rendering suite's passing cases, including native hide/show.
 | `tests/kanban.spec.ts` | SPEC-2017 Knowledge Bridge list/detail behavior | embedded-frontend fixture |
 | `tests/index-status.spec.ts` | SPEC-1939 Phase 13 Index status surface (per-tab dot / Settings.Index / per-cell rebuild) | embedded-frontend fixture |
 | `tests/home-conversation.spec.ts` | Issue #7639 Home (PM conversation) / Projects view of the page at `/` | embedded-frontend fixture |
+| `tests/all-notices.spec.ts` | The bell of `/` and the notices of every project (notification-toast-center FR-033 to FR-037) | embedded-frontend fixture |
 | `tests/first-run-setup.spec.ts` | Issue #7731 first-run setup on the page at `/` (tool gate, Project Manager row, reopening a step from Settings) | embedded-frontend fixture |
 | `tests/initial-setup.spec.ts` | The first setup in two steps (checks, Project Manager and agents, editing one) and opening a project (choose, look inside), pictured at four widths | embedded-frontend fixture |
 | `tests/agent-history-plans.spec.ts` | Issue #7649 agent history and planned assignments on the project's Agents screen; the ledger shows neither | embedded-frontend fixture |

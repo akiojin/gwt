@@ -7,7 +7,7 @@
 //! the project page uses. The Hub client names a project, never a session or
 //! a window: the host resolves the rest from the project.
 
-use super::*;
+use super::{overall_pm::read_held, *};
 use gwt::{pm_registry, protocol::HomePmView};
 
 const NO_PM: &str =
@@ -60,6 +60,11 @@ impl AppRuntime {
                 let pm_limit = pm_window
                     .as_deref()
                     .and_then(|window| self.window_quota_wait(window));
+                let pm_hold = if pm_limit.is_some() {
+                    None
+                } else {
+                    self.pm_hold(&tab.project_root, pm_window.as_deref())
+                };
                 let reader = self
                     .project_state_for_root(&tab.project_root)
                     .map(|state| std::sync::Arc::clone(&state.pm_conversation_reader));
@@ -68,7 +73,7 @@ impl AppRuntime {
                     tab.title.clone(),
                     tab.project_root.clone(),
                     pm_available,
-                    (pm_window, pm_limit),
+                    (pm_window, pm_limit, pm_hold),
                     reader,
                 ))
             })
@@ -80,7 +85,14 @@ impl AppRuntime {
             let mut projects: Vec<_> = projects
                 .into_iter()
                 .map(
-                    |(project_key, title, root, pm_available, (pm_window, pm_limit), reader)| {
+                    |(
+                        project_key,
+                        title,
+                        root,
+                        pm_available,
+                        (pm_window, pm_limit, pm_hold),
+                        reader,
+                    )| {
                         let mut project = gwt::HomeProjectConversationView::from_queue(
                             project_key,
                             title,
@@ -95,14 +107,22 @@ impl AppRuntime {
                         }
                         project.pm_window_id = pm_window;
                         project.pm_limit = pm_limit;
+                        project.pm_hold = pm_hold;
+                        // The registration also identifies stopped sessions whose
+                        // saved output is still part of the Home conversation.
+                        let prefs = pm_registry::load_pm_prefs(
+                            &pm_registry::pm_prefs_path_for_repo_path(&root),
+                        )
+                        .ok();
+                        if let Some(gwt::pm_hold::PmHold::Stopped { block }) = &mut project.pm_hold
+                        {
+                            *block = prefs
+                                .as_ref()
+                                .and_then(|prefs| prefs.start_block.clone())
+                                .map(Into::into);
+                        }
                         let conversation = reader.and_then(|reader| {
-                            // The registration also identifies stopped sessions whose
-                            // saved output is still part of the Home conversation.
-                            let registration = pm_registry::load_pm_prefs(
-                                &pm_registry::pm_prefs_path_for_repo_path(&root),
-                            )
-                            .ok()?
-                            .registration?;
+                            let registration = prefs?.registration?;
                             let id = registration.session_id;
                             let session =
                                 gwt_agent::Session::load(&sessions_dir.join(format!("{id}.toml")))
@@ -130,6 +150,7 @@ impl AppRuntime {
                     },
                 )
                 .collect();
+            read_held(&mut projects);
             let all = overall.map(|request| Box::new(request.read(&mut projects)));
             proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
                 &reply_client,
@@ -164,6 +185,41 @@ impl AppRuntime {
                 },
             )],
         }
+    }
+
+    /// Why the PM of this project does not answer, when it is not its quota.
+    /// The reason of a refused start is read with the conversation.
+    fn pm_hold(&self, root: &Path, window: Option<&str>) -> Option<gwt::pm_hold::PmHold> {
+        use gwt::pm_hold::{self, PmHold};
+        let Some(window) = window else {
+            let starting = self
+                .project_state_for_root(root)
+                .is_some_and(|state| self.starts_a_pm(state));
+            return Some(if starting {
+                PmHold::Starting
+            } else {
+                PmHold::Stopped { block: None }
+            });
+        };
+        match self.window_status(window)? {
+            WindowProcessStatus::Starting => Some(PmHold::Starting),
+            WindowProcessStatus::Waiting => Some(pm_hold::of_waiting_window(
+                self.window_details.get(window).map(String::as_str),
+            )),
+            _ => None,
+        }
+    }
+
+    /// Whether gwt goes on with this PM by itself, so that what is said
+    /// meanwhile has to be kept: no terminal takes it.
+    fn pm_waits_to_resume(&self, window: &str) -> bool {
+        use gwt::pm_hold::{of_waiting_window, PmHold};
+        self.window_status(window) == Some(WindowProcessStatus::Waiting)
+            && (self.window_quota_wait(window).is_some()
+                || matches!(
+                    of_waiting_window(self.window_details.get(window).map(String::as_str)),
+                    PmHold::NoAccount { .. }
+                ))
     }
 
     /// Issue #7654: count the waiting decisions of every open project's queue
@@ -288,10 +344,10 @@ impl AppRuntime {
         let Some(session_id) = session_id else {
             return home_send_refusal(&client_id, request_id, NO_PM);
         };
-        let waits_for_quota = self
+        if self
             .live_pm_window_id(&session_id)
-            .is_some_and(|window| self.window_quota_wait(&window).is_some());
-        if waits_for_quota && self.overall_pm_is_on() {
+            .is_some_and(|window| self.pm_waits_to_resume(&window))
+        {
             let root = self.tabs.iter().find_map(|tab| {
                 (self.project_key_for_tab(&tab.id) == Some(&key)).then_some(&tab.project_root)
             });

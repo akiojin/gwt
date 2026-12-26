@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useStoreSelector } from "../store/useStoreSelector.js";
+import { DecisionOptions } from "../components/DecisionOptions.jsx";
 import { TaskMark } from "../components/TaskMark.jsx";
 import { focusElement } from "../hosts/focus.js";
 import { restoreScrollAnchor, scrollIntoCenter, scrollToEnd } from "../hosts/scroll.js";
@@ -29,7 +30,8 @@ const COPY = {
   waitingFor: label => `waiting since ${label}`,
   reply: "Reply to this topic",
   later: "Decide later",
-  recommended: "Recommended",
+  own: "Answer in your own words",
+  openTask: number => `Open task #${number}`,
   resolvedSearch: "Search resolved topics",
   resolvedSearchPlaceholder: "Search resolved topics…",
   resolved: "Resolved",
@@ -60,7 +62,9 @@ const COPY = {
   passedTo: "Passed to",
   wrongProject: "Wrong project?",
   change: "Change project",
-  chooseOne: "Which project is this for?",
+  chooseOne: "Which projects is this for?",
+  others: "Another project",
+  passOn: count => (count > 1 ? `Pass on to ${count} projects` : "Pass on"),
   cancelMessage: "Cancel message",
   report: project => `Open ${project} report`,
 };
@@ -87,7 +91,8 @@ function Lines({ lines }) {
 
 // What is wrong with gwt right now, as one small line in the chat. It asks for
 // nothing the person does not have to do.
-function Notice({ notice }) {
+function Notice({ notice, onAction }) {
+  const buttons = notice.actions ?? (notice.action ? [notice.action] : []);
   return (
     <div className="chat-notice" data-chat-notice={notice.id} data-tone={notice.tone} role="status">
       <TaskMark state={notice.tone === "error" ? "error" : "queued"} />
@@ -95,7 +100,36 @@ function Notice({ notice }) {
         <b>{notice.title}</b>
         <span>{notice.text}</span>
         {notice.steps.length ? <ul>{notice.steps.map(step => <li key={step}>{step}</li>)}</ul> : null}
+        {buttons.length ? <div className="chat-notice__actions">{buttons.map(action => (
+          <button type="button" className="wizard-button" key={action.id} data-notice-action={action.id} disabled={action.busy}
+            onClick={() => onAction(action.id, notice)}>{action.label}</button>
+        ))}</div> : null}
       </div>
+    </div>
+  );
+}
+
+const TaskLink = ({ topic, actions }) => (topic.issue && topic.projectKey
+  ? <button type="button" className="text-button" data-home-task={topic.issue} aria-label={COPY.openTask(topic.issue)}
+    onClick={() => actions.openTask(topic.projectKey, topic.issue)}>{`#${topic.issue}`}</button> : null);
+
+// The overall PM could not tell where a message goes: one or more projects are
+// chosen here, those it thought of first.
+function ChooseProjects({ candidates, others, busy, onPass }) {
+  const [chosen, setChosen] = useState([]);
+  const line = ({ projectKey, project, theme }) => (
+    <label key={projectKey}>
+      <input type="checkbox" data-home-candidate={projectKey} checked={chosen.includes(projectKey)} disabled={busy}
+        onChange={() => setChosen(chosen.includes(projectKey) ? chosen.filter(key => key !== projectKey) : [...chosen, projectKey])} />
+      <span>{project}{theme ? <small>{theme}</small> : null}</span>
+    </label>
+  );
+  return (
+    <div className="gwt-home__choose" role="group" aria-label={COPY.chooseOne} data-home-candidates>
+      <span className="gwt-home__route-label">{COPY.chooseOne}</span>
+      {candidates.map(line)}
+      {others.length ? <details><summary>{COPY.others}</summary>{others.map(line)}</details> : null}
+      <button type="button" className="wizard-button" data-home-pass disabled={busy || !chosen.length} onClick={() => onPass(chosen)}>{COPY.passOn(chosen.length)}</button>
     </div>
   );
 }
@@ -121,24 +155,20 @@ function MessageRoute({ topic, projects, latest, busy, actions }) {
       <div className="gwt-home__route" data-home-route>
         <span className="gwt-home__route-label">{COPY.passedTo}</span>
         {sentTo.map(target => (
-          <button type="button" className="gwt-home__route-target" key={target.projectKey} data-state={target.state} onClick={() => actions.openChannel(target.projectKey)}>
-            <b>{target.project}</b>
-            {target.theme ? <span>{target.theme}</span> : null}
-            <span>{target.status}</span>
-          </button>
+          <div className="gwt-home__route-item" key={target.projectKey}>
+            <button type="button" className="gwt-home__route-target" data-state={target.state} onClick={() => actions.openPm(target.projectKey)}>
+              <b>{target.project}</b>
+              {target.theme ? <span>{target.theme}</span> : null}
+              <span>{target.status}</span>
+            </button>
+            {target.held ? <span data-home-held>{target.held}</span> : null}
+            {target.state === "unavailable" ? <button type="button" className="text-button" onClick={actions.openProjects}>{COPY.projects}</button> : null}
+          </div>
         ))}
       </div>
     ) : null}
-    {candidates.length ? (
-      <div className="gwt-home__options" role="group" aria-label={COPY.chooseOne} data-home-candidates>
-        <span className="gwt-home__route-label">{COPY.chooseOne}</span>
-        {candidates.map(target => (
-          <button type="button" className="wizard-button" key={target.projectKey} data-home-move={target.projectKey} disabled={busy} onClick={() => move(target.projectKey)}>
-            {target.theme ? `${target.project} · ${target.theme}` : target.project}
-          </button>
-        ))}
-      </div>
-    ) : null}
+    {candidates.length ? <ChooseProjects candidates={candidates} busy={busy} onPass={keys => actions.moveMessage(messageId, keys)}
+      others={projects.filter(({ key }) => !candidates.some(target => target.projectKey === key)).map(({ key, title }) => ({ projectKey: key, project: title }))} /> : null}
     {offer && latest ? (
       <div className="gwt-home__options"><span className="gwt-home__route-label">{COPY.wrongProject}</span>{choices}</div>
     ) : offer ? (
@@ -314,12 +344,13 @@ export function HomeConversation({ store, actions, drafts }) {
   const projects = composer.projects;
   const mentioned = mentionProject(draft, projects);
   const target = composer.replyTo
-    ? projects.find(project => project.key === composer.replyTo.projectKey) ?? null
+    ? { key: composer.replyTo.projectKey }
     : mentioned ?? projects.find(project => project.key === chosenProject) ?? (projects.length === 1 ? projects[0] : null);
   const needsProject = !composer.replyTo && !target && projects.length > 1 && draft.trim() !== "";
   // The answer to a decision goes to the project's queue, which needs no PM.
-  const noPm = !composer.replyTo && target && !target.pmAvailable ? COPY.noPm(target.title) : "";
-  const canSend = Boolean(draft.trim()) && Boolean(target) && !view.busy && !noPm && !uploading;
+  const pmHint = composer.replyTo || !target ? "" : target.hint || (target.pmAvailable ? "" : COPY.noPm(target.title));
+  const reachable = Boolean(composer.replyTo) || Boolean(target?.pmAvailable && target.sendable);
+  const canSend = Boolean(draft.trim()) && Boolean(target) && !view.busy && reachable && !uploading;
   const canAttach = !composer.replyTo && !view.busy && !uploading;
   const addAttachments = files => {
     if (!canAttach || !files.length) return;
@@ -496,6 +527,7 @@ export function HomeConversation({ store, actions, drafts }) {
               <PmFace avatar={view.pm.avatar} />
               <span className="gwt-home__meta-name">{view.pm.name}</span>
               <span>{topic.project}</span>
+              <TaskLink topic={topic} actions={actions} />
               <span className="gwt-home__chip gwt-home__chip--waiting">{COPY.decisionWaiting}</span>
               <button type="button" className="gwt-home__reply" data-home-reply={topic.id} title={COPY.reply} aria-label={COPY.reply} onClick={() => reply(topic.id)}>↩</button>
               <span className="gwt-home__subject">
@@ -504,20 +536,9 @@ export function HomeConversation({ store, actions, drafts }) {
               </span>
             </p>
             <Lines lines={topic.lines} />
-            <div className="gwt-home__options">
-              {topic.options.map((option, index) => (
-                <button
-                  type="button"
-                  className={`wizard-button${index === topic.recommended ? " primary" : ""}`}
-                  key={index}
-                  data-home-option={index}
-                  title={index === topic.recommended ? COPY.recommended : undefined}
-                  disabled={view.busy}
-                  onClick={() => actions.answer(topic.id, index)}
-                >
-                  {option}
-                </button>
-              ))}
+            <DecisionOptions options={topic.options} busy={view.busy} onAnswer={index => actions.answer(topic.id, index)} />
+            <div className="need-actions">
+              <button type="button" className="text-button" data-home-own disabled={view.busy} onClick={() => reply(topic.id)}>{COPY.own}</button>
               <button type="button" className="text-button" data-home-defer disabled={view.busy} onClick={() => actions.defer(topic.id)}>{COPY.later}</button>
             </div>
             <Attachments attachments={topic.attachments} />
@@ -526,15 +547,15 @@ export function HomeConversation({ store, actions, drafts }) {
           </article>
         ) : (
           <article
-            className={`gwt-home__msg gwt-home__msg--${topic.kind === "pm-message" ? "pm" : "me"}${highlight === topic.id ? " is-highlighted" : ""}`}
+            className={`gwt-home__msg gwt-home__msg--${topic.kind === "pm-message" || topic.author ? "pm" : "me"}${highlight === topic.id ? " is-highlighted" : ""}`}
             key={topic.id}
             data-home-sent={topic.status ? topic.id : undefined}
             tabIndex={-1}
             ref={node => { if (node) messageRefs.current.set(topic.id, node); else messageRefs.current.delete(topic.id); }}
           >
             <p className="gwt-home__meta">
-              <span className="gwt-home__meta-name">{topic.kind === "pm-message" ? view.pm.name : COPY.you}</span>
-              {topic.kind === "pm-message" ? <span>{topic.project}</span> : topic.project ? <span>{COPY.to(topic.project)}</span> : null}
+              <span className="gwt-home__meta-name">{topic.author?.name ?? (topic.kind === "pm-message" ? view.pm.name : COPY.you)}</span>
+              {topic.author ? <span>{topic.author.note}</span> : topic.kind === "pm-message" ? <><span>{topic.project}</span><TaskLink topic={topic} actions={actions} /></> : topic.project ? <span>{COPY.to(topic.project)}</span> : null}
               <Time iso={topic.createdAt} />
             </p>
             {topic.textTree?.length
@@ -544,10 +565,11 @@ export function HomeConversation({ store, actions, drafts }) {
             {topic.route ? <MessageRoute topic={topic} projects={view.routes} latest={topic.id === view.latestRoute} busy={view.busy} actions={actions} /> : null}
             {topic.sourceUrl ? <a className="text-button gwt-home__source" data-home-source href={topic.sourceUrl}>{COPY.report(topic.project)}</a> : null}
             {topic.status ? <p className="gwt-home__status" role="status">{topic.status}</p> : null}
+            {topic.held ? <button type="button" className="text-button" data-home-held-cancel disabled={view.busy} onClick={() => actions.cancelMessage(topic.held, true)}>{COPY.cancelMessage}</button> : null}
             {topic.error ? <p className="gwt-home__status gwt-home__status--error" role="alert">{topic.error}</p> : null}
           </article>
         ))}
-        {view.notes.map(notice => <Notice key={notice.id} notice={notice} />)}
+        {view.notes.map(notice => <Notice key={notice.id} notice={notice} onAction={actions.noticeAction} />)}
       </div>
 
       <form className="gwt-home__composer" aria-label={COPY.draft} onSubmit={submit}>
@@ -615,7 +637,7 @@ export function HomeConversation({ store, actions, drafts }) {
           </button>
         </div>
         <p className="gwt-home__composer-status" aria-live="polite">
-          {(uploading ? "Uploading attachments…" : attachmentError) || composer.status || composer.error || (needsProject ? COPY.needProject : noPm)}
+          {(uploading ? "Uploading attachments…" : attachmentError) || composer.status || composer.error || (needsProject ? COPY.needProject : pmHint)}
         </p>
       </form>
 

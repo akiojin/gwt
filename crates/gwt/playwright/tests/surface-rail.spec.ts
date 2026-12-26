@@ -313,6 +313,39 @@ test.describe("Surface rail", () => {
     });
   }
 
+  // SPEC pm-conversation-home FR-042 (AC-041).
+  for (const width of [1440, 390]) {
+    test(`the PM tab says why the PM does not answer and puts it right at ${width}px`, async ({ page }, testInfo) => {
+      const errors: string[] = [];
+      page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+      page.on("pageerror", error => errors.push(String(error)));
+      await page.setViewportSize({ width, height: 900 });
+      await installSurfaceAssets(page);
+      await installSurfaceRailBackend(page);
+      const hold = { decisions: [], pm_hold: { why: "stopped", block: { kind: "launch_failed", restart_clears_it: true,
+        reason: "Claude Code was not found on this computer.", required_operation: "Retry it." } } };
+      await page.addInitScript(queue => { (window as any).__needsYouQueue = queue; }, hold);
+      await page.goto(surfaceAppUrl);
+      await chooseInNavigation(page, '.project-screens [data-surface="chat"]');
+      const chat = page.locator("[data-home]");
+      const notice = chat.locator('[data-chat-notice="pm"]');
+      await expect(notice).toContainText("Claude Code was not found on this computer.");
+      await expect(chat.locator(".gwt-home__composer-status")).toContainText("nothing can be sent");
+      expect(await chat.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+      await page.screenshot({ path: testInfo.outputPath(`pm-stopped-${width}.png`) });
+      await notice.getByRole("button", { name: "Try again" }).click();
+      await expect.poll(async () => (await sentMessages(page)).filter(message => message.kind === "restart_pm_agent").length).toBe(1);
+      await expect(notice.getByRole("button", { name: "Starting…" })).toBeDisabled();
+      await page.evaluate(() => (window as any).__surfaceRailSocket().emit({ kind: "pm_restart_rejected",
+        project_key: location.pathname.split("/").filter(Boolean).at(-1), message: "Restart request declined. The project is stopped." }));
+      await expect(notice).toContainText("The project is stopped.");
+      await page.screenshot({ path: testInfo.outputPath(`pm-start-refused-${width}.png`) });
+      await notice.getByRole("button", { name: "Open PM settings" }).click();
+      await expect(page.getByRole("region", { name: "Main pane", exact: true })).toHaveAttribute("data-surface", "settings");
+      expect(errors).toEqual([]);
+    });
+  }
+
   test("PM owns only its terminal, and Settings opens it across reload with nearby agents and Start Work", async ({ page }, testInfo) => {
     const errors: string[] = [];
     page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });

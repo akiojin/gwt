@@ -638,30 +638,14 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
             "themes",
         )
         .target(number.to_string()),
-        FrontendEvent::SetProjectExecutionEnvironments { .. } => FrontendUserActionLog::new(
-            "set_project_execution_environments",
-            "execution_environments",
-        ),
-        FrontendEvent::UseComputerEnvironments => {
-            FrontendUserActionLog::new("use_computer_environments", "execution_environments")
-        }
-        FrontendEvent::SetProjectTakesLater { on } => FrontendUserActionLog::new(
-            if *on {
-                "take_later_environments"
+        FrontendEvent::SetProjectAccounts { account_ids } => FrontendUserActionLog::new(
+            if account_ids.is_some() {
+                "choose_project_accounts"
             } else {
-                "refuse_later_environments"
+                "use_computer_accounts"
             },
             "execution_environments",
         ),
-        FrontendEvent::SetProjectSignIn { account_id, on } => FrontendUserActionLog::new(
-            if *on {
-                "use_project_sign_in"
-            } else {
-                "leave_out_project_sign_in"
-            },
-            "execution_environments",
-        )
-        .target(account_id.clone()),
         FrontendEvent::SetProjectEnvironmentDocker { environment_id, .. } => {
             FrontendUserActionLog::new("set_project_environment_docker", "execution_environments")
                 .target(environment_id.clone())
@@ -711,6 +695,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::UpdateNotificationSettings { .. } => {
             FrontendUserActionLog::new("update_notification_settings", "settings")
         }
+        FrontendEvent::MarkNotices { .. } => FrontendUserActionLog::new("mark_notices", "home"),
         FrontendEvent::GetUpdateSettings => {
             FrontendUserActionLog::new("get_update_settings", "update")
         }

@@ -6,6 +6,7 @@ import { parseHTML } from "linkedom";
 
 import { createChatNotices, noticeMark } from "../chat-notices.js";
 import { createProjectChat } from "../project-chat.js";
+import { accountsWaiting } from "../project-execution-environments.js";
 
 const START = Date.parse("2026-12-25T10:00:00Z");
 
@@ -99,6 +100,14 @@ test("the chat holds the notice at its end, then the past one where it happened,
   const log = document.querySelector('[role="log"]');
   assert.equal(log.lastElementChild.dataset.chatNotice, "connection");
   assert.equal(log.lastElementChild.querySelector("button"), null);
+  // tools-and-accounts FR-033: the project's own accounts are told here too.
+  notices.setAccounts({ reason: "unusable" });
+  await settle();
+  const opened = [];
+  document.addEventListener("settings:open", event => opened.push(event.detail));
+  document.querySelector('[data-chat-notice="accounts"] button').click();
+  assert.deepEqual(opened, [{ target: "issues" }]);
+  notices.setAccounts(null);
   time.pass(120_000);
   notices.setConnected(true);
   chat.connected();
@@ -107,4 +116,107 @@ test("the chat holds the notice at its end, then the past one where it happened,
   const at = text => lines.findIndex(line => line.includes(text));
   assert.ok(at("Message before") < at("Connected again") && at("Connected again") < at("Message after"), lines.join(" | "));
   assert.equal(document.querySelector('[data-chat-notice="connection"]'), null);
+});
+
+// tools-and-accounts FR-033
+test("a project whose chosen accounts cannot start anything says why, and offers to choose again", () => {
+  const time = clock();
+  const notices = createChatNotices(time.options);
+  const live = () => notices.store.read().live;
+  notices.setAccounts(null);
+  assert.deepEqual(live(), []);
+  notices.setAccounts({ reason: "limit", until: START + 3_600_000 });
+  notices.setAccounts({ reason: "limit", until: START + 3_600_000 });
+  assert.equal(live().length, 1);
+  assert.match(live()[0].text, /does not switch to another account\. It goes on by itself when the first one has room again at \d/);
+  assert.equal(live()[0].action.id, "choose-accounts");
+  assert.equal(noticeMark(live()), null, "Home says nothing of one project");
+  notices.setAccounts({ reason: "limit", until: null });
+  assert.match(live()[0].text, /when one of them has room again/);
+  notices.setAccounts({ reason: "unusable" });
+  assert.equal(live().length, 1);
+  assert.equal(live()[0].tone, "error");
+  notices.setAccounts(null);
+  assert.deepEqual(live(), []);
+  assert.match(notices.store.read().past.at(-1).text, /can use again/);
+});
+
+test("the chosen accounts wait only when every one of them does", () => {
+  const environment = id => ({ id, name: id, kind: "set", account_id: id, via_tool: id, via_tool_name: id, tool_installed: true });
+  const account = (id, tool, sign_in = "signed_in") => ({ id, tool, tool_name: tool, name: id, sign_in });
+  const view = (accounts, same = false) => ({
+    accounts: [account("claude", "claude"), account("claude-2", "claude"), account("codex", "codex", "signed_out")],
+    environments: [environment("claude"), environment("codex")],
+    pm: { entries: [{ environment_id: "claude" }, { environment_id: "codex" }] }, project: { same, accounts },
+  });
+  const at = hours => new Date(Date.now() + hours * 3_600_000).toISOString();
+  const row = (pool_account_id, used_percent, hours) => ({ provider: "claude_code", pool_account_id, state: { kind: "ok" },
+    limit_reached: used_percent === 100, windows: [{ kind: "five_hour", used_percent, resets_at: at(hours) }] });
+  const usage = (...accounts) => ({ providers: [{ provider: "claude_code", display_name: "Claude Code", default_account_id: "claude" }], accounts });
+  const full = usage(row("claude", 100, 3), row("claude-2", 100, 1));
+  const waiting = accountsWaiting(view(["claude", "claude-2", "codex"]), full);
+  assert.equal(waiting.reason, "limit");
+  assert.ok(Math.abs(waiting.until - Date.parse(at(1))) < 5000, "the first one that is back");
+  assert.equal(accountsWaiting(view(["claude", "claude-2"], true), full), null);
+  assert.equal(accountsWaiting(view(["claude", "claude-2"]), usage(row("claude", 100, 3), row("claude-2", 40, 1))), null);
+  assert.deepEqual(accountsWaiting(view(["codex"]), full), { reason: "unusable" });
+  assert.deepEqual(accountsWaiting(view([]), full), { reason: "unusable" });
+  assert.equal(accountsWaiting(null, full), null);
+});
+
+// pm-conversation-home AC-039, AC-041.
+test("the project's chat puts a PM right that does not answer, and says why a start was refused", async () => {
+  const { document, window } = parseHTML('<!doctype html><html><body><div id="chat"></div></body></html>');
+  Object.assign(window, { location: new URL("http://localhost/p/aaaaaaaaaaaaaaaa"), setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {} });
+  globalThis.document = document;
+  globalThis.window = window;
+  const notices = createChatNotices(clock().options);
+  const settle = async () => { for (let turn = 0; turn < 3; turn += 1) await new Promise(resolve => setImmediate(resolve)); };
+  const sent = [], pressed = [];
+  let request = 0;
+  const chat = createProjectChat({ document, window, projectKey: "aaaaaaaaaaaaaaaa", notices, send: message => { sent.push(message); return "sent"; },
+    onPmAction: (id, notice) => pressed.push([id, notice.windowId]) });
+  chat.connected();
+  chat.setHost("chat", document.getElementById("chat"));
+  const read = async extra => {
+    request += 100;
+    chat.receive({ kind: "home_conversation", request_id: request, pm: null, projects: [{ project_key: "aaaaaaaaaaaaaaaa", title: "Alpha",
+      pm_available: true, waiting_count: 0, decisions: [], ...extra }] });
+    await settle();
+  };
+  const notice = () => document.querySelector('[data-chat-notice="pm"]');
+  const button = id => notice().querySelector(`[data-notice-action="${id}"]`);
+  const actions = () => [...notice().querySelectorAll("button")].map(node => node.dataset.noticeAction);
+
+  await read({ pm_hold: { why: "stopped", block: { kind: "launch_failed", reason: "claude was not found", required_operation: "Retry it.", restart_clears_it: true } } });
+  assert.deepEqual(actions(), ["pm-start", "pm-settings"]);
+  assert.doesNotMatch(notice().textContent, /Retry it/, "the button is the operation");
+  button("pm-start").click();
+  await settle();
+  assert.equal(button("pm-start").disabled, true);
+  chat.pmStartRefused("Restart request declined. The project is stopped.");
+  await settle();
+  assert.match(notice().textContent, /declined\. The project is stopped\./);
+  assert.equal(button("pm-start").disabled, false);
+
+  await read({ pm_hold: { why: "stopped", block: { kind: "registration_review", reason: "Not verified.", required_operation: "Repair the registration.", restart_clears_it: false } } });
+  assert.deepEqual(actions(), ["pm-settings"], "a start would be refused again");
+  assert.match(notice().textContent, /Repair the registration\./);
+
+  await read({ pm_window_id: "tab-1::pm", pm_hold: { why: "asking" } });
+  button("pm-terminal").click();
+  assert.deepEqual(pressed, [["pm-start", null], ["pm-terminal", "tab-1::pm"]]);
+  await read({ pm_hold: { why: "no_account", detail: "other tools only." } });
+  assert.deepEqual(actions(), ["pm-accounts", "pm-settings"]);
+
+  await read({ pm_limit: { returns_at: null } });
+  assert.match(notice().textContent, /It answers when the limit resets/);
+  notices.setAccounts({ reason: "limit", until: null });
+  await settle();
+  assert.equal(notice(), null, "the chosen accounts say it already");
+  assert.ok(document.querySelector('[data-chat-notice="accounts"]'));
+  await read({});
+  notices.setAccounts(null);
+  await settle();
+  assert.equal(notice(), null);
 });
