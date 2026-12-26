@@ -80,8 +80,10 @@ impl AcceptanceCriteria {
             })
     }
 
-    /// External verification is opt-in. Never infer a release or host wait
-    /// from prose that could also describe implementation work.
+    /// Whether every criterion that is left is checked after the merge by
+    /// someone other than the agent: on a release or another host, or by the
+    /// owner. It is opt-in by tag. Never infer such a wait from prose that
+    /// could also describe implementation work.
     pub fn only_external_verification_remaining(&self) -> bool {
         let mut external = false;
         self.machine_checkable
@@ -94,7 +96,7 @@ impl AcceptanceCriteria {
                     .peekable();
                 matching.peek().is_some()
                     && matching.all(|(_, text)| {
-                        let tagged = is_external_verification_text(text);
+                        let tagged = is_external_verification_text(text) || owner_judges(text);
                         external |= tagged;
                         let text = text.to_ascii_lowercase();
                         tagged || text.contains("(measurement)") || text.contains("[measurement]")
@@ -363,6 +365,50 @@ pub fn criterion_proof(criterion_text: &str) -> CriterionProof {
     } else {
         CriterionProof::ChecksAndReview
     }
+}
+
+/// Who looks at a criterion once the change is merged
+/// (issue-completion-settlement FR-031).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CriterionChecker {
+    User,
+    Measurement,
+    Release,
+    MainBranch,
+    OtherComputer,
+    ProjectManager,
+}
+
+/// The tags that say who proves a criterion, with who that is.
+const CHECKER_TAGS: [(&str, CriterionChecker); 6] = [
+    ("visual", CriterionChecker::User),
+    ("owner", CriterionChecker::User),
+    ("release-verification", CriterionChecker::Release),
+    ("main-verification", CriterionChecker::MainBranch),
+    ("host-verification", CriterionChecker::OtherComputer),
+    ("measurement", CriterionChecker::Measurement),
+];
+
+pub fn criterion_checker(criterion_text: &str) -> CriterionChecker {
+    CHECKER_TAGS
+        .iter()
+        .find(|(tag, _)| has_tag(criterion_text, tag))
+        .map_or(CriterionChecker::ProjectManager, |(_, checker)| *checker)
+}
+
+/// The criterion as it is read aloud: without the tags above.
+pub fn criterion_words(criterion_text: &str) -> String {
+    let mut words = criterion_text.to_string();
+    for (tag, _) in CHECKER_TAGS {
+        for tag in [format!("({tag})"), format!("[{tag}]")] {
+            // ASCII lowering keeps every byte offset.
+            while let Some(at) = words.to_ascii_lowercase().find(&tag) {
+                words.replace_range(at..at + tag.len(), "");
+            }
+        }
+    }
+    words.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Whether the project's owner judges this criterion: it is about how the
@@ -894,6 +940,60 @@ mod tests {
             "## Acceptance Criteria\n- [ ] AC-1: (measurement) observe\n"
         )
         .only_external_verification_remaining());
+    }
+
+    /// issue-completion-settlement FR-033: no agent can finish what only the
+    /// owner judges, so it waits for the owner instead of starting again.
+    #[test]
+    fn what_only_the_owner_judges_waits_like_an_external_check() {
+        let waits = |rest: &str| {
+            classify_acceptance_criteria(&format!(
+                "## Acceptance Criteria\n- [x] AC-1: implement\n{rest}"
+            ))
+            .only_external_verification_remaining()
+        };
+        assert!(waits("- [ ] AC-2: The list reads well (visual)\n"));
+        assert!(waits(
+            "- [ ] AC-2: simple enough [owner]\n- [ ] AC-3: less CPU (measurement)\n"
+        ));
+        assert!(!waits("- [ ] AC-2: blue (visual)\n- [ ] AC-3: saves\n"));
+        assert!(!waits("- [ ] AC-2: the owner sees the visual change\n"));
+    }
+
+    #[test]
+    fn a_criterion_says_who_checks_it_and_reads_without_the_tag() {
+        for (text, checker, words) in [
+            ("Reads well (visual)", CriterionChecker::User, "Reads well"),
+            ("[Owner] 使いやすい", CriterionChecker::User, "使いやすい"),
+            (
+                "On (main-verification) time",
+                CriterionChecker::MainBranch,
+                "On time",
+            ),
+            (
+                "Ships [release-verification]",
+                CriterionChecker::Release,
+                "Ships",
+            ),
+            (
+                "Opens (host-verification)",
+                CriterionChecker::OtherComputer,
+                "Opens",
+            ),
+            (
+                "Less CPU (measurement)",
+                CriterionChecker::Measurement,
+                "Less CPU",
+            ),
+            (
+                "Saves (twice)",
+                CriterionChecker::ProjectManager,
+                "Saves (twice)",
+            ),
+        ] {
+            assert_eq!(criterion_checker(text), checker, "{text}");
+            assert_eq!(criterion_words(text), words);
+        }
     }
 
     #[test]

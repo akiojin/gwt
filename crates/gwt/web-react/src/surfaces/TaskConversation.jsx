@@ -6,6 +6,10 @@ import { TerminalHost } from "../hosts/TerminalHost.jsx";
 import { restoreScrollAnchor, scrollToEnd } from "../hosts/scroll.js";
 import { TaskMark } from "../components/TaskMark.jsx";
 import { SessionFacts } from "../components/SessionFacts.jsx";
+import { AttachButton, ComposerFiles, SentFiles } from "../components/ComposerFiles.jsx";
+import { MergedChecks } from "../components/MergedChecks.jsx";
+import { NoteReply } from "../components/NoteReply.jsx";
+import { sendsOnEnter } from "../hosts/keys.js";
 import { Answer } from "./NeedsYou.jsx";
 import { localTimeLabel, relativeTimeLabel } from "./time-labels.js";
 
@@ -113,6 +117,15 @@ function Work({ item, several, actions }) {
 const ToolMark = () => <span className="task-talk__mark" aria-hidden="true">
   <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m5 7 5 5-5 5M13 17h6" /></svg></span>;
 
+// What a person sent: their words, and the files that went with them by name.
+function Said({ attached, children }) {
+  return <>
+    {!attached ? <div className="task-talk__words">{children}</div>
+      : attached.text ? <div className="task-talk__words"><p className="task-talk__plain">{attached.text}</p></div> : null}
+    {attached ? <SentFiles files={attached.files} /> : null}
+  </>;
+}
+
 function Message({ item, several }) {
   const { message, agent, kind, continued } = item;
   const mine = kind === "person";
@@ -125,13 +138,20 @@ function Message({ item, several }) {
           {several && mine ? <span>to {agent.name}</span> : null}
           <Time iso={message.timestamp} />
         </p>
-        <div className="task-talk__words"><Words message={message} /></div>
+        <Said attached={item.attached}><Words message={message} /></Said>
       </div>
     </article>
   );
 }
 
-function Note({ note }) {
+const NO_REPLY = Object.freeze({ text: "", sending: false, error: "" });
+function Note({ note, actions }) {
+  const [reply, setReply] = useState(NO_REPLY);
+  const send = async text => {
+    setReply(current => ({ ...current, sending: true, error: "" }));
+    const error = await actions.replyTo(note.id, text);
+    setReply(error ? { text, sending: false, error } : NO_REPLY);
+  };
   const label = <><b>{NOTES[note.kind] ?? NOTES.notice}</b><span className="task-talk__title">{note.title || said(note.text)}</span><Time iso={note.at} /></>;
   return (
     <OwnFold className="task-talk__note" data-note={note.id} label={label}>
@@ -141,6 +161,7 @@ function Note({ note }) {
           <Words message={part} />
         </div>
       ))}
+      {actions.replyTo ? <NoteReply state={reply} onChange={text => setReply(current => ({ ...current, text, error: "" }))} onSend={send} /> : null}
     </OwnFold>
   );
 }
@@ -150,7 +171,7 @@ const said = text => String(text ?? "").replace(/\s+/g, " ").trim();
 // redraws that message alone.
 const Item = memo(function Item({ item, several, actions }) {
   if (item.kind === "work") return <Work item={item} several={several} actions={actions} />;
-  if (item.kind === "note") return <Note note={item.note} />;
+  if (item.kind === "note") return <Note note={item.note} actions={actions} />;
   if (item.kind === "brief") {
     return <OwnFold className="task-talk__note" data-message={item.message.id}
       label={<><b>gwt started this agent</b>{several && item.agent ? <span>{item.agent.name}</span> : null}<Time iso={item.message.timestamp} /></>}>
@@ -158,7 +179,7 @@ const Item = memo(function Item({ item, several, actions }) {
   }
   if (item.kind === "sent") {
     return <article className="task-talk__message task-talk__message--me" data-sent=""><div className="task-talk__said">
-      <p className="task-talk__who"><b>You</b><span>Sent</span></p><div className="task-talk__words"><p className="task-talk__plain">{item.text}</p></div></div></article>;
+      <p className="task-talk__who"><b>You</b><span>Sent</span></p><Said attached={item.attached}><p className="task-talk__plain">{item.text}</p></Said></div></article>;
   }
   return <Message item={item} several={several} />;
 });
@@ -277,21 +298,26 @@ function Glance({ view, actions }) {
 
 function Composer({ composer, actions }) {
   const blocked = composer.blocked ? BLOCKED[composer.blocked] ?? BLOCKED.no_conversation : "";
-  const note = blocked || composer.error || (composer.sending ? "Sending…" : composer.fresh
+  const adding = composer.files.some(file => file.state === "adding");
+  const note = blocked || composer.error || (composer.sending ? "Sending…" : adding ? "The message can go once its files are added." : composer.fresh
     ? "The earlier conversation cannot be opened again. A new one starts from what was recorded for this task."
     : composer.resumes ? `${composer.name} starts again and reads this first.` : "");
-  const ready = !blocked && !composer.sending && composer.draft.trim();
   return (
-    <form className="task-talk__composer" onSubmit={event => { event.preventDefault(); actions.submit(); }}>
+    <form className="task-talk__composer" onSubmit={event => { event.preventDefault(); actions.submit(); }}
+      onDragOver={event => { if (event.dataTransfer?.types?.includes("Files")) event.preventDefault(); }}
+      onDrop={event => { const dropped = Array.from(event.dataTransfer?.files ?? []); if (dropped.length) { event.preventDefault(); if (!blocked) actions.addFiles(dropped); } }}>
+      <ComposerFiles files={composer.files} disabled={composer.sending} actions={actions} />
       <textarea rows={2} aria-label={`Message to ${composer.name}`} placeholder={`Message ${composer.name}…`} value={composer.draft}
         disabled={Boolean(blocked) && !["loading", "unread"].includes(composer.blocked)} readOnly={composer.sending}
         onChange={event => actions.edit(event.target.value)}
+        onPaste={event => { const pasted = Array.from(event.clipboardData?.files ?? []); if (pasted.length) { event.preventDefault(); actions.addFiles(pasted); } }}
         onKeyDown={event => {
-          if (event.key !== "Enter" || event.shiftKey || event.nativeEvent?.isComposing || event.keyCode === 229) return;
+          if (!sendsOnEnter(event)) return;
           event.preventDefault();
           actions.submit();
         }} />
-      <button type="submit" className="wizard-button primary" data-action="send" disabled={!ready}>Send</button>
+      <AttachButton disabled={Boolean(blocked) || composer.sending} onChoose={actions.addFiles} />
+      <button type="submit" className="wizard-button primary" data-action="send" disabled={!composer.ready}>Send</button>
       <p className={composer.error && !blocked ? "task-talk__error" : "task-talk__quiet"} aria-live="polite">{note}</p>
     </form>
   );
@@ -326,7 +352,7 @@ function Conversation({ view, actions }) {
       anchor.current = null;
       if (kept.node?.isConnected) restoreScrollAnchor(list.current, kept.node, kept.top);
     } else if (following.current) scrollToEnd(list.current);
-  }, [first, last, view.items.length, view.failure, view.question, view.answered]);
+  }, [first, last, view.items.length, view.failure, view.question, view.answered, view.checks?.left]);
   const older = () => {
     // What is at the top now stays where it is once older messages stand above.
     const node = list.current?.querySelector("[data-item]");
@@ -345,6 +371,7 @@ function Conversation({ view, actions }) {
         ? <p className="task-talk__quiet">{view.selected ? "Nothing has been said yet." : "No agent has worked on this task yet."}</p> : null}
       {view.sessions.map(session => session.launch && !session.launch.failure ? <Launch key={session.id} session={session} /> : null)}
       {view.failure ? <Failure failure={view.failure} actions={actions} /> : null}
+      {view.checks ? <MergedChecks checks={view.checks} onReport={actions.reportCheck} /> : null}
       {view.answered && !view.question ? <Answered said={view.answered} actions={actions} /> : null}
       {view.question ? <Question question={view.question} actions={actions} /> : null}
     </div>
