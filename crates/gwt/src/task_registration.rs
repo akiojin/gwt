@@ -4,10 +4,14 @@
 //! The PM registers tasks from the conversation on its own path
 //! (`issue.create`). This one is for a person who already knows the task.
 
+use std::sync::{Mutex, PoisonError};
+
 use gwt_github::{client::IssueSnapshot, Cache, IssueClient};
 use serde::{Deserialize, Serialize};
 
-use crate::themes::{check_theme, find_registered_issue, link_issue, ThemeRefusal};
+use crate::themes::{
+    check_theme, find_registered_issue, link_issue, sits_in_another_theme, ThemeRefusal,
+};
 
 /// GitHub refuses a longer title.
 const TITLE_LIMIT: usize = 256;
@@ -65,8 +69,16 @@ pub fn add_task(
         // was stopped meanwhile.
         check_theme(client, theme)?;
     }
-    // A task whose answer was lost is the one that is meant by the same words.
-    let issue: IssueSnapshot = match find_registered_issue(client, title, &body)? {
+    // Two pages that ask for the same task at the same time get one.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let adding = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    // A task whose answer was lost is the one that is meant by the same words,
+    // unless another theme has it: there it is a task of its own.
+    let registered = match (find_registered_issue(client, title, &body)?, task.theme) {
+        (Some(issue), Some(theme)) if sits_in_another_theme(client, issue.number.0, theme)? => None,
+        (found, _) => found,
+    };
+    let issue: IssueSnapshot = match registered {
         Some(issue) => issue,
         None => client.create_issue(title, &body, &[])?,
     };
@@ -78,14 +90,16 @@ pub fn add_task(
         ));
     }
     let mut under = task.theme;
-    if let Some(theme) = task.theme {
-        if let Err(refusal) = link_issue(client, theme, number, None) {
-            under = None;
-            warnings.push(format!(
-                "Task #{number} was added, but not to theme #{theme}: {} Ask the PM to put it there.",
-                refusal.0
-            ));
-        }
+    let linked = task
+        .theme
+        .map(|theme| (theme, link_issue(client, theme, number, None)));
+    drop(adding);
+    if let Some((theme, Err(refusal))) = linked {
+        under = None;
+        warnings.push(format!(
+            "Task #{number} was added, but not to theme #{theme}: {} Ask the PM to put it there.",
+            refusal.0
+        ));
     }
     Ok(AddedTask {
         number,
@@ -156,6 +170,36 @@ mod tests {
         // The answer was lost and the person pressed again.
         let again = add_task(&client, &cache, &task(Some(1))).unwrap();
         assert_eq!(again.number, 2);
+        assert_eq!(created(&client), 2, "the theme and one task");
+    }
+
+    #[test]
+    fn the_same_words_under_another_theme_are_another_task() {
+        let (client, _temp, cache) = fixture();
+        client
+            .create_issue("Speed", "Why.", &[THEME_LABEL.to_string()])
+            .unwrap();
+        let add = |theme| {
+            let added = add_task(&client, &cache, &task(theme)).unwrap();
+            assert!(added.warnings.is_empty(), "{:?}", added.warnings);
+            (added.number, added.theme)
+        };
+        assert_eq!(add(Some(1)), (3, Some(1)));
+        assert_eq!(add(Some(2)), (4, Some(2)));
+        assert_eq!(add(Some(2)), (4, Some(2)), "pressed again");
+    }
+
+    #[test]
+    fn two_pages_that_add_the_same_task_at_once_get_one() {
+        let (client, _temp, cache) = fixture();
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    let added = add_task(&client, &cache, &task(Some(1))).unwrap();
+                    assert_eq!((added.number, added.theme), (2, Some(1)));
+                });
+            }
+        });
         assert_eq!(created(&client), 2, "the theme and one task");
     }
 
