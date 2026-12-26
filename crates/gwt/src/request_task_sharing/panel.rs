@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     questions::{self, QuestionView},
+    record::{self, Act, Entry},
     team::{self, TeamView},
 };
 use crate::board_discussions;
@@ -49,6 +50,8 @@ pub struct Reply {
     pub questions_stopped: bool,
     pub reply_limit: usize,
     pub questions: Vec<QuestionView>,
+    /// The latest acts of both sides, newest first.
+    pub record: Vec<Entry>,
     /// Only in the answer to [`Request::Status`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub team: Option<TeamView>,
@@ -75,25 +78,38 @@ fn answer_with<C: IssueClient>(
     client: impl FnOnce(&(String, String)) -> Result<C, String>,
 ) -> Reply {
     let mut errors = Vec::new();
+    let mut done = |saved: Result<(), String>, changed: bool, act| match saved {
+        Ok(()) if changed => record::add(root, &Entry::here(act, record::Role::Person)),
+        Ok(()) => {}
+        Err(error) => errors.push(format!("The setting was not saved: {error}")),
+    };
     match request {
         Request::Status => {}
         Request::ShareProgress { enabled } => {
-            if let Err(error) = write_share_progress(*enabled) {
-                errors.push(format!("The setting was not saved: {error}"));
-            }
+            let act = if *enabled {
+                Act::ProgressShown
+            } else {
+                Act::ProgressHidden
+            };
+            let changed = shares_progress() != *enabled;
+            done(write_share_progress(*enabled), changed, act);
         }
         Request::StopQuestions { stopped } => {
-            if let Err(error) = questions::set_stopped(root, *stopped) {
-                errors.push(format!("The setting was not saved: {error}"));
-            }
+            let act = if *stopped {
+                Act::QuestionsStopped
+            } else {
+                Act::QuestionsResumed
+            };
+            let changed = questions::is_stopped(root) != *stopped;
+            let saved = questions::set_stopped(root, *stopped).map_err(|error| error.to_string());
+            done(saved, changed, act);
         }
     }
     let mut reply = Reply {
         repository: repository
             .as_ref()
             .map(|(owner, repo)| format!("{owner}/{repo}")),
-        share_progress: gwt_config::Settings::load()
-            .is_ok_and(|settings| settings.team.share_progress),
+        share_progress: shares_progress(),
         questions_stopped: questions::is_stopped(root),
         reply_limit: PERSON_QUESTION_REPLIES,
         ..Reply::default()
@@ -109,7 +125,10 @@ fn answer_with<C: IssueClient>(
                 me = questions::person(&client);
                 let cache = crate::issue_cache::issue_cache_root_for_repo_path_or_detached(root);
                 match team::read(&Cache::new(cache), &client, UtcTimestamp::now()) {
-                    Ok(view) => reply.team = Some(view),
+                    Ok(view) => {
+                        record::notice(root, &view);
+                        reply.team = Some(view);
+                    }
                     Err(error) => errors.push(error),
                 }
             }
@@ -120,8 +139,16 @@ fn answer_with<C: IssueClient>(
         Ok(view) => reply.questions = view.questions,
         Err(error) => errors.push(error),
     }
+    match record::read(root, &board_discussions::accounts(root)) {
+        Ok(entries) => reply.record = entries,
+        Err(error) => errors.push(error),
+    }
     reply.error = (!errors.is_empty()).then(|| errors.join(" "));
     reply
+}
+
+fn shares_progress() -> bool {
+    gwt_config::Settings::load().is_ok_and(|settings| settings.team.share_progress)
 }
 
 fn write_share_progress(enabled: bool) -> Result<(), String> {

@@ -89,6 +89,29 @@ test("questions say whose turn it is, and what to do at the limit", async () => 
   assert.match(text(), /Nobody is working now|Connection/);
 });
 
+test("the record says who did what, on which computer, and what an answer cost", async () => {
+  const { host, text, answer } = setUp();
+  await answer({ questions: [{ ...QUESTION, spent: { new: 3400, cached: 212000 } }] });
+  assert.match(text(), /Your PM's answers used about 3,400 tokens, and 212,000 read again from the cache\./);
+  assert.equal(labelledRecord(host), null, "nothing happened yet");
+  const at = "2026-12-25T01:00:00Z";
+  await answer({ record: [
+    { at, act: "questions_stopped", role: "person", machine: "desk" },
+    { at, act: "closed", role: "pm", by: "mio", with: "sota", issue: 7, ending: "resolved" },
+    { at, act: "answered", role: "pm", with: "mio", issue: 7, spent: { new: 900, cached: 0 } },
+    { at, act: "taken_up", role: "pm", by: "sota", machine: "sota-desk", issue: 9 },
+    { at, act: "change_asked", role: "pm", machine: "desk", with: "laptop", own_computers: true },
+    { at, act: "of_a_newer_gwt", role: "pm" },
+  ] });
+  const rows = [...labelledRecord(host).querySelectorAll(".settings-card > *")].map(row => row.textContent);
+  assert.equal(rows.length, 5);
+  assert.match(rows[0], /^You stopped the questions.* · desk$/);
+  assert.match(rows[1], /^mio's PM closed the question to sota about #7: answered/);
+  assert.match(rows[2], /^Your PM answered mio about #7.*about 900 tokens$/);
+  assert.match(rows[3], /^sota's PM took #9 up.*sota-desk$/);
+  assert.match(rows[4], /^Your PM asked laptop to change a request.*between your computers · desk$/);
+});
+
 test("a project without GitHub, an unshared Board and a lost connection say so", async () => {
   const { text, answer } = setUp();
   await answer({ repository: null, board_shared: false });
@@ -105,6 +128,8 @@ test("an answer to an older request, or of the project left behind, is dropped",
   await answer();
   assert.match(text(), /octo\/app/);
 });
+
+const labelledRecord = host => host.querySelector('[aria-label="Record"]');
 
 const ownComputers = options => setUp({ create: createOwnComputers, kind: "own_machines", base: OFF, ...options });
 const ON = { address: "https://example.com/me/shared.git", last_success: "2026-12-25T01:20:00Z" };

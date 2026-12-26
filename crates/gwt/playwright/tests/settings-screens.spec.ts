@@ -58,7 +58,10 @@ test.describe("Machine settings", () => {
         questions_stopped: false, reply_limit: 6, questions: [
           { id: "q1", issue: 7, from: "mio", to: "octo", to_this_person: true, asked_at: "2026-12-25T01:00:00Z",
             text: "Which port does the relay use, and may the phone page open a second connection while the first one closes?",
-            replies: [], agent_replies_left: 6, waits_for_this_side: true },
+            replies: [], agent_replies_left: 6, waits_for_this_side: true, spent: { new: 3400, cached: 212000 } },
+        ], record: [
+          { at: "2026-12-25T01:10:00Z", act: "answered", role: "pm", with: "mio", issue: 7, question: "q1", post: "r1", spent: { new: 3400, cached: 212000 } },
+          { at: "2026-12-25T01:00:00Z", act: "offered", role: "pm", by: "mio", with: "octo", issue: 9 },
         ] };
       const people = { schema_version: 1, not_fresh: [], work: [
         { issue: 7, title: "Keep the relay open while the network changes", person: "mio", machine: "mio-mac", this_machine: false,
@@ -281,7 +284,8 @@ test.describe("Machine settings", () => {
     await page.locator('[data-settings-tab="team"]').click();
     const panel = page.locator('[data-settings-panel="team"]');
     await expect(panel.getByText(/everybody can read it/)).toBeVisible();
-    await expect(panel.getByText(/^mio asks octo, about #7/)).toBeVisible();
+    await expect(panel.getByText(/^mio asks octo, about #7.*used about 3,400 tokens/)).toBeVisible();
+    await expect(panel.getByText("mio's PM offered #9 to octo", { exact: true })).toBeVisible();
     const stop = panel.getByRole("switch", { name: "Stop the questions", exact: true });
     await stop.click();
     await expect(stop).toBeChecked();
