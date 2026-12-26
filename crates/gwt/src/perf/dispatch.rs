@@ -1,4 +1,5 @@
-//! Minute summaries of completed slow GUI handlers (Issue #5538).
+//! Minute summaries of completed GUI handlers: each slow kind on its own
+//! (Issue #5538), and the short ones that only add up (Issue #8918).
 
 use serde::Serialize;
 use std::{
@@ -9,6 +10,12 @@ use std::{
 
 pub const SLOW_HANDLER: Duration = Duration::from_millis(50);
 const WINDOW: Duration = Duration::from_secs(60);
+/// Kinds are variant names, so this is never reached by today's events. It is
+/// what bounds the memory if that ever changes.
+const SHORT_KINDS: usize = 256;
+const OTHER_KINDS: &str = "Other";
+/// How many kinds each of the two rankings names.
+const SHORT_RANKING: usize = 5;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct DispatchSummary {
@@ -24,8 +31,42 @@ pub struct DispatchSummary {
     pub window_ended_at: gwt_core::timestamp::UtcTimestamp,
 }
 
+/// Handlers of at most 50ms in one window, one row for all of them together.
+/// Time is what passed on the GUI thread, not CPU time.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ShortDispatchSummary {
+    pub pid: u32,
+    pub count: u64,
+    pub total_ms: f64,
+    pub per_second: f64,
+    /// Share of the window that these handlers held the GUI thread.
+    pub window_percent: f64,
+    pub kinds: usize,
+    pub most_frequent: Vec<ShortDispatchKind>,
+    pub most_time: Vec<ShortDispatchKind>,
+    pub window_ms: f64,
+    pub dropped_windows: u64,
+    pub window_ended_at: gwt_core::timestamp::UtcTimestamp,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ShortDispatchKind {
+    pub event: String,
+    pub count: u64,
+    pub total_ms: f64,
+    pub per_second: f64,
+    pub window_percent: f64,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct ShortTotal {
+    count: u64,
+    elapsed: Duration,
+}
+
 struct DispatchBatch {
     handlers: BTreeMap<String, Vec<(f64, Option<usize>)>>,
+    short: BTreeMap<String, ShortTotal>,
     window_ms: f64,
     dropped_windows: u64,
     developer_mode: Option<super::developer::Stage>,
@@ -57,15 +98,71 @@ impl DispatchBatch {
             window_ended_at: self.ended_at,
         }
     }
+
+    fn short_record(&self) -> super::PerfRecord {
+        super::PerfRecord::short_dispatches(self.short_summary(), self.developer_mode)
+    }
+
+    fn short_summary(&self) -> ShortDispatchSummary {
+        let rates = |total: ShortTotal| {
+            let total_ms = total.elapsed.as_secs_f64() * 1_000.0;
+            (
+                total_ms,
+                total.count as f64 * 1_000.0 / self.window_ms,
+                total_ms * 100.0 / self.window_ms,
+            )
+        };
+        let mut kinds: Vec<_> = self
+            .short
+            .iter()
+            .map(|(event, total)| {
+                let (total_ms, per_second, window_percent) = rates(*total);
+                ShortDispatchKind {
+                    event: event.clone(),
+                    count: total.count,
+                    total_ms,
+                    per_second,
+                    window_percent,
+                }
+            })
+            .collect();
+        let all = self
+            .short
+            .values()
+            .fold(ShortTotal::default(), |sum, total| ShortTotal {
+                count: sum.count + total.count,
+                elapsed: sum.elapsed + total.elapsed,
+            });
+        let (total_ms, per_second, window_percent) = rates(all);
+        kinds.sort_by(|left, right| right.count.cmp(&left.count));
+        let most_frequent = kinds.iter().take(SHORT_RANKING).cloned().collect();
+        kinds.sort_by(|left, right| right.total_ms.total_cmp(&left.total_ms));
+        kinds.truncate(SHORT_RANKING);
+        ShortDispatchSummary {
+            pid: std::process::id(),
+            count: all.count,
+            total_ms,
+            per_second,
+            window_percent,
+            kinds: self.short.len(),
+            most_frequent,
+            most_time: kinds,
+            window_ms: self.window_ms,
+            dropped_windows: self.dropped_windows,
+            window_ended_at: self.ended_at,
+        }
+    }
 }
 
-/// The GUI only retains slow samples and transfers one batch per minute. Sorting,
+/// The GUI only retains slow samples and one running total for each short kind,
+/// and transfers one batch per minute. Sorting,
 /// serialization, file writes and the process-wide perf mutex stay on the worker.
 /// Serial handlers over 50ms limit a minute's samples to fewer than 1,200; the
 /// window rolls even when the bounded writer queue is full.
 pub struct DispatchCollector {
     started: Instant,
     handlers: BTreeMap<String, Vec<(f64, Option<usize>)>>,
+    short: BTreeMap<String, ShortTotal>,
     sender: Option<SyncSender<DispatchBatch>>,
     dropped_windows: u64,
     /// The most detail any part of this window ran under.
@@ -117,6 +214,7 @@ impl DispatchCollector {
                         for event in batch.handlers.keys() {
                             let _ = sink.append(&batch.record(event));
                         }
+                        let _ = sink.append(&batch.short_record());
                     }
                 })
                 .ok()
@@ -131,6 +229,7 @@ impl DispatchCollector {
         Self {
             started,
             handlers: BTreeMap::new(),
+            short: BTreeMap::new(),
             sender,
             dropped_windows: 0,
             developer_mode: None,
@@ -138,6 +237,19 @@ impl DispatchCollector {
     }
 
     pub fn record(&mut self, event: &str, elapsed: Duration, pending: Option<usize>, now: Instant) {
+        self.record_as(event, event, elapsed, pending, now);
+    }
+
+    /// `short_kind` may split one event into finer fixed kinds. It names the
+    /// event only while it stays short, so the slow rows keep their meaning.
+    pub fn record_as(
+        &mut self,
+        event: &str,
+        short_kind: &str,
+        elapsed: Duration,
+        pending: Option<usize>,
+        now: Instant,
+    ) {
         self.developer_mode = self.developer_mode.max(super::developer::stage());
         super::developer::record_event(event, elapsed);
         let Some(sender) = self.sender.as_ref() else {
@@ -150,6 +262,8 @@ impl DispatchCollector {
             } else {
                 self.handlers.insert(event.to_owned(), vec![value]);
             }
+        } else {
+            self.count_short(short_kind, elapsed);
         }
         let window = now.saturating_duration_since(self.started);
         if window < WINDOW {
@@ -158,6 +272,7 @@ impl DispatchCollector {
         self.started = now;
         let batch = DispatchBatch {
             handlers: std::mem::take(&mut self.handlers),
+            short: std::mem::take(&mut self.short),
             window_ms: window.as_secs_f64() * 1_000.0,
             dropped_windows: self.dropped_windows,
             developer_mode: self.developer_mode.take(),
@@ -169,6 +284,22 @@ impl DispatchCollector {
             Err(mpsc::TrySendError::Full(_)) => self.dropped_windows += 1,
             Err(mpsc::TrySendError::Disconnected(_)) => self.sender = None,
         }
+    }
+
+    fn count_short(&mut self, kind: &str, elapsed: Duration) {
+        let total = match self.short.get_mut(kind) {
+            Some(total) => total,
+            None => {
+                let kind = if self.short.len() < SHORT_KINDS {
+                    kind
+                } else {
+                    OTHER_KINDS
+                };
+                self.short.entry(kind.to_owned()).or_default()
+            }
+        };
+        total.count += 1;
+        total.elapsed += elapsed;
     }
 }
 
@@ -264,6 +395,89 @@ mod tests {
         );
     }
 
+    /// Issue #8918 AC-1, AC-2.
+    #[test]
+    fn many_short_handlers_are_counted_beside_the_slow_ones() {
+        let started = Instant::now();
+        let (tx, rx) = mpsc::sync_channel(2);
+        let mut collector = DispatchCollector::with_sender(started, Some(tx));
+        for _ in 1..12_000 {
+            collector.record("refresh", Duration::from_millis(2), None, started);
+        }
+        collector.record("refresh", Duration::from_millis(2), None, started + WINDOW);
+        let batch = rx.try_recv().unwrap();
+        assert_eq!(batch.summary("refresh").count, 0, "nothing was slow");
+        let short = batch.short_summary();
+        assert_eq!((short.count, short.kinds), (12_000, 1));
+        assert_eq!(short.total_ms, 24_000.0);
+        assert_eq!(short.per_second, 200.0);
+        assert_eq!(short.window_percent, 40.0);
+        assert_eq!(short.most_frequent, short.most_time);
+
+        // Exactly 50ms is short, anything above it is slow, and nothing is both.
+        collector.record("edge", SLOW_HANDLER, None, started + WINDOW);
+        collector.record(
+            "edge",
+            SLOW_HANDLER + Duration::from_nanos(1),
+            Some(3),
+            started + WINDOW * 2,
+        );
+        let batch = rx.try_recv().unwrap();
+        assert_eq!(batch.summary("edge").count, 1);
+        assert_eq!(batch.summary("edge").pending_max, Some(3));
+        let short = batch.short_summary();
+        assert_eq!((short.count, short.total_ms), (1, 50.0));
+
+        collector.record("edge", Duration::from_secs(1), None, started + WINDOW * 3);
+        let short = rx.try_recv().unwrap().short_summary();
+        assert_eq!((short.count, short.kinds), (0, 0), "a window without any");
+        assert_eq!((short.per_second, short.window_percent), (0.0, 0.0));
+    }
+
+    /// Issue #8918 AC-3, AC-4.
+    #[test]
+    fn the_short_row_ranks_by_count_and_by_time_and_stays_bounded() {
+        let started = Instant::now();
+        let (tx, rx) = mpsc::sync_channel(1);
+        let mut collector = DispatchCollector::with_sender(started, Some(tx));
+        let mut add = |kind: &str, times: u32, elapsed: Duration| {
+            for _ in 0..times {
+                collector.record_as("ProjectOwnerEvent", kind, elapsed, None, started);
+            }
+        };
+        add("ProjectOwnerOutput", 900, Duration::from_micros(10));
+        add("ProjectOwnerEvent", 30, Duration::from_millis(40));
+        for kind in 0..SHORT_KINDS + 100 {
+            add(&format!("Kind{kind}"), 1, Duration::from_micros(1));
+        }
+        collector.record("slow", Duration::from_secs(1), None, started + WINDOW);
+        // The writer is stuck: the next window is lost, and the one after says so.
+        collector.record("fast", Duration::ZERO, None, started + WINDOW * 2);
+        let batch = rx.try_recv().unwrap();
+        collector.record("fast", Duration::ZERO, None, started + WINDOW * 3);
+
+        let short = batch.short_summary();
+        assert_eq!(short.most_frequent[0].event, "ProjectOwnerOutput");
+        assert_eq!(short.most_frequent[0].count, 900);
+        assert_eq!(short.most_time[0].event, "ProjectOwnerEvent");
+        assert_eq!(short.most_time[0].total_ms, 1_200.0);
+        assert_eq!(short.most_time[0].window_percent, 2.0);
+        assert_eq!(short.kinds, SHORT_KINDS + 1);
+        assert_eq!(batch.short[OTHER_KINDS].count, 102);
+        assert_eq!(short.count, 900 + 30 + SHORT_KINDS as u64 + 100);
+        assert_eq!(
+            (short.most_frequent.len(), short.most_time.len()),
+            (SHORT_RANKING, SHORT_RANKING)
+        );
+        let next = rx.try_recv().unwrap().short_summary();
+        assert_eq!((next.dropped_windows, next.count), (1, 1));
+
+        let row = serde_json::to_value(batch.short_record()).unwrap();
+        assert_eq!(row["type"], "gui_short_dispatch_summary");
+        assert_eq!(row["target"], "gui:short_handlers");
+        assert!(row.to_string().len() < 4_096, "one bounded row a minute");
+    }
+
     #[test]
     fn a_window_keeps_the_mark_of_the_detail_it_ran_under() {
         use super::super::developer::{discard_capture, start_capture, CaptureScope, Stage};
@@ -348,14 +562,19 @@ mod tests {
         );
         // test-hygiene: allow-wall-clock-deadline Hang guard only; the row the worker wrote decides the verdict.
         let deadline = Instant::now() + gwt_core::deadline_budget::HANG_GUARD;
-        let row: serde_json::Value = loop {
-            let row = std::fs::read_dir(gwt_logs_dir().join("perf"))
+        let (row, short): (serde_json::Value, serde_json::Value) = loop {
+            let rows: Vec<_> = std::fs::read_dir(gwt_logs_dir().join("perf"))
                 .unwrap()
                 .filter_map(Result::ok)
                 .filter_map(|file| std::fs::read_to_string(file.path()).ok())
-                .find_map(|line| serde_json::from_str(&line).ok());
-            if let Some(row) = row {
-                break row;
+                .flat_map(|text| {
+                    text.lines()
+                        .filter_map(|line| serde_json::from_str(line).ok())
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            if let [row, short] = &rows[..] {
+                break (row.clone(), short.clone());
             }
             assert!(
                 // test-hygiene: allow-wall-clock-deadline Hang guard only; the row the worker wrote decides the verdict.
@@ -369,5 +588,7 @@ mod tests {
         assert_eq!(row["dispatch"]["count"], 1);
         assert_eq!(row["dispatch"]["pending_max"], 8);
         assert_eq!(row["dispatch"]["window_ms"], 60_000.0);
+        assert_eq!(short["type"], "gui_short_dispatch_summary");
+        assert_eq!(short["short_dispatches"]["count"], 0);
     }
 }
