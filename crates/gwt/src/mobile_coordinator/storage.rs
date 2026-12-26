@@ -1037,8 +1037,10 @@ mod windows_tests {
         (parent, path)
     }
 
+    // These two ship with Windows and take their arguments as they stand.
+    #[allow(clippy::disallowed_methods)]
     fn run(program: &str, args: &[&str]) {
-        let output = gwt_core::process::resolved_command(program)
+        let output = std::process::Command::new(program)
             .args(args)
             .output()
             .unwrap();

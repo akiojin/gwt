@@ -241,11 +241,12 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::disallowed_methods)] // cmd ships with Windows.
     fn a_creator_that_is_gone_no_longer_holds_its_lease() {
         let nonce = uuid::Uuid::new_v4().to_string();
         let _created = create(&nonce, &[]).unwrap();
         // The child waits for its input to close, then ends by itself.
-        let mut child = gwt_core::process::resolved_command("cmd")
+        let mut child = std::process::Command::new("cmd")
             .args(["/d", "/c", "set /p line="])
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())
