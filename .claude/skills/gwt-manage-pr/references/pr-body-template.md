@@ -3,7 +3,7 @@ PR Body Template — gwt-manage-pr skill
 
 Rules:
 - REQUIRED sections: Summary, Changes, Testing, PR Readiness, Closing Issues, Related Issues, Checklist
-- CONDITIONAL sections: Context, Risk/Impact, Screenshots, Deployment
+- CONDITIONAL sections: Design, Context, Risk/Impact, Screenshots, Deployment
 - OPTIONAL sections: Notes
 - Remove CONDITIONAL sections entirely if not applicable
 - Remove all <!-- GUIDE: ... --> comments before creating the PR
@@ -37,6 +37,12 @@ Rules:
 - Releaseable slice: {yes/no + reason}
 - Known blockers: {None or list}
 - Remaining acceptance: {None or list}
+
+## Design
+
+<!-- GUIDE: CONDITIONAL. Required when the project has a design catalog (`docs/design-catalog.md`). Name each item the change applies and the test that shows it. Remove the section otherwise. -->
+
+- {item id}: {how the change follows it, or the recorded reason for a departure} — {test}
 
 ## Closing Issues
 

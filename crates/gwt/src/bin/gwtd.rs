@@ -241,6 +241,10 @@ const FAMILY_SUMMARIES: &[(&str, &str)] = &[
         "decision",
         "Register, bundle, answer, and defer decisions in the project decision queue (Issue #7742)",
     ),
+    (
+        "design",
+        "Read the project's design rules and check a design by them",
+    ),
     ("diagnostics", "Host CPU diagnostics"),
     (
         "execution",

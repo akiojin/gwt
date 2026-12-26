@@ -13,9 +13,10 @@ use crate::protocol::{IndexSearchMatchMode, IndexSearchScope};
 use super::pm_overall::OverallPmCommand;
 use super::{
     memory::MemoryAddCommand, perf::PerfCommand, workflow::WorkflowBypassMode, ActionsCommand,
-    CliCommand, CliEnv, CliParseError, DaemonCommand, DiagnosticsCommand, HandoverCommand,
-    HookCommand, IndexCommand, IndexScope, IssueCommand, IssueLabelAction, MemoryCommand,
-    PaneCommand, PrCommand, SearchCommand, SkillStateAction, WorkflowCommand, WorkspaceCommand,
+    CliCommand, CliEnv, CliParseError, DaemonCommand, DesignCommand, DiagnosticsCommand,
+    HandoverCommand, HookCommand, IndexCommand, IndexScope, IssueCommand, IssueLabelAction,
+    MemoryCommand, PaneCommand, PrCommand, SearchCommand, SkillStateAction, WorkflowCommand,
+    WorkspaceCommand,
 };
 use super::{verification_lease::VerificationLeaseCommand, BoardCommand, BoardPostCommand};
 
@@ -1946,6 +1947,22 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 .transpose()?
                 .unwrap_or(IndexScope::All),
         }),
+        "design.catalog.read" => {
+            reject_unknown_params(params, &[], "design.catalog.read")?;
+            CliCommand::Design(DesignCommand::Read)
+        }
+        "design.catalog.starter" => {
+            reject_unknown_params(params, &["stacks"], "design.catalog.starter")?;
+            CliCommand::Design(DesignCommand::Starter {
+                stacks: optional_string_vec(params, "stacks")?,
+            })
+        }
+        "design.check" => {
+            reject_unknown_params(params, &["number"], "design.check")?;
+            CliCommand::Design(DesignCommand::Check {
+                number: required_u64(params, "number")?,
+            })
+        }
         "handover.read" => {
             reject_unknown_params(params, &["session", "before"], "handover.read")?;
             CliCommand::Handover(HandoverCommand::Read {

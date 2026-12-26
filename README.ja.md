@@ -2094,9 +2094,18 @@ Bundled workflow skills は active worktree の `.claude/skills`、
 - `gwt-execute` — `#N` または承認済み task からの TDD-oriented implementation
 - `gwt-manage-pr` — PR create/check/fix lifecycle
 - `gwt-arch-review` — architecture review と改善 routing
+- `gwt-techniques` — プロジェクトの設計の決まりに沿って、設計の技法（状態モデル、
+  依存の注入、状態機械など）を選んで使う
 - `gwt-search` — unified semantic search
 - `gwt-agent` — running agent pane の確認と操作
 - `gwt-feedback` — 任意のプロジェクトから gwt の問題を報告する
+
+プロジェクトの設計の決まりは、`docs/design-catalog.md` に書けます。決まり 1 つに、
+`### DC-1: One state model per screen` のような番号付きの見出しを 1 つ付けます。
+統合ブランチに入ると、gwt は始める実装のすべてに、決まりと Issue の設計判断を渡します。
+独立レビューは、理由を書かずに決まりを破った PR を通しません。結果は PR に書き込みます。
+最初の 1 つは PM に頼むか、`design.catalog.starter` から作れます。ファイルが無い
+プロジェクトは、今までどおりに動きます。
 
 Project Settings の **Autonomous ON** では、`feedback.create` は即座に返り、
 hidden worker が安全な構造化報告を `akiojin/gwt` へ送信します。同意・preview・

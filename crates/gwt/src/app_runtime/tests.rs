@@ -3850,6 +3850,7 @@ fn scheduler_final_spawn_preserves_live_wait_and_exempts_review() {
                 merged_evidence: None,
                 linked_issue_kind: gwt::LinkedIssueKind::Issue,
                 slice: None,
+                design: None,
             }));
         }
         if case == "review" || case == "restored_review" {

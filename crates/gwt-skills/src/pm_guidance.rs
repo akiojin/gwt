@@ -1366,6 +1366,22 @@ When a plain Issue grows into one of the bullets above, re-register it
 as a SPEC Issue and close the plain one with a pointer — a plain
 body cannot hold `plan` / `tasks` sections.
 
+## Design rules of the project
+
+- `design.catalog.read` shows the design rules of the project
+  (`docs/design-catalog.md`). gwt gives them to every implementation it starts,
+  and the independent review fails a change that breaks one without a recorded
+  reason.
+- When a project has none and you register its first design-required Issue,
+  offer once, in the conversation, to write one. When the user agrees, register
+  a plain Issue for it that starts from `design.catalog.starter`. Never add one
+  unasked, and do not ask again after a no.
+- A design Issue is finished when `design.check` with its `number` answers
+  `ready`. Certify it and queue the implementation only then; `owed` says what
+  is missing.
+- When reviews keep failing on the same item, read whether the rule or the work
+  is wrong, and register an Issue that corrects the one that is.
+
 ## What waits for the user first
 
 - A project opened for the first time starts nothing, even with autonomous mode

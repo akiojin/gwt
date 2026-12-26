@@ -7507,6 +7507,10 @@ pub struct AutonomousReviewDispatch {
     /// only required criterion; parent SPEC acceptance does not judge it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slice: Option<crate::scheduler_review::SliceReviewScope>,
+    /// The design rules this review also judges by. Its criterion is one of
+    /// `required_criteria`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub design: Option<crate::design_catalog::DesignBrief>,
 }
 
 impl AutonomousReviewDispatch {
@@ -21321,9 +21325,7 @@ impl SchedulerState {
         self.begin_review(issue_number, pr_number, dispatch.reviewed_sha.clone());
         let record = self.autonomous_record_mut(issue_number);
         record.review_dispatch_hold = None;
-        record.review_criteria = dispatch
-            .slice
-            .is_some()
+        record.review_criteria = (dispatch.slice.is_some() || dispatch.design.is_some())
             .then(|| dispatch.required_criteria.clone());
         // Issue #4815 AC-2: the ladder belongs to one SHA; a dispatch for a
         // new head starts clean.
@@ -21771,6 +21773,20 @@ impl SchedulerState {
         } else {
             crate::scheduler_review::failed_review_details(verdict_raw)
         };
+        // design-phase-agent FR-014. A verdict sent again for the same head is
+        // one review.
+        if record.review_passed.is_none() {
+            if let Some(root) = self.wait_project_root() {
+                if let Err(error) = crate::design_catalog::results::record(
+                    root,
+                    &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+                    passed,
+                    verdict_raw,
+                ) {
+                    tracing::warn!(issue_number, %error, "the review was not counted");
+                }
+            }
+        }
         let findings_only =
             defer_external && outcome == crate::scheduler_review::ReviewGateOutcome::Findings;
         self.record_review_verdict_with_failures(
@@ -33028,6 +33044,7 @@ mod tests {
                 merged_evidence: None,
                 linked_issue_kind: LinkedIssueKind::Issue,
                 slice: None,
+                design: None,
             });
             assert!(
                 monitor.take_pending_review_dispatches().is_empty(),
@@ -35865,6 +35882,7 @@ mod tests {
             merged_evidence: None,
             linked_issue_kind: LinkedIssueKind::Issue,
             slice: None,
+            design: None,
         });
         let disk = SchedulerPrefs {
             enabled: true,
@@ -65152,6 +65170,7 @@ mod tests {
             merged_evidence: None,
             linked_issue_kind: LinkedIssueKind::Issue,
             slice: None,
+            design: None,
         }
     }
 

@@ -42,6 +42,7 @@ pub mod daemon_publisher;
 pub mod daemon_runtime;
 pub mod daemon_subscriber;
 pub mod daemon_supervisor;
+pub mod design_catalog;
 mod discussion_resume;
 pub mod disk_space;
 pub mod earlier_agents;
