@@ -36,6 +36,15 @@ test('last view always offers Continue Stop Cancel, including an idle project', 
   assert.match(intent.operation_id, /^[0-9a-f-]{36}$/);
   assert.deepEqual(intent.token, token);
 });
+test('the × in the head cancels as Cancel does, and is not where the focus starts', () => {
+  const current = fixture(); preview(current);
+  const close = current.document.querySelector('.modal-header [data-sheet-close]');
+  assert.equal(close.getAttribute('aria-label'), 'Close');
+  assert.notEqual(current.document.activeElement, close);
+  close.click();
+  assert.deepEqual(current.sent.at(-1), { kind: 'cancel_close_project', token });
+  assert.equal(current.controller.modal.querySelector('#close-project-modal').classList.contains('open'), false);
+});
 test('ordinary multi-view close detaches only this view without fabricating a choice', () => {
   const current = fixture(); preview(current, { choice_required: false, view_count: 2 });
   assert.equal(current.controller.modal.querySelector('#close-project-modal').classList.contains('open'), false);

@@ -1,11 +1,10 @@
 import { createUiStateStore } from "./ui-state-store.js";
-import { CONNECTION_OVERLAY_GRACE_MS } from "./connection-overlay.js";
+import { CONNECTION_OVERLAY_GRACE_MS, LONG_OUTAGE_MS, stillLost } from "./connection-overlay.js";
 
 // What is wrong with gwt as a whole, told where the person already reads: one
 // small line in the chat, and a mark on Home everywhere else
 // (pm-conversation-home FR-035). It is one line per cause that changes in
 // place; when the cause is gone, a line of the past stays in the chat.
-const LONG_OUTAGE_MS = 60_000;
 
 // provider-rate-limit-reset FR-011. Only a wait of a day or more is worth it,
 // like in what the Project Manager reads (`provider.reset.proposals`).
@@ -21,8 +20,6 @@ const PAST_KEPT = 5;
 
 const COPY = {
   lost: { title: "Connection to gwt was lost", text: "Reconnecting by itself. Until it is back, what you type or press here does not reach gwt. The running tasks go on.", steps: [] },
-  stillLost: since => ({ title: "gwt is still not connected", text: `Reconnecting by itself since ${since}. gwt may have stopped.`,
-    steps: ["If gwt is closed on this computer, open it again.", "If it is open and this does not change, quit gwt and open it again."] }),
   back: "Connected again. This page shows the current state.",
   limit: until => ({ title: `GitHub's request limit is reached. New tasks start from ${until}`, text: "The running tasks go on.", steps: [] }),
   signedOut: { title: "gwt is signed out of GitHub", steps: [],
@@ -95,7 +92,7 @@ export function createChatNotices({ setTimeoutFn, clearTimeoutFn, now = () => Da
           show("connection", "wait", COPY.lost);
           lostTimer = setTimeoutFn(() => {
             lostTimer = null;
-            show("connection", "error", COPY.stillLost(clock(lostAt)));
+            show("connection", "error", stillLost(lostAt));
           }, LONG_OUTAGE_MS);
         }, CONNECTION_OVERLAY_GRACE_MS);
       }

@@ -408,6 +408,8 @@ test("a failed download is not put off later", () => {
   cta.handleUpdateApplyError({ stage: "Download asset", reason: "connection reset", log_path: "/logs/update.log" });
   q("[data-update-modal-close]").click();
   assert.equal(q("[data-updates-error]").textContent, "Download asset: connection reset");
+  assert.equal(q("[data-updates-still-runs]").textContent, "gwt 9.37.0 is still running, and no agent was stopped.");
+  assert.doesNotMatch(q(".gwt-updates__card").textContent, /running agents stop/, "beside a failure it would read as if they had stopped");
   q("[data-updates-open-log]").click();
   assert.deepEqual(kinds("open_update_log"), [{ kind: "open_update_log", log_path: "/logs/update.log" }]);
   q("[data-updates-apply]").click();

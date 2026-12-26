@@ -8,7 +8,7 @@
   min-width: 0;
   min-height: 0;
   color: var(--color-text);
-  background: var(--color-surface);
+  background: var(--color-canvas);
   font-family: var(--font-body);
   font-size: var(--type-sm);
   container-type: inline-size;

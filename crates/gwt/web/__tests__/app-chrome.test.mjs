@@ -357,7 +357,7 @@ test("the header names the machine and the project with its state", () => {
   assert.equal(document.querySelector(".app-head__project-state"), null, "an unknown state is not guessed");
 });
 
-// gui-full-refresh FR-016: what the PM of the project does is a button.
+// gui-full-refresh FR-017: what the PM of the project does is a button.
 test("the header says what the PM of this project does, and a press opens its settings", () => {
   const { document, chrome, calls } = projectPage();
   const button = () => document.querySelector("[data-project-pm]");

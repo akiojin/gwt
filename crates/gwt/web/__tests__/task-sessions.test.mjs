@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 import { notesOf, taskOf, withTokens } from "../task-sessions.js";
 
 const window = (id, extra = {}) => ({ id, session_id: `s-${id}`, agent_id: "claude", agent_name: "Mika", preset: "agent", status: "running", linked_issue_number: 7, ...extra });
-function sources({ windows = [], launches = [], agents, members = [], inbox = {}, runtimeStates = {}, haltDetails = {}, telemetry = {}, not_resumed = [] } = {}) {
+function sources({ windows = [], launches = [], agents, members = [], inbox = {}, status, runtimeStates = {}, haltDetails = {}, telemetry = {}, not_resumed = [] } = {}) {
   return { projectKey: "p", catalog: { appState: { tabs: [{ project_key: "p", workspace: { windows, launches, not_resumed } }, { project_key: "other", workspace: { windows: [window("x")] } }] }, runtimeStates, haltDetails, waitingDetails: {} },
-    activity: { agents: agents ?? windows.map(item => ({ window_id: item.id, session_id: item.session_id, issue_number: 7 })), snapshot: { project_key: "p" } }, roster: { members }, inbox, telemetry };
+    activity: { agents: agents ?? windows.map(item => ({ window_id: item.id, session_id: item.session_id, issue_number: 7 })), snapshot: { project_key: "p" } }, roster: { members }, inbox, telemetry, status };
 }
 const history = (id, started_at, extra = {}) => ({ session_id: id, issue_number: 7, provider: "codex", role: "implementation", started_at, ...extra });
 
@@ -128,8 +128,8 @@ test("a queued task names everything it waits for, until an agent is at work", (
   const start_waits = [{ code: "dependency", message: "Waiting for #5." }, { code: "retry_later", message: "It is tried again later.", until: "2026-12-25T03:00:00Z" }, { code: "slots_full" }];
   const waits = windows => taskOf(7, sources({ windows, inbox: { 7: { state: "queued", start_waits, issue: { state: "open" } } } })).waits;
   assert.equal(waits([]).length, 2);
-  assert.equal(waits([])[0], "Waiting for #5.");
-  assert.match(waits([])[1], /^It is tried again later\. Next try: /);
+  assert.deepEqual(waits([])[0], { text: "Waiting for #5.", help: null });
+  assert.match(waits([])[1].text, /^It is tried again later\. Next try: /);
   assert.deepEqual(waits([window("a")]), []);
 });
 
@@ -276,4 +276,19 @@ test("tasks that share one agent name each other, and an agent on another model 
   const standsIn = measured => taskOf(7, sources({ windows: [window("a")], telemetry: { by_window: { a: measured } } })).sessions[0].standsIn;
   assert.deepEqual(standsIn({ model: "sonnet", substituted_for: "opus" }), { asked: "opus", runs: "sonnet" });
   assert.equal(standsIn({ model: "opus" }), null);
+});
+
+test("a task that waits again has its turn, and the tasks next to it (FR-068)", () => {
+  const issue = (number, extra = {}) => ({ state: "queued", issue: { number, state: "open", title: `Task ${number}` }, ...extra });
+  const inbox = { 4: issue(4), 5: issue(5), 6: issue(6), 7: issue(7), 8: issue(8) };
+  const at = (numbers, extra = {}) => taskOf(7, sources({ inbox, status: { terminal_queue: numbers.map(number => ({ number })) }, ...extra }));
+  const third = at([4, 5, 7, 8]);
+  assert.deepEqual([third.place.title, third.place.position, third.place.length], ["3 in line to start", 3, 4]);
+  assert.deepEqual(third.place.near.map(({ position, number, title, current }) => [position, number, title, current]), [[2, 5, "Task 5", false], [3, 7, "Task 7", true], [4, 8, "Task 8", false]]);
+  assert.match(third.waits[0].text, /once the tasks before it have started/);
+  const next = at([7]);
+  assert.deepEqual([next.place.title, next.place.near, next.waits[0].text], ["Next to start", [], "It starts as soon as a place is free."]);
+  assert.equal(at([4, 5]).place, null);
+  assert.equal(at([7], { windows: [window("a")] }).place, null, "an agent at work has no turn to wait for");
+  assert.equal(at([7], { inbox: { 7: issue(7, { state: "needs_human", error_message: "stuck" }) } }).place, null);
 });

@@ -1,3 +1,4 @@
+import { SheetClose } from "../components/SheetClose.jsx";
 import { useLayoutEffect, useRef } from "react";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { useFocusTrap } from "../hosts/useFocusTrap.js";
@@ -220,6 +221,7 @@ export function BugReport({ store, actions }) {
               <button type="button" aria-pressed={isNew} onClick={actions.showNew}>{COPY.tabs.new}</button>
               <button type="button" aria-pressed={!isNew} onClick={actions.showHistory}>{COPY.tabs.history}{state.reports?.length ? <span className="bug-report__count">{state.reports.length}</span> : null}</button>
             </div>
+            <SheetClose onClose={actions.close} />
           </header>
           <div className="bug-report__body" key={view}>
             {state.notice ? <p className="bug-report__notice" data-tone={state.notice.tone} role={state.notice.tone === "error" ? "alert" : "status"} data-bug-notice><Icon name={state.notice.tone === "ok" ? "sent" : state.notice.tone === "error" ? "not_sent" : "waiting"} /><span>{state.notice.text}</span></p> : null}

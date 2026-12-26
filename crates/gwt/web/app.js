@@ -52,6 +52,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       import { createAppChrome } from "/app-chrome.js";
       import { createProjectChat } from "/project-chat.js";
       import { createTaskScreen } from "/task-screen.js";
+      import { taskOf } from "/task-sessions.js";
+      import { firstRunSetupUrlPath } from "/first-run-setup.js";
       import { accountsWaiting, renderProjectExecutionEnvironments } from "/project-execution-environments.js";
       import { createTerminalAttachments } from "/terminal-attachments.js";
       import { createProjectIndexSearchSurface } from "/project-index-search-surface.js";
@@ -372,6 +374,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       let updateRepositoryConnection = () => {};
       let projectSpecs = null;
       let taskScreen = null;
+      let readTaskStop = () => null;
       let taskTerminalId = null, terminalToFocus = null;
       // What an ended agent left, while the task's screen shows it.
       let lastOutput = null;
@@ -2976,7 +2979,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       function syncSurfaceRail() {
         if (splitSurfaces) {
           selectSurface(splitSurfaces.activeSurface(), workspaceWindowById(splitSurfaces.activeWindowId()) || {});
-          screenHistory.seen(currentPlace());
+          const place = currentPlace();
+          screenHistory.seen(place);
+          appChrome.setOpenTask(place.screen === "task" ? { issue: place.issue, lone: place.lone, title: place.title } : null);
           return;
         }
         const focusedWindow = focusedId
@@ -3036,6 +3041,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       const {
         writeClipboardText,
         copyTerminalOutput,
+        pasteIntoTerminal,
         installTerminalCopyHandlers,
         installTerminalImagePasteHandlers,
         installTerminalFileDropHandlers,
@@ -3684,6 +3690,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // entries, the drawer chrome wiring, and the window-cleanup call
       // sites, wired through this factory.
       const {
+        taskNotesChanged,
         isFinished,
         issueContextForNumber,
         schedulerModel,
@@ -3727,6 +3734,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         openShell: () => openShell(),
         openWindow: id => openAgentWindow(id),
         openLoneAgent: id => openTask({ windowId: id }),
+        taskStop: number => readTaskStop(number),
+        taskReplies: taskReplyModel, projectKey: routeProjectKey,
         agentModel: id => worksTelemetryModel.read().by_window?.[id]?.model,
         agentAccount: id => worksTelemetryModel.read().by_window?.[id]?.environment,
         toolName: id => AGENT_ROLE_LABELS[normalizedAgentRoleKey(id)],
@@ -3797,6 +3806,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         openHome: () => window.location.assign(HUB_URL_PATH),
         openChat: () => openSurface("chat"),
         openDecisions: () => openSurface("needs"),
+        openAccounts: () => openExecutionEnvironments(),
+        openGithubSignIn: () => window.location.assign(firstRunSetupUrlPath("tools")),
         askProjectManager: issue => projectChat?.ask(issue),
         openTheme: number => {
           // The screen first: a heading on a hidden one cannot take the focus.
@@ -5126,6 +5137,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             break;
           case "issue_monitor_queue_result":
             applySchedulerQueueResult(event);
+            taskReplyModel.update(() => event);
             break;
           case "issue_monitor_inbox":
             applyKnowledgeSchedulerInbox(event.items);
@@ -5498,6 +5510,13 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           alertsToasts.push({ id: "terminal-copy", level: copied ? "info" : "warn", title: copied ? "Copied" : "Nothing was copied",
             message: copied ? "" : "The clipboard did not take the text.", timeoutMs: 2000 });
         },
+        // Only where the browser lets a page read the clipboard at all.
+        pasteText: navigator.clipboard?.readText ? async id => {
+          if (!await pasteIntoTerminal(id)) alertsToasts.push({ id: "terminal-paste", level: "warn", title: "Nothing was pasted",
+            message: "The clipboard is empty, or the browser did not let gwt read it.", timeoutMs: 4000 });
+        } : null,
+        // The key that selects text while the agent's tool takes the mouse.
+        selectKey: /Mac/i.test(navigator.platform || "") ? "Option" : "Shift",
         attachFiles(id) {
           chooseFiles(document, files => { void sendDroppedFileAttachments(id, files); });
         },
@@ -5741,15 +5760,20 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       });
       const setSpecsHost = hostedScreen(projectSpecs.element, shown => { if (shown) projectSpecs.reload(); });
       // task-conversation-screen: one task, its conversation first.
+      const readTaskSources = () => ({
+        projectKey: routeProjectKey, catalog: windowCatalogModel.read().catalog, activity: agentActivityModel.read(),
+        roster: rosterModel.read(), telemetry: worksTelemetryModel.read(), inbox: schedulerModel.read().inboxByIssue,
+        works: activeWorkProjectionModel.read()?.projection?.active_works, status: schedulerModel.read().status,
+        themeOf: projectThemes.parentTheme, finishedOf: isFinished,
+        // Known once the Tasks screen has read its finished tasks; nothing is read for it.
+        finishedAtOf: number => finishedWork.store.read().finished?.find(task => task.issue_number === number)?.landed_at,
+        toolName: id => AGENT_ROLE_LABELS[normalizedAgentRoleKey(id)],
+      });
+      readTaskStop = number => taskOf(number, readTaskSources()).stop;
       taskScreen = createTaskScreen({
         document, send, project: routeProjectKey,
-        read: () => ({
-          projectKey: routeProjectKey, catalog: windowCatalogModel.read().catalog, activity: agentActivityModel.read(),
-          roster: rosterModel.read(), telemetry: worksTelemetryModel.read(), inbox: schedulerModel.read().inboxByIssue,
-          works: activeWorkProjectionModel.read()?.projection?.active_works, status: schedulerModel.read().status,
-          themeOf: projectThemes.parentTheme, finishedOf: isFinished, toolName: id => AGENT_ROLE_LABELS[normalizedAgentRoleKey(id)],
-        }),
-        sources: [windowCatalogModel, agentActivityModel, rosterModel, worksTelemetryModel, schedulerModel, activeWorkProjectionModel],
+        read: readTaskSources,
+        sources: [windowCatalogModel, agentActivityModel, rosterModel, worksTelemetryModel, schedulerModel, activeWorkProjectionModel, finishedWork.store],
         openTerminal: openTaskTerminal,
         terminalActions,
         onStop: stopAgentWindow,
@@ -5757,10 +5781,15 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         onOpenIssue: issue => runIssueWindowHeaderAction("open-issue", { linked_issue_number: issue }),
         onOpenTheme: number => { openSurface("themes"); projectThemes.openTheme(number); },
         onOpenFact: { Branch: () => openSurface("branches"), "Tool and account": () => openExecutionEnvironments() },
+        onOpenTask: issue => openTask({ issue }),
+        onReport: context => bugReport.open(context),
+        onAskPm: projectChat && (text => projectChat.continueDraft(text)),
+        onGo: to => ({ needs: () => openSurface("needs"), tasks: () => openTasks(), accounts: () => openExecutionEnvironments(),
+          limit: () => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "work" } })), github: () => window.location.assign(firstRunSetupUrlPath("tools")) })[to](),
         onBack: () => openTasks(),
       });
       // A question that was asked or answered changes how many wait.
-      decisionCountsModel.subscribe(state => state.own, () => taskScreen.receive({ kind: "task_notes_changed" }));
+      decisionCountsModel.subscribe(state => state.own, () => { taskScreen.receive({ kind: "task_notes_changed" }); taskNotesChanged(); });
       // The terminal moves here from its agent's window and goes back when the
       // screen is done with it. An ended agent shows what it left, read-only.
       function openTaskTerminal({ id, root, output }) {

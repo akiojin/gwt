@@ -114,10 +114,11 @@ test("the screen lists branches and worktrees and reads only when asked", async 
   page.screen.dispose();
 });
 
-test("a row leads to its issue, its conversation, a start and its files", async () => {
+test("a row leads to its task, its conversation, a start and its files", async () => {
   const page = fixture();
   await page.open();
-  await page.click('[data-repo-branch="work/issue-12-export"] [aria-label="Open issue #12"]');
+  assert.doesNotMatch(page.document.body.textContent, /\bissues?\b(?!-)/i, "a person reads the word Task (gui-full-refresh, names)");
+  await page.click('[data-repo-branch="work/issue-12-export"] [aria-label="Open task #12"]');
   await page.click('[data-repo-branch="work/issue-14"] [data-repo-conversation]');
   await page.click('[data-repo-branch="develop"] [data-repo-start]');
   assert.deepEqual([page.issues, page.windows, page.started], [[12], ["tab-1::agent-1"], ["develop"]]);
@@ -193,6 +194,11 @@ test("a cleanup is checked first, and what would stay is told apart", async () =
   await page.open();
   await page.click("[data-repo-select-merged]");
   await page.click('[data-repo-pick="work/issue-9"]');
+  // FR-098: the button is one bar of the screen, not a part of either list.
+  const bar = page.find("[data-repo-picked]");
+  assert.equal(bar.parentElement.className, "repo-screen");
+  assert.match(bar.textContent, /^3 selectedClear selectionClean up 3…$/);
+  assert.equal(page.find("[data-repo-select-merged]"), null);
   await page.click("[data-repo-clean-up]");
   const asked = page.sent.at(-1);
   assert.deepEqual([asked.action, asked.branches], ["check_cleanup", ["work/issue-12-export", "work/issue-13", "work/issue-9"]]);
@@ -244,6 +250,7 @@ test("an older answer, a refusal and a lost connection never leave the screen wa
   page.screen.updateConnection(false);
   await settle();
   assert.match(page.text("[data-repo-clean-up]"), /Clean up 2/);
+  assert.match(page.text("[data-repo-picked]"), /connection was lost/, "what went wrong stands beside the button");
   assert.match(page.document.body.textContent, /connection was lost/);
   const before = page.sent.length;
   page.screen.updateConnection(true);
@@ -340,7 +347,7 @@ test("branches that are only on GitHub can be started here", async () => {
   assert.match(page.text(".repo-screen__github"), /On GitHub only2.*Last checked Dec 26, 2026/);
   assert.match(page.text('[data-repo-github="fix/login"]'), /^fix\/loginAki Mori · Last commit Dec 22, 2026Start here$/);
   assert.match(page.text('[data-repo-github="work/issue-21-notes"]'), /Merged.*Last commit Dec 2, 2026.*#21.*Start here/);
-  await page.click('[data-repo-github="work/issue-21-notes"] [aria-label="Open issue #21"]');
+  await page.click('[data-repo-github="work/issue-21-notes"] [aria-label="Open task #21"]');
   const sent = page.sent.length;
   await page.click('[data-repo-github="fix/login"] [data-repo-start]');
   assert.deepEqual([page.issues, page.started], [[21], ["fix/login"]]);

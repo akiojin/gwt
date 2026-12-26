@@ -3,8 +3,9 @@
 //! keep-or-undo Decide card. Caller-supplied approval booleans never authorize.
 use super::{CliEnv, CliParseError};
 use gwt_core::pm_authorization::{
-    self as authority, Authorization, ConfirmedAuthorization, OperationIntent,
+    self as authority, Authorization, ConfirmationText, ConfirmedAuthorization, OperationIntent,
 };
+use gwt_core::pm_change::ChangeRow;
 use gwt_github::SpecOpsError;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -425,14 +426,22 @@ fn allow_board_copy<E: CliEnv>(
     let before = board_snapshot(&read_board(repo)?);
     let category = p.category.clone().unwrap_or_else(|| "General".into());
     let outcome = authority::authorize_confirmed(repo, intent, &caller, before.clone(), || {
-        (
-            format!(
-                "Copy this project's decisions, blockers and handoffs to GitHub Discussions.\n\n\
-                 - Repository: {owner}/{name}\n- Category: {category}\n\n\
-                 Everybody who can open the repository can read them. If it is public, that is everybody on the internet. What is copied stays on GitHub."
+        let what = "Copy this project's decisions, blockers and handoffs to GitHub Discussions.";
+        let readers = "Everybody who can open the repository can read them. If it is public, that is everybody on the internet. What is copied stays on GitHub.";
+        let mut about = vec![ChangeRow::about("Repository", &format!("{owner}/{name}"))];
+        // A category the PM named is one of the parameters already.
+        if p.category.is_none() {
+            about.push(ChangeRow::about("Category", &category));
+        }
+        ConfirmationText {
+            materials: format!(
+                "{what}\n\n- Repository: {owner}/{name}\n- Category: {category}\n\n{readers}"
             ),
-            "gwt copies nothing until you approve this.".into(),
-        )
+            note: "gwt copies nothing until you approve this.".into(),
+            effect: format!("{what} {readers}"),
+            reason: None,
+            about,
+        }
     })?;
     let answer = |status: &str, id: String, message: &str| {
         Ok(json!({"status":status,"decision_id":id,"message":message}))
@@ -1026,6 +1035,14 @@ mod tests {
                 .unwrap();
             assert!(card.materials.contains("owner/repo"), "{}", card.materials);
             assert!(card.materials.contains("everybody on the internet"));
+            let shown = card.changed.as_ref().unwrap().summary();
+            for part in [
+                "everybody on the internet",
+                "Repository: \"owner/repo\"",
+                "Category: \"",
+            ] {
+                assert!(shown.contains(part), "{shown}");
+            }
             queue::answer(&repo, &card.id, queue::APPROVE_OPERATION, by).unwrap();
         };
         let wanted = json!({"category":"Announcements"});
@@ -1218,5 +1235,10 @@ mod tests {
         let decisions = gwt_core::decision_queue::list(&repo, None, false).unwrap();
         assert_eq!(decisions.len(), 1);
         assert_eq!(decisions[0].target, "pm-operation:update.settings.set");
+        let changed = decisions[0].changed.as_ref().unwrap();
+        assert_eq!(changed.changes[0].rows.len(), 1);
+        assert_eq!(changed.changes[0].rows[0].label, "Update gwt by itself");
+        assert_eq!(changed.changes[0].rows[0].after, "On");
+        assert!(changed.changes[0].rows[0].before.is_some());
     }
 }
