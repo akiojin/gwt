@@ -329,7 +329,7 @@ test("scope composes with severity, query, and process filters", async () => {
 test("Logs chrome is backed by Operator tokens", () => {
   const rule = appCssSource.match(/\n\.logs-search-input\s*\{([^}]*)\}/)?.[1];
   assert.ok(rule, "the Logs input chrome must remain defined");
-  assert.match(rule, /border-radius:\s*var\(--radius-md\)/);
+  assert.match(rule, /border-radius:\s*var\(--radius-sm\)/);
   assert.match(rule, /border:\s*1px solid var\(--color-border-strong\)/);
   assert.match(rule, /background:\s*var\(--color-surface\)/);
   assert.match(rule, /color:\s*var\(--color-text\)/);

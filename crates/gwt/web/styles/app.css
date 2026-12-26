@@ -4048,14 +4048,14 @@ summary.profile-group-title:focus-visible {
   flex: 1 1 200px;
   min-width: 0;
   max-width: 320px;
-  height: 32px;
+  height: 30px;
   padding: 0 10px;
   border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-sm);
   background: var(--color-surface);
   color: var(--color-text);
   font-family: var(--font-body);
-  font-size: var(--type-xs);
+  font-size: var(--type-caption);
 }
 
 .logs-search-input::placeholder { color: var(--color-text-muted); }
@@ -6668,14 +6668,26 @@ select.issue-new-title { max-width: 100%; }
 
 .gwt-hub__search,
 .gwt-home__search {
+  box-sizing: border-box;
   width: 100%;
+  height: 30px;
   margin-bottom: var(--space-4);
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
   background: var(--color-surface);
   color: var(--color-text);
   font: inherit;
+  font-size: var(--type-caption);
+}
+
+@media (max-width: 860px) {
+  /* A smaller font makes iOS zoom the page when the field takes focus. */
+  .gwt-hub__search,
+  .gwt-home__search {
+    height: 44px;
+    font-size: var(--type-md);
+  }
 }
 
 .gwt-hub__search:focus-visible,
