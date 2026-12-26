@@ -356,6 +356,11 @@ pub enum IssueCommand {
     MonitorProfiles {
         project_root: Option<std::path::PathBuf>,
     },
+    /// SPEC #3200 FR-031: what each merge without a person stood on.
+    MonitorMergeRecords {
+        project_root: Option<std::path::PathBuf>,
+        issue_number: Option<u64>,
+    },
     /// Issue #9161: how long tasks take, from their recorded times.
     MonitorTiming {
         project_root: Option<std::path::PathBuf>,

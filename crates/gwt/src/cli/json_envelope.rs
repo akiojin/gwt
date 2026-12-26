@@ -1699,6 +1699,10 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 update_drain,
             })
         }
+        "scheduler.merges" => CliCommand::Issue(IssueCommand::MonitorMergeRecords {
+            project_root: optional_path(params, "project_root")?,
+            issue_number: optional_u64(params, "number")?,
+        }),
         "scheduler.timing" => CliCommand::Issue(IssueCommand::MonitorTiming {
             project_root: optional_path(params, "project_root")?,
         }),
@@ -8244,6 +8248,13 @@ mod tests {
         assert_eq!(
             ok("scheduler.questions", json!({})),
             CliCommand::Issue(IssueCommand::MonitorQuestions { project_root: None })
+        );
+        assert_eq!(
+            ok("scheduler.merges", json!({"number": 42})),
+            CliCommand::Issue(IssueCommand::MonitorMergeRecords {
+                project_root: None,
+                issue_number: Some(42),
+            })
         );
         assert_eq!(
             ok("scheduler.timing", json!({})),

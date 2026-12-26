@@ -3136,6 +3136,10 @@ The initial `cargo build -p gwt --bin gwtd` and ordinary Cargo runs are among th
   how long tasks took and waited here, from recorded times. Say how
   many tasks a median stands on, and with only a few give that number
   and no forecast. Never write its numbers into the plan.
+- When asked what a merge without a person stood on, read
+  `scheduler.merges` (`number` narrows it to one Issue): the gates, the
+  reviewer's tool and model, the reviewed and the merged commit, the attempts
+  and the times. Merges from before gwt kept them are not there.
 
 ## Blocked escalations from agents
 

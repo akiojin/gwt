@@ -5014,6 +5014,13 @@ fn advance_one_autonomous_issue(
             }
             match routed {
                 crate::scheduler_gate::GateAction::Deliver => {
+                    crate::work_results::merges::record_open_gates(
+                        repo_path,
+                        issue_number,
+                        pr,
+                        &inputs,
+                        record.attempts,
+                    );
                     monitor.clear_failed_check_steering(issue_number, pr);
                     monitor.begin_delivering(issue_number);
                     if returned {
@@ -5063,6 +5070,12 @@ fn advance_one_autonomous_issue(
                         gwt_git::pr_status::try_fetch_pr_head_sha(repo_path, pr)
                     })?
                     .unwrap_or_default();
+                crate::work_results::merges::record_merge(
+                    repo_path,
+                    issue_number,
+                    pr,
+                    &merged_head,
+                );
                 if crate::scheduler_authz::merged_sha_matches_reviewed(&reviewed, &merged_head) {
                     monitor.record_merged(issue_number);
                 } else {
