@@ -1437,6 +1437,7 @@ fn with_the_overall_pm_a_quiet_project_is_left_alone_until_something_changes() {
         issue.number = number;
         issue
     });
+    monitor.terminal_queue_push(&[42, 43], "test", "2026-12-26T00:00:00Z");
     gwt::scan_scheduler_candidates(&mut monitor, &candidates, "2026-12-26T00:00:00Z");
     assert_eq!(monitor.inbox.len(), 2);
     let mut woken = |monitor: &gwt::SchedulerState, time: &str| {
@@ -1458,6 +1459,12 @@ fn with_the_overall_pm_a_quiet_project_is_left_alone_until_something_changes() {
     monitor.escalate_to_needs_human(43, gwt::NeedsHumanKind::UserChoiceRequired, "choose");
     assert!(woken(&monitor, "01:45"));
     assert!(!woken(&monitor, "23:00"), "all of it waits for the user");
+    // Somebody writes an Issue on GitHub that nobody queued yet.
+    let cache = gwt::issue_cache::issue_cache_root_for_repo_path_or_detached(&repo);
+    gwt_github::Cache::new(cache)
+        .write_snapshot(&super::sample_issue_snapshot(44, "New", &[], "", ""))
+        .unwrap();
+    assert!(woken(&monitor, "23:01"));
 
     gwt::overall_pm::set_enabled(false).unwrap();
     assert!(

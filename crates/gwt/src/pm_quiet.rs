@@ -117,6 +117,7 @@ pub fn snapshot_fingerprint(status: &SchedulerAgentStatus) -> String {
 /// `standing_work` says that an open question of an agent or an open concern
 /// waits for the PM, `gone` which Issues a waiting question lost.
 fn observe(
+    project_root: &Path,
     monitor: &SchedulerState,
     inbox: &[SchedulerInboxItem],
     gone: &BTreeSet<u64>,
@@ -128,11 +129,17 @@ fn observe(
         snapshot_fingerprint(&status),
         format!("{standing_work}:{}:{gone:?}", status.update_drain.is_some()),
     ];
-    let mut open_work = standing_work;
+    // The inbox leaves out an open Issue that nobody queued. It is the PM's to
+    // decide about, so a new one is news and an old one is open work.
+    let mut unqueued = open_issues(project_root);
+    for row in inbox {
+        unqueued.remove(&row.issue.number);
+    }
+    let mut open_work = standing_work || !unqueued.is_empty();
+    lines.push(format!("{unqueued:?}"));
     let mut rows: Vec<&SchedulerInboxItem> = inbox.iter().collect();
     rows.sort_by_key(|row| row.issue.number);
     for row in rows {
-        // An Issue nobody queued is the PM's to decide, so it counts.
         open_work |= !matches!(
             row.state,
             MonitorInboxState::NeedsHuman | MonitorInboxState::Merged | MonitorInboxState::Released
@@ -151,6 +158,22 @@ fn observe(
     Observation {
         snapshot: crate::pm_registry::pm_delivery_prompt_sha256(&lines.join("\n")),
         open_work,
+    }
+}
+
+/// The open Issues, as gwt read them last. Asks no network.
+fn open_issues(project_root: &Path) -> BTreeSet<u64> {
+    let root = crate::issue_cache::issue_cache_root_for_repo_path_or_detached(project_root);
+    match gwt_github::Cache::new(root).list_summaries() {
+        Ok(rows) => rows
+            .iter()
+            .filter(|row| row.state == gwt_github::IssueState::Open)
+            .map(|row| row.number)
+            .collect(),
+        Err(error) => {
+            tracing::warn!(%error, "the open Issues could not be read for the PM's tick");
+            BTreeSet::new()
+        }
     }
 }
 
@@ -193,7 +216,7 @@ impl Tick {
                 Some(cached) if monitor.inbox.is_empty() => cached,
                 _ => monitor.inbox_view_at(now),
             };
-            observe(monitor, &inbox, gone, standing_work())
+            observe(project_root, monitor, &inbox, gone, standing_work())
         };
         Self {
             observation: crate::overall_pm::enabled().then(observe),
