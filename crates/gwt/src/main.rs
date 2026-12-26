@@ -5745,6 +5745,7 @@ mod tests {
                 windows: Vec::new(),
                 work_items: Vec::new(),
                 launches: Vec::new(),
+                not_resumed: Vec::new(),
             },
             execution: None,
             running_agent_count: 1,
@@ -6015,6 +6016,7 @@ mod tests {
 
             inflight_launches: HashMap::new(),
             window_launches: HashMap::new(),
+            not_resumed: HashMap::new(),
             initial_launch_workers: HashMap::new(),
             project_open_started: None,
             pending_startup_pm_tabs: Vec::new(),
