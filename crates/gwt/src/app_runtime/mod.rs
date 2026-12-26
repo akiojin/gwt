@@ -2429,7 +2429,45 @@ pub(crate) struct ProviderQuotaCandidate {
 #[derive(Debug, Clone)]
 pub(crate) enum WindowCloseMonitorResult {
     Noop,
-    Failed(gwt::runtime_daemon_events::SchedulerControlPublishError),
+    Failed(WindowCloseFailure),
+}
+
+/// What an accepted close could not finish. The window is gone either way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WindowCloseFailure {
+    /// How far the clean-up came: `cancel_launch`, `owner_close` or `after_close`.
+    pub(crate) stage: &'static str,
+    pub(crate) error: String,
+    /// Nobody confirmed that the program of the window ended.
+    pub(crate) process_may_remain: bool,
+    pub(crate) window: ClosedWindow,
+}
+
+/// The closed window as the person knew it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ClosedWindow {
+    pub(crate) title: String,
+    pub(crate) issue_number: Option<u64>,
+    /// Its program had ended before the close, so none can be left.
+    pub(crate) had_ended: bool,
+}
+
+impl WindowCloseFailure {
+    /// The one alert of launch-flow-responsiveness AC-075.
+    pub(crate) fn message(&self) -> String {
+        let window = match self.window.title.trim() {
+            "" => "A window".to_string(),
+            title => format!("“{title}”"),
+        };
+        if self.process_may_remain {
+            format!("{window} was closed, but gwt could not confirm that its program ended. It may still be running on this computer. ({})", self.error)
+        } else {
+            format!(
+                "{window} was closed and its program ended, but the clean-up after it failed. ({})",
+                self.error
+            )
+        }
+    }
 }
 
 pub struct AppRuntime {
@@ -8328,9 +8366,12 @@ impl AppRuntime {
                     );
                 }
             }
-            WindowCloseMonitorResult::Failed(error) => {
+            WindowCloseMonitorResult::Failed(failure) => {
                 tracing::warn!(
-                    error = %error,
+                    window_id,
+                    stage = failure.stage,
+                    process_may_remain = failure.process_may_remain,
+                    error = %failure.error,
                     operation = "window-closed",
                     "Issues close finalizer failed"
                 );
@@ -8343,8 +8384,8 @@ impl AppRuntime {
                                 notification_transition: None,
                                 notification_transition_id: None,
                                 level: "error".to_string(),
-                                message: error.to_string(),
-                                issue_number: None,
+                                message: failure.message(),
+                                issue_number: failure.window.issue_number,
                             },
                         )
                         .with_error_project_root(&context.project_root),

@@ -1063,6 +1063,7 @@ impl AppRuntime {
         pm_close: bool,
         closing_window_generation: Option<u64>,
         peer_reply: Option<PeerPaneCloseReply>,
+        closed: super::ClosedWindow,
     ) {
         let _ = initialize_process_window_close_finalizer();
         let cancelled = self.discard_recovering_remote_commands(window_id);
@@ -1096,6 +1097,8 @@ impl AppRuntime {
         let generations = Arc::clone(&self.window_lifecycle_generations);
         let task: WindowCloseFinalizerTask = Box::new(move || {
             let mut owner_pane = None;
+            let mut stage = "cancel_launch";
+            let mut process_may_remain = true;
             let mut pm_outcome: Option<gwt::project_runtime::pm_delivery::PmLifecycleOutcome> =
                 None;
             let result = tokio::runtime::Builder::new_current_thread()
@@ -1118,6 +1121,7 @@ impl AppRuntime {
                                 pending.owner_pane_id == runtime.owner_pane_id
                             })
                         }) {
+                            stage = "owner_close";
                             owner_pane = Some((runtime.owner_pane_id.clone(), runtime.incarnation));
                             let receipt = tokio::time::timeout(
                                 Duration::from_secs(120),
@@ -1141,13 +1145,16 @@ impl AppRuntime {
                             {
                                 return Err("project close did not remove the owned window".into());
                             }
+                            stage = "after_close";
+                            process_may_remain = false;
                             pm_outcome = receipt
                                 .get("pm_lifecycle")
                                 .filter(|value| !value.is_null())
                                 .map(|value| serde_json::from_value(value.clone()))
                                 .transpose()
                                 .map_err(|error| error.to_string())?;
-                        } else if pending.is_none() {
+                        } else if pending.is_none() && !closed.had_ended {
+                            stage = "owner_close";
                             return Err(
                                 "exact remote runtime is unavailable; close was not confirmed"
                                     .to_string(),
@@ -1203,9 +1210,12 @@ impl AppRuntime {
                 pm_status,
                 monitor_result: match result {
                     Ok(()) => WindowCloseMonitorResult::Noop,
-                    Err(error) => WindowCloseMonitorResult::Failed(
-                        gwt::runtime_daemon_events::SchedulerControlPublishError::Rejected(error),
-                    ),
+                    Err(error) => WindowCloseMonitorResult::Failed(super::WindowCloseFailure {
+                        stage,
+                        error,
+                        process_may_remain,
+                        window: closed,
+                    }),
                 },
             });
         });
