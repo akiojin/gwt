@@ -6412,6 +6412,10 @@ const COPY = {
   allDecisions: "View all decisions",
   waitingFor: (label) => `waiting since ${label}`,
   reply: "Reply to this topic",
+  replyMessage: "Reply to this message",
+  quoted: "Show the message this answers",
+  terminal: "Terminal",
+  noTerminal: "The PM is not running",
   later: "Decide later",
   own: "Answer in your own words",
   openTask: (number) => `Open task #${number}`,
@@ -6426,10 +6430,11 @@ const COPY = {
   removeConfirm: "Delete topic",
   cancel: "Cancel",
   replyingTo: "Replying to",
-  clearReply: "Stop replying to this topic",
+  clearReply: "Stop replying",
   draft: "Message to the Project Manager",
   draftNew: "Start a new topic… (name a project with @Project name)",
   draftReply: "Write your answer…",
+  draftReplyMessage: "Write your reply…",
   send: "Send",
   sendReply: "Reply",
   project: "Send to project",
@@ -6497,6 +6502,13 @@ const TaskLink = ({ topic, actions }) => topic.issue && topic.projectKey ? /* @_
     children: `#${topic.issue}`
   }
 ) : null;
+function Quote({ quote, onJump }) {
+  const words = /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { "aria-hidden": "true", children: "↩" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: quote.text })
+  ] });
+  return quote.id ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "gwt-home__quote", "data-home-quote": quote.id, title: COPY.quoted, onClick: () => onJump(quote.id), children: words }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-home__quote", "data-home-quote": "", children: words });
+}
 function ChooseProjects({ candidates, others, busy, onPass }) {
   const [chosen, setChosen] = (0, import_react.useState)([]);
   const line = ({ projectKey, project, theme }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { children: [
@@ -6612,10 +6624,11 @@ function HomeConversation({ store, actions, drafts }) {
   const clearedCount = (0, import_react.useRef)(composer.sentCount);
   const initialMessage = (0, import_react.useRef)(null);
   const [windowEnd, setWindowEnd] = (0, import_react.useState)(null);
+  const [sought, setSought] = (0, import_react.useState)(null);
   const [wideHistory, setWideHistory] = (0, import_react.useState)(false);
   const scrollAnchor = (0, import_react.useRef)(null);
   const following = (0, import_react.useRef)(true);
-  const requestedMessage = initialMessage.current !== view.initialMessage ? view.initialMessage : null;
+  const requestedMessage = sought ?? (initialMessage.current !== view.initialMessage ? view.initialMessage : null);
   const targetIndex = requestedMessage ? view.topics.findIndex((topic) => topic.id === requestedMessage) : -1;
   const rememberedEnd = windowEnd ? view.topics.findIndex((topic) => topic.id === windowEnd) + 1 : 0;
   const end = targetIndex >= 0 ? Math.min(view.topics.length, targetIndex + 25) : rememberedEnd || view.topics.length;
@@ -6628,7 +6641,8 @@ function HomeConversation({ store, actions, drafts }) {
     const anchorNode = anchor && messageRefs.current.get(anchor.id);
     if (!view.initialMessage) initialMessage.current = null;
     if (target2) {
-      initialMessage.current = requestedMessage;
+      if (sought) setSought(null);
+      else initialMessage.current = requestedMessage;
       (0, import_scroll.scrollIntoCenter)(target2);
       (0, import_focus.focusElement)(target2);
       setHighlight(requestedMessage);
@@ -6640,7 +6654,7 @@ function HomeConversation({ store, actions, drafts }) {
     } else if (following.current) {
       (0, import_scroll.scrollToEnd)(logRef.current);
     }
-  }, [timelineKey, view.initialMessage]);
+  }, [timelineKey, view.initialMessage, sought]);
   function rememberScrollAnchor(log, loadingOlder = false) {
     const top = log.getBoundingClientRect().top;
     for (const { id } of topics) {
@@ -6699,7 +6713,10 @@ function HomeConversation({ store, actions, drafts }) {
   }, [removing]);
   const jumpTo = (id) => {
     const node = messageRefs.current.get(id);
-    if (!node) return;
+    if (!node) {
+      if (view.topics.some((topic) => topic.id === id)) setSought(id);
+      return;
+    }
     (0, import_scroll.scrollIntoCenter)(node);
     (0, import_focus.focusElement)(node);
     setHighlight(id);
@@ -6717,12 +6734,13 @@ function HomeConversation({ store, actions, drafts }) {
   };
   const projects = composer.projects;
   const mentioned = mentionProject(draft, projects);
-  const target = composer.replyTo ? { key: composer.replyTo.projectKey } : mentioned ?? projects.find((project) => project.key === chosenProject) ?? (projects.length === 1 ? projects[0] : null);
+  const answering = Boolean(composer.replyTo && !composer.replyTo.message);
+  const target = answering ? { key: composer.replyTo.projectKey } : composer.replyTo ? projects.find((project) => project.key === composer.replyTo.projectKey) ?? null : mentioned ?? projects.find((project) => project.key === chosenProject) ?? (projects.length === 1 ? projects[0] : null);
   const needsProject = !composer.replyTo && !target && projects.length > 1 && draft.trim() !== "";
-  const pmHint = composer.replyTo || !target ? "" : target.hint || (target.pmAvailable ? "" : COPY.noPm(target.title));
-  const reachable = Boolean(composer.replyTo) || Boolean(target?.pmAvailable && target.sendable);
+  const pmHint = answering || !target ? "" : target.hint || (target.pmAvailable ? "" : COPY.noPm(target.title));
+  const reachable = answering || Boolean(target?.pmAvailable && target.sendable);
   const canSend = Boolean(draft.trim()) && Boolean(target) && !view.busy && reachable && !uploading;
-  const canAttach = !composer.replyTo && !view.busy && !uploading;
+  const canAttach = !answering && !view.busy && !uploading;
   const addAttachments = (files) => {
     if (!canAttach || !files.length) return;
     if (attachments.length + files.length > maxAttachments) {
@@ -6749,7 +6767,7 @@ function HomeConversation({ store, actions, drafts }) {
     event?.preventDefault();
     if (!canSend || uploadsInFlight.current) return;
     attachmentSendCount.current = null;
-    if (composer.replyTo || !attachments.length) {
+    if (answering || !attachments.length) {
       actions.submit(draft, target.key);
       return;
     }
@@ -6803,7 +6821,19 @@ function HomeConversation({ store, actions, drafts }) {
           view.decisionsUrl ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { className: "gwt-home__all-decisions", "data-home-all-decisions": true, href: view.decisionsUrl, children: COPY.allDecisions }) : null
         ] })
       ] }),
-      !view.inProject ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-home-tasks": true, disabled: !view.composer.projects.length, onClick: actions.openTasks, children: "Themes" }) : null
+      !view.inProject ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-home-tasks": true, disabled: !view.composer.projects.length, onClick: actions.openTasks, children: "Themes" }) : null,
+      view.terminal ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+        "button",
+        {
+          type: "button",
+          className: "text-button gwt-home__terminal",
+          "data-home-terminal": true,
+          disabled: !view.terminal.windowId,
+          title: view.terminal.windowId ? void 0 : COPY.noTerminal,
+          onClick: actions.openTerminal,
+          children: COPY.terminal
+        }
+      ) : null
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-home__timeline", role: "log", "aria-label": COPY.conversation, ref: logRef, tabIndex: 0, onScroll: scrollTimeline, children: [
       view.resolved.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-home__resolved", "data-home-resolved": true, children: [
@@ -6874,6 +6904,11 @@ function HomeConversation({ store, actions, drafts }) {
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Time, { iso: topic.createdAt }),
         " ",
         topic.text
+      ] }, topic.id) : topic.kind === "new-conversation" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "chat-notice chat-notice--past", "data-chat-notice": "new-conversation", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Time, { iso: topic.createdAt }),
+        " ",
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: topic.text }),
+        topic.why ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "chat-notice__why", children: topic.why }) : null
       ] }, topic.id) : topic.kind === "reply-waiting" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("article", { className: "gwt-home__msg gwt-home__msg--pm", role: "status", "aria-label": COPY.replyWaiting, children: "…" }, topic.id) : topic.kind === "decision" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
         "article",
         {
@@ -6930,8 +6965,21 @@ function HomeConversation({ store, actions, drafts }) {
                 /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: topic.project }),
                 /* @__PURE__ */ (0, import_jsx_runtime.jsx)(TaskLink, { topic, actions })
               ] }) : topic.project ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: COPY.to(topic.project) }) : null,
-              /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Time, { iso: topic.createdAt })
+              /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Time, { iso: topic.createdAt }),
+              topic.kind === "pm-message" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+                "button",
+                {
+                  type: "button",
+                  className: "gwt-home__reply",
+                  "data-home-reply": topic.id,
+                  title: COPY.replyMessage,
+                  "aria-label": COPY.replyMessage,
+                  onClick: () => reply(topic.id),
+                  children: "↩"
+                }
+              ) : null
             ] }),
+            topic.quote ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Quote, { quote: topic.quote, onJump: jumpTo }) : null,
             topic.textTree?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_MarkdownTree.MarkdownTree, { nodes: topic.textTree, fallback: topic.lines[0] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Lines, { lines: topic.lines }),
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Attachments, { attachments: topic.attachments }),
             topic.route ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(MessageRoute, { topic, projects: view.routes, latest: topic.id === view.latestRoute, busy: view.busy, actions }) : null,
@@ -6953,9 +7001,9 @@ function HomeConversation({ store, actions, drafts }) {
         ] }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "gwt-home__replychip-clear", "aria-label": COPY.clearReply, title: COPY.clearReply, onClick: actions.clearReply, children: "×" })
       ] }) : null,
-      !composer.replyTo ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Attachments, { attachments, onRemove: removeAttachment, disabled: !canAttach }) : null,
+      !answering ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Attachments, { attachments, onRemove: removeAttachment, disabled: !canAttach }) : null,
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-home__compose-row", children: [
-        !composer.replyTo ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+        !answering ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { type: "file", ref: fileInputRef, multiple: true, hidden: true, onChange: (event) => {
             addAttachments(Array.from(event.target.files));
             setFileSelection((selection) => selection + 1);
@@ -6978,7 +7026,7 @@ function HomeConversation({ store, actions, drafts }) {
             ref: draftRef,
             rows: 2,
             "aria-label": COPY.draft,
-            placeholder: composer.replyTo ? COPY.draftReply : view.overall ? `Message ${view.pm.name}…` : COPY.draftNew,
+            placeholder: answering ? COPY.draftReply : composer.replyTo ? COPY.draftReplyMessage : view.overall ? `Message ${view.pm.name}…` : COPY.draftNew,
             value: draft,
             readOnly: uploading || view.busy && Boolean(composer.status),
             onDragOver: (event) => {

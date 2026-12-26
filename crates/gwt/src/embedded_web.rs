@@ -229,6 +229,7 @@ root_js_modules! {
     "needs-you.js" => "needsYou",
     "chat-notices.js" => "createChatNotices",
     "pm-notices.js" => "pmState",
+    "pm-reply.js" => "withReplies",
     "tasks-view.js" => "tasksView",
     "finished-work.js" => "createFinishedWork",
     // The notices of every project; hub-app.js imports it at top level.

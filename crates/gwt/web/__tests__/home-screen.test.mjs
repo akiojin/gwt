@@ -381,3 +381,22 @@ test("AC-041: Home says why a project's PM does not answer and leads to the proj
   assert.equal(pmNotice(home), null);
   assert.match(hint(home), /is starting/);
 });
+
+test("the overall PM's words can be replied to, and its new conversation is told", async () => {
+  const home = fixture();
+  await home.load([projectView("a".repeat(16), "Alpha")], overall([fromPm("m-1", 30, "Alpha is done."), owner("m-2", 5, "> Alpha is done.\n\nThanks")],
+    { new_conversations: [{ at: at(10), reason: "You asked for a new conversation." }] }));
+  assert.equal(home.$("[data-home-terminal]"), null, "Home draws no terminals");
+  const kinds = [...home.$(".gwt-home__timeline").children].map(node => node.textContent);
+  const mark = kinds.findIndex(text => /overall Project Manager started a new conversation.*You asked/.test(text));
+  assert.match(kinds[mark - 1], /Alpha is done/);
+  assert.match(kinds[mark + 1], /Thanks/);
+  assert.equal(home.$("[data-home-quote]").dataset.homeQuote, "all:m-1");
+
+  await click(home.$("[data-home-reply]"));
+  await home.type("Start the next one");
+  await home.submit();
+  const [send] = home.sent("home_pm_send");
+  assert.equal(send.project_key, undefined);
+  assert.equal(send.text, "> Alpha is done.\n\nStart the next one");
+});
