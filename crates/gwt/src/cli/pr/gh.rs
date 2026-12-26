@@ -1653,6 +1653,10 @@ pub fn parse_pr_checks_items_response(
     success: bool,
 ) -> io::Result<Vec<PrCheckItem>> {
     if !success {
+        // gh has no empty list: a PR without a check ends as an error.
+        if stderr.trim_start().starts_with("no checks reported on the") {
+            return Ok(Vec::new());
+        }
         return Err(io::Error::other(format!("gh pr checks: {}", stderr.trim())));
     }
 

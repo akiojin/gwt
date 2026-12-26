@@ -15343,7 +15343,10 @@ impl AppRuntime {
         events
     }
 
-    pub(super) fn project_autonomy_view(&self, context: &ProjectContext) -> Option<gwt::ProjectAutonomyView> {
+    pub(super) fn project_autonomy_view(
+        &self,
+        context: &ProjectContext,
+    ) -> Option<gwt::ProjectAutonomyView> {
         let state = self.project_state(context)?;
         let cached = state
             .scheduler_status_cache
