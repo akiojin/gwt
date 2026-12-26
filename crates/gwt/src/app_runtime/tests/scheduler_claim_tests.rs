@@ -1596,6 +1596,47 @@ fn app_runtime_scheduler_queue_result_reports_daemon_and_local_commit_outcomes()
         )));
     }
 
+    // FR-256: an Issue another machine has is refused by name, and the rest is
+    // still reported as added.
+    let mut prepared = completion(
+        &mut runtime,
+        FrontendEvent::SchedulerQueuePush {
+            issue_numbers: vec![42, 43],
+            force: false,
+        },
+    );
+    prepared.result = Ok(None);
+    prepared.held = vec![gwt::scheduler::queue_places::QueuedElsewhere {
+        issue_number: 43,
+        machine: "studio".into(),
+        until: "2026-12-26T15:00:00Z".into(),
+        working: false,
+    }];
+    let replies: Vec<_> = runtime
+        .scheduler_lane_control_prepared_events(*prepared)
+        .into_iter()
+        .filter_map(|event| match event.event {
+            BackendEvent::SchedulerQueueResult {
+                issue_numbers,
+                error,
+                held,
+                ..
+            } => Some((issue_numbers, error, held.len())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        replies,
+        [
+            (vec![42], None, 0),
+            (
+                vec![43],
+                Some("not added. Issue #43 is in the queue of studio.".to_string()),
+                1
+            ),
+        ]
+    );
+
     // No daemon is running, so the worker reaches the local fallback itself.
     runtime.scheduler_fallback_commit_timeout = Duration::ZERO;
     let prepared = completion(

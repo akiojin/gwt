@@ -1393,11 +1393,7 @@ export function createKnowledgeKanbanSurface({
         const issues = (event.issue_numbers || []).map(number => `Issue #${number}`).join(", ");
         for (const [windowId, state] of knowledgeBridgeStateMap) {
           if (state.kind !== "issue") continue;
-          state.queueFeedback = [
-            issues && (event.error ? `${issues}: ${event.error}` : `${issues}: ${action}.`),
-            ...(event.held || []).map(held => `Issue #${held.issue_number} was not added: ${
-              held.working ? `${held.machine} is working on it` : `it is in the queue of ${held.machine}`}.`),
-          ].filter(Boolean).join(" ");
+          state.queueFeedback = event.error ? `${issues}: ${event.error}` : `${issues}: ${action}.`;
           issueWindowViewModel.update(() => ({windowId}));
         }
       }
@@ -1457,6 +1453,17 @@ export function createKnowledgeKanbanSurface({
 
 
 
+      // A shortcut chooses the view of the Tasks screen, open or about to open.
+      let openingViewMode = "list";
+      function showTasksView(viewMode) {
+        openingViewMode = viewMode;
+        for (const [windowId, state] of knowledgeBridgeStateMap) {
+          if (state.kind !== "issue" || state.viewMode === viewMode) continue;
+          state.viewMode = viewMode;
+          issueWindowViewModel.update(() => ({ windowId }));
+        }
+      }
+
       function ensureKnowledgeBridgeState(windowId, knowledgeKind) {
         if (!knowledgeBridgeStateMap.has(windowId)) {
           knowledgeBridgeStateMap.set(windowId, {
@@ -1469,7 +1476,7 @@ export function createKnowledgeKanbanSurface({
             // the default; split lays the running Issues out as detail +
             // terminal pairs. `expandedPairs` remembers which pairs the user
             // grew (T-005) so a data refresh does not shrink them back.
-            viewMode: "list",
+            viewMode: openingViewMode,
             issueDetailView: "issue",
             previewHidden: true,
             expandedPairs: new Set(),
@@ -4088,5 +4095,6 @@ export function createKnowledgeKanbanSurface({
         scheduleSchedulerProjectionRefresh,
         handleKnowledgeTransportChange,
         refreshVisibleKnowledgeWindows,
+        showTasksView,
       };
 }

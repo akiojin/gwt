@@ -70,9 +70,15 @@ impl QueuedElsewhere {
     /// One English sentence for the screen and the agents.
     pub fn sentence(&self) -> String {
         if self.working {
-            format!("{} is working on this issue.", self.machine)
+            format!(
+                "{} is working on Issue #{}.",
+                self.machine, self.issue_number
+            )
         } else {
-            format!("This issue is in the queue of {}.", self.machine)
+            format!(
+                "Issue #{} is in the queue of {}.",
+                self.issue_number, self.machine
+            )
         }
     }
 }

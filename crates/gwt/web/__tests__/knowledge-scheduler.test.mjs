@@ -1269,10 +1269,6 @@ test("Issue #4499 queue receipts show accepted changes and exact server refusal 
     error:"Queue change rejected: queue is unavailable" });
   assert.match(body.querySelector(".issue-queue-feedback").textContent, /Issue #1.*Queue change rejected: queue is unavailable/);
   assert.ok(body.querySelector('[data-group="backlog"][data-issue-number="1"]'));
-  surface.applySchedulerQueueResult({ kind:"issue_monitor_queue_result", operation:"push", issue_numbers:[], error:null,
-    held:[{issue_number:1,machine:"studio",until:"2026-12-26T15:00:00Z"},{issue_number:2,machine:"laptop",until:"2026-12-26T10:00:00Z",working:true}] });
-  assert.equal(body.querySelector(".issue-queue-feedback").textContent,
-    "Issue #1 was not added: it is in the queue of studio. Issue #2 was not added: laptop is working on it.");
   surface.applySchedulerQueueResult({ kind:"issue_monitor_queue_result", operation:"push", issue_numbers:[1], error:null });
   assert.match(body.querySelector(".issue-queue-feedback").textContent, /Issue #1.*added to.*queue/i);
   assert.ok(body.querySelector('[data-group="backlog"][data-issue-number="1"]'), "the receipt does not invent membership");

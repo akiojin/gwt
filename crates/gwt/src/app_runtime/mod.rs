@@ -1963,7 +1963,7 @@ pub(crate) struct PreparedSchedulerLaneControl {
     context: ProjectContext,
     ticket: Arc<()>,
     /// Issues a push left out, because another machine has them.
-    held: Vec<gwt::scheduler::queue_places::QueuedElsewhere>,
+    pub(crate) held: Vec<gwt::scheduler::queue_places::QueuedElsewhere>,
     pub(crate) result: Result<
         Option<Box<gwt::SchedulerState>>,
         gwt::runtime_daemon_events::SchedulerControlPublishError,
@@ -8689,15 +8689,30 @@ impl AppRuntime {
             if let Some((operation, mut issue_numbers)) = request.control.queue_result() {
                 issue_numbers
                     .retain(|number| held.iter().all(|other| other.issue_number != *number));
-                events.push(OutboundEvent::reply(
-                    request.client_id.clone(),
-                    BackendEvent::SchedulerQueueResult {
-                        operation: operation.to_string(),
-                        issue_numbers,
-                        error: queue_error,
+                let result = |issue_numbers, error, held| {
+                    OutboundEvent::reply(
+                        request.client_id.clone(),
+                        BackendEvent::SchedulerQueueResult {
+                            operation: operation.to_string(),
+                            issue_numbers,
+                            error,
+                            held,
+                        },
+                    )
+                };
+                // The Issues left out come last, as a refusal of their own: the
+                // screen keeps the newest reply.
+                if !issue_numbers.is_empty() || held.is_empty() {
+                    events.push(result(issue_numbers, queue_error, Vec::new()));
+                }
+                if !held.is_empty() {
+                    let who: Vec<_> = held.iter().map(|other| other.sentence()).collect();
+                    events.push(result(
+                        held.iter().map(|other| other.issue_number).collect(),
+                        Some(format!("not added. {}", who.join(" "))),
                         held,
-                    },
-                ));
+                    ));
+                }
             }
         }
         if drained {
