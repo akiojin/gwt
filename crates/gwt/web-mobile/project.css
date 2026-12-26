@@ -11,7 +11,7 @@
 .tabs button:focus-visible { outline-offset: -3px; }
 .count { min-width: 20px; padding: 0 6px; border-radius: 10px; background: var(--color-state-needs-input); color: var(--color-surface); font-size: 12px; line-height: 20px; text-align: center; }
 
-.talk { display: flex; flex: 1; flex-direction: column; gap: var(--space-3); overflow-y: auto; padding: var(--space-4); outline: none; }
+.talk { position: relative; display: flex; flex: 1; flex-direction: column; gap: var(--space-3); overflow-y: auto; padding: var(--space-4); outline: none; }
 .said { display: flex; flex-direction: column; align-items: flex-start; align-self: flex-start; max-width: 86%; }
 .said.mine { align-items: flex-end; align-self: flex-end; }
 .words { padding: var(--space-2) var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-sm) var(--radius-lg) var(--radius-lg); background: var(--color-surface); color: var(--color-text); overflow-wrap: anywhere; white-space: pre-wrap; }

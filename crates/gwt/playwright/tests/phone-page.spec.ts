@@ -81,6 +81,8 @@ test("the phone's project page fits a phone", async ({ page }, info) => {
       const wide = await page.locator("body").evaluate(body =>
         [...body.querySelectorAll("*")].filter(node => node.getBoundingClientRect().right > innerWidth + 1).map(node => node.className || node.tagName));
       expect(wide, `${name} stays inside ${width}px`).toEqual([]);
+      // The list scrolls inside the page; the page itself does not.
+      expect(await page.evaluate(() => document.documentElement.scrollHeight - innerHeight), `${name} has one scrollbar at ${width}px`).toBeLessThanOrEqual(0);
       const shot = info.outputPath(`phone-${name}-${width}.png`);
       await page.screenshot({ path: shot });
       await info.attach(`phone-${name}-${width}`, { path: shot, contentType: "image/png" });
