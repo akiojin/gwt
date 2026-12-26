@@ -2913,7 +2913,10 @@ impl AppRuntime {
 
     /// SPEC-2970: wire the usage poller's refresh handle so frontend toggles
     /// can request an immediate re-poll.
-    pub(crate) fn set_usage_refresh(&mut self, refresh: std::sync::Arc<tokio::sync::Notify>) {
+    pub(crate) fn set_usage_refresh(
+        &mut self,
+        refresh: std::sync::Arc<crate::usage_poller::UsageRefresh>,
+    ) {
         self.usage_refresh = Some(refresh);
     }
 }
