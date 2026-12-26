@@ -324,6 +324,22 @@ fn pm_wake_signals(inbox: &[gwt::SchedulerInboxItem]) -> std::collections::BTree
         ) {
             signals.insert(format!("failed:{}", item.issue.number));
         }
+        if item
+            .exclusion_reason
+            .as_deref()
+            .is_some_and(|reason| reason.starts_with(gwt::scheduler::ISSUE_ABSENT))
+        {
+            signals.insert(format!("issue_gone:{}", item.issue.number));
+        }
+        // One signal for the tool, however many Issues wait for it.
+        if let Some(tool) = (item.state == gwt::MonitorInboxState::Queued)
+            .then_some(item.error_message.as_deref())
+            .flatten()
+            .and_then(|message| message.strip_prefix(gwt::scheduler::TOOL_SIGN_IN_REFUSAL))
+            .and_then(|message| message.split('\'').nth(1))
+        {
+            signals.insert(format!("tool_sign_in:{tool}"));
+        }
         if waits_for_assignment(item) {
             signals.insert(format!("assign:{}", item.issue.number));
         }

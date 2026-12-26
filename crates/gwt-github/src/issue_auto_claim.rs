@@ -703,6 +703,14 @@ pub fn keep_queue_place<C: IssueClient + ?Sized>(
         expires_at: expires_at.to_string(),
         launched_work_id: None,
     };
+    // The label goes first. An account that may only comment is refused here,
+    // and its comments, which count for nobody, would add up on the Issue.
+    let labeled = has_queued_label(&snapshot);
+    if !labeled {
+        client
+            .add_labels_mutation(issue_number, &[QUEUED_LABEL.to_string()])
+            .map_err(unsent_or_unknown)?;
+    }
     let body = render_claim_comment(&place);
     if let Some(comment_id) = known {
         client.patch_comment(comment_id, &body)?;
@@ -710,13 +718,15 @@ pub fn keep_queue_place<C: IssueClient + ?Sized>(
         place.comment_id = Some(client.create_comment(issue_number, &body)?.id);
         // Somebody may have written between the read and the comment.
         if let Some(other) = give_way(client, &fetch_issue(client, issue_number)?, owner, now)? {
+            // Another queue needs the label. Work that started without one
+            // would never take it off again.
+            if !labeled && other.status != ClaimStatus::Queued {
+                client
+                    .remove_label_mutation(issue_number, QUEUED_LABEL)
+                    .map_err(unsent_or_unknown)?;
+            }
             return Ok(QueuePlaceOutcome::HeldByOther(other));
         }
-    }
-    if !has_queued_label(&snapshot) {
-        client
-            .add_labels_mutation(issue_number, &[QUEUED_LABEL.to_string()])
-            .map_err(unsent_or_unknown)?;
     }
     Ok(QueuePlaceOutcome::Kept(place))
 }
