@@ -5210,6 +5210,10 @@ pub struct SchedulerAgentStatus {
     /// field means a publisher that predates it and reads as `unknown`.
     #[serde(default = "unknown_stall_reason")]
     pub stall_reason: Option<SchedulerStallReason>,
+    /// Issue #9043: how many open Issues are not ready to start, present only
+    /// under `stall_reason: queue_empty`. Each inbox row names what it lacks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_ready_count: Option<usize>,
     /// Issue #4249 FR-004: the GUI action that lifts `stall_reason`, present
     /// only when no JSON operation can.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -6144,6 +6148,9 @@ pub struct AutonomousIssueSummary {
     /// Issue #7810 AC-2: the inputs keeping the reviewed PR's gate closed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate_hold: Option<AutonomousGateHold>,
+    /// The failed tries that make up `attempts`, the oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tries: Vec<AutonomousTry>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -7114,6 +7121,10 @@ pub struct AutonomousIssueRecord {
     /// FR-173: the review or delivery that turning unattended work off halted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub switch_halt: Option<AutonomousSwitchHalt>,
+    /// Every counted try that failed since the count last started over, the
+    /// oldest first: a person asks what went wrong each time, not only last.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tries: Vec<AutonomousTry>,
 }
 
 /// FR-173: a review or delivery halted by the switch, not by its own outcome.
@@ -7136,6 +7147,19 @@ pub struct AutonomousWorkFailure {
     pub message: String,
 }
 
+/// One counted try that failed (task-conversation-screen FR-080).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutonomousTry {
+    /// The attempt it was, counted from 1.
+    pub number: u32,
+    pub failed_at: String,
+    pub reason: String,
+}
+
+/// The newest failed tries an Issue keeps, and how much of each reason.
+const AUTONOMOUS_TRIES_KEPT: usize = 10;
+const AUTONOMOUS_TRY_REASON_CHARS: usize = 500;
+
 /// Issue #7810 AC-2: consecutive gate evaluations that kept a reviewed PR
 /// unmerged, and the inputs that closed the gate on the last one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -7145,6 +7169,9 @@ pub struct AutonomousGateHold {
     pub since: String,
     /// Closed evaluations in a row, this one included.
     pub scans: u32,
+    /// Where GitHub shows each required check that failed, by its name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub failed_checks: BTreeMap<String, String>,
 }
 
 /// Issue #7810 AC-2: closed gate evaluations in a row before the Issue is
@@ -7982,6 +8009,7 @@ impl AutonomousIssueRecord {
             review_attempts: None,
             merged_evidence_reviews: Vec::new(),
             gate_hold: None,
+            tries: Vec::new(),
             switch_halt: None,
             cancelled_claim_phase: None,
         }
@@ -11415,13 +11443,41 @@ impl SchedulerState {
         record.attempts
     }
 
+    /// Tell the failed tries as `disk` recorded them. They are an account of
+    /// what happened, so a replayed control does not date them again, and a
+    /// record written before they were kept stays without them.
+    pub(crate) fn keep_recorded_tries(&mut self, disk: &SchedulerPrefs) {
+        for recorded in &disk.autonomous_records {
+            if let Some(record) = self.autonomous_records.get_mut(&recorded.issue_number) {
+                record.tries.clone_from(&recorded.tries);
+            }
+        }
+    }
+
     fn record_classified_attempt(
         &mut self,
         issue_number: u64,
         classification: SchedulerFailureClass,
+        reason: &str,
+        now: &str,
     ) -> u32 {
         let previous = self.attempt_count(issue_number);
         let attempt = self.record_attempt(issue_number);
+        let tries = &mut self.autonomous_record_mut(issue_number).tries;
+        // The count started over, or the same try is reported again.
+        tries.retain(|earlier| earlier.number < attempt);
+        tries.push(AutonomousTry {
+            number: attempt,
+            failed_at: now.to_string(),
+            reason: reason
+                .trim()
+                .chars()
+                .take(AUTONOMOUS_TRY_REASON_CHARS)
+                .collect(),
+        });
+        if tries.len() > AUTONOMOUS_TRIES_KEPT {
+            tries.remove(0);
+        }
         if classification != SchedulerFailureClass::Agent {
             let record = self.autonomous_record_mut(issue_number);
             record.non_agent_attempts = record
@@ -11624,7 +11680,12 @@ impl SchedulerState {
             self.record_autonomous_failure(issue_number, reason, now);
             return;
         }
-        let attempt = self.record_classified_attempt(issue_number, SchedulerFailureClass::Agent);
+        let attempt = self.record_classified_attempt(
+            issue_number,
+            SchedulerFailureClass::Agent,
+            &reason,
+            now,
+        );
         let criteria = crate::scheduler_gate::classify_acceptance_criteria(current_issue_body);
         if criteria.machine_checkable {
             self.capture_acceptance_snapshot(issue_number, criteria.snapshot());
@@ -11663,7 +11724,7 @@ impl SchedulerState {
         now: &str,
     ) -> AutonomousFailureOutcome {
         let message = message.into();
-        let attempt = self.record_classified_attempt(issue_number, classification);
+        let attempt = self.record_classified_attempt(issue_number, classification, &message, now);
         let max = self.autonomous_tuning.max_attempts;
         // Issue #8526: a host, network or window fault retries by itself
         // inside the budget. A failure of the work goes to the PM, who decides
@@ -12483,6 +12544,7 @@ impl SchedulerState {
                 .as_ref()
                 .map_or_else(|| now.to_string(), |hold| hold.since.clone()),
             scans: previous.map_or(0, |hold| hold.scans).saturating_add(1),
+            failed_checks: BTreeMap::new(),
         };
         let scans = hold.scans;
         let since = hold.since.clone();
@@ -12508,6 +12570,21 @@ impl SchedulerState {
             ),
         );
         true
+    }
+
+    /// The pages of the required checks that failed on the last look at the gate.
+    pub(crate) fn note_failed_checks(
+        &mut self,
+        issue_number: u64,
+        failed_checks: BTreeMap<String, String>,
+    ) {
+        if let Some(hold) = self
+            .autonomous_records
+            .get_mut(&issue_number)
+            .and_then(|record| record.gate_hold.as_mut())
+        {
+            hold.failed_checks = failed_checks;
+        }
     }
 
     /// Whether the last look at the gate found it closed by a reviewer who
@@ -12545,6 +12622,7 @@ impl SchedulerState {
                 reason: "checking: GitHub has not said whether the PR can merge".to_string(),
                 since: now.to_string(),
                 scans: 0,
+                failed_checks: BTreeMap::new(),
             });
         }
     }
@@ -15472,6 +15550,7 @@ impl SchedulerState {
                 self.monitor_runtime_stop_requests.push(request.clone());
             }
         }
+        self.adopt_launches_returned_to_the_queue(disk);
         if let Some(snapshot) = &mut self.window_snapshot {
             for pane in &mut snapshot.windows {
                 if !pane.review_dispatch
@@ -15842,6 +15921,50 @@ impl SchedulerState {
         self.reconcile_terminal_queue();
         // Last, so a wait joins the launch this rebase settled on.
         self.merge_restore_waits(disk);
+    }
+
+    /// FR-091 and FR-175: another process stopped a launch and left its Issue in
+    /// the queue. Nothing failed, so only the request to end that runtime tells
+    /// a process that still holds the launch. Kept here, the launch would be
+    /// written back over the stop, and the end of its window would then start
+    /// the Issue over without its conversation.
+    fn adopt_launches_returned_to_the_queue(&mut self, disk: &SchedulerPrefs) {
+        let returned = disk
+            .monitor_runtime_stop_requests
+            .iter()
+            .filter(|request| {
+                let number = request.issue_number;
+                let is_it = |window: &str| scheduler_window_ids_match(window, &request.window_id);
+                self.launched_windows.get(&number).is_some_and(|id| is_it(id))
+                    // One that was confirmed after the request is a later launch.
+                    && self.launch_confirmations.get(&number).is_some_and(|ack| {
+                        parse_rfc3339_utc(&ack.confirmed_at)
+                            .zip(parse_rfc3339_utc(&request.requested_at))
+                            .is_some_and(|(confirmed, requested)| confirmed <= requested)
+                    })
+                    && !(disk.launched_issues.iter())
+                        .any(|launch| launch.issue_number == number && is_it(&launch.window_id))
+                    && !(disk.failed_issues.iter()).any(|failed| failed.issue_number == number)
+                    && !self.merged_issues.contains(&number)
+                    && !self.issue_is_closed(number)
+            })
+            .map(|request| request.issue_number)
+            .collect::<BTreeSet<_>>();
+        for number in returned {
+            self.revoke_launch_binding(number);
+            self.clear_active_tracking(number);
+            // How long it waits, and why, was saved with the stop.
+            if let Some(record) =
+                (disk.autonomous_records.iter()).find(|record| record.issue_number == number)
+            {
+                self.autonomous_records.insert(number, record.clone());
+            }
+            self.set_inbox_state(number, MonitorInboxState::Queued);
+            if !self.queue.contains(&number) {
+                self.queue.push_back(number);
+                self.apply_priority_order_to_queue();
+            }
+        }
     }
 
     /// SPEC-3431 FR-033: converge on a stop committed elsewhere.
@@ -18054,6 +18177,13 @@ impl SchedulerState {
                                 findings: attempts.findings.clone(),
                             }),
                         gate_hold: record.gate_hold.clone(),
+                        // A count that started over has no tries yet.
+                        tries: record
+                            .tries
+                            .iter()
+                            .filter(|failed| failed.number <= record.attempts)
+                            .cloned()
+                            .collect(),
                         pending_question: handoff.map(|handoff| AutonomousPendingQuestion {
                             handoff_id: handoff.handoff_id.clone(),
                             question: handoff.question.clone(),
@@ -18308,6 +18438,19 @@ impl SchedulerState {
         // Row diagnostics read several Project stores; resolve the repository
         // identity behind their paths once per projection, not once per read.
         gwt_core::repo_hash::with_repo_identity_memo(|_| self.agent_status_projection_at(now))
+    }
+
+    /// Open Issues that wait for something they lack. A theme only groups
+    /// Issues, so it is never one that gets ready.
+    fn not_ready_count(&self) -> usize {
+        self.inbox
+            .iter()
+            .filter(|item| {
+                item.state == MonitorInboxState::NotReady
+                    && item.issue.state == SchedulerIssueState::Open
+                    && grouping_issue_refusal(&item.issue, &[]).is_none()
+            })
+            .count()
     }
 
     fn agent_status_projection_at(&self, now: &str) -> SchedulerAgentStatus {
@@ -18593,6 +18736,8 @@ impl SchedulerState {
             launch_failures,
             candidate_pool_degradation: self.candidate_pool_degradation.clone(),
             stall_reason,
+            not_ready_count: (stall_reason == Some(SchedulerStallReason::QueueEmpty))
+                .then(|| self.not_ready_count()),
             gui_action: match stall_reason {
                 Some(SchedulerStallReason::GuiDisconnected) if self.gui_window_open => {
                     Some(GUI_MATERIALIZER_RECONNECT_ACTION.to_string())
@@ -31234,7 +31379,12 @@ impl SchedulerState {
         // Retire this closed window before clearing the identity used by revoke.
         // Other live windows retain their ledger entries for verified readoption.
         self.revoke_launch_binding(issue_number);
-        let attempt = self.record_classified_attempt(issue_number, classification);
+        let attempt = self.record_classified_attempt(
+            issue_number,
+            classification,
+            "its window closed before the work was complete",
+            now,
+        );
         let max = self.autonomous_tuning.max_attempts;
         // The budget is one per Issue, so a window that keeps closing parks in
         // every mode (Issue #8526).
@@ -31449,7 +31599,12 @@ impl SchedulerState {
         let max = self.autonomous_tuning.max_attempts;
         if self.attempt_count(issue_number).saturating_add(1) >= max {
             let attempt = if self.attempt_count(issue_number) < max {
-                self.record_classified_attempt(issue_number, SchedulerFailureClass::Infrastructure)
+                self.record_classified_attempt(
+                    issue_number,
+                    SchedulerFailureClass::Infrastructure,
+                    &message,
+                    now,
+                )
             } else {
                 self.attempt_count(issue_number)
             };
@@ -33842,6 +33997,7 @@ mod tests {
                 launch_failures: None,
                 candidate_pool_degradation: None,
                 stall_reason: Some(SchedulerStallReason::GuiDisconnected),
+                not_ready_count: None,
                 gui_action: Some("Open the gwt window for this project".to_string()),
                 slot_occupancy: None,
             }
@@ -35880,6 +36036,7 @@ mod tests {
             review_attempts: None,
             merged_evidence_reviews: Vec::new(),
             gate_hold: None,
+            tries: Vec::new(),
             switch_halt: None,
             cancelled_claim_phase: None,
         };
@@ -36017,6 +36174,7 @@ mod tests {
             review_attempts: None,
             merged_evidence_reviews: Vec::new(),
             gate_hold: None,
+            tries: Vec::new(),
             switch_halt: None,
             cancelled_claim_phase: None,
         };
@@ -36100,6 +36258,7 @@ mod tests {
                 review_attempts: None,
                 merged_evidence_reviews: Vec::new(),
                 gate_hold: None,
+                tries: Vec::new(),
                 switch_halt: None,
                 cancelled_claim_phase: None,
             }],
@@ -36183,6 +36342,7 @@ mod tests {
             review_attempts: None,
             merged_evidence_reviews: Vec::new(),
             gate_hold: None,
+            tries: Vec::new(),
             switch_halt: None,
             cancelled_claim_phase: None,
         };
@@ -36255,6 +36415,7 @@ mod tests {
             review_attempts: None,
             merged_evidence_reviews: Vec::new(),
             gate_hold: None,
+            tries: Vec::new(),
             switch_halt: None,
             cancelled_claim_phase: None,
         };
@@ -37963,6 +38124,43 @@ mod tests {
             unauthenticated.agent_status_at(now).stall_reason,
             Some(SchedulerStallReason::GithubAuthRequired)
         );
+    }
+
+    /// Issue #9043: an empty queue says how many open Issues lack something,
+    /// also with autonomous mode off, and nothing else says it.
+    #[test]
+    fn issue_9043_an_empty_queue_counts_the_issues_that_are_not_ready() {
+        let now = "2026-09-28T03:00:00Z";
+        let mut monitor = test_monitor_with_prefs(
+            SchedulerConfig {
+                enabled: true,
+                ..SchedulerConfig::default()
+            },
+            SchedulerPrefs {
+                enabled: true,
+                launch_profile: Some(test_launch_profile("codex")),
+                ..SchedulerPrefs::default()
+            },
+        );
+        monitor.set_gui_connected(true);
+        let empty = monitor.agent_status_at(now);
+        assert_eq!(empty.stall_reason, Some(SchedulerStallReason::QueueEmpty));
+        assert_eq!(empty.not_ready_count, Some(0));
+
+        let lacking = |number| spec_issue(number, SchedulerReadiness::NotReady, now);
+        let theme = SchedulerIssue {
+            labels: vec![gwt_github::client::THEME_LABEL.into()],
+            ..lacking(3)
+        };
+        scan_queued_candidates(&mut monitor, &[lacking(1), lacking(2), theme], now);
+        let status = monitor.agent_status_at(now);
+        assert_eq!(status.stall_reason, Some(SchedulerStallReason::QueueEmpty));
+        assert_eq!(status.not_ready_count, Some(2));
+
+        scan_queued_candidates(&mut monitor, &[lacking(1), issue(4)], now);
+        let status = monitor.agent_status_at(now);
+        assert_ne!(status.stall_reason, Some(SchedulerStallReason::QueueEmpty));
+        assert_eq!(status.not_ready_count, None);
     }
 
     /// Issue #7266 AC-1 / AC-2 / AC-3: a released update drain hands its held
@@ -43060,6 +43258,85 @@ mod tests {
         );
     }
 
+    /// FR-091 and FR-175: a launch that another process put back into the queue
+    /// is over for the running daemon too, and goes on with its conversation.
+    #[test]
+    fn a_launch_returned_to_the_queue_by_another_process_survives_the_daemon_rebase() {
+        const CONFIRMED: &str = "2026-08-07T00:00:00Z";
+        const STOPPED: &str = "2026-08-07T00:00:10Z";
+        for for_memory in [true, false] {
+            let window = "tab-1::agent-1";
+            let mut daemon = launched_monitor(42, window);
+            daemon.set_autonomous_phase(42, AutonomousPhase::Implementing);
+            daemon.record_autonomous_heartbeat(42, CONFIRMED);
+            daemon.launch_confirmations.insert(
+                42,
+                SchedulerLaunchConfirmation {
+                    window_id: window.into(),
+                    claim_id: daemon.live_claim_id(42),
+                    delivery_id: None,
+                    confirmed_at: CONFIRMED.into(),
+                },
+            );
+            let holder = wait_subject("holder");
+            let session = SchedulerRuntimeStopRequest {
+                issue_number: 42,
+                window_id: window.into(),
+                session_id: holder.execution_identity.session_id.clone(),
+                execution_identity: holder.execution_identity,
+                host_pid: holder.host_pid,
+                host_started_at: holder.host_started_at,
+                runtime_incarnation: holder.runtime_incarnation,
+                child_pid: holder.child_pid,
+                child_started_at: holder.child_started_at,
+                requested_at: STOPPED.into(),
+            };
+
+            let mut other = test_monitor_with_prefs(SchedulerConfig::default(), daemon.prefs());
+            let target = SchedulerStopTarget {
+                issue_number: 42,
+                claim_id: other.live_claim_id(42),
+                delivery_id: other.launch_delivery_id(42),
+                window_id: other.launched_window_id(42),
+            };
+            let outcome = if for_memory {
+                other.suspend_for_memory(&target, STOPPED)
+            } else {
+                other.stop_to_queue_front(&target, STOPPED)
+            };
+            assert!(
+                matches!(outcome, SchedulerStopOutcome::Stopped { .. }),
+                "{outcome:?}"
+            );
+            let mut disk = other.prefs();
+            disk.monitor_runtime_stop_requests.push(session);
+
+            daemon.rebase_daemon_driver_prefs(&disk);
+            assert_eq!(daemon.active_count(), 0, "the slot is free");
+            assert_eq!(daemon.launched_window_id(42), None);
+            let committed = daemon.prefs();
+            assert!(committed.launched_issues.is_empty());
+            assert!(committed.released_failures.is_empty(), "nothing failed");
+            assert!(daemon.queued_issue_numbers().contains(&42));
+            let hold = daemon
+                .autonomous_record(42)
+                .and_then(|record| record.retry_hold_reason.as_deref());
+            assert_eq!(hold, for_memory.then_some(MEMORY_SUSPEND_REASON));
+
+            // A later launch in the same window is not the one that was stopped.
+            let mut later = launched_monitor(42, window);
+            let ack = SchedulerLaunchConfirmation {
+                window_id: window.into(),
+                claim_id: later.live_claim_id(42),
+                delivery_id: None,
+                confirmed_at: "2026-08-07T00:05:00Z".into(),
+            };
+            later.launch_confirmations.insert(42, ack);
+            later.rebase_daemon_driver_prefs(&disk);
+            assert_eq!(later.active_count(), 1);
+        }
+    }
+
     /// SPEC-3431 FR-033 / T-087c: a launch ACK that lands after the stop must
     /// not resurrect the launch.
     ///
@@ -44600,6 +44877,49 @@ mod tests {
 
     /// Issue #8526: with registered members, a failure of the work ends the
     /// assignment, and a fault of the host keeps it.
+    /// task-conversation-screen FR-080: each failed try keeps when and why, and
+    /// a count that starts over begins a new list.
+    #[test]
+    fn every_failed_try_is_told_until_the_count_starts_over() {
+        let mut monitor = launched_monitor(7, "tab-1::agent-7");
+        monitor.set_autonomous_mode(true);
+        monitor.autonomous_tuning.max_attempts = 20;
+        let told = |monitor: &SchedulerState| {
+            let row = monitor.status_view().autonomous_issues.into_iter();
+            let row = row.into_iter().find(|row| row.issue_number == 7);
+            row.map_or_else(Vec::new, |row| row.tries)
+                .into_iter()
+                .map(|failed| (failed.number, failed.failed_at, failed.reason))
+                .collect::<Vec<_>>()
+        };
+        for (at, reason) in [
+            ("01", "tests failed"),
+            ("02", "tests failed"),
+            ("03", "crashed"),
+        ] {
+            monitor.record_autonomous_failure(7, reason, &format!("2026-07-02T{at}:00:00Z"));
+        }
+        let first = (
+            1,
+            "2026-07-02T01:00:00Z".to_string(),
+            "tests failed".to_string(),
+        );
+        assert_eq!(told(&monitor).len(), 3);
+        assert_eq!(told(&monitor)[0], first);
+        assert_eq!(told(&monitor)[2].2, "crashed");
+
+        // They are kept across a restart.
+        let restored = SchedulerState::with_prefs(Default::default(), monitor.prefs());
+        assert_eq!(told(&restored), told(&monitor));
+
+        monitor.autonomous_record_mut(7).attempts = 0;
+        assert!(told(&monitor).is_empty());
+        monitor.record_autonomous_failure(7, "x".repeat(9000), "2026-07-02T05:00:00Z");
+        let tries = told(&monitor);
+        assert_eq!((tries.len(), tries[0].0), (1, 1));
+        assert_eq!(tries[0].2.len(), AUTONOMOUS_TRY_REASON_CHARS);
+    }
+
     #[test]
     fn issue_8526_only_a_work_failure_waits_for_the_pm() {
         let now = "2026-12-24T00:00:00Z";

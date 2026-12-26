@@ -2,7 +2,7 @@
 id: settings-and-profiles
 title: 設定とプロファイル — 一般設定・環境プロファイル・AI プロバイダ設定
 area: core
-version: 23
+version: 24
 revision: 1
 status: current
 depends_on:
@@ -159,6 +159,7 @@ operator として、Settings ウィンドウから narrative 出力（Workspace
 - **FR-042**: プロジェクトの設定（「This project」）の一番上に「Appearance」を置き、案内に出る印（project-per-browser-tab FR-045）と、今の印の決まり方（名前の頭文字、頭文字が重なるので長くした、本人が選んだ）を出す。`Change` を押すと、その場に、選べる絵と、文字か絵文字の入力欄が出る。入力は文字2つまでか絵文字1つに切り詰め、ほかの開いているプロジェクトが今使っている印は、そのプロジェクトの名前を出して選べなくする。本人が選んだ印は `Back to automatic` で自動の印に戻せる。保存できなかった時は、入力を残して理由を出す。
 - **FR-044**: FR-042 の `Change` で開く欄では、文字と絵文字のほかに、画像も選べる。リポジトリの中のアイコンの候補（project-per-browser-tab FR-046）を小さく並べ、`Choose a file…` でこの端末の画像ファイル（PNG、JPEG、SVG、WebP、GIF、ICO、10 MB まで）も選べる。選ぶと、保存する前に、案内に出る大きさで見本を出す。透けている部分が多く、明るい配色か暗い配色のどちらかで見えにくい画像には、見える色の下地を付けて描き直す。画像と文字は、どちらか一方だけを選んだ状態になる。読めないファイルと大きすぎるファイルは、理由を出して、前の選択を残す。候補が無い時は、無いことを出す。
 - **FR-043**: General の「When gwt opens」で、gwt を開いた時に出す画面を、Home か、前に見ていた画面（The last screen）から選ぶ。保存先は最上位の `open_screen`（`home`／`last`）で、選ぶまでは Home とする。効くのは、メニューバーの Open in browser と引数なしの `gwt open` だけで、ホームの URL を直接開いた時は、いつも Home を出す。前に見ていた画面は、ブラウザが画面を替えるたびに、プロジェクトの番号と画面の名前だけを自分の中に控え、サーバーへは送らない。そのプロジェクトがもう開いていない時は、開き直さずに Home を出す。gwt が自分からブラウザを開くことはない（tray-only-browser-front-door FR-012）。
+- **FR-045**: 設定ファイルの `protected_branches`（既定は `main`、`master`、`develop`）に書いたブランチは、片付けで消さない。人が頼んだ片付け、完了したタスクの自動の片付け、取り込み済みのリモートのブランチの片付けの、どれでも同じにする。gwt が消すのは自分で作った `work/` のブランチだけなので、ほかの名前のブランチは、書かなくても消えない。前の版が読んでいた `default_base_branch`、`worktree_root`、`debug`、`profiling`、`[agent]` の `default_agent`、`auto_install_deps`、`[agent.agent_paths]` は、動きを変えない。書いてあっても消さずに残す。
 
 ## 受け入れ基準
 
@@ -207,6 +208,7 @@ operator として、Settings ウィンドウから narrative 出力（Workspace
 - **AC-034**: `open_screen` が無い時と読めない時は、Open と `gwt open` がホームの URL を開く。`last` の時は、前に見ていたプロジェクトの画面へ移る。そのプロジェクトが開いていない時と、控えが無い時は Home に残る。ホームの URL を直接開いた時は移らない。（検証方法：Rust の単体テストと frontend のテスト）（FR-043）
 - **AC-035**: 目安を決めて今日の合計が超えると、この端末の知らせが1回だけ出る。読み直しても、開き直しても繰り返さず、次の日と、目安を上げて超えた時にまた出る。空にすると出ない。（検証方法：`daily_tokens.rs` と `machine_settings.rs`、frontend の単体テスト）（FR-030）
 - **AC-036**: 候補の画像か、ファイルの画像を選んで保存すると、案内の印がその画像に替わり、欄が閉じる。画像を選んだ後に文字を打つと、画像の選択は外れる。`Back to automatic` で自動の印に戻る。読めないファイルでは、理由が出て何も送られない。幅 360 で横にあふれない。黒い線だけの透けた画像と、白い線だけの透けた画像が、明るい配色でも暗い配色でも見える。（検証方法：frontend のテストとブラウザのテスト）（FR-044）
+- **AC-037**: `protected_branches` に書いた `work/` のブランチは、取り込み済みでも、人が頼んだ片付けで残り、理由が出る。書いていないブランチは片付く（FR-045。検証方法：単体テスト）。
 
 ## 非機能要件
 
@@ -226,12 +228,13 @@ operator として、Settings ウィンドウから narrative 出力（Workspace
 
 ## 設計
 
-設定ファイルは `~/.gwt/config.toml`。スキーマの要点（原典の実装詳細）：`[general]`（protected_branches、default_base_branch、worktree_root、debug、profiling）、`[agent]`（default_agent、auto_install_deps、`[agent.paths]`）、`[tools.customCodingAgents.<id>]`（id、displayName、agentType、command、defaultArgs、modeArgs、models）、`[profiles]`（active と `[[profiles.profiles]]` の name／description／disabled_env／env_vars）、`[ai]`（endpoint、api_key、model、language、summary_enabled）。
+設定ファイルは `~/.gwt/config.toml`。スキーマの要点（原典の実装詳細）：トップレベルの `protected_branches`（FR-045）、`[tools.customCodingAgents.<id>]`（id、displayName、agentType、command、defaultArgs、modeArgs、models）、`[profiles]`（active と `[[profiles.profiles]]` の name／description／disabled_env／env_vars）、`[ai]`（endpoint、api_key、model、language、summary_enabled）。
 
 設定ファイルの優先順位：1. CLI フラグ（最優先）、2. 環境変数、3. `~/.gwt/config.toml`、4. 組み込みデフォルト（最低優先）。
 
 ## 変更履歴
 
+- v24 r1（2026-12-26、#8153）：意味変更。`protected_branches` を片付けの判定に使うことにし、動きを変えない項目を設計の一覧から外した（FR-045、AC-037）。
 - v22 r1（2026-12-26、オーナーの依頼）：意味変更。プロジェクトの印に、リポジトリの中のアイコンか、選んだファイルの画像を使えるようにした（FR-044、AC-036）。
 - v21 r1（2026-12-26、#7007）：意味変更。1日に使うトークンの目安と知らせを足した（FR-030、AC-035）。
 - v20 r2（2026-12-26、#7007）：FR-029 の、トレイの答え待ちの件数の文を、作った形（specs/core/tray-only-browser-front-door.md の FR-017）に合わせた。
