@@ -52,6 +52,7 @@ const COPY = {
   releasePage: "Open the release page",
   restart: "gwt restarts to finish an update, and running agents stop. Before it restarts, it lists them and lets you wait until all of them finish.",
   failedAt: (stage, reason) => (stage ? `${stage}: ${reason}` : reason),
+  stillRuns: version => `${version ? `gwt ${version}` : "The version in use"} is still running, and no agent was stopped.`,
   openLog: "Open log",
   retry: "Retry update",
   install: "Manual install",
@@ -176,7 +177,7 @@ function WaitingFor({ rows, open }) {
   );
 }
 
-function Notices({ overview, actions }) {
+function Notices({ overview, currentVersion, actions }) {
   const { phase, check, error, failure, noAsset, readyReason, waitingFor = [], remainingSeconds, cancelling, checking, awaitingOsRestart } = overview;
   if (awaitingOsRestart) return <Notice icon="refresh"><span data-updates-os-restart>{COPY.osRestart(awaitingOsRestart)}</span></Notice>;
   return (
@@ -200,6 +201,7 @@ function Notices({ overview, actions }) {
       {error ? (
         <Notice icon="alert" tone="error">
           <span role="alert" data-updates-error>{COPY.failedAt(error.stage, error.reason)}</span>
+          <span data-updates-still-runs>{COPY.stillRuns(currentVersion)}</span>
           <button type="button" className="gwt-updates__button" data-updates-open-log onClick={actions.openLog}>{COPY.openLog}</button>
         </Notice>
       ) : null}
@@ -217,7 +219,7 @@ function Notices({ overview, actions }) {
           <a href={failure.installUrl} target="_blank" rel="noreferrer noopener">{COPY.install}</a>
         </Notice>
       ) : null}
-      {["available", "ready", "draining", "error"].includes(phase) ? <Notice icon="refresh"><span>{COPY.restart}</span></Notice> : null}
+      {!error && ["available", "ready", "draining"].includes(phase) ? <Notice icon="refresh"><span>{COPY.restart}</span></Notice> : null}
     </>
   );
 }
@@ -251,7 +253,7 @@ function VersionCard({ overview, currentVersion, checkedAt, actions }) {
           <Actions overview={overview} nextStart={nextStart} actions={actions} />
         </div>
       </div>
-      <Notices overview={overview} actions={actions} />
+      <Notices overview={overview} currentVersion={currentVersion} actions={actions} />
     </section>
   );
 }

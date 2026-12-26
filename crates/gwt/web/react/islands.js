@@ -14672,6 +14672,7 @@ const COPY = {
   releasePage: "Open the release page",
   restart: "gwt restarts to finish an update, and running agents stop. Before it restarts, it lists them and lets you wait until all of them finish.",
   failedAt: (stage, reason) => stage ? `${stage}: ${reason}` : reason,
+  stillRuns: (version) => `${version ? `gwt ${version}` : "The version in use"} is still running, and no agent was stopped.`,
   openLog: "Open log",
   retry: "Retry update",
   install: "Manual install",
@@ -14766,7 +14767,7 @@ function WaitingFor({ rows, open }) {
     ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "gwt-updates__waiting-row", children: line }) }, key);
   }) });
 }
-function Notices({ overview, actions }) {
+function Notices({ overview, currentVersion, actions }) {
   const { phase, check, error, failure, noAsset, readyReason, waitingFor = [], remainingSeconds, cancelling, checking, awaitingOsRestart } = overview;
   if (awaitingOsRestart) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Notice, { icon: "refresh", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { "data-updates-os-restart": true, children: COPY.osRestart(awaitingOsRestart) }) });
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
@@ -14784,6 +14785,7 @@ function Notices({ overview, actions }) {
     check?.state === "failed" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Notice, { icon: "alert", tone: "error", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { role: "alert", children: check.reason }) }) : null,
     error ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Notice, { icon: "alert", tone: "error", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { role: "alert", "data-updates-error": true, children: COPY.failedAt(error.stage, error.reason) }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { "data-updates-still-runs": true, children: COPY.stillRuns(currentVersion) }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "gwt-updates__button", "data-updates-open-log": true, onClick: actions.openLog, children: COPY.openLog })
     ] }) : null,
     readyReason ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Notice, { icon: "alert", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: readyReason }) }) : null,
@@ -14796,7 +14798,7 @@ function Notices({ overview, actions }) {
       failure.canRetry ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "gwt-updates__button", "data-updates-retry": true, disabled: checking, onClick: actions.update, children: COPY.retry }) : null,
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { href: failure.installUrl, target: "_blank", rel: "noreferrer noopener", children: COPY.install })
     ] }) : null,
-    ["available", "ready", "draining", "error"].includes(phase) ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Notice, { icon: "refresh", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: COPY.restart }) }) : null
+    !error && ["available", "ready", "draining"].includes(phase) ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Notice, { icon: "refresh", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: COPY.restart }) }) : null
   ] });
 }
 function VersionCard({ overview, currentVersion, checkedAt, actions }) {
@@ -14835,7 +14837,7 @@ function VersionCard({ overview, currentVersion, checkedAt, actions }) {
       ] }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "gwt-updates__actions", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Actions, { overview, nextStart, actions }) })
     ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Notices, { overview, actions })
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Notices, { overview, currentVersion, actions })
   ] });
 }
 function DowngradeConfirm({ version, stopsAutomatic, cancel, apply }) {
