@@ -3532,3 +3532,39 @@ fn list_themes_includes_recorded_themes_without_sub_issues() {
     assert!(request["query"].as_str().unwrap().contains("labels("));
     assert_eq!(gwt_github::client::THEME_LABEL, "gwt-theme");
 }
+
+// SPEC gui/theme-management FR-020: the themes that ended come with the first
+// page of the open ones, not with a request of their own.
+#[test]
+fn list_themes_reads_the_closed_themes_with_the_first_page() {
+    let transport = FakeTransport::new();
+    transport.enqueue(graphql_ok(serde_json::json!({
+        "repository": {
+            "issues": { "nodes": [], "pageInfo": { "hasNextPage": true, "endCursor": "c" } },
+            "ended": { "nodes": [
+                { "number": 6, "title": "Stopped", "body": "For now.",
+                  "url": "https://github.com/o/r/issues/6",
+                  "labels": { "nodes": [ { "name": "gwt-theme" } ] },
+                  "subIssuesSummary": { "total": 0, "completed": 0 }, "subIssues": { "nodes": [] } }
+            ] }
+        }
+    })));
+    transport.enqueue(theme_page(serde_json::json!([]), None));
+    let client = HttpIssueClient::with_transport(transport, "token".into(), "o", "r");
+
+    let listing = client.list_themes().expect("themes");
+
+    assert!(listing.themes.is_empty());
+    assert_eq!(listing.ended.len(), 1);
+    assert_eq!(listing.ended[0].body, "For now.");
+    let asked: Vec<serde_json::Value> = client
+        .transport()
+        .recorded()
+        .iter()
+        .map(|request| serde_json::from_str(request.body.as_deref().unwrap()).unwrap())
+        .collect();
+    assert_eq!(asked.len(), 2);
+    assert_eq!(asked[0]["variables"]["ended"], true);
+    assert_eq!(asked[0]["variables"]["label"], "gwt-theme");
+    assert_eq!(asked[1]["variables"]["ended"], false);
+}

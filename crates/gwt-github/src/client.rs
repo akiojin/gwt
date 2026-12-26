@@ -546,6 +546,9 @@ pub struct IssueParent {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ThemeListing {
     pub themes: Vec<ThemeIssue>,
+    /// The newest closed Issues that carry [`THEME_LABEL`]. Whether one was
+    /// stopped, finished or deleted is for the caller to read from its body.
+    pub ended: Vec<ThemeIssue>,
     /// The repository has more open Issues than one listing reads.
     pub truncated: bool,
 }

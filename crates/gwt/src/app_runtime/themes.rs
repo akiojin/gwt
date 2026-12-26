@@ -6,21 +6,28 @@
 
 use super::*;
 
+/// What the project page asked about its themes.
+pub(super) enum ThemeRequest {
+    Read,
+    Delete(u64),
+    Change(u64, gwt::themes::ThemeChange),
+}
+
 impl AppRuntime {
-    /// Read the themes (`delete: None`) or delete one and answer with the rest.
+    /// Carry out one request and answer with the themes as they are then.
     pub(super) fn theme_events(
         &self,
         client_id: ClientId,
         context: &ProjectContext,
         request_id: u64,
-        delete: Option<u64>,
+        request: ThemeRequest,
     ) -> Vec<OutboundEvent> {
         let project_root = context.project_root.clone();
         let client_factory = Arc::clone(&self.issue_client_factory);
         let proxy = self.proxy.for_project(context.clone());
         let reply_client = client_id.clone();
         let spawn = self.blocking_tasks.try_spawn(move || {
-            let event = match theme_request(&project_root, &client_factory, delete) {
+            let event = match theme_request(&project_root, &client_factory, &request) {
                 Ok(view) => BackendEvent::Themes {
                     request_id,
                     view: Box::new(view),
@@ -52,7 +59,7 @@ impl AppRuntime {
 pub(super) fn theme_request(
     project_root: &Path,
     client_factory: &RuntimeIssueClientFactory,
-    delete: Option<u64>,
+    request: &ThemeRequest,
 ) -> Result<gwt::themes::ThemesView, gwt::themes::ThemeRefusal> {
     let (owner, repo) = gwt::issue_monitor_worker::github_remote_owner_and_repo(project_root)
         .map_err(|error| {
@@ -66,8 +73,18 @@ pub(super) fn theme_request(
             .unwrap_or_else(|| gwt::issue_cache::issue_cache_root_for_repo_slug(&owner, &repo)),
     );
     let now = gwt_core::timestamp::UtcTimestamp::now();
-    match delete {
-        Some(number) => gwt::themes::delete_theme(client.as_ref(), &cache, number, now),
-        None => gwt::themes::load_themes_view(client.as_ref(), &cache, now),
+    match request {
+        ThemeRequest::Read => gwt::themes::load_themes_view(client.as_ref(), &cache, now),
+        ThemeRequest::Delete(number) => {
+            gwt::themes::delete_theme(client.as_ref(), &cache, *number, now)
+        }
+        ThemeRequest::Change(number, change) => gwt::themes::change_theme(
+            client.as_ref(),
+            &cache,
+            project_root,
+            *number,
+            change,
+            gwt::issue_monitor::AgentAssignmentDecider::User,
+        ),
     }
 }

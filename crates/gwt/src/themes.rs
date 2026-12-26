@@ -23,6 +23,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::issue_monitor_settlement::{settle_issue, IssueSettlement};
 
+mod ending;
+pub use ending::{
+    change_theme, checked_done_when, describe, finish_theme, restart, stop, theme_state,
+    theme_words, unfinished, MetCondition, ThemeChange, ThemeState, ThemeWords,
+};
+
 mod links;
 pub use links::{
     check_theme, find_registered_issue, link_issue, unlink_issue, IssueThemeCheck, ThemeLink,
@@ -36,6 +42,9 @@ const SUMMARY_MAX_CHARS: usize = 280;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ThemesView {
     pub themes: Vec<ThemeView>,
+    /// The themes that were stopped or finished, the latest first. A deleted
+    /// theme is not among them.
+    pub ended: Vec<ThemeView>,
     /// Issues whose close the cache took in today, in local time.
     pub completed_today: u64,
     /// The repository has more open Issues than one listing reads.
@@ -48,6 +57,13 @@ pub struct ThemeView {
     pub title: String,
     /// The first paragraph of the Issue body, as plain text.
     pub summary: String,
+    /// The same paragraph in full, for the edit form.
+    pub purpose: String,
+    /// What the theme is done when. Without any, it is done when every issue
+    /// under it is.
+    pub done_when: Vec<String>,
+    /// What gwt last did to it: stopped, done, or open again and why.
+    pub state: Option<ThemeState>,
     pub url: String,
     pub issues_total: u64,
     pub issues_completed: u64,
@@ -71,7 +87,12 @@ pub struct ThemeSource {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ThemeDecision {
     /// Record a new theme.
-    Create { title: String, summary: String },
+    Create {
+        title: String,
+        summary: String,
+        /// What the theme is done when, when it was said.
+        done_when: Vec<String>,
+    },
     /// Add what was asked or decided to an existing theme.
     Update { number: u64, note: String },
     /// Nothing was asked or decided (a question, small talk).
@@ -161,14 +182,28 @@ fn themes_view(listing: ThemeListing, cache: &Cache, now: UtcTimestamp) -> Theme
             .is_none_or(|entry| entry.snapshot.state == IssueState::Closed)
     });
     ThemesView {
-        themes: listing.themes.into_iter().map(theme_view).collect(),
+        themes: listing
+            .themes
+            .into_iter()
+            .map(|theme| theme_view(theme, false))
+            .collect(),
+        ended: listing
+            .ended
+            .into_iter()
+            .map(|theme| theme_view(theme, true))
+            .filter(|theme| theme.state.is_some())
+            .collect(),
         completed_today,
         truncated: listing.truncated,
     }
 }
 
-fn theme_view(theme: ThemeIssue) -> ThemeView {
+fn theme_view(theme: ThemeIssue, closed: bool) -> ThemeView {
+    let words = theme_words(&theme.body);
     ThemeView {
+        purpose: words.purpose,
+        done_when: words.done_when,
+        state: theme_state(&theme.body, closed),
         recorded_from: parse_theme_source(&theme.body),
         number: theme.number.0,
         summary: theme_summary(&theme.body),
@@ -202,7 +237,12 @@ pub fn record_theme(
     source: &ThemeSource,
 ) -> Result<Option<u64>, ThemeRefusal> {
     match decision {
-        ThemeDecision::Create { title, summary } => {
+        ThemeDecision::Create {
+            title,
+            summary,
+            done_when,
+        } => {
+            let done_when = checked_done_when(done_when)?;
             // A create whose reply was lost, or whose local record failed, is
             // run again: the theme it left behind is the answer.
             let recorded = client.list_recent_open_issues()?.into_iter().find(|issue| {
@@ -218,7 +258,7 @@ pub fn record_theme(
             }
             let issue = client.create_issue(
                 title,
-                &recorded_theme_body(summary, source),
+                &recorded_theme_body(summary, &done_when, source),
                 &[THEME_LABEL.to_string()],
             )?;
             Ok(Some(issue.number.0))
@@ -242,9 +282,16 @@ pub fn record_theme(
 }
 
 /// The body of a theme recorded from the conversation: the summary first, so
-/// the screen's description is the summary, then where it came from.
-pub fn recorded_theme_body(summary: &str, source: &ThemeSource) -> String {
-    recorded_note(summary, source)
+/// the screen's description is the summary, then where it came from, then what
+/// the theme is done when.
+pub fn recorded_theme_body(summary: &str, done_when: &[String], source: &ThemeSource) -> String {
+    let mut body = recorded_note(summary, source);
+    let section = ending::done_when_section(done_when);
+    if !section.is_empty() {
+        body.push('\n');
+        body.push_str(&section);
+    }
+    body
 }
 
 fn recorded_note(text: &str, source: &ThemeSource) -> String {
@@ -290,34 +337,7 @@ pub fn completed_today(
 /// The first paragraph of an Issue body that says something: comments,
 /// headings and blank lines are skipped, and a long paragraph is cut short.
 pub fn theme_summary(body: &str) -> String {
-    let mut text = String::new();
-    let mut in_comment = false;
-    for line in body.lines() {
-        let mut line = line.trim();
-        if in_comment {
-            match line.split_once("-->") {
-                Some((_, rest)) => {
-                    in_comment = false;
-                    line = rest.trim();
-                }
-                None => continue,
-            }
-        }
-        if let Some((before, rest)) = line.split_once("<!--") {
-            in_comment = !rest.contains("-->");
-            line = before.trim();
-        }
-        if line.is_empty() || line.starts_with('#') {
-            if text.is_empty() {
-                continue;
-            }
-            break;
-        }
-        if !text.is_empty() {
-            text.push(' ');
-        }
-        text.push_str(line);
-    }
+    let mut text = theme_words(body).purpose.replace('\n', " ");
     if text.chars().count() > SUMMARY_MAX_CHARS {
         text = text.chars().take(SUMMARY_MAX_CHARS).collect::<String>() + "…";
     }
@@ -531,6 +551,7 @@ mod tests {
             &ThemeDecision::Create {
                 title: "Rebuild the GUI".into(),
                 summary: "Make Home the place to talk to the PM.".into(),
+                done_when: vec!["- The PM answers on Home".into(), " ".into()],
             },
             &source(),
         )
@@ -553,6 +574,10 @@ mod tests {
         );
         assert_eq!(parse_theme_source(&issue.body), Some(source()));
         assert!(issue.body.contains("PM conversation"));
+        assert_eq!(
+            theme_words(&issue.body).done_when,
+            ["The PM answers on Home"]
+        );
     }
 
     #[test]
@@ -561,6 +586,7 @@ mod tests {
         let create = |title: &str| ThemeDecision::Create {
             title: title.into(),
             summary: "Make Home the place to talk to the PM.".into(),
+            done_when: Vec::new(),
         };
         client.fail_next_create_issue_reply(ApiError::Network("reset".into()));
         assert!(record_theme(&client, &create("Rebuild the GUI"), &source()).is_err());
@@ -624,7 +650,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let cache = Cache::new(temp.path().to_path_buf());
         let mut recorded = theme(7, &[]);
-        recorded.body = recorded_theme_body("Make Home the place to talk.", &source());
+        recorded.body = recorded_theme_body("Make Home the place to talk.", &[], &source());
         let client = FakeIssueClient::new();
         client.seed_themes(vec![recorded, theme(9, &[(8, IssueState::Open)])]);
 
