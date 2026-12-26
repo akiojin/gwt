@@ -81,23 +81,28 @@ pub enum IssueCommand {
         number: u64,
         section: String,
         file: String,
+        expected_sha256: Option<String>,
     },
     SpecEditSectionBody {
         number: u64,
         section: String,
         body: String,
+        /// The SHA-256 of the section text the edit was made from.
+        expected_sha256: Option<String>,
     },
     SpecEditSectionJson {
         number: u64,
         section: String,
         file: Option<String>,
         replace: bool,
+        expected_sha256: Option<String>,
     },
     SpecEditSectionJsonBody {
         number: u64,
         section: String,
         body: String,
         replace: bool,
+        expected_sha256: Option<String>,
     },
     SpecList {
         state: Option<String>,

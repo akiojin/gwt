@@ -138,7 +138,7 @@ pub(super) fn run_with_data<E: CliEnv>(
             | IssueCommand::SpecLint { .. }
             | IssueCommand::SpecInspectionComplete { .. }
     ) {
-        return super::issue_spec::run(env, cmd, out);
+        return super::issue_spec::run_with_data(env, cmd, out, data);
     }
     guard_scheduling_authority(env, &cmd)?;
 
@@ -24422,7 +24422,7 @@ command = "my-agent-cli"
         // A SPEC Issue goes under its theme too, and is never doubled.
         let spec = || IssueCommand::SpecCreateBody {
             title: "SPEC: Search".into(),
-            body: "# Search\n".into(),
+            body: crate::cli::issue_spec::complete_spec("SPEC: Search"),
             labels: Vec::new(),
             theme_check: serde_json::from_value(in_theme()).unwrap(),
         };
