@@ -2157,9 +2157,10 @@ pub(crate) enum ProjectNavigationSource {
     Open {
         request_id: Option<String>,
     },
-    /// A `/p/<hash>` page that is waiting for a listed project to open.
+    /// The page of a closed project was opened, and waits for it.
     Route {
         project_key: gwt_core::repo_hash::ProjectKey,
+        path: PathBuf,
     },
     /// gwt opens the overall PM's own place. Nobody navigates to it.
     OverallPm,
@@ -2230,8 +2231,9 @@ pub(crate) enum ProjectNavigationPayload {
 pub(crate) struct ProjectNavigationPrepared {
     pub(crate) request: ProjectNavigationRequest,
     pub(crate) result: Result<ProjectNavigationPayload, String>,
-    /// The open failed and nothing is at the folder's place.
-    pub(crate) folder_missing: bool,
+    /// How the folder was found, when a page waits for a project that did
+    /// not open.
+    pub(crate) folder: Option<gwt::ProjectFolderState>,
 }
 
 /// SPEC-3075 FR-006: at most this many Workspaces get an AI-polished summary per
@@ -5573,9 +5575,13 @@ impl AppRuntime {
         // `~/.gwt/projects/<key>/workspace.json`.
         let legacy_active_tab_id = persisted.legacy_active_tab_id;
         let overall_pm_on = gwt::overall_pm::enabled();
+        let recent_projects =
+            dedupe_recent_projects(normalize_recent_projects(persisted.recent_projects));
+        let (open_projects, gone) =
+            set_aside_projects_without_folder(persisted.tabs, &recent_projects);
+        let recent_projects = prune_missing_recent_projects(recent_projects, &gone);
         let tabs = collapse_duplicate_session_tabs(
-            persisted
-                .tabs
+            open_projects
                 .into_iter()
                 .filter(|tab| overall_pm_on || !gwt::overall_pm::is_home(&tab.project_root))
                 .collect(),
@@ -5623,10 +5629,8 @@ impl AppRuntime {
             project_navigation_request: 0,
             pending_project_navigation: None,
             project_picker: Default::default(),
-            project_route: Default::default(),
-            recent_projects: prune_missing_recent_projects(dedupe_recent_projects(
-                normalize_recent_projects(persisted.recent_projects),
-            )),
+            project_route: project_route::ProjectRouteState::at_startup(&recent_projects),
+            recent_projects,
             profile_selections: HashMap::new(),
             profile_config_path: None,
             runtimes: HashMap::new(),

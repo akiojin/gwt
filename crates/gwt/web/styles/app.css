@@ -6012,10 +6012,27 @@ a.gwt-hub__project:hover,
   color: var(--color-text-muted);
 }
 
+.route-not-found__path {
+  margin: 0 0 var(--space-4);
+  color: var(--color-text);
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
 .route-not-found__actions {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2);
+}
+
+.route-not-found__actions .wizard-button {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+
+@media (max-width: 860px) {
+  .route-not-found__actions .wizard-button { min-height: 44px; }
 }
 
 .route-not-found__home {

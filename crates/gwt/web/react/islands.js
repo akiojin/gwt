@@ -11264,6 +11264,7 @@ var import_react = require("react");
 var import_focus = require("src/hosts/focus.js");
 var import_secret_input = require("src/hosts/secret-input.js");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
+var import_settings_texts = require("src/surfaces/settings-texts.js");
 const HIDDEN_VALUE = "••••••••";
 const plural = (count, one) => `${count} ${count === 1 ? one : `${one}s`}`;
 const nameOf = (entry) => entry.key.trim();
@@ -11306,7 +11307,7 @@ function SetRow({ profile, selected, waiting, actions }) {
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "profile-row-meta", children: [
             plural(variables.length, "variable"),
             `${notPassed.length} not passed`,
-            `Assigned to ${plural(profile.assigned_project_count || 0, "project")}`
+            (0, import_settings_texts.assignedText)(profile)
           ].join(" · ") })
         ]
       }
@@ -13955,33 +13956,58 @@ __export(RouteNotFound_exports, {
 });
 module.exports = __toCommonJS(RouteNotFound_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
-const UNOPENED = {
-  folder_missing: [
-    "Project folder not found",
-    "is not where gwt last saw it. It may have been moved, or its disk is not connected.",
-    "Put the folder back or connect the disk, then try again. If it moved for good, open it from its new place in Projects."
-  ],
-  superseded: ["This project did not open", "had to wait because another project was being opened.", "Try again."],
-  failed: ["This project did not open", "could not be opened.", "Check that you can open its folder on this computer, then try again."]
+const REASONS = {
+  gone: {
+    copy: "Its folder was moved, renamed or deleted.",
+    next: "If you moved or renamed it, open it from where it is now. gwt deleted nothing."
+  },
+  unreachable: {
+    copy: "The disk or network drive that holds its folder does not seem to be connected.",
+    next: "Connect it, then look again. If the folder is somewhere else now, open it from there."
+  },
+  no_access: {
+    copy: "This computer does not let gwt read its folder.",
+    next: "Allow gwt to read it, then look again."
+  },
+  failed: {
+    copy: "Its folder is there, but gwt could not open it.",
+    next: "Once that is fixed, look again."
+  },
+  superseded: {
+    copy: "gwt was asked to open another project before this one was ready.",
+    next: "Look again to open it now."
+  }
 };
-function UnopenedProject({ title, reason, homeHref, retryHref }) {
-  const [heading, what, next] = UNOPENED[reason] || UNOPENED.failed;
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("main", { className: "route-not-found", "data-route-not-found": "", "data-unopened": reason, children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h1", { className: "route-not-found__title", children: heading }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "route-not-found__copy", children: [
-      title || "The project",
-      " ",
-      what
+function ProjectFolder({ folder, projectsHref, openHref, onRetry }) {
+  const { copy, next } = REASONS[folder.state] || REASONS.failed;
+  const gone = folder.state === "gone";
+  const retry = /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: `wizard-button${gone ? "" : " primary"}`, "data-route-retry": "", onClick: onRetry, children: "Look again" }, "retry");
+  const open = /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { className: `wizard-button${gone ? " primary" : ""}`, "data-route-open": "", href: openHref, children: "Open its folder…" }, "open");
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("main", { className: "route-not-found", "data-route-not-found": "", "data-folder-state": folder.state, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h1", { className: "route-not-found__title", children: [
+      folder.title,
+      " did not open"
     ] }),
+    folder.state === "superseded" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "route-not-found__copy", children: copy }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "route-not-found__copy", children: [
+        copy,
+        " gwt looked here:"
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "route-not-found__path", children: folder.path })
+    ] }),
+    folder.detail ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "route-not-found__copy", "data-folder-detail": "", children: [
+      "What went wrong: ",
+      folder.detail
+    ] }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "route-not-found__copy", children: next }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "route-not-found__actions", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { className: "wizard-button primary route-not-found__home", href: retryHref, children: "Try again" }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { className: "wizard-button route-not-found__home", href: homeHref, children: "Go to Projects" })
+      gone ? [open, retry] : folder.state === "unreachable" ? [retry, open] : retry,
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { className: "wizard-button", href: projectsHref, children: "Go to Projects" })
     ] })
   ] });
 }
-function RouteNotFound({ homeHref, projectsHref, retryHref, unopened }) {
-  if (unopened) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(UnopenedProject, { ...unopened, homeHref: projectsHref, retryHref });
+function RouteNotFound({ homeHref, folder = null, ...ways }) {
+  if (folder) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ProjectFolder, { folder, ...ways });
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("main", { className: "route-not-found", "data-route-not-found": "", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h1", { className: "route-not-found__title", children: "Project not found" }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "route-not-found__copy", children: "This project URL does not match an open or recent gwt project." }),
@@ -16905,6 +16931,25 @@ function versionNote({ version, latest, latestError, upToDate, updateAvailable }
   if (version && upToDate) return "Up to date";
   return latestError || "Whether a newer one exists is not known.";
 }
+const eventName = (event) => event.replace(/(?:^|_)([a-z])/g, (_, letter) => letter.toUpperCase());
+const Places = ({ items }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "exec-env__places", children: items.map(({ path, event, group, hook }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { children: [
+  /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: eventName(event) }),
+  ` · entry ${group}, hook ${hook} · `,
+  /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { children: path })
+] }, `${path}:${event}:${group}:${hook}`)) });
+function LeftAlone({ name, left: { unverified, disabled } }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "exec-env__detail", "aria-label": "Hooks gwt leaves alone", "data-hooks-left": "", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: "Hooks gwt leaves alone in this project" }),
+    unverified.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: "These mention gwt but are not in a form gwt writes, so gwt does not change or remove them. If you do not use one, remove it in the file." }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Places, { items: unverified })
+    ] }) : null,
+    disabled.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: `You turned these gwt hooks off in ${name}. They stay off, so gwt may miss part of what ${name} does.` }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Places, { items: disabled })
+    ] }) : null
+  ] });
+}
 function Tool({ model, tool, headingRef, actions }) {
   const { onNavigate, onTool, onAutoUpdate } = actions;
   const update = tool?.actions.find((action) => action.kind === "update");
@@ -16940,6 +16985,7 @@ function Tool({ model, tool, headingRef, actions }) {
         ] }, item.id)) }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: "None yet." }),
         tool.canAdd ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "exec-env__actions", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", onClick: () => onTool("addAccount", tool.id), children: "Add account" }) }) : null
       ] }),
+      tool.left ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(LeftAlone, { name: tool.name, left: tool.left }) : null,
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(AutoUpdate, { model, onAutoUpdate })
     ] }) : null
   ] });
@@ -17414,6 +17460,7 @@ const withoutMarks = (text) => text.replace(/^#+\s+/gm, "").replace(/^(\s*)[-*]\
 define("src/surfaces/settings-texts.js", (module, require) => {
 var settings_texts_exports = {};
 __export(settings_texts_exports, {
+  assignedText: () => assignedText,
   lastUpdateText: () => lastUpdateText,
   projectCapacityNote: () => projectCapacityNote,
   retentionChoices: () => retentionChoices,
@@ -17491,6 +17538,12 @@ function shellChoices({ terminalShell: saved, terminalShells }) {
       ...missing ? [[saved, `${shellName(saved)} (not found)`]] : []
     ]
   };
+}
+function assignedText({ assigned_projects: names = [], assigned_project_count: count = 0 }) {
+  const shown = names.slice(0, names.length > 4 ? 3 : 4), others = Math.max(count, names.length) - shown.length;
+  if (!shown.length) return others ? `Assigned to ${others} ${others === 1 ? "project" : "projects"}` : "Not assigned to a project";
+  if (others) return `Assigned to ${shown.join(", ")} and ${others} more`;
+  return `Assigned to ${shown.join(", ")}`;
 }
 function updateBlocker(blocker) {
   switch (blocker.kind) {

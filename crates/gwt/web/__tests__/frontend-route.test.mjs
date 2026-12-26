@@ -61,19 +61,6 @@ test("the WebSocket scope comes from the route, never from query or fragment", (
   assert.equal(routeWebSocketUrl("https://host/", null), "wss://host/ws");
 });
 
-test("a listed project that would not open says why and can be tried again", () => {
-  for (const [reason, heading] of [["folder_missing", "Project folder not found"], ["superseded", "This project did not open"], ["failed", "This project did not open"]]) {
-    const { document } = parseHTML(indexHtml);
-    renderRouteNotFound(document, { title: "Sample", reason });
-    assert.equal(document.title, "gwt — Project not opened");
-    const view = document.querySelector("[data-route-not-found]");
-    assert.equal(view.querySelector("h1").textContent, heading);
-    assert.match(view.textContent, /Sample /);
-    assert.deepEqual([...view.querySelectorAll("a")].map(link => link.textContent), ["Try again", "Go to Projects"]);
-    assert.equal(view.querySelectorAll("a")[1].getAttribute("href"), "/?view=projects");
-  }
-});
-
 test("not-found view is path-free and links to the Hub", () => {
   const { document } = parseHTML(indexHtml);
   renderRouteNotFound(document);
@@ -84,6 +71,30 @@ test("not-found view is path-free and links to the Hub", () => {
     assert.match(html, /Project not found/);
     assert.doesNotMatch(html, /\/Users\/|\/home\/|[A-Z]:\\/);
   }
+});
+
+test("a project whose folder is away says why, where gwt looked and what to do", () => {
+  const seen = (state, detail) => {
+    const { document } = parseHTML(indexHtml);
+    renderRouteNotFound(document, { title: "shop", path: "/Volumes/Work/shop", state, ...(detail && { detail }) });
+    const view = document.querySelector("[data-route-not-found]");
+    return { document, view, text: view.textContent, first: view.querySelector(".route-not-found__actions .primary").textContent };
+  };
+  const gone = seen("gone");
+  assert.equal(gone.document.title, "gwt — shop did not open");
+  assert.match(gone.text, /moved, renamed or deleted.*\/Volumes\/Work\/shop.*gwt deleted nothing/);
+  assert.equal(gone.first, "Open its folder…");
+  assert.equal(gone.view.querySelector("[data-route-open]").getAttribute("href"), "/?action=open-folder");
+  const away = seen("unreachable");
+  assert.match(away.text, /does not seem to be connected/);
+  assert.equal(away.first, "Look again");
+  assert.ok(away.view.querySelector("[data-route-open]"));
+  assert.equal(seen("no_access").view.querySelector("[data-route-open]"), null, "another folder does not help here");
+  assert.match(seen("failed", "broken workspace").text, /What went wrong: broken workspace/);
+  const waited = seen("superseded");
+  assert.match(waited.text, /asked to open another project before this one was ready/);
+  assert.doesNotMatch(waited.text, /Volumes/, "the folder was never the matter");
+  assert.equal(waited.first, "Look again");
 });
 
 test("index.html boots only the route bootstrap without a header Hub link", () => {

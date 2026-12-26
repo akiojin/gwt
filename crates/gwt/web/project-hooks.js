@@ -7,7 +7,7 @@ import { createIslandContainer, mountIsland } from "./react/islands.js";
 // of the tool in Tools.
 
 const FOLLOWED = ["claude", "codex"];
-const EMPTY = Object.freeze({ pending: 0, changing: false, problems: {}, scripts: null, error: "", changeError: "", timing: "session_start", script: "" });
+const EMPTY = Object.freeze({ pending: 0, changing: false, problems: {}, left: {}, scripts: null, error: "", changeError: "", timing: "session_start", script: "" });
 
 function problemsOf(report) {
   const problems = {};
@@ -22,6 +22,26 @@ function problemsOf(report) {
   }
   if (report.repair_error) add(report.repair_error.tool, `${report.repair_error.message}.`);
   return problems;
+}
+
+// What gwt found and neither repairs nor removes, by tool: hooks that look like
+// its own in a form it does not write, and its own that the person turned off
+// (hook-registration-ownership FR-014 and FR-019). No fault, so no row says it;
+// the tool's own page does.
+function leftAlone(report) {
+  const left = {};
+  const placesOf = tool => (left[tool] ??= { unverified: [], disabled: [] });
+  for (const { provider, path, unverified_hooks: hooks } of report.configuration_audit?.configs || []) {
+    for (const { event, group, handler } of hooks || []) placesOf(provider).unverified.push({ path, event, group: group + 1, hook: handler + 1 });
+  }
+  for (const key of report.codex_hook_audit?.trust?.disabled_gwt_hooks || []) placesOf("codex").disabled.push(codexPlace(key));
+  return left;
+}
+
+// Codex names a hook by its place: <file>:<event>:<group>:<hook>.
+function codexPlace(key) {
+  const parts = key.split(":"), hook = Number(parts.pop()) + 1, group = Number(parts.pop()) + 1, event = parts.pop();
+  return { path: parts.join(":"), event, group, hook };
 }
 
 export function createProjectHooks({ send, projectRoot, confirm }) {
@@ -70,6 +90,7 @@ export function createProjectHooks({ send, projectRoot, confirm }) {
       ...(state.changing === "register" && !changeError ? { script: "" } : {}),
       // A change looks at the files but repairs nothing.
       problems: state.changing ? { ...state.problems, ...problemsOf(report) } : problemsOf(report),
+      left: leftAlone(report),
     });
   }
 

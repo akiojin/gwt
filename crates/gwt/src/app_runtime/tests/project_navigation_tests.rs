@@ -1050,7 +1050,7 @@ fn project_navigation_commit_rejects_a_foreign_project_key_payload() {
             tab_id: "tab-second".to_string(),
             project_key: gwt_core::paths::resolve_project_scope(&second).hash,
         })),
-        folder_missing: false,
+        folder: None,
     };
     runtime.handle_project_navigation_prepared(prepared);
     assert!(

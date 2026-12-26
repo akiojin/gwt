@@ -193,7 +193,7 @@ async function installRouteBackend(page: Page) {
         const reply = this.projectKey
           ? known
             ? { kind: "workspace_state", workspace: { app_version: "e2e", tabs: [{ ...known, project_root: "/fixture", workspace: { viewport: { x: 0, y: 0, zoom: 1 }, windows: [] } }], active_tab_id: known.id, recent_projects: [] } }
-            : { kind: "project_not_found", project_key: this.projectKey, unopened: (window as any).__gwtUnopened }
+            : { kind: "project_not_found", project_key: this.projectKey }
           : {
               kind: "hub_state",
               hub: {
@@ -588,29 +588,42 @@ test.describe("Project Hub and routes", () => {
     expect(errors).toEqual([]);
   });
 
-  test("a listed project whose folder is gone says so and can be tried again", async ({ page }, testInfo) => {
+  test("a Project whose folder is away says why and what to do next", async ({ page }, testInfo) => {
     const errors = collectBrowserErrors(page);
-    await page.addInitScript(theme => localStorage.setItem("gwt:ui:theme", theme),
-      testInfo.project.name.includes("light") ? "light" : "dark");
+    const theme = testInfo.project.name.includes("light") ? "light" : "dark";
+    await page.addInitScript(theme => localStorage.setItem("gwt:ui:theme", theme), theme);
     await installEmbeddedRoutes(page);
     await installRouteBackend(page);
-    await page.addInitScript(() => { (window as any).__gwtUnopened = { title: "sample-app", reason: "folder_missing" }; });
-    await page.goto(`${ORIGIN_URL}p/cccccccccccccccc`);
-    const view = page.locator("[data-unopened='folder_missing']");
-    await expect(view.getByRole("heading", { name: "Project folder not found" })).toBeVisible();
-    await expect(view).toContainText("sample-app is not where gwt last saw it.");
-    await expect(view.getByRole("link", { name: "Go to Projects" })).toHaveAttribute("href", "/?view=projects");
-    for (const width of [1280, 390]) {
-      await page.setViewportSize({ width, height: 844 });
-      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
-      await page.screenshot({ path: testInfo.outputPath(`project-folder-missing-${width}.png`) });
+    const view = page.locator("[data-route-not-found]");
+    const open = async (state: string, detail?: string) => {
+      await page.goto(`${ORIGIN_URL}p/${projectA.project_key}`);
+      await expect(page.locator("#close-project-button")).toBeAttached();
+      await page.evaluate(({ key, folder }) => {
+        const socket = (window as any).__gwtRouteSockets.find((socket: any) => socket.projectKey === key && socket.readyState === 1);
+        socket.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ kind: "project_not_found", project_key: key, folder }) }));
+      }, { key: projectA.project_key, folder: { title: "shop", path: "/Volumes/Work/projects/a-shop-with-a-rather-long-folder-name", state, detail } });
+      await expect(view).toBeVisible();
+      await expect(page).toHaveTitle("gwt — shop did not open");
+      await expect(view.locator(".route-not-found__path")).toHaveCount(state === "superseded" ? 0 : 1);
+    };
+
+    for (const [state, reason] of [["gone", "moved, renamed or deleted"], ["unreachable", "does not seem to be connected"],
+      ["no_access", "does not let gwt read"], ["failed", "What went wrong: the workspace is broken"], ["superseded", "asked to open another project"]]) {
+      await open(state, state === "failed" ? "the workspace is broken" : undefined);
+      await expect(view).toContainText(reason);
+      for (const width of [1440, 390]) {
+        await page.setViewportSize({ width, height: 900 });
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+        await page.screenshot({ path: testInfo.outputPath(`project-folder-${state}-${width}-${theme}.png`) });
+      }
     }
-    // The same address asks gwt to open the project once more.
-    await page.evaluate(() => { (window as any).__gwtBefore = true; });
-    await view.getByRole("link", { name: "Try again" }).click();
-    await page.waitForFunction(() => !(window as any).__gwtBefore);
-    await expect(page).toHaveURL(/\/p\/cccccccccccccccc$/);
-    await expect(view).toBeVisible();
+
+    await open("gone");
+    await expect(view.getByRole("link", { name: "Open its folder…" })).toHaveAttribute("href", "/?action=open-folder");
+    await view.getByRole("button", { name: "Look again" }).focus();
+    await page.keyboard.press("Enter");
+    await expect(page.locator("#close-project-button")).toBeAttached();
+    await expect(view).toHaveCount(0);
     expect(errors).toEqual([]);
   });
 
