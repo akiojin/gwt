@@ -21,6 +21,15 @@ const REQUIRED_PAIRS = [
   ["--color-text-muted", "--color-canvas", NORMAL_AA, "muted text on canvas"],
   ["--color-text-muted", "--color-surface", NORMAL_AA, "muted text on surface"],
   ["--color-text-muted", "--color-surface-elevated", NORMAL_AA, "muted text on surface-elevated (palette placeholder etc)"],
+  ["--color-text", "--color-rail", NORMAL_AA, "body text on the navigation"],
+  ["--color-text-muted", "--color-rail", NORMAL_AA, "muted text on the navigation"],
+  ["--color-text-strong", "--color-rail", NORMAL_AA, "strong text on the navigation"],
+  ["--color-text-disabled", "--color-rail", NORMAL_AA, "the reason-carrying disabled entry on the navigation"],
+  ["--color-link", "--color-rail", NORMAL_AA, "link on the navigation"],
+  ["--color-text", "--color-raised", NORMAL_AA, "body text on what floats"],
+  ["--color-text-muted", "--color-raised", NORMAL_AA, "muted text on what floats"],
+  ["--color-text-strong", "--color-raised", NORMAL_AA, "strong text on what floats"],
+  ["--color-link", "--color-raised", NORMAL_AA, "link on what floats"],
   ["--color-text-strong", "--color-canvas", NORMAL_AA, "strong text on canvas"],
   ["--color-text-strong", "--color-surface", NORMAL_AA, "strong text on surface"],
   ["--color-text-strong", "--color-surface-elevated", NORMAL_AA, "strong text on surface-elevated"],
@@ -98,12 +107,14 @@ const STATE_TEXT_TOKENS = [
   // severity glyph as text in this color.
   "--color-state-success",
 ];
-// State colors are used as TEXT inside cards / status chips that sit on
-// surface bg. They are NOT used directly on canvas as text — canvas text
-// uses --color-text. So canvas is excluded from the surface set.
+// State colors are text inside cards and chips, on the page itself, in the
+// navigation and in what floats.
 const SURFACE_BACKGROUNDS = [
+  "--color-canvas",
+  "--color-rail",
   "--color-surface",
   "--color-surface-elevated",
+  "--color-raised",
 ];
 
 for (const themeName of ["dark", "light"]) {
@@ -163,6 +174,24 @@ test("both themes use the mock v4 palette", () => {
   }
 });
 
+// operator-design-system FR-054: a page, what stands beside it, a card and what
+// floats are told apart by the same steps as in the mock, in both themes.
+test("the page, the navigation, cards and floating parts take their own grounds", () => {
+  const ground = (sheet, selector) => {
+    const css = readFileSync(resolve(here, "../styles", sheet), "utf8");
+    const rules = [...css.matchAll(new RegExp(`(?:^|\\n)${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\{([^}]*)\\}`, "g"))].map(match => match[1]);
+    return rules.map(rule => rule.match(/background: var\((--color-[\w-]+)\)/)?.[1]).filter(Boolean).at(-1);
+  };
+  for (const [sheet, selector, token] of [
+    ["components.css", ".split-pane", "canvas"], ["app.css", ".gwt-updates", "canvas"], ["app.css", ".repo-screen", "canvas"], ["components.css", ".app-head", "canvas"],
+    ["components.css", ".workspace-tools", "rail"], ["app.css", ".modal-shell", "raised"], ["components.css", ".project-screens__menu", "raised"], ["app.css", ".toast-alerts__item", "raised"],
+  ]) assert.equal(ground(sheet, selector), `--color-${token}`, selector);
+  for (const [name, theme] of [["dark", dark], ["light", light]]) {
+    assert.equal(theme["--color-status-strip-bg"], theme["--color-rail"], `${name}: the bar at the foot belongs to the navigation`);
+    assert.notEqual(theme["--color-surface"], theme["--color-canvas"], `${name}: a card stands out from the page`);
+  }
+});
+
 test("action and state colors stay readable on their soft fills", () => {
   for (const [name, theme] of [["dark", dark], ["light", light]]) {
     for (const [fg, soft] of [["accent", "accent-soft"], ["state-active", "success-soft"]]) {
@@ -178,8 +207,10 @@ test("action and state colors stay readable on their soft fills", () => {
 // out against canvas, surface, and surface-elevated.
 const FOCUS_RING_BACKGROUNDS = [
   "--color-canvas",
+  "--color-rail",
   "--color-surface",
   "--color-surface-elevated",
+  "--color-raised",
 ];
 
 for (const themeName of ["dark", "light"]) {

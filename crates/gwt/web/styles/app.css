@@ -56,7 +56,7 @@ body {
 }
 
 .project-bar {
-  background: var(--color-surface);
+  background: var(--color-canvas);
   border-bottom: 1px solid var(--color-border);
   min-width: 0;
 }
@@ -119,7 +119,7 @@ body {
   padding: var(--space-3);
   border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-lg);
-  background: var(--color-surface-elevated);
+  background: var(--color-raised);
   color: var(--color-text);
   box-shadow: var(--shadow-2);
   font-size: var(--type-sm);
@@ -285,7 +285,7 @@ body {
   min-height: 0;
   border-radius: var(--radius-md);
   overflow: hidden;
-  background: var(--color-surface);
+  background: var(--color-canvas);
   color: var(--color-text);
   border: 1px solid var(--color-border-strong);
   box-shadow: var(--shadow-2);
@@ -316,7 +316,7 @@ body {
 .workspace-window.surface-settings,
 .workspace-window.surface-index,
 .workspace-window.surface-profile {
-  background: var(--color-surface);
+  background: var(--color-canvas);
 }
 
 .titlebar {
@@ -581,7 +581,7 @@ body {
 .surface-work .window-body,
 .surface-mock .window-body,
 .surface-profile .window-body {
-  background: var(--color-surface);
+  background: var(--color-canvas);
 }
 
 .terminal-root {
@@ -626,7 +626,7 @@ body {
   grid-template-rows: auto 1fr;
   min-width: 0;
   min-height: 0;
-  background: var(--color-surface);
+  background: var(--color-canvas);
   color: var(--color-text);
 }
 
@@ -1681,7 +1681,7 @@ body {
   padding: 4px;
   border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-md);
-  background: var(--color-surface-elevated);
+  background: var(--color-raised);
   box-shadow: var(--shadow-2);
 }
 
@@ -1905,7 +1905,7 @@ body {
   padding: 0 10px;
   overflow: hidden;
   border-bottom: 1px solid var(--color-border);
-  background: var(--color-surface);
+  background: var(--color-canvas);
   color: var(--color-text);
 }
 
@@ -3315,7 +3315,7 @@ summary.profile-group-title:focus-visible {
   border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-lg);
   color: var(--color-text);
-  background: var(--color-surface-elevated);
+  background: var(--color-raised);
   box-shadow: var(--shadow-2);
   font-family: var(--font-body);
   font-size: var(--type-caption);
@@ -4192,7 +4192,7 @@ summary.profile-group-title:focus-visible {
      keep room for a few lines, and the screen scrolls to reach them. */
   .logs-root { overflow-y: auto; }
   .logs-timeline { flex-shrink: 0; min-height: 240px; }
-  .logs-foot { position: sticky; bottom: 0; background: var(--color-surface); }
+  .logs-foot { position: sticky; bottom: 0; background: var(--color-canvas); }
   /* A smaller font makes iOS zoom the page when the field takes focus. */
   .logs-search-input { font-size: var(--type-md); }
 }
@@ -4550,7 +4550,7 @@ summary.profile-group-title:focus-visible {
   overflow: auto;
   padding: var(--space-4);
   border-radius: var(--radius-lg);
-  background: var(--color-surface-elevated);
+  background: var(--color-raised);
   color: var(--color-text);
   border: 1px solid var(--color-border-strong);
   box-shadow: var(--shadow-2);
@@ -6382,7 +6382,7 @@ a.gwt-hub__project:hover,
 .issue-detail-spec-meta { color: var(--color-text-muted); font-family: var(--font-mono); font-size: var(--type-xs); }
 /* SPEC specs-screen: the Specs screen. The list and the spec stand side by
    side; in a narrow pane one replaces the other. */
-.project-specs { width: 100%; height: 100%; min-width: 0; min-height: 0; container-type: inline-size; background: var(--color-surface); color: var(--color-text); font-family: var(--font-body); font-size: var(--type-sm); }
+.project-specs { width: 100%; height: 100%; min-width: 0; min-height: 0; container-type: inline-size; background: var(--color-canvas); color: var(--color-text); font-family: var(--font-body); font-size: var(--type-sm); }
 .project-specs :is(h1, h2, h3, p) { margin: 0; }
 .project-specs :focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
 .project-specs h2:focus { outline: none; }
@@ -8028,7 +8028,7 @@ button.gwt-home__quote:hover { color: var(--color-text); }
 }
 
 /* SPEC release-notes-window FR-026..FR-034: the "gwt updates" screen. */
-.gwt-updates { width: 100%; height: 100%; min-width: 0; overflow: auto; background: var(--color-surface); color: var(--color-text); font-family: var(--font-body); font-size: var(--type-sm); line-height: 1.6; overflow-wrap: anywhere; }
+.gwt-updates { width: 100%; height: 100%; min-width: 0; overflow: auto; background: var(--color-canvas); color: var(--color-text); font-family: var(--font-body); font-size: var(--type-sm); line-height: 1.6; overflow-wrap: anywhere; }
 .gwt-updates :is(button, a, h1):focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
 .gwt-updates :is(h1, h2, h3, p, ul) { margin: 0; }
 .gwt-updates h1 { font: var(--font-section-heading); }
@@ -8109,7 +8109,7 @@ body:has(.split-pane__body .gwt-updates) :is(.update-cta-shell, .update-check-de
 }
 
 /* "How to use gwt": one row for each question. */
-.modal-shell.gwt-guide { gap: 0; box-sizing: border-box; width: min(560px, calc(100vw - var(--space-6))); max-height: calc(100dvh - var(--space-10)); padding: 0; overflow: auto; border: 1px solid var(--color-border-strong); border-radius: var(--radius-lg); background: var(--color-surface); color: var(--color-text); font-family: var(--font-body); font-size: var(--type-sm); line-height: 1.6; }
+.modal-shell.gwt-guide { gap: 0; box-sizing: border-box; width: min(560px, calc(100vw - var(--space-6))); max-height: calc(100dvh - var(--space-10)); padding: 0; overflow: auto; border: 1px solid var(--color-border-strong); border-radius: var(--radius-lg); background: var(--color-raised); color: var(--color-text); font-family: var(--font-body); font-size: var(--type-sm); line-height: 1.6; }
 .gwt-guide__head { display: flex; align-items: center; justify-content: space-between; padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--color-border); }
 .gwt-guide__head h2 { margin: 0; font-size: var(--type-md); font-weight: 600; }
 .gwt-guide > * { flex: none; }
@@ -8126,7 +8126,7 @@ body:has(.split-pane__body .gwt-updates) :is(.update-cta-shell, .update-check-de
    The "Report a bug" sheet (SPEC bug-report-sheet).
    The body scrolls; the head and the buttons stay in view.
    ============================================================ */
-.modal-shell.bug-report { display: flex; flex-direction: column; gap: 0; box-sizing: border-box; width: min(680px, calc(100vw - var(--space-6))); max-height: calc(100dvh - var(--space-10)); padding: 0; overflow: hidden; border: 1px solid var(--color-border-strong); border-radius: var(--radius-lg); background: var(--color-surface); color: var(--color-text); font-family: var(--font-body); font-size: var(--type-sm); line-height: 1.6; overflow-wrap: anywhere; }
+.modal-shell.bug-report { display: flex; flex-direction: column; gap: 0; box-sizing: border-box; width: min(680px, calc(100vw - var(--space-6))); max-height: calc(100dvh - var(--space-10)); padding: 0; overflow: hidden; border: 1px solid var(--color-border-strong); border-radius: var(--radius-lg); background: var(--color-raised); color: var(--color-text); font-family: var(--font-body); font-size: var(--type-sm); line-height: 1.6; overflow-wrap: anywhere; }
 .bug-report :is(h2, h3, h4, p, ul, pre) { margin: 0; }
 .bug-report h2 { font-size: var(--type-md); font-weight: 600; }
 .bug-report h3 { font-size: var(--type-sm); font-weight: 600; }
@@ -8189,7 +8189,7 @@ body:has(.split-pane__body .gwt-updates) :is(.update-cta-shell, .update-check-de
 }
 
 /* Branches screen (specs/gui/repository-browser-window.md FR-077..FR-093). */
-.repo-screen { container: repo-screen / inline-size; display: flex; flex-direction: column; gap: var(--space-8); width: 100%; height: 100%; min-width: 0; min-height: 0; box-sizing: border-box; padding: var(--space-6) var(--space-10) var(--space-16); overflow-x: hidden; overflow-y: auto; color: var(--color-text); background: var(--color-surface); font: 400 13px/1.5 var(--font-body); }
+.repo-screen { container: repo-screen / inline-size; display: flex; flex-direction: column; gap: var(--space-8); width: 100%; height: 100%; min-width: 0; min-height: 0; box-sizing: border-box; padding: var(--space-6) var(--space-10) var(--space-16); overflow-x: hidden; overflow-y: auto; color: var(--color-text); background: var(--color-canvas); font: 400 13px/1.5 var(--font-body); }
 :root[data-theme="dark"] .settings-input { color-scheme: dark; }
 :root[data-theme="light"] .settings-input { color-scheme: light; }
 :root[data-theme="dark"] .repo-screen { color-scheme: dark; }

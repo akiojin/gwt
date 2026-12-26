@@ -66,7 +66,7 @@ test("manual update check sits beside the version and coalesces clicks until the
   const detailStyle = appCss.match(/\.update-check-detail\s*\{[^}]+\}/)?.[0];
   assert.ok(detailStyle);
   assert.match(detailStyle, /pointer-events:\s*auto/);
-  assert.match(detailStyle, /var\(--color-surface-elevated\)/);
+  assert.match(detailStyle, /var\(--color-raised\)/);
   assert.doesNotMatch(detailStyle, /position:\s*(?:fixed|absolute)|#[0-9a-f]{3,8}\b|rgba?\(/i);
 
   button.click();

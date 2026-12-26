@@ -53,8 +53,12 @@
 }
 
 :root[data-theme="dark"] {
+  /* The page, what stands beside and below it, a card on it, and what floats
+     above it (mock v4 canvas / rail / surface / raised). */
   --color-canvas: #0d0e10;
+  --color-rail: #0d0e10;
   --color-surface: #141518;
+  --color-raised: #1b1c20;
   --color-surface-elevated: #1b1c20;
   --color-overlay: rgba(4, 7, 12, 0.72);
   --color-scrim: rgba(0, 0, 0, 0.55);
@@ -140,8 +144,12 @@
 }
 
 :root[data-theme="light"] {
+  /* The mock's #fafafa and #f4f4f5, darkened until a white card is told apart
+     from the page (operator-design-system FR-054). */
   --color-canvas: #f3f3f4;
+  --color-rail: #ededef;
   --color-surface: #ffffff;
+  --color-raised: #ffffff;
   --color-surface-elevated: #ebebed;
   --color-overlay: rgba(20, 22, 26, 0.62);
   --color-scrim: rgba(20, 22, 26, 0.45);
@@ -153,7 +161,7 @@
 
   --color-display-fg: #18181b;
 
-  --color-status-strip-bg: #ffffff;
+  --color-status-strip-bg: #ededef;
   --color-status-strip-fg: #18181b;
   --color-status-strip-divider: #dadade;
 
@@ -241,7 +249,9 @@
   :root[data-theme="dark"],
   :root[data-theme="light"] {
     --color-canvas: Canvas;
+    --color-rail: Canvas;
     --color-surface: Canvas;
+    --color-raised: Canvas;
     --color-surface-elevated: Canvas;
     --color-overlay: Canvas;
     --color-scrim: Canvas;
