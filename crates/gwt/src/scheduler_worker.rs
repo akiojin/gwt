@@ -4129,8 +4129,12 @@ fn prune_delivered_work_branches_observed(
         report.skipped_reason = Some(format!("git fetch origin --prune failed: {error}"));
         return report;
     }
+    let kept = crate::worktree::protected_by_settings();
     let branches = match gwt_git::merged_branch_prune::list_remote_work_branches(repo_path) {
-        Ok(branches) => branches,
+        Ok(branches) => branches
+            .into_iter()
+            .filter(|branch| !kept.contains(branch))
+            .collect::<Vec<_>>(),
         Err(error) => {
             report.skipped_reason = Some(format!("git ls-remote failed: {error}"));
             return report;

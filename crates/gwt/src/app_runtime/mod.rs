@@ -238,6 +238,20 @@ fn is_owner_output_event(event: &UserEvent) -> bool {
     }
 }
 
+/// Whether `event` only carries what a process wrote: terminal output or a
+/// line of gwt's own log. Neither starts, stops or renames anything.
+pub(crate) fn only_writes_to_a_terminal(event: &UserEvent) -> bool {
+    match event {
+        UserEvent::DrainAppEvents
+        | UserEvent::LogEntry { .. }
+        | UserEvent::DaemonRuntimeOutput { .. } => true,
+        #[cfg(test)]
+        UserEvent::RuntimeOutput { .. } => true,
+        UserEvent::ProjectCompletion { event, .. } => only_writes_to_a_terminal(event),
+        event => is_owner_output_event(event),
+    }
+}
+
 /// Whether two owner Output events belong to the same pane output stream.
 fn same_owner_output_stream(left: &UserEvent, right: &UserEvent) -> bool {
     use gwt::project_runtime::events::OwnerEvent;
@@ -4906,23 +4920,26 @@ fn reap_scan_defunct_active_generations(
             hook();
         }
     }
-    let worktrees = match gwt::worktree_inventory::enumerate_worktrees(project_root, None) {
-        Ok(entries) => entries
-            .into_iter()
-            .map(|entry| entry.path)
-            .collect::<Vec<_>>(),
+    let list = || match gwt::worktree_inventory::worktree_paths(project_root) {
+        Ok(paths) => Some(paths),
         Err(error) => {
             tracing::warn!(
                 project_root = %project_root.display(),
                 %error,
                 "scan generation reaper worktree inventory failed; falling back to the project root"
             );
-            vec![project_root.to_path_buf()]
+            None
         }
     };
-    let summary = startup::reap_defunct_active_generations(
+    let summary = startup::reap_inspected_generations(
         &gwt_core::paths::gwt_sessions_dir(),
-        &worktrees,
+        || {
+            gwt::cli::execution_state::inspect_project_active_generation_ledgers(
+                project_root,
+                Instant::now(),
+                list,
+            )
+        },
         &[],
         restoring_session_ids,
         startup::GenerationReaperFailureLog::Debug,

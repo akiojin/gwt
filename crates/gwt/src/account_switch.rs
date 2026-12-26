@@ -144,7 +144,14 @@ fn account_for_launch(
     if switching && config.execution_account_id.is_none() {
         return Err("An account switch requires an exact target account.".into());
     }
-    if let Some(launch) = model_server_for_launch(config, project_root, predecessor, keys)? {
+    let launch = model_server_for_launch(
+        config,
+        project_root,
+        predecessor,
+        keys,
+        model_servers::not_answering,
+    )?;
+    if let Some(launch) = launch {
         return Ok(Some(launch));
     }
     if config.runtime_target != gwt_agent::LaunchRuntimeTarget::Host {
@@ -356,6 +363,7 @@ fn model_server_for_launch(
     project_root: Option<&Path>,
     predecessor: Option<&Session>,
     keys: &dyn SecretStore,
+    not_answering: impl Fn(&model_servers::ModelServer, Option<&str>) -> Option<String>,
 ) -> Result<Option<PoolAccountLaunch>, String> {
     let before = predecessor
         .and_then(|session| session.execution_account.as_ref())
@@ -385,6 +393,9 @@ fn model_server_for_launch(
         return Err(reason.to_string());
     }
     let key = model_servers::key_of(keys, server).map_err(|error| error.to_string())?;
+    if let Some(reason) = not_answering(server, key.as_deref()) {
+        return Err(reason);
+    }
     let key = server.connect(config, key.as_deref())?;
     Ok(Some(PoolAccountLaunch {
         account: ExecutionAccount::model_server(&server.id),
@@ -681,7 +692,7 @@ mod tests {
             })
         };
         let start = |config: &mut LaunchConfig, from: Option<&Session>| {
-            model_server_for_launch(config, None, from, &OneKey)
+            model_server_for_launch(config, None, from, &OneKey, |_, _| None)
         };
         let new = |agent, id: Option<&str>| {
             let mut config = gwt_agent::AgentLaunchBuilder::new(agent).build();
@@ -704,6 +715,24 @@ mod tests {
         assert!(!serde_json::to_string(&config)
             .unwrap()
             .contains("sk-of-the-server"));
+
+        // A server that is stopped is told before anything starts, and none
+        // is asked for work that is not its own.
+        let stopped = |config: &mut LaunchConfig| {
+            model_server_for_launch(config, None, None, &OneKey, |server, key| {
+                assert_eq!(key, Some("sk-of-the-server"));
+                Some(format!("{} is stopped", server.name))
+            })
+        };
+        let mut config = new(AgentId::ClaudeCode, Some("model-server-work"));
+        assert_eq!(
+            stopped(&mut config).err().as_deref(),
+            Some("model-server-work is stopped")
+        );
+        assert!(!config.env_vars.contains_key("ANTHROPIC_BASE_URL"));
+        assert!(stopped(&mut new(AgentId::ClaudeCode, None))
+            .unwrap()
+            .is_none());
 
         // runtime-environment-model AC-025: the key of another company goes to
         // that company, whatever the file says of an address.
@@ -748,7 +777,9 @@ mod tests {
         let project = tempfile::tempdir().unwrap();
         let start_in_project = |id: &str| {
             let mut config = new(AgentId::ClaudeCode, Some(id));
-            model_server_for_launch(&mut config, Some(project.path()), None, &OneKey)
+            model_server_for_launch(&mut config, Some(project.path()), None, &OneKey, |_, _| {
+                None
+            })
         };
         let offered = || {
             let accounts = model_servers::launch_accounts(project.path()).unwrap();
