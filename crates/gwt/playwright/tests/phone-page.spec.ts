@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { expect, test } from "@playwright/test";
+import { expect, type Page, test } from "@playwright/test";
 
 const ORIGIN = "https://phone.test";
 // The runner copies the tests to a folder that holds none of the phone's page.
@@ -40,20 +40,59 @@ const VIEW = {
   ],
 };
 
-// mobile-remote-access FR-034, AC-032: what a connected phone shows of its
-// project. The link to the PC has tests of its own.
-test("the phone's project page fits a phone", async ({ page }, info) => {
+async function serve(page: Page, script = "") {
   await page.route(`${ORIGIN}/**`, async route => {
     const name = new URL(route.request().url()).pathname.slice(1) || "index.html";
     const file = path.join(CRATE, name === "vendor/tokens.css" ? "web/styles/tokens.css" : `web-mobile/${name}`);
     const body = await readFile(file, "utf8").catch(() => null);
     if (body === null) return route.fulfill({ status: 404 });
-    // Without its script the page would ask for a computer to connect to.
     return route.fulfill({
       contentType: TYPES[path.extname(name)] ?? "text/plain",
-      body: name === "index.html" ? body.replace(/<script type="module".*<\/script>/, "") : body,
+      body: name === "index.html" ? body.replace(/<script type="module".*<\/script>/, script)
+        // The browser of the tests has no edges of its own to keep free.
+        : body.replace(/env\(safe-area-inset-(\w+)\)/g, "var(--edge-$1, 0px)"),
     });
   });
+}
+
+// iPhone Duo, closed: the clock and the battery stand in a strip on the right.
+test("the first screen uses a phone whose clock is on the right", async ({ page }, info) => {
+  await serve(page, '<script type="module" src="page.js"></script>');
+  await page.addInitScript(() => {
+    addEventListener("DOMContentLoaded", () => document.documentElement.style.setProperty("--edge-right", "84px"));
+  });
+  await page.setViewportSize({ width: 466, height: 678 });
+  await page.goto(`${ORIGIN}/`);
+  await expect(page.getByRole("heading", { name: "Scan the code on your computer" })).toBeVisible();
+  await expect(page.locator(".mark svg")).toBeVisible();
+  const box = async (name: string) => (await page.getByRole("button", { name }).boundingBox())!;
+  for (const name of ["Scan with the camera", "Paste the code instead"]) {
+    const { x, width } = await box(name);
+    expect(Math.abs(x - (466 - x - width)), `${name} is in the middle`).toBeLessThanOrEqual(1);
+  }
+  const text = (await page.locator("main p").boundingBox())!;
+  expect(text.x + text.width, "the text stays clear of the clock").toBeLessThanOrEqual(466 - 84);
+  const shoot = async (name: string) => {
+    const shot = info.outputPath(`phone-${name}.png`);
+    await page.screenshot({ path: shot });
+    await info.attach(`phone-${name}`, { path: shot, contentType: "image/png" });
+  };
+  await shoot("first-466");
+  await page.getByRole("button", { name: "Paste the code instead" }).click();
+  await shoot("paste-466");
+  // A usual phone on its side keeps both edges free, and nothing moves.
+  await page.setViewportSize({ width: 874, height: 402 });
+  await page.evaluate(() => document.documentElement.style.setProperty("--edge-left", "84px"));
+  const { x, width } = await box("Connect");
+  expect(Math.abs(x - (874 - x - width))).toBeLessThanOrEqual(1);
+  await shoot("paste-874");
+});
+
+// mobile-remote-access FR-034, AC-032: what a connected phone shows of its
+// project. The link to the PC has tests of its own.
+test("the phone's project page fits a phone", async ({ page }, info) => {
+  // Without its script the page would ask for a computer to connect to.
+  await serve(page);
   await page.setViewportSize({ width: 390, height: 780 });
   await page.goto(`${ORIGIN}/`);
   await page.evaluate(async view => {

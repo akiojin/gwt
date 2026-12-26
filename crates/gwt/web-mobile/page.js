@@ -21,10 +21,27 @@ function element(name, properties = {}, ...children) {
 }
 
 /// One message with what to do about it. `actions` are [label, act, quiet].
+// Drawn, because a phone's font has no sign that looks like these.
+const DRAWINGS = {
+  qr: "M3 3h8v8H3zm2 2v4h4V5zm1 1h2v2H6zM13 3h8v8h-8zm2 2v4h4V5zm1 1h2v2h-2zM3 13h8v8H3zm2 2v4h4v-4zm1 1h2v2H6zM13 13h2v2h-2zM17 13h4v2h-2v2h-2zM15 15h2v2h-2zM13 17h2v4h-2zM19 17h2v2h-2zM17 19h2v2h-2z",
+  paste: "M9 2h6v2h4v18H5V4h4zm2 2v2h2V4zM7 6v14h10V6h-2v2H9V6zM9 11h6v2H9zM9 15h4v2H9z",
+  phone: "M6 2h12v20H6zm2 2v14h8V4zM11 19h2v2h-2z",
+};
+
+function drawing(name) {
+  const [svg, path] = ["svg", "path"].map(part => document.createElementNS("http://www.w3.org/2000/svg", part));
+  svg.setAttribute("viewBox", "0 0 24 24");
+  path.setAttribute("fill", "currentColor");
+  path.setAttribute("fill-rule", "evenodd");
+  path.setAttribute("d", DRAWINGS[name]);
+  svg.append(path);
+  return svg;
+}
+
 function screen({ tone = "", mark, title, text = [], checks = [], tips = [], steps = [], actions = [] }) {
   const lines = [].concat(text).map(line => element("p", {}, line));
   const body = [
-    element("span", { className: `mark ${tone}`, ariaHidden: "true" }, mark),
+    element("span", { className: `mark ${tone}`, ariaHidden: "true" }, DRAWINGS[mark] ? drawing(mark) : mark),
     element("h1", { tabIndex: -1 }, title),
     ...lines,
   ];
@@ -99,7 +116,7 @@ function askToScan() {
   stop();
   forgetAsked().catch(() => {});
   screen({
-    mark: "▦",
+    mark: "qr",
     title: "Scan the code on your computer",
     text: "In gwt on your computer, open Settings, find Phone connection and choose Show QR code.",
     actions: [
@@ -151,7 +168,7 @@ function openPaste() {
     spellcheck: false,
   });
   screen({
-    mark: "▤",
+    mark: "paste",
     title: "Paste the code",
     text: "On your computer, choose Copy code under the QR code and send it to this phone. It works once, for a few minutes, so do not share it with anyone.",
     actions: [
@@ -333,7 +350,7 @@ async function resume(tries = RETRY_MS) {
 function rest() {
   stop();
   screen({
-    mark: "▯",
+    mark: "phone",
     title: "Not connected",
     text: "Connect again whenever you like. No code is needed.",
     actions: [

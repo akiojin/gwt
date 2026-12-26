@@ -16,11 +16,19 @@ button.quiet { border-color: transparent; background: none; color: var(--color-l
 :is(button, select, textarea):focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
 textarea { width: 100%; padding: var(--space-3); border: 1px solid var(--color-border-strong); border-radius: var(--radius-md); background: var(--color-surface); color: var(--color-text); font: 16px/1.4 var(--font-mono); resize: none; }
 
-#page { display: flex; flex-direction: column; height: 100dvh; max-width: 480px; margin: 0 auto; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+/* The sides are kept free outside the page, so that a narrow page in a wide window does not lose them twice. */
+body { padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left); }
+#page { display: flex; flex-direction: column; height: 100dvh; max-width: 480px; margin: 0 auto; padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
 #page:has(.terminal) { max-width: none; }
+/* A phone that keeps its clock in a strip on the right (iPhone Duo, closed): the text stays clear of
+   the strip, and the controls at the bottom, below the clock, use the whole width. */
+@media (max-width: 560px) {
+  :is(.actions, .session-foot, .tabs) { margin-right: min(0px, env(safe-area-inset-left) - env(safe-area-inset-right)); }
+}
 .brand { padding: var(--space-4) var(--space-5) 0; color: var(--color-text-strong); font-weight: 700; }
 .message { display: flex; flex: 1; flex-direction: column; gap: var(--space-4); justify-content: safe center; overflow-y: auto; padding: var(--space-6); }
 .mark { display: grid; flex: none; place-items: center; width: 52px; height: 52px; border-radius: var(--radius-lg); background: var(--color-accent-soft); color: var(--color-state-active); font-size: 24px; font-weight: 700; }
+.mark svg { width: 28px; height: 28px; }
 .mark.warn { background: var(--color-warning-soft); color: var(--color-warning); }
 .mark.run { animation: breathe var(--motion-pulse) ease-in-out infinite alternate; }
 @keyframes breathe { to { opacity: 0.45; } }
