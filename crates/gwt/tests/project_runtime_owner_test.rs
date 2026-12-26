@@ -1098,7 +1098,17 @@ fn a_hosted_agent_that_cannot_report_to_the_next_owner_is_ended() {
         fixture.child.0.kill().unwrap();
         fixture.child.0.wait().unwrap();
         let address = agent.pane_url.strip_prefix("ws://").unwrap();
-        let _taken = std::net::TcpListener::bind(address.split('/').next().unwrap()).unwrap();
+        // Any other process on this machine can be given the port of the ended
+        // owner for a moment.
+        let _taken = loop {
+            match std::net::TcpListener::bind(address.split('/').next().unwrap()) {
+                Ok(listener) => break listener,
+                Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+                    fixture.wait("the port of the ended owner").await;
+                }
+                Err(error) => panic!("{error}"),
+            }
+        };
         fixture.restart(None);
         while gwt::process::is_process_alive(agent.child_pid) || fixture.seats() > 0 {
             fixture.wait("the end of an unreachable agent").await;
