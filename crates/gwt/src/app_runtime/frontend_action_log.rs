@@ -696,8 +696,13 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         } => FrontendUserActionLog::new("test_agent_backend_connection", "agent_backends")
             .agent(agent.as_str())
             .target(sanitize_ui_action_url(base_url)),
-        FrontendEvent::StartMigration { tab_id } => {
-            FrontendUserActionLog::new("start_migration", "migration").target(tab_id)
+        FrontendEvent::StartMigration { tab_id, recover } => {
+            let action = match recover {
+                None => "start_migration",
+                Some(gwt::LayoutRecovery::Restore) => "restore_migration",
+                Some(gwt::LayoutRecovery::Keep) => "keep_migration",
+            };
+            FrontendUserActionLog::new(action, "migration").target(tab_id)
         }
         FrontendEvent::SkipMigration { tab_id } => {
             FrontendUserActionLog::new("skip_migration", "migration").target(tab_id)
@@ -969,11 +974,6 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
             FrontendUserActionLog::new("add_task", "issue_monitor")
                 .mode(if *queue { "queue" } else { "register" })
                 .count(task.title.len())
-        }
-        FrontendEvent::QuickRegisterIssue { title, launch, .. } => {
-            FrontendUserActionLog::new("quick_register_issue", "issue_monitor")
-                .mode(if *launch { "launch" } else { "register" })
-                .count(title.len())
         }
         FrontendEvent::SchedulerLaunchNow { issue_number, .. } => {
             FrontendUserActionLog::new("issue_monitor_launch_now", "issue_monitor")

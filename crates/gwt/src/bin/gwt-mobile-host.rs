@@ -8,6 +8,7 @@ use std::{
 };
 
 fn main() -> ExitCode {
+    gwt::end_on_panic();
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
         println!(

@@ -1,12 +1,12 @@
 use std::any::Any;
 use std::collections::{BTreeMap, VecDeque};
-use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::errand::Sender;
 use crate::host::Shared;
+use crate::panic::take_in;
 use crate::reply::Slip;
 use crate::work::{EndOf, Request, TagOf};
 use crate::{Decider, End, Errand, Event, Keeper, Note, Notice, Outbox, Outcome, Reply, What};
@@ -482,7 +482,7 @@ impl<D: Decider> Inner<D> {
             let mut out = Outbox::new();
             let decided = decider
                 .as_mut()
-                .map(|decider| catch_unwind(AssertUnwindSafe(|| decider.decide(event, &mut out))));
+                .map(|decider| take_in(|| decider.decide(event, &mut out)));
             if let Some(Err(panic)) = decided {
                 self.start_over(generation, What::Panicked(panic_text(panic)));
                 return;
@@ -577,10 +577,10 @@ impl<D: Decider> Inner<D> {
                 Loaded(std::result::Result<D, String>),
                 Ran(D::Done),
             }
-            let result = catch_unwind(AssertUnwindSafe(|| match task {
+            let result = take_in(|| match task {
                 Task::Load => Result::Loaded(keeper.load()),
                 Task::Run(job) => Result::<D>::Ran(keeper.run(job)),
-            }));
+            });
 
             let mut state = self.lock();
             state.storing = None;
@@ -715,7 +715,7 @@ impl<D: Decider> Sender for Inner<D> {
         self.shared.look_at(give_up_at);
 
         let errand = request.errand;
-        let ran = catch_unwind(AssertUnwindSafe(|| errand.run(until)));
+        let ran = take_in(|| errand.run(until));
 
         let mut state = self.lock();
         if state.errands.remove(&id).is_none() {

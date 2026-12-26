@@ -12,6 +12,7 @@ use std::{
 
 use gwt_core::config::BareProjectConfig;
 use gwt_core::migration::backup::{self, BackupSnapshot};
+use gwt_core::migration::journal::{self, JournalStage};
 use gwt_core::migration::rollback;
 use gwt_core::migration::types::{
     MigrationError, MigrationOptions, MigrationOutcome, MigrationPhase, RecoveryState,
@@ -52,6 +53,14 @@ pub fn execute_migration(
     // later-phase failure can restore the original refspec on rollback.
     snapshot.pre_normalize_fetch_refspec = read_origin_fetch_refspec(&project_root.join(".git"));
 
+    // From here on the project is not whole. The note comes first, so that a
+    // run gwt does not live to finish can be undone (FR-065).
+    journal::record(&snapshot, JournalStage::Changing).map_err(|e| MigrationError {
+        phase: MigrationPhase::Backup,
+        message: e.to_string(),
+        recovery: RecoveryState::Untouched,
+    })?;
+
     let outcome = run_post_backup(
         project_root,
         &options,
@@ -62,6 +71,9 @@ pub fn execute_migration(
 
     match outcome {
         Ok(out) => {
+            if let Err(error) = journal::record(&snapshot, JournalStage::Done) {
+                tracing::warn!(target: "gwt::migration", %error, "the finished change was not written down");
+            }
             if !options.keep_backup_on_success {
                 let _ = backup::discard(snapshot);
             }
@@ -73,6 +85,10 @@ pub fn execute_migration(
             // reflects whether the rollback succeeded.
             let recovered = rollback::rollback_migration(&snapshot).is_ok();
             let recovery = if recovered {
+                // The project is whole again, so the next try starts afresh.
+                if let Err(error) = backup::discard(snapshot) {
+                    tracing::warn!(target: "gwt::migration", %error, "the used backup could not be removed");
+                }
                 RecoveryState::RolledBack
             } else {
                 RecoveryState::Partial
@@ -174,11 +190,10 @@ fn run_post_backup(
     let main_exclusions =
         main_worktree_top_level_exclusions(project_root, &bare_target, &worktrees);
     let mut migrated_worktrees = Vec::with_capacity(worktrees.len());
-    for worktree in &worktrees {
+    for (index, worktree) in worktrees.iter().enumerate() {
         let target = worktree_target_path(project_root, &worktree.branch);
         let evacuation_root = snapshot
-            .backup_dir
-            .join("evacuation")
+            .evacuation_dir()
             .join(sanitize_branch_for_path(&worktree.branch));
 
         if let Err(e) = fs::create_dir_all(&evacuation_root) {
@@ -214,6 +229,11 @@ fn run_post_backup(
             }
         }
 
+        progress(
+            MigrationPhase::Worktrees,
+            u8::try_from((2 * index + 1) * 100 / (2 * worktrees.len())).unwrap_or(100),
+        );
+
         git_migration::add_worktree_no_checkout(&bare_repo_path, &target, &worktree.branch)
             .map_err(|e| MigrationError {
                 phase: MigrationPhase::Worktrees,
@@ -238,7 +258,7 @@ fn run_post_backup(
         migrated_worktrees.push(target);
     }
 
-    let _ = fs::remove_dir_all(snapshot.backup_dir.join("evacuation"));
+    let _ = fs::remove_dir_all(snapshot.evacuation_dir());
 
     progress(MigrationPhase::Submodules, 0);
     for worktree in &migrated_worktrees {
@@ -259,6 +279,7 @@ fn run_post_backup(
         })?;
     }
 
+    progress(MigrationPhase::Cleanup, 50);
     let cfg = BareProjectConfig {
         bare_repo_name,
         remote_url: origin_url,
@@ -444,16 +465,15 @@ fn read_origin_fetch_refspec(dot_git: &Path) -> Option<String> {
 }
 
 /// Move every top-level entry of `src` into `dst`, except `.git`, the
-/// migration backup, and caller-provided top-level exclusions such as the bare
+/// folders gwt keeps for the change, and caller-provided top-level exclusions such as the bare
 /// repo and linked worktree parent directories.
 fn move_top_level_into(src: &Path, dst: &Path, extra_exclusions: &[String]) -> std::io::Result<()> {
-    const ALWAYS_EXCLUDED: &[&str] = &[".git", ".gwt-migration-backup"];
     fs::create_dir_all(dst)?;
     for entry in fs::read_dir(src)? {
         let entry = entry?;
         let name = entry.file_name();
         let name_str = name.to_string_lossy();
-        if ALWAYS_EXCLUDED.iter().any(|e| **e == *name_str) {
+        if name == ".git" || backup::is_own_entry(&name) {
             continue;
         }
         if extra_exclusions

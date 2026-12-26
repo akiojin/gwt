@@ -93,14 +93,15 @@ const SCHEDULER_PREFS_BUDGET: gwt_core::deadline_budget::DeadlineBudget =
         Duration::from_millis(250),
     );
 const SCHEDULER_STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
-/// What one startup authority retry may spend (Issue #7483).
+/// What the startup lease and one startup authority retry may spend
+/// (Issue #7483).
 ///
-/// The first attempt runs before the endpoint binds and keeps the short prefs
-/// budget. A retry runs off the async worker, so it can wait out the other
-/// daemons a GUI start launches at the same moment: they all serialize on the
-/// shared Agent registry lock, and an attempt that gives up mid-way only
-/// spends that lock without leaving progress behind. The startup-wide timeout
-/// above still bounds every attempt.
+/// The first authority attempt runs before the endpoint binds and keeps the
+/// short prefs budget. A retry runs off the async worker, so it can wait out
+/// the other daemons a GUI start launches at the same moment: they all
+/// serialize on the shared Agent registry lock, and an attempt that gives up
+/// mid-way only spends that lock without leaving progress behind. The
+/// startup-wide timeout above still bounds every attempt.
 const SCHEDULER_STARTUP_ATTEMPT_BUDGET: gwt_core::deadline_budget::DeadlineBudget =
     gwt_core::deadline_budget::DeadlineBudget::new(
         "ISSUE_MONITOR_STARTUP_ATTEMPT",
@@ -1347,11 +1348,16 @@ fn periodic_scan_guard_keeps_late_cleanup_but_skips_idle_unknown_disk_state() {
     assert!(!scheduler_needs_periodic_scan(&monitor, &prefs_path));
 }
 
+/// Reserve the project for this daemon before it binds.
+///
+/// The store lock is only ever held for one short transaction, so a start
+/// waits it out. A daemon that already owns the project holds the lifetime
+/// lock instead, and that one is refused at once.
 fn acquire_daemon_startup_lease(
     scope: &RuntimeScope,
 ) -> Result<crate::SchedulerAuthorityLease, SpecOpsError> {
     let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
-        gwt_core::operation_deadline::now() + scheduler_prefs_timeout(),
+        gwt_core::operation_deadline::now() + SCHEDULER_STARTUP_ATTEMPT_BUDGET.resolve(),
     );
     crate::scheduler::acquire_scheduler_daemon_lease(&crate::scheduler_prefs_path_for_repo_path(
         &scope.project_root,
@@ -4789,13 +4795,23 @@ fn try_apply_scheduler_control(
         return Some(false);
     }
     match control {
-        SchedulerControl::ProjectDrain => monitor.begin_project_drain().map(|_| true),
-        SchedulerControl::Enabled(enabled) => monitor
-            .set_enabled_with_effect_revocation(enabled)
-            .map(|_| true),
-        SchedulerControl::AutonomousMode(enabled) => monitor
-            .set_autonomous_mode_with_effect_revocation(enabled)
-            .map(|_| true),
+        // These three come from a person's press on the screen; every other
+        // caller sends `ConfigSet`.
+        SchedulerControl::ProjectDrain => {
+            monitor.begin_project_drain()?;
+            monitor.note_person_switch(Some(false), None, now);
+            Some(true)
+        }
+        SchedulerControl::Enabled(enabled) => {
+            monitor.set_enabled_with_effect_revocation(enabled)?;
+            monitor.note_person_switch(Some(enabled), None, now);
+            Some(true)
+        }
+        SchedulerControl::AutonomousMode(enabled) => {
+            monitor.set_autonomous_mode_with_effect_revocation(enabled)?;
+            monitor.note_person_switch(None, Some(enabled), now);
+            Some(true)
+        }
         SchedulerControl::ConfigSet {
             expected_config_token: _,
             enabled,
@@ -5933,9 +5949,21 @@ fn try_apply_accepted_scheduler_control_with_disk_migration_observed(
             }
             if let SchedulerControl::ConfigSet {
                 expected_config_token,
+                enabled,
+                autonomous_mode,
                 ..
             } = &accepted.control
             {
+                // The caller checked this too; a person may have stopped the
+                // project since then.
+                if disk
+                    .person_stops
+                    .refusal(*enabled, *autonomous_mode)
+                    .is_some()
+                {
+                    rejected = Some(SchedulerControlCommit::Rejected);
+                    return Ok(());
+                }
                 if !crate::scheduler::machine_managed_monitor_prefs(prefs_path) {
                     if let Err(error) = crate::scheduler::check_expected_scheduler_config_token(
                         disk,
@@ -6991,6 +7019,7 @@ fn project_autonomy_drain_control_keeps_started_work_across_retries() {
     assert_eq!(first.targets[0].issue_number, 42);
     assert_eq!(first.unbound_issues, vec![43]);
     assert!(!monitor.prefs().enabled);
+    assert!(monitor.prefs().person_stops.project.is_some());
     assert_eq!(apply(&mut monitor), first);
     monitor.set_enabled_with_effect_revocation(true).unwrap();
     assert!(monitor.project_drain().is_none());
@@ -9685,6 +9714,23 @@ fn log_claim_project_policy_holds(monitor: &crate::SchedulerState) {
     let Some(root) = monitor.wait_project_root() else {
         return;
     };
+    // The policy is read from the project's files, so before the lock that all
+    // projects share.
+    let none_withheld = monitor.no_claim_is_withheld();
+    let holds: Vec<_> = monitor
+        .pending_effects()
+        .iter()
+        .filter_map(|effect| match effect.payload {
+            crate::SchedulerEffectPayload::AcquireClaim { issue_number, .. } => Some(issue_number),
+            _ => None,
+        })
+        .map(|issue_number| {
+            let hold = (!none_withheld)
+                .then(|| monitor.claim_project_policy_hold(issue_number))
+                .flatten();
+            (issue_number, hold)
+        })
+        .collect();
     let mut logged = LOGGED
         .get_or_init(Default::default)
         .lock()
@@ -9695,16 +9741,8 @@ fn log_claim_project_policy_holds(monitor: &crate::SchedulerState) {
                 matches!(effect.payload, crate::SchedulerEffectPayload::AcquireClaim { issue_number, .. } if issue_number == *issue)
             })
     });
-    let none_withheld = monitor.no_claim_is_withheld();
-    for effect in monitor.pending_effects() {
-        let crate::SchedulerEffectPayload::AcquireClaim { issue_number, .. } = effect.payload
-        else {
-            continue;
-        };
+    for (issue_number, hold) in holds {
         let key = (root.to_path_buf(), issue_number);
-        let hold = (!none_withheld)
-            .then(|| monitor.claim_project_policy_hold(issue_number))
-            .flatten();
         match hold {
             Some(reason) if logged.get(&key) != Some(&reason) => {
                 tracing::warn!(issue_number, %reason, "Issues claim withheld by Project execution policy");
@@ -26716,6 +26754,37 @@ exit 1
             .expect("failed descriptor publication releases the project lease");
     }
 
+    /// runtime-daemon AC-076: another gwtd that is briefly in the project
+    /// store delays a start; it does not make the start fail.
+    #[test]
+    fn project_daemon_start_waits_for_a_short_store_transaction() {
+        let temp = TempDir::new().expect("tempdir");
+        let _home = ScopedGwtHome::set(temp.path().join("home"));
+        let project = temp.path().join("project");
+        fs::create_dir_all(&project).expect("project");
+        let scope = RuntimeScope::from_project_root(&project, RuntimeTarget::Host).expect("scope");
+        let lock_path = crate::scheduler_prefs_path_for_repo_path(&project).with_extension("lock");
+        fs::create_dir_all(lock_path.parent().expect("store")).expect("store");
+        // The transaction outlives the prefs budget, whatever this host's speed.
+        let _start = gwt_core::deadline_budget::ScopedDeadlineBudget::pin(
+            &super::SCHEDULER_STARTUP_ATTEMPT_BUDGET,
+            HANG_GUARD,
+        );
+        let _prefs = gwt_core::deadline_budget::ScopedDeadlineBudget::pin(
+            &super::SCHEDULER_PREFS_BUDGET,
+            Duration::ZERO,
+        );
+        let transaction =
+            gwt_core::operation_deadline::NamedFileLock::acquire(&lock_path, "other gwtd")
+                .expect("transaction");
+        let other = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            transaction.unlock().expect("transaction ends");
+        });
+        let _lease = super::acquire_daemon_startup_lease(&scope).expect("the start waited");
+        other.join().expect("other gwtd");
+    }
+
     #[tokio::test]
     #[allow(clippy::await_holding_lock)]
     async fn project_daemon_start_refuses_overlap_before_binding() {
@@ -28921,6 +28990,65 @@ exit 1
         assert!(!persisted.autonomous_mode);
         assert_eq!(canonical.effect_authority_epoch(), 8);
         assert!(!canonical.autonomous_mode());
+    }
+
+    #[test]
+    fn a_persons_stop_refuses_every_start_but_a_persons_own() {
+        let _prefs_budget = pin_prefs_hang_guard();
+        let temp = TempDir::new().expect("tempdir");
+        let prefs_path = temp.path().join("issue-monitor.json");
+        let running = crate::SchedulerPrefs {
+            enabled: true,
+            autonomous_mode: true,
+            ..crate::SchedulerPrefs::default()
+        };
+        crate::save_scheduler_prefs(&prefs_path, &running).expect("save prefs");
+        let mut monitor =
+            test_monitor_with_prefs(crate::SchedulerConfig::default(), running.clone());
+        let config = |enabled, autonomous_mode| SchedulerControl::ConfigSet {
+            expected_config_token: None,
+            enabled,
+            autonomous_mode,
+            max_active_agents: None,
+            max_active_auto: false,
+            auto_close_merged_issues: None,
+            launch_agent: None,
+            update_drain: None,
+        };
+        let mut send = |control| {
+            let answer = super::try_apply_scheduler_control_with_disk_migration(
+                &prefs_path,
+                &mut monitor,
+                control,
+            );
+            let saved = crate::load_scheduler_prefs(&prefs_path).expect("reload prefs");
+            assert_eq!(monitor.prefs().person_stops, saved.person_stops);
+            (
+                matches!(answer, super::SchedulerControlCommit::Committed { .. }),
+                saved.enabled,
+                saved.autonomous_mode,
+            )
+        };
+
+        // What the PM turned off, it may turn on again.
+        assert_eq!(send(config(Some(false), None)), (true, false, true));
+        assert_eq!(send(config(Some(true), None)), (true, true, true));
+
+        assert_eq!(send(SchedulerControl::ProjectDrain), (true, false, true));
+        assert_eq!(send(config(Some(true), None)), (false, false, true));
+        assert_eq!(send(SchedulerControl::Enabled(true)), (true, true, true));
+
+        assert_eq!(
+            send(SchedulerControl::AutonomousMode(false)),
+            (true, true, false)
+        );
+        assert_eq!(send(config(None, Some(true))), (false, true, false));
+        assert_eq!(
+            send(SchedulerControl::AutonomousMode(true)),
+            (true, true, true)
+        );
+        assert_eq!(send(config(Some(false), None)), (true, false, true));
+        assert_eq!(send(config(Some(true), None)), (true, true, true));
     }
 
     #[test]

@@ -29,6 +29,7 @@ fn run_seat_host() -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    gwt::end_on_panic();
     // Issue #8121: one command reads the Work list several times; decode it once.
     gwt_core::workspace_projection::enable_work_items_shared_reads();
     let argv: Vec<String> = std::env::args().collect();

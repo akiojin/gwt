@@ -1634,22 +1634,32 @@ impl BuildArtifactGuard {
                 ),
             ));
         }
-        let file = fs::OpenOptions::new()
+        let caller = std::panic::Location::caller();
+        let holder = |file: Option<&fs::File>| {
+            format!("pid {} {file:?}; acquired at {caller}", std::process::id())
+        };
+        claims.insert(lock_path.clone(), holder(None));
+        // Never hold this registry mutex while waiting on the disk or on a
+        // kernel lock: unrelated targets must remain independent (Issue #5106
+        // AC-4, Issue #9051).
+        drop(claims);
+        let opened = fs::OpenOptions::new()
             .create(true)
             .truncate(false)
             .read(true)
             .write(true)
-            .open(&lock_path)?;
-        claims.insert(
-            lock_path.clone(),
-            format!(
-                "pid {} {file:?}; acquired at {}",
-                std::process::id(),
-                std::panic::Location::caller()
-            ),
-        );
-        // Never hold this registry mutex while waiting on a kernel lock:
-        // unrelated targets must remain independent (Issue #5106 AC-4).
+            .open(&lock_path);
+        let mut claims = artifact_claims()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let file = match opened {
+            Ok(file) => file,
+            Err(error) => {
+                claims.remove(&lock_path);
+                return Err(error);
+            }
+        };
+        claims.insert(lock_path.clone(), holder(Some(&file)));
         Ok(Self {
             file,
             lock_path,
