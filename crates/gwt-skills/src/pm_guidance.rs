@@ -3010,13 +3010,14 @@ They work only from the registered PM session. Read `status` in the reply:
   for the user in their language:
   `pm.theme.delete {number}`, `pm.loop_interval.set {loop_interval_secs}`,
   `project.clone {url, parent_path}`, `project.environment_set.set {name}`,
+  `project.mark.set {mark}`,
   `agent.tool.maintain {agent_id, action}`,
   `agent.tool.auto_update.set {enabled}`, `agent.custom.delete {agent_id}`,
   `agent.backend.delete {agent, id}`,
   `settings.agent_resource.set {agent_resource}`,
   `settings.board_provider.set {board_provider}`,
   `settings.autostart.set {enabled}`, `usage.claude_account.set {enabled}`,
-  `settings.machine.set {terminal_shell?, projects_folder?,
+  `settings.machine.set {terminal_shell?, projects_folder?, open_screen?,
   measurement_enabled?, measurement_retention_days?}`, `settings.notifications.set {settings}`,
   `update.download {version}`, `update.apply_when_idle {version}`.
   - The first call changes nothing, puts a card in Decide and returns

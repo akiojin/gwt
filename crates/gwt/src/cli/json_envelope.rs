@@ -1512,6 +1512,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         | "project.clone"
         | "project.environment_set.read"
         | "project.environment_set.set"
+        | "project.mark.set"
         | "repository.labels"
         | "repository.search"
         | "settings.agent_resource.set"

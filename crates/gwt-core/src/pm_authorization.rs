@@ -59,6 +59,7 @@ pub const HOST_OPERATIONS: &[(&str, bool)] = &[
     ("pm.theme.delete", true),
     ("project.clone", true),
     ("project.environment_set.set", true),
+    ("project.mark.set", true),
     ("settings.agent_resource.set", true),
     ("settings.autostart.set", true),
     ("settings.board_provider.set", true),

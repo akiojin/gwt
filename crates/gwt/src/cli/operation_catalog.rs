@@ -314,6 +314,7 @@ pub const OPERATIONS: &[Operation] = &[
     op("project.clone", &[], Change, Machine, &["url", "parent_path"]),
     op("project.environment_set.read", &[], Read, Project, &[]),
     op("project.environment_set.set", &[], Change, Project, &["name"]),
+    op("project.mark.set", &[], Change, Project, &["mark"]),
     op("project.execution.choose", &[], Change, Project, &["choice", "expected_generation", "expected_revision", "operation_id"]),
     op("project.execution.status", &[], Read, Project, &[]),
     op("project.open", &[], Change, Machine, &["path"]),

@@ -203,6 +203,16 @@ pub const TABLE: &[HostOperation] = &[
         snapshot: Some("project.environment_set.read"),
         effect: "Changes which saved environment variables, keys included, the project's next agents receive.",
     },
+    HostOperation {
+        name: "project.mark.set",
+        event: "SetProjectMark",
+        access: Access::Confirm,
+        reach: Reach::Project,
+        params: &["mark"],
+        replies: &["project_mark"],
+        snapshot: None,
+        effect: "Changes the mark of this project in the navigation, or goes back to the one from its name.",
+    },
     read(
         "repository.labels",
         "GetRepositoryLabels",
@@ -643,6 +653,9 @@ pub fn validate(operation: &HostOperation, params: &Value) -> Result<(), String>
         "project.environment_set.set" if !params.contains_key("name") => {
             return Err("name is required; null clears the project's assignment".into())
         }
+        "project.mark.set" if !params.contains_key("mark") => {
+            return Err("mark is required; null goes back to the automatic mark".into())
+        }
         "pm.loop_interval.set" => {
             let minimum = crate::pm_registry::PM_LOOP_INTERVAL_MIN_SECS;
             if params
@@ -1039,6 +1052,7 @@ mod tests {
                 json!({"url":"https://github.com/example/repo.git","parent_path":std::env::temp_dir()})
             }
             "project.environment_set.set" => json!({"name":"work"}),
+            "project.mark.set" => json!({"mark":"GW"}),
             "repository.search" => json!({"query":"example"}),
             "settings.agent_resource.set" => json!({"agent_resource":{
                 "enabled":true,"preset":"custom","priority":"idle","build_jobs":2}}),
@@ -1149,6 +1163,7 @@ mod tests {
             ("pm.loop_interval.set", json!({"loop_interval_secs":1})),
             ("pm.theme.delete", json!({"number":0})),
             ("project.environment_set.set", json!({})),
+            ("project.mark.set", json!({})),
             (
                 "settings.notifications.set",
                 json!({"settings":{"report":false}}),
