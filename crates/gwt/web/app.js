@@ -49,7 +49,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       import { createAppChrome } from "/app-chrome.js";
       import { createProjectChat } from "/project-chat.js";
       import { createTaskScreen } from "/task-screen.js";
-      import { renderProjectExecutionEnvironments } from "/project-execution-environments.js";
+      import { accountsWaiting, renderProjectExecutionEnvironments } from "/project-execution-environments.js";
       import { createTerminalAttachments } from "/terminal-attachments.js";
       import { createProjectIndexSearchSurface } from "/project-index-search-surface.js";
       import { createWorkspaceResumePickerController } from "/workspace-resume-picker-modal.js";
@@ -85,12 +85,13 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
 
       import { createTerminalWheelScrollController } from "/terminal-wheel-scroll.js";
       // SPEC-3038 US-3: Close Guard confirm modal renderer.
-      import { createSettingsSurface } from "/settings-surface.js";
+      import { createSettingsSurface, settingsScreen } from "/settings-surface.js";
       // SPEC-3064 Phase 3 (E5): the launch wizard lives in
       // /launch-wizard-surface.js; React draws it.
       import { createLaunchWizardSurface } from "/launch-wizard-surface.js";
       // SPEC-3431 FR-026 / FR-132: one shared PM settings controller feeds
       // every Settings window and owns both navigation entry points.
+      import { createPmOverview, createStandingInstructions } from "/pm-overview.js";
       import { createPmSettingsPanel } from "/pm-settings-panel.js";
       import { createProjectAutonomyControl, projectAutonomyOperation } from "/project-autonomy.js";
       import { createPhoneConnection } from "/phone-connection.js";
@@ -103,6 +104,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       import { createNotificationSettings } from "/notification-settings.js";
       import { createProjectsFolder } from "/projects-folder.js";
       import { createProjectHooks } from "/project-hooks.js";
+      import { createProjectMemory } from "/project-memory.js";
       // Branch cleanup state, shared by the Branches and Issue surfaces; React
       // draws its dialog.
       import { createBranchesCleanupSurface } from "/branches-cleanup-surface.js";
@@ -218,7 +220,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         themeManager: __op.themeManager,
         hotkey: __op.hotkey,
         applyTelemetryCounts: (counts) => statusStrip.applyTelemetryCounts(counts),
-        applyIssueMonitorStatus: (status) => applyKnowledgeIssueMonitorStatus(status),
+        applySchedulerStatus: (status) => applyKnowledgeSchedulerStatus(status),
         applyRuntimeHealth: (snapshot) => runtimeHealthModel.update(() => snapshot || {}),
       };
 
@@ -255,8 +257,10 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           notifications: () => notificationCenter.toggle(),
           environments: () => openExecutionEnvironments(),
           bug: () => bugReport.open(),
-          ...Object.fromEntries(["chat", "needs", "issues", "branches", "settings", "updates"]
+          ...Object.fromEntries(["chat", "needs", "issues", "branches", "updates"]
             .map(surface => [surface, () => openSurface(surface)])),
+          settings: () => openSettingsScreen("machine"),
+          "project-settings": () => openSettingsScreen("project"),
           specs: () => { projectSpecs.forgetIssue(); openSurface("specs"); },
           history: () => openSurface("agents"),
           ...Object.fromEntries(["index", "logs", "profile"].map(preset => [preset, () => focusOrSpawnPreset(preset)])),
@@ -854,6 +858,10 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           projectSpecs.openSpec(id);
           openSurface("specs");
         },
+        openMemory: words => {
+          projectMemory.show(words);
+          openToolSettings("issues");
+        },
         showFile: (target) => {
           repositoryScreen.showFile(target);
           openSurface("branches");
@@ -970,7 +978,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         // Never replay an unacknowledged write after reconnect.
         if (["add_pool_account", "sign_in_pool_account", "save_copilot_account", "move_pool_account", "use_pool_account", "delete_pool_account",
               "resume_next_pool_account", "pool_account_login_input", "close_pool_account_login"].includes(message.kind) ||
-            ["confirm_close_project", "cancel_close_project", "preview_close_project", "project_view_ready", "restart_wedged_owner", "cancel_pm_request_task", "reopen_pm_request_task", "answer_decision", "defer_decision", "delete_theme", "edit_issue_subtask", "github_apps", "continue_session", "load_session_history", "load_session_work", "load_task_notes"].includes(message.kind) ||
+            ["confirm_close_project", "cancel_close_project", "preview_close_project", "project_view_ready", "restart_wedged_owner", "cancel_pm_request_task", "reopen_pm_request_task", "answer_decision", "defer_decision", "delete_theme", "edit_issue_subtask", "github_apps", "continue_session", "load_session_history", "load_session_work", "load_task_notes", "project_memory"].includes(message.kind) ||
             message.kind === "repair_pm_registration" || message.kind === "bug_report" || message.kind === "developer_mode" || message.kind === "team" || message.kind === "own_machines" || (message.kind === "set_project_autonomy" && message.force_stop) ||
             (message.kind === "agent_switch" && message.action.kind !== "read") ||
             (message.kind === "agent_roster" && message.action.kind !== "read") || message.kind === "set_pm_launch_profile" || message.kind === "set_agent_execution_environments" ||
@@ -1166,6 +1174,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         if (connected) executionEnvironments.refreshVisibleAccounts();
         if (connected) projectsFolder.connected();
         if (connected) projectHooks.connected();
+        if (connected) projectMemory.connected();
         if (connected) requestDecisionCounts();
         if (connected) taskScreen?.connected();
         // SPEC #3170 AS-17.2: disconnect invalidates every silent semantic
@@ -1993,6 +2002,12 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         }
       }
 
+      // The settings of this computer and those of the project share one window.
+      function openSettingsScreen(screen) {
+        chooseSettingsScreen(screen);
+        openSurface("settings");
+      }
+
       // Every window entry point selects the rail host. Saved geometry is ignored.
       function frameWindow(windowId, { notifyFocus = true, terminal = false } = {}) {
         const data = workspaceWindowById(windowId);
@@ -2703,6 +2718,10 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           return null;
         },
       });
+      // tools-and-accounts FR-033: the accounts chosen for this project.
+      const tellChosenAccounts = () => chatNotices.setAccounts(accountsWaiting(executionEnvironmentsModel.read().view, usageModel.read()));
+      executionEnvironmentsModel.subscribe(state => state.view, tellChosenAccounts);
+      usageModel.subscribe(state => state, tellChosenAccounts);
 
       function activeWorkFocusableAgents(work) {
         const agents = Array.isArray(work?.agents) ? work.agents : [];
@@ -2856,21 +2875,25 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       }
 
       // Rail selection follows the active layout pane.
-      function selectSurface(surface, preset) {
+      function selectSurface(surface, { id, preset } = {}) {
+        if (preset === "settings" && surface === "settings" && settingsScreen(settingsNavigationModel.read()[id]) === "project") {
+          appChrome.setActiveSurface("project-settings");
+          return;
+        }
         // Search, Logs and Env vars are screens of their own, not the surface that hosts them.
         appChrome.setActiveSurface(["index", "logs", "profile"].includes(preset) ? preset : surface === "agents" ? "project-agents" : surface);
       }
 
       function syncSurfaceRail() {
         if (splitSurfaces) {
-          selectSurface(splitSurfaces.activeSurface(), workspaceWindowById(splitSurfaces.activeWindowId())?.preset);
+          selectSurface(splitSurfaces.activeSurface(), workspaceWindowById(splitSurfaces.activeWindowId()) || {});
           return;
         }
         const focusedWindow = focusedId
           ? (activeWorkspace().windows || []).find((windowData) => windowData.id === focusedId)
           : null;
         const focused = windowWithSettingsSection(focusedWindow);
-        selectSurface(surfaceForWindow(focused), focused?.preset);
+        selectSurface(surfaceForWindow(focused), focused || {});
       }
 
       document.addEventListener("settings:section-changed", event => {
@@ -3576,7 +3599,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // sites, wired through this factory.
       const {
         issueContextForNumber,
-        issueMonitorModel,
+        schedulerModel,
         ensureKnowledgeBridgeState,
         clearKnowledgeBridgeState,
         knowledgeBridgeStateMap,
@@ -3591,15 +3614,15 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         renderAllKnowledgeBridgeWindows,
         mountKnowledgeWindow,
         applyKnowledgeReceiveEvent,
-        applyIssueMonitorQueueResult,
+        applySchedulerQueueResult,
         applyKnowledgeCacheRevision,
-        applyIssueMonitorStatus: applyKnowledgeIssueMonitorStatus,
+        applySchedulerStatus: applyKnowledgeSchedulerStatus,
         applyIssueRegistrationResult,
         applyRepositoryLabels,
-        applyIssueMonitorInbox: applyKnowledgeIssueMonitorInbox,
+        applySchedulerInbox: applyKnowledgeSchedulerInbox,
         applyPmDecisions,
         applyPmReviewAttention,
-        scheduleIssueMonitorProjectionRefresh,
+        scheduleSchedulerProjectionRefresh,
         handleKnowledgeTransportChange,
         refreshVisibleKnowledgeWindows,
       } = createKnowledgeKanbanSurface({
@@ -3686,8 +3709,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         formatTime: formatObservedTime,
         formatResume: formatClockTime,
       });
-      issueMonitorModel.subscribe(model => model.status, status =>
-        updateCtaController.handleIssueMonitorStatus(status));
+      schedulerModel.subscribe(model => model.status, status =>
+        updateCtaController.handleSchedulerStatus(status));
       windowCatalogModel.subscribe(model => model.catalog, () =>
         requestAnimationFrame(refreshVisibleKnowledgeWindows));
 
@@ -3814,6 +3837,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // window that is gone falls back to its issue.
       function openNotificationTarget(target) {
         if (target.type === "window" && workspaceWindowById(target.id)) frameWindow(target.id);
+        else if (target.type === "surface" && target.surface === "settings") openSettingsScreen("machine");
         else if (target.type === "surface") openSurface(target.surface);
         else if (target.number || target.issueNumber) {
           runIssueWindowHeaderAction("open-issue", { linked_issue_number: target.number || target.issueNumber });
@@ -3967,7 +3991,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
 
       // What the project stop/start of this page's own screens works on.
       function projectAutonomyProps() {
-        const { status, statusObserved } = issueMonitorModel.read();
+        const { status, statusObserved } = schedulerModel.read();
         return {
           projectTitle: activeProjectTab()?.title || "",
           onSetRunning: projectAutonomyOperation({ send: sendProjectAutonomy, onForceStopResult: showForceStopResult }),
@@ -4314,10 +4338,22 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       };
       const projectHooks = createProjectHooks({ send, projectRoot: () => activeProjectTab()?.project_root,
         confirm: message => window.confirm(message) });
+      const projectMemory = createProjectMemory({ send, projectRoot: () => activeProjectTab()?.project_root,
+        openTask: issue => openTask({ issue }) });
       const developerModeReplyModel = createUiStateStore(null);
       const developerMode = createDeveloperMode({ send, replies: developerModeReplyModel });
       const teamReplyModel = createUiStateStore(null);
       const teamSettings = createTeamSettings({ send, replies: teamReplyModel });
+      const pmOverviewReplyModel = createUiStateStore(null);
+      const pmOverview = createPmOverview({ send, replies: pmOverviewReplyModel, projectKey: routeProjectKey,
+        changes: listener => sideListEvents.subscribe(event => event, listener),
+        open: {
+          home: () => window.location.assign(HUB_URL_PATH),
+          chat: key => (key === routeProjectKey ? openSurface("chat") : window.location.assign(`${projectUrlPath(key)}?view=chat`)),
+          fix: key => window.location.assign(`${projectUrlPath(key)}?view=pm-settings`),
+        } });
+      const standingReplyModel = createUiStateStore(null);
+      const standingInstructions = createStandingInstructions({ send, replies: standingReplyModel });
       const ownComputersReplyModel = createUiStateStore(null);
       const ownComputers = createOwnComputers({ send, replies: ownComputersReplyModel });
 
@@ -4340,6 +4376,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         requestSupportedAgentRefresh,
         resyncSettings,
         renderSettingsWindow,
+        chooseSettingsScreen,
         disposeSettingsBody,
         supportedAgentsModel,
         supportedAgents,
@@ -4353,6 +4390,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         renderUsagePanel,
         mountPmSettings: host => { pmSettingsPanel.mount(host); return () => pmSettingsPanel.unmount(host); },
         projectHooks,
+        projectMemory,
         mountProjectsFolder: host => projectsFolder.mount(host, "settings"),
         renderProjectEnvironments: renderProjectExecutionEnvironments,
         mountEnvironmentSets: mountProfileWindow,
@@ -4363,8 +4401,11 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         getThemeManager: () => window.__operatorShell?.themeManager,
         projectEnvironmentSetsModel,
         projectAutonomyPmModel,
+        copyText: text => writeClipboardText(text),
         developerMode,
         teamSettings,
+        pmOverview,
+        standingInstructions,
         ownComputers,
         phoneConnection: createPhoneConnection({ window, project: () => activeProjectTab()?.project_key ?? null }),
         // Issue #8511: the project execution state lives with the project
@@ -4656,15 +4697,15 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // SPEC #5016 AC-HS1: the Issues model and the Work projection feed
       // the one derived operator summary; the strip, the tab title and the Works
       // heading read only that summary.
-      issueMonitorModel.subscribe(model => model.statusObserved ? model.status : null,
+      schedulerModel.subscribe(model => model.statusObserved ? model.status : null,
         status => pmSettingsPanel.applyMonitorStatus(status));
       pmSettingsPanel.subscribeProjectStatus(projectStatus => {
-        projectPageMetadata.applyMonitor(issueMonitorModel.read(), projectStatus);
+        projectPageMetadata.applyMonitor(schedulerModel.read(), projectStatus);
         pmLauncherModel.update(state => ({ ...state, paused: projectStatus.paused, projectStatus }));
         syncAppChromeProject();
       });
       // Count and attention updates can leave the operation status unchanged.
-      issueMonitorModel.subscribe(model => model, model => projectPageMetadata.applyMonitor(model));
+      schedulerModel.subscribe(model => model, model => projectPageMetadata.applyMonitor(model));
       activeWorkProjectionModel.subscribe(state => state?.projection?.attentionSummary?.summary ?? "",
         summary => projectPageMetadata.applyStuck(summary));
       statusStrip.watchSummary(projectAgentSummaryModel);
@@ -4720,8 +4761,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         showNoticeCard({ id: presentation.key, level: "error", title: presentation.title, message: presentation.message, timeoutMs: 0 });
       });
 
-      const issueMonitorNotificationModel = createUiStateStore(null);
-      issueMonitorNotificationModel.subscribe(event => event, event => {
+      const schedulerNotificationModel = createUiStateStore(null);
+      schedulerNotificationModel.subscribe(event => event, event => {
         if (!event) return;
         // Issue #3922: project pages only receive their own Issues notices; host notices stay unattributed.
         const project = event.host_notice ? null : activeProjectTab();
@@ -4780,7 +4821,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         const id = notificationCenter.record({ kind: "issue-monitor", category: event?.notice_category, ...notice, identity: monitorNoticeIdentity(event?.message) });
         announceMonitorNotice(id, notice);
       });
-      issueMonitorNotificationModel.subscribe(event => event, event => {
+      schedulerNotificationModel.subscribe(event => event, event => {
         if (event) applyIssueRegistrationResult(event);
       });
 
@@ -4998,6 +5039,12 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           case "decision_counts":
             decisionCountsModel.update(current => decisionCountsFrom(current, event));
             break;
+          case "pm_overview":
+            pmOverviewReplyModel.update(() => event);
+            break;
+          case "standing_instructions":
+            standingReplyModel.update(() => event);
+            break;
           case "pm_restart_rejected":
             pmRestartRejection.update(() => event);
             break;
@@ -5010,7 +5057,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             projectAutonomyPmModel.update(state => ({ ...state, paused: Boolean(event.paused) }));
             break;
           case "issue_monitor_status":
-            applyKnowledgeIssueMonitorStatus(event.status || {});
+            applyKnowledgeSchedulerStatus(event.status || {});
             applyIssueSettingsStatus(event.status || {}, activeProjectTab()?.project_root);
             // Issue #3906 AC-12: the update CTA shows the drain progress.
             break;
@@ -5049,17 +5096,17 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             executionEnvironmentsModel.update(state => ({ ...state, refusal: { message: event.message } }));
             break;
           case "issue_monitor_queue_result":
-            applyIssueMonitorQueueResult(event);
+            applySchedulerQueueResult(event);
             break;
           case "issue_monitor_inbox":
-            applyKnowledgeIssueMonitorInbox(event.items);
-            scheduleIssueMonitorProjectionRefresh();
+            applyKnowledgeSchedulerInbox(event.items);
+            scheduleSchedulerProjectionRefresh();
             break;
           case "issue_monitor_launch_failed":
-            scheduleIssueMonitorProjectionRefresh();
+            scheduleSchedulerProjectionRefresh();
             break;
           case "issue_monitor_toast":
-            issueMonitorNotificationModel.update(() => ({ ...event }));
+            schedulerNotificationModel.update(() => ({ ...event }));
             break;
           case "terminal_output":
             applyPmWindowReceiveEvent(event);
@@ -5311,6 +5358,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           case "hook_doctor":
             projectHooks.receive(event);
             break;
+          case "project_memory":
+            projectMemory.receive(event);
+            break;
           case "system_settings":
           case "system_settings_updated":
             applySystemSettingsEvent(event);
@@ -5489,7 +5539,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       });
       // A hidden page skips the read; the next tick after it shows again catches up.
       window.setInterval(requestDecisionCounts, DECISION_COUNTS_REFRESH_MS);
-      issueMonitorModel.subscribe(model => model.pmDecisionAttention.count, syncAppChromePm);
+      schedulerModel.subscribe(model => model.pmDecisionAttention.count, syncAppChromePm);
       let renderedRosterNames = null;
       rosterModel.subscribeFrame(state => JSON.stringify([state.revision === null, ...state.members.map(member =>
         [member.member_id, member.name, member.assignment?.session_id, member.pm_project_key])]), names => {
@@ -5647,10 +5697,10 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         document, send, project: routeProjectKey,
         read: () => ({
           projectKey: routeProjectKey, catalog: windowCatalogModel.read().catalog, activity: agentActivityModel.read(),
-          roster: rosterModel.read(), telemetry: worksTelemetryModel.read(), inbox: issueMonitorModel.read().inboxByIssue,
-          works: activeWorkProjectionModel.read()?.projection?.active_works, status: issueMonitorModel.read().status,
+          roster: rosterModel.read(), telemetry: worksTelemetryModel.read(), inbox: schedulerModel.read().inboxByIssue,
+          works: activeWorkProjectionModel.read()?.projection?.active_works, status: schedulerModel.read().status,
         }),
-        sources: [windowCatalogModel, agentActivityModel, rosterModel, worksTelemetryModel, issueMonitorModel, activeWorkProjectionModel],
+        sources: [windowCatalogModel, agentActivityModel, rosterModel, worksTelemetryModel, schedulerModel, activeWorkProjectionModel],
         openTerminal: openTaskTerminal,
         terminalActions,
         onStop: stopAgentWindow,
@@ -5755,10 +5805,12 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           else if (target === "index") focusOrSpawnPreset("index");
           else if (target === "notifications") notificationCenter.open();
           else if (target === "bug") bugReport.open();
+          else if (target === "settings") openSettingsScreen("machine");
+          else if (target === "project-settings") openSettingsScreen("project");
+          else if (target === "pm-settings") openToolSettings("pm");
           else if (target === "chat" && message) projectChat?.openMessage(message);
           else if (target === "needs" && decision) projectChat?.openDecision(decision);
-          else if (target !== "settings") openSurface(target);
-          else openSurface("settings");
+          else openSurface(target);
         }
       }
       // A session opened from Home or from another project's Agents names its

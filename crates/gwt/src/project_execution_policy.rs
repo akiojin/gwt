@@ -390,10 +390,9 @@ pub(crate) fn monitor_reservation_allowed(repo: &Path) -> bool {
 fn current_reservation(
     repo: &Path,
     issue: u64,
-    matches: impl FnOnce(&crate::IssueMonitorPrefs) -> bool,
+    matches: impl FnOnce(&crate::SchedulerPrefs) -> bool,
 ) -> bool {
-    let Ok(prefs) =
-        crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(repo))
+    let Ok(prefs) = crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(repo))
     else {
         return false;
     };
@@ -408,9 +407,8 @@ fn current_reservation(
 }
 
 /// Recheck the journal at both selection and submission, including after a retry.
-pub fn monitor_claim_permitted(repo: &Path, effect: &crate::PendingIssueMonitorEffect) -> bool {
-    let crate::IssueMonitorEffectPayload::AcquireClaim { issue_number, .. } = &effect.payload
-    else {
+pub fn monitor_claim_permitted(repo: &Path, effect: &crate::PendingSchedulerEffect) -> bool {
+    let crate::SchedulerEffectPayload::AcquireClaim { issue_number, .. } = &effect.payload else {
         return false;
     };
     admission(repo, &[format!("issue:{issue_number}")]).is_ok()
@@ -446,17 +444,17 @@ pub fn monitor_agent_permitted(
     let Some(feedback) = metadata.launch_feedback_context.as_ref() else {
         return false;
     };
-    let Some(issue) = feedback.issue_monitor_launch_binding_issue_number() else {
+    let Some(issue) = feedback.scheduler_launch_binding_issue_number() else {
         return false;
     };
     config.launch_route == gwt_agent::LaunchRoute::Autonomous
         && config.linked_issue_number == Some(issue)
         // Match the physical owner's project identity, including path aliases.
-        && feedback.issue_monitor_project_root.as_deref().is_some_and(|root| {
+        && feedback.scheduler_project_root.as_deref().is_some_and(|root| {
             gwt_core::paths::project_scope_hash(root) == gwt_core::paths::project_scope_hash(repo)
         })
         && feedback
-            .issue_monitor_delivery_id
+            .scheduler_delivery_id
             .as_deref()
             .is_some_and(|id| monitor_delivery_permitted(repo, issue, id))
 }
@@ -705,11 +703,11 @@ pub fn has_queued_continue_work(repo: &Path) -> bool {
     if policy.choice != Some(Choice::Continue) {
         return false;
     }
-    crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(repo))
+    crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(repo))
         .ok()
         .is_some_and(|prefs| {
             let monitor =
-                crate::IssueMonitorState::with_prefs(crate::IssueMonitorConfig::default(), prefs);
+                crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs);
             monitor
                 .local_terminal_queue_numbers()
                 .into_iter()

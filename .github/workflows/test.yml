@@ -1056,7 +1056,7 @@ jobs:
           node scripts/ci-windows-tests.mjs run-runtime gwt bin gwt scheduled_tick_drives_disabled_claim_cleanup_without_scanning -- --test-threads=1
           node scripts/ci-windows-tests.mjs run-runtime gwt bin gwt scheduled_tick_advances_autonomous_launch_without_an_external_daemon -- --test-threads=1
           node scripts/ci-windows-tests.mjs run-runtime gwt bin gwt app_runtime_local_driver_ -- --test-threads=1
-          node scripts/ci-windows-tests.mjs run-runtime gwt bin gwt app_runtime::tests::issue_monitor_claim_tests::app_runtime_full_issue_monitor_scan_migrates_legacy_git_failure_and_persists_marker -- --exact --test-threads=1
+          node scripts/ci-windows-tests.mjs run-runtime gwt bin gwt app_runtime::tests::scheduler_claim_tests::app_runtime_full_scheduler_scan_migrates_legacy_git_failure_and_persists_marker -- --exact --test-threads=1
         timeout-minutes: 15
       - name: Run Issues launch_now control-path contracts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -1065,9 +1065,9 @@ jobs:
           node scripts/ci-windows-tests.mjs run-runtime gwt bin gwt embedded_server::tests::authenticated_monitor_scan_routes_scope_guard_and_result_only_to_origin_socket -- --exact --test-threads=1
           node scripts/ci-windows-tests.mjs run-runtime gwt bin gwt authenticated_pm_scan_now_ -- --test-threads=1
           node scripts/ci-windows-tests.mjs run-runtime gwt bin gwt authenticated_scan_now_ -- --test-threads=1
-          node scripts/ci-windows-tests.mjs run-runtime gwt bin gwt app_runtime::tests::issue_monitor_handoff_tests::issue_3852_stop_close_requeue_launch_now_materializes_an_active_successor -- --exact --test-threads=1
-          node scripts/ci-windows-tests.mjs run-runtime gwt test coordination_tests issue_monitor_protocol_test::frontend_issue_monitor_events_use_snake_case_wire_shape -- --exact --test-threads=1
-          node scripts/ci-windows-tests.mjs run-runtime gwt test coordination_tests issue_monitor_protocol_test::agent_issue_monitor_scan_ -- --test-threads=1
+          node scripts/ci-windows-tests.mjs run-runtime gwt bin gwt app_runtime::tests::scheduler_handoff_tests::issue_3852_stop_close_requeue_launch_now_materializes_an_active_successor -- --exact --test-threads=1
+          node scripts/ci-windows-tests.mjs run-runtime gwt test coordination_tests scheduler_protocol_test::frontend_scheduler_events_use_snake_case_wire_shape -- --exact --test-threads=1
+          node scripts/ci-windows-tests.mjs run-runtime gwt test coordination_tests scheduler_protocol_test::agent_scheduler_scan_ -- --test-threads=1
         timeout-minutes: 15
       - name: Run agent process resolver caller contracts
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -1254,7 +1254,7 @@ jobs:
           node scripts/ci-windows-tests.mjs run-lib gwt lib gwt cli::issue::tests::windows_launch_now_ -- --test-threads=1
           node scripts/ci-windows-tests.mjs run-lib gwt lib gwt cli::issue::tests::immediate_scan_delivery_never_claims_an_unacknowledged_schedule -- --exact --test-threads=1
           node scripts/ci-windows-tests.mjs run-lib gwt lib gwt cli::pane::tests::pane_websocket_request_carries_the_agent_capability_in_authorization -- --exact --test-threads=1
-          node scripts/ci-windows-tests.mjs run-lib gwt lib gwt cli::pane::tests::issue_monitor_scan_client_ -- --test-threads=1
+          node scripts/ci-windows-tests.mjs run-lib gwt lib gwt cli::pane::tests::scheduler_scan_client_ -- --test-threads=1
         timeout-minutes: 15
       # Issue #7451: shared admission never treats an unknown or expired
       # observation of live workers as a free slot.
@@ -1309,8 +1309,8 @@ jobs:
         shell: bash
         run: |
           node scripts/ci-windows-tests.mjs run-lib gwt lib gwt cli::issue::tests::monitor_wait_ -- --test-threads=1
-          node scripts/ci-windows-tests.mjs run-lib gwt lib gwt issue_monitor::tests::wait_declaration_ -- --test-threads=1
-          node scripts/ci-windows-tests.mjs run-lib gwt lib gwt issue_monitor::tests::agent_status_projects_the_wait_declaration -- --exact --test-threads=1
+          node scripts/ci-windows-tests.mjs run-lib gwt lib gwt scheduler::tests::wait_declaration_ -- --test-threads=1
+          node scripts/ci-windows-tests.mjs run-lib gwt lib gwt scheduler::tests::agent_status_projects_the_wait_declaration -- --exact --test-threads=1
         timeout-minutes: 15
       - name: Check tests left real HOME project stores unchanged
         if: ${{ !cancelled() && steps.home-guard.outcome == 'success' }}

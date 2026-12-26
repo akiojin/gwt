@@ -144,9 +144,9 @@ impl AppRuntime {
         for event in events {
             let (
                 DispatchTarget::Project(key),
-                BackendEvent::IssueMonitorToast {
+                BackendEvent::SchedulerToast {
                     notification_transition:
-                        Some(gwt::issue_monitor::MonitorNotificationTransition::NeedsHuman),
+                        Some(gwt::scheduler::MonitorNotificationTransition::NeedsHuman),
                     notification_transition_id: Some(source_id),
                     issue_number: Some(_),
                     ..

@@ -80,7 +80,7 @@ pub struct SchedulerSummary {
 }
 
 fn scheduler_summary(root: &Path) -> Option<SchedulerSummary> {
-    let status = crate::daemon_publisher::read_issue_monitor_status(root).ok()??;
+    let status = crate::daemon_publisher::read_scheduler_status(root).ok()??;
     let count = |key: &str| status.get(key).and_then(serde_json::Value::as_u64);
     Some(SchedulerSummary {
         enabled: status.get("enabled")?.as_bool()?,

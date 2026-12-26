@@ -134,9 +134,9 @@ pub(super) fn active_monitor_wait(
     }
     let owner = record.owner_number;
     let now = gwt_core::timestamp::UtcTimestamp::now();
-    match crate::daemon_publisher::read_issue_monitor_status(&resolved) {
+    match crate::daemon_publisher::read_scheduler_status(&resolved) {
         Ok(Some(value)) => {
-            let Ok(status) = serde_json::from_value::<crate::IssueMonitorAgentStatus>(value) else {
+            let Ok(status) = serde_json::from_value::<crate::SchedulerAgentStatus>(value) else {
                 return false;
             };
             status.active_launches.contains(&owner)
@@ -159,12 +159,12 @@ pub(super) fn active_monitor_wait(
                 })
         }
         Ok(None) => {
-            let path = crate::issue_monitor_prefs_path_for_repo_path(&resolved);
-            let Ok(prefs) = crate::load_issue_monitor_prefs(&path) else {
+            let path = crate::scheduler_prefs_path_for_repo_path(&resolved);
+            let Ok(prefs) = crate::load_scheduler_prefs(&path) else {
                 return false;
             };
             let monitor =
-                crate::IssueMonitorState::with_prefs(crate::IssueMonitorConfig::default(), prefs);
+                crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs);
             monitor.active_issue_numbers().contains(&owner)
                 && wait_subject_is_current(
                     &resolved,
@@ -175,7 +175,7 @@ pub(super) fn active_monitor_wait(
                         .and_then(|record| record.wait_control.as_ref()),
                 )
                 && monitor.autonomous_wait(owner).is_some_and(|wait| {
-                    crate::issue_monitor::wait_declaration_in_force(wait, &now.to_rfc3339())
+                    crate::scheduler::wait_declaration_in_force(wait, &now.to_rfc3339())
                 })
         }
         Err(_) => false,
@@ -186,7 +186,7 @@ fn wait_subject_is_current(
     project_root: &Path,
     session: &str,
     owner: u64,
-    control: Option<&crate::issue_monitor::IssueMonitorWaitControl>,
+    control: Option<&crate::scheduler::SchedulerWaitControl>,
 ) -> bool {
     let Some(control) = control else {
         return true;
@@ -245,14 +245,14 @@ mod tests {
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let repo = tempfile::tempdir().unwrap();
         let (session, mut monitor, now) =
-            crate::issue_monitor_worker::tests::issue_3809_bound_activity_fixture(repo.path());
+            crate::scheduler_worker::tests::issue_3809_bound_activity_fixture(repo.path());
         let subject = execution_state::capture_current_wait_subject(repo.path(), 3809)
             .unwrap()
             .unwrap();
         assert!(monitor.apply_autonomous_wait_subject(3809, &subject));
         monitor.declare_autonomous_wait(3809, "CI", "checks finish", &now);
-        let path = crate::issue_monitor_prefs_path_for_repo_path(repo.path());
-        crate::save_issue_monitor_prefs(&path, &monitor.prefs()).unwrap();
+        let path = crate::scheduler_prefs_path_for_repo_path(repo.path());
+        crate::save_scheduler_prefs(&path, &monitor.prefs()).unwrap();
         assert!(active_monitor_wait(
             repo.path(),
             Some(&session.id),
@@ -368,7 +368,7 @@ mod tests {
                             uptime_seconds: 0,
                             broadcast_channels: 0,
                             connections: 1,
-                            issue_monitor: Some(serde_json::to_value(status).unwrap()),
+                            scheduler: Some(serde_json::to_value(status).unwrap()),
                         });
                         let mut response = serde_json::to_vec(&response).unwrap();
                         response.push(b'\n');
@@ -491,12 +491,12 @@ mod tests {
             assert_eq!(action_obligation::load(worktree).unwrap(), obligations);
         };
         check(false);
-        let mut monitor = crate::IssueMonitorState::new(crate::IssueMonitorConfig::default());
+        let mut monitor = crate::SchedulerState::new(crate::SchedulerConfig::default());
         monitor.complete_active_launch(3590, "tab::sess-1");
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(worktree);
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(worktree);
         let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
         monitor.declare_autonomous_wait(3590, "CI pending", "CI finishes", &now);
-        crate::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).unwrap();
+        crate::save_scheduler_prefs(&prefs_path, &monitor.prefs()).unwrap();
         check(true);
 
         // Isolate PR so an implementation obligation cannot mask a PR regression.
@@ -512,22 +512,22 @@ mod tests {
         );
         check(true);
         monitor.clear_autonomous_wait(3590, &now);
-        crate::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).unwrap();
+        crate::save_scheduler_prefs(&prefs_path, &monitor.prefs()).unwrap();
         check(false);
 
         // Advance the stored anchor instead of sleeping through the wait cap.
         let expired =
             (gwt_core::timestamp::UtcTimestamp::now() - time::Duration::hours(4)).to_rfc3339();
         monitor.declare_autonomous_wait(3590, "CI pending", "CI finishes", &expired);
-        crate::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).unwrap();
+        crate::save_scheduler_prefs(&prefs_path, &monitor.prefs()).unwrap();
         check(false);
 
         monitor.clear_autonomous_wait(3590, &now);
         monitor.declare_autonomous_wait(3590, "CI pending", "CI finishes", &now);
-        crate::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).unwrap();
+        crate::save_scheduler_prefs(&prefs_path, &monitor.prefs()).unwrap();
         check(true);
         monitor.invalidate_autonomous_wait(3590, "pm", "CI finished", &now);
-        crate::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).unwrap();
+        crate::save_scheduler_prefs(&prefs_path, &monitor.prefs()).unwrap();
         check(false);
     }
 

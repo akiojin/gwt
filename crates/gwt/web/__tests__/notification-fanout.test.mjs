@@ -107,7 +107,7 @@ const announce = () => {};
 
 // AC-032: which Issues notices also show in the corner, and for how long.
 test("a waiting question and finished work show a card; a failed scan does not", () => {
-  const initialization = appSource.match(/const issueMonitorNotificationModel = createUiStateStore\(null\);[\s\S]*?\n {6}\}\);/)?.[0];
+  const initialization = appSource.match(/const schedulerNotificationModel = createUiStateStore\(null\);[\s\S]*?\n {6}\}\);/)?.[0];
   const cards = [], activated = [];
   let decisions = 0, open = false;
   const center = { recordError: () => 1, record: () => 2, recordSurfaceNotice: () => 3, isOpen: () => open, activate: id => activated.push(id) };
@@ -148,9 +148,9 @@ test("every notice app.js records names its category", () => {
 
 test("issue_monitor_toast records into the notification center with Issues title and issue suffix", () => {
   const receiver = caseBlock(appSource, "issue_monitor_toast");
-  assert.match(receiver, /issueMonitorNotificationModel\.update\(\(\) => \(\{ \.\.\.event \}\)\)/);
+  assert.match(receiver, /schedulerNotificationModel\.update\(\(\) => \(\{ \.\.\.event \}\)\)/);
   assert.doesNotMatch(receiver, /notificationCenter\.record/);
-  const block = appSource.match(/const issueMonitorNotificationModel = createUiStateStore\(null\);[\s\S]*?\n {6}\}\);/)?.[0];
+  const block = appSource.match(/const schedulerNotificationModel = createUiStateStore\(null\);[\s\S]*?\n {6}\}\);/)?.[0];
   assert.ok(block, "Issues notifications must be recorded by a model subscriber");
   assert.equal(recordCalls(block).length, 1, "ordinary Issues events keep one history record path");
   const call = block.slice(block.indexOf("const notice = {\n"));
@@ -171,12 +171,12 @@ test("issue_monitor_toast records into the notification center with Issues title
 });
 
 test("Issues model snapshots are immutable and repeated events each reach history once", () => {
-  const initialization = appSource.match(/const issueMonitorNotificationModel = createUiStateStore\(null\);[\s\S]*?\n {6}\}\);/)?.[0];
+  const initialization = appSource.match(/const schedulerNotificationModel = createUiStateStore\(null\);[\s\S]*?\n {6}\}\);/)?.[0];
   assert.ok(initialization, "Issues notification model must exist");
   const records = [];
   const { model, receive } = new Function("createUiStateStore", "notificationForTransition", "notificationCenter", "monitorDiagnostic", "monitorNoticeIdentity", "projectNoticeName", "ISSUES_SCREEN", "announceMonitorNotice", "activeProjectTab", `
     ${initialization}
-    return { model: issueMonitorNotificationModel, receive(event) {
+    return { model: schedulerNotificationModel, receive(event) {
       ${caseBlock(appSource, "issue_monitor_toast").replace('case "issue_monitor_toast":', '')}
     }};
   `)(createUiStateStore, notificationForTransition, { recordError: notice => records.push(notice) }, monitorDiagnostic, monitorNoticeIdentity, projectNoticeName, ISSUES, announce, () => null);
@@ -196,7 +196,7 @@ test("Issues model snapshots are immutable and repeated events each reach histor
 });
 
 test("launch requested repeats share one Issue row until dismissed or cleared", () => {
-  const initialization = appSource.match(/const issueMonitorNotificationModel = createUiStateStore\(null\);[\s\S]*?\n {6}\}\);/)?.[0];
+  const initialization = appSource.match(/const schedulerNotificationModel = createUiStateStore\(null\);[\s\S]*?\n {6}\}\);/)?.[0];
   assert.ok(initialization);
   const { document } = parseHTML("<!doctype html><html><body></body></html>");
   globalThis.window = document.defaultView;
@@ -234,7 +234,7 @@ test("launch requested repeats share one Issue row until dismissed or cleared", 
 });
 
 test("Issue #7520: a renewed steering request updates one counted row per Issue and reason", () => {
-  const initialization = appSource.match(/const issueMonitorNotificationModel = createUiStateStore\(null\);[\s\S]*?\n {6}\}\);/)?.[0];
+  const initialization = appSource.match(/const schedulerNotificationModel = createUiStateStore\(null\);[\s\S]*?\n {6}\}\);/)?.[0];
   const { document } = parseHTML("<!doctype html><html><body></body></html>");
   globalThis.window = document.defaultView;
   const center = createNotificationCenter();
@@ -257,13 +257,13 @@ test("Issue #7520: a renewed steering request updates one counted row per Issue 
   assert.equal(center.count(), 3, "another reason and another Issue keep their own rows");
   receive({ ...steering(4499, 6, "launch stuck for 900s"), level: "info" });
   assert.equal(center.count(), 4, "levels never share a row");
-  const monitorSource = readFileSync(resolve(here, "../../src/issue_monitor.rs"), "utf8");
+  const monitorSource = readFileSync(resolve(here, "../../src/scheduler.rs"), "utf8");
   assert.ok(monitorSource.includes('format!("Issue #{issue_number} steering requested ({count}): {reason}")'),
     "the identity follows the wording the monitor emits");
 });
 
 test("Issue #6932 groups repeated Issues failures and suppresses continued/stable stalled attention", () => {
-  const initialization = appSource.match(/const issueMonitorNotificationModel = createUiStateStore\(null\);[\s\S]*?\n {6}\}\);/)?.[0];
+  const initialization = appSource.match(/const schedulerNotificationModel = createUiStateStore\(null\);[\s\S]*?\n {6}\}\);/)?.[0];
   const { document } = parseHTML("<!doctype html><html><body></body></html>");
   let clock = new Date("2026-11-09T00:00:00Z");
   globalThis.window = document.defaultView;
@@ -310,7 +310,7 @@ test("Issue #6932 groups repeated Issues failures and suppresses continued/stabl
 });
 
 test("Issue #3922: every Issues notice names its project, so two project pages stay distinguishable", () => {
-  const initialization = appSource.match(/const issueMonitorNotificationModel = createUiStateStore\(null\);[\s\S]*?\n {6}\}\);/)?.[0];
+  const initialization = appSource.match(/const schedulerNotificationModel = createUiStateStore\(null\);[\s\S]*?\n {6}\}\);/)?.[0];
   const page = (projectTab) => {
     const { document } = parseHTML("<!doctype html><html><body></body></html>");
     globalThis.window = document.defaultView;

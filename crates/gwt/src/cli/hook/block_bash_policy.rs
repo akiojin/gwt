@@ -186,7 +186,7 @@ fn evaluate_github_workflow_cli(command: &str) -> Option<HookOutput> {
 /// could pass its own review, so the `security` tool may neither name that
 /// item nor dump the Keychain.
 fn evaluate_review_check_key_access(command: &str) -> Option<HookOutput> {
-    let service = crate::issue_monitor_review_check::REVIEW_CHECK_KEYCHAIN_SERVICE;
+    let service = crate::scheduler_review_check::REVIEW_CHECK_KEYCHAIN_SERVICE;
     executed_argvs(command)
         .iter()
         .any(|words| {

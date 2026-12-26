@@ -17,11 +17,10 @@ use gwt::execution_environments::{self as environments, model_servers, Store};
 use gwt::protocol::{
     AccountSignInView, ExecutionAccountView, ExecutionEnvironmentProjectView,
     ExecutionEnvironmentViaOptionView, ExecutionEnvironmentView, ExecutionEnvironmentsView,
-    LaterEnvironmentProjectView, ModelServerAction, ModelServerLookView, ModelServerToolView,
-    ModelServerView, OpeningEnvironments, PmExecutionEnvironmentsView, PoolAccountDeletionImpact,
-    PoolAccountDirection, PoolAccountProviderView, PoolAccountSessionView,
-    PoolExecutionAccountView, ProjectExecutionEnvironmentView, ProjectExecutionEnvironmentsView,
-    SecretInput,
+    ModelServerAction, ModelServerLookView, ModelServerToolView, ModelServerView,
+    PmExecutionEnvironmentsView, PoolAccountDeletionImpact, PoolAccountDirection,
+    PoolAccountProviderView, PoolAccountSessionView, PoolExecutionAccountView, ProjectAccountsView,
+    ProjectExecutionEnvironmentView, ProjectExecutionEnvironmentsView, SecretInput,
 };
 use gwt::{ProjectEnvironmentChoice, ProjectExecutionEnvironment};
 use gwt_terminal::{pty::SpawnConfig, PtyHandle};
@@ -78,7 +77,7 @@ pub(crate) struct KnownProject {
     pub(crate) title: String,
     /// What the project is called in a page's address.
     pub(crate) key: String,
-    pub(crate) prefs: gwt::IssueMonitorPrefs,
+    pub(crate) prefs: gwt::SchedulerPrefs,
 }
 
 /// Build the view from the definitions, the projects that use them, and the
@@ -167,8 +166,9 @@ pub(crate) fn execution_environments_view(
             |(project, (saved, list))| ProjectExecutionEnvironmentsView {
                 project_root: project.root.display().to_string(),
                 saved: *saved,
-                follows: project.prefs.environments_off.is_some(),
-                takes_later: project.prefs.takes_later_environments(),
+                same: project.prefs.uses_same_accounts(),
+                accounts: store.accounts_of_project(&project.prefs),
+                takes_later: project.prefs.environments_known.is_none(),
                 entries: list
                     .iter()
                     .map(|entry| ProjectExecutionEnvironmentView {
@@ -183,7 +183,6 @@ pub(crate) fn execution_environments_view(
                     })
                     .collect(),
                 docker_services: Vec::new(),
-                sign_ins_off: project.prefs.sign_ins_left_out(store).into_iter().collect(),
             },
         );
     let (pm_saved, pm_list) = store.pm_list();
@@ -237,12 +236,14 @@ pub(crate) fn execution_environments_view(
         environments,
         via_options,
         project,
-        later_projects: projects
+        project_accounts: projects
             .iter()
-            .filter(|project| project.prefs.environments_known.is_none())
-            .map(|project| LaterEnvironmentProjectView {
+            .map(|project| ProjectAccountsView {
                 project_key: project.key.clone(),
                 title: project.title.clone(),
+                same: project.prefs.uses_same_accounts(),
+                accounts: store.accounts_of_project(&project.prefs),
+                takes_later: project.prefs.environments_known.is_none(),
                 sign_ins_only: !project.prefs.takes_later_environments(),
             })
             .collect(),
@@ -381,7 +382,7 @@ fn account_session_view(
 /// why each entry ahead of it is not the one used.
 pub(crate) fn launch_wizard_environment_view(
     store: &Store,
-    prefs: &gwt::IssueMonitorPrefs,
+    prefs: &gwt::SchedulerPrefs,
     tool: &str,
     installed: &dyn Fn(&str) -> bool,
 ) -> Option<gwt::LaunchWizardExecutionEnvironmentView> {
@@ -439,85 +440,36 @@ pub(crate) fn launch_wizard_environment_view(
     })
 }
 
-/// The list a project saves for `environment_ids`, in that order. An id is an
-/// environment, or a tool the project already launches without one.
-pub(crate) fn project_list_for_ids(
+/// What a project saves for the accounts chosen for it, or for the same ones
+/// as this computer without a list (tools-and-accounts FR-031).
+fn accounts_choice(
     store: &Store,
-    current: &[ProjectExecutionEnvironment],
-    environment_ids: &[String],
-) -> Result<Vec<ProjectExecutionEnvironment>, String> {
-    if environment_ids.is_empty() {
-        return Err(
-            "Keep at least one execution environment. A project with none cannot start a session."
-                .into(),
-        );
-    }
-    let listed = |id: &String| {
-        current
-            .iter()
-            .find(|entry| entry.environment_id == *id)
-            .cloned()
+    account_ids: Option<Vec<String>>,
+) -> Result<ProjectEnvironmentChoice, String> {
+    let Some(ids) = account_ids else {
+        return Ok(ProjectEnvironmentChoice::of_accounts(None));
     };
-    let list = environment_ids
-        .iter()
-        .map(|id| {
-            store
-                .environment(id)
-                .map(|environment| ProjectExecutionEnvironment {
-                    environment_id: environment.id.clone(),
-                    tool: environment.via_tool.clone(),
-                    ..listed(id).unwrap_or_default()
-                })
-                .or_else(|| listed(id))
-                .ok_or_else(|| {
-                    "An execution environment on the list no longer exists. Reload and try again."
-                        .to_string()
-                })
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(gwt::normalize_project_execution_environments(list))
-}
-
-/// What the project leaves out of this computer's environments once it uses
-/// `list`, or `None` when it keeps a list of its own: one it saved before, or
-/// one with a tool that is not registered as an environment.
-pub(crate) fn environments_left_out(
-    store: &Store,
-    prefs: &gwt::IssueMonitorPrefs,
-    list: &[ProjectExecutionEnvironment],
-) -> Option<BTreeSet<String>> {
-    let registered = || {
-        list.iter()
-            .all(|entry| store.environment(&entry.environment_id).is_some())
-    };
-    if prefs.environments_off.is_none()
-        && !(prefs.execution_environments.is_empty() && registered())
-    {
-        return None;
+    if ids.is_empty() {
+        return Err("Keep at least one account for this project.".into());
     }
-    Some(left_out(store, list))
+    if ids.iter().any(|id| store.account(id).is_none()) {
+        return Err("An account on the list no longer exists. Reload and try again.".into());
+    }
+    Ok(ProjectEnvironmentChoice::of_accounts(Some(
+        ids.into_iter().collect(),
+    )))
 }
 
-/// This computer's environments that are not on `list`.
-fn left_out(store: &Store, list: &[ProjectExecutionEnvironment]) -> BTreeSet<String> {
-    store
-        .environments
-        .iter()
-        .map(|environment| environment.id.clone())
-        .filter(|id| !list.iter().any(|entry| entry.environment_id == *id))
-        .collect()
-}
-
-/// Save what a project that is about to open uses of this computer, before
-/// anything starts in it (runtime-environment-model FR-021).
-pub(crate) fn save_opening_environments(
+/// Save which accounts a project that is about to open uses, before anything
+/// starts in it (runtime-environment-model FR-021).
+pub(crate) fn save_opening_accounts(
     project_root: &Path,
-    chosen: OpeningEnvironments,
+    account_ids: Vec<String>,
 ) -> Result<(), String> {
     let store = environments::load().map_err(|error| error.to_string())?;
-    let choice = opening_choice(&store, chosen)?;
-    gwt::mutate_issue_monitor_prefs(
-        &gwt::issue_monitor_prefs_path_for_repo_path(project_root),
+    let choice = accounts_choice(&store, Some(account_ids))?;
+    gwt::mutate_scheduler_prefs(
+        &gwt::scheduler_prefs_path_for_repo_path(project_root),
         |prefs| {
             prefs.environments_off = choice.off.clone();
             prefs.sign_ins_off = choice.sign_ins_off.clone();
@@ -525,46 +477,13 @@ pub(crate) fn save_opening_environments(
         },
     )
     .map(|_| ())
-    .map_err(|error| format!("Could not save the execution environments: {error}"))
-}
-
-fn opening_choice(
-    store: &Store,
-    chosen: OpeningEnvironments,
-) -> Result<ProjectEnvironmentChoice, String> {
-    let used: Vec<_> = store
-        .environments
-        .iter()
-        .filter(|environment| !chosen.environments_off.contains(&environment.id))
-        .collect();
-    if used.is_empty() {
-        return Err("Keep at least one execution environment for this project.".into());
-    }
-    let without_sign_in = used.iter().find(|environment| {
-        store.kind(environment) == environments::EnvironmentKind::Set
-            && !store.accounts.iter().any(|account| {
-                account.tool == environment.via_tool && !chosen.sign_ins_off.contains(&account.id)
-            })
-    });
-    if let Some(environment) = without_sign_in {
-        return Err(format!(
-            "Keep at least one sign-in of {}, or leave it out.",
-            environment.name
-        ));
-    }
-    let mut choice = ProjectEnvironmentChoice {
-        off: Some(chosen.environments_off),
-        sign_ins_off: chosen.sign_ins_off,
-        known: None,
-    };
-    choice.take_later(store, chosen.later);
-    Ok(choice)
+    .map_err(|error| format!("Could not save which accounts the project uses: {error}"))
 }
 
 /// Whether a project already has a choice of its own, so opening it again
 /// does not ask.
 pub(crate) fn environments_chosen(prefs_path: &Path) -> bool {
-    gwt::load_issue_monitor_prefs(prefs_path).is_ok_and(|prefs| {
+    gwt::load_scheduler_prefs(prefs_path).is_ok_and(|prefs| {
         prefs.environments_off.is_some()
             || !prefs.execution_environments.is_empty()
             || !prefs.sign_ins_off.is_empty()
@@ -619,10 +538,10 @@ fn load_known_projects(roots: Vec<(PathBuf, String)>) -> Vec<KnownProject> {
     roots
         .into_iter()
         .filter_map(|(root, title)| {
-            let path = gwt::issue_monitor_prefs_path_for_repo_path(&root);
+            let path = gwt::scheduler_prefs_path_for_repo_path(&root);
             // <projects>/<key>/project-state/issue-monitor.json
             let key = path.ancestors().nth(2)?.file_name()?.to_str()?.to_owned();
-            let prefs = gwt::load_issue_monitor_prefs(&path).ok()?;
+            let prefs = gwt::load_scheduler_prefs(&path).ok()?;
             Some(KnownProject {
                 root,
                 title,
@@ -1009,61 +928,33 @@ impl AppRuntime {
         &self,
         project_root: &Path,
         control: serde_json::Value,
-        local: impl FnOnce(&mut gwt::IssueMonitorState),
+        local: impl FnOnce(&mut gwt::SchedulerState),
     ) -> Result<(), String> {
-        match self.publish_issue_monitor_control(project_root, control) {
+        match self.publish_scheduler_control(project_root, control) {
             Ok(()) => Ok(()),
             Err(error) if error.allows_local_fallback() => self
-                .commit_local_issue_monitor_control_for_project(project_root, local)
+                .commit_local_scheduler_control_for_project(project_root, local)
                 .map(|_| ())
                 .map_err(|error| error.to_string()),
             Err(error) => Err(error.to_string()),
         }
     }
 
-    /// Use one sign-in of this computer in the project, or stop using it
-    /// there. The sign-in itself stays.
-    fn set_project_sign_in(
+    /// Save which accounts the project uses. What is running goes on.
+    fn set_project_accounts(
         &self,
         project_root: &Path,
-        account_id: &str,
-        on: bool,
-    ) -> Result<(), String> {
-        self.change_project_environment_choice(project_root, |store, prefs, choice| {
-            choice.sign_ins_off.retain(|id| store.account(id).is_some());
-            if on {
-                choice.sign_ins_off.remove(account_id);
-                if let Some(known) = &mut choice.known {
-                    known.insert(account_id.to_string());
-                }
-                return Ok(());
-            }
-            let left_out = prefs.sign_ins_left_out(store);
-            if let Some(refusal) = store.sign_in_off_refusal(account_id, &left_out) {
-                return Err(refusal.0);
-            }
-            choice.sign_ins_off.insert(account_id.to_string());
-            Ok(())
-        })
-    }
-
-    /// Save what the project uses of this computer after `change`.
-    fn change_project_environment_choice(
-        &self,
-        project_root: &Path,
-        change: impl FnOnce(
-            &Store,
-            &gwt::IssueMonitorPrefs,
-            &mut ProjectEnvironmentChoice,
-        ) -> Result<(), String>,
+        account_ids: Option<Vec<String>>,
     ) -> Result<(), String> {
         let store = environments::load().map_err(|error| error.to_string())?;
-        let prefs = gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(
-            project_root,
-        ))
-        .map_err(|error| error.to_string())?;
-        let mut choice = prefs.environment_choice();
-        change(&store, &prefs, &mut choice)?;
+        self.save_project_environment_choice(project_root, accounts_choice(&store, account_ids)?)
+    }
+
+    fn save_project_environment_choice(
+        &self,
+        project_root: &Path,
+        choice: ProjectEnvironmentChoice,
+    ) -> Result<(), String> {
         self.save_project_environment_control(
             project_root,
             serde_json::json!({ "environment_choice": choice }),
@@ -1245,11 +1136,9 @@ impl AppRuntime {
             FrontendEvent::DeleteExecutionEnvironment { environment_id } => {
                 self.delete_execution_environment(&environment_id)
             }
-            FrontendEvent::SetProjectExecutionEnvironments { environment_ids } => match context {
-                Some(context) => {
-                    self.set_project_execution_environments(&context.project_root, &environment_ids)
-                }
-                None => Err("Open a project to change its execution environments.".into()),
+            FrontendEvent::SetProjectAccounts { account_ids } => match context {
+                Some(context) => self.set_project_accounts(&context.project_root, account_ids),
+                None => Err("Open a project to choose its accounts.".into()),
             },
             FrontendEvent::SetProjectEnvironmentDocker {
                 environment_id,
@@ -1268,36 +1157,6 @@ impl AppRuntime {
                     },
                 ),
                 None => Err("Open a project to change its execution environments.".into()),
-            },
-            FrontendEvent::UseComputerEnvironments => match context {
-                Some(context) => {
-                    self.change_project_environment_choice(&context.project_root, |_, _, choice| {
-                        *choice = ProjectEnvironmentChoice {
-                            off: Some(BTreeSet::new()),
-                            ..Default::default()
-                        };
-                        Ok(())
-                    })
-                }
-                None => Err("Open a project to change its execution environments.".into()),
-            },
-            FrontendEvent::SetProjectTakesLater { on } => match context {
-                Some(context) => self.change_project_environment_choice(
-                    &context.project_root,
-                    |store, prefs, choice| {
-                        if choice.off.is_none() {
-                            let (_, list) = environments::project_list(store, prefs);
-                            choice.leave_out_environments(store, left_out(store, &list));
-                        }
-                        choice.take_later(store, on);
-                        Ok(())
-                    },
-                ),
-                None => Err("Open a project to change its execution environments.".into()),
-            },
-            FrontendEvent::SetProjectSignIn { account_id, on } => match context {
-                Some(context) => self.set_project_sign_in(&context.project_root, &account_id, on),
-                None => Err("Open a project to change its sign-ins.".into()),
             },
             FrontendEvent::SetPmExecutionEnvironments { environment_ids } => {
                 environments::mutate(|store| Ok(store.set_pm_list(&environment_ids)?))
@@ -1617,47 +1476,29 @@ impl AppRuntime {
         }
     }
 
-    fn set_project_execution_environments(
-        &self,
-        project_root: &Path,
-        environment_ids: &[String],
-    ) -> Result<(), String> {
-        let store = environments::load().map_err(|error| error.to_string())?;
-        let prefs = gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(
-            project_root,
-        ))
-        .map_err(|error| error.to_string())?;
-        let (_, current) = environments::project_list(&store, &prefs);
-        let list = project_list_for_ids(&store, &current, environment_ids)?;
-        match environments_left_out(&store, &prefs, &list) {
-            Some(off) => {
-                self.change_project_environment_choice(project_root, |store, _, choice| {
-                    choice.leave_out_environments(store, off);
-                    Ok(())
-                })
-            }
-            None => self.save_project_execution_environments(project_root, list),
-        }
-    }
-
-    /// Drop what was deleted from the projects that take nothing new, so the
-    /// same one added again is new to them.
+    /// Drop deleted accounts from the projects that chose theirs, so the same
+    /// one added again is new to them. One that loses its last account waits
+    /// until it chooses again.
     fn forget_deleted_environments(&self, projects: &[KnownProject]) {
-        let known = projects
-            .iter()
-            .filter(|project| project.prefs.environments_known.is_some());
-        for project in known {
-            let saved =
-                self.change_project_environment_choice(&project.root, |store, _, choice| {
-                    if let Some(known) = &mut choice.known {
-                        known.retain(|id| {
-                            store.environment(id).is_some() || store.account(id).is_some()
-                        });
-                    }
-                    Ok(())
-                });
-            if let Err(error) = saved {
-                tracing::warn!(project = %project.root.display(), %error, "a deleted execution environment stays known to a project");
+        let Ok(store) = environments::load() else {
+            return;
+        };
+        for project in projects {
+            let mut choice = project.prefs.environment_choice();
+            let Some(known) = &mut choice.known else {
+                continue;
+            };
+            known.retain(|id| {
+                store.account(id).is_some()
+                    || store
+                        .environment(id)
+                        .is_some_and(|environment| store.account(&environment.account_id).is_none())
+            });
+            if Some(&*known) == project.prefs.environments_known.as_ref() {
+                continue;
+            }
+            if let Err(error) = self.save_project_environment_choice(&project.root, choice) {
+                tracing::warn!(project = %project.root.display(), %error, "a deleted account stays chosen in a project");
             }
         }
     }
@@ -1671,12 +1512,23 @@ impl AppRuntime {
         ) -> Result<Vec<ProjectExecutionEnvironment>, String>,
     ) -> Result<(), String> {
         let store = environments::load().map_err(|error| error.to_string())?;
-        let prefs = gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(
-            project_root,
-        ))
-        .map_err(|error| error.to_string())?;
+        let mut prefs =
+            gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(project_root))
+                .map_err(|error| error.to_string())?;
+        // A saved list alone would be the project's own choice of accounts.
+        let same = prefs.environments_off.is_none() && prefs.uses_same_accounts();
+        if same {
+            prefs.environments_off = Some(BTreeSet::new());
+        }
         let (_, current) = environments::project_list(&store, &prefs);
-        self.save_project_execution_environments(project_root, change(&store, current)?)
+        let list = change(&store, current)?;
+        if same {
+            self.save_project_environment_choice(
+                project_root,
+                ProjectEnvironmentChoice::of_accounts(None),
+            )?;
+        }
+        self.save_project_execution_environments(project_root, list)
     }
 
     fn set_agent_execution_environments(
@@ -1818,7 +1670,7 @@ mod tests {
     }
 
     fn project(title: &str, tools: &[&str], saved: &[(&str, &str)]) -> KnownProject {
-        let mut prefs = gwt::IssueMonitorPrefs::default();
+        let mut prefs = gwt::SchedulerPrefs::default();
         prefs.set_launch_profile_pool(
             tools
                 .iter()
@@ -1862,34 +1714,64 @@ mod tests {
         .unwrap();
         let store = environments::load().unwrap();
         let work = store.accounts.last().unwrap().id.clone();
-        let choose = |environments: &[&str], sign_ins: &[&str]| OpeningEnvironments {
-            environments_off: environments.iter().map(|id| id.to_string()).collect(),
-            sign_ins_off: sign_ins.iter().map(|id| id.to_string()).collect(),
-            later: false,
-        };
-        let path = gwt::issue_monitor_prefs_path_for_repo_path(&root);
-        assert!(save_opening_environments(&root, choose(&["claude", "codex"], &[])).is_err());
-        assert!(save_opening_environments(&root, choose(&["codex"], &["claude", &work])).is_err());
+        let ids = |ids: &[&str]| -> Vec<String> { ids.iter().map(|id| id.to_string()).collect() };
+        let path = gwt::scheduler_prefs_path_for_repo_path(&root);
+        assert!(save_opening_accounts(&root, ids(&[])).is_err());
+        assert!(save_opening_accounts(&root, ids(&["claude", "gone"])).is_err());
         assert!(!environments_chosen(&path));
 
-        save_opening_environments(&root, choose(&["codex"], &["claude"])).unwrap();
+        // tools-and-accounts FR-031: the tool's first account is left out, so
+        // its environment runs on the chosen one only.
+        save_opening_accounts(&root, ids(&[&work])).unwrap();
         assert!(environments_chosen(&path));
         let mut projects = load_known_projects(vec![(root, "Client work".into())]);
         let prefs = &projects[0].prefs;
-        assert!(!prefs.takes_later_environments());
+        assert!(!prefs.takes_later_environments() && !prefs.uses_same_accounts());
         assert!(prefs.uses_sign_in(&work) && !prefs.uses_sign_in("claude"));
         let (_, list) = environments::project_list(&store, prefs);
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].environment_id, "claude");
+        assert_eq!(store.accounts_of_project(prefs), ids(&[&work]));
 
         projects.push(project("Garden", &["claude"], &[]));
         projects.push(project("Own list", &["claude"], &[("claude", "claude")]));
-        let later: Vec<_> = view(&projects, None)
-            .later_projects
+        let mut left_out = project("Without codex", &["claude"], &[]);
+        left_out.prefs.environments_off = Some(BTreeSet::from(["codex".to_string()]));
+        projects.push(left_out);
+        let used = execution_environments_view(
+            &store,
+            &projects,
+            None,
+            &|_| true,
+            &|_| Default::default(),
+            &|_| None,
+        );
+        let used: Vec<_> = used
+            .project_accounts
             .into_iter()
-            .map(|project| (project.title, project.sign_ins_only))
+            .map(|project| {
+                (
+                    project.title,
+                    project.same,
+                    project.accounts,
+                    project.takes_later,
+                )
+            })
             .collect();
-        assert_eq!(later, [("Garden".into(), false), ("Own list".into(), true)]);
+        assert_eq!(
+            used,
+            [
+                ("Client work".to_string(), false, ids(&[&work]), false),
+                (
+                    "Garden".into(),
+                    true,
+                    ids(&["claude", &work, "codex"]),
+                    true
+                ),
+                ("Own list".into(), false, ids(&["claude", &work]), true),
+                ("Without codex".into(), false, ids(&["claude", &work]), true),
+            ]
+        );
     }
 
     fn view(projects: &[KnownProject], current: Option<&str>) -> ExecutionEnvironmentsView {
@@ -2152,58 +2034,16 @@ mod tests {
         assert_eq!(names, [Some("Codex 1"), Some("Claude Code 1")]);
     }
 
+    /// runtime-environment-model FR-015: a choice made before keeps what it
+    /// leaves out.
     #[test]
-    fn a_project_list_is_saved_in_the_order_given_and_refused_with_a_reason() {
-        let store = store();
-        let current = vec![ProjectExecutionEnvironment {
-            environment_id: "my-agent".into(),
-            tool: "my-agent".into(),
-            ..Default::default()
-        }];
-        let ids = |ids: &[&str]| -> Vec<String> { ids.iter().map(|id| id.to_string()).collect() };
-        let save = |list: &[&str]| project_list_for_ids(&store, &current, &ids(list));
-
-        let saved = save(&["claude:hermes", "my-agent", "codex"]).unwrap();
-        let tools: Vec<_> = saved.iter().map(|entry| entry.tool.as_str()).collect();
-        assert_eq!(tools, ["hermes", "my-agent", "codex"]);
-
-        assert!(save(&[]).unwrap_err().contains("at least one"));
-        assert!(save(&["gone"]).unwrap_err().contains("no longer exists"));
-        assert_eq!(save(&["codex", "codex"]).unwrap().len(), 1);
-    }
-
-    /// runtime-environment-model FR-015: the first choice leaves out what is
-    /// switched off, and a list saved before stays the project's own.
-    #[test]
-    fn a_first_choice_follows_the_computer_and_a_saved_list_stays() {
-        let left_out = |known: &KnownProject, ids: &[&str]| {
-            let store = store();
-            let (_, current) = environments::project_list(&store, &known.prefs);
-            let ids: Vec<_> = ids.iter().map(|id| id.to_string()).collect();
-            let list = project_list_for_ids(&store, &current, &ids).unwrap();
-            environments_left_out(&store, &known.prefs, &list)
-        };
-        let off = |ids: &[&str]| Some(ids.iter().map(|id| id.to_string()).collect());
+    fn a_project_shows_what_it_uses_of_this_computer() {
         let mut new = project("new", &["codex"], &[]);
-        assert_eq!(
-            left_out(&new, &["codex", "claude"]),
-            off(&["claude:hermes"])
-        );
-        let own = project("own", &["codex"], &[("codex", "codex")]);
-        assert_eq!(left_out(&own, &["codex", "claude"]), None);
-        // A tool without an environment can only stand on a list.
-        let custom = project("custom", &["my-agent"], &[]);
-        assert_eq!(left_out(&custom, &["my-agent", "codex"]), None);
-
         new.prefs.environments_off = Some(BTreeSet::from(["claude".to_string()]));
-        assert_eq!(
-            left_out(&new, &["claude"]),
-            off(&["codex", "claude:hermes"])
-        );
         let shown = view(std::slice::from_ref(&new), Some("/projects/new"))
             .project
             .unwrap();
-        assert!(shown.follows);
+        assert!(shown.saved && !shown.same && shown.takes_later);
         let ids: Vec<_> = shown
             .entries
             .iter()
@@ -2217,7 +2057,6 @@ mod tests {
     #[test]
     fn a_projects_docker_values_belong_to_their_entry() {
         use gwt_agent::DockerLifecycleIntent::Restart;
-        let store = store();
         let current = project("saved", &[], &[("claude", "claude"), ("codex", "codex")])
             .prefs
             .execution_environments;
@@ -2239,18 +2078,6 @@ mod tests {
         let claude = ("claude".to_string(), None, None);
         let codex = ("codex".to_string(), Some("app".to_string()), Some(Restart));
         assert_eq!(docker(&saved), [claude.clone(), codex.clone()]);
-
-        let ids = |ids: &[&str]| -> Vec<String> { ids.iter().map(|id| id.to_string()).collect() };
-        for (order, expected) in [
-            (vec!["codex", "claude"], vec![codex.clone(), claude.clone()]),
-            (
-                vec!["codex", "claude:hermes"],
-                vec![codex.clone(), ("claude:hermes".into(), None, None)],
-            ),
-        ] {
-            let list = project_list_for_ids(&store, &saved, &ids(&order)).unwrap();
-            assert_eq!(docker(&list), expected);
-        }
 
         // A lifecycle has no meaning without a service.
         let cleared = set(saved, "codex", None, Some(Restart)).unwrap();

@@ -199,7 +199,7 @@ try {
   const testEnv = { ...env, HOME: process.env.HOME || homedir(), USERPROFILE: process.env.USERPROFILE || homedir(), NODE_PATH: join(deps, "node_modules"),
     GWT_PLAYWRIGHT_BASE_URL: url, GWT_PLAYWRIGHT_CHECK_HOME: home, GWT_PLAYWRIGHT_PROJECT_ROOT: project, GWT_PLAYWRIGHT_FEEDBACK_INTAKE: "1" };
   if (process.env.GWT_HEADED_E2E_REPORT) testEnv.GWT_HEADED_E2E_REPORT = process.env.GWT_HEADED_E2E_REPORT;
-  const args = [playwright, "test", "--config", join(root, "crates/gwt/playwright/playwright.config.ts"), "issue-monitor-feedback-live.spec.ts",
+  const args = [playwright, "test", "--config", join(root, "crates/gwt/playwright/playwright.config.ts"), "scheduler-feedback-live.spec.ts",
     "--workers=1", "--retries=0", "--trace=on", "--output", join(evidence, "playwright"), ...process.argv.slice(2)];
   await finish(start(process.execPath, args, testEnv, root, "", true), 600_000);
 } catch (error) { console.error(error); process.exitCode = 1; }

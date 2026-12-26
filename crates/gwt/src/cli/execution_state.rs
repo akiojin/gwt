@@ -50,7 +50,7 @@ use gwt_core::{
 use gwt_github::{client::ApiError, SpecOpsError};
 use serde::{Deserialize, Serialize};
 
-use crate::issue_monitor::{IssueMonitorRuntimeStopRequest, IssueMonitorWaitSubject};
+use crate::scheduler::{SchedulerRuntimeStopRequest, SchedulerWaitSubject};
 
 use super::CliEnv;
 
@@ -1190,15 +1190,7 @@ fn classify_session_runtime(
     matches_holder: impl Fn(&gwt_agent::SessionExecutionIdentity) -> bool,
 ) -> io::Result<ExactSessionRuntimeDisposition> {
     gwt_core::operation_deadline::ensure_remaining("exact session runtime census")?;
-    let runtime_root = sessions_dir.join("runtime");
-    let entries = match fs::read_dir(&runtime_root) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == ErrorKind::NotFound => {
-            gwt_core::operation_deadline::ensure_remaining("exact session runtime census")?;
-            return Ok(ExactSessionRuntimeDisposition::Absent);
-        }
-        Err(error) => return Err(error),
-    };
+    let sidecars = gwt_agent::runtime_sidecars::runtime_sidecars(sessions_dir, session_id)?;
     let mut terminal = None;
     let mut defunct = None;
     let mut saw_unknown = false;
@@ -1210,23 +1202,18 @@ fn classify_session_runtime(
     // separate fact that survives the proof becoming ambiguous.
     let mut conflicting_proof = false;
     let mut saw_reachable_proof = false;
-    for namespace in entries {
+    for sidecar in sidecars {
         gwt_core::operation_deadline::ensure_remaining("exact session runtime census")?;
-        let namespace = namespace?;
-        let Some(host_pid) = namespace
-            .file_name()
-            .to_str()
-            .and_then(|value| value.parse::<u32>().ok())
-        else {
+        let Some(host_pid) = sidecar.host_pid else {
             continue;
         };
-        let sidecar = namespace.path().join(format!("{session_id}.json"));
-        match sidecar.try_exists() {
-            Ok(false) => continue,
-            Ok(true) => saw_sidecar = true,
-            Err(error) => return Err(error),
+        let runtime = gwt_agent::SessionRuntimeState::load(&sidecar.path);
+        // Its Host may have taken it back since the directory was read.
+        if matches!(&runtime, Err(error) if error.kind() == ErrorKind::NotFound) {
+            continue;
         }
-        let runtime = match gwt_agent::SessionRuntimeState::load(&sidecar) {
+        saw_sidecar = true;
+        let runtime = match runtime {
             Ok(runtime) => runtime,
             Err(_) => {
                 // Issue #3934: an unreadable sidecar is ambiguous only while
@@ -2242,7 +2229,7 @@ fn reap_active_generation(
     sessions_dir: &Path,
     expected_session: Option<&gwt_agent::SessionExecutionIdentity>,
     protected_exact_sessions: &[gwt_agent::SessionExecutionIdentity],
-    snapshot: Option<&crate::IssueMonitorWindowSnapshot>,
+    snapshot: Option<&crate::SchedulerWindowSnapshot>,
 ) -> io::Result<StartupActiveGenerationReapOutcome> {
     validate_owner(candidate.owner)?;
     gwt_agent::validate_session_id_path_component(&candidate.session_id)
@@ -2361,7 +2348,7 @@ fn reap_active_generation(
                     |observed_at| {
                         let age = (UtcTimestamp::now() - observed_at).whole_seconds();
                         observed_at > owner_current.identity.activated_at
-                            && (0..=crate::issue_monitor::IDLE_WINDOW_SNAPSHOT_MAX_AGE_SECS)
+                            && (0..=crate::scheduler::IDLE_WINDOW_SNAPSHOT_MAX_AGE_SECS)
                                 .contains(&age)
                     },
                 );
@@ -2381,7 +2368,7 @@ fn reap_active_generation(
                         || (!window.review_dispatch
                             && window.issue_number == Some(candidate.owner.number))
                     {
-                        if crate::issue_monitor::idle_window_is_alive(window.status) {
+                        if crate::scheduler::idle_window_is_alive(window.status) {
                             return Ok(StartupActiveGenerationReapOutcome::Protected);
                         }
                         if names_holder {
@@ -2389,10 +2376,10 @@ fn reap_active_generation(
                         }
                     }
                 }
-                let prefs = crate::load_issue_monitor_prefs(
-                    &crate::issue_monitor_prefs_path_for_repo_path(&candidate.worktree),
+                let prefs = crate::load_scheduler_prefs(
+                    &crate::scheduler_prefs_path_for_repo_path(&candidate.worktree),
                 )?;
-                if crate::IssueMonitorState::with_prefs(Default::default(), prefs)
+                if crate::SchedulerState::with_prefs(Default::default(), prefs)
                     .stop_only_reason(candidate.owner.number)
                     .is_some()
                 {
@@ -2434,13 +2421,13 @@ fn reap_active_generation(
                 // An operator stop revokes its runtime, not the recoverable owner.
                 // Keep that authority while the exact stop's operator hold remains,
                 // including the interval before the host finishes tree teardown.
-                let prefs = crate::load_issue_monitor_prefs(
-                    &crate::issue_monitor_prefs_path_for_repo_path(&candidate.worktree),
+                let prefs = crate::load_scheduler_prefs(
+                    &crate::scheduler_prefs_path_for_repo_path(&candidate.worktree),
                 )?;
                 if prefs.monitor_runtime_stop_requests.iter().any(|request| {
                     request.issue_number == candidate.owner.number
                         && request.execution_identity == exact_session
-                }) && crate::IssueMonitorState::with_prefs(Default::default(), prefs)
+                }) && crate::SchedulerState::with_prefs(Default::default(), prefs)
                     .stop_only_reason(candidate.owner.number)
                     .is_some()
                 {
@@ -2560,7 +2547,7 @@ pub(crate) fn recover_missing_monitor_holder(
     worktree: &Path,
     sessions_dir: &Path,
     issue_number: u64,
-    snapshot: &crate::IssueMonitorWindowSnapshot,
+    snapshot: &crate::SchedulerWindowSnapshot,
 ) -> Result<bool, String> {
     let active = || {
         load(worktree).ok().flatten().filter(|record| {
@@ -6413,7 +6400,7 @@ fn observe_wait_subject_runtime(
     session: &gwt_agent::Session,
     identity: &gwt_agent::SessionExecutionIdentity,
     lifecycle_identity: &gwt_agent::ExecutionBindingIdentity,
-) -> io::Result<Option<IssueMonitorWaitSubject>> {
+) -> io::Result<Option<SchedulerWaitSubject>> {
     gwt_core::operation_deadline::ensure_remaining("wait subject runtime observation")?;
     let inventory = crate::session_inventory::observe_session(session, sessions_dir);
     gwt_core::operation_deadline::ensure_remaining("wait subject runtime observation")?;
@@ -6453,7 +6440,7 @@ fn observe_wait_subject_runtime(
         ));
     };
     gwt_core::operation_deadline::ensure_remaining("wait subject runtime observation")?;
-    Ok(Some(IssueMonitorWaitSubject {
+    Ok(Some(SchedulerWaitSubject {
         execution_identity: identity.clone(),
         lifecycle_identity: lifecycle_identity.clone(),
         host_pid: observed.host_pid,
@@ -6469,7 +6456,7 @@ fn observe_wait_subject_runtime(
 fn wait_subject_is_current_under_leases(
     sessions_dir: &Path,
     project_context: &GenerationTransactionContext,
-    subject: &IssueMonitorWaitSubject,
+    subject: &SchedulerWaitSubject,
 ) -> io::Result<bool> {
     let expected = &subject.execution_identity;
     let owner = wait_subject_owner(expected)?;
@@ -6576,8 +6563,8 @@ fn with_wait_subject_owner_leases<T>(
 /// subjects remain protected, but cannot authorize adopting an effective wait.
 pub(crate) fn with_wait_subject_leases<T>(
     project_root: &Path,
-    subjects: &[IssueMonitorWaitSubject],
-    operation: impl FnOnce(&[IssueMonitorWaitSubject], &[IssueMonitorWaitSubject]) -> io::Result<T>,
+    subjects: &[SchedulerWaitSubject],
+    operation: impl FnOnce(&[SchedulerWaitSubject], &[SchedulerWaitSubject]) -> io::Result<T>,
 ) -> io::Result<T> {
     if subjects.is_empty() {
         return operation(&[], &[]);
@@ -6641,7 +6628,7 @@ pub(crate) fn with_wait_subject_leases<T>(
 pub(crate) fn capture_current_wait_subject(
     project_root: &Path,
     owner_number: u64,
-) -> io::Result<Option<IssueMonitorWaitSubject>> {
+) -> io::Result<Option<SchedulerWaitSubject>> {
     if gwt_agent::current_thread_holds_session_lease() {
         return Err(generation_conflict(
             "wait subject owner lease must precede the Session lease",
@@ -7175,22 +7162,11 @@ fn exact_session_runtime_fences_active_launch(
     sessions_dir: &Path,
     expected: &gwt_agent::SessionExecutionIdentity,
 ) -> io::Result<bool> {
-    let runtime_root = sessions_dir.join("runtime");
-    let entries = match fs::read_dir(&runtime_root) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(error),
-    };
-    for namespace in entries {
-        let namespace = namespace?;
-        let host_pid = namespace
-            .file_name()
-            .to_str()
-            .and_then(|value| value.parse::<u32>().ok());
-        let sidecar = namespace
-            .path()
-            .join(format!("{}.json", expected.session_id));
-        let runtime = match gwt_agent::SessionRuntimeState::load(&sidecar) {
+    for sidecar in
+        gwt_agent::runtime_sidecars::runtime_sidecars(sessions_dir, &expected.session_id)?
+    {
+        let host_pid = sidecar.host_pid;
+        let runtime = match gwt_agent::SessionRuntimeState::load(&sidecar.path) {
             Ok(runtime) => runtime,
             Err(error) if error.kind() == ErrorKind::NotFound => continue,
             Err(error) => {
@@ -7774,7 +7750,7 @@ fn path_is_absent(path: &Path) -> bool {
 
 #[derive(Default)]
 struct ProjectionRuntimeStopMemo {
-    requests: HashMap<PathBuf, Vec<IssueMonitorRuntimeStopRequest>>,
+    requests: HashMap<PathBuf, Vec<SchedulerRuntimeStopRequest>>,
     observed: HashMap<PathBuf, io::Result<OwnerLedgerFileStamp>>,
     read_failed: bool,
 }
@@ -7917,7 +7893,7 @@ impl ProjectionOwnerLedgerCache {
 
 pub(super) fn projection_runtime_stop_requests(
     prefs_path: &Path,
-) -> io::Result<Vec<IssueMonitorRuntimeStopRequest>> {
+) -> io::Result<Vec<SchedulerRuntimeStopRequest>> {
     use crate::cli::verification_record::load_runtime_stop_requests;
     let memo = PROJECTION_OWNER_LEDGERS.with(|slot| slot.borrow().clone());
     let Some(memo) = memo else {
@@ -7936,7 +7912,7 @@ pub(super) fn projection_runtime_stop_requests(
             prefs_path.with_extension("committed.json"),
         ]);
     }
-    if crate::issue_monitor::machine_managed_monitor_prefs(prefs_path) {
+    if crate::scheduler::machine_managed_monitor_prefs(prefs_path) {
         paths.push(crate::machine_agent_settings::path());
     }
     for path in paths {
@@ -15273,8 +15249,7 @@ pub fn session_launch_route(session_id: Option<&str>) -> Option<gwt_agent::Launc
 /// Resolve a previously loaded Session without reading durable state.
 #[must_use]
 pub fn session_launch_route_from_session(session: &gwt_agent::Session) -> gwt_agent::LaunchRoute {
-    if session.launch_route != gwt_agent::LaunchRoute::Autonomous
-        && launched_by_issue_monitor(session)
+    if session.launch_route != gwt_agent::LaunchRoute::Autonomous && launched_by_scheduler(session)
     {
         return gwt_agent::LaunchRoute::Autonomous;
     }
@@ -15287,11 +15262,11 @@ pub fn session_launch_route_from_session(session: &gwt_agent::Session) -> gwt_ag
 /// its own words, so it is evidence from the launch route itself — the same
 /// class of fact as the `gwt-auto-improve:` claim prefix, but one that lives
 /// in the durable record this function already reads.
-fn launched_by_issue_monitor(session: &gwt_agent::Session) -> bool {
+fn launched_by_scheduler(session: &gwt_agent::Session) -> bool {
     session
         .launch_args
         .iter()
-        .any(|arg| crate::issue_monitor::has_issue_monitor_launch_provenance(arg))
+        .any(|arg| crate::scheduler::has_scheduler_launch_provenance(arg))
 }
 
 /// Find the marker claiming an absent human verifier, excluding declared
@@ -24099,7 +24074,7 @@ mod tests {
                 .unwrap();
             }
             fs::remove_file(sessions_dir.join(format!("{session_id}.toml"))).unwrap();
-            let snapshot = crate::IssueMonitorWindowSnapshot {
+            let snapshot = crate::SchedulerWindowSnapshot {
                 project_tab_id: "project".into(),
                 observed_at: UtcTimestamp::now().to_rfc3339(),
                 windows: Vec::new(),
@@ -24136,7 +24111,7 @@ mod tests {
                         && row.reason.starts_with("session_unreadable:")
                 }));
                 let observations =
-                    crate::issue_monitor_worker::read_execution_observations_from_inventory(
+                    crate::scheduler_worker::read_execution_observations_from_inventory(
                         worktree.path(),
                         &[owner.number],
                         &inventory,
@@ -24215,17 +24190,18 @@ mod tests {
 
         // Runtime revocation preserves the same recovery contract after stop,
         // even when startup has no selected restore window or runtime sidecar.
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(worktree.path());
-        let mut prefs = crate::IssueMonitorPrefs::default();
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(worktree.path());
+        let mut prefs = crate::SchedulerPrefs::default();
         prefs
             .failed_issues
-            .push(crate::issue_monitor::IssueMonitorFailedIssue {
+            .push(crate::scheduler::SchedulerFailedIssue {
                 issue_number: owner.number,
                 message: "stopped: operator pause".into(),
                 window_id: None,
             });
-        prefs.monitor_runtime_stop_requests.push(
-            crate::issue_monitor::IssueMonitorRuntimeStopRequest {
+        prefs
+            .monitor_runtime_stop_requests
+            .push(crate::scheduler::SchedulerRuntimeStopRequest {
                 issue_number: owner.number,
                 window_id: "gone-window".into(),
                 session_id: session_id.into(),
@@ -24236,9 +24212,8 @@ mod tests {
                 child_pid: 13,
                 child_started_at: 14,
                 requested_at: UtcTimestamp::now().to_rfc3339(),
-            },
-        );
-        crate::save_issue_monitor_prefs(&prefs_path, &prefs).unwrap();
+            });
+        crate::save_scheduler_prefs(&prefs_path, &prefs).unwrap();
         assert!(matches!(
             reap_startup_defunct_active_generation(&candidate, &sessions_dir, &identity, &[])
                 .unwrap(),
@@ -24253,7 +24228,7 @@ mod tests {
         // Releasing the operator hold restores ordinary recovery even though
         // its historical receipt remains on disk.
         prefs.failed_issues.clear();
-        crate::save_issue_monitor_prefs(&prefs_path, &prefs).unwrap();
+        crate::save_scheduler_prefs(&prefs_path, &prefs).unwrap();
         assert!(matches!(
             reap_startup_defunct_active_generation(&candidate, &sessions_dir, &identity, &[])
                 .unwrap(),
@@ -26620,14 +26595,14 @@ mod tests {
                 )
                 .unwrap();
                 let mut ended_control = crate::AutonomousIssueRecord::new(owner.number);
-                assert!(crate::issue_monitor::apply_wait_subject_on_record(
+                assert!(crate::scheduler::apply_wait_subject_on_record(
                     &mut ended_control,
                     &wait_subject,
                 ));
                 ended_control.wait_control.as_mut().unwrap().ended = true;
                 ended_control.wait = None;
                 assert!(
-                    crate::issue_monitor::apply_wait_subject_on_record(
+                    crate::scheduler::apply_wait_subject_on_record(
                         &mut ended_control,
                         &fresh_subject,
                     ),
@@ -26637,7 +26612,7 @@ mod tests {
         }
     }
 
-    fn issue_5876_wait_subject_fixture(worktree: &Path) -> IssueMonitorWaitSubject {
+    fn issue_5876_wait_subject_fixture(worktree: &Path) -> SchedulerWaitSubject {
         let (_, identity) = startup_reaper_active_fixture_with_status(
             worktree,
             generation_owner(),
@@ -26855,7 +26830,7 @@ mod tests {
         let runtime_bytes = fs::read(&runtime_path).unwrap();
         fs::write(&runtime_path, b"unreadable-runtime").unwrap();
         let called = std::cell::Cell::new(false);
-        let write = |_: &[IssueMonitorWaitSubject], _: &[IssueMonitorWaitSubject]| {
+        let write = |_: &[SchedulerWaitSubject], _: &[SchedulerWaitSubject]| {
             called.set(true);
             Ok(())
         };
@@ -31307,7 +31282,7 @@ mod tests {
         // Monitor launch whose saved profile said "interactive".
         let config = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::Codex)
             .linked_issue_number(4543)
-            .permission_launch_source(gwt_agent::PermissionLaunchSource::SilentIssueMonitor)
+            .permission_launch_source(gwt_agent::PermissionLaunchSource::SilentScheduler)
             .skip_permissions(false)
             .build();
         assert!(config.skip_permissions);
@@ -31336,7 +31311,7 @@ mod tests {
         assert_eq!(decision.provider, "codex");
         assert_eq!(
             decision.source,
-            gwt_agent::PermissionLaunchSource::SilentIssueMonitor
+            gwt_agent::PermissionLaunchSource::SilentScheduler
         );
         assert_eq!(
             decision.outcome,
@@ -32399,10 +32374,7 @@ exit 1
             session.launch_route = gwt_agent::LaunchRoute::Manual;
             session.launch_args = vec![
                 "--dangerously-skip-permissions".to_string(),
-                crate::issue_monitor::issue_monitor_launch_prompt(
-                    crate::LinkedIssueKind::Issue,
-                    3752,
-                ),
+                crate::scheduler::scheduler_launch_prompt(crate::LinkedIssueKind::Issue, 3752),
             ];
             session
                 .save(&sessions_dir)
@@ -32456,7 +32428,7 @@ exit 1
                     .as_deref(),
                 Some("manual")
             );
-            session.launch_args = vec![crate::issue_monitor::issue_monitor_launch_prompt(
+            session.launch_args = vec![crate::scheduler::scheduler_launch_prompt(
                 crate::LinkedIssueKind::Issue,
                 4411,
             )];
@@ -40388,12 +40360,14 @@ exit 1
                 },
                 ExecutionControlStatus::Active,
             );
-            assert!(crate::load_issue_monitor_prefs(
-                &crate::issue_monitor_prefs_path_for_repo_path(repo.path())
-            )
-            .unwrap()
-            .launched_issues
-            .is_empty());
+            assert!(
+                crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(
+                    repo.path()
+                ))
+                .unwrap()
+                .launched_issues
+                .is_empty()
+            );
 
             let (code, out) = run_cmd(
                 repo.path(),

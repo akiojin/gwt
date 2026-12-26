@@ -592,19 +592,15 @@ fn live_session_holding_worktree(sessions_dir: &Path, worktree: &Path) -> Option
 }
 
 fn session_runtime_host_is_alive(sessions_dir: &Path, session_id: &str) -> bool {
-    let Ok(namespaces) = std::fs::read_dir(sessions_dir.join("runtime")) else {
+    let Ok(sidecars) = gwt_agent::runtime_sidecars::runtime_sidecars(sessions_dir, session_id)
+    else {
         return false;
     };
-    for namespace in namespaces.flatten() {
-        let Some(host_pid) = namespace
-            .file_name()
-            .to_str()
-            .and_then(|value| value.parse::<u32>().ok())
-        else {
+    for sidecar in sidecars {
+        let Some(host_pid) = sidecar.host_pid else {
             continue;
         };
-        let sidecar = namespace.path().join(format!("{session_id}.json"));
-        let Ok(runtime) = gwt_agent::SessionRuntimeState::load(&sidecar) else {
+        let Ok(runtime) = gwt_agent::SessionRuntimeState::load(&sidecar.path) else {
             continue;
         };
         let alive = match runtime.child_pid.zip(runtime.child_started_at) {
@@ -1690,11 +1686,11 @@ mod tests {
         ] {
             let mut record = crate::AutonomousIssueRecord::new(42);
             record.phase = phase;
-            let mut monitor = crate::IssueMonitorState::with_prefs(
-                crate::IssueMonitorConfig::default(),
-                crate::IssueMonitorPrefs {
+            let mut monitor = crate::SchedulerState::with_prefs(
+                crate::SchedulerConfig::default(),
+                crate::SchedulerPrefs {
                     autonomous_records: vec![record],
-                    launched_issues: vec![crate::IssueMonitorLaunchedIssue {
+                    launched_issues: vec![crate::SchedulerLaunchedIssue {
                         issue_number: 42,
                         window_id: "owner".to_string(),
                     }],
@@ -1708,8 +1704,8 @@ mod tests {
                     crate::AutonomousWaitOutcome::Declared { .. }
                 ));
             }
-            let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-            crate::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).unwrap();
+            let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
+            crate::save_scheduler_prefs(&prefs_path, &monitor.prefs()).unwrap();
             let prefs_before = fs::read(&prefs_path).unwrap();
             let config = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::Codex)
                 .working_dir(&repo)

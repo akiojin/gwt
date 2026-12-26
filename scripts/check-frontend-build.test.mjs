@@ -1,6 +1,8 @@
 // SPEC #6943 AC-2: scripts/check-frontend-build.sh detects a stale committed
 // React bundle and accepts a fresh one. Requires crates/gwt/web-react/node_modules
 // (run `npm ci --prefix crates/gwt/web-react --ignore-scripts` first).
+// Also: branches that change different sources merge in the bundle without a
+// conflict, and the merged bundle is the one a fresh build produces.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -27,6 +29,13 @@ function fixture() {
   return root;
 }
 
+function buildBundle(root) {
+  const outfile = join(root, "bundle.js");
+  const result = spawnSync(process.execPath, [join(root, "crates/gwt/web-react/build.mjs"), outfile], { encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  return readFileSync(outfile, "utf8");
+}
+
 function check(root) {
   return spawnSync("bash", [script], {
     encoding: "utf8",
@@ -51,6 +60,52 @@ test("source change without a regenerated bundle fails with a recovery hint", ()
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /islands\.js is stale/);
     assert.match(result.stderr, /Recovery: .*build\.mjs/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("changes to different sources merge in the bundle and match a fresh build", () => {
+  const root = fixture();
+  try {
+    const source = path => join(root, "crates/gwt/web-react/src", path);
+    const edit = (path, from, to) => {
+      const text = readFileSync(source(path), "utf8");
+      assert.ok(text.includes(from), `${path} no longer contains ${from}`);
+      writeFileSync(source(path), text.replace(from, to));
+    };
+    const original = readFileSync(source("islands/index.js"), "utf8");
+    const notice = readFileSync(source("surfaces/WorkspaceStateNotice.jsx"), "utf8");
+    const base = buildBundle(root);
+
+    // One branch adds a surface whose names (COPY, react, jsx) others also use.
+    const addSurface = () => {
+      writeFileSync(source("surfaces/AddedByOneBranch.jsx"), `import { useState } from "react";
+const COPY = "Added";
+export function AddedByOneBranch() {
+  const [open] = useState(false);
+  return <p hidden={open}>{COPY}</p>;
+}
+`);
+      writeFileSync(source("islands/index.js"), `import { AddedByOneBranch } from "../surfaces/AddedByOneBranch.jsx";\n${readFileSync(source("islands/index.js"), "utf8")}`
+        .replace("const islands = Object.freeze({", 'const islands = Object.freeze({\n  "added-by-one-branch": AddedByOneBranch,'));
+    };
+    addSurface();
+    const ours = buildBundle(root);
+    assert.match(ours, /"added-by-one-branch"/);
+
+    // The other branch changes an existing one.
+    rmSync(source("surfaces/AddedByOneBranch.jsx"));
+    writeFileSync(source("islands/index.js"), original);
+    edit("surfaces/WorkspaceStateNotice.jsx", ">Retry<", ">Retry now<");
+    const theirs = buildBundle(root);
+    assert.notEqual(readFileSync(source("surfaces/WorkspaceStateNotice.jsx"), "utf8"), notice);
+
+    for (const [name, text] of Object.entries({ base, ours, theirs })) writeFileSync(join(root, name), text);
+    const merged = spawnSync("git", ["merge-file", "-p", "ours", "base", "theirs"], {
+      cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024,
+    });
+    assert.equal(merged.status, 0, "the two bundles must merge without a conflict");
+    addSurface();
+    assert.ok(merged.stdout === buildBundle(root), "the merged bundle must equal a fresh build of both changes");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { AccountChoice } from "../components/AccountChoice.jsx";
 import { focusElement } from "../hosts/focus.js";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 
@@ -42,34 +43,6 @@ function Pick({ view, actions, titleRef }) {
   );
 }
 
-// More than one tool or sign-in: the ones this project may use are chosen
-// here, before anything starts in it.
-function Environments({ view, opening, actions }) {
-  return (
-    <fieldset className="gwt-open__environments" data-open-environments disabled={opening}>
-      <legend>{view.title}</legend>
-      <p className="gwt-initial__lead">{view.lead}</p>
-      <ul className="gwt-initial__list">
-        {view.rows.map(row => (
-          <li key={row.id}>
-            <label className="gwt-initial__row" data-open-environment={row.id}>
-              <span className="gwt-initial__text"><b>{row.name}</b>{row.detail ? <span>{row.detail}</span> : null}</span>
-              <input type="checkbox" role="switch" className="settings-checkbox settings-switch" checked={row.on} onChange={() => actions.useEnvironment(row.id, !row.on)} />
-            </label>
-          </li>
-        ))}
-        <li>
-          <label className="gwt-initial__row" data-open-later>
-            <span className="gwt-initial__text"><b>{view.later}</b><span>{view.laterHint}</span></span>
-            <input type="checkbox" role="switch" className="settings-checkbox settings-switch" checked={view.laterOn} onChange={() => actions.useLater(!view.laterOn)} />
-          </label>
-        </li>
-      </ul>
-      {view.warning ? <p className="gwt-initial__notice gwt-initial__error" role="alert">{view.warning}</p> : null}
-    </fieldset>
-  );
-}
-
 function Confirm({ view, actions, titleRef }) {
   return (
     <>
@@ -82,12 +55,12 @@ function Confirm({ view, actions, titleRef }) {
           {view.rows.map(row => (
             <li className="gwt-initial__row" key={row.id} data-open-row={row.id}>
               <span className="gwt-initial__text"><b>{row.label}</b><span data-mono={row.mono || undefined}>{row.value}</span></span>
-              {row.action ? <button type="button" className="wizard-button" aria-label={`${row.action}: ${row.label}`} disabled={view.opening || view.choosing} onClick={actions.choose}>{row.action}</button> : null}
+              {row.action ? <button type="button" className="wizard-button" aria-label={`${row.action}: ${row.label}`} aria-expanded={row.choice ? row.open : undefined} disabled={view.opening || view.choosing} onClick={row.choice ? actions.showAccounts : actions.choose}>{row.action}</button> : null}
+              {row.open ? <AccountChoice choice={row.choice} disabled={view.opening} onChoose={actions.useAccounts} /> : null}
             </li>
           ))}
         </ul>
       ) : null}
-      {view.environments ? <Environments view={view.environments} opening={view.opening} actions={actions} /> : null}
       {view.facts.length ? (
         <details className="gwt-open__facts">
           <summary>{view.factsTitle}</summary>

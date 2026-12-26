@@ -360,7 +360,7 @@ fn home_lists_what_stopped_and_what_is_next_with_their_themes() {
     inbox[0].error_message = Some("The checks kept failing.".into());
     runtime.replace_knowledge_monitor_snapshot(&repo, &inbox);
     // The order is the queue's own, and #42 waits outside of it.
-    let queue: Vec<gwt::issue_monitor::IssueMonitorTerminalQueueEntry> = [45, 44, 43, 46]
+    let queue: Vec<gwt::scheduler::SchedulerTerminalQueueEntry> = [45, 44, 43, 46]
         .map(|number| {
             serde_json::from_value(serde_json::json!({"number": number, "queued_at": ""})).unwrap()
         })
@@ -416,6 +416,20 @@ fn a_pm_that_waits_for_its_quota_says_when_it_goes_on() {
     assert_eq!(runtime.window_quota_wait(&window), None);
     runtime.runtimes.get_mut(&window).unwrap().status = WindowProcessStatus::Waiting;
     assert!(runtime.window_quota_wait(&window).is_some());
+    // The settings say the same of it, and what it asks when it is no limit.
+    let tab = runtime.listed_tabs().next().unwrap();
+    let (row, _) = runtime.pm_row(tab).unwrap();
+    assert_eq!(row.state, gwt::protocol::PmCondition::Limit);
+    assert!(row.returns_at.is_some() && row.detail.is_none());
+    let limit = runtime
+        .window_details
+        .insert(window.clone(), "Trust this folder?".into())
+        .unwrap();
+    let tab = runtime.listed_tabs().next().unwrap();
+    let (row, _) = runtime.pm_row(tab).unwrap();
+    assert_eq!(row.state, gwt::protocol::PmCondition::Waiting);
+    assert_eq!(row.detail.as_deref(), Some("Trust this folder?"));
+    runtime.window_details.insert(window.clone(), limit);
 
     let key = context.project_key.to_string();
     let send = |runtime: &mut AppRuntime, text: &str| {
@@ -543,7 +557,7 @@ fn a_pm_its_limit_stopped_goes_on_with_another_contract() {
             } else {
                 runtime.pm_periodic_wake_events_for_monitor_at(
                     &root,
-                    &gwt::IssueMonitorState::new(Default::default()),
+                    &gwt::SchedulerState::new(Default::default()),
                     "2027-01-01T00:00:00Z",
                 );
             }

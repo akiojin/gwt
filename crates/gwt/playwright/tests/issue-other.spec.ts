@@ -176,7 +176,7 @@ test("Status bridge shares canonical Issue state with the bottom strip", async (
   await search.focus();
   const otherNode = await other.elementHandle();
   for (const enabled of [true, false]) {
-    await page.evaluate(enabled => (window as any).__operatorShell.applyIssueMonitorStatus({
+    await page.evaluate(enabled => (window as any).__operatorShell.applySchedulerStatus({
       enabled, autonomous_mode: enabled, state: "idle", queue_len: 0, active_count: 0, max_active_agents: 2,
     }), enabled);
     await expect(page.locator('.task-run [data-action="monitor-settings"]')).toHaveText("Up to 2 at once");

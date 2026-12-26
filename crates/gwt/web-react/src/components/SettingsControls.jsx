@@ -3,6 +3,16 @@ import { useNativeChange } from "../hosts/useNativeChange.js";
 
 export const SettingsButton = ({ children, ...rest }) => <button type="button" className="wizard-button" {...rest}>{children}</button>;
 
+// What copying came to stands on the button that was pressed.
+export function SettingsCopy({ text, onCopy, ...rest }) {
+  const [label, setLabel] = useState("Copy");
+  return <SettingsButton {...rest} onClick={async () => setLabel(await Promise.resolve(onCopy(text)).catch(() => false) ? "Copied" : "Not copied")}>{label}</SettingsButton>;
+}
+
+// Something the other settings screen decides (FR-038).
+export const SettingsLink = ({ section, actions, children }) =>
+  <button type="button" className="text-button" data-settings-link={section} onClick={() => actions.openSection(section, true)}>{children}</button>;
+
 export const SettingsSwitch = ({ onSwitch, ...rest }) => (
   <input type="checkbox" className="settings-checkbox settings-switch" role="switch" {...rest} onChange={event => onSwitch(event.target.checked)} />
 );

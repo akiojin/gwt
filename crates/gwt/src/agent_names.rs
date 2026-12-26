@@ -252,9 +252,9 @@ impl AgentTraits {
 /// Call it before the execution environment's runtime options and before any
 /// value chosen for one launch, which wins (item 189).
 pub(crate) fn apply_speed(
-    prefs: &crate::IssueMonitorPrefs,
+    prefs: &crate::SchedulerPrefs,
     store: Option<&crate::execution_environments::Store>,
-    profile: &mut crate::IssueMonitorLaunchProfile,
+    profile: &mut crate::SchedulerLaunchProfile,
 ) {
     let speed = store.and_then(|store| store.speed).or_else(|| {
         let member_id = profile.agent_member_id.as_deref()?;
@@ -277,8 +277,8 @@ pub fn standard_speed_reason(
     }
     let store = crate::execution_environments::load().unwrap_or_default();
     let speed = store.speed.or_else(|| {
-        let path = crate::issue_monitor_prefs_path_for_repo_path(project_root);
-        let prefs = crate::load_issue_monitor_prefs(&path).ok()?;
+        let path = crate::scheduler_prefs_path_for_repo_path(project_root);
+        let prefs = crate::load_scheduler_prefs(&path).ok()?;
         member_traits(&prefs, member_id)?.speed
     })?;
     if speed == TraitSpeed::Normal {
@@ -297,10 +297,7 @@ pub fn standard_speed_reason(
 }
 
 /// The traits a registered agent works with in this project.
-pub(crate) fn member_traits(
-    prefs: &crate::IssueMonitorPrefs,
-    member_id: &str,
-) -> Option<AgentTraits> {
+pub(crate) fn member_traits(prefs: &crate::SchedulerPrefs, member_id: &str) -> Option<AgentTraits> {
     prefs
         .agent_roster
         .as_ref()?
@@ -451,6 +448,18 @@ impl AgentMember {
                 .is_some_and(|assignment| assignment.role == AgentAssignmentRole::Pm)
     }
 
+    /// A place gwt made that never held any work.
+    pub(crate) fn is_blank_place(&self) -> bool {
+        self.place
+            && !self.holds_pm_role()
+            && self.assignment.is_none()
+            && self.origin_session_id.is_none()
+            && self.last_issue_number.is_none()
+            && self.last_spec_number.is_none()
+            && self.last_owner_project_key.is_none()
+            && self.only_projects.is_empty()
+    }
+
     /// An agent its project leaves out takes nothing new; work it already has
     /// is finished.
     pub fn implementation_eligible(&self) -> bool {
@@ -566,18 +575,20 @@ impl AgentRoster {
     }
 
     pub fn implementation_enabled_count(&self) -> usize {
+        self.workers().count()
+    }
+
+    /// Everybody this project may give work to, its Project Manager aside.
+    pub(crate) fn workers(&self) -> impl Iterator<Item = &AgentMember> {
         // A review is already counted in occupied slots. Keep its member in
         // the workforce cap while excluding it from implementation selection.
-        self.members
-            .iter()
-            .filter(|member| {
-                !member.holds_pm_role() && (!member.left_out || member.assignment.is_some())
-            })
-            .count()
+        self.members.iter().filter(|member| {
+            !member.holds_pm_role() && (!member.left_out || member.assignment.is_some())
+        })
     }
 
     /// Agents a project could use, with the ones it leaves out itself.
-    fn workforce(&self) -> usize {
+    pub(crate) fn workforce(&self) -> usize {
         self.members
             .iter()
             .filter(|member| {
@@ -681,7 +692,7 @@ impl AgentRoster {
 }
 
 pub(crate) fn history_for_prefs(path: &Path) -> Result<std::path::PathBuf, String> {
-    if crate::issue_monitor::machine_managed_monitor_prefs(path)
+    if crate::scheduler::machine_managed_monitor_prefs(path)
         && crate::agent_registry::is_active().map_err(|error| error.to_string())?
     {
         return Ok(crate::agent_registry::history_path());
@@ -700,7 +711,7 @@ fn canonical_tool(value: &str) -> Result<String, String> {
 pub(crate) fn validate_registration_tool(value: &str) -> Result<(), String> {
     match gwt_agent::resolve_agent_id(value) {
         Some(gwt_agent::AgentId::Custom(id))
-            if crate::issue_monitor::custom_coding_agent_definition(&id).is_none() =>
+            if crate::scheduler::custom_coding_agent_definition(&id).is_none() =>
         {
             Err("Choose a known coding tool when registering an Agent".into())
         }
@@ -713,7 +724,7 @@ pub(crate) fn validate_registration_tool(value: &str) -> Result<(), String> {
 /// Current assignments keep their person and tool throughout migration.
 fn synchronize_roster_tools(
     root: &Path,
-    prefs: &mut crate::IssueMonitorPrefs,
+    prefs: &mut crate::SchedulerPrefs,
     path: &Path,
     sessions_dir: &Path,
     requested_tool: Option<&str>,
@@ -778,7 +789,7 @@ fn synchronize_roster_tools(
         .ok()
         .and_then(|store| prefs.followed_environments(&store))
         .unwrap_or_else(|| {
-            crate::issue_monitor::normalize_project_execution_environments(
+            crate::scheduler::normalize_project_execution_environments(
                 prefs.execution_environments.clone(),
             )
         });
@@ -887,8 +898,8 @@ impl From<RegisteredProfileError> for String {
 
 /// Provider is only a capability key; a bound candidate must name its owner.
 pub fn validate_registered_profiles(
-    prefs: &crate::IssueMonitorPrefs,
-    profiles: &[crate::IssueMonitorLaunchProfile],
+    prefs: &crate::SchedulerPrefs,
+    profiles: &[crate::SchedulerLaunchProfile],
 ) -> Result<(), RegisteredProfileError> {
     for profile in profiles {
         let Some(id) = profile.agent_member_id.as_ref() else {
@@ -932,7 +943,7 @@ pub fn validate_registered_profiles(
 
 /// Normalize numerical configuration writes under the existing prefs lock.
 pub(crate) fn synchronize_roster_capacity(
-    prefs: &mut crate::IssueMonitorPrefs,
+    prefs: &mut crate::SchedulerPrefs,
     prefs_path: &Path,
 ) -> io::Result<()> {
     let default_tool = prefs
@@ -972,7 +983,7 @@ pub(crate) fn validate_requested_roster_size(size: usize) -> Result<(), String> 
 /// Only explicit capacity controls may resize the shared roster. Cached state
 /// and complete preference saves have no authority to change membership.
 pub(crate) fn resize_shared_roster(
-    prefs: &mut crate::IssueMonitorPrefs,
+    prefs: &mut crate::SchedulerPrefs,
     size: usize,
 ) -> Result<(), String> {
     validate_requested_roster_size(size)?;
@@ -1001,7 +1012,8 @@ pub(crate) fn resize_shared_roster(
 }
 
 /// Have as many places as may work at once, in every project (work-slots
-/// FR-004 and FR-027). Nothing is written while there are enough.
+/// FR-004 and FR-027), and take back the ones that are too many and never held
+/// work. Nothing is written while the number is right.
 pub fn ensure_places(count: usize) -> io::Result<()> {
     let count = count.min(MAX_AGENT_ROSTER_SIZE);
     let registered = crate::agent_registry::SessionMemberSnapshot::load()?
@@ -1011,15 +1023,18 @@ pub fn ensure_places(count: usize) -> io::Result<()> {
         .count();
     // Without a registry every project still has its own list, and nobody to
     // share the places with.
-    if registered == 0 || registered >= count {
+    if registered == 0 || registered == count {
         return Ok(());
+    }
+    if registered > count {
+        return crate::agent_registry::remove_unused_places(count).map(|_| ());
     }
     for entry in std::fs::read_dir(gwt_core::paths::gwt_projects_dir())? {
         let path = entry?.path().join("project-state/issue-monitor.json");
         if path.try_exists()? {
             // The list is one for all projects, so any of them can extend it.
-            return crate::issue_monitor::try_mutate_issue_monitor_prefs(&path, |prefs| {
-                let members = |prefs: &crate::IssueMonitorPrefs| {
+            return crate::scheduler::try_mutate_scheduler_prefs(&path, |prefs| {
+                let members = |prefs: &crate::SchedulerPrefs| {
                     prefs
                         .agent_roster
                         .as_ref()
@@ -1068,7 +1083,7 @@ pub fn registered_session_member_id(
 
 fn ensure_roster(
     root: &Path,
-    prefs: &mut crate::IssueMonitorPrefs,
+    prefs: &mut crate::SchedulerPrefs,
     prefs_path: &Path,
     seed: &[AgentMember],
     sessions_dir: &Path,
@@ -1124,7 +1139,7 @@ fn initial_project_members(
     path: &Path,
     sessions_dir: &Path,
 ) -> Result<Vec<AgentMember>, String> {
-    if crate::load_issue_monitor_prefs(path)
+    if crate::load_scheduler_prefs(path)
         .map_err(|error| error.to_string())?
         .agent_roster
         .is_some()
@@ -1199,7 +1214,7 @@ pub(crate) fn observed_project_member_seeds(
                 origin_session_id: Some(session.id.clone()),
                 last_issue_number: session.linked_issue_number,
                 last_spec_number: session.linked_issue_number.and_then(|number| {
-                    crate::issue_monitor_worker::cached_agent_member_spec_owner(
+                    crate::scheduler_worker::cached_agent_member_spec_owner(
                         &observed.project_root,
                         number,
                     )
@@ -1253,7 +1268,7 @@ pub fn mutate_project_roster_snapshot(
     sessions_dir: &Path,
     action: AgentRosterAction,
     expected_revision: Option<u64>,
-) -> Result<crate::IssueMonitorPrefs, String> {
+) -> Result<crate::SchedulerPrefs, String> {
     if matches!(action, AgentRosterAction::SetTuning(_)) {
         return Err("Use the target-only tuning writer".into());
     }
@@ -1263,7 +1278,7 @@ pub fn mutate_project_roster_snapshot(
     {
         validate_registration_tool(id)?;
     }
-    let path = crate::issue_monitor_prefs_path_for_repo_path(root);
+    let path = crate::scheduler_prefs_path_for_repo_path(root);
     let pm_identity = match crate::agent_registry::ensure_current_pm_identity(root, sessions_dir) {
         Ok(registered) => registered,
         // Issue #8533 / #8551 AC-5: a PM whose project attribution no longer
@@ -1306,7 +1321,7 @@ pub fn mutate_project_roster_snapshot(
     let seed = initial_project_members(root, &path, sessions_dir)?;
     let dead = dead_project_assignments(root, &path, sessions_dir)?;
     let (prefs, ()) =
-        crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
+        crate::try_mutate_scheduler_prefs(&path, |prefs| {
             ensure_roster(root, prefs, &path, &seed, sessions_dir, None)
                 .map_err(std::io::Error::other)?;
             let (dead, waiting) = settle_dead_assignments(prefs, &dead);
@@ -1686,18 +1701,8 @@ fn missing_session_is_absent(sessions: &Path, id: &str) -> std::io::Result<bool>
     {
         return Ok(false);
     }
-    let namespaces = match std::fs::read_dir(sessions.join("runtime")) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
-        Err(error) => return Err(error),
-    };
-    for namespace in namespaces {
-        let namespace = namespace?;
-        let sidecar = namespace.path().join(format!("{id}.json"));
-        if namespace.file_type()?.is_dir()
-            && !path_is_absent(&sidecar)?
-            && !runtime_sidecar_proves_exit(&sidecar)
-        {
+    for sidecar in gwt_agent::runtime_sidecars::runtime_sidecars(sessions, id)? {
+        if !path_is_absent(&sidecar.path)? && !runtime_sidecar_proves_exit(&sidecar.path) {
             return Ok(false);
         }
     }
@@ -1727,7 +1732,7 @@ fn dead_project_assignments(
     path: &Path,
     sessions_dir: &Path,
 ) -> Result<DeadProjectAssignments, String> {
-    let prefs = crate::load_issue_monitor_prefs(path).map_err(|error| error.to_string())?;
+    let prefs = crate::load_scheduler_prefs(path).map_err(|error| error.to_string())?;
     let roster_revision = prefs.agent_roster.as_ref().map(|roster| roster.revision);
     let assignments: Vec<_> = prefs
         .agent_roster
@@ -1777,7 +1782,7 @@ fn dead_project_assignments(
 }
 
 fn unpinned_dead_assignments(
-    prefs: &crate::IssueMonitorPrefs,
+    prefs: &crate::SchedulerPrefs,
     dead: &[AgentMemberAssignment],
 ) -> Vec<AgentMemberAssignment> {
     // Save-and-return needs the exact release as well as physical exit.
@@ -1787,7 +1792,7 @@ fn unpinned_dead_assignments(
             !prefs.agent_switch_intents.values().any(|intent| {
                 intent.has_admission_pin()
                     && (intent.request.disposition
-                        == crate::issue_monitor::AgentSwitchDisposition::SaveAndReturn
+                        == crate::scheduler::AgentSwitchDisposition::SaveAndReturn
                         || !intent.runtime_exit_confirmed)
                     && intent.source.assignment.is_same_reservation(assignment)
             })
@@ -1799,7 +1804,7 @@ fn unpinned_dead_assignments(
 /// Split the observed assignments under the writer lock into those to free and
 /// those kept for a restore. A switch decides about its source by itself.
 fn settle_dead_assignments(
-    prefs: &crate::IssueMonitorPrefs,
+    prefs: &crate::SchedulerPrefs,
     observed: &DeadProjectAssignments,
 ) -> (Vec<AgentMemberAssignment>, Vec<AgentMemberAssignment>) {
     let (switching, waiting): (Vec<_>, Vec<_>) =
@@ -1821,7 +1826,7 @@ pub(crate) fn previous_spec_members(
     requested: &std::collections::BTreeSet<u64>,
 ) -> std::collections::BTreeMap<u64, String> {
     resolve_spec_history(root, sessions_dir, requested, |issue| {
-        Ok(crate::issue_monitor_worker::cached_agent_member_spec_owner(
+        Ok(crate::scheduler_worker::cached_agent_member_spec_owner(
             root, issue,
         ))
     })
@@ -2045,8 +2050,8 @@ pub(crate) fn reserve_review_member(
     tool: &str,
     active: &HashSet<String>,
 ) -> Option<AgentMember> {
-    let path = crate::issue_monitor_prefs_path_for_repo_path(root);
-    let before = crate::load_issue_monitor_prefs(&path).ok()?.agent_roster?;
+    let path = crate::scheduler_prefs_path_for_repo_path(root);
+    let before = crate::load_scheduler_prefs(&path).ok()?.agent_roster?;
     let snapshot = crate::agent_registry::SessionMemberSnapshot::load().ok()?;
     let mut excluded = HashSet::new();
     // The presentation ledger tolerates corrupt files. A skipped record could
@@ -2089,7 +2094,7 @@ pub(crate) fn reserve_review_member(
     }
     let host = crate::process::current_hostname();
     let tool = canonical_tool(tool).ok()?;
-    let (_, member) = crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
+    let (_, member) = crate::try_mutate_scheduler_prefs(&path, |prefs| {
         let roster = prefs
             .agent_roster
             .as_ref()
@@ -2201,7 +2206,7 @@ fn reserve_project_member_inner(
             })
             && selected_member_id.is_none_or(|id| member.agent_member_id == id)
     };
-    let path = crate::issue_monitor_prefs_path_for_repo_path(root);
+    let path = crate::scheduler_prefs_path_for_repo_path(root);
     let host = crate::process::current_hostname();
     let seed = initial_project_members(root, &path, sessions_dir)?;
     // The scheduled choice falls back to the selected ID, so neither an
@@ -2213,7 +2218,7 @@ fn reserve_project_member_inner(
     };
     // A replacement materializer keeps the member but may choose a different
     // tool. Record only this attempt's choice and notify on its ACK.
-    let record_switch = |prefs: &mut crate::IssueMonitorPrefs| -> io::Result<()> {
+    let record_switch = |prefs: &mut crate::SchedulerPrefs| -> io::Result<()> {
         if let (Some(number), Some(delivery), Some(tool)) =
             (issue_number, delivery_id, requested_tool.as_deref())
         {
@@ -2228,9 +2233,9 @@ fn reserve_project_member_inner(
         Ok(())
     };
     let dead = dead_project_assignments(root, &path, sessions_dir)?;
-    let (_, member) = crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
+    let (_, member) = crate::try_mutate_scheduler_prefs(&path, |prefs| {
         ensure_roster(root, prefs, &path, &seed, sessions_dir, requested_tool.as_deref()).map_err(std::io::Error::other)?;
-        use crate::issue_monitor::AgentSwitchStage;
+        use crate::scheduler::AgentSwitchStage;
         let resume = if let Some(intent) =
             issue_number.and_then(|number| prefs.saved_switch_resume(number))
         {
@@ -2279,7 +2284,7 @@ fn reserve_project_member_inner(
         let (dead, waiting) = settle_dead_assignments(prefs, &dead);
         let listed = requested_tool.as_deref().is_some_and(|tool| prefs.environment_lists_tool(tool));
         let matches_tool = |member: &AgentMember| matches_tool(member, listed);
-        let runs = |profile: &crate::IssueMonitorLaunchProfile, tool: &String| listed || &profile.agent_id == tool;
+        let runs = |profile: &crate::SchedulerLaunchProfile, tool: &String| listed || &profile.agent_id == tool;
         if !listed && selected_member_id.is_some_and(|id| {
             !requested_tool.as_ref().is_some_and(|tool| {
                 prefs.launch_profile_pool().iter().any(|profile| {
@@ -2614,8 +2619,7 @@ pub fn bind_project_member_session(
 /// its conversation (Issue #8949) or by a launch of its Issue (Issue #8986).
 /// The replaced one has no authority to record results for it any more.
 pub(crate) fn session_successor(root: &Path, session_id: &str) -> io::Result<Option<String>> {
-    let prefs =
-        crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(root))?;
+    let prefs = crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(root))?;
     Ok(prefs
         .agent_roster
         .into_iter()
@@ -2637,7 +2641,7 @@ pub(crate) fn session_successor(root: &Path, session_id: &str) -> io::Result<Opt
 /// Sessions whose assignment waits for a restore, from the saved record alone.
 /// The project owner proves each of them again before it opens anything.
 pub fn assigned_restore_sessions(root: &Path) -> HashSet<String> {
-    crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(root))
+    crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(root))
         .ok()
         .and_then(|prefs| prefs.agent_roster)
         .into_iter()
@@ -2657,7 +2661,7 @@ pub(crate) fn session_holds_waiting_seat(
     sessions_dir: &Path,
     session_id: &str,
 ) -> bool {
-    crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(root))
+    crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(root))
         .ok()
         .and_then(|prefs| prefs.agent_roster)
         .into_iter()
@@ -2673,7 +2677,7 @@ pub(crate) fn session_holds_waiting_seat(
 
 /// Whether a live host already runs `session_id` under its assignment.
 pub(crate) fn session_holds_open_seat(root: &Path, session_id: &str) -> bool {
-    crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(root))
+    crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(root))
         .ok()
         .and_then(|prefs| prefs.agent_roster)
         .into_iter()
@@ -2692,8 +2696,8 @@ fn update_seats(
     matches: impl Fn(&AgentMemberAssignment) -> bool,
     update: impl Fn(AgentMemberAssignment) -> Option<AgentMemberAssignment>,
 ) -> Result<bool, String> {
-    let path = crate::issue_monitor_prefs_path_for_repo_path(root);
-    let selected = |prefs: &crate::IssueMonitorPrefs| {
+    let path = crate::scheduler_prefs_path_for_repo_path(root);
+    let selected = |prefs: &crate::SchedulerPrefs| {
         prefs
             .agent_roster
             .iter()
@@ -2705,10 +2709,10 @@ fn update_seats(
                     && matches(assignment)
             })
     };
-    if !selected(&crate::load_issue_monitor_prefs(&path).map_err(|error| error.to_string())?) {
+    if !selected(&crate::load_scheduler_prefs(&path).map_err(|error| error.to_string())?) {
         return Ok(false);
     }
-    crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
+    crate::try_mutate_scheduler_prefs(&path, |prefs| {
         let Some(roster) = prefs.agent_roster.as_mut() else {
             return Ok(false);
         };
@@ -2758,15 +2762,13 @@ pub(crate) fn keep_seat_for_restore(
         });
         assignment
     };
-    let pinned =
-        crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(root))
-            .map_err(|error| error.to_string())?
-            .agent_switch_intents
-            .values()
-            .any(|intent| {
-                intent.has_admission_pin()
-                    && intent.source.assignment.reservation_id == reservation_id
-            });
+    let pinned = crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(root))
+        .map_err(|error| error.to_string())?
+        .agent_switch_intents
+        .values()
+        .any(|intent| {
+            intent.has_admission_pin() && intent.source.assignment.reservation_id == reservation_id
+        });
     if pinned {
         return Ok(false);
     }
@@ -2878,12 +2880,12 @@ pub fn adopt_project_member_session(
 ) -> Result<Option<String>, String> {
     let expected_project = gwt_core::paths::project_scope_hash(root);
     if session.repo_hash.as_deref() != Some(expected_project.as_str())
-        && crate::issue_monitor_prefs_path_for_repo_path(
+        && crate::scheduler_prefs_path_for_repo_path(
             session
                 .project_state_root
                 .as_deref()
                 .unwrap_or(&session.worktree_path),
-        ) != crate::issue_monitor_prefs_path_for_repo_path(root)
+        ) != crate::scheduler_prefs_path_for_repo_path(root)
     {
         return Err(format!(
             "Agent Session belongs to another project: expected {expected_project}, recorded {:?}; restore from its own project",
@@ -2927,7 +2929,7 @@ pub fn adopt_project_member_session(
     if inventory.sessions.is_empty() && !persisted {
         return Ok(None);
     }
-    let path = crate::issue_monitor_prefs_path_for_repo_path(root);
+    let path = crate::scheduler_prefs_path_for_repo_path(root);
     let candidate = AgentMember {
         pm_eligible: false,
         pm_project_key: None,
@@ -2938,7 +2940,7 @@ pub fn adopt_project_member_session(
         origin_session_id: Some(session.id.clone()),
         last_issue_number: session.linked_issue_number,
         last_spec_number: session.linked_issue_number.and_then(|number| {
-            crate::issue_monitor_worker::cached_agent_member_spec_owner(root, number)
+            crate::scheduler_worker::cached_agent_member_spec_owner(root, number)
         }),
         last_owner_project_key: Some(gwt_core::paths::project_scope_hash(root).to_string()),
         assignment: inventory
@@ -2975,7 +2977,7 @@ pub fn adopt_project_member_session(
         // even when its previous process has already stopped.
         seed.push(candidate.clone());
     }
-    let (_, member_id) = crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
+    let (_, member_id) = crate::try_mutate_scheduler_prefs(&path, |prefs| {
         ensure_roster(root, prefs, &path, &seed, sessions_dir, None)
             .map_err(std::io::Error::other)?;
         let roster = prefs.agent_roster.as_mut().expect("initialized roster");
@@ -3025,7 +3027,7 @@ pub fn adopt_project_member_session(
 /// The queue marks the latter; a launch by hand has only the seats to go by.
 fn takes_over_waiting_seats(
     root: &Path,
-    prefs: &crate::IssueMonitorPrefs,
+    prefs: &crate::SchedulerPrefs,
     new: &AgentMemberAssignment,
     resumed: bool,
     is_idle: impl Fn(&AgentMemberAssignment) -> bool,
@@ -3049,7 +3051,7 @@ fn takes_over_waiting_seats(
 /// The other implementation assignments of the Issue `new` works on.
 fn cohabiting_seats<'a>(
     root: &'a Path,
-    prefs: &'a crate::IssueMonitorPrefs,
+    prefs: &'a crate::SchedulerPrefs,
     new: &'a AgentMemberAssignment,
 ) -> impl Iterator<Item = &'a AgentMemberAssignment> {
     prefs
@@ -3074,12 +3076,12 @@ fn update_member_assignment(
     resumed: bool,
     update: impl FnOnce(&mut AgentMemberAssignment),
 ) -> Result<(), String> {
-    let path = crate::issue_monitor_prefs_path_for_repo_path(root);
+    let path = crate::scheduler_prefs_path_for_repo_path(root);
     let member_id = crate::agent_registry::resolve_member_id(root, member_id)
         .map_err(|error| error.to_string())?;
     // Processes are observed before the writer lock, and only for an Issue that
     // has a seat to give up.
-    let prefs = crate::load_issue_monitor_prefs(&path).map_err(|error| error.to_string())?;
+    let prefs = crate::load_scheduler_prefs(&path).map_err(|error| error.to_string())?;
     let observed = prefs
         .agent_roster
         .iter()
@@ -3091,7 +3093,7 @@ fn update_member_assignment(
         })
         .then(|| dead_project_assignments(root, &path, sessions_dir))
         .transpose()?;
-    crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
+    crate::try_mutate_scheduler_prefs(&path, |prefs| {
         let (dead, waiting) = observed
             .as_ref()
             .map(|observed| settle_dead_assignments(prefs, observed))
@@ -3174,10 +3176,10 @@ pub fn release_project_member(
             "PM reservations require exact pre-child cancellation or physical owner reap".into(),
         );
     }
-    let path = crate::issue_monitor_prefs_path_for_repo_path(root);
+    let path = crate::scheduler_prefs_path_for_repo_path(root);
     let member_id = crate::agent_registry::resolve_member_id(root, member_id)
         .map_err(|error| error.to_string())?;
-    let observed = crate::load_issue_monitor_prefs(&path)
+    let observed = crate::load_scheduler_prefs(&path)
         .map_err(|error| error.to_string())?
         .agent_roster
         .and_then(|roster| {
@@ -3218,10 +3220,9 @@ pub fn release_project_member(
     if observed.restore.is_some() {
         return return_unopened_seat(root, reservation_id).map(|_| ());
     }
-    crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
+    crate::try_mutate_scheduler_prefs(&path, |prefs| {
         if prefs.agent_switch_intents.values().any(|intent| {
-            intent.request.disposition
-                == crate::issue_monitor::AgentSwitchDisposition::SaveAndReturn
+            intent.request.disposition == crate::scheduler::AgentSwitchDisposition::SaveAndReturn
                 && intent.has_admission_pin()
                 && intent.source.assignment.is_same_reservation(&observed)
         }) {
@@ -3260,7 +3261,7 @@ pub(crate) fn release_reaped_project_member(
     reservation_id: &str,
     pty: &gwt_terminal::PtyHandle,
 ) -> Result<(), String> {
-    use crate::issue_monitor::{AgentSwitchDisposition, AgentSwitchStage};
+    use crate::scheduler::{AgentSwitchDisposition, AgentSwitchStage};
 
     if crate::pm_registry::is_canonical_pm_worktree(&captured.worktree_path) {
         return release_reaped_pm_member(root, sessions_dir, captured, Some(reservation_id), pty);
@@ -3356,7 +3357,7 @@ pub(crate) fn release_reaped_project_member(
             gwt_agent::SessionPathState::Present(_) => return Ok(()),
             gwt_agent::SessionPathState::Error(error) => return Err(error),
         };
-        crate::try_mutate_issue_monitor_prefs(&prefs_path, |prefs| {
+        crate::try_mutate_scheduler_prefs(&prefs_path, |prefs| {
             let Some(roster) = prefs.agent_roster.as_mut() else {
                 if captured_assignment.is_some() {
                     return Err(std::io::Error::other(
@@ -3830,8 +3831,8 @@ mod tests {
         let before = read_project_roster(&root, &sessions).unwrap();
         let session_path = sessions.join(format!("{}.toml", session.id));
         let session_bytes = std::fs::read(&session_path).unwrap();
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&root);
-        let prefs_before = crate::load_issue_monitor_prefs(&prefs_path).unwrap();
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&root);
+        let prefs_before = crate::load_scheduler_prefs(&prefs_path).unwrap();
         let rename = |name: &str, revision| {
             let action = serde_json::from_value(serde_json::json!({
                 "kind": "rename", "member_id": member.agent_member_id, "name": name,
@@ -3851,7 +3852,7 @@ mod tests {
         assert_eq!(renamed, expected);
         assert_eq!(read_project_roster(&root, &sessions).unwrap(), renamed);
         assert_eq!(std::fs::read(&session_path).unwrap(), session_bytes);
-        let prefs_after = crate::load_issue_monitor_prefs(&prefs_path).unwrap();
+        let prefs_after = crate::load_scheduler_prefs(&prefs_path).unwrap();
         assert_eq!(
             prefs_after.launch_profile_pool(),
             prefs_before.launch_profile_pool()
@@ -3919,10 +3920,10 @@ mod tests {
             gwt_core::paths::project_scope_hash(&root).to_string()
         );
         assert_eq!(read_project_roster(&root, &sessions).unwrap(), selected);
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&root);
-        let mut prefs = crate::load_issue_monitor_prefs(&prefs_path).unwrap();
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&root);
+        let mut prefs = crate::load_scheduler_prefs(&prefs_path).unwrap();
         assert_eq!(
-            crate::IssueMonitorState::with_prefs(Default::default(), prefs.clone())
+            crate::SchedulerState::with_prefs(Default::default(), prefs.clone())
                 .effective_max_active_agents(),
             original.members.len()
         );
@@ -4005,8 +4006,8 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let sessions = gwt_core::paths::gwt_sessions_dir();
         let original = read_project_roster(&root, &sessions).unwrap();
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&root);
-        let prefs_before = crate::load_issue_monitor_prefs(&prefs_path).unwrap();
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&root);
+        let prefs_before = crate::load_scheduler_prefs(&prefs_path).unwrap();
         let mirror_before = std::fs::read(&prefs_path).unwrap();
         // Deserialize the actual wire shape, including legacy optional fields.
         let register = |name: &str, revision| {
@@ -4030,7 +4031,7 @@ mod tests {
         assert_eq!(core.reasoning.as_deref(), Some("high"));
         assert_eq!(std::fs::read(&prefs_path).unwrap(), mirror_before);
         assert_eq!(
-            crate::load_issue_monitor_prefs(&prefs_path)
+            crate::load_scheduler_prefs(&prefs_path)
                 .unwrap()
                 .launch_profile_pool(),
             prefs_before.launch_profile_pool(),
@@ -4061,7 +4062,7 @@ mod tests {
             .any(|old| old.agent_member_id == member.agent_member_id));
         assert_eq!(read_project_roster(&root, &sessions).unwrap(), added);
         assert!(locked_history(
-            &history_for_prefs(&crate::issue_monitor_prefs_path_for_repo_path(&root)).unwrap()
+            &history_for_prefs(&crate::scheduler_prefs_path_for_repo_path(&root)).unwrap()
         )
         .unwrap()
         .1
@@ -4115,7 +4116,7 @@ mod tests {
                 ))
                 .unwrap();
         }
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
+        let path = crate::scheduler_prefs_path_for_repo_path(&root);
         let snapshots = crate::session_inventory::process_snapshots_for_test;
 
         let before = snapshots();
@@ -4169,8 +4170,8 @@ mod tests {
                 &ended[0].id,
             ))
             .unwrap();
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
-        crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
+        let path = crate::scheduler_prefs_path_for_repo_path(&root);
+        crate::try_mutate_scheduler_prefs(&path, |prefs| {
             for member in &mut prefs.agent_roster.as_mut().unwrap().members {
                 let Some(assignment) = member.assignment.as_mut() else {
                     continue;
@@ -4227,7 +4228,7 @@ mod tests {
         for session in &removed {
             std::fs::remove_file(sessions.join(format!("{}.toml", session.id))).unwrap();
         }
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
+        let path = crate::scheduler_prefs_path_for_repo_path(&root);
         gwt_agent::with_session_path_lease(&sessions, "another-session", |_| {
             assert!(
                 dead_project_assignments(&root, &path, &sessions)
@@ -4241,7 +4242,7 @@ mod tests {
         .unwrap();
         let dead = dead_project_assignments(&root, &path, &sessions).unwrap();
         assert_eq!(dead.assignments.len(), 2);
-        crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
+        crate::try_mutate_scheduler_prefs(&path, |prefs| {
             for session in &removed {
                 let concurrent = std::thread::scope(|scope| scope.spawn(|| {
                     gwt_agent::with_session_path_lease_wait(
@@ -4266,7 +4267,7 @@ mod tests {
 
     #[test]
     fn issue_6413_new_switch_pin_fences_an_older_dead_assignment_observation() {
-        let mut prefs = crate::IssueMonitorPrefs::default();
+        let mut prefs = crate::SchedulerPrefs::default();
         let intent = serde_json::from_value(serde_json::json!({
             "request":{"operation_id":"switch","member_id":"member","expected_roster_revision":1,"target_issue_number":42},
             "source":{"assignment":{"reservation_id":"source","session_id":"removed-session",
@@ -4288,7 +4289,7 @@ mod tests {
         // The switch can advance after absence is observed without changing
         // the assignment. The writer must consult this newer pin state.
         prefs.agent_switch_intents.get_mut("switch").unwrap().stage =
-            crate::issue_monitor::AgentSwitchStage::StoppingCurrent;
+            crate::scheduler::AgentSwitchStage::StoppingCurrent;
         assert!(unpinned_dead_assignments(&prefs, &observed_dead).is_empty());
         // Issue #8951: a scope written after the capture keeps the pin.
         let mut scoped = observed_dead.clone();
@@ -4395,7 +4396,7 @@ mod tests {
             Some(&member.agent_member_id)
         )
         .is_err());
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&root);
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&root);
         let registered = mutate_project_roster(
             &root,
             &sessions,
@@ -4410,7 +4411,7 @@ mod tests {
         )
         .unwrap();
         let next_member = registered.members.last().unwrap().agent_member_id.clone();
-        crate::try_mutate_issue_monitor_prefs(&prefs_path, |prefs| {
+        crate::try_mutate_scheduler_prefs(&prefs_path, |prefs| {
             prefs.set_launch_profile_pool(vec![serde_json::from_value(
                 serde_json::json!({"agent_id":"claude","agent_member_id":next_member,"model":"sonnet"}),
             )
@@ -4453,7 +4454,7 @@ mod tests {
         drop(child.0.stdin.take());
         assert!(child.0.wait().unwrap().success());
         let assignment =
-            crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(&root))
+            crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(&root))
                 .unwrap()
                 .agent_roster
                 .unwrap()
@@ -4478,7 +4479,7 @@ mod tests {
         session.project_state_root = Some(foreign);
         session.agent_id = gwt_agent::AgentId::ClaudeCode;
         session.save(&sessions).unwrap();
-        let mut legacy = crate::load_issue_monitor_prefs(&prefs_path).unwrap();
+        let mut legacy = crate::load_scheduler_prefs(&prefs_path).unwrap();
         legacy.agent_roster.as_mut().unwrap().schema_version = 1;
         let index = legacy
             .agent_roster
@@ -4693,9 +4694,8 @@ mod tests {
         )
         .unwrap();
         let target = &roster.members[1];
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
-        let mut value =
-            serde_json::to_value(crate::load_issue_monitor_prefs(&path).unwrap()).unwrap();
+        let path = crate::scheduler_prefs_path_for_repo_path(&root);
+        let mut value = serde_json::to_value(crate::load_scheduler_prefs(&path).unwrap()).unwrap();
         value["terminal_queues"] = serde_json::json!({crate::process::current_hostname(): {
             "entries": [{"number":42,"queued_at":"2026-10-25T00:00:00Z","queued_by":"test"}],
             "last_seen_at":null
@@ -4705,7 +4705,7 @@ mod tests {
             "issue_number":42,"reason":"assigned_by_you"
         }]});
         let prefs = serde_json::from_value(value).unwrap();
-        crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
+        crate::save_scheduler_prefs(&path, &prefs).unwrap();
         let selected = reserve_project_member(
             &root,
             &sessions,
@@ -4834,13 +4834,13 @@ mod tests {
             );
         };
         run("write");
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&temp.path().join("repo"));
-        let before = crate::load_issue_monitor_prefs(&path)
+        let path = crate::scheduler_prefs_path_for_repo_path(&temp.path().join("repo"));
+        let before = crate::load_scheduler_prefs(&path)
             .unwrap()
             .agent_roster
             .unwrap();
         run("read");
-        let after = crate::load_issue_monitor_prefs(&path)
+        let after = crate::load_scheduler_prefs(&path)
             .unwrap()
             .agent_roster
             .unwrap();
@@ -4856,7 +4856,7 @@ mod tests {
 
     #[test]
     fn selected_member_skips_unrelated_spec_history() {
-        use crate::issue_monitor_worker::SPEC_OWNER_PROBES;
+        use crate::scheduler_worker::SPEC_OWNER_PROBES;
         use gwt_core::test_support::{fixture_git_command, ScopedGwtHome};
 
         let temp = tempfile::tempdir().unwrap();
@@ -4888,14 +4888,13 @@ mod tests {
         old.linked_issue_number = Some(901);
         old.update_status(gwt_agent::AgentStatus::Stopped);
         old.save(&sessions).unwrap();
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
-        crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
-            prefs.execution_environments =
-                vec![crate::issue_monitor::ProjectExecutionEnvironment {
-                    environment_id: "codex".into(),
-                    tool: "codex".into(),
-                    ..Default::default()
-                }];
+        let path = crate::scheduler_prefs_path_for_repo_path(&root);
+        crate::try_mutate_scheduler_prefs(&path, |prefs| {
+            prefs.execution_environments = vec![crate::scheduler::ProjectExecutionEnvironment {
+                environment_id: "codex".into(),
+                tool: "codex".into(),
+                ..Default::default()
+            }];
             Ok(())
         })
         .unwrap();
@@ -4929,10 +4928,10 @@ mod tests {
         let sessions = gwt_core::paths::gwt_sessions_dir();
         let roster = read_project_roster(&root, &sessions).unwrap();
         let member = &roster.members[0].agent_member_id;
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
-        crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
+        let path = crate::scheduler_prefs_path_for_repo_path(&root);
+        crate::try_mutate_scheduler_prefs(&path, |prefs| {
             prefs.execution_environments = ["codex", "claude"]
-                .map(|tool| crate::issue_monitor::ProjectExecutionEnvironment {
+                .map(|tool| crate::scheduler::ProjectExecutionEnvironment {
                     environment_id: tool.into(),
                     tool: tool.into(),
                     ..Default::default()
@@ -4970,14 +4969,14 @@ mod tests {
         std::fs::remove_file(&store).unwrap();
         let first = reserve("codex").unwrap();
         let pending = || {
-            crate::load_issue_monitor_prefs(&path)
+            crate::load_scheduler_prefs(&path)
                 .unwrap()
                 .pending_launch_deliveries
                 .remove(0)
         };
         assert_eq!(pending().environment_switch, None);
         let hold = |held: bool| {
-            crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
+            crate::try_mutate_scheduler_prefs(&path, |prefs| {
                 prefs.provider_quota_holds.clear();
                 if held {
                     let until = "2999-01-01T00:00:00Z".to_string();
@@ -5045,8 +5044,8 @@ mod tests {
             AgentAssignmentRole::Review
         );
         assert!(reserve("concurrent").is_none());
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
-        let prefs = crate::load_issue_monitor_prefs(&path).unwrap();
+        let path = crate::scheduler_prefs_path_for_repo_path(&root);
+        let prefs = crate::load_scheduler_prefs(&path).unwrap();
         let profile = serde_json::from_value(serde_json::json!({
             "agent_id":"codex", "agent_member_id": reviewer.agent_member_id,
         }))
@@ -5176,7 +5175,7 @@ mod tests {
             None
         )
         .is_err());
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
+        let path = crate::scheduler_prefs_path_for_repo_path(&root);
         assert!(mutate_project_roster(
             &root,
             &gwt_core::paths::gwt_sessions_dir(),
@@ -5314,7 +5313,7 @@ mod tests {
             "history-x-again",
         )
         .unwrap();
-        crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
+        crate::try_mutate_scheduler_prefs(&path, |prefs| {
             let member = prefs
                 .agent_roster
                 .as_mut()
@@ -5356,7 +5355,7 @@ mod tests {
             recovered.agent_member_id, other.agent_member_id,
             "a dead materializer's delivery retains its selected member"
         );
-        let persisted = crate::load_issue_monitor_prefs(&path)
+        let persisted = crate::load_scheduler_prefs(&path)
             .unwrap()
             .agent_roster
             .unwrap();
@@ -5401,8 +5400,7 @@ mod tests {
             .iter()
             .all(|member| member.agent_id.as_deref() == Some("codex")));
         let saved =
-            crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(&root))
-                .unwrap();
+            crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(&root)).unwrap();
         assert_eq!(saved.agent_roster.as_ref(), Some(&roster));
         let added = mutate_project_roster(
             &root,
@@ -5450,7 +5448,7 @@ mod tests {
         );
         crate::machine_agent_settings::set(
             Some(2),
-            crate::issue_monitor::IssueMonitorMaxActiveChangeSource::JsonOperation,
+            crate::scheduler::SchedulerMaxActiveChangeSource::JsonOperation,
             "2026-11-10T00:00:00Z",
         )
         .unwrap();
@@ -5498,8 +5496,8 @@ mod tests {
                 .reservation_id,
             "second"
         );
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&root);
-        crate::try_mutate_issue_monitor_prefs(&prefs_path, |prefs| {
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&root);
+        crate::try_mutate_scheduler_prefs(&prefs_path, |prefs| {
             let assignment = prefs.agent_roster.as_mut().unwrap().members[0]
                 .assignment
                 .as_mut()
@@ -5509,7 +5507,7 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        crate::try_mutate_issue_monitor_prefs(&prefs_path, |prefs| {
+        crate::try_mutate_scheduler_prefs(&prefs_path, |prefs| {
             prefs.agent_roster.as_mut().unwrap().members[0].assignment =
                 results[0].as_ref().unwrap().assignment.clone();
             Ok(())
@@ -5537,7 +5535,7 @@ mod tests {
         );
         crate::machine_agent_settings::set(
             None,
-            crate::issue_monitor::IssueMonitorMaxActiveChangeSource::JsonOperation,
+            crate::scheduler::SchedulerMaxActiveChangeSource::JsonOperation,
             "2026-11-10T00:03:00Z",
         )
         .unwrap();
@@ -5565,7 +5563,7 @@ mod tests {
         session.save(&sessions).unwrap();
         let session_path = sessions.join(format!("{}.toml", session.id));
         let original_session = std::fs::read(&session_path).unwrap();
-        let mut value = serde_json::to_value(crate::IssueMonitorPrefs::default()).unwrap();
+        let mut value = serde_json::to_value(crate::SchedulerPrefs::default()).unwrap();
         value["agent_roster"] = serde_json::json!({
             "schema_version":1,"revision":3,"members":[{
                 "agent_member_id":old_id,"agent_id":"codex","name":"Maple","enabled":true,
@@ -5576,8 +5574,8 @@ mod tests {
                 }
             }]
         });
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
-        crate::save_issue_monitor_prefs(&path, &serde_json::from_value(value).unwrap()).unwrap();
+        let path = crate::scheduler_prefs_path_for_repo_path(&root);
+        crate::save_scheduler_prefs(&path, &serde_json::from_value(value).unwrap()).unwrap();
         let roster = read_project_roster(&root, &sessions).unwrap();
         let global = &roster.members[0].agent_member_id;
         assert_ne!(
@@ -5609,7 +5607,7 @@ mod tests {
                 .len(),
             1
         );
-        let other_path = crate::issue_monitor_prefs_path_for_repo_path(&other);
+        let other_path = crate::scheduler_prefs_path_for_repo_path(&other);
         let before = (
             std::fs::read(&path).unwrap(),
             std::fs::read(&other_path).unwrap(),
@@ -5710,9 +5708,9 @@ mod tests {
         let sessions = gwt_core::paths::gwt_sessions_dir();
         let first = temp.path().join("project-with-roster");
         std::fs::create_dir_all(&first).unwrap();
-        let first_path = crate::issue_monitor_prefs_path_for_repo_path(&first);
+        let first_path = crate::scheduler_prefs_path_for_repo_path(&first);
         std::fs::create_dir_all(first_path.parent().unwrap()).unwrap();
-        let mut initial = serde_json::to_value(crate::IssueMonitorPrefs::default()).unwrap();
+        let mut initial = serde_json::to_value(crate::SchedulerPrefs::default()).unwrap();
         initial["agent_roster"] = serde_json::json!({"schema_version":1,"revision":1,
             "members":[{"agent_member_id":"44444444-4444-4444-8444-444444444444",
                 "agent_id":"codex","name":"Maple","enabled":true,
@@ -5726,11 +5724,11 @@ mod tests {
         ] {
             let root = temp.path().join(name);
             std::fs::create_dir_all(&root).unwrap();
-            let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
+            let path = crate::scheduler_prefs_path_for_repo_path(&root);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(
                 &path,
-                serde_json::to_vec(&crate::IssueMonitorPrefs::default()).unwrap(),
+                serde_json::to_vec(&crate::SchedulerPrefs::default()).unwrap(),
             )
             .unwrap();
             let mut session = gwt_agent::Session::new(&root, "main", gwt_agent::AgentId::Codex);
@@ -5781,7 +5779,7 @@ mod tests {
             let registry_before = std::fs::read(crate::agent_registry::path()).ok();
             let source_paths: Vec<_> = std::iter::once(first.to_path_buf())
                 .chain(retained.iter().map(|(root, _, _)| root.clone()))
-                .map(|root| crate::issue_monitor_prefs_path_for_repo_path(&root))
+                .map(|root| crate::scheduler_prefs_path_for_repo_path(&root))
                 .collect();
             let sources_before: Vec<_> = source_paths
                 .iter()
@@ -5863,7 +5861,7 @@ mod tests {
                 .map(|root| {
                     (
                         gwt_core::paths::project_scope_hash(&root).to_string(),
-                        crate::issue_monitor_prefs_path_for_repo_path(&root),
+                        crate::scheduler_prefs_path_for_repo_path(&root),
                     )
                 })
                 .collect();
@@ -5876,7 +5874,7 @@ mod tests {
                 })
                 .unwrap();
             let key = gwt_core::paths::project_scope_hash(root).to_string();
-            let path = crate::issue_monitor_prefs_path_for_repo_path(root);
+            let path = crate::scheduler_prefs_path_for_repo_path(root);
             let original_raw = std::fs::read_to_string(&path).unwrap();
             let marker = first_path.with_extension("parent-sync-fail-once");
             std::fs::write(&marker, b"fail once").unwrap();
@@ -6044,14 +6042,14 @@ mod tests {
 
     #[test]
     fn legacy_resting_member_is_registered_without_persisting_rest() {
-        let mut value = serde_json::to_value(crate::IssueMonitorPrefs::default()).unwrap();
+        let mut value = serde_json::to_value(crate::SchedulerPrefs::default()).unwrap();
         value["agent_roster"] = serde_json::json!({
             "schema_version": 1, "revision": 1,
             "members": [{"agent_member_id": "member-one", "name": "Ada", "enabled": false,
                 "agent_id": "codex",
                 "created_at": "2026-10-25T00:00:00Z"}]
         });
-        let prefs: crate::IssueMonitorPrefs = serde_json::from_value(value).unwrap();
+        let prefs: crate::SchedulerPrefs = serde_json::from_value(value).unwrap();
         assert_eq!(
             prefs
                 .agent_roster
@@ -6083,8 +6081,8 @@ mod tests {
         let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
         let root = temp.path().join("repo");
         std::fs::create_dir_all(&root).unwrap();
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
-        let prefs = crate::IssueMonitorPrefs {
+        let path = crate::scheduler_prefs_path_for_repo_path(&root);
+        let prefs = crate::SchedulerPrefs {
             max_active_agents: 4,
             launch_profile: Some(
                 serde_json::from_value(serde_json::json!({"agent_id":"claude", "model":"sonnet"}))
@@ -6092,9 +6090,9 @@ mod tests {
             ),
             ..Default::default()
         };
-        crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
+        crate::save_scheduler_prefs(&path, &prefs).unwrap();
         let roster = read_project_roster(&root, &gwt_core::paths::gwt_sessions_dir()).unwrap();
-        let saved = crate::load_issue_monitor_prefs(&path).unwrap();
+        let saved = crate::load_scheduler_prefs(&path).unwrap();
         let member = &serde_json::to_value(&roster).unwrap()["members"][0];
         assert_eq!(member["agent_id"], "claude");
         assert_eq!(saved.max_active_agents, 4);
@@ -6160,13 +6158,13 @@ mod tests {
             restored.agent_member_id, first.agent_member_id,
             "Exact restoration keeps the same member"
         );
-        crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
+        crate::try_mutate_scheduler_prefs(&path, |prefs| {
             prefs.max_active_agents = 5;
             resize_shared_roster(prefs, 5).map_err(std::io::Error::other)?;
             Ok(())
         })
         .unwrap();
-        let saved = crate::load_issue_monitor_prefs(&path).unwrap();
+        let saved = crate::load_scheduler_prefs(&path).unwrap();
         let roster = saved.agent_roster.as_ref().unwrap();
         assert_eq!(roster.enabled_count(), 5);
         assert!(roster
@@ -6180,7 +6178,7 @@ mod tests {
         );
         // Issue #7647 AC-3: with the project's environments saved, an agent
         // registered with another tool starts with a listed one.
-        crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
+        crate::try_mutate_scheduler_prefs(&path, |prefs| {
             prefs.execution_environments = vec![crate::ProjectExecutionEnvironment {
                 environment_id: "codex".into(),
                 tool: "codex".into(),

@@ -86,12 +86,12 @@ impl Fixture {
     }
 
     fn save_closures(&self, records: Vec<IssueClosureRecord>) {
-        let prefs = crate::issue_monitor::IssueMonitorPrefs {
+        let prefs = crate::scheduler::SchedulerPrefs {
             closure_records: records.into(),
             ..Default::default()
         };
-        crate::save_issue_monitor_prefs(
-            &crate::issue_monitor_prefs_path_for_repo_path(&self.repo),
+        crate::save_scheduler_prefs(
+            &crate::scheduler_prefs_path_for_repo_path(&self.repo),
             &prefs,
         )
         .expect("prefs");

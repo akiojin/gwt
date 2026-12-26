@@ -213,7 +213,7 @@ fn target(root: &Path) -> Option<Result<Target, Reason>> {
         return None;
     }
     let repository = gwt_core::repo_hash::repository_local_origin(root)
-        .and_then(|origin| crate::issue_monitor_worker::parse_github_remote_url(&origin));
+        .and_then(|origin| crate::scheduler_worker::parse_github_remote_url(&origin));
     Some(match repository {
         Some((owner, repo)) => Ok(Target {
             owner,

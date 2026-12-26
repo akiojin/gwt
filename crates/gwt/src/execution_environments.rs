@@ -6,7 +6,7 @@
 //!
 //! Which environments a project may use, and in what priority order, is
 //! saved with that project's Issues settings
-//! ([`crate::issue_monitor::ProjectExecutionEnvironment`]). Agent priorities
+//! ([`crate::scheduler::ProjectExecutionEnvironment`]). Agent priorities
 //! are machine-wide and are saved with the definitions they reference.
 
 pub mod api_key_accounts;
@@ -612,7 +612,7 @@ impl Store {
     }
 
     /// Whether a session of `environment` may sign in with `account`.
-    fn runs_in(&self, account: &Account, environment: &ExecutionEnvironment) -> bool {
+    pub(crate) fn runs_in(&self, account: &Account, environment: &ExecutionEnvironment) -> bool {
         account.tool == environment.via_tool || account.id == environment.account_id
     }
 
@@ -759,38 +759,61 @@ impl Store {
             .collect()
     }
 
-    pub(crate) fn for_project(mut self, root: &Path) -> io::Result<Self> {
-        let prefs =
-            crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(root))?;
+    pub(crate) fn for_project(self, root: &Path) -> io::Result<Self> {
+        let prefs = crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(root))?;
+        Ok(self.with_accounts_of(&prefs))
+    }
+
+    pub(crate) fn with_accounts_of(mut self, prefs: &crate::SchedulerPrefs) -> Self {
         self.accounts
             .retain(|account| prefs.uses_sign_in(&account.id));
-        Ok(self.without_accounts_off())
+        self.without_accounts_off()
     }
 
     /// What a project uses of this computer: nothing starts on the rest.
-    pub(crate) fn used_by(&self, prefs: &crate::IssueMonitorPrefs) -> Self {
+    pub(crate) fn used_by(&self, prefs: &crate::SchedulerPrefs) -> Self {
         let mut used = self.clone();
         used.accounts
             .retain(|account| prefs.uses_sign_in(&account.id));
         used.environments
-            .retain(|environment| prefs.uses_environment(&environment.id));
+            .retain(|environment| prefs.uses_environment(self, environment));
         used.without_accounts_off()
     }
 
-    /// Why a project cannot turn `account_id` off, if it cannot: its tool
-    /// would have no sign-in left.
-    pub fn sign_in_off_refusal(&self, account_id: &str, off: &BTreeSet<String>) -> Option<Refusal> {
-        let Some(account) = self.account(account_id) else {
-            return Some(Refusal("This sign-in is no longer registered.".into()));
+    /// The accounts a project uses, in this computer's order, also ones that
+    /// are turned off or signed out now (tools-and-accounts FR-031).
+    pub fn accounts_of_project(&self, prefs: &crate::SchedulerPrefs) -> Vec<String> {
+        let (_, list) = project_list(self, prefs);
+        let all = prefs.uses_same_accounts();
+        let used = |account: &Account| {
+            prefs.uses_sign_in(&account.id)
+                && (all
+                    || list.iter().any(|entry| {
+                        self.environment(&entry.environment_id)
+                            .is_some_and(|environment| self.runs_in(account, environment))
+                    }))
         };
-        let another = self.accounts.iter().any(|other| {
-            other.tool == account.tool && other.id != account_id && !off.contains(&other.id)
-        });
-        (!another).then(|| {
-            Refusal(
-                "Keep at least one sign-in on, or turn the whole environment off instead.".into(),
-            )
-        })
+        account_order(self)
+            .into_iter()
+            .filter(|id| self.account(id).is_some_and(used))
+            .collect()
+    }
+
+    /// Whether `tool` has accounts here and the project uses none of them.
+    /// It must not start on the tool's own sign-in then.
+    pub(crate) fn project_leaves_out(&self, prefs: &crate::SchedulerPrefs, tool: &str) -> bool {
+        let mut accounts = self
+            .accounts
+            .iter()
+            .filter(|account| {
+                account.tool == tool
+                    || self
+                        .environments
+                        .iter()
+                        .any(|item| item.via_tool == tool && item.account_id == account.id)
+            })
+            .peekable();
+        accounts.peek().is_some() && !accounts.any(|account| prefs.uses_sign_in(&account.id))
     }
 
     /// A managed account can provide credentials even when the CLI's default
@@ -969,7 +992,7 @@ impl Store {
     /// Put `list` in the machine's order.
     pub(crate) fn order_environments(
         &self,
-        list: &mut [crate::issue_monitor::ProjectExecutionEnvironment],
+        list: &mut [crate::scheduler::ProjectExecutionEnvironment],
     ) {
         let registered = self.environments.iter().map(|environment| &environment.id);
         let listed = self.pm_list();
@@ -1177,7 +1200,7 @@ pub fn mutate<T>(change: impl FnOnce(&mut Store) -> io::Result<T>) -> io::Result
     let result = change(&mut store)?;
     if store != before {
         let bytes = serde_json::to_vec_pretty(&store).map_err(io::Error::other)?;
-        crate::issue_monitor::durable_atomic_write(&path(), &bytes)?;
+        crate::scheduler::durable_atomic_write(&path(), &bytes)?;
     }
     Ok((store, result))
 }
@@ -1372,7 +1395,7 @@ pub(crate) fn adopt_default_accounts(tools: &[&str]) -> io::Result<Store> {
 /// own value, so an environment nobody edited changes no launch. A model
 /// that the Issue's level chose is not replaced.
 pub fn apply_runtime(
-    profile: &mut crate::issue_monitor::IssueMonitorLaunchProfile,
+    profile: &mut crate::scheduler::SchedulerLaunchProfile,
     runtime: &RuntimeOptions,
     model_is_chosen: bool,
 ) {
@@ -1418,7 +1441,7 @@ pub(crate) fn paid_speed(tool: &str, model: Option<&str>, allowed: bool) -> Opti
 
 /// Keep a saved or chosen Fast mode off where [`paid_speed`] forbids it.
 pub(crate) fn hold_paid_speed(
-    profile: &mut crate::issue_monitor::IssueMonitorLaunchProfile,
+    profile: &mut crate::scheduler::SchedulerLaunchProfile,
     allowed: bool,
 ) {
     profile.fast_mode &= paid_speed(&profile.agent_id, profile.model.as_deref(), allowed).is_none();
@@ -1437,10 +1460,10 @@ pub(crate) fn hold_paid_speed(
 /// level. Definitions that cannot be read change nothing, so a damaged file
 /// never stops a launch.
 pub fn candidate_as_started(
-    prefs: &crate::issue_monitor::IssueMonitorPrefs,
-    mut profile: crate::issue_monitor::IssueMonitorLaunchProfile,
+    prefs: &crate::scheduler::SchedulerPrefs,
+    mut profile: crate::scheduler::SchedulerLaunchProfile,
     issue_number: Option<u64>,
-) -> crate::issue_monitor::IssueMonitorLaunchProfile {
+) -> crate::scheduler::SchedulerLaunchProfile {
     let store = load();
     let work = prefs.work_to_start(
         store.as_ref().ok(),
@@ -1518,7 +1541,7 @@ pub fn candidate_as_started(
 /// project's saved list names, else the one registered for the tool.
 pub fn environment_for_candidate<'store>(
     store: &'store Store,
-    project_list: &[crate::issue_monitor::ProjectExecutionEnvironment],
+    project_list: &[crate::scheduler::ProjectExecutionEnvironment],
     tool: &str,
 ) -> Option<&'store ExecutionEnvironment> {
     let tool = tool_command(tool)?;
@@ -1537,12 +1560,12 @@ pub fn environment_for_candidate<'store>(
 /// the project was already using.
 pub fn project_list(
     store: &Store,
-    prefs: &crate::issue_monitor::IssueMonitorPrefs,
-) -> (bool, Vec<crate::issue_monitor::ProjectExecutionEnvironment>) {
+    prefs: &crate::scheduler::SchedulerPrefs,
+) -> (bool, Vec<crate::scheduler::ProjectExecutionEnvironment>) {
     if let Some(followed) = prefs.followed_environments(store) {
         return (true, followed);
     }
-    let saved = crate::issue_monitor::normalize_project_execution_environments(
+    let saved = crate::scheduler::normalize_project_execution_environments(
         prefs.execution_environments.clone(),
     );
     if !saved.is_empty() {
@@ -1557,7 +1580,7 @@ pub fn project_list(
     let derived = prefs
         .current_launch_tools()
         .into_iter()
-        .map(|tool| crate::issue_monitor::ProjectExecutionEnvironment {
+        .map(|tool| crate::scheduler::ProjectExecutionEnvironment {
             environment_id: store
                 .environment_for_tool(&tool)
                 .map_or_else(|| tool.clone(), |environment| environment.id.clone()),
@@ -1774,21 +1797,17 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(used(&root), ids);
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
+        let path = crate::scheduler_prefs_path_for_repo_path(&root);
         let off = BTreeSet::from([ids[0].clone()]);
-        crate::mutate_issue_monitor_prefs(&path, |prefs| prefs.sign_ins_off = off.clone()).unwrap();
+        crate::mutate_scheduler_prefs(&path, |prefs| prefs.sign_ins_off = off.clone()).unwrap();
         assert_eq!(used(&root), ids[1..]);
         let store = load().unwrap();
         assert_eq!(store.accounts.len(), 2, "this computer keeps both");
-        assert!(store.sign_in_off_refusal(&ids[1], &off).is_some());
-        assert!(store
-            .sign_in_off_refusal(&ids[1], &BTreeSet::new())
-            .is_none());
         // A sign-in added later is used without asking.
         mutate(|store| store.add_pool_account("codex").map(|_| ())).unwrap();
         assert_eq!(used(&root).len(), 2);
         // Unless the project takes nothing new.
-        crate::mutate_issue_monitor_prefs(&path, |prefs| {
+        crate::mutate_scheduler_prefs(&path, |prefs| {
             prefs.environments_known = Some(ids.iter().cloned().collect());
         })
         .unwrap();
@@ -2441,7 +2460,7 @@ mod tests {
     }
     #[test]
     fn an_environment_changes_only_what_it_sets() {
-        let mut profile: crate::issue_monitor::IssueMonitorLaunchProfile =
+        let mut profile: crate::scheduler::SchedulerLaunchProfile =
             serde_json::from_value(serde_json::json!({"agent_id": "claude", "model": "opus"}))
                 .unwrap();
         let untouched = profile.clone();
@@ -2483,13 +2502,13 @@ mod tests {
         })
         .unwrap();
         let start = |tool: &str, member: Option<&str>, work: serde_json::Value| {
-            let mut prefs = crate::IssueMonitorPrefs::default();
+            let mut prefs = crate::SchedulerPrefs::default();
             if work != serde_json::json!({}) {
                 prefs
                     .set_issue_work_settings(
                         42,
                         serde_json::from_value(work).unwrap(),
-                        crate::issue_monitor::WorkSettingsAuthor::Pm,
+                        crate::scheduler::WorkSettingsAuthor::Pm,
                     )
                     .unwrap();
             }
@@ -2586,7 +2605,7 @@ mod tests {
             }))
             .unwrap()
         };
-        let mut prefs = crate::IssueMonitorPrefs {
+        let mut prefs = crate::SchedulerPrefs {
             agent_roster: Some(
                 serde_json::from_value(serde_json::json!({
                     "schema_version": 1, "revision": 1, "members": [
@@ -2802,7 +2821,7 @@ mod tests {
             })
             .unwrap();
         };
-        let prefs = crate::IssueMonitorPrefs {
+        let prefs = crate::SchedulerPrefs {
             agent_registry_profiles: [(
                 "own".to_string(),
                 serde_json::from_value(serde_json::json!({
@@ -2872,11 +2891,10 @@ mod tests {
     #[test]
     fn environment_fast_mode_reaches_each_tools_launch_arguments() {
         let started = |agent_id: &str, speed: &str| {
-            let mut profile: crate::issue_monitor::IssueMonitorLaunchProfile =
-                serde_json::from_value(
-                    serde_json::json!({"agent_id": agent_id, "codex_speed": speed}),
-                )
-                .unwrap();
+            let mut profile: crate::scheduler::SchedulerLaunchProfile = serde_json::from_value(
+                serde_json::json!({"agent_id": agent_id, "codex_speed": speed}),
+            )
+            .unwrap();
             let runtime = RuntimeOptions {
                 fast_mode: true,
                 ..RuntimeOptions::default()
@@ -2913,7 +2931,7 @@ mod tests {
     fn a_candidate_runs_on_the_environment_its_project_lists() {
         let mut store = store_with(&["claude"]);
         store.register_via("claude", "hermes", None).unwrap();
-        let list = vec![crate::issue_monitor::ProjectExecutionEnvironment {
+        let list = vec![crate::scheduler::ProjectExecutionEnvironment {
             environment_id: "gone".into(),
             tool: "hermes".into(),
             ..Default::default()
@@ -3025,16 +3043,16 @@ mod tests {
     fn an_unsaved_project_list_is_what_the_project_launches_today() {
         let mut store = store_with(&["claude"]);
         store.register_via("claude", "hermes", None).unwrap();
-        let candidate = |agent: &str| -> crate::issue_monitor::IssueMonitorLaunchProfile {
+        let candidate = |agent: &str| -> crate::scheduler::SchedulerLaunchProfile {
             serde_json::from_value(serde_json::json!({ "agent_id": agent })).unwrap()
         };
-        let mut prefs = crate::issue_monitor::IssueMonitorPrefs::default();
+        let mut prefs = crate::scheduler::SchedulerPrefs::default();
         prefs.set_launch_profile_pool(vec![
             candidate("hermes"),
             candidate("claude"),
             candidate("my-custom-agent"),
         ]);
-        let ids = |prefs: &crate::issue_monitor::IssueMonitorPrefs| {
+        let ids = |prefs: &crate::scheduler::SchedulerPrefs| {
             let (saved, list) = project_list(&store, prefs);
             let ids: Vec<_> = list.into_iter().map(|entry| entry.environment_id).collect();
             (saved, ids)
@@ -3052,7 +3070,7 @@ mod tests {
                 ]
             )
         );
-        prefs.execution_environments = vec![crate::issue_monitor::ProjectExecutionEnvironment {
+        prefs.execution_environments = vec![crate::scheduler::ProjectExecutionEnvironment {
             environment_id: "claude".into(),
             tool: "claude".into(),
             ..Default::default()

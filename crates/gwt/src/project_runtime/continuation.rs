@@ -454,18 +454,18 @@ pub fn prepare_fresh_execution_launch_session_start(
     }
     let saved_switch_work = if let Some(feedback) =
         pending.launch_feedback_context.as_ref().filter(|feedback| {
-            feedback.issue_monitor_launch_binding_issue_number() == Some(pending.owner.number)
-                && feedback.issue_monitor_delivery_id.is_some()
+            feedback.scheduler_launch_binding_issue_number() == Some(pending.owner.number)
+                && feedback.scheduler_delivery_id.is_some()
         }) {
-        let prefs = gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(
+        let prefs = gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(
             &pending.project_root,
         ))
         .map_err(|error| error.to_string())?;
         prefs
             .saved_switch_resume(pending.owner.number)
             .map(|intent| {
-                if intent.stage != gwt::issue_monitor::AgentSwitchStage::Resuming
-                    || intent.resume_delivery_id != feedback.issue_monitor_delivery_id
+                if intent.stage != gwt::scheduler::AgentSwitchStage::Resuming
+                    || intent.resume_delivery_id != feedback.scheduler_delivery_id
                     || intent.resume_delivery_id.is_none()
                 {
                     return Err("Saved Work resume delivery changed before readiness");
@@ -837,11 +837,9 @@ pub fn finalize_fresh_execution_launch(
                         .launch_feedback_context
                         .as_ref()
                         .is_some_and(|context| {
-                            context
-                                .issue_monitor_launch_binding_issue_number()
-                                .is_some()
-                                && context.issue_monitor_delivery_id.is_some()
-                                && context.issue_monitor_autonomous_handoff.is_none()
+                            context.scheduler_launch_binding_issue_number().is_some()
+                                && context.scheduler_delivery_id.is_some()
+                                && context.scheduler_autonomous_handoff.is_none()
                         });
                 if !monitor_startup_failure {
                     if let Err(error) =

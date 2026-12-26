@@ -426,6 +426,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
         "Enter or turn off the address the user's own computers share through in gwt's Settings, under System.",
     ),
     ("PoolAccountLoginInput", SIGN_IN),
+    (
+        "ProjectMemory",
+        "Correct or forget an entry in gwt's settings of the project, under Project memory. Agents add to it with memory.add.",
+    ),
     ("RenamePoolAccount", SIGN_IN_NAME),
     (
         "ReopenDecision",
@@ -447,13 +451,19 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
         "SetAccountUsed",
         "Turn an account on or off in gwt's list of accounts.",
     ),
-    ("SetProjectSignIn", PROJECT_SIGN_INS),
-    ("SetProjectTakesLater", PROJECT_SIGN_INS),
+    (
+        "SetProjectAccounts",
+        "Choose the accounts this project uses in gwt's Settings, under This project.",
+    ),
     (
         "SaveGitIdentity",
         "Set the name and email Git records in gwt's settings, under General.",
     ),
     ("SignInPoolAccount", SIGN_IN),
+    (
+        "StandingInstructions",
+        "Record what the user says with the Q&A report's `instruction` and `supersedes`. For every project, the user adds or withdraws it in gwt's settings, under PM.",
+    ),
     ("StartFirstRunSetup", CHOOSE_PM),
     ("StartGithubSignIn", SIGN_IN),
     (
@@ -475,14 +485,11 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     ("UpdateBoardOauthPort", BOARD),
     ("UpdateBoardProviderConfig", BOARD),
     ("UpdateCustomAgent", ENTER_KEY),
-    ("UseComputerEnvironments", PROJECT_SIGN_INS),
 ];
 const SIGN_IN: &str = "Sign in or out of the account in gwt's settings.";
 const ENTER_KEY: &str =
     "Enter the connection and its key in gwt's settings. Keys never go through the PM.";
 const CHOOSE_PM: &str = "Choose who the PM is in gwt's PM settings.";
-const PROJECT_SIGN_INS: &str =
-    "Choose the environments and sign-ins this project uses in gwt's Settings, under This project.";
 const SIGN_IN_NAME: &str = "Rename the sign-in on gwt's Environments screen.";
 const HOME_MESSAGE: &str = "Correct or cancel what you sent on Home, on the message itself.";
 const BOARD: &str = "Change the Slack or Teams connection in gwt's settings.";

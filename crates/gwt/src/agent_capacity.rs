@@ -74,6 +74,35 @@ impl AgentCapacity {
             _ => false,
         }
     }
+
+    /// The workers this computer's load leaves room for (work-slots FR-005).
+    /// While a part cannot be measured, the parts that are decide: one record
+    /// nobody can read is no reason to work as if the computer were idle.
+    /// `None` without any current measurement.
+    pub(crate) fn measured_worker_limit(&self) -> Option<usize> {
+        if !self.is_fresh() {
+            return None;
+        }
+        if self.measurement_complete {
+            return Some(self.recommended_worker_limit);
+        }
+        let budget = self
+            .constraints
+            .iter()
+            .filter_map(|row| row.capacity)
+            .min()?;
+        Some(workers_within(
+            budget.saturating_sub(self.other_live_agents),
+            self.own_pm_agents,
+            self.own_untracked_workers,
+        ))
+    }
+}
+
+/// What is left for the scheduler of a project's share of the machine, with a
+/// place kept for its Project Manager.
+fn workers_within(total: usize, pm: usize, untracked: usize) -> usize {
+    total.saturating_sub(pm.max(1)).saturating_sub(untracked)
 }
 
 /// Worker-prepared capacity overlay. The GUI applies only these three fields;
@@ -86,7 +115,7 @@ pub struct CapacityUpdate {
 }
 
 impl CapacityUpdate {
-    pub fn from_status(status: &crate::IssueMonitorStatusView) -> Self {
+    pub fn from_status(status: &crate::SchedulerStatusView) -> Self {
         Self {
             capacity: status.agent_capacity.clone(),
             limits: Some((status.max_active_agents, status.max_active_agents_override)),
@@ -112,12 +141,12 @@ impl CapacityUpdate {
     ) -> Self {
         let capacity = read_capacity(project_root);
         let fresh = capacity.is_fresh();
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(project_root);
-        let monitor = match crate::load_issue_monitor_prefs(&prefs_path).and_then(|prefs| {
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(project_root);
+        let monitor = match crate::load_scheduler_prefs(&prefs_path).and_then(|prefs| {
             let roster_owned = prefs.agent_roster.is_some();
             let policy = crate::machine_agent_settings::ensure_migrated()?;
             let mut monitor =
-                crate::IssueMonitorState::with_prefs(crate::IssueMonitorConfig::default(), prefs);
+                crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs);
             monitor.apply_machine_policy(&policy);
             Ok((monitor, roster_owned))
         }) {
@@ -125,8 +154,7 @@ impl CapacityUpdate {
             Err(error) => {
                 tracing::warn!(%error, "capacity display could not read Monitor prefs; retaining last valid mode");
                 previous.and_then(|value| value.limits).map(|(_, manual)| {
-                    let mut monitor =
-                        crate::IssueMonitorState::new(crate::IssueMonitorConfig::default());
+                    let mut monitor = crate::SchedulerState::new(crate::SchedulerConfig::default());
                     monitor.set_max_active_agents_override(manual);
                     (monitor, false)
                 })
@@ -202,7 +230,7 @@ mod notification_tests {
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let root = home.path().join("repo");
         std::fs::create_dir_all(&root).unwrap();
-        let prefs = crate::IssueMonitorPrefs {
+        let prefs = crate::SchedulerPrefs {
             agent_roster: Some(
                 serde_json::from_value(serde_json::json!({
                     "schema_version": 1, "revision": 1,
@@ -218,21 +246,18 @@ mod notification_tests {
                 }))
                 .unwrap(),
             ),
-            max_active_agents_mode: crate::issue_monitor::IssueMonitorMaxActiveMode::Manual,
+            max_active_agents_mode: crate::scheduler::SchedulerMaxActiveMode::Manual,
             max_active_agents: 2,
             ..Default::default()
         };
-        crate::save_issue_monitor_prefs(
-            &crate::issue_monitor_prefs_path_for_repo_path(&root),
-            &prefs,
-        )
-        .unwrap();
+        crate::save_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(&root), &prefs)
+            .unwrap();
         let sample = AgentCapacity {
             measurement_complete: true,
             recommended_worker_limit: 2,
             ..Default::default()
         };
-        let source = crate::issue_monitor::IssueMonitorMaxActiveChangeSource::Gui;
+        let source = crate::scheduler::SchedulerMaxActiveChangeSource::Gui;
         crate::machine_agent_settings::set(Some(1), source, "2026-11-04T00:00:00Z").unwrap();
         let manual = CapacityUpdate::read_with(&root, None, |_| sample.clone());
         assert_eq!(manual.limits, Some((1, Some(1))));
@@ -484,9 +509,7 @@ fn calculate(input: &Inputs) -> AgentCapacity {
         .join(",");
     let total = budget.unwrap_or(0).saturating_sub(input.other);
     let pm_reserve = input.pm.max(1);
-    let workers = total
-        .saturating_sub(pm_reserve)
-        .saturating_sub(input.untracked);
+    let workers = workers_within(total, input.pm, input.untracked);
     let missing = constraints
         .iter()
         .filter(|row| row.capacity.is_none())
@@ -1489,6 +1512,35 @@ mod tests {
         }
     }
 
+    /// work-slots FR-005: what is measured still limits when a part is not.
+    #[test]
+    fn a_missing_measurement_leaves_the_others_as_the_limit() {
+        let limit = |input: Inputs| {
+            let now = epoch_seconds();
+            AgentCapacity {
+                observed_at: Some(now),
+                expires_at: Some(now + 30),
+                ..calculate(&input)
+            }
+            .measured_worker_limit()
+        };
+        let complete = limit(Inputs {
+            cores: Some(5),
+            ..measured()
+        });
+        assert_eq!(
+            limit(Inputs {
+                cores: Some(5),
+                inventory_complete: false,
+                ..measured()
+            }),
+            complete
+        );
+        assert!(complete.is_some_and(|workers| workers < 5));
+        assert_eq!(limit(Inputs::default()), None);
+        assert_eq!(calculate(&Inputs::default()).measured_worker_limit(), None);
+    }
+
     #[test]
     fn all_equal_machine_constraints_remain_visible_as_binding() {
         let view = calculate(&Inputs {
@@ -1886,11 +1938,11 @@ mod tests {
         let pending = project_capacity_at(&snapshot, temp.path(), &BTreeSet::new(), 0, 101);
         assert!(!pending.measurement_complete);
         assert!(pending.reason.contains("wait"), "{}", pending.reason);
-        let mut monitor = crate::IssueMonitorState::with_prefs(
-            crate::IssueMonitorConfig::default(),
-            crate::IssueMonitorPrefs {
+        let mut monitor = crate::SchedulerState::with_prefs(
+            crate::SchedulerConfig::default(),
+            crate::SchedulerPrefs {
                 max_active_agents: 7,
-                ..crate::IssueMonitorPrefs::default()
+                ..crate::SchedulerPrefs::default()
             },
         );
         monitor.set_agent_capacity(pending);
@@ -1939,11 +1991,11 @@ mod tests {
         }
         std::fs::create_dir_all(capacity_directory()).unwrap();
         std::fs::write(snapshot_path(), serde_json::to_vec(&sample).unwrap()).unwrap();
-        let mut monitor = crate::IssueMonitorState::with_prefs(
-            crate::IssueMonitorConfig::default(),
-            crate::IssueMonitorPrefs {
+        let mut monitor = crate::SchedulerState::with_prefs(
+            crate::SchedulerConfig::default(),
+            crate::SchedulerPrefs {
                 max_active_agents: 9,
-                ..crate::IssueMonitorPrefs::default()
+                ..crate::SchedulerPrefs::default()
             },
         );
         // The daemon refreshes on a Tokio worker; diagnostics must not panic or
@@ -2363,9 +2415,9 @@ mod tests {
         assert!(view.measurement_complete, "{}", view.reason);
         assert_eq!(view.machine_budget, Some(8));
         assert_eq!(view.recommended_total_count, 7);
-        let mut monitor = crate::IssueMonitorState::with_prefs(
-            crate::IssueMonitorConfig::default(),
-            crate::IssueMonitorPrefs::default(),
+        let mut monitor = crate::SchedulerState::with_prefs(
+            crate::SchedulerConfig::default(),
+            crate::SchedulerPrefs::default(),
         );
         monitor.set_agent_capacity(view.clone());
         assert_eq!(monitor.effective_max_active_agents(), 6);

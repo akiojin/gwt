@@ -608,7 +608,7 @@ console.error('Unimplemented fixture gh: '+text);process.exit(64);
     async switchCwdCensus() {
       const observations = [];
       for await (const row of logRows()) {
-        if (row.target === "gwt::issue_monitor::switch_checkpoint::macos" && row.fields?.message === "Switch cwd census") {
+        if (row.target === "gwt::scheduler::switch_checkpoint::macos" && row.fields?.message === "Switch cwd census") {
           observations.push({ timestamp: row.timestamp, ...row.fields });
         }
       }
