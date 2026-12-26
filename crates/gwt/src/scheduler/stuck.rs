@@ -7,13 +7,23 @@
 use super::*;
 use gwt_core::stuck_reason::{StuckKind, StuckReason};
 
+/// A stop that came without words is no question: whoever stopped the task
+/// knows why, and only a put-back starts it again.
+const STOPPED_BY_HAND: &str = "This task was stopped by hand. Put it back in the queue to go on.";
+
 impl SchedulerInboxItem {
     pub(super) fn stuck_reason(&self) -> Option<StuckReason> {
         let told = |fallback: &str| {
             [&self.error_message, &self.exclusion_reason]
                 .into_iter()
                 .flatten()
-                .map(|text| text.strip_prefix(STOP_ONLY_REASON_PREFIX).unwrap_or(text))
+                .map(|text| match text.strip_prefix(STOP_ONLY_REASON_PREFIX) {
+                    Some(reason) if reason.trim().starts_with(STOPPED_WITHOUT_REASON) => {
+                        STOPPED_BY_HAND
+                    }
+                    Some(reason) => reason,
+                    None => text,
+                })
                 .map(str::trim)
                 .find(|text| !text.is_empty())
                 .unwrap_or(fallback)
@@ -209,6 +219,13 @@ mod tests {
                 item.error_message = Some("stopped: wrong direction".into());
             }),
             "wrong direction"
+        );
+        assert_eq!(
+            words(|item| {
+                item.state = MonitorInboxState::NeedsHuman;
+                item.error_message = Some("stopped: no reason given".into());
+            }),
+            STOPPED_BY_HAND
         );
     }
 }

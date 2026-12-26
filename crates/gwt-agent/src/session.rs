@@ -915,10 +915,20 @@ impl Session {
         self.updated_at = UtcTimestamp::now();
     }
 
+    /// Whether the agent ended by itself, with exit code 0, before it finished
+    /// its turn. A Session cut off by the end of gwt keeps its restore flag.
+    pub fn ended_mid_turn(&self) -> bool {
+        self.status == AgentStatus::Interrupted
+            && !self.restore_window_on_startup
+            && self.last_exit_code == Some(0)
+    }
+
     /// Apply hook status without reviving an explicitly stopped or closed Session.
     /// Explicit launch enables restore before the new child's hooks run.
     pub fn record_hook_status(&mut self, status: AgentStatus) {
-        if self.status == AgentStatus::Stopped && !self.restore_window_on_startup {
+        if self.ended_mid_turn()
+            || self.status == AgentStatus::Stopped && !self.restore_window_on_startup
+        {
             return;
         }
         self.update_status(status);

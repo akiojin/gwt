@@ -441,6 +441,38 @@ fn authenticated_pm_send_cancel_before_monitor_fence_stays_uncommitted() {
     assert!(writer.pm_delivery_replay.lock().unwrap().is_none());
 }
 
+/// Issue #9163: before gwtd keeps a message for a later agent, gwt says whether
+/// the sender is the PM. No pane gets anything.
+#[test]
+fn gwt_vouches_for_the_pm_that_sends_to_no_pane() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let fixture = pm_delivery_owner_fixture(temp.path());
+    let ask = |caller| {
+        let (responder, result, _cancellation) = AgentPmSendResponder::channel();
+        fixture.send_as(
+            caller,
+            "who-sends".into(),
+            &uuid::Uuid::new_v4().to_string(),
+            "",
+            "\r",
+            Some(responder),
+        );
+        match result.blocking_recv().expect("terminal PM result") {
+            BackendEvent::PmMessageSendResult { status, .. } => status,
+            other => panic!("unexpected answer: {other:?}"),
+        }
+    };
+    assert_eq!(
+        ask(&fixture.pm),
+        gwt::pm_registry::messages::PM_SENDER_IS_PM
+    );
+    assert_eq!(ask(&fixture.target), "failed");
+}
+
 /// SPEC-3431 FR-111 (T-206): the server-side PM principal gate for pane
 /// message delivery — re-verified immediately before the injection. Ordinary
 /// sessions, stale registrations, and unknown windows are refused with a
