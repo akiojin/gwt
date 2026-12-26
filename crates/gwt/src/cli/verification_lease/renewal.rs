@@ -17,7 +17,7 @@ const RENEW_TTL: Duration = Duration::from_secs(super::DEFAULT_TTL_MINUTES * 60)
 const OBSERVE_EVERY: Duration = Duration::from_secs(30);
 const PENDING_THRESHOLD: usize = 3;
 const PRESSURE_AFTER: Duration = Duration::from_secs(5 * 60);
-const EXCLUSIVE_COMMAND_TIMEOUT: Duration = Duration::from_secs(20 * 60);
+pub(super) const EXCLUSIVE_COMMAND_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 
 /// The runner publishes its exact command root, including daemon-hosted
 /// commands. Other light verifications on that daemon cannot renew this run.

@@ -2401,6 +2401,21 @@ fn run_monitor_queue_push<E: CliEnv>(
         } else {
             None
         };
+        // It would never start, and the claim would stay on a finished Issue.
+        if snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.state == IssueState::Closed)
+        {
+            outcomes.push(QueuePushOutcome {
+                number: *number,
+                accepted: false,
+                refusal_code: Some(QUEUE_PUSH_REFUSAL_CLOSED),
+                refusal_detail: Some(format!(
+                    "issue #{number} is closed; reopen it, or queue an open Issue for what is left"
+                )),
+            });
+            continue;
+        }
         if let Some(reason) = snapshot.as_ref().and_then(|snapshot| {
             crate::scheduler::grouping_issue_refusal(
                 &monitor_issue_from_snapshot(*number, Some(snapshot)),
@@ -2747,6 +2762,7 @@ impl QueuePushOutcome {
 const QUEUE_PUSH_REFUSAL_CLAIMED_BY_OTHER_OWNER: &str = "claimed_by_other_owner";
 const QUEUE_PUSH_REFUSAL_NOT_IN_QUEUE_AFTER_WRITE: &str = "not_in_queue_after_write";
 const QUEUE_PUSH_REFUSAL_UNTRUSTED_SOURCE: &str = "untrusted_issue_source";
+const QUEUE_PUSH_REFUSAL_CLOSED: &str = "issue_closed";
 /// Scheduler FR-040: the Issue only groups other Issues.
 const QUEUE_PUSH_REFUSAL_GROUPS_ISSUES: &str = crate::scheduler::GROUPS_ISSUES;
 
@@ -8136,6 +8152,7 @@ fn run_issue_settle<E: CliEnv>(
         settlement::render_issue_delivery_warning(
             number,
             "精算前検査",
+            &gwt_git::integration_base_branch(env.repo_path()),
             settlement::fetched_issue_owner_delivery(env.repo_path(), number),
         )
     } else {
@@ -15016,6 +15033,41 @@ mod tests {
                 before
             );
         }
+    }
+
+    /// A closed Issue is refused before a claim is written on it.
+    #[test]
+    fn queue_push_refuses_a_closed_issue() {
+        let tmp = TempDir::new().expect("tempdir");
+        let _home = ScopedGwtHome::set(tmp.path().join("home"));
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).expect("repo dir");
+        let mut env = crate::cli::TestEnv::new(repo.clone());
+        queue_push_issue(&mut env, 4803, None);
+        env.client.seed(gwt_github::IssueSnapshot {
+            author_login: None,
+            number: IssueNumber(4901),
+            title: "done".into(),
+            body: String::new(),
+            labels: Vec::new(),
+            state: IssueState::Closed,
+            updated_at: UpdatedAt::new("2026-12-24T09:00:00Z"),
+            comments: Vec::new(),
+        });
+
+        let (code, payload) = run_queue_push(&mut env, vec![4901, 4803], false);
+
+        assert_eq!(code, 1);
+        assert_eq!(payload["accepted"], serde_json::json!([4803]));
+        let refusal = payload["results"][0].to_string();
+        assert!(refusal.contains("issue_closed"), "{refusal}");
+        assert!(refusal.contains("reopen it"), "{refusal}");
+        let gwt_github::client::FetchResult::Updated(closed) =
+            env.client.fetch(IssueNumber(4901), None).unwrap()
+        else {
+            panic!("snapshot")
+        };
+        assert!(closed.comments.is_empty() && closed.labels.is_empty());
     }
 
     /// Scheduler FR-040 / AC-007: an Issue that only groups others is refused

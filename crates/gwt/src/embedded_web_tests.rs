@@ -385,8 +385,8 @@ fn embedded_web_issue_surface_exposes_monitor_priority_and_project_controls() {
         "Issues processing control must use Start/Stop labels"
     );
     assert!(
-        surface_js.contains("Agent settings") && surface_js.contains("Project Agent settings"),
-        "Issue surface must retain the Agent settings of one task"
+        surface_js.contains("howItRuns(detail.work"),
+        "the details of a task must say how it runs"
     );
     assert!(
         surface_js.contains("exclusion_reason") && surface_js.contains("Unknown (${state})"),
@@ -2059,8 +2059,8 @@ fn embedded_web_knowledge_bridge_surface_uses_cache_backed_contract() {
         "expected knowledge bridge detail selection event in embedded html",
     );
     assert!(
-        html.contains("open_issue_launch_wizard"),
-        "expected issue launch wizard event in embedded html",
+        html.contains("startByHand?.({ issue: entry.number })"),
+        "a task must open the sheet that starts it by hand",
     );
     assert!(
         html.contains("Refreshing cached work items"),
@@ -2535,14 +2535,12 @@ fn embedded_web_launch_wizard_actions_flow_through_named_transport() {
         )
         .expect("valid regex");
 
+    let start_by_hand = root_js_module_source("/start-by-hand.js");
     assert!(
-        html.contains("function openIssueLaunchWizard(windowId, issueNumber)"),
-        "expected issue-launch entrypoint helper in embedded html",
-    );
-    assert!(
-        html.contains("kind: \"open_issue_launch_wizard\"")
-            && html.contains("issue_number: issueNumber"),
-        "expected issue launch wizard entrypoint to send the canonical frontend event payload",
+        start_by_hand.contains("kind: \"start_by_hand\"")
+            && !html.contains("kind: \"open_issue_launch_wizard\"")
+            && !html.contains("kind: \"open_launch_wizard\""),
+        "every start by hand must go through the one sheet",
     );
     assert!(
             submit_action.is_match(html),
@@ -2597,7 +2595,7 @@ fn embedded_web_shared_bundle_keeps_user_facing_copy_english_only() {
     let japanese_scripts = regex::Regex::new(r"[ぁ-んァ-ン一-龯]").expect("valid regex");
 
     assert!(
-            include_str!("../web-react/src/surfaces/ProjectEntry.jsx").contains("Restore previous work or choose a new folder.")
+            include_str!("../web-react/src/surfaces/ProjectEntry.jsx").contains("This project is not open")
                 && html.contains("Launch Agent")
                 && html.contains("Connected")
                 && include_str!("../web-react/src/surfaces/ConnectionOverlay.jsx").contains("Reconnecting"),
@@ -2720,7 +2718,7 @@ fn embedded_web_frontend_units_receive_and_bootstrap_through_named_surfaces() {
                 "launchWizardStateModel.subscribe(state => state, state => "
             )
             .expect("shared launch wizard state subscription")
-            .contains("if (state) applyLaunchWizardStateEvent(state);"),
+            .contains("applyLaunchWizardStateEvent(state);"),
         "expected launch wizard state events to render through the wizard surface unit",
     );
     assert!(
@@ -3372,23 +3370,12 @@ fn embedded_web_issue_related_work_resume_is_correlated_and_recoverable() {
                 .next()
         })
         .expect("bounded workspace Resume error case");
-    let picker = error_case
-        .find("workspaceResumePicker.handleError(event)")
-        .expect("picker error handler");
     let exact_settle = regex::Regex::new(
         r"const\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*launchPending\.settleAck\(event\)",
     )
     .expect("exact settle regex")
     .captures(error_case)
     .expect("retained exact-settle result");
-    let settle = exact_settle
-        .get(0)
-        .expect("exact settle expression")
-        .start();
-    assert!(
-        picker < settle,
-        "the shipped picker handler must consume the local error before settlement rerenders it",
-    );
     let settled_name = exact_settle.get(1).expect("exact settle binding").as_str();
     let settled_guard = format!("if ({settled_name})");
     let settled_feedback =

@@ -909,8 +909,7 @@ fn format_verify_help() -> String {
         "  verify.cancel requires params.attempt_id and params.reason; only the",
         "  same session/worktree/execution authority can cancel its own attempt.",
         "  Cancellation retains Interrupted state and clears its reservation immediately.",
-        "  verify.lease.acquire | verify.lease.release | verify.lease.extend",
-        "  verify.lease.status",
+        "  verify.lease.status | verify.lease.release",
         "",
         "Notes:",
         "  Register the derived matrix with verify.plan first; a run must cover it.",
@@ -927,20 +926,14 @@ fn format_verify_help() -> String {
         "    Failing command: <command>",
         "    Reason: <reason>",
         "",
-        "  verify.lease.* serializes heavy verification host-wide (SPEC #3576):",
-        "  take the lease before cargo test --all-features / cargo llvm-cov /",
-        "  headed Playwright, then release it. acquire answers immediately —",
-        "  granted, or unavailable with the current holder and its remaining",
-        "  TTL, so no agent polls another agent's process. Default TTL is 45",
-        "  minutes (params.ttl_minutes); the holder self-releases when it",
-        "  lapses, and a killed holder releases at once.",
-        "  A refusal reports holder_kind (verification | index | other) and",
-        "  estimated_remaining_ms (remaining_batches: batches left in an index",
-        "  job, commands left in a verify.run), and",
-        "  reserves the caller's turn: background index jobs defer to it until",
-        "  a retry is granted or the reservation lapses (Issue #4086).",
-        "  verify.lease.release with an index job's lease_id answers `yield",
-        "  requested`: the runner releases at its next batch boundary.",
+        "  verify.run takes and gives back its own place among the heavy checks",
+        "  of this machine. Run builds, tests and lint of your own directly;",
+        "  there is no lease to take first.",
+        "  verify.lease.status shows who holds a place (holder_kind:",
+        "  verification | index | other) and how long it is expected to take",
+        "  (estimated_remaining_ms).",
+        "  verify.lease.release with params.lease_id asks a holder of the same",
+        "  project to end.",
         "",
     ]
     .join("
@@ -1786,6 +1779,16 @@ mod tests {
                 "verify help must document adjudication contract {expected}. help:\n{help}",
             );
         }
+    }
+
+    /// The help must not send anyone to an operation that is always refused.
+    #[test]
+    fn format_verify_help_names_only_the_lease_operations_that_work() {
+        let help = format_verify_help();
+        for retired in ["acquire", "extend", "hold ", "ttl_minutes"] {
+            assert!(!help.contains(retired), "{retired}: {help}");
+        }
+        assert!(help.contains("verify.lease.status | verify.lease.release"));
     }
 
     #[test]

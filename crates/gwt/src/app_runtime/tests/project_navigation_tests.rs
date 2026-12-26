@@ -1956,6 +1956,95 @@ fn app_runtime_start_work_parent_root_preserves_saved_host_while_showing_runtime
     );
 }
 
+/// launch-wizard FR-192 (AC-127): one press goes to the launch itself.
+#[test]
+fn app_runtime_start_by_hand_launches_after_one_press_and_says_why_it_cannot() {
+    use gwt::start_by_hand::{StartByHandAsk, StartByHandTarget};
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let workspace_home = temp.path().join("workspace");
+    init_managed_workspace_with_develop_worktree(&workspace_home);
+    fs::create_dir_all(temp.path().join("sessions")).expect("create sessions dir");
+    let tab = sample_project_tab(
+        "tab-1",
+        "Repo",
+        workspace_home.clone(),
+        ProjectKind::Git,
+        &[WindowPreset::Branches],
+    );
+    let (mut runtime, recorded_events) =
+        sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let ask = |target| StartByHandAsk {
+        target,
+        issue_number: None,
+        request: String::new(),
+        tool: None,
+        branch: None,
+        docker: false,
+    };
+
+    let refused = runtime.handle_frontend_event(
+        "client-1".to_string(),
+        FrontendEvent::StartByHand {
+            ask: ask(StartByHandTarget::OneOff),
+        },
+    );
+    assert!(
+        matches!(&refused[..], [OutboundEvent { event: BackendEvent::LaunchWizardOpenError { title, message }, .. }]
+            if title == "Start by hand" && message.contains("Write what the agent should do")),
+        "{refused:?}"
+    );
+
+    let started = runtime.handle_frontend_event(
+        "client-1".to_string(),
+        FrontendEvent::StartByHand {
+            ask: ask(StartByHandTarget::Terminal),
+        },
+    );
+    assert!(
+        started.iter().any(|outbound| matches!(&outbound.event,
+            BackendEvent::LaunchWizardState { wizard: Some(view) } if view.one_go && view.runtime_resolution_pending)),
+        "{started:?}"
+    );
+    let again = runtime.handle_frontend_event(
+        "client-1".to_string(),
+        FrontendEvent::StartByHand {
+            ask: ask(StartByHandTarget::Terminal),
+        },
+    );
+    assert!(
+        matches!(&again[..], [OutboundEvent { event: BackendEvent::LaunchWizardOpenError { message, .. }, .. }]
+            if message.contains("still in progress")),
+        "{again:?}"
+    );
+
+    let resolved = |event: &UserEvent| {
+        matches!(
+            recorded_project_payload(event),
+            UserEvent::LaunchWizardRuntimeResolved { .. }
+        )
+    };
+    wait_for_recorded_event("start by hand", &recorded_events, |events| {
+        events.iter().any(resolved)
+    });
+    let event = {
+        let mut events = recorded_events.lock().expect("event log");
+        let index = events.iter().position(resolved).expect("resolved");
+        events.remove(index)
+    };
+    let UserEvent::LaunchWizardRuntimeResolved { wizard_id, result } = event else {
+        unreachable!("matched above")
+    };
+    runtime.handle_launch_wizard_runtime_resolved(wizard_id, *result);
+    let confirming = runtime
+        .project_state(&runtime.test_context())
+        .expect("test project state")
+        .launch_wizard
+        .as_ref()
+        .is_some_and(|session| !session.wizard.is_starting());
+    assert!(!confirming, "nothing asks for a second press");
+}
+
 #[test]
 fn app_runtime_launch_wizard_continue_falls_back_to_host_without_resolved_docker_context() {
     let temp = tempdir().expect("tempdir");

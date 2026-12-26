@@ -1074,6 +1074,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         | FrontendEvent::LoadSessionWork { .. }
         | FrontendEvent::LoadTaskNotes { .. }
         | FrontendEvent::LoadStartByHand { .. }
+        | FrontendEvent::LoadTaskTokens { .. }
         | FrontendEvent::LoadStartNote { .. }
         | FrontendEvent::LoadMergedChecks { .. }
         | FrontendEvent::LoadDecisionCounts { .. }
