@@ -88,8 +88,10 @@ impl UpdateCliOps for RealUpdateCliOps {
         io::stdout().flush()
     }
 
-    fn check_for_executable(&mut self, force: bool, current_exe: Option<&Path>) -> UpdateState {
-        self.mgr.check_for_executable(force, current_exe)
+    /// A person asked, so a version whose update failed before is offered again
+    /// (FR-6769-2).
+    fn check_for_executable(&mut self, _force: bool, current_exe: Option<&Path>) -> UpdateState {
+        self.mgr.check_manual_for_executable(current_exe)
     }
 
     fn prepare_update(&mut self, latest: &str, asset_url: &str) -> Result<PreparedPayload, String> {

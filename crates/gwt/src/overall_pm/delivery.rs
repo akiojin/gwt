@@ -32,7 +32,16 @@ pub enum Content {
     Owner { message_id: String, text: String },
     /// What the owner said in a project's own channel while its PM could not
     /// take it, because its provider's quota was used up.
-    Channel { text: String },
+    Channel {
+        text: String,
+        /// The phone it was written on. Absent for words from this computer.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        phone: Option<String>,
+        /// The access of that phone was ended before the PM got the words.
+        /// They stay to be seen and taken back, and no PM is handed them.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        access_ended: bool,
+    },
     /// gwt tells the PM that something waits for it. What it is comes with the
     /// turn the notice starts.
     Notice {
@@ -78,11 +87,22 @@ impl Delivery {
     /// What is typed into the pane.
     pub fn prompt(&self) -> io::Result<String> {
         match &self.content {
-            Content::Owner { text, .. } | Content::Channel { text } => Ok(format!("{text}\r")),
+            Content::Owner { text, .. } | Content::Channel { text, .. } => Ok(format!("{text}\r")),
             Content::Notice { text, .. } => {
                 crate::pm_registry::protected_pm_delivery_prompt(&self.id, text)
             }
         }
+    }
+
+    /// Whether a PM may still be handed this.
+    fn may_go_out(&self) -> bool {
+        !matches!(
+            self.content,
+            Content::Channel {
+                access_ended: true,
+                ..
+            }
+        )
     }
 
     fn take_back_from_pane(&mut self) {
@@ -209,7 +229,7 @@ pub fn waiting() -> io::Result<Vec<Delivery>> {
 }
 
 fn in_order(mut queue: Vec<Delivery>) -> Vec<Delivery> {
-    queue.retain(|delivery| delivery.handed_at.is_none());
+    queue.retain(|delivery| delivery.handed_at.is_none() && delivery.may_go_out());
     queue.sort_by_key(|delivery| !delivery.is_from_owner());
     queue
 }
@@ -242,7 +262,7 @@ pub fn due_in_channels(at: UtcTimestamp) -> io::Result<Due> {
 fn due_of(queue: Vec<Delivery>, at: UtcTimestamp) -> Due {
     let unseen = queue
         .iter()
-        .filter(|delivery| delivery.is_unseen_since(at))
+        .filter(|delivery| delivery.is_unseen_since(at) && delivery.may_go_out())
         .cloned()
         .collect();
     Due {
@@ -260,7 +280,7 @@ pub(super) fn kept_waiting(
 ) -> io::Result<Option<(UtcTimestamp, usize, bool)>> {
     let old: Vec<(UtcTimestamp, bool)> = read()?
         .iter()
-        .filter(|delivery| delivery.to == key)
+        .filter(|delivery| delivery.to == key && delivery.may_go_out())
         .filter_map(|delivery| {
             let came = UtcTimestamp::parse_rfc3339(&delivery.at)?;
             (at.whole_seconds_since(came) >= seconds).then(|| (came, delivery.is_from_owner()))
@@ -285,10 +305,21 @@ pub struct Held {
     pub id: String,
     pub at: String,
     pub text: String,
+    /// It came from a phone whose access was ended since, so it is not sent.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub access_ended: bool,
+}
+
+/// The phone behind some words, and whether it may still act.
+pub struct FromPhone {
+    pub device_id: String,
+    pub still_allowed: Box<dyn Fn() -> bool + Send>,
 }
 
 /// Keep what the owner said to one project's PM until that PM can take it.
-pub fn hold(key: &str, text: &str) -> io::Result<Held> {
+/// Words of a phone are kept only while it may act: [`end_phone`] takes the
+/// same lock, so none slip in behind it.
+pub fn hold(key: &str, text: &str, from: Option<&FromPhone>) -> io::Result<Held> {
     let text = text.trim_end_matches('\r');
     if text.trim().is_empty() {
         return Err(io::Error::new(
@@ -297,15 +328,53 @@ pub fn hold(key: &str, text: &str) -> io::Result<Held> {
         ));
     }
     with_lock(|| {
+        if from.is_some_and(|phone| !(phone.still_allowed)()) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "This phone may not send any more.",
+            ));
+        }
         change(|queue| {
-            let delivery = new(key, Content::Channel { text: text.into() });
+            let delivery = new(
+                key,
+                Content::Channel {
+                    text: text.into(),
+                    phone: from.map(|phone| phone.device_id.clone()),
+                    access_ended: false,
+                },
+            );
             let held = Held {
                 id: delivery.id.clone(),
                 at: delivery.at.clone(),
                 text: text.into(),
+                access_ended: false,
             };
             queue.push(delivery);
             held
+        })
+    })
+}
+
+/// The person ended the access of this phone. What it left for a PM is handed
+/// to nobody any more.
+pub fn end_phone(device_id: &str) -> io::Result<()> {
+    let of_phone = |delivery: &Delivery| {
+        matches!(&delivery.content, Content::Channel { phone: Some(phone), access_ended: false, .. }
+            if phone == device_id)
+    };
+    if !path().exists() {
+        return Ok(());
+    }
+    with_lock(|| {
+        if !read()?.iter().any(of_phone) {
+            return Ok(());
+        }
+        change(|queue| {
+            for delivery in queue.iter_mut().filter(|delivery| of_phone(delivery)) {
+                if let Content::Channel { access_ended, .. } = &mut delivery.content {
+                    *access_ended = true;
+                }
+            }
         })
     })
 }
@@ -314,11 +383,18 @@ pub fn hold(key: &str, text: &str) -> io::Result<Held> {
 pub fn held() -> io::Result<HashMap<String, Vec<Held>>> {
     let mut held: HashMap<String, Vec<Held>> = HashMap::new();
     for delivery in read()? {
-        if let (Content::Channel { text }, None) = (delivery.content, delivery.handed_at) {
+        if let (
+            Content::Channel {
+                text, access_ended, ..
+            },
+            None,
+        ) = (delivery.content, delivery.handed_at)
+        {
             held.entry(delivery.to).or_default().push(Held {
                 id: delivery.id,
                 at: delivery.at,
                 text,
+                access_ended,
             });
         }
     }
@@ -344,9 +420,9 @@ pub(super) fn drop_held(id: &str) -> io::Result<bool> {
 pub fn claim(id: &str, session: &str) -> io::Result<Option<Delivery>> {
     with_lock(|| {
         change(|queue| {
-            let delivery = queue
-                .iter_mut()
-                .find(|delivery| delivery.id == id && delivery.handed_at.is_none())?;
+            let delivery = queue.iter_mut().find(|delivery| {
+                delivery.id == id && delivery.handed_at.is_none() && delivery.may_go_out()
+            })?;
             delivery.handed_at = Some(now());
             delivery.session = Some(session.to_owned());
             delivery.handouts = delivery.handouts.saturating_add(1);

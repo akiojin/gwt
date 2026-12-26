@@ -3,7 +3,7 @@ id: agent-interruption-lifecycle
 title: Agent window 完了セマンティクス（DONE 廃止・明示 STOP 保持・Interrupted 回復）
 area: core
 version: 13
-revision: 1
+revision: 2
 status: current
 depends_on:
   - issue-monitor-autonomous-mode
@@ -191,7 +191,7 @@ restart 後、agents が去った active Issue-linked Work が不可視で close
 - **AC-025**（原典 AS-23、#3504）: 一つの approval-wait episode で provider が同じ prompt を繰り返し再描画しても、clients は一つの effective transition を受け取り、既存の attention toast は繰り返されない。window が approval wait を離れて再び入った場合は新しい attention toast が許される。
 - **AC-026**（原典 AS-24、#3504）: 通常の長時間出力、approval 文言に言及する prose、部分的に描画された prompt、unsupported provider、non-Agent pane の出力は分類されても window を `Waiting` に変更しない。
 - **AC-027**（原典 AS-25、#3504）: PM が project を監督し `pane.list` が `waiting` を報告するとき、PM はそれを即時の human-attention signal として扱い、bounded context のために `pane.read` を使ってよい。manual pane に対して `issue.monitor.status=needs_human` を捏造しない。
-- **AC-028**（原典 AS-26、#3504）: Given an approval wait, When gwt reports or displays it, Then gwt neither approves nor rejects the request, does not change the self-only `pane.send` authority, and does not persist or post raw command or prompt text to Board/Work history.
+- **AC-028**（原典 AS-26、#3504）: Given an approval wait, When gwt reports or displays it, Then gwt neither approves nor rejects the request, does not change the self-only `pane.send` authority, and does not persist or post raw command or prompt text to Board/Work history.（2026-12-26 追記）許可に限らず、画面が選ぶ答えを待っている間、会話から送る文は届けずに理由を返す。答えるのは端末からの入力だけとする。
 - **AC-029**（原典 AS-27、#3756 addendum）: Work Done、delivery settlement clear、open obligations なしの Agent window だけが grace 後に自動 close される。
 - **AC-030**（原典 AS-28）: Error / Interrupted / Blocked / open obligation がある window は settlement auto-close されない。
 - **AC-031**（原典 AS-29）: grace 中の user interaction または設定無効化は settlement auto-close を取り消す。（#3927 successor addendum により supersede された。）
@@ -295,3 +295,4 @@ restart 後、agents が去った active Issue-linked Work が不可視で close
 - v11 r1（2026-12-26、#7007）：Grok Build の Session の会話と作業を読めるようにした（FR-072、AC-066）。
 - v12 r1（2026-12-26、#7007、#3340）：意味変更。終わった担当の端末に打った文の行き先と、途中で落ちた担当の `Restart agent` を FR-073・AC-067 に足した。
 - v13 r1（2026-12-26、#8121）：意味変更。止めてある課題の席を人が開いた時は、自動で閉じないことにした（FR-074、AC-068）。指示を書いて送る前の約 1 分で、席が閉じていた。
+- v13 r2（2026-12-26、#3504）：意味は変えていない。AC-028 に、会話から送る文の扱いを明記した。

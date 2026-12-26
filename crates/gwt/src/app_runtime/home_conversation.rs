@@ -385,6 +385,7 @@ impl AppRuntime {
         text: &str,
         request_id: u64,
         attachments: Vec<gwt::FileAttachment>,
+        from: Option<gwt::overall_pm::delivery::FromPhone>,
     ) -> Vec<OutboundEvent> {
         if project_key.is_empty() {
             return self.home_overall_send_events(client_id, text, request_id, attachments);
@@ -407,9 +408,12 @@ impl AppRuntime {
                     client_id,
                     key.to_string(),
                     pm_registry::pm_worktree_path_for_repo_path(root),
-                    text.to_owned(),
                     request_id,
-                    attachments,
+                    super::overall_pm::Said {
+                        text: text.to_owned(),
+                        attachments,
+                        from,
+                    },
                 );
             }
         }

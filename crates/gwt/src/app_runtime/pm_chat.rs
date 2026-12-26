@@ -752,6 +752,10 @@ impl AppRuntime {
             let Some(window_id) = window_id else {
                 continue;
             };
+            // The answer stays pending, and the next look tries again.
+            if self.keyboard_is_taken(&window_id) {
+                continue;
+            }
             let Some(runtime) = self.runtimes.get(&window_id) else {
                 continue;
             };
