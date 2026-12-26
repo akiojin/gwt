@@ -48,6 +48,7 @@ const isFileScope = scope => FILE_SCOPES.includes(scope);
 //   opening an Issue, owned by app.js.
 // - focusLogMessage(id): open the Logs at one message between agents.
 // - openSpec(id): open the Specs screen at one specification.
+// - openMemory(words): show the project memory that holds these words.
 // - showFile({ worktree, branch, path }): show a file of one worktree.
 // - notify({ id, level, title, message }): one short notice.
 // - storage(): where recent searches stay between visits.
@@ -59,6 +60,7 @@ export function createProjectIndexSearchSurface({
   focusOrSpawnPreset,
   focusLogMessage,
   openSpec,
+  openMemory,
   showFile,
   knowledgeKindForPreset,
   requestKnowledgeDetail,
@@ -533,6 +535,9 @@ export function createProjectIndexSearchSurface({
         return Boolean(target.id);
       case "file":
         return Boolean(target.path);
+      case "memory":
+        // An instruction a person gave is kept apart from the project memory.
+        return !target.user_instruction;
       case "work":
         return Number(target.issue_number) > 0;
       case "board":
@@ -565,6 +570,9 @@ export function createProjectIndexSearchSurface({
         break;
       case "spec_file":
         openSpec(target.id);
+        break;
+      case "memory":
+        openMemory(result.title);
         break;
       case "file":
         showFileOfWorktree(target.path, worktreeHash);

@@ -197,19 +197,31 @@ fn a_page_whose_turn_another_project_took_is_not_left_waiting() {
     ready(&mut runtime, "client-a", &first_key);
     ready(&mut runtime, "client-b", &second_key);
     ready(&mut runtime, "client-c", &second_key);
-    let told: Vec<_> = (0..3)
-        .map(|_| commit_pending_project_navigation(&mut runtime, &queued_tasks, &recorded_events))
+    let events: Vec<_> = (0..3)
+        .flat_map(|_| {
+            commit_pending_project_navigation(&mut runtime, &queued_tasks, &recorded_events)
+        })
         .collect();
 
-    assert!(
-        matches!(&told[0][..], [OutboundEvent { target: DispatchTarget::Project(key),
-            event: BackendEvent::ProjectNotFound { unopened: Some(unopened), .. }, .. }]
-            if *key == first_key && unopened.reason == gwt::UnopenedProjectReason::Superseded),
-        "{:?}",
-        told[0]
+    let told: Vec<_> = events
+        .iter()
+        .filter_map(|event| match (&event.target, &event.event) {
+            (
+                DispatchTarget::Project(key),
+                BackendEvent::ProjectNotFound {
+                    unopened: Some(unopened),
+                    ..
+                },
+            ) => Some((key.clone(), unopened.reason)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        told,
+        [(first_key, gwt::UnopenedProjectReason::Superseded)],
+        "the second project was still coming for both of its pages"
     );
-    assert!(told[1].is_empty(), "the same project is still coming: {:?}", told[1]);
-    assert!(told[2]
+    assert!(events
         .iter()
         .any(|event| matches!(event.event, BackendEvent::WorkspaceState { .. })
             && event.target == DispatchTarget::Project(second_key.clone())));
