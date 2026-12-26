@@ -56,7 +56,7 @@ test("Agent history keeps Team and Past tabs, four real aggregates and reverse h
   assert.equal(f.surface.element.querySelectorAll(".roster-detail .roster-stat").length, 4);
   assert.equal(f.surface.element.querySelector(".roster-current-config").textContent, "Recorded name: — · Tool: — · Recorded model: —");
   const started = root => root.querySelector(".roster-current-start")?.textContent;
-  assert.equal(started(f.surface.element), "Started: —");
+  assert.equal(started(f.surface.element), "Started: not recorded");
   f.rosterModel.update(state => ({ ...state, members: state.members.map(member => member.member_id !== "m1" ? member : { ...member,
     saved_manual_profile: { agent_id: "codex", model: "saved-model", reasoning: "high", runtime_target: "Docker", docker_service: "worker", skip_permissions: false },
     saved_manual_revision: `manual-profile-v1:${"a".repeat(64)}`,

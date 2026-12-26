@@ -44,6 +44,9 @@ pub struct QuietHours {
     pub start: String,
     /// `HH:MM`, exclusive. An end before the start is on the next day.
     pub end: String,
+    /// Whether a question that waits for the user is held back as well. Work
+    /// stands until it is answered, so it gets through unless they say so.
+    pub decisions: bool,
 }
 
 impl Default for QuietHours {
@@ -52,6 +55,7 @@ impl Default for QuietHours {
             enabled: false,
             start: "22:00".into(),
             end: "07:00".into(),
+            decisions: false,
         }
     }
 }
@@ -103,6 +107,7 @@ mod tests {
             enabled: true,
             start: start.into(),
             end: end.into(),
+            decisions: false,
         }
     }
 

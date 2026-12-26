@@ -9,8 +9,8 @@ use std::{path::Path, sync::OnceLock};
 
 use gwt_core::{
     coordination::{
-        AuthorKind, BoardDiscussionAct, BoardEntry, BoardEntryKind, BoardMention,
-        BoardMentionTargetKind, PersonQuestion,
+        AuthorKind, BoardConclusionAct, BoardDiscussionAct, BoardEntry, BoardEntryKind,
+        BoardMention, BoardMentionTargetKind, PersonQuestion,
     },
     feedback::mask_shared_text,
     timestamp::UtcTimestamp,
@@ -102,6 +102,8 @@ struct Meta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     discussion: Option<BoardDiscussionAct>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    conclusion: Option<BoardConclusionAct>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     parent: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     resolves: Vec<String>,
@@ -165,6 +167,11 @@ pub fn encode(entry: &BoardEntry, question: Option<&str>, root: &Path) -> Result
             .clone()
             .filter(|act| act_ids(act).into_iter().all(reference))
             .map(|act| mask_act(act, &mask)),
+        conclusion: entry
+            .conclusion
+            .clone()
+            .filter(|act| conclusion_id(act).is_none_or(reference))
+            .map(|act| mask_conclusion(act, &mask)),
         parent: entry.parent_id.clone().filter(|id| reference(id)),
         resolves: entry
             .resolves_entry_ids
@@ -256,6 +263,37 @@ fn act_ids(act: &BoardDiscussionAct) -> Vec<&str> {
     }
 }
 
+fn conclusion_id(act: &BoardConclusionAct) -> Option<&str> {
+    match act {
+        BoardConclusionAct::Propose { replaces, .. } => replaces.as_deref(),
+        BoardConclusionAct::Check { conclusion_id, .. } => Some(conclusion_id),
+    }
+}
+
+fn mask_conclusion(act: BoardConclusionAct, mask: &impl Fn(&str) -> String) -> BoardConclusionAct {
+    let all = |values: Vec<String>| values.iter().map(|value| mask(value)).collect();
+    match act {
+        BoardConclusionAct::Propose {
+            evidence,
+            open_points,
+            replaces,
+        } => BoardConclusionAct::Propose {
+            evidence: all(evidence),
+            open_points: all(open_points),
+            replaces,
+        },
+        BoardConclusionAct::Check {
+            conclusion_id,
+            result,
+            evidence,
+        } => BoardConclusionAct::Check {
+            conclusion_id,
+            result,
+            evidence: all(evidence),
+        },
+    }
+}
+
 fn mask_act(act: BoardDiscussionAct, mask: &impl Fn(&str) -> String) -> BoardDiscussionAct {
     let all = |values: Vec<String>| values.iter().map(|value| mask(value)).collect();
     match act {
@@ -339,6 +377,7 @@ pub fn decode(
         .collect();
     entry.audience = meta.audience;
     entry.discussion = meta.discussion;
+    entry.conclusion = meta.conclusion;
     entry.person_question = meta.person_question;
     Some(entry)
 }
@@ -462,6 +501,12 @@ mod tests {
         );
         post.title = Some("A <!-- title --> @owner".into());
         post.parent_id = Some(format!("{REMOTE_COMMENT_ID}DC_kwDOAb-1_x"));
+        let checked = uuid::Uuid::new_v4().to_string();
+        post.conclusion = Some(BoardConclusionAct::Check {
+            conclusion_id: checked.clone(),
+            result: gwt_core::coordination::ConclusionCheck::Agrees,
+            evidence: vec!["/Users/someone/app/a.rs".into()],
+        });
         post.resolves_entry_ids = vec![uuid::Uuid::new_v4().to_string()];
         post.origin_session_id = Some("session-secret".into());
         post.origin_branch = Some("feat/x".into());
@@ -488,6 +533,16 @@ mod tests {
         assert_eq!(back.related_owners, post.related_owners);
         assert_eq!(back.origin_session_id, None);
         assert_eq!(back.mentions.len(), 1);
+        let Some(BoardConclusionAct::Check {
+            conclusion_id,
+            evidence,
+            ..
+        }) = back.conclusion
+        else {
+            panic!("the check of a conclusion travels with its post");
+        };
+        assert_eq!(conclusion_id, checked);
+        assert!(!evidence.concat().contains("someone"), "{evidence:?}");
     }
 
     #[test]

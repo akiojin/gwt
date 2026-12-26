@@ -25,6 +25,7 @@ pub(super) fn evaluate_bash_command(command: &str, command_cwd: &Path) -> Option
                     .flatten()
             },
             || symbolic_ref(command_cwd, "refs/remotes/origin/HEAD"),
+            || gwt_git::chosen_base_branch(command_cwd),
         )?;
         Some(HookOutput::pre_tool_use_permission(
             format!("\u{1F6AB} {reason}"),
@@ -92,6 +93,7 @@ impl<'a> Push<'a> {
         &self,
         current: impl FnOnce() -> Option<String>,
         default: impl FnOnce() -> Option<String>,
+        chosen: impl FnOnce() -> Option<String>,
     ) -> Option<&'static str> {
         let destinations: Vec<_> = self
             .refspecs
@@ -125,8 +127,10 @@ impl<'a> Push<'a> {
             return Some("Pushing tags is not allowed");
         }
         let default = default();
+        let chosen = chosen();
         let shared = |branch: &str| {
             gwt_git::branch::is_protected_branch(branch)
+                || chosen.as_deref() == Some(branch)
                 || default
                     .as_deref()
                     .is_some_and(|name| name.strip_prefix("origin/") == Some(branch))
@@ -180,7 +184,11 @@ mod tests {
                 return false;
             };
             Push::parse(args)
-                .refusal(|| Some(current.into()), || Some("origin/trunk".into()))
+                .refusal(
+                    || Some(current.into()),
+                    || Some("origin/trunk".into()),
+                    || Some("release/next".into()),
+                )
                 .is_some()
         })
     }
@@ -213,6 +221,7 @@ mod tests {
             "git push origin HEAD:refs/heads/main",
             "git push origin work/issue-1:master",
             "git push origin trunk",
+            "git push origin HEAD:release/next",
             "git push --repo=origin main",
             "git push --force",
             "git push -f origin work/issue-1",

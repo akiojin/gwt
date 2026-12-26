@@ -40,6 +40,10 @@ export function createComposerFiles({ upload, read, write, urls = globalThis.URL
     retry(sessionId, id) {
       if (read(sessionId).find(item => item.id === id)?.state === "failed") void add(sessionId, id);
     },
+    // Adds these once more: what was taken for a message that did not go.
+    again(sessionId, ids) {
+      for (const { id } of read(sessionId)) if (ids.includes(id)) void add(sessionId, id);
+    },
     drop(sessionId, id) { write(sessionId, files => files.filter(file => file.id !== id)); },
     // Lets go of every file that no composer holds any more: sent or taken out.
     sweep(held) {

@@ -172,7 +172,11 @@ test("runtime health batches a frame into the same latest immutable cell and det
   assert.equal(frames.size, 0);
 });
 
-test("clock uses second boundaries and cancels all work while hidden", async () => {
+// The bar itself keeps no timer; how long the first task has waited is read
+// again once a minute, on the minute, and not in a hidden window.
+test("the waiting time follows the minute and cancels all work while hidden", async () => {
+  const { subscribeOperatorSummary } = await importOperatorShell();
+  const { createProjectPageMetadata } = await import("../project-page-metadata.js");
   let now = new Date(2026, 0, 1, 12, 34, 56, 250).getTime();
   let nextId = 0;
   const timers = new Map();
@@ -180,33 +184,36 @@ test("clock uses second boundaries and cancels all work while hidden", async () 
     Date: class extends Date { constructor() { super(now); } },
     setTimeout(callback, delay) { const id = ++nextId; timers.set(id, { callback, delay }); return id; },
     clearTimeout(id) { timers.delete(id); },
-    requestAnimationFrame() { assert.fail("clock must not request animation frames"); },
+    requestAnimationFrame() { assert.fail("the strip must not request animation frames"); },
   };
   const { document, window, strip } = operatorPage(win);
+  assert.equal(timers.size, 0, "a strip where nothing waits keeps no timer");
+  const operator = operatorSummary(createProjectPageMetadata);
+  subscribeOperatorSummary(document, operator.summary);
+  operator.applyMonitor({ status: { enabled: true, state: "idle", decision_waits: { count: 1, since: new Date(now - 120_000).toISOString() } } },
+    { kind: "running", state: "pm", label: "PM", detail: "" });
+  await settled();
   const setHidden = async hidden => {
     Object.defineProperty(document, "hidden", { configurable: true, value: hidden });
     document.dispatchEvent(new window.Event("visibilitychange"));
     await settled();
     await settled();
   };
-  const clock = document.getElementById("op-strip-clock");
-  assert.equal(clock.textContent, "12:34:56", "the time is there at once");
-  assert.equal(timers.size, 1);
-  assert.equal([...timers.values()][0].delay, 750);
-  now += 768; // A late callback must align the next tick again.
+  const waits = document.getElementById("op-strip-decision-waits");
+  assert.equal(waits.textContent, "1 waits for the PM · 2 min");
+  assert.deepEqual([...timers.values()].map(({ delay }) => delay), [3750]);
+  now += 60_000;
   const [id, timer] = [...timers.entries()][0];
   timers.delete(id);
   timer.callback();
   await settled();
-  assert.equal(document.getElementById("op-strip-clock").textContent, "12:34:57");
-  assert.equal([...timers.values()][0].delay, 982);
+  await settled();
+  assert.equal(waits.textContent, "1 waits for the PM · 3 min");
   await setHidden(true);
   assert.equal(timers.size, 0);
-  now += 6000;
-  assert.equal(clock.textContent, "12:34:57");
+  now += 60_000;
   await setHidden(false);
-  assert.equal(clock.textContent, "12:35:03");
-  assert.equal(clock.querySelectorAll(".op-strip-clock__colon").length, 2);
+  assert.equal(waits.textContent, "1 waits for the PM · 4 min");
   assert.equal(timers.size, 1);
   await setHidden(false);
   assert.equal(timers.size, 1, "repeated visibility events must not duplicate timers");
@@ -319,7 +326,7 @@ test("Issue #3340 AS-03: runtime counts never render MISSION completion", async 
   applyTelemetryCounts(document, { running: 2, idle: 1, waiting: 1, error: 1, branches: 4, done: 5, agents: 5 });
   assert.ok(!document.getElementById("op-strip-mission"), "no MISSION value");
   assert.ok(!document.querySelector(".op-status-strip__cell--mission, .op-status-strip__cell--complete"), "no completion cell");
-  for (const [id, value] of Object.entries({ running: "2", idle: "1", waiting: "1", error: "1", branches: "4" })) {
+  for (const [id, value] of Object.entries({ running: "2", idle: "1", waiting: "1", error: "1" })) {
     assert.equal(document.getElementById(`op-strip-${id}`).textContent, value);
   }
 });
@@ -912,29 +919,19 @@ const importOperatorShell = () => import("./operator-page.mjs");
 test("Issue #3884 AC-3: RUNNING cell breaks out inline-terminal agents", async () => {
   const { applyTelemetryCounts } = await importOperatorShell();
   const { document } = operatorPage();
-
-  const runningCell = () => document.querySelector(".op-status-strip__cell--running");
-  const inline = () => document.getElementById("op-strip-running-inline");
-  assert.ok(inline(), "index.html carries the inline breakdown slot inside the RUNNING cell");
-  assert.ok(runningCell()?.contains(inline()));
+  const cell = document.querySelector(".op-status-strip__cell--running"), button = document.getElementById("op-strip-tasks");
 
   applyTelemetryCounts(document, { running: 6, running_inline: 5 });
-  assert.equal(document.getElementById("op-strip-running")?.textContent, "6");
-  assert.equal(inline()?.textContent, "5 in Tasks");
-  assert.equal(inline()?.hidden, false);
-  assert.match(
-    runningCell()?.title || "",
-    /5 of 6 running agents are shown inside Tasks/,
-    "hover explains where the agents are",
-  );
+  assert.equal(document.getElementById("op-strip-running").textContent, "6");
+  assert.match(cell.title, /5 of 6 running agents are shown inside Tasks/, "the title explains where the agents are");
+  assert.match(button.getAttribute("aria-label"), /6 running \(5 shown inside Tasks\)/);
 
-  applyTelemetryCounts(document, { running: 1, running_inline: 0 });
-  assert.equal(inline()?.hidden, true, "no breakdown when every running agent is on the canvas");
-  assert.equal(runningCell()?.title, "");
-
-  // Counts that omit the breakdown (legacy callers) keep the slot hidden.
-  applyTelemetryCounts(document, { running: 2 });
-  assert.equal(inline()?.hidden, true);
+  // No breakdown when nothing runs inline, and none from counts without it.
+  for (const counts of [{ running: 1, running_inline: 0 }, { running: 2 }]) {
+    applyTelemetryCounts(document, counts);
+    assert.equal(cell.title, "");
+    assert.doesNotMatch(button.getAttribute("aria-label"), /inside Tasks/);
+  }
 });
 
 // AC-5: the project owner lane is independent of the browser connection.
@@ -1080,4 +1077,17 @@ test("AC-HS2: the strip and tab title never disagree on one input", async () => 
       "the strip attention is the derived awaiting-decision summary");
   }
   unsubscribe();
+});
+
+// runtime-health-status-strip FR-007: a finger does not point, so a press opens
+// the detail too.
+test("pressing the Load cell opens its detail", async () => {
+  const { applyRuntimeHealth } = await importOperatorShell();
+  const { document, window } = operatorPage();
+  applyRuntimeHealth(document, { state: "ok", cpu_percent: 3, memory_bytes: 1024 ** 3 });
+  const cell = document.getElementById("op-strip-runtime-health");
+  assert.deepEqual([cell.tagName, cell.getAttribute("aria-expanded")], ["BUTTON", "false"]);
+  const detail = await openLoadDetail(document, window, "click");
+  assert.match(detail.textContent, /Processes/);
+  assert.equal(cell.getAttribute("aria-expanded"), "true");
 });

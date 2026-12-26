@@ -8,7 +8,7 @@
   min-width: 0;
   min-height: 0;
   color: var(--color-text);
-  background: var(--color-surface);
+  background: var(--color-canvas);
   font-family: var(--font-body);
   font-size: var(--type-sm);
   container-type: inline-size;
@@ -116,6 +116,7 @@
 .roster-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-2); }
 .roster-stat { min-width: 0; border: 1px solid var(--color-border); padding: var(--space-2); overflow-wrap: anywhere; }
 .roster-stat b { display: block; font-size: var(--type-lg); font-weight: 600; }
+.roster-stat--unmeasured b { font-family: var(--font-body); font-size: var(--type-xs); font-weight: 400; line-height: calc(var(--type-lg) * 1.5); }
 .roster-stat span { font-size: var(--type-xs); color: var(--color-text-muted); }
 .roster-detail { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; border: 1px solid var(--color-border); padding: var(--space-3) var(--space-4); }
 .roster-detail-heading { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }

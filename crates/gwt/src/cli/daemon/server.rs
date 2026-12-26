@@ -60,6 +60,9 @@ use super::transport::{
 #[path = "scheduler_admission.rs"]
 mod scheduler_admission;
 
+#[path = "wake_gap.rs"]
+mod wake_gap;
+
 #[cfg(test)]
 #[path = "scheduler_scan_frequency_tests.rs"]
 mod scheduler_scan_frequency_tests;
@@ -564,6 +567,8 @@ impl OwnerDaemonFixture {
             effect_override: None,
             #[cfg(test)]
             capacity_override: None,
+            #[cfg(test)]
+            wake_clock: None,
             #[cfg(test)]
             grant_override: None,
             #[cfg(test)]
@@ -1679,6 +1684,9 @@ struct SchedulerWorkerTestHooks {
     effect_override: Option<Arc<SchedulerEffectOverride>>,
     #[cfg(test)]
     capacity_override: Option<Arc<SchedulerCapacityOverride>>,
+    /// Issue #3737: the clocks the driver looks at for a sleep, and how often.
+    #[cfg(test)]
+    wake_clock: Option<(Arc<wake_gap::Clock>, Duration)>,
     #[cfg(test)]
     grant_override: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     #[cfg(any(test, feature = "test-gh-guard"))]
@@ -2470,7 +2478,21 @@ fn spawn_scheduler_worker(
         let mut claim_heartbeat_interval =
             tokio::time::interval(Duration::from_secs(monitor.claim_heartbeat_interval_secs()));
         claim_heartbeat_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut capacity_interval = tokio::time::interval(Duration::from_secs(5));
+        let clocks = || {
+            #[cfg(test)]
+            if let Some((clock, _)) = &test_hooks.wake_clock {
+                return clock();
+            }
+            (std::time::SystemTime::now(), Instant::now())
+        };
+        let capacity_period = Duration::from_secs(5);
+        #[cfg(test)]
+        let capacity_period = test_hooks
+            .wake_clock
+            .as_ref()
+            .map_or(capacity_period, |(_, period)| *period);
+        let mut capacity_interval = tokio::time::interval(capacity_period);
+        let mut wake_gap = wake_gap::WakeGapProbe::new(clocks());
         let mut launch_stall = crate::scheduler::SchedulerLaunchStallTracker::default();
         let mut revision = 0_u64;
         let mut scan_requested = false;
@@ -3351,6 +3373,13 @@ fn spawn_scheduler_worker(
                     }
                 }
                 _ = capacity_interval.tick() => {
+                    // Issue #3737: the reads kept from before the sleep are as
+                    // old as the sleep, so this scan reads GitHub again. It
+                    // waits its turn behind a running one like any request.
+                    if wake_gap.slept(clocks()) && scheduler_needs_periodic_scan(&monitor, &prefs_path) {
+                        tracing::info!("the computer woke up; the Issues scan starts now");
+                        scan_requested = true;
+                    }
                     let previous_limit = monitor.effective_max_active_agents();
                     let previous_policy = monitor.max_active_agents_policy();
                     monitor.refresh_agent_capacity(&scope.project_root);
@@ -16282,6 +16311,7 @@ exit 0
             linked_issue_kind: crate::LinkedIssueKind::Issue,
             slice: None,
             design: None,
+            bundle: Vec::new(),
         });
         monitor.set_autonomous_mode(true);
         monitor.escalate_to_needs_human(
@@ -18624,6 +18654,8 @@ exit 0
                 acceptance_snapshot: None,
                 criteria_change: None,
                 review_criteria: None,
+                bundle_reviews: Vec::new(),
+                person_pause: None,
                 retry_not_before: None,
                 retry_hold_reason: None,
                 retry_hold_provider: None,
@@ -18748,6 +18780,8 @@ exit 0
                 acceptance_snapshot: None,
                 criteria_change: None,
                 review_criteria: None,
+                bundle_reviews: Vec::new(),
+                person_pause: None,
                 retry_not_before: None,
                 retry_hold_reason: None,
                 retry_hold_provider: None,
@@ -25419,6 +25453,8 @@ exit 0
                     acceptance_snapshot: None,
                     criteria_change: None,
                     review_criteria: None,
+                    bundle_reviews: Vec::new(),
+                    person_pause: None,
                     retry_not_before: None,
                     retry_hold_reason: None,
                     retry_hold_provider: None,
@@ -25950,6 +25986,8 @@ exit 1
                     acceptance_snapshot: None,
                     criteria_change: None,
                     review_criteria: None,
+                    bundle_reviews: Vec::new(),
+                    person_pause: None,
                     retry_not_before: None,
                     retry_hold_reason: None,
                     retry_hold_provider: None,
@@ -31044,6 +31082,8 @@ exit 1
                 acceptance_snapshot: None,
                 criteria_change: None,
                 review_criteria: None,
+                bundle_reviews: Vec::new(),
+                person_pause: None,
                 retry_not_before: None,
                 retry_hold_reason: None,
                 retry_hold_provider: None,
@@ -31126,6 +31166,8 @@ exit 1
                 acceptance_snapshot: None,
                 criteria_change: None,
                 review_criteria: None,
+                bundle_reviews: Vec::new(),
+                person_pause: None,
                 retry_not_before: None,
                 retry_hold_reason: None,
                 retry_hold_provider: None,
@@ -31260,6 +31302,8 @@ exit 1
                     acceptance_snapshot: None,
                     criteria_change: None,
                     review_criteria: None,
+                    bundle_reviews: Vec::new(),
+                    person_pause: None,
                     retry_not_before: None,
                     retry_hold_reason: None,
                     retry_hold_provider: None,
@@ -31295,6 +31339,8 @@ exit 1
                     acceptance_snapshot: None,
                     criteria_change: None,
                     review_criteria: None,
+                    bundle_reviews: Vec::new(),
+                    person_pause: None,
                     retry_not_before: None,
                     retry_hold_reason: None,
                     retry_hold_provider: None,
@@ -31380,6 +31426,8 @@ exit 1
                 acceptance_snapshot: None,
                 criteria_change: None,
                 review_criteria: None,
+                bundle_reviews: Vec::new(),
+                person_pause: None,
                 retry_not_before: None,
                 retry_hold_reason: None,
                 retry_hold_provider: None,
@@ -32349,6 +32397,8 @@ exit 1
                 acceptance_snapshot: None,
                 criteria_change: None,
                 review_criteria: None,
+                bundle_reviews: Vec::new(),
+                person_pause: None,
                 retry_not_before: None,
                 retry_hold_reason: None,
                 retry_hold_provider: None,
@@ -32476,6 +32526,8 @@ exit 1
                 acceptance_snapshot: None,
                 criteria_change: None,
                 review_criteria: None,
+                bundle_reviews: Vec::new(),
+                person_pause: None,
                 retry_not_before: None,
                 retry_hold_reason: None,
                 retry_hold_provider: None,
@@ -32630,6 +32682,8 @@ exit 1
                 acceptance_snapshot: None,
                 criteria_change: None,
                 review_criteria: None,
+                bundle_reviews: Vec::new(),
+                person_pause: None,
                 retry_not_before: None,
                 retry_hold_reason: None,
                 retry_hold_provider: None,
@@ -33065,6 +33119,8 @@ exit 1
             acceptance_snapshot: None,
             criteria_change: None,
             review_criteria: None,
+            bundle_reviews: Vec::new(),
+            person_pause: None,
             retry_not_before: None,
             retry_hold_reason: None,
             retry_hold_provider: None,
@@ -33318,6 +33374,8 @@ exit 1
                     acceptance_snapshot: None,
                     criteria_change: None,
                     review_criteria: None,
+                    bundle_reviews: Vec::new(),
+                    person_pause: None,
                     retry_not_before: None,
                     retry_hold_reason: None,
                     retry_hold_provider: None,
@@ -34380,6 +34438,8 @@ exit 1
                     acceptance_snapshot: None,
                     criteria_change: None,
                     review_criteria: None,
+                    bundle_reviews: Vec::new(),
+                    person_pause: None,
                     retry_not_before: None,
                     retry_hold_reason: None,
                     retry_hold_provider: None,
@@ -34690,6 +34750,8 @@ exit 1
             acceptance_snapshot: None,
             criteria_change: None,
             review_criteria: None,
+            bundle_reviews: Vec::new(),
+            person_pause: None,
             retry_not_before: None,
             retry_hold_reason: None,
             retry_hold_provider: None,

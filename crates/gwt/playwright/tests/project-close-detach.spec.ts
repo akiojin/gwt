@@ -220,7 +220,7 @@ test("live Project view close, Continue, ACK reconciliation and Stop preserve th
       await chooseInNavigation(reopened, '.project-screens [data-surface="agents"]');
       await expect(reopened.locator('.agents-surface [data-project-execution-status]')).toHaveCount(0);
       await reopened.evaluate(() => document.dispatchEvent(new CustomEvent('settings:open', { detail: { section: 'issues' } })));
-      await expect(reopened.locator('[data-settings-panel="issues"] [data-settings-launch-action="project-autonomy"] [data-project-execution-status]').first()).toContainText('Saved choice: Continue');
+      await expect(reopened.locator('[data-settings-panel="issues"] [data-settings-launch-action="project-autonomy"] [data-project-execution-status]').first()).toContainText(/Continued by you|You chose to continue/);
       await reopened.screenshot({ path: testInfo.outputPath(`project-execution-settings-${theme}.png`) });
 
       // Hub close is explicitly project-wide, even with an actual view left.

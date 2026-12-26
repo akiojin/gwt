@@ -27,6 +27,10 @@ const STORE_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 pub enum UserHookTiming {
     /// An agent session starts.
     SessionStart,
+    /// An agent is about to use a tool, and gwt let it.
+    PreTool,
+    /// An agent has used a tool.
+    PostTool,
     /// An agent finishes responding and stops.
     Stop,
 }
@@ -35,6 +39,8 @@ impl UserHookTiming {
     fn from_event(event: &str) -> Option<Self> {
         match event {
             "SessionStart" => Some(Self::SessionStart),
+            "PreToolUse" => Some(Self::PreTool),
+            "PostToolUse" => Some(Self::PostTool),
             "Stop" => Some(Self::Stop),
             _ => None,
         }
@@ -43,6 +49,8 @@ impl UserHookTiming {
     fn as_str(self) -> &'static str {
         match self {
             Self::SessionStart => "session_start",
+            Self::PreTool => "pre_tool",
+            Self::PostTool => "post_tool",
             Self::Stop => "stop",
         }
     }
@@ -53,6 +61,13 @@ pub struct UserHook {
     pub timing: UserHookTiming,
     /// Absolute location of the script.
     pub script: String,
+    /// Whether gwt starts it. One that is off stays on the list.
+    #[serde(default = "on")]
+    pub on: bool,
+}
+
+fn on() -> bool {
+    true
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -75,6 +90,12 @@ pub enum UserHookChange {
         timing: UserHookTiming,
         script: String,
     },
+    /// Start it from now on, or leave it out for a while.
+    Switch {
+        timing: UserHookTiming,
+        script: String,
+        on: bool,
+    },
 }
 
 /// What the audit found at a registered script's location.
@@ -91,6 +112,7 @@ pub enum ScriptState {
 pub struct UserHookAudit {
     pub timing: UserHookTiming,
     pub script: String,
+    pub on: bool,
     pub state: ScriptState,
 }
 
@@ -200,11 +222,17 @@ fn apply_at(store_path: &Path, project_root: &Path, change: UserHookChange) -> R
                     ))
                 }
             }
-            let hook = UserHook { timing, script };
-            if hooks.contains(&hook) {
+            if hooks
+                .iter()
+                .any(|hook| hook.timing == timing && hook.script == script)
+            {
                 return Err("This script is already registered for this timing.".to_string());
             }
-            hooks.push(hook);
+            hooks.push(UserHook {
+                timing,
+                script,
+                on: true,
+            });
         }
         UserHookChange::Remove { timing, script } => {
             let before = hooks.len();
@@ -212,6 +240,13 @@ fn apply_at(store_path: &Path, project_root: &Path, change: UserHookChange) -> R
             if hooks.len() == before {
                 return Err("This hook is no longer registered.".to_string());
             }
+        }
+        UserHookChange::Switch { timing, script, on } => {
+            let hook = hooks
+                .iter_mut()
+                .find(|hook| hook.timing == timing && hook.script == script)
+                .ok_or("This hook is no longer registered.")?;
+            hook.on = on;
         }
     }
     let store = Store {
@@ -238,6 +273,7 @@ fn audit_at(store_path: &Path) -> UserHooksAudit {
                     state: script_state(Path::new(&hook.script)),
                     timing: hook.timing,
                     script: hook.script,
+                    on: hook.on,
                 })
                 .collect(),
             error: None,
@@ -260,8 +296,10 @@ fn start_at(store_path: &Path, worktree_root: &Path, event: &str) -> Vec<Child> 
         return Vec::new();
     };
     let mut started = Vec::new();
-    for hook in audit_at(store_path).hooks {
-        if hook.timing != timing || hook.state != ScriptState::Ready {
+    // A tool is used many times a minute: only what is started is looked at.
+    let hooks = load_from(store_path).unwrap_or_default().into_iter();
+    for hook in hooks.filter(|hook| hook.on && hook.timing == timing) {
+        if script_state(Path::new(&hook.script)) != ScriptState::Ready {
             continue;
         }
         let request = gwt_core::process::ProcessPlanRequest::new(&hook.script)
@@ -352,6 +390,7 @@ mod tests {
             vec![UserHookAudit {
                 timing: UserHookTiming::Stop,
                 script: notify.to_string_lossy().into_owned(),
+                on: true,
                 state: ScriptState::Ready,
             }]
         );
@@ -402,6 +441,7 @@ mod tests {
             hooks: vec![UserHook {
                 timing: UserHookTiming::Stop,
                 script: temp.path().join("first.sh").to_string_lossy().into_owned(),
+                on: true,
             }],
         };
         fs::write(&store, serde_json::to_vec(&first).unwrap()).unwrap();
@@ -475,6 +515,15 @@ mod tests {
         }
 
         assert!(start_at(&store, &worktree, "PreToolUse").is_empty());
+        let switch = |on| UserHookChange::Switch {
+            timing: UserHookTiming::Stop,
+            script: on_stop.to_string_lossy().into_owned(),
+            on,
+        };
+        apply_at(&store, &worktree, switch(false)).unwrap();
+        assert!(start_at(&store, &worktree, "Stop").is_empty());
+        assert_eq!(audit_at(&store).hooks.len(), 2, "one that is off stays");
+        apply_at(&store, &worktree, switch(true)).unwrap();
         let mut started = start_at(&store, &worktree, "Stop");
         assert_eq!(started.len(), 1);
         assert!(started[0].wait().unwrap().success());
@@ -484,5 +533,18 @@ mod tests {
             "stop"
         );
         assert!(!worktree.join("ran-start").exists());
+    }
+
+    #[test]
+    fn a_script_saved_before_the_switch_is_started() {
+        let saved = r#"{"schema_version":1,"hooks":[{"timing":"stop","script":"/a.sh"}]}"#;
+        let store: Store = serde_json::from_str(saved).unwrap();
+        assert!(store.hooks[0].on);
+        for (event, timing) in [
+            ("PreToolUse", UserHookTiming::PreTool),
+            ("PostToolUse", UserHookTiming::PostTool),
+        ] {
+            assert_eq!(UserHookTiming::from_event(event), Some(timing));
+        }
     }
 }

@@ -47,7 +47,7 @@ const COPY = {
 const NAMES = { claude: "Claude Code", codex: "Codex", github: "GitHub", git: "Git", python: "Python" };
 
 const toolName = id => NAMES[id] || id;
-const isTool = id => !["github", "git", "python"].includes(id);
+const isTool = id => !["github", "git", "node", "docker", "python"].includes(id);
 
 // What installing does, said before the person agrees to it.
 export function planText(plan) {
@@ -203,13 +203,14 @@ function setupView(state) {
   }));
   return {
     brand: COPY.brand,
+    computer: state.computer || "",
     status: state.connected ? "" : COPY.offline,
     error: state.error,
     title: state.checks ? COPY.title : COPY.checking,
     lead: state.checks ? COPY.lead : "",
     required: state.checks ? {
       title: COPY.required, hint: COPY.requiredHint, rows: required,
-      app: { order: required.length + 1, ready: state.appReady },
+      app: { order: required.length + 1, ready: state.appReady, possible: state.appPossible },
     } : null,
     folder: state.checks ? COPY.folder : null,
     tools: state.checks ? { title: COPY.tools, hint: COPY.toolsHint, rows: checks.filter(check => isTool(check.id)).map(check => rowOf(state, check)) } : null,
@@ -233,7 +234,7 @@ function setupView(state) {
 }
 
 const EMPTY = Object.freeze({
-  connected: false, active: false, checks: null, canContinue: false, appReady: false, checking: false,
+  connected: false, active: false, checks: null, canContinue: false, appReady: false, appPossible: true, checking: false,
   installing: {}, plan: null, errors: {}, open: null, ways: null, signingIn: null, adding: false, key: null, login: null, gitName: "", gitEmail: "", savingIdentity: false,
   crew: null, created: false, starting: false, error: "",
 });
@@ -311,8 +312,9 @@ export function createInitialSetup({ document, send, events, onHome, openLoginTe
     },
     // The same value and the same screen as in Settings.
     mountApp: element => githubApps.mountSetup(element, {
-      onReady: ready => {
-        set({ appReady: ready });
+      // Also ready where this computer cannot use an App at all.
+      onReady: (ready, possible) => {
+        set({ appReady: ready, appPossible: possible });
         // Only the backend says that everything is there.
         const current = state.read();
         if (!current.canContinue && !missingOf(current).length) check();
@@ -441,5 +443,6 @@ export function createInitialSetup({ document, send, events, onHome, openLoginTe
   return {
     element, applyView, connected, connectionLost,
     leave: closeLogin,
+    setComputer: computer => set({ computer }),
   };
 }

@@ -39,7 +39,9 @@ function mount(state = {}) {
   globalThis.window = window;
   const store = createUiStateStore({
     loaded: true, loading: false, error: null, themes: rows, completedToday: 3, truncated: false,
-    selected: null, dialog: null, deleting: false, deleteError: null, notice: null, ...state,
+    selected: null, dialog: null, deleting: false, deleteError: null, notice: null,
+    // What the Tasks screen says of the open tasks of this repository.
+    states: { 8: { mark: "idle", state: "Not queued", reason: "", failed: false, help: "" } }, ...state,
   }, { scheduleFrame: callback => { callback(); return () => {}; } });
   const calls = [];
   const set = change => act(() => store.update(current => ({ ...current, ...change })));
@@ -67,13 +69,14 @@ test("AC-1: a theme shows its issues, one opens that issue, and Back leaves the 
   assert.match(root.textContent, /This theme is a GitHub Issue: #7/);
   assert.equal(root.querySelector("a[href='https://github.com/o/r/issues/7']").textContent, "Open on GitHub");
   assert.match(root.textContent, /Rebuild every screen\./);
-  assert.match(root.textContent, /3 issues under it · 1 completed/);
+  assert.match(root.textContent, /3 tasks under it · 1 completed · 2 left/);
   assert.match(root.textContent, /In progress/);
   assert.equal(root.querySelector("[role=progressbar]").getAttribute("aria-valuenow"), "1");
   const issues = [...root.querySelectorAll("[data-theme-issues] [data-theme-issue]")];
   assert.deepEqual(issues.map(row => row.getAttribute("data-theme-issue")), ["8", "9", "3"]);
-  assert.match(issues[0].textContent, /Open/);
+  assert.match(issues[0].textContent, /Not queued/);
   assert.match(issues[1].textContent, /Completed/);
+  assert.match(issues[2].textContent, /Open/, "gwt does not follow a task of another repository");
 
   await page.click(issues[1]);
   assert.deepEqual(page.calls, [["openIssue", 9]], "a completed issue opens the same way");
@@ -107,7 +110,7 @@ test("A-23: deleting a theme asks first and says what happens to the issues unde
   assert.equal(dialog.getAttribute("aria-modal"), "true");
   assert.ok(dialog.querySelector(".modal-header") && dialog.querySelector(".modal-body") && dialog.querySelector(".modal-footer"));
   assert.match(dialog.textContent, /"Full refresh" leaves the Tasks screen: GitHub Issue #7 is closed on GitHub as not planned\./);
-  assert.match(dialog.querySelector("[data-theme-delete-impact]").textContent, /The 3 issues under it stay as they are\./);
+  assert.match(dialog.querySelector("[data-theme-delete-impact]").textContent, /The 3 tasks under it stay as they are\./);
   assert.match(dialog.querySelector("[data-theme-delete-undo]").textContent, /Nothing is erased\. Reopen the Issue on GitHub to bring the theme back\./);
   assert.deepEqual(page.calls, [], "nothing is deleted before the confirmation");
 
@@ -139,7 +142,7 @@ test("A-23: deleting a theme asks first and says what happens to the issues unde
 
 test("a theme with one issue is worded in the singular", async () => {
   const page = mount({ selected: 20, dialog: { number: 20 } });
-  assert.match(page.document.querySelector("[data-theme-delete-impact]").textContent, /The 1 issue under it stays as it is\./);
+  assert.match(page.document.querySelector("[data-theme-delete-impact]").textContent, /The 1 task under it stays as it is\./);
   page.unmount();
 });
 

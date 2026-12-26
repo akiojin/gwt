@@ -622,3 +622,26 @@ fn a_page_reads_the_checks_after_a_merge_and_sends_the_users_own() {
         );
     }
 }
+
+/// issue-window-sole-work-surface FR-072 (AC-069).
+#[test]
+fn a_note_for_the_agent_is_kept_read_back_and_refused_when_it_is_too_long() {
+    let _env = env_test_lock()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let temp = tempdir().unwrap();
+    let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+    let mut at = fixture(temp.path());
+    let load = serde_json::json!({"kind": "load_start_note", "request_id": 1, "issue_number": 7});
+    let save = |text: &str| serde_json::json!({"kind": "save_start_note", "request_id": 2, "issue_number": 7, "text": text});
+    assert!(at.reply(load.clone(), "start_note").get("note").is_none());
+    let kept = at.reply(save(" Keep the old shortcut. "), "start_note");
+    assert_eq!(kept["request_id"], 2);
+    assert_eq!(kept["note"]["text"], "Keep the old shortcut.");
+    let refused = at.reply(save(&"x".repeat(2001)), "start_note");
+    assert!(refused["error"].as_str().unwrap().contains("2000"));
+    assert_eq!(
+        at.reply(load, "start_note")["note"]["text"],
+        "Keep the old shortcut."
+    );
+}
