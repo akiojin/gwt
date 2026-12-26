@@ -94,6 +94,28 @@ test("AC-027: what every machine needs comes first and in order, then the tools"
   assert.equal(find("[data-setup-start]").disabled, true);
 });
 
+// setup-prerequisites-discoverability FR-001 and AC-003: only the search needs
+// Python, so it has a place of its own and holds nothing back.
+test("a missing Python is named with how to get it, and gwt starts without it", () => {
+  const all = checks();
+  const python = { id: "python", state: "missing", reason: "not_installed", versions: "Python 3.10 to 3.14", install_command: "brew install python@3.13",
+    found: ["/usr/bin/python3 is Python 3.9.6"] };
+  const { find, setup, socket } = fixture({ found: { ...all, checks: [...all.checks, python] } });
+  const row = find('[data-setup-part="optional"] [data-setup-check="python"]');
+  assert.match(row.textContent, /Needs Python 3\.10 to 3\.14\. Found, but not usable: \/usr\/bin\/python3 is Python 3\.9\.6\./);
+  assert.equal(row.querySelector("code").textContent, "brew install python@3.13");
+  assert.equal(row.querySelector("[data-setup-action]"), null, "gwt does not install it");
+  assert.equal(find('[data-setup-part="tools"] [data-setup-check="python"]'), null);
+  assert.equal(find("[data-setup-start]").disabled, false);
+  assert.equal(find("[data-setup-reason]"), null);
+  assert.ok(find("[data-setup-check-again]"));
+  socket.deliver({ ...all, checks: [...all.checks, { ...python, install_command: undefined, found: [] }] });
+  assert.match(setup().textContent, /Install one of them with your system's package manager/);
+  assert.equal(find('[data-setup-check="python"] code'), null);
+  socket.deliver(all);
+  assert.equal(find('[data-setup-check="python"]'), null, "nothing stands there once it is found");
+});
+
 // github-identity-separation FR-051: the App is looked for once GitHub knows
 // who the person is, and nothing starts before this computer can use it.
 test("AC-028: gwt's GitHub App is the third thing every machine needs", () => {

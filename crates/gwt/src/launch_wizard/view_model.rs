@@ -188,6 +188,12 @@ impl LaunchWizardState {
             agent_options: self.agent_options_view(),
             selected_agent_member_id: None,
             selected_agent_id: self.effective_agent_id().to_string(),
+            account_options: self.account_options_view(),
+            selected_account: self
+                .chosen_account()
+                .map(|account| account.id.clone())
+                .unwrap_or_default(),
+            account_model: self.chosen_account().map(|account| account.model.clone()),
             model_is_chosen: work_model_is_chosen,
             model_options: self.model_options_view(),
             selected_model: self.model.clone(),
@@ -608,6 +614,26 @@ impl LaunchWizardState {
         }
     }
 
+    fn account_options_view(&self) -> Vec<LaunchWizardOptionView> {
+        let mut accounts = self.usable_accounts().peekable();
+        if accounts.peek().is_none() {
+            return Vec::new();
+        }
+        let option = |value: &str, label: &str, description: &str| LaunchWizardOptionView {
+            value: value.to_string(),
+            label: label.to_string(),
+            description: Some(description.to_string()),
+            color: None,
+        };
+        std::iter::once(option(
+            "",
+            "gwt picks the account",
+            "In the order of your accounts",
+        ))
+        .chain(accounts.map(|account| option(&account.id, &account.name, &account.model)))
+        .collect()
+    }
+
     fn launch_summary_view(&self) -> Vec<LaunchWizardSummaryView> {
         let mut summary = self.issue_plan_summary_view();
         summary.extend(if self.wizard_mode == LaunchWizardMode::StartWork {
@@ -637,7 +663,18 @@ impl LaunchWizardState {
                     .map(|agent| agent.name.clone())
                     .unwrap_or_else(|| "Unavailable".to_string()),
             });
-            if let Some(model) = self.explicit_model_for_launch() {
+            let account = self.chosen_account();
+            if let Some(account) = account {
+                summary.push(LaunchWizardSummaryView {
+                    label: "Account".to_string(),
+                    value: account.name.clone(),
+                });
+            }
+            let model = match account {
+                Some(account) => Some(account.model.as_str()),
+                None => self.explicit_model_for_launch(),
+            };
+            if let Some(model) = model {
                 summary.push(LaunchWizardSummaryView {
                     label: "Model".to_string(),
                     value: model.to_string(),

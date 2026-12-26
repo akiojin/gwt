@@ -19,10 +19,10 @@ function Pair({ pair, current, actions }) {
         </div>
         <span className="knowledge-row-badge" data-tone={badge.tone} data-state-key={badge.key} {...explainedProps(badge.explained, { focusable: true })}>{badge.label}</span>
         <span className="issue-split-elapsed" title={elapsed ? `${badge.label} for ${elapsed}` : ""}>{elapsed}</span>
-        <div className="knowledge-row-actions" role="group" aria-label={`Issue #${number} actions`}>
+        <div className="knowledge-row-actions" role="group" aria-label={`Task #${number} actions`}>
           {pair.actions.map(action => <IssueAction key={action.id} action={action} onRun={run} />)}
           <button type="button" className="wizard-button is-compact knowledge-row-action" data-action="toggle-pair-size" aria-expanded={pair.expanded}
-            aria-label={`${size} the agent pane for Issue #${number}`} onClick={() => actions.resize(number, !pair.expanded)}>{size}</button>
+            aria-label={`${size} the agent pane for task #${number}`} onClick={() => actions.resize(number, !pair.expanded)}>{size}</button>
           <IssueMenu number={number} actions={pair.overflow} onRun={run} />
         </div>
       </div>

@@ -2029,7 +2029,23 @@ fn continue_work_ready_timeout_late_session_start_still_activates_after_a_handof
     );
     assert!(before.detail.is_some());
     assert!(before.readiness_watch.unwrap().handed_off);
+    let mut events = fixture.owner.subscribe();
     commit_owner_fresh_readiness(&fixture);
+    let told: Vec<_> = std::iter::from_fn(|| events.try_recv().ok())
+        .filter_map(|event| match event {
+            gwt::project_runtime::events::OwnerEvent::Status { id, detail, .. }
+                if id == fixture.captured.id =>
+            {
+                Some(detail)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        told.last(),
+        Some(&None),
+        "the page takes back that the agent had not reported its start"
+    );
     let active = fixture
         .executor
         .block_on(

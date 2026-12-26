@@ -13,6 +13,8 @@
 
 use std::path::{Path, PathBuf};
 
+use gwt::log_export::LogSource;
+
 use super::{
     spawn_branch_load_async, spawn_remote_start_work_branches_async, AppRuntime, BackendEvent,
     OutboundEvent, UserEvent, WindowPreset,
@@ -159,13 +161,14 @@ impl AppRuntime {
 
     #[cfg(test)]
     pub(crate) fn load_logs_events(&self, client_id: &str, id: &str) -> Vec<OutboundEvent> {
-        self.load_logs_scoped_events(client_id, id, gwt::LogScopeSelection::default())
+        self.load_logs_scoped_events(client_id, id, gwt::LogScopeSelection::default(), None)
     }
 
     /// The messages are read off the event loop: a Board of thousands of posts
     /// once blocked it for seconds (Issue #4406).
-    fn load_log_messages(&self, client_id: &str, id: &str, project_root: PathBuf) {
+    fn load_log_messages(&self, client_id: &str, id: &str, list: &LogList<'_>) {
         let (client_id, id, proxy) = (client_id.to_string(), id.to_string(), self.proxy.clone());
+        let (project_root, project_key) = (list.project_root.clone(), list.other_project.clone());
         let read = move || {
             let (messages, error) = match gwt::board_provider::load_snapshot(&project_root) {
                 Ok(snapshot) => (super::board::log_messages(&snapshot.board.entries), None),
@@ -175,6 +178,7 @@ impl AppRuntime {
                 &client_id,
                 BackendEvent::LogMessages {
                     id,
+                    project_key,
                     messages,
                     error,
                 },
@@ -185,59 +189,79 @@ impl AppRuntime {
         }
     }
 
+    /// The list a Logs window asks for: its own project's, another open
+    /// project's (`project_key`), or gwt's own.
+    fn log_list(
+        &self,
+        id: &str,
+        selection: gwt::LogScopeSelection,
+        project_key: Option<&str>,
+    ) -> Result<LogList<'_>, String> {
+        let address = self.window_lookup.get(id).ok_or("Window not found")?;
+        let own = self.tab(&address.tab_id).ok_or("Project tab not found")?;
+        let window = own
+            .workspace
+            .window(&address.raw_id)
+            .ok_or("Window not found")?;
+        if window.preset != WindowPreset::Logs {
+            return Err("Window is not a Logs surface".to_string());
+        }
+        let global = matches!(selection, gwt::LogScopeSelection::Global);
+        let tab = match project_key.filter(|_| !global) {
+            None => own,
+            Some(key) => self
+                .tabs
+                .iter()
+                .find(|tab| {
+                    self.project_key_for_tab(&tab.id)
+                        .is_some_and(|open| open.as_str() == key)
+                })
+                .ok_or("This project is not open any more. Choose another one.")?,
+        };
+        let scope = if global {
+            None
+        } else {
+            self.project_log_scope_for_tab(&tab.id)
+        };
+        let other_project = project_key.filter(|_| tab.id != own.id).map(str::to_string);
+        // Without a log of its own, a project's records are in gwt's log. That
+        // stands in for the page's own project only.
+        if other_project.is_some() && scope.is_none() {
+            return Err("The log of this project is not ready yet. Try again.".to_string());
+        }
+        Ok(LogList {
+            scope,
+            log_dir: scope.map_or(&self.log_dir, |scope| scope.log_dir()),
+            project_root: tab.project_root.clone(),
+            other_project,
+        })
+    }
+
     pub(crate) fn load_logs_scoped_events(
         &self,
         client_id: &str,
         id: &str,
         selection: gwt::LogScopeSelection,
+        project_key: Option<&str>,
     ) -> Vec<OutboundEvent> {
-        let Some(address) = self.window_lookup.get(id) else {
-            return vec![OutboundEvent::reply(
+        let failed = |message: String| {
+            vec![OutboundEvent::reply(
                 client_id,
                 BackendEvent::LogError {
                     id: id.to_string(),
-                    message: "Window not found".to_string(),
+                    message,
                 },
-            )];
+            )]
         };
-        let Some(tab) = self.tab(&address.tab_id) else {
-            return vec![OutboundEvent::reply(
-                client_id,
-                BackendEvent::LogError {
-                    id: id.to_string(),
-                    message: "Project tab not found".to_string(),
-                },
-            )];
-        };
-        let Some(window) = tab.workspace.window(&address.raw_id) else {
-            return vec![OutboundEvent::reply(
-                client_id,
-                BackendEvent::LogError {
-                    id: id.to_string(),
-                    message: "Window not found".to_string(),
-                },
-            )];
-        };
-        if window.preset != WindowPreset::Logs {
-            return vec![OutboundEvent::reply(
-                client_id,
-                BackendEvent::LogError {
-                    id: id.to_string(),
-                    message: "Window is not a Logs surface".to_string(),
-                },
-            )];
-        }
-
-        let scope = if matches!(selection, gwt::LogScopeSelection::Global) {
-            None
-        } else {
-            self.project_log_scope_for_tab(&address.tab_id)
+        let list = match self.log_list(id, selection, project_key) {
+            Ok(list) => list,
+            Err(message) => return failed(message),
         };
         if !matches!(selection, gwt::LogScopeSelection::Global) {
-            self.load_log_messages(client_id, id, tab.project_root.clone());
+            self.load_log_messages(client_id, id, &list);
         }
-        let log_dir = scope.map(|scope| scope.log_dir()).unwrap_or(&self.log_dir);
-        match load_log_entries_from_dir(log_dir) {
+        let scope = list.scope;
+        match load_log_entries_from_dir(list.log_dir) {
             Ok(mut outcome) => {
                 if let Some(scope) = scope {
                     for entry in &mut outcome.entries {
@@ -268,13 +292,83 @@ impl AppRuntime {
                 }
                 events
             }
-            Err(error) => vec![OutboundEvent::reply(
-                client_id,
-                BackendEvent::LogError {
-                    id: id.to_string(),
-                    message: error,
-                },
-            )],
+            Err(error) => failed(error),
         }
     }
+
+    /// The records are read and cleaned off the event loop. The page saves the
+    /// text that comes back; nothing is written or sent from here.
+    pub(crate) fn export_logs_events(
+        &self,
+        client_id: &str,
+        id: &str,
+        request_id: u64,
+        selection: gwt::LogScopeSelection,
+        project_key: Option<String>,
+    ) -> Vec<OutboundEvent> {
+        let reply = {
+            let (client_id, id) = (client_id.to_string(), id.to_string());
+            move |outcome: Result<(String, String, usize), String>| {
+                let (file_name, text, records, error) = match outcome {
+                    Ok((file_name, text, records)) => (file_name, text, records, None),
+                    Err(error) => (String::new(), String::new(), 0, Some(error)),
+                };
+                OutboundEvent::reply(
+                    &client_id,
+                    BackendEvent::LogsExport {
+                        id,
+                        request_id,
+                        file_name,
+                        text,
+                        records,
+                        error,
+                    },
+                )
+            }
+        };
+        let list = match self.log_list(id, selection, project_key.as_deref()) {
+            Ok(list) => list,
+            Err(message) => return vec![reply(Err(message))],
+        };
+        let source = if matches!(selection, gwt::LogScopeSelection::Global) {
+            LogSource::Machine
+        } else {
+            LogSource::Project
+        };
+        let scope = list.scope.map(|scope| scope.as_str().to_string());
+        let (log_dir, project_root) = (list.log_dir.to_path_buf(), list.project_root);
+        let proxy = self.proxy.clone();
+        let refused = reply.clone();
+        let spawn = self.blocking_tasks.try_spawn(move || {
+            let outcome = load_log_entries_from_dir(&log_dir).map(|mut outcome| {
+                // gwt's own log also holds what projects wrote before they had
+                // one. The list does not show it, so the file does not either.
+                outcome
+                    .entries
+                    .retain(|entry| entry.project_scope.is_none() || entry.project_scope == scope);
+                let now = gwt_core::timestamp::UtcTimestamp::now();
+                (
+                    gwt::log_export::file_name(now),
+                    gwt::log_export::export_text(&outcome.entries, source, &project_root, now),
+                    outcome.entries.len(),
+                )
+            });
+            proxy.send(UserEvent::Dispatch(vec![reply(outcome)]));
+        });
+        match spawn {
+            Ok(()) => Vec::new(),
+            Err(error) => vec![refused(Err(format!(
+                "The file could not be made: {error}. Try again."
+            )))],
+        }
+    }
+}
+
+/// Where the records of one Logs list are.
+struct LogList<'a> {
+    scope: Option<&'a gwt_core::logging::ProjectLogScope>,
+    log_dir: &'a Path,
+    project_root: PathBuf,
+    /// The key of a project that is not the page's own.
+    other_project: Option<String>,
 }

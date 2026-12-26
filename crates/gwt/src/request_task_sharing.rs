@@ -17,6 +17,7 @@ pub mod issue_work;
 pub mod own_machines;
 pub mod panel;
 pub mod questions;
+pub mod record;
 pub mod team;
 
 use std::{
@@ -44,6 +45,8 @@ use gwt_core::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+
+use record::{Act, Entry};
 
 const ITEM_PREFIX: &str = "request-task";
 const STATE_FILE: &str = "project-state/shared-request-tasks.json";
@@ -472,6 +475,7 @@ fn exchange(
         .collect();
     state.others.clear();
     let mut failure = None;
+    let mut asked_here = Vec::new();
     for received in collected.documents {
         if let Err(reason) = received.check(Purpose::OwnMachines, &project) {
             state
@@ -498,12 +502,19 @@ fn exchange(
                 continue;
             }
             match apply(&store, me, &from, request) {
-                Ok(outcome) => state.results.push(ChangeResult {
-                    request_id: request.id.clone(),
-                    to: from.clone(),
-                    outcome,
-                    at: now,
-                }),
+                Ok(outcome) => {
+                    let act = match outcome {
+                        ChangeOutcome::Applied { .. } => Act::ChangeMade,
+                        ChangeOutcome::Refused { .. } => Act::ChangeRefused,
+                    };
+                    asked_here.push((act, document.machine_name.clone()));
+                    state.results.push(ChangeResult {
+                        request_id: request.id.clone(),
+                        to: from.clone(),
+                        outcome,
+                        at: now,
+                    });
+                }
                 Err(error) => failure = Some(error),
             }
         }
@@ -535,6 +546,17 @@ fn exchange(
         state.delivered = false;
         // What was applied and what is being said is on disk before it is sent.
         save(project_root, state)?;
+        // A result is on disk now, so the change is not made again.
+        for (act, computer) in asked_here.drain(..) {
+            record::add(
+                project_root,
+                &Entry {
+                    own_computers: true,
+                    with: Some(computer),
+                    ..Entry::here(act, record::Role::Person)
+                },
+            );
+        }
         link.publish(&document)?;
         state.delivered = true;
     }
@@ -726,13 +748,13 @@ pub fn request_change(
     let _lock = lock(project_root)?;
     let mut state = load(project_root, &remote)?;
     let invalid = |reason: &str| SharingError::Invalid(reason.into());
-    let holder = state
+    let (holder, computer) = state
         .others
         .iter()
         .find(|document| {
             !issue_work::is_work(item) && document.records.iter().any(|record| record.item == item)
         })
-        .map(|document| document.machine.clone())
+        .map(|document| (document.machine.clone(), document.machine_name.clone()))
         .ok_or_else(|| invalid("no other machine shares this request; read the shared list"))?;
     if changed_task(action) != task_id(item, &holder) {
         return Err(invalid(
@@ -760,6 +782,14 @@ pub fn request_change(
     };
     state.waiting.push(request.clone());
     save(project_root, &state)?;
+    record::add(
+        project_root,
+        &Entry {
+            own_computers: true,
+            with: Some(computer),
+            ..Entry::here(Act::ChangeAsked, record::Role::Pm)
+        },
+    );
     Ok(request)
 }
 

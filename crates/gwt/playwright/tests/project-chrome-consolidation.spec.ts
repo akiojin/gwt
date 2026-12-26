@@ -7,8 +7,7 @@ import { HUB_PROJECTS_URL, installEmbeddedRoutes } from "./_helpers/embedded-fro
 test("Hub has project intake without in-page project switching", async ({ page }) => {
   await installEmbeddedRoutes(page);
   await page.goto(HUB_PROJECTS_URL);
-  await expect(page.locator("[data-hub-action='open-folder']")).toBeVisible();
-  await expect(page.locator("[data-hub-action='clone']")).toBeVisible();
+  await expect(page.locator("[data-hub-action='open-project']")).toBeVisible();
   await expect(page.locator("#project-tabs")).toHaveCount(0);
   await expect(page.locator("#project-switcher-button")).toHaveCount(0);
 });

@@ -808,6 +808,19 @@ impl PmStartBlock {
     }
 }
 
+/// A conversation the PM began without its earlier one
+/// (resident-pm-session-restore FR-003). Its chat says so where it happened.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PmNewConversation {
+    pub at: String,
+    /// Why the earlier one was not carried on, where gwt knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// How many of them are kept, the latest ones.
+const NEW_CONVERSATIONS_KEPT: usize = 20;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct PmPrefs {
     #[serde(default)]
@@ -823,6 +836,21 @@ pub struct PmPrefs {
     /// never outlive the condition that caused it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_block: Option<PmStartBlock>,
+    /// Every conversation this PM began, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub new_conversations: Vec<PmNewConversation>,
+}
+
+impl PmPrefs {
+    /// The new conversations its chat tells of. The first one a PM ever had
+    /// replaced nothing.
+    pub fn conversation_breaks(self) -> Vec<PmNewConversation> {
+        let mut began = self.new_conversations;
+        if began.first().is_some_and(|first| first.reason.is_none()) {
+            began.remove(0);
+        }
+        began
+    }
 }
 
 /// Outcome of a singleton registration attempt (FR-001).
@@ -5816,7 +5844,12 @@ fn save_pm_prefs_unlocked(path: &Path, prefs: &PmPrefs) -> io::Result<()> {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Default::default(),
             Err(error) => return Err(error),
         };
-        for key in ["title_activity", "worktree_freshness", "start_block"] {
+        for key in [
+            "title_activity",
+            "worktree_freshness",
+            "start_block",
+            "new_conversations",
+        ] {
             current.remove(key);
         }
         current.append(document.as_object_mut().expect("PM preferences object"));
@@ -6501,9 +6534,51 @@ pub fn clear_pm_start_block(prefs_path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Note that the PM began a new conversation, and why the earlier one was not
+/// carried on.
+pub fn record_new_conversation(prefs_path: &Path, reason: Option<String>) -> io::Result<()> {
+    mutate_pm_prefs(prefs_path, |prefs| {
+        prefs.new_conversations.push(PmNewConversation {
+            at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_millis(),
+            reason,
+        });
+        let dropped = prefs
+            .new_conversations
+            .len()
+            .saturating_sub(NEW_CONVERSATIONS_KEPT);
+        prefs.new_conversations.drain(..dropped);
+    })?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_conversation_is_told_unless_it_is_the_first() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("agents.json");
+        let told = || {
+            load_pm_prefs(&path)
+                .expect("prefs")
+                .conversation_breaks()
+                .into_iter()
+                .map(|began| began.reason)
+                .collect::<Vec<_>>()
+        };
+
+        record_new_conversation(&path, None).expect("first");
+        assert!(told().is_empty(), "a first conversation replaced nothing");
+        record_new_conversation(&path, Some("It moves to Codex.".into())).expect("moved");
+        record_new_conversation(&path, None).expect("after a stop");
+        assert_eq!(told(), [Some("It moves to Codex.".to_string()), None]);
+
+        for _ in 0..NEW_CONVERSATIONS_KEPT + 5 {
+            record_new_conversation(&path, Some("again".into())).expect("record");
+        }
+        assert_eq!(told().len(), NEW_CONVERSATIONS_KEPT);
+    }
 
     /// Issue #8623: a saved Claude Code conversation resumes only under the
     /// account it was started with. A PM Session that never recorded that
