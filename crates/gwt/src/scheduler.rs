@@ -7157,6 +7157,10 @@ pub enum AutonomousReviewFailureOutcome {
 /// handed over; a pane that dies right after it never ran a hook.
 const REVIEW_PTY_HANDOFF_MARKER: &str = "PTY handoff complete";
 
+/// How long a delivered PR may stay without auto-merge before it counts as
+/// one that a person merges.
+const AUTO_MERGE_ARMING_SECS: i64 = 10 * 60;
+
 /// Issue #4726: why a `Delivering` record stops watching for its merge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeliveringExit {
@@ -7166,6 +7170,8 @@ pub enum DeliveringExit {
     Unmergeable(&'static str),
     /// A reviewer asked for changes on GitHub.
     ChangesRequested,
+    /// The PR is ready, and this repository has nothing that merges it.
+    NobodyMerges,
     /// The PR stayed unmerged past `merge_watch_timeout_secs`.
     MergeWatchTimeout,
 }
@@ -7186,12 +7192,25 @@ impl DeliveringExit {
     /// the readback wins; otherwise an expired watch exits on its own — also
     /// when the readback failed, so a readback that keeps failing cannot hold
     /// the record (and its launch slot) past `merge_watch_timeout_secs`.
+    ///
+    /// `hand_over_due`: the repository's own automation had time to arm the
+    /// merge. An unarmed PR that could merge is a person's to merge; making
+    /// the agent start over would change nothing about it.
     pub fn decide(
         readback: Option<&gwt_git::pr_status::PrMergeReadback>,
         watch_expired: bool,
+        hand_over_due: bool,
     ) -> Option<Self> {
+        let nobody_merges = readback.is_some_and(|readback| {
+            readback.state == "OPEN"
+                && !readback.auto_merge_enabled
+                && (watch_expired
+                    || (hand_over_due
+                        && readback.mergeability == gwt_git::pr_status::PrMergeability::Mergeable))
+        });
         readback
             .and_then(Self::from_readback)
+            .or_else(|| nobody_merges.then_some(Self::NobodyMerges))
             .or_else(|| watch_expired.then_some(Self::MergeWatchTimeout))
     }
 }
@@ -22098,6 +22117,15 @@ impl SchedulerState {
     /// daemon starts its window on the first scan that reads it.
     pub fn merge_watch_expired(&mut self, issue_number: u64, now: &str) -> bool {
         let timeout = self.autonomous_tuning.merge_watch_timeout_secs as i64;
+        self.delivery_watched_for(issue_number, timeout, now)
+    }
+
+    /// Whether the repository's own automation had time to arm the merge.
+    pub fn merge_hand_over_due(&mut self, issue_number: u64, now: &str) -> bool {
+        self.delivery_watched_for(issue_number, AUTO_MERGE_ARMING_SECS, now)
+    }
+
+    fn delivery_watched_for(&mut self, issue_number: u64, secs: i64, now: &str) -> bool {
         let record = self.autonomous_record_mut(issue_number);
         if record.phase != AutonomousPhase::Delivering {
             return false;
@@ -22105,7 +22133,7 @@ impl SchedulerState {
         let since = record
             .delivering_since
             .get_or_insert_with(|| now.to_string());
-        rfc3339_elapsed_secs(since, now).is_some_and(|elapsed| elapsed >= timeout)
+        rfc3339_elapsed_secs(since, now).is_some_and(|elapsed| elapsed >= secs)
     }
 
     /// Issue #4726 AC-2..AC-4: take a `Delivering` record off the merge-watch.
@@ -22118,6 +22146,7 @@ impl SchedulerState {
     ///   from landing whatever the relaunched agent pushes before re-review);
     /// - returned by a reviewer ⇒ disarm, and back to `Reviewing`, whose gate
     ///   stays closed and asks the PM until the reviewer agrees;
+    /// - nothing in the repository merges it ⇒ `NeedsHuman`, no try spent;
     /// - merge-watch timeout ⇒ the same disarm + requeue, plus a steering
     ///   request so the PM sees that a delivery stalled for an unknown reason.
     pub fn exit_delivering(
@@ -22134,6 +22163,16 @@ impl SchedulerState {
                     NeedsHumanKind::UserChoiceRequired,
                     format!(
                         "PR #{pr_number} was closed without merging; reopen it, or decide whether the Issue should be relaunched"
+                    ),
+                );
+                return;
+            }
+            DeliveringExit::NobodyMerges => {
+                self.escalate_to_needs_human(
+                    issue_number,
+                    NeedsHumanKind::UserChoiceRequired,
+                    format!(
+                        "PR #{pr_number} passed its review and checks, but auto-merge is not on for it; merge it, or turn on auto-merge, on GitHub"
                     ),
                 );
                 return;
@@ -57783,6 +57822,7 @@ mod tests {
             state: "OPEN".to_string(),
             mergeability: gwt_git::pr_status::PrMergeability::Mergeable,
             changes_requested: false,
+            auto_merge_enabled: true,
         }
     }
 
@@ -57822,6 +57862,7 @@ mod tests {
             state: state.to_string(),
             mergeability,
             changes_requested: false,
+            auto_merge_enabled: true,
         };
         assert_eq!(
             DeliveringExit::from_readback(&readback("CLOSED", PrMergeability::Unknown)),
@@ -57842,6 +57883,7 @@ mod tests {
         }
         let returned = PrMergeReadback {
             changes_requested: true,
+            auto_merge_enabled: true,
             ..readback("OPEN", PrMergeability::Mergeable)
         };
         assert_eq!(
@@ -58023,22 +58065,65 @@ mod tests {
         // Delivering record — and its slot — past the timeout.
         use gwt_git::pr_status::{PrMergeReadback, PrMergeability};
         assert_eq!(
-            DeliveringExit::decide(None, true),
+            DeliveringExit::decide(None, true, true),
             Some(DeliveringExit::MergeWatchTimeout)
         );
-        assert_eq!(DeliveringExit::decide(None, false), None);
+        assert_eq!(DeliveringExit::decide(None, false, false), None);
         let conflicting = PrMergeReadback {
             state: "OPEN".to_string(),
             mergeability: PrMergeability::Conflicting,
             changes_requested: false,
+            auto_merge_enabled: true,
         };
         assert!(
             matches!(
-                DeliveringExit::decide(Some(&conflicting), true),
+                DeliveringExit::decide(Some(&conflicting), true, true),
                 Some(DeliveringExit::Unmergeable(_))
             ),
             "a known cause beats the generic timeout"
         );
+    }
+
+    /// issue-monitor-autonomous-mode FR-019: nothing in the repository merges
+    /// a ready PR. A person is asked, and the agent does not start over.
+    #[test]
+    fn a_ready_pr_without_auto_merge_goes_to_a_person_without_spending_a_try() {
+        use gwt_git::pr_status::PrMergeability;
+        let armed = mergeable_pr();
+        let mut unarmed = mergeable_pr();
+        unarmed.auto_merge_enabled = false;
+        let decide = |readback: &gwt_git::pr_status::PrMergeReadback, expired, due| {
+            DeliveringExit::decide(Some(readback), expired, due)
+        };
+        assert_eq!(decide(&unarmed, false, false), None);
+        assert_eq!(
+            decide(&unarmed, false, true),
+            Some(DeliveringExit::NobodyMerges)
+        );
+        assert_eq!(decide(&armed, false, true), None);
+        assert_eq!(
+            decide(&armed, true, true),
+            Some(DeliveringExit::MergeWatchTimeout)
+        );
+        unarmed.mergeability = PrMergeability::Unknown;
+        assert_eq!(decide(&unarmed, false, true), None);
+        unarmed.state = "MERGED".into();
+        assert_eq!(decide(&unarmed, false, true), None);
+
+        let mut monitor = delivering_monitor();
+        assert!(!monitor.merge_hand_over_due(7, "2026-07-02T00:00:00Z"));
+        assert!(!monitor.merge_hand_over_due(7, "2026-07-02T00:09:59Z"));
+        assert!(monitor.merge_hand_over_due(7, "2026-07-02T00:10:00Z"));
+        monitor.exit_delivering(7, 99, DeliveringExit::NobodyMerges, "2026-07-02T00:10:00Z");
+        let record = monitor.autonomous_record(7).expect("record");
+        assert_eq!(record.phase, AutonomousPhase::NeedsHuman);
+        assert_eq!((record.attempts, record.non_agent_attempts), (0, 0));
+        assert_eq!(monitor.active_count(), 0);
+        assert!(!merge_watch_disarm_prepared(&monitor));
+        assert!(monitor
+            .inbox_item(7)
+            .and_then(|item| item.error_message.as_deref())
+            .is_some_and(|reason| reason.contains("PR #99") && reason.contains("merge it")));
     }
 
     #[test]

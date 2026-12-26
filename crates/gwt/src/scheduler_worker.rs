@@ -5062,7 +5062,10 @@ fn advance_one_autonomous_issue(
                         gwt_git::pr_status::try_fetch_pr_merge_readback(repo_path, pr)
                     });
                 let expired = monitor.merge_watch_expired(issue_number, now);
-                if let Some(exit) = crate::DeliveringExit::decide(readback.as_ref().ok(), expired) {
+                let hand_over_due = monitor.merge_hand_over_due(issue_number, now);
+                if let Some(exit) =
+                    crate::DeliveringExit::decide(readback.as_ref().ok(), expired, hand_over_due)
+                {
                     tracing::warn!(
                         issue = issue_number,
                         pr,

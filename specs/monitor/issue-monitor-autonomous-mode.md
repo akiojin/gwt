@@ -2,7 +2,7 @@
 id: issue-monitor-autonomous-mode
 title: Issue Monitor Autonomous Mode（強自動ゲートによる無人解決）
 area: monitor
-version: 24
+version: 25
 revision: 1
 status: current
 depends_on: []
@@ -151,7 +151,7 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 
 - FR-001: (autonomous_mode 設定と後方互換): `IssueMonitorPrefs`（`crates/gwt/src/issue_monitor.rs:63`）は真偽値の `autonomous_mode` フィールドを MUST 保持し、既定値は MUST `false`（OFF）とする。当該設定は project ローカルに永続化され再起動後も復元されなければならない。さらに本 SPEC が追加する全フィールド（attempt counter / needs-human 関連 state / 各種 timeout・N・backoff 設定）の deserialization は MUST 後方互換でなければならず、フィールド不在の既存 prefs ファイルは serde default によりロードに成功し、`autonomous_mode=false` / attempt counter=0 / needs-human=none / 設定値=規定既定値 に MUST フォールバックしなければならない。（2026-07-31 改訂: `autonomous_mode` の既定は ON。欠落フィールドは ON にフォールバックする）（2026-12-10 のオーナー裁定で置き換え：自律モードの既定は ON（裁定の要点 (3)）。この行のうち、「既定値は MUST `false`（OFF）」と、欠落フィールドを `autonomous_mode=false` へフォールバックさせる部分は置き換え。行末の 2026-07-31 改訂（既定は ON）と同じ向きで、その改訂が現行である。削除せず明記して残す）
 - FR-002: (UI トグルと即時反映 / kill switch): Issue Monitor の UI は `autonomous_mode` を切り替えるトグルを MUST 提供し、現在状態（ON/OFF）を MUST 視認可能にする。トグル操作は prefs への永続化と現行 monitor runtime への反映を MUST 即時に行う。即時反映には、進行中 eligible issue の pending な `skipped(autonomous-mode)` / auto-merge の **中断（kill switch）** を MUST 含み、OFF への切替時は当該 issue を human gate へ復帰させなければならない。（単段化後は唯一の opt-OUT 経路として生存・強化される）
-- FR-003: 無人着手には (i) プロジェクトの `autonomous_mode` が ON、(ii) 当該ホストの起動キューに対象 Issue が存在、(iii) 機械検証可能な受け入れ基準、(iv) 作業を取り込む先のブランチ（workspace-initialization FR-060 の元のブランチ）の保護確認（必須チェック、マージ権限制限、直 push 禁止）、(v) `needs-human` ではなく試行上限未満、の全条件を MUST 要求する。(iii)(iv) の不足は `not_ready` として除外理由を示す。ON 時の手動投入はオーナーが GUI から行う。登録済み PM のキュー投入は OFF 時に限る。自動補充は既存のプロジェクト設定に従う。他ホストだけの登録やラベルでは無人着手を許可しない。登録時に旧ラベルを付与しない。
+- FR-003: 無人着手には (i) プロジェクトの `autonomous_mode` が ON、(ii) 当該ホストの起動キューに対象 Issue が存在、(iii) 機械検証可能な受け入れ基準、(iv) 作業を取り込む先のブランチ（workspace-initialization FR-060 の元のブランチ）の保護確認（必須チェック、マージ権限制限、直 push 禁止。従来のブランチ保護と Rulesets の決まりを合わせて判定する）、(v) `needs-human` ではなく試行上限未満、の全条件を MUST 要求する。(iii)(iv) の不足は `not_ready` として除外理由を示す。ON 時の手動投入はオーナーが GUI から行う。登録済み PM のキュー投入は OFF 時に限る。自動補充は既存のプロジェクト設定に従う。他ホストだけの登録やラベルでは無人着手を許可しない。登録時に旧ラベルを付与しない。
   - **廃止済み（上記の現行要件に置換）** (eligibility 条件): 監視対象 Issue が autonomous-eligible と判定されるのは、以下を **すべて** 満たす場合に MUST 限定する: (i) `autonomous_mode` ON、(ii) `auto-merge` ラベル付与、(iii) 独立レビューが照合可能な machine-checkable acceptance criteria を Issue が保有、(iv) デフォルトブランチに verified branch protection（required status checks の実在 + マージ権限の制限 + デフォルトブランチへの直 push 禁止）が monitor により確認済み、(v) 当該 issue が `needs-human` でなく attempt counter が N 未満。いずれかが欠ける Issue は MUST eligible とみなしてはならず、(iii)(iv) 欠如時は MUST `needs-human` を理由付きで surface する。（2026-07-31 改訂: (i)(ii) は既定で成立する状態となり、eligibility の実質条件は (iii)(iv)(v) の 3 点。登録時の `issue.create` Rust ゲートが同一 parser で (iii) を強制し、Monitor 側の再判定は fail-closed として残る）
 - FR-004: (default OFF / 非対象時の既存ゲート保持): `autonomous_mode` が OFF、または対象 Issue が FR-003 を満たさない場合、monitor は SPEC #3165 が規定する既存の user approval / PR human visual verification / merge gate を MUST すべて従来どおり維持し、本 SPEC の自動 merge 経路へ MUST 進入してはならない。provider tool permission prompt は #3248/#3165 の Forced Skip Permission invariant により通常 Execution でも停止要因として残してはならない。
 - FR-005: (FR-015 緩和の条件限定): SPEC #3165 FR-015（permission/approval/PR gate を bypass してはならない）の緩和は、FR-003 を満たす autonomous-eligible Issue に MUST 限定する。eligible でない Issue に対し、本 SPEC のいかなる経路も #3165 FR-015 の gate を MUST bypass してはならない。
@@ -184,6 +184,7 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 - FR-018: 全プロジェクトで PR の自動マージは各リポジトリの CI と保護規則に委ねる。gwt は独立レビューの前後や再起動後の旧要求の再生時に自動マージを解除・有効化してはならない。裁定70 により、`work/issue-N` の PR に対してローカルのレビュー記録がなければ不明として扱い、対象外の成功を発行しない。他ホストの判定は上書きしない。レビュー結果、CI 失敗時の修正、コメント対応、マージの監視と SHA の照合を維持する。akiojin/gwt では main／develop 向けの akiojin または dependabot[bot] の非 Draft PR を作成時から同一条件で `gh pr merge --auto --merge` の対象とし、Issue の読み取りを必要としない。
   - **廃止済み（上記の現行要件に置換）** (Deliver 経由の auto-merge): verification result が FR-017 により `skipped(autonomous-mode)` に設定された PR の merge は、gwt-manage-pr の Deliver mode（Issue #3197）を MUST 経由して駆動しなければならない。monitor は Deliver を介して `gh pr merge --auto` 有効化・CI 失敗時の Fix loop・reviewer comment 対応・`merged_at` 監視を MUST 利用し、独自の merge 経路を別に実装してはならない。
 - FR-019: (merge-watch timeout): Deliver 受け渡し後、monitor は MUST bounded な merge-watch timeout（`IssueMonitorPrefs` の設定値、既定あり）を適用しなければならない。timeout 内に `merged_at` が確定しない場合（branch protection が人間の approving review を要求、base との conflict、必須 check 不実行 等）は、MUST 理由付きで `needs-human` を surface し、active slot を解放しなければならない。〔原典「E. auto-merge 駆動」節、FR-019 定義の直下の箇条 4 件を引用〕**FR-019 の具体化（Issue #4726）:** 強いゲート（FR-009）は PR の mergeability（`mergeable` / `mergeStateStatus`）を MUST 入力に含める。CONFLICTING / DIRTY / BEHIND の PR に対してゲートは auto-merge を arm せず、bounded な remediation（attempt を 1 消費する再 launch）へ回す。GitHub が計算中の UNKNOWN は拒否理由にしない（Delivering 中に毎 scan 再読する）。 `Delivering` 中の未 merge PR は scan ごとに state と mergeability を再読し、次のいずれかで MUST Delivering を抜け、active slot を解放する: (a) closed-unmerged ⇒ `needs-human`（`user_choice_required`。人が止めた作業を無言で再開しない）、(b) CONFLICTING / BEHIND ⇒ auto-merge を disarm して remediation requeue、(c) `merge_watch_timeout_secs` 超過（Delivering を最初に観測した scan を起点に計測）⇒ auto-merge を disarm して remediation requeue し、PM への steering request と notice を出す。 Issue #3944 との整合: timeout と mergeability 起因の停滞は機械的・再試行可能な原因なので `needs-human` へ park せず、attempt ladder（上限到達時は steering）で扱う。上記 FR-019 本文の「needs-human を surface」は closed-unmerged にのみ適用する。 autonomous mode ON 中の auto-merge disarm 成功は remediation の補償であり、kill switch（FR-002）としての `needs-human` 遷移を MUST 起こさない。
+  - （2026-12-26 追加）取り込みを待つ PR に GitHub の自動の取り込みが付いておらず、取り込める状態のまま 10 分たったら、人の対応待ちにする。理由に PR の番号と、人が取り込むか自動の取り込みを付けることを書く。担当のやり直しはせず、試行の回数も使わない。gwt は自動の取り込みを付けない（FR-018）。後で PR が取り込まれたら、対応待ちは終わる。自動の取り込みが付いている PR の待ち時間は変えない。
 
 ### F. 失敗分類とリトライ
 
@@ -675,6 +676,8 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 - AC-183: 「今すぐ止める」を選ぶと、席の実体が終わり、タスクは待ち行列から外れて、次の走査でも始まらない。先頭に戻す方を選ぶと、待ち行列の先頭に入り、試した回数は変わらず、止めた記録は残らない。人が手で始めた席も同じに止まる。（FR-175 (1)(2)(5)(6)。検証方法：自動テスト）
 - AC-184: 止めた記録は、保存と読み直し、別のプロセスの更新の後も残り、待ち行列へ戻すと消える。理由を書かずに止めた時は、理由の無い記録になる。（FR-175 (3)、FR-176。検証方法：自動テスト）
 - AC-185: 何も変えていないプロジェクトでは、待つ時間が 60 分、直す回数が 5 回と出る。片方だけを変えると、もう片方は変わらない。始め直しても残り、すでに待っている PR も新しい時間で判断される。範囲の外の値では何も変わらない（FR-177。検証方法：`cargo test -p gwt delivery_limits`）。
+- AC-186: 自動の取り込みが付いていない PR は、合格から 10 分で対応待ちになり、理由に PR の番号が出る。試行の回数は増えず、枠が空く。付いている PR と、取り込めるかを GitHub がまだ答えていない PR は、そのまま待つ。（検証方法：Rust unit）（FR-019）
+- AC-187: Rulesets だけで必須チェックと force push の禁止を決めた枝が、保護ありと判定される。どちらか一方でも欠けると、無人では始まらない。既定ブランチと取り込み先が違うリポジトリでは、取り込み先の枝で判定する。（検証方法：Rust unit）（FR-003）
 
 ## 非機能要件
 
@@ -735,3 +738,4 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 - v23 r2（2026-12-26、#7007）FR-177 に、画面の場所を書いた。
 - v23 r3（2026-12-26、#7007）FR-084 に、画面での 2 つの名前を書いた。動きは変えていない。
 - v24 r1（2026-12-26、#3200）意味変更。始める前に保護を確かめるブランチを、作業を取り込む先のブランチと明記した（FR-003 (iv)、AC-004）。
+- v25 r1（2026-12-26、#8526）意味変更。保護の確認に、Rulesets の決まりも合わせて使うようにした（FR-003、AC-187）。自動の取り込みが付いていない PR は、やり直さずに人の対応待ちへ出す（FR-019、AC-186）。
