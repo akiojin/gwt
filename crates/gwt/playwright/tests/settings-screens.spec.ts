@@ -39,7 +39,7 @@ test.describe("Machine settings", () => {
             z_index: 1, geometry: { x: 40, y: 40, width: 900, height: 760 } }],
         } }],
       } };
-      let chosen = ["claude"];
+      let chosen: string[] | null = null;
       const tools = [["claude", "Claude Code"], ["codex", "Codex"]];
       const entry = (id: string) => ({ environment_id: id, tool: id, tool_name: tools.find(tool => tool[0] === id)![1],
         name: `${tools.find(tool => tool[0] === id)![1]} 1` });
@@ -49,7 +49,8 @@ test.describe("Machine settings", () => {
         environments: tools.map(([id, name]) => ({ id, name: `${name} 1`, account_id: id, account_name: `${name} 1`,
           kind: "set", via_tool: id, via_tool_name: name, tool_installed: true, runtime: {}, projects: [] })),
         pm: { saved: true, entries: ["claude", "codex"].map(entry) },
-        project: { project_root: "/fixture", saved: true, docker_services: [], entries: chosen.map(entry) },
+        project: { project_root: "/fixture", saved: true, docker_services: [], entries: (chosen || ["claude", "codex"]).map(entry),
+          same: !chosen, accounts: chosen || ["claude", "codex"], takes_later: !chosen },
       } });
       const developer: any = { enabled: false, capture_next_start: null, capture: null, recorded: 0,
         losses: { thinned: 0, busy: 0, log: { overflowed: 0, write_failed: 0 } }, kept_one_in: 1, cpu_percent_limit: 1 };
@@ -118,7 +119,7 @@ test.describe("Machine settings", () => {
           auto_apply_updates: false, auto_apply_updates_effective: false, update_drain: null } }),
         check_for_updates: () => ({ kind: "update_check_result", checking: false, offer_update: true, result: { state: "up_to_date" } }),
         get_execution_environments: () => environments(),
-        set_project_execution_environments: ({ environment_ids }) => { chosen = environment_ids; return environments(); },
+        set_project_accounts: ({ account_ids }) => { chosen = account_ids; return environments(); },
         agent_roster: ({ project_key, request_id }) => ({ kind: "agent_roster", request_id, roster: {
           project_key, revision: 1, revision_decimal: "1", capacity: 2, by_session: {}, error: null, members: [
             { agent_member_id: "pm", name: "Mio", traits: { dedicated_pm: true } },
@@ -179,7 +180,7 @@ test.describe("Machine settings", () => {
         if (tab === "pm") await expect(panel.getByText(/Claude Code/).first()).toBeVisible();
         if (tab === "work") await expect(panel.getByRole("spinbutton", { name: "Tasks at once", exact: true })).toHaveValue("3");
         if (tab === "board") await expect(panel.getByRole("switch", { name: "Quiet hours", exact: true })).toBeVisible();
-        if (tab === "issues") await expect(panel.getByRole("switch", { name: "Codex 1", exact: true })).toBeVisible();
+        if (tab === "issues") await expect(panel.locator("[data-project-accounts]")).toContainText("Same as this computer · 2 accounts");
         if (tab === "team") await expect(panel.getByText("#7 Keep the relay open while the network changes")).toBeVisible();
         if (tab === "system") await expect(panel.getByLabel("Repository address")).toBeVisible();
         if (tab === "general") await expect(panel.getByText(/^Signed in as octo without/)).toBeVisible();
@@ -358,14 +359,33 @@ test.describe("Machine settings", () => {
     await expect(panel.getByText("The messages are kept on this computer.", { exact: true })).toBeVisible();
   });
 
-  test("this project chooses its environments", async ({ page }) => {
+  test("tools-and-accounts FR-031: this project uses the same accounts, or chooses its own", async ({ page }, info) => {
     await page.locator('[data-settings-tab="issues"]').click();
-    const panel = page.locator('[data-settings-panel="issues"]');
-    await expect(panel.getByRole("switch", { name: "Claude Code 1", exact: true })).toBeDisabled();
-    await panel.getByRole("switch", { name: "Codex 1", exact: true }).click();
-    await expect(panel.getByRole("switch", { name: "Claude Code 1", exact: true })).toBeEnabled();
-    expect(await sent(page, "set_project_execution_environments")).toEqual([
-      { kind: "set_project_execution_environments", environment_ids: ["claude", "codex"] }]);
+    const panel = page.locator("[data-project-accounts]");
+    const picture = async (name: string) => {
+      await panel.scrollIntoViewIfNeeded();
+      const shot = info.outputPath(`${name}.png`);
+      await page.screenshot({ path: shot });
+      await info.attach(name, { path: shot, contentType: "image/png" });
+    };
+    await expect(panel).toContainText("Same as this computer · 2 accounts");
+    await picture("project-accounts-same");
+    await panel.getByRole("radio", { name: /^Choose for this project/ }).click();
+    await expect(panel).toContainText("2 chosen");
+    const claude = panel.getByRole("checkbox", { name: /Claude/ });
+    const codex = panel.getByRole("checkbox", { name: /ChatGPT|Codex/ });
+    await codex.click();
+    await expect(claude).toBeDisabled();
+    await expect(codex).not.toBeChecked();
+    await picture("project-accounts-chosen");
+    await panel.getByRole("radio", { name: /^Same as this computer/ }).click();
+    await expect(panel.getByRole("checkbox")).toHaveCount(0);
+    await panel.getByRole("radio", { name: /^Choose for this project/ }).click();
+    await expect(panel).toContainText("1 chosen");
+    await expect(codex, "the earlier choice is back").not.toBeChecked();
+    expect((await sent(page, "set_project_accounts")).map((message: any) => message.account_ids)).toEqual([
+      ["claude", "codex"], ["claude"], null, ["claude"]]);
+    expect(await page.locator(".settings-root .settings-body").evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
   });
 
   test("environment values stay hidden, and are read only once their tab opens", async ({ page }) => {
