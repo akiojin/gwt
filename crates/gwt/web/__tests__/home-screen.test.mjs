@@ -252,12 +252,34 @@ test("AC-037: a passed message says why it is not read yet", async () => {
   assert.match(rows[0], /Alpha.*usage limit\. It reads this when the limit resets \(\S+ \d\d:\d\d\)/);
   assert.match(rows[1], /Beta.*is not running/);
   assert.match(rows[2], /Gamma.*finishes what it is on/);
-  assert.match(rows[3], /Delta.*Not passed on yet.*project is closed.*Open Projects/);
+  assert.match(rows[3], /Delta.*Not passed on yet.*project is closed.*Open it and pass this on/);
   assert.equal(rows[4], "OmegaPassed on");
   let opened = null;
   home.document.defaultView.location.assign = url => { opened = url; };
   await click(home.$(".gwt-home__route-target"));
   assert.equal(opened, `/p/${ALPHA}?view=chat`);
+  // Its address opens a closed project, and what waits for it goes on (AC-060).
+  await click(home.$("[data-home-open-project]"));
+  assert.equal(opened, `/p/${DELTA}?view=chat`);
+});
+
+// FR-060 (AC-060).
+test("a task's number in the PM's words opens that task, and no other number does", async () => {
+  const home = fixture();
+  const tree = [{ type: "paragraph", children: [{ type: "text", text: "Merged #42 and PR #43, see " }, { type: "code", text: "#44" },
+    { type: "link", href: "https://example.com", children: [{ type: "text", text: "#45" }] }, { type: "text", text: " and #4a." }] }];
+  const said = (id, role, extra) => ({ id, role, text: "Merged #42", timestamp: at(5), ...extra });
+  await home.load([projectView(ALPHA, "Alpha", [], [said("m1", "assistant", { text_tree: tree }), said("m2", "user"), said("m3", "assistant")])], undefined);
+  assert.deepEqual([...home.document.querySelectorAll("[data-task-number]")].map(node => node.dataset.taskNumber), ["42", "42"]);
+  assert.match(home.messages()[0].textContent, /Merged #42 and PR #43, see #44#45 and #4a\./);
+  let opened = null;
+  home.document.defaultView.location.assign = url => { opened = url; };
+  await click(home.$('[data-task-number="42"]'));
+  assert.equal(opened, `/p/${ALPHA}?issue=42`);
+
+  const all = fixture();
+  await all.load([projectView(ALPHA, "Alpha"), projectView(BETA, "Beta")], overall([fromPm("7", 3, "Finished #42.", { source: { project_key: BETA } }), fromPm("8", 2, "Nothing on #42.")]));
+  assert.equal(all.document.querySelectorAll("[data-task-number]").length, 1, "whose number it is must be known");
 });
 
 test("AC-038: a decision in the chat says what each answer changes and opens its task", async () => {

@@ -8,7 +8,7 @@ import { sendsOnEnter } from "../hosts/keys.js";
 import { useFileDrop } from "../hosts/useFileDrop.js";
 import { restoreScrollAnchor, scrollIntoCenter, scrollToEnd } from "../hosts/scroll.js";
 import { localTimeLabel, relativeTimeLabel } from "./time-labels.js";
-import { MarkdownTree } from "../hosts/MarkdownTree.jsx";
+import { MarkdownTree, TaskWords } from "../hosts/MarkdownTree.jsx";
 
 // Home: the conversation with the Project Manager (Issue #7639, SPEC #7007
 // T-021). The store carries the view the host derived; this surface keeps
@@ -66,6 +66,7 @@ const COPY = {
   },
   projects: "Open Projects",
   passedTo: "Passed to",
+  openAndPass: "Open it and pass this on",
   wrongProject: "Wrong project?",
   change: "Change project",
   chooseOne: "Which projects is this for?",
@@ -97,9 +98,7 @@ function PmFace({ avatar }) {
   );
 }
 
-function Lines({ lines }) {
-  return lines.map((line, index) => <p key={index}>{line}</p>);
-}
+const Lines = ({ lines, onTask }) => lines.map((line, index) => <p key={index}><TaskWords text={line} onTask={onTask} taskLabel={COPY.openTask} /></p>);
 
 // What the PM is on, as one line under its name; the rest opens below it.
 function PmPresent({ present: { items: [first, ...others], next, ask, stale, updatedAt } }) {
@@ -221,7 +220,7 @@ function MessageRoute({ topic, projects, latest, busy, actions }) {
               <span>{target.status}</span>
             </button>
             {target.held ? <span data-home-held>{target.held}</span> : null}
-            {target.state === "unavailable" ? <button type="button" className="text-button" onClick={actions.openProjects}>{COPY.projects}</button> : null}
+            {target.state === "unavailable" ? <button type="button" className="text-button" data-home-open-project={target.projectKey} onClick={() => actions.openPm(target.projectKey)}>{COPY.openAndPass}</button> : null}
           </div>
         ))}
       </div>
@@ -417,6 +416,8 @@ export function HomeConversation({ store, actions, drafts }) {
     if (composer.replyTo?.id) focusElement(draftRef.current);
   }, [composer.replyTo?.id]);
 
+  // Only the PM's words name a task, and only where its project is known.
+  const taskOf = topic => (topic.kind === "pm-message" && topic.projectKey ? number => actions.openTask(topic.projectKey, number) : undefined);
   // Where each message stands, so that a jump finds it.
   const place = id => node => { if (node) messageRefs.current.set(id, node); else messageRefs.current.delete(id); };
   const reply = id => {
@@ -536,8 +537,8 @@ export function HomeConversation({ store, actions, drafts }) {
             </p>
             {topic.quote ? <Quote quote={topic.quote} onJump={jumpTo} /> : null}
             {topic.textTree?.length
-              ? <MarkdownTree nodes={topic.textTree} fallback={topic.lines[0]} />
-              : <Lines lines={topic.lines} />}
+              ? <MarkdownTree nodes={topic.textTree} fallback={topic.lines[0]} onTask={taskOf(topic)} taskLabel={COPY.openTask} />
+              : <Lines lines={topic.lines} onTask={taskOf(topic)} />}
             <Attachments attachments={topic.attachments} />
             {topic.route ? <MessageRoute topic={topic} projects={view.routes} latest={topic.id === view.latestRoute} busy={view.busy} actions={actions} /> : null}
             {topic.sourceUrl ? <a className="text-button gwt-home__source" data-home-source href={topic.sourceUrl}>{COPY.report(topic.project)}</a> : null}

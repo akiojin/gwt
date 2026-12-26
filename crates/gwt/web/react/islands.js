@@ -1534,7 +1534,8 @@ function reasoningSliderModel(options, selectedValue) {
 define("src/hosts/MarkdownTree.jsx", (module, require) => {
 var MarkdownTree_exports = {};
 __export(MarkdownTree_exports, {
-  MarkdownTree: () => MarkdownTree
+  MarkdownTree: () => MarkdownTree,
+  TaskWords: () => TaskWords
 });
 module.exports = __toCommonJS(MarkdownTree_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
@@ -1543,8 +1544,16 @@ var import_markdown_tree = require("src/hosts/markdown-tree.js");
 function reactElement(tag, attrs, ...children) {
   return (0, import_react.createElement)(tag, attrs, ...children);
 }
-function MarkdownTree({ nodes, className = "", fallback }) {
-  const children = (0, import_markdown_tree.renderMarkdownTree)(nodes, reactElement);
+const TASK_NUMBER = /(?<!(?:PRs?|pull requests?) )(?<![\w#/&])#([1-9]\d*)(?![\w-])/i;
+function withTaskNumbers(words, openTask, label) {
+  const parts = words.split(TASK_NUMBER);
+  if (parts.length === 1) return words;
+  return (0, import_react.createElement)(import_react.Fragment, null, ...parts.map((part, index) => index % 2 ? (0, import_react.createElement)("button", { type: "button", className: "text-button", "data-task-number": part, "aria-label": label(part), onClick: () => openTask(Number(part)) }, `#${part}`) : part));
+}
+const TaskWords = ({ text, onTask, taskLabel }) => onTask ? withTaskNumbers(text, onTask, taskLabel) : text;
+function MarkdownTree({ nodes, className = "", fallback, onTask, taskLabel }) {
+  const h = onTask ? Object.assign((...element) => reactElement(...element), { text: (words) => withTaskNumbers(words, onTask, taskLabel) }) : reactElement;
+  const children = (0, import_markdown_tree.renderMarkdownTree)(nodes, h);
   if (!children.length && fallback !== void 0) {
     return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: `${className} knowledge-markdown-body is-plaintext`, children: fallback });
   }
@@ -2164,7 +2173,7 @@ function inlines(nodes, h) {
 function inline(node, h) {
   switch (node?.type) {
     case "text":
-      return node.text ?? "";
+      return h.text ? h.text(node.text ?? "") : node.text ?? "";
     case "code":
       return h("code", null, node.text ?? "");
     case "strong":
@@ -2177,7 +2186,7 @@ function inline(node, h) {
       return typeof node.href === "string" && SAFE_HREF.test(node.href) ? h(
         "a",
         { href: node.href, target: "_blank", rel: "noopener noreferrer" },
-        ...inlines(node.children, h)
+        ...inlines(node.children, h.text ? (...element) => h(...element) : h)
       ) : h("span", null, ...inlines(node.children, h));
     case "soft_break":
       return "\n";
@@ -6843,6 +6852,7 @@ const COPY = {
   },
   projects: "Open Projects",
   passedTo: "Passed to",
+  openAndPass: "Open it and pass this on",
   wrongProject: "Wrong project?",
   change: "Change project",
   chooseOne: "Which projects is this for?",
@@ -6866,9 +6876,7 @@ function Time({ iso }) {
 function PmFace({ avatar }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-home__face", "aria-hidden": "true", children: avatar.imageUrl ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", { className: "agent-avatar-image", src: avatar.imageUrl, alt: "" }) : avatar.glyph });
 }
-function Lines({ lines }) {
-  return lines.map((line, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: line }, index));
-}
+const Lines = ({ lines, onTask }) => lines.map((line, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_MarkdownTree.TaskWords, { text: line, onTask, taskLabel: COPY.openTask }) }, index));
 function PmPresent({ present: { items: [first, ...others], next, ask, stale, updatedAt } }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("details", { className: "pm-present", "data-pm-present": "", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("summary", { children: [
@@ -7027,7 +7035,7 @@ function MessageRoute({ topic, projects, latest, busy, actions }) {
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: target.status })
         ] }),
         target.held ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { "data-home-held": true, children: target.held }) : null,
-        target.state === "unavailable" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", onClick: actions.openProjects, children: COPY.projects }) : null
+        target.state === "unavailable" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-home-open-project": target.projectKey, onClick: () => actions.openPm(target.projectKey), children: COPY.openAndPass }) : null
       ] }, target.projectKey))
     ] }) : null,
     candidates.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
@@ -7231,6 +7239,7 @@ function HomeConversation({ store, actions, drafts }) {
   (0, import_react.useEffect)(() => {
     if (composer.replyTo?.id) (0, import_focus.focusElement)(draftRef.current);
   }, [composer.replyTo?.id]);
+  const taskOf = (topic) => topic.kind === "pm-message" && topic.projectKey ? (number) => actions.openTask(topic.projectKey, number) : void 0;
   const place = (id) => (node) => {
     if (node) messageRefs.current.set(id, node);
     else messageRefs.current.delete(id);
@@ -7347,7 +7356,7 @@ function HomeConversation({ store, actions, drafts }) {
               ) : null
             ] }),
             topic.quote ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Quote, { quote: topic.quote, onJump: jumpTo }) : null,
-            topic.textTree?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_MarkdownTree.MarkdownTree, { nodes: topic.textTree, fallback: topic.lines[0] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Lines, { lines: topic.lines }),
+            topic.textTree?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_MarkdownTree.MarkdownTree, { nodes: topic.textTree, fallback: topic.lines[0], onTask: taskOf(topic), taskLabel: COPY.openTask }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Lines, { lines: topic.lines, onTask: taskOf(topic) }),
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Attachments, { attachments: topic.attachments }),
             topic.route ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(MessageRoute, { topic, projects: view.routes, latest: topic.id === view.latestRoute, busy: view.busy, actions }) : null,
             topic.sourceUrl ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { className: "text-button gwt-home__source", "data-home-source": true, href: topic.sourceUrl, children: COPY.report(topic.project) }) : null,
