@@ -659,6 +659,41 @@ pub struct SessionRuntimeState {
     pub pending_discussion: Option<PendingDiscussionResume>,
 }
 
+/// Whether gwt session `current` carries on what `earlier` was doing: both ran
+/// one conversation, or one was restored from the other, directly or through
+/// sessions in between.
+pub fn session_continues(sessions_dir: &Path, current: &str, earlier: &str) -> bool {
+    /// More restores in a row than a conversation has, against a loop.
+    const LONGEST_CHAIN: usize = 64;
+    let load = |id: &str| {
+        validate_session_id_path_component(id).ok()?;
+        Session::load(&sessions_dir.join(format!("{id}.toml"))).ok()
+    };
+    let Some(mut session) = load(current) else {
+        return false;
+    };
+    if load(earlier).is_some_and(|earlier| {
+        earlier.agent_id == session.agent_id
+            && earlier.exact_resume_session_id().is_some()
+            && earlier.exact_resume_session_id() == session.exact_resume_session_id()
+    }) {
+        return true;
+    }
+    for _ in 0..LONGEST_CHAIN {
+        let Some(source) = session.restore_source_session_id.take() else {
+            return false;
+        };
+        if source == earlier {
+            return true;
+        }
+        let Some(next) = load(&source) else {
+            return false;
+        };
+        session = next;
+    }
+    false
+}
+
 impl Session {
     /// What the session asked for when it runs another model now, given the
     /// model its transcript names (Issue #9052).

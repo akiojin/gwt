@@ -238,6 +238,20 @@ fn is_owner_output_event(event: &UserEvent) -> bool {
     }
 }
 
+/// Whether `event` only carries what a process wrote: terminal output or a
+/// line of gwt's own log. Neither starts, stops or renames anything.
+pub(crate) fn only_writes_to_a_terminal(event: &UserEvent) -> bool {
+    match event {
+        UserEvent::DrainAppEvents
+        | UserEvent::LogEntry { .. }
+        | UserEvent::DaemonRuntimeOutput { .. } => true,
+        #[cfg(test)]
+        UserEvent::RuntimeOutput { .. } => true,
+        UserEvent::ProjectCompletion { event, .. } => only_writes_to_a_terminal(event),
+        event => is_owner_output_event(event),
+    }
+}
+
 /// Whether two owner Output events belong to the same pane output stream.
 fn same_owner_output_stream(left: &UserEvent, right: &UserEvent) -> bool {
     use gwt::project_runtime::events::OwnerEvent;
@@ -2632,6 +2646,9 @@ pub struct AppRuntime {
     pub(crate) scheduler_review_dispatch_windows: HashSet<String>,
     pub(crate) terminal_close_candidates:
         HashMap<String, terminal_convergence::TerminalCloseCandidate>,
+    /// The launch (Session and lifecycle generation) each window had while its
+    /// Issue was not stopped.
+    pub(crate) windows_seen_before_a_stop: HashMap<String, (String, Option<u64>)>,
     /// One background terminal-convergence scan at a time.
     pub(crate) terminal_convergence_scan_in_flight: bool,
     /// When a scan last looked for seats without work.
@@ -2855,6 +2872,7 @@ impl ProjectTabRuntime {
         workspace: gwt::PersistedWindowRegistry,
     ) -> Self {
         let migration_pending = tab.kind == gwt::ProjectKind::Git
+            && !gwt::overall_pm::is_home(&tab.project_root)
             && (tab.migration_pending && tab.project_root.join(".git").is_dir()
                 || !matches!(
                     gwt_core::migration::journal::leftover(&tab.project_root),
@@ -4907,23 +4925,26 @@ fn reap_scan_defunct_active_generations(
             hook();
         }
     }
-    let worktrees = match gwt::worktree_inventory::enumerate_worktrees(project_root, None) {
-        Ok(entries) => entries
-            .into_iter()
-            .map(|entry| entry.path)
-            .collect::<Vec<_>>(),
+    let list = || match gwt::worktree_inventory::worktree_paths(project_root) {
+        Ok(paths) => Some(paths),
         Err(error) => {
             tracing::warn!(
                 project_root = %project_root.display(),
                 %error,
                 "scan generation reaper worktree inventory failed; falling back to the project root"
             );
-            vec![project_root.to_path_buf()]
+            None
         }
     };
-    let summary = startup::reap_defunct_active_generations(
+    let summary = startup::reap_inspected_generations(
         &gwt_core::paths::gwt_sessions_dir(),
-        &worktrees,
+        || {
+            gwt::cli::execution_state::inspect_project_active_generation_ledgers(
+                project_root,
+                Instant::now(),
+                list,
+            )
+        },
         &[],
         restoring_session_ids,
         startup::GenerationReaperFailureLog::Debug,
@@ -5776,6 +5797,7 @@ impl AppRuntime {
             decision_answer_sequence: 0,
             scheduler_review_dispatch_windows: HashSet::new(),
             terminal_close_candidates: HashMap::new(),
+            windows_seen_before_a_stop: HashMap::new(),
             terminal_convergence_scan_in_flight: false,
             idle_seats_checked_at: None,
             update_drain_scan_in_flight: false,
