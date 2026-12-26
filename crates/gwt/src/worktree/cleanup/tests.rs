@@ -147,8 +147,12 @@ fn keeps_a_worktree_whose_landed_history_left_the_base() {
     let kept = fixture.clean(WorktreeCleanupMode::Auto, 1);
     assert_eq!(kept.outcome, CleanupOutcome::Kept, "{kept:?}");
     assert!(
-        kept.reason.expect("reason").contains(shard),
-        "names the event"
+        kept.reason
+            .as_deref()
+            .expect("reason")
+            // Git writes `/` on every platform.
+            .contains(&shard.replace(std::path::MAIN_SEPARATOR, "/")),
+        "names the event: {kept:?}"
     );
 }
 

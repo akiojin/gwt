@@ -4583,8 +4583,29 @@ fn session_bound_paths_match(left: Option<&Path>, right: Option<&Path>) -> Resul
         resolved_session_bound_path(right)?,
     ) {
         (Some(left), Some(right)) => Ok(left == right),
+        (None, None) => Ok(vanished_session_bound_path(left) == vanished_session_bound_path(right)),
         _ => Ok(left == right),
     }
+}
+
+/// A path that is gone, spelled from the real location of the deepest folder
+/// above it that is still there. One worktree is recorded both as it was given
+/// (through a link, or a Windows 8.3 name) and as it was resolved while it
+/// existed, and only the folder above can tell that they are the same place.
+fn vanished_session_bound_path(path: &Path) -> PathBuf {
+    let mut gone = Vec::new();
+    for folder in path.ancestors() {
+        if let Ok(real) = fs::canonicalize(folder) {
+            let mut real = crate::paths::normalize_windows_child_process_path(&real);
+            real.extend(gone.iter().rev());
+            return real;
+        }
+        let Some(name) = folder.file_name() else {
+            break;
+        };
+        gone.push(name);
+    }
+    path.to_path_buf()
 }
 
 fn canonical_session_bound_path(path: &Path) -> Result<PathBuf> {
