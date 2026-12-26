@@ -4490,6 +4490,10 @@ pub enum BackendEvent {
         /// The ones of `entries` that opened a disagreement nobody has ended.
         #[serde(skip_serializing_if = "Vec::is_empty")]
         disagreements: Vec<TaskDisagreement>,
+        /// The ones of `entries` that are not on GitHub, while the Board is
+        /// shared there.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        unsent: Vec<crate::board_discussions::WaitingPost>,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },

@@ -62,7 +62,7 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
     // A read that failed takes nothing away from what stands there.
     const before = notes.number === number ? notes : nothing(number), asked = event.question, entries = event.entries || [];
     const question = asked ? { ...questionFrom(asked), ...(before.question?.id === asked.id && answering(before.question)) } : event.error ? before.question : null;
-    notes = { number, list: event.error && !entries.length ? before.list : notesOf(number, entries, event.disagreements), question: question?.id === answered ? null : question, said: question && question.id !== answered ? null : before.said };
+    notes = { number, list: event.error && !entries.length ? before.list : notesOf(number, entries, event.disagreements, event.unsent), question: question?.id === answered ? null : question, said: question && question.id !== answered ? null : before.said };
     draw();
     if (changed) readNotes();
     return true;

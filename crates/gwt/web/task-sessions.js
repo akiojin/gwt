@@ -182,7 +182,12 @@ export const questionFrom = queued => {
 
 const NOTED = { decision: "decision", handoff: "handover", question: "question", blocked: "blocked", impact: "finding" };
 
-export function notesOf(number, entries, disagreements = []) {
+// A post that GitHub does not hold yet, while the Board is shared there
+// (board-remote-discussion-sync FR-013).
+const UNSENT = { held: "Goes to GitHub once it is settled", queued: "Not on GitHub yet", unconfirmed: "Not on GitHub yet", failed: "GitHub did not take it" };
+
+export function notesOf(number, entries, disagreements = [], unsent = []) {
+  const waiting = new Map(unsent.map(post => [post.entry_id, UNSENT[post.state]]));
   const owned = entry => (entry.related_owners || []).some(owner => String(owner).trim().replace(/^#/, "") === String(number));
   const byId = new Map(entries.map(entry => [entry.id, entry]));
   const rootOf = entry => {
@@ -203,7 +208,7 @@ export function notesOf(number, entries, disagreements = []) {
   // Closing a question is a post of its own, on the thread or beside it, and
   // says how it ended: resolved, escalated or withdrawn.
   const closed = new Map(entries.filter(entry => entry.discussion?.question_id).map(entry => [entry.discussion.question_id, entry]));
-  const said = entry => ({ author: text(entry.origin_agent_name) || text(entry.author) || "gwt", at: entry.created_at, text: entry.body ?? "", text_tree: entry.body_tree });
+  const said = entry => ({ author: text(entry.origin_agent_name) || text(entry.author) || "gwt", at: entry.created_at, text: entry.body ?? "", text_tree: entry.body_tree, ...(waiting.get(entry.id) && { unsent: waiting.get(entry.id) }) });
   return [...threads].map(([id, posts]) => {
     const root = byId.get(id), end = closed.get(id);
     const replies = posts.filter(entry => entry.id !== id);
