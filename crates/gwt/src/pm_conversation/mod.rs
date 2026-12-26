@@ -842,6 +842,18 @@ pub(crate) fn internal_prompt(text: &str) -> bool {
             }
             continue;
         }
+        // A notice of the decision queue spans lines.
+        if let Some(length) = gwt_core::decision_queue::notice_length(remaining) {
+            let rest = &remaining[length..];
+            if !rest.is_empty() && !rest.starts_with(['\r', '\n']) {
+                return false;
+            }
+            remaining = rest.trim_start();
+            if remaining.is_empty() {
+                return true;
+            }
+            continue;
+        }
         // Native providers join text blocks with newlines. Consume only
         // complete notifications; any human text leaves the whole turn human.
         // Task envelopes can span lines; all other generated notifications

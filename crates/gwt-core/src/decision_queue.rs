@@ -23,7 +23,15 @@ use crate::{
 };
 
 const SCHEMA_VERSION: u32 = 1;
+/// How every notice of the queue begins, and the lines one can end with.
+const NOTICE: &str = "[gwt decision queue] ";
+const NOTICE_WITHDRAWN_END: &str =
+    "Do not wait for it. If you still need an answer, register the decision that is open now.";
+const NOTICE_REOPENED_END: &str = "It waits for the user again. Stop at a safe point, say on the Board what you already did because of it, and wait: the new answer comes here.";
+const NOTICE_ANSWERED_END: &str = "Continue the work with this answer.";
 const MAX_TEXT_BYTES: usize = 16 * 1024;
+/// How the PM is handed an answer: the person's own words, not a notice.
+const ANSWER_TO_PM: &str = "Answer to \"";
 /// How many taken back cards a snapshot carries. `list` has them all.
 const SHOWN_WITHDRAWN: usize = 20;
 /// The latest answers a snapshot carries.
@@ -272,6 +280,15 @@ impl DecisionItem {
             .retain(|delivery| delivery.waiter != Waiter::Pm);
     }
 
+    /// Whoever ended the card needs no message about it.
+    fn tell_others(&mut self, by: AnsweredBy) {
+        if by == AnsweredBy::Pm {
+            self.tell_waiting_sessions();
+        } else {
+            self.tell_waiters();
+        }
+    }
+
     fn waits_for_user(&self) -> bool {
         self.status == DecisionStatus::Open && self.kind.reaches_user()
     }
@@ -376,7 +393,11 @@ struct QueueFile {
 }
 
 pub fn queue_path(repo_path: &Path) -> PathBuf {
-    crate::paths::gwt_project_dir_for_repo_path(repo_path).join("project-state/decision-queue.json")
+    queue_path_in(&crate::paths::gwt_project_dir_for_repo_path(repo_path))
+}
+
+fn queue_path_in(project_dir: &Path) -> PathBuf {
+    project_dir.join("project-state/decision-queue.json")
 }
 
 fn invalid<T>(message: impl Into<String>) -> Result<T> {
@@ -1053,19 +1074,20 @@ pub fn answer(repo_path: &Path, id: &str, text: &str, by: AnsweredBy) -> Result<
             by,
             answered_at: UtcTimestamp::now(),
         });
-        item.tell_waiters();
+        item.tell_others(by);
         Ok((item.clone(), true))
     })
 }
 
 /// Take back a card whose premise is gone (FR-020 to FR-024). What waits for
-/// it is told, so that it does not wait on.
+/// it is told, so that it does not wait on; the PM is not told of its own act.
 pub fn withdraw(
     repo_path: &Path,
     id: &str,
     gone: GonePremise,
     subject: &str,
     reason: &str,
+    by: AnsweredBy,
 ) -> Result<DecisionItem> {
     let mut missing = Vec::new();
     let subject = required_text("subject", Some(subject), &mut missing)?;
@@ -1098,7 +1120,7 @@ pub fn withdraw(
             ));
         }
         item.withdraw(gone, subject, reason);
-        item.tell_waiters();
+        item.tell_others(by);
         Ok((item.clone(), true))
     })
 }
@@ -1171,11 +1193,11 @@ pub fn defer(repo_path: &Path, id: &str) -> Result<DecisionItem> {
 pub fn delivery_message(item: &DecisionItem, waiter: &Waiter) -> String {
     if let Some(withdrawal) = &item.withdrawal {
         return format!(
-            "[gwt decision queue] The decision you were waiting for was withdrawn, not answered: {} ({}).\n\
+            "{NOTICE}The decision you were waiting for was withdrawn, not answered: {} ({}).\n\
              Decision {} ({}).\n\
              Question: {}\n\
              Why: {}\n\
-             Do not wait for it. If you still need an answer, register the decision that is open now.",
+             {NOTICE_WITHDRAWN_END}",
             withdrawal.gone.text(),
             withdrawal.subject,
             item.id,
@@ -1194,10 +1216,10 @@ pub fn delivery_message(item: &DecisionItem, waiter: &Waiter) -> String {
             _ => "The user decides this after all, although it was withdrawn.".to_string(),
         };
         return format!(
-            "[gwt decision queue] {what}\n\
+            "{NOTICE}{what}\n\
              Decision {} ({}).\n\
              Question: {}\n\
-             It waits for the user again. Stop at a safe point, say on the Board what you already did because of it, and wait: the new answer comes here.",
+             {NOTICE_REOPENED_END}",
             item.id, item.target, item.question
         );
     }
@@ -1212,7 +1234,7 @@ pub fn delivery_message(item: &DecisionItem, waiter: &Waiter) -> String {
         .map(|before| format!(" (instead of the earlier answer \"{}\")", before.text))
         .unwrap_or_default();
     if *waiter == Waiter::Pm {
-        return format!("Answer to \"{}\": {text}{instead}", item.question);
+        return format!("{ANSWER_TO_PM}{}\": {text}{instead}", item.question);
     }
     let by = match answer.map(|answer| answer.by) {
         Some(AnsweredBy::Pm) => "the PM",
@@ -1224,13 +1246,48 @@ pub fn delivery_message(item: &DecisionItem, waiter: &Waiter) -> String {
         .map(|number| format!("Issue #{number}, "))
         .unwrap_or_default();
     format!(
-        "[gwt decision queue] The decision you were waiting for was answered by {by}.\n\
+        "{NOTICE}The decision you were waiting for was answered by {by}.\n\
          Decision {} ({issue}{}).\n\
          Question: {}\n\
          Answer: {text}{instead}\n\
-         Continue the work with this answer.",
+         {NOTICE_ANSWERED_END}",
         item.id, item.target, item.question
     )
+}
+
+/// How long the queue's own notice at the start of `text` is, when a whole
+/// one stands there. Whatever follows it is someone's words.
+pub fn notice_length(text: &str) -> Option<usize> {
+    if !text.starts_with(NOTICE) {
+        return None;
+    }
+    let mut end = 0;
+    for line in text.split_inclusive('\n') {
+        end += line.len();
+        if [
+            NOTICE_WITHDRAWN_END,
+            NOTICE_REOPENED_END,
+            NOTICE_ANSWERED_END,
+        ]
+        .contains(&line.trim_end())
+        {
+            return Some(end - (line.len() - line.trim_end().len()));
+        }
+    }
+    None
+}
+
+/// Whether `text` is the message that handed the PM an answer. The queue
+/// already holds it, so it is no new request. A PM's hook runs in a worktree
+/// inside the project's own directory, so it names that directory.
+pub fn is_answer_to_the_pm(project_dir: &Path, text: &str) -> Result<bool> {
+    if !text.starts_with(ANSWER_TO_PM) {
+        return Ok(false);
+    }
+    let queue = read_queue(&queue_path_in(project_dir))?;
+    Ok(queue.items.iter().any(|item| {
+        item.answer.is_some() && delivery_message(item, &Waiter::Pm).trim() == text.trim()
+    }))
 }
 
 /// Answers, withdrawals and reopenings that have not reached their waiter yet.
@@ -1739,7 +1796,15 @@ mod tests {
             .unwrap()
             .item;
         let gone = GonePremise::PrMerged;
-        withdraw(&repo, &item.id, gone, "#12", "Merged without it").unwrap();
+        withdraw(
+            &repo,
+            &item.id,
+            gone,
+            "#12",
+            "Merged without it",
+            AnsweredBy::Pm,
+        )
+        .unwrap();
 
         let open = reopen(&repo, &item.id).unwrap();
 
@@ -1755,11 +1820,90 @@ mod tests {
         assert!(told
             .iter()
             .all(|told| told.message.contains("decides this after all")));
-        let error = withdraw(&repo, &item.id, gone, "#12", "Again")
+        let error = withdraw(&repo, &item.id, gone, "#12", "Again", AnsweredBy::Pm)
             .unwrap_err()
             .to_string();
         assert!(error.contains("waits for their answer"), "{error}");
-        withdraw(&repo, &item.id, GonePremise::IssueClosed, "#1", "Done").unwrap();
+        withdraw(
+            &repo,
+            &item.id,
+            GonePremise::IssueClosed,
+            "#1",
+            "Done",
+            AnsweredBy::Pm,
+        )
+        .unwrap();
+    }
+
+    /// Issue #9172: the queue's own notices are told apart from words around
+    /// them, and an answer handed to the PM is known as one.
+    #[test]
+    fn a_notice_is_known_as_a_whole_and_the_pm_hears_nothing_of_its_own_act() {
+        let (_home, _guard, repo) = scoped();
+        let asked = |target| {
+            let mut asked = registration(1, "technical", target, "s1");
+            asked.question = Some("Which one?\nBoth work.".into());
+            let id = register(&repo, &asked).unwrap().item.id;
+            update(&repo, |queue| {
+                let item = queue.items.iter_mut().find(|item| item.id == id).unwrap();
+                add_waiter(item, Waiter::Pm);
+                Ok(((), true))
+            })
+            .unwrap();
+            id
+        };
+        let told = |id: &str| -> Vec<(Waiter, String)> {
+            pending_deliveries(&repo)
+                .unwrap()
+                .into_iter()
+                .filter(|told| told.decision_id == id)
+                .map(|told| (told.waiter, told.message))
+                .collect()
+        };
+        let gone = GonePremise::Expired;
+        let by_pm = asked("a");
+        withdraw(&repo, &by_pm, gone, "Dec 24", "Late", AnsweredBy::Pm).unwrap();
+        let by_hand = asked("b");
+        withdraw(&repo, &by_hand, gone, "Dec 24", "Late", AnsweredBy::Cli).unwrap();
+        let closed = asked("c");
+        answer(&repo, &closed, "The first", AnsweredBy::Pm).unwrap();
+        assert_eq!(told(&by_pm).len(), 1, "only the session that waited");
+        assert_eq!(told(&closed).len(), 1, "only the session that waited");
+        assert_eq!(told(&by_hand).len(), 2, "the PM did not do this itself");
+
+        let product = register(&repo, &registration(1, "product", "storage", "s1"))
+            .unwrap()
+            .item
+            .id;
+        answer(&repo, &product, "1. Yes", AnsweredBy::User).unwrap();
+        let answered = told(&product)[0].1.clone();
+        reopen(&repo, &product).unwrap();
+        for notice in [
+            told(&by_pm)[0].1.clone(),
+            told(&closed)[0].1.clone(),
+            answered,
+            told(&product)[0].1.clone(),
+        ] {
+            assert_eq!(notice_length(&notice), Some(notice.len()), "{notice}");
+            let more = format!("{notice}\nPlease explain");
+            assert_eq!(notice_length(&more), Some(notice.len()));
+            assert_eq!(notice_length(&notice[..notice.len() - 1]), None);
+            assert_eq!(notice_length(&format!("Look: {notice}")), None);
+        }
+
+        let mine = asked("d");
+        answer(&repo, &mine, "The second", AnsweredBy::User).unwrap();
+        let words = &told(&mine)
+            .into_iter()
+            .find(|(waiter, _)| *waiter == Waiter::Pm)
+            .unwrap()
+            .1;
+        assert_eq!(notice_length(words), None, "a person's own words");
+        let project = crate::paths::gwt_project_dir_for_repo_path(&repo);
+        assert!(is_answer_to_the_pm(&project, words).unwrap());
+        for other in [format!("{words}!"), "Answer to \"x\": y".into()] {
+            assert!(!is_answer_to_the_pm(&project, &other).unwrap(), "{other}");
+        }
     }
 
     #[test]
@@ -1882,7 +2026,15 @@ mod tests {
         attach(&repo, &gone, "three").unwrap();
 
         for (subject, reason) in [("", "Merged"), ("PR #1", " ")] {
-            assert!(withdraw(&repo, &gone, GonePremise::PrMerged, subject, reason).is_err());
+            assert!(withdraw(
+                &repo,
+                &gone,
+                GonePremise::PrMerged,
+                subject,
+                reason,
+                AnsweredBy::Pm
+            )
+            .is_err());
         }
         // Only a decision that still stands replaces another one.
         for replacement in ["decision-unknown", gone.as_str()] {
@@ -1892,6 +2044,7 @@ mod tests {
                 GonePremise::Replaced,
                 replacement,
                 "Asked anew",
+                AnsweredBy::Pm,
             );
             assert!(refused.is_err());
         }
@@ -1903,6 +2056,7 @@ mod tests {
             GonePremise::PrMerged,
             "PR #9",
             "Merged as it was",
+            AnsweredBy::Pm,
         )
         .unwrap();
         assert_eq!(taken_back.status, DecisionStatus::Withdrawn);
@@ -1940,7 +2094,15 @@ mod tests {
         assert!(pending_deliveries(&repo).unwrap().is_empty());
         // It is closed: neither an answer nor a second withdrawal follows.
         assert!(answer(&repo, &gone, "Keep JSON", AnsweredBy::User).is_err());
-        assert!(withdraw(&repo, &gone, GonePremise::Expired, "Dec 24", "Late").is_err());
+        assert!(withdraw(
+            &repo,
+            &gone,
+            GonePremise::Expired,
+            "Dec 24",
+            "Late",
+            AnsweredBy::Pm
+        )
+        .is_err());
         // The same topic can be asked again.
         assert_ne!(register("format", "two"), gone);
     }
@@ -1974,7 +2136,15 @@ mod tests {
         assert_eq!(queue.answered[0].issue, Some(7742));
         // Neither a card that was taken back nor one the PM closes is an answer
         // of the user's.
-        withdraw(&repo, &ids[2], GonePremise::Expired, "Dec 24", "Late").unwrap();
+        withdraw(
+            &repo,
+            &ids[2],
+            GonePremise::Expired,
+            "Dec 24",
+            "Late",
+            AnsweredBy::Pm,
+        )
+        .unwrap();
         let technical = registration(7742, "technical", "cache", "one");
         let technical = register(&repo, &technical).unwrap().item.id;
         answer(&repo, &technical, "In memory", AnsweredBy::Pm).unwrap();

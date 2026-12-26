@@ -142,8 +142,9 @@ pub fn run<E: CliEnv>(
             subject,
             reason,
         } => {
-            settle_authority(env, "decision.withdraw")?;
-            let decision = queue::withdraw(&repo, &id, gone, &subject, &reason).map_err(failed)?;
+            let by = settle_authority(env, "decision.withdraw")?;
+            let decision =
+                queue::withdraw(&repo, &id, gone, &subject, &reason, by).map_err(failed)?;
             let waiting = queue::snapshot(&repo).map_err(failed)?.waiting_count;
             render(
                 out,

@@ -150,7 +150,15 @@ mod tests {
         std::fs::create_dir_all(&repo).unwrap();
         let id = question(&repo, 42);
         cache(&repo, 42, "closed");
-        queue::withdraw(&repo, &id, GonePremise::IssueClosed, "#42", "It is done.").unwrap();
+        queue::withdraw(
+            &repo,
+            &id,
+            GonePremise::IssueClosed,
+            "#42",
+            "It is done.",
+            queue::AnsweredBy::Pm,
+        )
+        .unwrap();
         queue::reopen(&repo, &id).unwrap();
         assert!(gone(&repo, &[]).is_empty());
     }
