@@ -4662,16 +4662,24 @@ summary.profile-group-title:focus-visible {
   }
 }
 
+/* A button without a frame (mock v4 ".btn.ghost"): quiet words, and a ground
+   under the pointer that says they can be pressed. */
 .text-button {
   border: none;
+  border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--color-text);
+  color: var(--color-text-muted);
   cursor: pointer;
   font-family: var(--font-body);
-  font-size: var(--type-xs);
+  font-size: var(--type-caption);
 }
-.text-button:hover {
-  color: var(--color-focus-ring);
+.text-button:not(:disabled):hover {
+  background: var(--color-neutral-soft);
+  color: var(--color-text);
+}
+.text-button:disabled {
+  color: var(--color-text-disabled);
+  cursor: default;
 }
 
 .clone-project-subtitle {
@@ -6159,8 +6167,9 @@ body.route-body {
 .gwt-hub__row .text-button {
   padding: var(--space-1) var(--space-2);
   border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-sm);
   background: var(--color-surface);
+  color: var(--color-text);
 }
 
 /* Mock v4: under the name, one quiet line that wraps as a whole. */
