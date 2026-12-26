@@ -10591,13 +10591,17 @@ function NewIssue({ store, onChange, onAdd, onOpenIssue, onAskPm, onClose }) {
   const { open, title, body, theme, queue, similar, themes, adding, error } = (0, import_useStoreSelector.useStoreSelector)(store, selectState);
   const dialog = (0, import_useFocusTrap.useFocusTrap)(open);
   const input = (0, import_react.useRef)(null);
+  const register = (0, import_react.useRef)(null);
   (0, import_react.useLayoutEffect)(() => {
     if (open) (0, import_focus.focusElement)(input.current);
   }, [open]);
   const add = (event) => {
     event.preventDefault();
     if (!title.trim()) (0, import_focus.focusElement)(input.current);
-    else if (!adding) onAdd();
+    else if (!adding) {
+      if (register.current === register.current.ownerDocument.activeElement) (0, import_focus.focusElement)(dialog.current);
+      onAdd();
+    }
   };
   const onKeyDown = (event) => {
     if (event.key !== "Escape") return;
@@ -10689,7 +10693,7 @@ function NewIssue({ store, onChange, onAdd, onOpenIssue, onAskPm, onClose }) {
             ] }),
             /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("footer", { className: "modal-footer", children: [
               /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", "data-action": "issue-new-cancel", onClick: onClose, children: COPY.cancel }),
-              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "submit", className: "wizard-button primary", "data-action": "issue-new-register", disabled: adding, children: adding ? COPY.adding : COPY.add })
+              /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { ref: register, type: "submit", className: "wizard-button primary", "data-action": "issue-new-register", disabled: adding, children: adding ? COPY.adding : COPY.add })
             ] })
           ]
         }

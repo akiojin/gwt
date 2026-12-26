@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     coordination::{BoardEntry, BoardEntryKind},
+    stuck_reason::{StuckKind, STUCK_KIND_LABELS},
     timestamp::UtcTimestamp,
 };
 
@@ -256,7 +257,8 @@ impl BoardEscalationStore {
 }
 
 /// The four things a PM needs before it can act on a stopped agent, in the
-/// order a reader wants them (Issue #3655 AC-1).
+/// order a reader wants them (Issue #3655 AC-1). A fifth line names what the
+/// work waits for (work-item-model-unification FR-015).
 ///
 /// Each section is matched by any of its aliases so a body may be written in
 /// Japanese or English; the label must open a line and be followed by a colon.
@@ -285,52 +287,73 @@ pub const ESCALATION_BODY_TEMPLATE: &str =
     "事象: <何が起きたか。拒否された operation とエラー文言をそのまま含める>\n\
 原因: <なぜ進めないのか（判明していれば根本原因、未判明ならそう書く）>\n\
 依頼: <PM に何をしてほしいか（fresh launch / 仕様裁定 / ツール修正 など）>\n\
-再開条件: <何が満たされれば作業を再開できるか>";
+再開条件: <何が満たされれば作業を再開できるか>\n\
+待ちの種類: <依存 / 判断 / 情報 / 環境 / 競合 / 外部 のどれか1つ>";
 
 /// Why a `blocked` body was refused.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum EscalationBodyError {
     #[error(
         "a blocked Board post must state {}; missing: {}.\n\nUse this shape:\n{ESCALATION_BODY_TEMPLATE}",
-        "事象 / 原因 / 依頼 / 再開条件",
+        "事象 / 原因 / 依頼 / 再開条件 / 待ちの種類",
         .missing.join(", ")
     )]
     MissingSections { missing: Vec<String> },
+    #[error(
+        "待ちの種類 (Waiting for) must be one of 依存 (dependency), 判断 (decision), 情報 (information), 環境 (environment), 競合 (conflict) or 外部 (external); got: {value}"
+    )]
+    UnknownStuckKind { value: String },
 }
 
-/// Check that a `blocked` post body carries all four required sections.
+/// Check that a `blocked` post body carries all four required sections and
+/// names one of the six kinds of waiting.
 ///
 /// Enforced at the posting surface rather than left to guidance: the whole
 /// point of this Issue is that an escalation which depends on an agent
 /// remembering to write it well does not reliably happen.
 pub fn validate_escalation_body(body: &str) -> Result<(), EscalationBodyError> {
-    let missing: Vec<String> = REQUIRED_ESCALATION_SECTIONS
+    let mut missing: Vec<String> = REQUIRED_ESCALATION_SECTIONS
         .iter()
-        .filter(|(_, aliases)| !body_has_section(body, aliases))
+        .filter(|(_, aliases)| labelled_values(body, aliases).next().is_none())
         .map(|(label, _)| (*label).to_string())
         .collect();
-    if missing.is_empty() {
-        return Ok(());
+    let kind_line = labelled_values(body, STUCK_KIND_LABELS).last();
+    if kind_line.is_none_or(str::is_empty) {
+        missing.push("待ちの種類 / Waiting for".to_string());
     }
-    Err(EscalationBodyError::MissingSections { missing })
+    if !missing.is_empty() {
+        return Err(EscalationBodyError::MissingSections { missing });
+    }
+    match (StuckKind::declared_in(body), kind_line) {
+        (None, Some(value)) => Err(EscalationBodyError::UnknownStuckKind {
+            value: value.to_string(),
+        }),
+        _ => Ok(()),
+    }
 }
 
-fn body_has_section(body: &str, aliases: &[&str]) -> bool {
-    body.lines().any(|line| {
+/// The text after each line label out of `aliases`, in order.
+pub(crate) fn labelled_values<'a>(
+    body: &'a str,
+    aliases: &'a [&'a str],
+) -> impl Iterator<Item = &'a str> {
+    body.lines().filter_map(move |line| {
         let line = line
             .trim()
             .trim_start_matches(['-', '*', '#', '>'])
             .trim_start()
             .trim_start_matches(['*', '_'])
             .trim_start();
-        let lowered = line.to_lowercase();
-        aliases.iter().any(|alias| {
-            let Some(rest) = lowered.strip_prefix(alias) else {
-                return false;
-            };
-            rest.trim_start()
+        aliases.iter().find_map(|alias| {
+            let label = line.get(..alias.len())?;
+            if !label.eq_ignore_ascii_case(alias) {
+                return None;
+            }
+            let value = line[alias.len()..]
+                .trim_start()
                 .trim_start_matches(['*', '_'])
-                .starts_with([':', '：'])
+                .strip_prefix([':', '：'])?;
+            Some(value.trim_start_matches(['*', '_']).trim())
         })
     })
 }
@@ -358,6 +381,15 @@ impl OperationRefusalKind {
             Self::Authority => "authority",
             Self::Permission => "permission",
             Self::Integrity => "integrity",
+        }
+    }
+
+    /// What the work waits for once this refusal stopped it.
+    fn stuck_kind(&self) -> StuckKind {
+        match self {
+            // Another Session holds what this one asked for.
+            Self::Authority => StuckKind::Conflict,
+            Self::Immutability | Self::Permission | Self::Integrity => StuckKind::Environment,
         }
     }
 
@@ -540,9 +572,11 @@ pub fn render_operation_refusal_body(
          原因: {cause}\n\
          依頼: {request}\n\
          再開条件: 上記が解消され、`{operation}` 相当の操作が通る状態になること。\n\
+         待ちの種類: {waits}\n\
          \n\
          この投稿は gwt が自動起票しました（Issue #3655 AC-2）。担当 agent は必要に応じて \
          事象・原因を補足してください。",
+        waits = kind.stuck_kind().japanese(),
     )
 }
 
@@ -573,11 +607,13 @@ pub fn render_structured_operation_refusal_body(
          入力・順序の修正では解消できないと、操作自身が宣言しています。\n\
          依頼: {request}\n\
          再開条件: 上記が解消され、`{operation}` 相当の操作が通る状態になること。\n\
+         待ちの種類: {waits}\n\
          \n\
          構造化拒否: reason_code=`{reason_code}`, cause=`{cause}`, recovery_action=`{recovery}`\n\
          \n\
          この投稿は gwt が自動起票しました（Issue #3655 AC-2 / Issue #3696）。担当 agent は \
          必要に応じて事象・原因を補足してください。",
+        waits = kind.stuck_kind().japanese(),
         kind = kind.as_str(),
         request = kind.request_hint(),
         recovery = recovery_action.unwrap_or("none"),
@@ -592,10 +628,22 @@ pub fn render_structured_operation_refusal_body(
 /// Board post the agent also has to remember. In the incident that motivated
 /// this Issue the agent had already worked out what it needed — a fresh launch
 /// — and the only thing that reached the Board was the routine ready notice.
-pub fn render_declared_block_body(reason: &str, missing_verification: Option<&str>) -> String {
-    let verification = missing_verification
+///
+/// `waits_for` is what the agent named. Without it the body waits for what it
+/// asks: a place to run the missing verification, or the PM's decision.
+pub fn render_declared_block_body(
+    reason: &str,
+    missing_verification: Option<&str>,
+    waits_for: Option<StuckKind>,
+) -> String {
+    let missing_verification = missing_verification
         .map(str::trim)
-        .filter(|value| !value.is_empty())
+        .filter(|value| !value.is_empty());
+    let waits_for = waits_for.unwrap_or(match missing_verification {
+        Some(_) => StuckKind::Environment,
+        None => StuckKind::Decision,
+    });
+    let verification = missing_verification
         .map(|value| format!("\n未実施の検証: {value}"))
         .unwrap_or_default();
     format!(
@@ -604,10 +652,12 @@ pub fn render_declared_block_body(reason: &str, missing_verification: Option<&st
          依頼: 上記の blocker を解消してください（fresh launch / 仕様裁定 / ツール修正 の\
          いずれかを判断してください）。\n\
          再開条件: blocker が解消され、この Issue の残作業を実行できる状態になること。\n\
+         待ちの種類: {waits_for}\n\
          \n\
          この投稿は gwt が自動起票しました（Issue #3655 AC-1）。担当 agent は判明している\
          調査結果を補足してください。",
         reason = reason.trim(),
+        waits_for = waits_for.japanese(),
     )
 }
 
@@ -979,7 +1029,8 @@ mod tests {
         let body = "事象: execution.reopen が immutable で拒否された\n\
                     原因: Completed ECR は不変で、この window では reopen できない\n\
                     依頼: fresh launch を手配してほしい\n\
-                    再開条件: 新しい pane が #2338 に紐づいて起動されること";
+                    再開条件: 新しい pane が #2338 に紐づいて起動されること\n\
+                    待ちの種類: 環境";
         assert!(validate_escalation_body(body).is_ok());
     }
 
@@ -988,7 +1039,8 @@ mod tests {
         let body = "Symptom: execution.reopen was refused as immutable\n\
                     Cause: the ECR is Completed and cannot be reopened here\n\
                     Request: schedule a fresh launch\n\
-                    Resume: a new pane is launched against #2338";
+                    Resume: a new pane is launched against #2338\n\
+                    Waiting for: environment";
         assert!(validate_escalation_body(body).is_ok());
     }
 
@@ -997,8 +1049,70 @@ mod tests {
         let body = "- **事象**: 拒否された\n\
                     * 原因: immutable\n\
                     # 依頼: fresh launch\n\
-                    > 再開条件: 新 pane";
+                    > 再開条件: 新 pane\n\
+                    - **待ちの種類**: 判断待ち";
         assert!(validate_escalation_body(body).is_ok());
+    }
+
+    /// work-item-model-unification FR-015: words alone do not say what the work
+    /// waits for, and neither does a kind outside the six.
+    #[test]
+    fn a_body_names_one_of_the_six_kinds_of_waiting() {
+        let body = |kind: &str| format!("事象: a\n原因: b\n依頼: c\n再開条件: d{kind}");
+        for missing in ["", "\n待ちの種類:"] {
+            let error = validate_escalation_body(&body(missing)).unwrap_err();
+            assert_eq!(
+                error,
+                EscalationBodyError::MissingSections {
+                    missing: vec!["待ちの種類 / Waiting for".to_string()]
+                }
+            );
+            assert!(error.to_string().contains("待ちの種類: <依存"), "{error}");
+        }
+        let error = validate_escalation_body(&body("\n待ちの種類: だれか")).unwrap_err();
+        assert!(error.to_string().contains("だれか"), "{error}");
+        for kind in StuckKind::ALL {
+            assert!(error.to_string().contains(kind.as_str()), "{error}");
+            validate_escalation_body(&body(&format!("\nWaiting for: {}", kind.as_str()))).unwrap();
+        }
+    }
+
+    #[test]
+    fn every_body_gwt_files_names_what_it_waits_for() {
+        for (kind, waits) in [
+            (OperationRefusalKind::Authority, StuckKind::Conflict),
+            (OperationRefusalKind::Immutability, StuckKind::Environment),
+            (OperationRefusalKind::Permission, StuckKind::Environment),
+            (OperationRefusalKind::Integrity, StuckKind::Environment),
+        ] {
+            for body in [
+                render_operation_refusal_body("pane.close", "refused\n待ちの種類: x", kind),
+                render_structured_operation_refusal_body(
+                    "execution.reopen",
+                    "refused",
+                    kind,
+                    "code",
+                    "cause",
+                    None,
+                ),
+            ] {
+                validate_escalation_body(&body).unwrap();
+                assert_eq!(StuckKind::declared_in(&body), Some(waits), "{body}");
+            }
+        }
+        for (verification, named, waits) in [
+            (None, None, StuckKind::Decision),
+            (Some("macOS build"), None, StuckKind::Environment),
+            (
+                Some("macOS build"),
+                Some(StuckKind::External),
+                StuckKind::External,
+            ),
+        ] {
+            let body = render_declared_block_body("stopped", verification, named);
+            validate_escalation_body(&body).unwrap();
+            assert_eq!(StuckKind::declared_in(&body), Some(waits), "{body}");
+        }
     }
 
     #[test]
@@ -1016,9 +1130,11 @@ mod tests {
 
     #[test]
     fn a_body_missing_only_the_resume_condition_names_only_that_section() {
-        let body = "事象: 拒否された\n原因: immutable\n依頼: fresh launch";
+        let body = "事象: 拒否された\n原因: immutable\n依頼: fresh launch\n待ちの種類: 判断";
         let error = validate_escalation_body(body).unwrap_err();
-        let EscalationBodyError::MissingSections { missing } = error;
+        let EscalationBodyError::MissingSections { missing } = error else {
+            panic!("{error}")
+        };
         assert_eq!(missing, vec!["再開条件 / Resume condition".to_string()]);
     }
 
@@ -1028,8 +1144,10 @@ mod tests {
         // A label has to open its own line. Everything crammed onto one line
         // reads as prose, and prose is what the PM could not act on.
         let error = validate_escalation_body(body).unwrap_err();
-        let EscalationBodyError::MissingSections { missing } = error;
-        assert_eq!(missing.len(), 4, "{missing:?}");
+        let EscalationBodyError::MissingSections { missing } = error else {
+            panic!("{error}")
+        };
+        assert_eq!(missing.len(), 5, "{missing:?}");
     }
 
     #[test]
@@ -1189,6 +1307,7 @@ mod tests {
         let body = render_declared_block_body(
             "Completed ECR のため、この window では残 AC を実装できない",
             Some("cargo test -p gwt --bin gwt"),
+            None,
         );
         validate_escalation_body(&body).expect("a declared block must satisfy AC-1");
         assert!(body.contains("execution.blocked"), "{body}");
@@ -1201,7 +1320,7 @@ mod tests {
 
     #[test]
     fn a_declared_block_without_missing_verification_omits_that_line() {
-        let body = render_declared_block_body("provider quota が枯渇した", None);
+        let body = render_declared_block_body("provider quota が枯渇した", None, None);
         validate_escalation_body(&body).expect("a declared block must satisfy AC-1");
         assert!(!body.contains("未実施の検証"), "{body}");
     }
