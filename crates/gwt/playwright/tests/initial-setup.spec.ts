@@ -333,7 +333,8 @@ test.describe("Agents and accounts of this computer", () => {
     await rows.nth(2).getByRole("button", { name: "Use Claude team@example.com earlier" }).click();
     await expect.poll(order).toEqual(["claude", "claude-2", "codex", "claude-3", "local:1"]);
     await expect.poll(() => rows.evaluateAll(items => items.some(item => item.getAnimations().length > 0))).toBe(false);
-    await rows.nth(0).evaluate(row => row.scrollIntoView({ block: "start" }));
+    // The press on the third row can have scrolled the first one away.
+    await rows.nth(0).evaluate(row => row.scrollIntoView({ block: "center" }));
     const handle = await rows.nth(0).locator(".gwt-account__grip").boundingBox();
     const below = await rows.nth(1).boundingBox();
     await page.mouse.move(handle!.x + handle!.width / 2, handle!.y + handle!.height / 2);

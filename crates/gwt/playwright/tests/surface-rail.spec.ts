@@ -159,7 +159,7 @@ test.describe("Surface rail", () => {
       node.textContent = "Needs attention: 2";
     });
     await page.locator("#op-strip-runtime-health-value").evaluate(node => {
-      node.textContent = "High · CPU 100% · Memory 5.0 GiB";
+      node.innerHTML = '<span>High</span><span class="op-status-strip__usage"> · CPU 100% · Memory 5.0 GiB</span>';
     });
     const counts = strip.locator("#op-strip-running, #op-strip-waiting, #op-strip-error");
     await counts.evaluateAll(nodes => nodes.forEach(node => { node.textContent = "12"; }));
