@@ -239,7 +239,7 @@ function openProjectView(state) {
 }
 
 const EMPTY = Object.freeze({
-  connected: false, step: "pick", source: "github", query: "", url: "", path: "", searching: false, results: null,
+  connected: false, step: "pick", source: "github", query: "", url: "", path: "", searching: false, searched: "", results: null,
   choosing: false, target: null, requestId: null, found: null, parent: "", taken: false, opening: false, progress: "", error: "", existingUrl: "",
   // This computer's accounts, the ones chosen for the project (null: the same
   // as this computer), and what was chosen before that.
@@ -285,7 +285,7 @@ export function createOpenProject({ document, send, events, definitions, chooseF
     submit: () => {
       const { source, query, url, path } = state.read();
       if (source === "github" && query.trim()) {
-        set({ searching: true, error: "", query: query.trim() });
+        set({ searching: true, searched: query.trim(), error: "", query: query.trim() });
         send({ kind: "github_repository_search", query: query.trim() });
       } else if (source === "url" && url.trim()) {
         const repository = repositoryOf(url);
@@ -336,11 +336,12 @@ export function createOpenProject({ document, send, events, definitions, chooseF
     const mine = event.request_id && event.request_id === current.requestId;
     const cloning = current.opening && !current.target.path;
     switch (event.kind) {
+      // The person may have typed on since, so an answer goes by what was sent.
       case "github_repository_search_results":
-        if (current.searching && event.query === current.query) set({ searching: false, results: event.repositories || [] });
+        if (current.searching && event.query === current.searched) set({ searching: false, results: event.repositories || [] });
         break;
       case "github_repository_search_error":
-        if (current.searching && event.query === current.query) set({ searching: false, error: event.message || "The search failed." });
+        if (current.searching && event.query === current.searched) set({ searching: false, error: event.message || "The search failed." });
         break;
       case "project_inspected":
         if (mine && current.pendingBase) {
