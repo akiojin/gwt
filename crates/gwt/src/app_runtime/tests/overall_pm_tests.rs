@@ -161,6 +161,55 @@ fn turning_it_on_opens_its_place_out_of_sight() {
     );
 }
 
+/// pm-conversation-home FR-065: Home says why it is not running, and the
+/// person starts it again without waiting for the pause a failed start leaves.
+#[test]
+fn home_says_why_it_did_not_start_and_starts_it_again() {
+    use gwt::pm_registry::{self, PmStartBlock, PmStartBlockKind};
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, _probe, _window) = owner_browser_input_fixture(temp.path());
+    let start = |request: u64, new: bool| serde_json::json!({"kind": "start_overall_pm", "request_id": request, "new_conversation": new});
+    let refused = hub(&mut runtime, start(1, false));
+    assert_eq!(refused[0]["kind"], "overall_pm_start");
+    assert!(refused[0]["error"].as_str().unwrap().contains("off"));
+
+    turn_on();
+    look(&mut runtime);
+    let root = runtime
+        .tabs
+        .iter()
+        .find(|tab| tab.is_overall_pm_home())
+        .unwrap()
+        .project_root
+        .clone();
+    let prefs = pm_registry::pm_prefs_path_for_repo_path(&root);
+    pm_registry::record_pm_start_block(
+        &prefs,
+        PmStartBlock::new(PmStartBlockKind::LaunchFailed, "claude ended at once"),
+    )
+    .unwrap();
+    let load = serde_json::json!({"kind": "load_home_conversation", "request_id": 2});
+    let shown = hub(&mut runtime, load.clone()).remove(0);
+    assert_eq!(shown["all"]["pm_hold"]["why"], "stopped");
+    assert_eq!(shown["all"]["pm_hold"]["block"]["kind"], "launch_failed");
+    assert_eq!(
+        shown["all"]["pm_hold"]["block"]["reason"],
+        "claude ended at once"
+    );
+
+    let _pm_gate = super::super::pm::test_gate::PmEnsureTestGuard::enable();
+    let started = hub(&mut runtime, start(3, false));
+    let answer = started
+        .iter()
+        .find(|event| event["kind"] == "overall_pm_start")
+        .unwrap();
+    assert_eq!(answer["request_id"], 3);
+    assert!(answer.get("error").is_none(), "{answer}");
+    let shown = hub(&mut runtime, load).remove(0);
+    assert_ne!(shown["all"]["pm_hold"]["why"], "stopped", "{shown}");
+}
+
 /// Its place is an ordinary repository that gwt made for itself. A project of
 /// that shape waits until its folders change, and nobody could agree to that
 /// here: the PM would never start.

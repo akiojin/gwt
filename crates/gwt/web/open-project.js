@@ -1,6 +1,7 @@
 import { AUTOMATIC_REPORTS_NOTE } from "./control-explanations.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, mountIsland } from "./react/islands.js";
+import { formatElapsed } from "./time-format.js";
 import { accountChoice } from "./project-execution-environments.js";
 
 // Opening a project for the first time (first-run-setup FR-024 to
@@ -21,9 +22,14 @@ const COPY = {
     sources: { github: "GitHub", folder: "This computer", url: "URL" },
     query: "Search GitHub repositories",
     queryHint: "owner/name, or words from it",
-    search: "Search",
+    search: "Search all of GitHub",
     searchingLabel: "Searching…",
     none: "No repository matches.",
+    own: "Yours, the last changed first",
+    ownNone: "None of yours matches. Search all of GitHub for others.",
+    listingLabel: "Reading your repositories…",
+    found: "On GitHub",
+    open: "Open", here: "On this computer",
     url: "Address of the GitHub repository",
     urlPlaceholder: "https://github.com/owner/name",
     path: "Folder",
@@ -70,6 +76,9 @@ const COPY = {
     autoLocal: "Not available: tasks need GitHub, and this project is only on this computer.",
     autoReadOnly: "Not available: you cannot write to this repository.",
     pause: " You can pause it from Projects at any time.",
+    autoOff: "It opens stopped. You can talk with the Project Manager, and no task starts until you press Start in Projects.",
+    autoRuns: "It goes on as before. You can pause it from Projects at any time.",
+    autoStopped: "It is stopped, and stays so until you press Start in Projects.",
     facts: "What gwt found",
     change: "Change",
     close: "Close",
@@ -192,9 +201,11 @@ function confirmView(state) {
     }] : []),
     {
       id: "auto", label: copy.rows.auto,
+      // A project gwt has a record of keeps how it was left.
+      ...(!local && !readOnly && state.runs == null && { turn: { on: !state.stopped, label: copy.rows.auto } }),
       value: local ? copy.autoLocal : readOnly ? copy.autoReadOnly
-        : (found.required_checks == null ? copy.autoUnknown : found.required_checks ? copy.autoChecked : copy.autoUnchecked) + copy.pause,
-      note: local || readOnly ? "" : AUTOMATIC_REPORTS_NOTE,
+        : state.runs != null ? (state.runs ? copy.autoRuns : copy.autoStopped) : state.stopped ? copy.autoOff : (found.required_checks == null ? copy.autoUnknown : found.required_checks ? copy.autoChecked : copy.autoUnchecked) + copy.pause,
+      note: local || readOnly || state.stopped || state.runs === false ? "" : AUTOMATIC_REPORTS_NOTE,
     },
     { id: "crew", label: copy.rows.crew, value: copy.crew },
   ];
@@ -216,6 +227,22 @@ function confirmView(state) {
   };
 }
 
+// The person's own repositories until a search asked for others.
+function repositoriesToChoose({ results, own, ownError, query }) {
+  const { open, here } = COPY.pick;
+  const row = result => ({
+    id: result.full_name, name: result.full_name,
+    mark: result.project_key ? (result.open ? open : here) : "",
+    detail: [result.description, result.visibility?.toLowerCase(), result.updated_at && `changed ${formatElapsed(result.updated_at)} ago`].filter(Boolean).join(" · "),
+  });
+  if (results) return { title: COPY.pick.found, rows: results.map(row), none: COPY.pick.none };
+  if (ownError) return { title: COPY.pick.own, rows: [], none: `Your repositories could not be read: ${ownError}` };
+  if (!own) return null;
+  const words = query.trim().toLowerCase().split(/\s+/);
+  const rows = own.filter(result => words.every(word => `${result.full_name} ${result.description ?? ""}`.toLowerCase().includes(word)));
+  return { title: COPY.pick.own, rows: rows.map(row), none: own.length ? COPY.pick.ownNone : COPY.pick.none };
+}
+
 function openProjectView(state) {
   return {
     heading: COPY.heading,
@@ -228,10 +255,8 @@ function openProjectView(state) {
       tabs: SOURCES.map(id => ({ id, label: COPY.pick.sources[id] })),
       value: { github: state.query, folder: state.path, url: state.url }[state.source],
       busy: state.searching, choosing: state.choosing,
-      results: state.results && state.results.map(result => ({
-        id: result.full_name, name: result.full_name,
-        detail: [result.description, result.visibility?.toLowerCase()].filter(Boolean).join(" · "),
-      })),
+      listing: state.ownAsked && !state.own && !state.ownError && !state.results,
+      results: repositoriesToChoose(state),
     },
     check: state.target ? { title: COPY.check.title(state.target.name), lead: COPY.check.lead, cancel: COPY.check.cancel } : null,
     confirm: state.step === "confirm" ? confirmView(state) : null,
@@ -240,6 +265,11 @@ function openProjectView(state) {
 
 const EMPTY = Object.freeze({
   connected: false, step: "pick", source: "github", query: "", url: "", path: "", searching: false, results: null,
+  // The person's own repositories, read once each time the screen opens.
+  own: null, ownAsked: false, ownError: "",
+  // Whether the project's tasks went on before (null: gwt has no record of
+  // it), and whether the person leaves a new one stopped.
+  runs: null, stopped: false,
   choosing: false, target: null, requestId: null, found: null, parent: "", taken: false, opening: false, progress: "", error: "", existingUrl: "",
   // This computer's accounts, the ones chosen for the project (null: the same
   // as this computer), and what was chosen before that.
@@ -250,7 +280,7 @@ const EMPTY = Object.freeze({
   environments: null, chosenBefore: false, accounts: null, accountsBefore: null, showAccounts: false,
 });
 
-export function createOpenProject({ document, send, events, definitions, chooseFolder, onOpened, projectUrl }) {
+export function createOpenProject({ document, send, events, definitions, chooseFolder, onOpened, onKnown, projectUrl }) {
   const state = createUiStateStore(EMPTY);
   const model = createUiStateStore(openProjectView(EMPTY));
   state.subscribe(current => current, current => model.update(() => openProjectView(current)));
@@ -261,7 +291,7 @@ export function createOpenProject({ document, send, events, definitions, chooseF
   function inspect(target) {
     const requestId = nextRequest();
     const same = state.read().target?.name === target.name;
-    set({ step: "check", target, requestId, found: null, error: "", existingUrl: "", opening: false, pendingBase: "", ...(!same && { accounts: null, accountsBefore: null, showAccounts: false, base: null }) });
+    set({ step: "check", target, requestId, found: null, error: "", existingUrl: "", opening: false, pendingBase: "", ...(!same && { accounts: null, accountsBefore: null, showAccounts: false, base: null, stopped: false }) });
     look(target, requestId, same ? state.read().base : null);
   }
   function look(target, requestId, base) {
@@ -280,8 +310,11 @@ export function createOpenProject({ document, send, events, definitions, chooseF
 
   const actions = {
     source: source => set({ source, error: "" }),
-    // Typing keeps the results of the last search until the next one.
-    type: text => set({ [{ github: "query", folder: "path", url: "url" }[state.read().source]]: text, error: "" }),
+    // With the person's own at hand, typing goes back to those.
+    type: text => {
+      const { source, own } = state.read();
+      set({ [{ github: "query", folder: "path", url: "url" }[source]]: text, error: "", ...(source === "github" && own && { results: null }) });
+    },
     submit: () => {
       const { source, query, url, path } = state.read();
       if (source === "github" && query.trim()) {
@@ -296,7 +329,14 @@ export function createOpenProject({ document, send, events, definitions, chooseF
       }
     },
     choose,
-    select: inspectRepository,
+    // One that is here already opens as it is.
+    select: name => {
+      const { results, own } = state.read();
+      const key = [...(results || []), ...(own || [])].find(result => result.full_name === name)?.project_key;
+      if (key) onKnown(key);
+      else inspectRepository(name);
+    },
+    turnAuto: on => set({ stopped: !on }),
     back: () => set({ step: "pick", target: null, requestId: null, found: null, error: "", existingUrl: "", opening: false, pendingBase: "", base: null }),
     again: () => inspect(state.read().target),
     // Its checks and instructions can differ, so gwt looks again before Start.
@@ -313,7 +353,7 @@ export function createOpenProject({ document, send, events, definitions, chooseF
     useAccounts: accounts => state.update(current => ({ ...current, accounts, accountsBefore: current.accounts || current.accountsBefore })),
     start: () => {
       const { target, parent, found, base, keep, githubName } = state.read();
-      const chosen = { ...chosenAccounts(state.read()), ...(base && { base_branch: base }) };
+      const chosen = { ...chosenAccounts(state.read()), ...(base && { base_branch: base }), ...(state.read().stopped && { stopped: true }) };
       if (!model.read().confirm?.canStart) return;
       const requestId = nextRequest();
       set({ opening: true, progress: "", error: "", existingUrl: "", requestId });
@@ -337,10 +377,12 @@ export function createOpenProject({ document, send, events, definitions, chooseF
     const cloning = current.opening && !current.target.path;
     switch (event.kind) {
       case "github_repository_search_results":
-        if (current.searching && event.query === current.query) set({ searching: false, results: event.repositories || [] });
+        if (!event.query) set({ own: event.repositories || [], ownError: "" });
+        else if (current.searching && event.query === current.query) set({ searching: false, results: event.repositories || [] });
         break;
       case "github_repository_search_error":
-        if (current.searching && event.query === current.query) set({ searching: false, error: event.message || "The search failed." });
+        if (!event.query) set({ ownError: event.message || "GitHub gave no answer." });
+        else if (current.searching && event.query === current.query) set({ searching: false, error: event.message || "The search failed." });
         break;
       case "project_inspected":
         if (mine && current.pendingBase) {
@@ -354,7 +396,7 @@ export function createOpenProject({ document, send, events, definitions, chooseF
           break;
         }
         if (!mine || current.step !== "check") break;
-        if (event.inspection) set({ step: "confirm", keep: "github", githubName: nameForGithub(current.target.name), found: event.inspection, chosenBefore: Boolean(event.environments_chosen),
+        if (event.inspection) set({ step: "confirm", keep: "github", githubName: nameForGithub(current.target.name), found: event.inspection, chosenBefore: Boolean(event.environments_chosen), runs: event.runs ?? null,
           parent: current.parent || event.clone_parent || "",
           // Known only for the place gwt proposed.
           taken: Boolean(event.clone_exists) && (!current.parent || current.parent === event.clone_parent),
@@ -388,8 +430,24 @@ export function createOpenProject({ document, send, events, definitions, chooseF
     onOpened(event, { changesLayout: found?.folder?.shape === "checkout" });
   }
 
+  // The list is read when it is about to be looked at, never before.
+  let shown = false;
+  function listOwn() {
+    const { connected, source, step, ownAsked } = state.read();
+    if (!shown || !connected || ownAsked || source !== "github" || step !== "pick") return;
+    if (send({ kind: "github_repository_search", query: "" }) !== "unavailable") set({ ownAsked: true, ownError: "" });
+  }
+  state.subscribe(({ connected, source, step }) => `${connected} ${source} ${step}`, listOwn);
+
   return {
     element,
+    setShown(next) {
+      if (next === shown) return;
+      shown = next;
+      // What changed on GitHub meanwhile shows on the next visit.
+      if (shown) set({ ownAsked: false });
+      listOwn();
+    },
     // The system's own dialog is closed; `path` is what was chosen, if any.
     folderChosen(path) {
       const { step } = state.read();
@@ -406,7 +464,7 @@ export function createOpenProject({ document, send, events, definitions, chooseF
     // A reply to a request in flight does not come after a lost connection.
     connectionLost() {
       const { step } = state.read();
-      set({ connected: false, searching: false, choosing: false, opening: false, pendingBase: "", ...(step === "check" && { step: "pick", target: null }) });
+      set({ connected: false, searching: false, ownAsked: Boolean(state.read().own), choosing: false, opening: false, pendingBase: "", ...(step === "check" && { step: "pick", target: null }) });
     },
   };
 }

@@ -69,6 +69,57 @@ fn every_project_shows_how_its_pm_is_and_why_one_did_not_start() {
     assert_eq!(rows[1]["next_step"], block.required_operation);
 }
 
+/// project-list-screen FR-011: gwt's own screens open with no project.
+#[test]
+fn a_page_without_a_project_reads_what_gwt_settings_show() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, recorded) = sample_runtime_with_events(temp.path(), Vec::new(), None);
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let mut ask = |event: serde_json::Value| {
+        recorded.lock().unwrap().clear();
+        let event = serde_json::from_value(event).expect("frontend event");
+        runtime.handle_frontend_event_in_scope("home".into(), event, &ClientScope::Hub);
+        let waiting: Vec<_> = tasks.lock().unwrap().drain(..).collect();
+        for task in waiting {
+            task();
+        }
+        let recorded = recorded.lock().unwrap();
+        let reply = recorded.iter().find_map(|event| match event {
+            UserEvent::Dispatch(events) => events.first(),
+            _ => None,
+        });
+        serde_json::to_value(&reply.expect("one answer").event).unwrap()
+    };
+    let overview = ask(serde_json::json!({"kind": "load_pm_overview", "request_id": 1}));
+    assert_eq!(overview["projects"], serde_json::json!([]));
+    let added = ask(
+        serde_json::json!({"kind": "standing_instructions", "request_id": 2,
+        "action": "add", "scope": "every_project", "text": "Answer in short lines"}),
+    );
+    assert!(added.get("error").is_none(), "{added}");
+    assert_eq!(
+        added["lists"][0]["items"][0]["text"],
+        "Answer in short lines"
+    );
+    let refused = ask(
+        serde_json::json!({"kind": "standing_instructions", "request_id": 3,
+        "action": "add", "scope": "project", "text": "Only here"}),
+    );
+    assert!(
+        refused["error"].is_string(),
+        "there is no project: {refused}"
+    );
+    let report = ask(serde_json::json!({"kind": "bug_report", "request_id": 4,
+        "action": "preview", "draft": {"text": "Home stays empty"}}));
+    assert_eq!(report["result"], "preview", "{report}");
+    assert!(report["text"]["body"]
+        .as_str()
+        .unwrap()
+        .contains("Home stays empty"));
+}
+
 #[test]
 fn an_instruction_is_added_for_one_or_every_project_and_withdrawn() {
     let temp = tempdir().unwrap();

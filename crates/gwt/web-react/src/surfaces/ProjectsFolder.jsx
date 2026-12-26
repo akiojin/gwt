@@ -29,6 +29,7 @@ function Editor({ view, actions }) {
         <button type="button" className="wizard-button" data-projects-folder-choose disabled={view.busy} onClick={actions.choose}>{view.choose}</button>
       </div>
       {view.error ? <p className="gwt-folder__error" role="alert">{view.error}</p> : null}
+      {view.draftNote ? <p className="gwt-folder__note" role="status" data-projects-folder-look>{view.draftNote}</p> : null}
       <Inside view={view} />
       <div className="gwt-folder__end">
         <button type="button" className="wizard-button" data-projects-folder-cancel onClick={actions.cancel}>{view.cancel}</button>

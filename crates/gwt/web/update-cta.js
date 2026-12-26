@@ -103,6 +103,10 @@ export function createUpdateCtaController({
   // Called when the backend staged, put off or discarded a release, so an
   // open updates screen can read the staged release again.
   onStagedChange = () => {},
+  // False where the page marks an update in another place.
+  showNotice = true,
+  // Shows gwt's own log. Without one, the file opens where gwt runs.
+  showLog = null,
   // The task in one window of any open project, as the navigation lists it.
   findTask = () => null,
   // Opens what an update waits for.
@@ -391,6 +395,7 @@ export function createUpdateCtaController({
   }
 
   function paintCta(props) {
+    if (!showNotice) return null;
     const shell = ensureUpdateShell(ctaMountParent());
     if (shell !== ctaShell) {
       ctaIsland?.unmount();
@@ -791,6 +796,7 @@ export function createUpdateCtaController({
   }
 
   function openUpdateLog(logPath) {
+    if (showLog) return showLog();
     send({ kind: "open_update_log", ...(logPath ? { log_path: logPath } : {}) });
   }
 
@@ -798,7 +804,7 @@ export function createUpdateCtaController({
     restartPreview = null;
     paintModal({
       state: "failed", stage, reason: reason || message, logPath: log_path,
-      onOpenLog: () => openUpdateLog(log_path),
+      onOpenLog: () => { if (showLog) onCloseFailed(); openUpdateLog(log_path); },
       onRetry: onRetryFailed, onClose: onCloseFailed,
     });
   }

@@ -732,7 +732,11 @@ impl AppRuntime {
                     Self::record_pm_start_block(
                         &project_root,
                         pm_registry::PmStartBlockKind::RegistrationReview,
-                        format!("{error} Choose the conversation again in Settings, under PM."),
+                        if gwt::overall_pm::is_home(&project_root) {
+                            error.to_string()
+                        } else {
+                            format!("{error} Choose the conversation again in Settings, under PM.")
+                        },
                     );
                     return Vec::new();
                 }
@@ -1734,7 +1738,7 @@ impl AppRuntime {
         })
     }
 
-    fn restart_pm(
+    pub(super) fn restart_pm(
         &mut self,
         context: &super::ProjectContext,
         new_conversation: bool,

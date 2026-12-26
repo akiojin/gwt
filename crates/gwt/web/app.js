@@ -100,8 +100,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       import { createProjectAutonomyControl, projectAutonomyOperation } from "/project-autonomy.js";
       import { createPhoneConnection } from "/phone-connection.js";
       import { createGithubApps } from "/github-apps.js";
+      import { createNoticeStack } from "/toast-host.js";
       import { createGithubSignIn } from "/github-sign-in.js";
-      import { createToastStack } from "/toast-host.js";
       import { readImage } from "/project-picture.js";
       import { createProjectPageMetadata, projectAgentSummary } from "/project-page-metadata.js";
       import { chooseFiles, focusTerminal, focusWhenShown, focusWithoutScroll, mountIsland, moveTerminal, placeIslandContainer, setPageIcon, writeTerminal } from "/react/islands.js";
@@ -265,6 +265,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             .map(surface => [surface, () => surface === "issues" ? openTasks() : openSurface(surface)])),
           settings: () => openSettingsScreen("machine"),
           "project-settings": () => openSettingsScreen("project"),
+          "pm-settings": () => openToolSettings("pm"),
           team: () => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "team" } })),
           specs: () => { projectSpecs.forgetIssue(); openSurface("specs"); },
           history: () => openSurface("agents"),
@@ -1088,6 +1089,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         setVersionState,
         openReleaseNotes: (version) => releaseNotesWindow.open(version || null),
         onStagedChange: () => releaseNotesWindow.refreshStaged(),
+        showLog: () => openMachineLog(),
         findTask: windowId => appChrome.taskInWindow(windowId),
         openTask: task => openWaitingTask(task),
       });
@@ -3837,6 +3839,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         renderLogs,
         resyncLogs,
         focusLogMessage,
+        openMachineLog,
         appendLiveLogEntry,
         jumpToUnreadLogs,
         mountLogsWindow,
@@ -4055,9 +4058,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         else alertsToasts.dismiss(id);
       }
 
-      function sendProjectAutonomy(running, force_stop, automatic) {
+      function sendProjectAutonomy(running, force_stop, automatic, now) {
         alertsToasts.dismiss("project-start-refused");
-        return send({ kind: "set_project_autonomy", running, ...(force_stop && { force_stop }), ...(automatic && { automatic }) });
+        return send({ kind: "set_project_autonomy", running, ...(force_stop && { force_stop }), ...(automatic && { automatic }), ...(now && { now }) });
       }
 
       // What the project stop/start of this page's own screens works on.
@@ -4203,21 +4206,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // completion / attention / board mention). The pure controllers still
       // own firing/dedup/gating; these only render. CSS lives in app.css
       // (.toast-alerts*), so no styleText is injected here.
-      const alertsToasts = createToastStack({
-        document,
-        className: "toast-alerts",
-        ariaRole: "status",
-        ariaLive: "polite",
-        ariaLabel: "Agent notifications",
-        newestOnTop: true,
-        animateDismiss: true,
-        // The oldest card leaves first; the history keeps every notice.
-        maxRetained: 5,
-        levels: ["neutral", "info", "warn", "error", "done"],
-        defaultLevel: "neutral",
-      });
-      const operatorNoticeStack = document.getElementById("operator-notice-stack");
-      alertsToasts.mount(operatorNoticeStack || document.body);
+      const alertsToasts = createNoticeStack(document, document.getElementById("operator-notice-stack") || document.body);
       createNoticeCards({
         list: noticeList, includes: isNoticeHere, dismiss: alertsToasts.dismiss,
         show: (card, notice) => {
@@ -4437,7 +4426,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       const teamSettings = createTeamSettings({ send, replies: teamReplyModel, inProject: () => Boolean(socketProjectKey), openTask: issue => openTask({ issue }) });
       teamReplyModel.subscribe(reply => reply, reply => { if (reply && (reply.repository || !reply.error)) appChrome.setSharing(sharingMark(reply)); });
       const pmOverviewReplyModel = createUiStateStore(null);
-      const pmOverview = createPmOverview({ send, replies: pmOverviewReplyModel, projectKey: routeProjectKey,
+      const overallPmStartModel = createUiStateStore(null);
+      const pmOverview = createPmOverview({ send, replies: pmOverviewReplyModel, starts: overallPmStartModel, projectKey: routeProjectKey,
         changes: listener => sideListEvents.subscribe(event => event, listener),
         open: {
           home: () => window.location.assign(HUB_URL_PATH),
@@ -4482,6 +4472,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       } = createSettingsSurface({
         confirm: confirmSheet.ask,
         onOpenTools: toolActions.tools,
+        onOpenLogs: () => openMachineLog(),
         send,
         focusWindowLocally,
         activeProjectTab,
@@ -5085,6 +5076,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           case "containers":
             containersReplyModel.update(() => event);
             break;
+          case "overall_pm_start":
+            overallPmStartModel.update(() => event);
+            break;
           case "standing_instructions":
             standingReplyModel.update(() => event);
             break;
@@ -5428,6 +5422,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           case "project_pictures":
             applyProjectPictures(event);
             break;
+          case "projects_folder_look": projectsFolder.looked(event); break;
           case "machine_settings":
             // The folder's own row says what became of it.
             applyMachineSettings(projectsFolder.receive(event) ? { ...event, error: undefined } : event);
@@ -5747,7 +5742,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // SPEC #7007: the Branches screen reads the repository each time it opens
       // and after a cleanup, never on a timer.
       const repositoryScreen = createRepositoryScreen({
-        document, send, repliesModel: repositoryRepliesModel,
+        document, send, repliesModel: repositoryRepliesModel, side: appChrome.side,
         onOpenIssue: number => runIssueWindowHeaderAction("open-issue", { linked_issue_number: number }),
         onOpenWindow: requestWindowFrame,
         onStart: branch => startByHand.open({ branch }),

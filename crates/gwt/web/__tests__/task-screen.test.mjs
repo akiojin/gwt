@@ -188,6 +188,9 @@ test("the question a task waits with is answered under its conversation", () => 
   undone({ ok: true });
   notes({ question });
   assert.ok(box(), "the question waits again");
+  // FR-016: what was answered stays where it was said.
+  notes({ answers: [{ id: "d1", question: "Which tab comes first?", answer: "1. Issue", by: "user", at: "2026-12-26T01:00:00Z" }] });
+  assert.match(at.host.querySelector('[data-item="answer"] [data-given="d1"]').textContent, /Which tab comes first\?Your answer: Issue/);
   at.close();
 });
 

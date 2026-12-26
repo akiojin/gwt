@@ -1860,6 +1860,27 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   cursor: pointer;
 }
 
+.app-head__pm {
+  flex: none;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-pill);
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+
+.app-head__pm:hover {
+  border-color: var(--color-border-strong);
+}
+
+/* Without room for the words, a PM at work leaves its place to the entries. */
+@media (max-width: 1099px) {
+  .app-head__pm:has(> :is([data-state="active"], [data-state="launching"])) {
+    display: none;
+  }
+}
+
 .app-head__sharing:hover {
   color: var(--color-text-strong);
 }
@@ -1919,6 +1940,7 @@ button.need-head:hover { background: var(--color-surface-elevated); }
     outline-offset: -2px;
   }
 
+  .app-head__pm,
   .app-head__sharing {
     min-height: 44px;
   }
@@ -5851,7 +5873,9 @@ button.workspace-board-ref:focus-visible {
   font-size: var(--type-sm);
   overflow-wrap: anywhere;
 }
-.workspace-state-notice span { flex: 1; min-width: 0; }
+.workspace-state-notice > div { flex: 1; min-width: 0; }
+.workspace-state-notice p { margin: 0; }
+.workspace-state-notice summary { width: fit-content; color: var(--color-link); cursor: pointer; }
 .workspace-state-notice button {
   flex-shrink: 0;
   padding: var(--space-1) var(--space-3);
@@ -5864,7 +5888,7 @@ button.workspace-board-ref:focus-visible {
 }
 .workspace-state-notice button:focus-visible { outline: 2px solid var(--color-focus-ring); }
 @media (max-width: 600px) {
-  .workspace-state-notice span {
+  .workspace-state-notice > div {
     max-height: 25vh;
     max-height: min(25vh, 4lh);
     overflow-y: auto;

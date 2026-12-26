@@ -12185,15 +12185,25 @@ impl AppRuntime {
 
     /// GitHub and the receipts are read off the event loop (SPEC
     /// bug-report-sheet); every request gets exactly one answer.
+    /// The way back to a page of this project, or to one that shows none.
+    pub(crate) fn proxy_for(&self, context: Option<&ProjectContext>) -> AppEventProxy {
+        context.map_or_else(
+            || self.proxy.clone(),
+            |context| self.proxy.for_project(context.clone()),
+        )
+    }
+
     fn spawn_bug_report(
         &self,
-        context: &ProjectContext,
+        context: Option<&ProjectContext>,
         client_id: ClientId,
         request_id: u64,
         request: gwt::cli::user_report::BugReportRequest,
     ) -> Vec<OutboundEvent> {
-        let proxy = self.proxy.for_project(context.clone());
-        let project_root = context.project_root.clone();
+        let proxy = self.proxy_for(context);
+        let project_root = context.map_or_else(gwt_core::paths::gwt_home, |context| {
+            context.project_root.clone()
+        });
         let worker_client = client_id.clone();
         let Err(error) = self.blocking_tasks.try_spawn(move || {
             let reply = gwt::cli::user_report::answer(&project_root, request);
@@ -12470,6 +12480,7 @@ impl AppRuntime {
                 running,
                 automatic,
                 force_stop,
+                now,
             } => {
                 let Some(context) = self
                     .project_contexts()
@@ -12478,9 +12489,17 @@ impl AppRuntime {
                 else {
                     return Vec::new();
                 };
-                self.set_project_autonomy_events(
-                    &context, client_id, running, automatic, force_stop,
-                )
+                let mut events = self.set_project_autonomy_events(
+                    &context,
+                    client_id.clone(),
+                    running,
+                    automatic,
+                    force_stop,
+                );
+                if now && !running {
+                    events.extend(self.stop_all_tasks_events(&context, client_id));
+                }
+                events
             }
             FrontendEvent::RefreshOrphanDaemons => self.start_orphan_observation(client_id, None),
             FrontendEvent::LoadHomeConversation {
@@ -12507,6 +12526,10 @@ impl AppRuntime {
                 request_id,
             } => self.home_message_events(client_id, message_id, None, request_id),
             FrontendEvent::LoadToday { request_id } => self.today_events(client_id, request_id),
+            FrontendEvent::StartOverallPm {
+                request_id,
+                new_conversation,
+            } => self.start_overall_pm_events(client_id, request_id, new_conversation),
             FrontendEvent::HomePmSend {
                 project_key,
                 text,
@@ -12637,6 +12660,7 @@ impl AppRuntime {
                 parent_path,
                 accounts,
                 base_branch,
+                stopped,
             } => self.clone_project_start_events(
                 &client_id,
                 &url,
@@ -12644,6 +12668,7 @@ impl AppRuntime {
                 project_tabs::OpeningChoices {
                     accounts,
                     base_branch,
+                    stopped,
                 },
             ),
             FrontendEvent::ReopenRecentProject {
@@ -12651,12 +12676,14 @@ impl AppRuntime {
                 request_id,
                 accounts,
                 base_branch,
+                stopped,
             } => self.open_project_path_with_request_events(
                 PathBuf::from(path),
                 request_id,
                 project_tabs::OpeningChoices {
                     accounts,
                     base_branch,
+                    stopped,
                 },
             ),
             FrontendEvent::CheckForUpdates => self.check_for_updates_events(),
@@ -12779,15 +12806,25 @@ impl AppRuntime {
                     self.update_settings_event(None),
                 )]
             }
-            FrontendEvent::BugReport { request_id, .. } => vec![OutboundEvent::reply(
-                client_id,
-                BackendEvent::BugReport {
-                    request_id,
-                    reply: gwt::cli::user_report::BugReportReply::Failed {
-                        reason: "Open a project to report a gwt bug.".into(),
-                    },
-                },
-            )],
+            // Without a project, the reports are kept beside gwt's own data.
+            FrontendEvent::BugReport {
+                request_id,
+                request,
+            } => self.spawn_bug_report(None, client_id, request_id, request),
+            FrontendEvent::OpenReleaseNotes { id, focus_version } => {
+                self.release_notes_events(client_id, id, focus_version)
+            }
+            FrontendEvent::LoadPmOverview { request_id } => {
+                self.pm_overview_events(client_id, request_id)
+            }
+            FrontendEvent::StandingInstructions {
+                request_id,
+                request,
+            } => self.standing_instructions_events(None, client_id, request_id, request),
+            FrontendEvent::NativeNotificationPermission { ask } => {
+                self.native_notification_permission_events(None, &client_id, ask);
+                Vec::new()
+            }
             FrontendEvent::GetHookDoctor { request_id, .. }
             | FrontendEvent::UpdateUserHooks { request_id, .. } => vec![OutboundEvent::reply(
                 client_id,
@@ -12850,6 +12887,9 @@ impl AppRuntime {
                 request,
             } => self.developer_mode_events(client_id, request_id, request),
             FrontendEvent::GetMachineSettings => self.machine_settings_events(client_id, None),
+            FrontendEvent::LookAtProjectsFolder { folder } => {
+                self.projects_folder_look_events(client_id, folder)
+            }
             FrontendEvent::UpdateMachineSettings { change } => {
                 self.machine_settings_events(client_id, Some(change))
             }
@@ -13077,10 +13117,14 @@ impl AppRuntime {
             FrontendEvent::LoadPmOverview { request_id } => {
                 self.pm_overview_events(client_id, request_id)
             }
+            FrontendEvent::StartOverallPm {
+                request_id,
+                new_conversation,
+            } => self.start_overall_pm_events(client_id, request_id, new_conversation),
             FrontendEvent::StandingInstructions {
                 request_id,
                 request,
-            } => self.standing_instructions_events(context, client_id, request_id, request),
+            } => self.standing_instructions_events(Some(context), client_id, request_id, request),
             // Issue #7731: so does the first-run setup.
             FrontendEvent::GetFirstRunSetup { .. }
             | FrontendEvent::SaveFirstRunSetup { .. }
@@ -13158,7 +13202,7 @@ impl AppRuntime {
                 Vec::new()
             }
             FrontendEvent::NativeNotificationPermission { ask } => {
-                self.native_notification_permission_events(context, &client_id, ask);
+                self.native_notification_permission_events(Some(context), &client_id, ask);
                 Vec::new()
             }
             FrontendEvent::FrontendReady => {
@@ -13376,6 +13420,7 @@ impl AppRuntime {
                 parent_path,
                 accounts,
                 base_branch,
+                stopped,
             } => self.clone_project_start_events(
                 &client_id,
                 &url,
@@ -13383,6 +13428,7 @@ impl AppRuntime {
                 project_tabs::OpeningChoices {
                     accounts,
                     base_branch,
+                    stopped,
                 },
             ),
             FrontendEvent::ReopenRecentProject {
@@ -13390,12 +13436,14 @@ impl AppRuntime {
                 request_id,
                 accounts,
                 base_branch,
+                stopped,
             } => self.open_project_path_with_request_events(
                 PathBuf::from(path),
                 request_id,
                 project_tabs::OpeningChoices {
                     accounts,
                     base_branch,
+                    stopped,
                 },
             ),
             FrontendEvent::PreviewCloseProject { .. }
@@ -14098,6 +14146,7 @@ impl AppRuntime {
                 running,
                 automatic,
                 force_stop,
+                now,
             } => {
                 if project_key
                     .as_deref()
@@ -14106,7 +14155,17 @@ impl AppRuntime {
                     tracing::warn!(project_key = %context.project_key, "rejected project stop/start for another project");
                     return Vec::new();
                 }
-                self.set_project_autonomy_events(context, client_id, running, automatic, force_stop)
+                let mut events = self.set_project_autonomy_events(
+                    context,
+                    client_id.clone(),
+                    running,
+                    automatic,
+                    force_stop,
+                );
+                if now && !running {
+                    events.extend(self.stop_all_tasks_events(context, client_id));
+                }
+                events
             }
             FrontendEvent::SetSchedulerAutonomousMode { enabled } => {
                 let publication = self.publish_project_scheduler_control(
@@ -14546,7 +14605,7 @@ impl AppRuntime {
             FrontendEvent::BugReport {
                 request_id,
                 request,
-            } => self.spawn_bug_report(context, client_id, request_id, request),
+            } => self.spawn_bug_report(Some(context), client_id, request_id, request),
             FrontendEvent::UpdateUserHooks { request_id, change } => {
                 self.spawn_hook_doctor(context, client_id, request_id, false, Some(change))
             }
@@ -14618,6 +14677,9 @@ impl AppRuntime {
                 request,
             } => self.developer_mode_events(client_id, request_id, request),
             FrontendEvent::GetMachineSettings => self.machine_settings_events(client_id, None),
+            FrontendEvent::LookAtProjectsFolder { folder } => {
+                self.projects_folder_look_events(client_id, folder)
+            }
             FrontendEvent::UpdateMachineSettings { change } => {
                 self.machine_settings_events(client_id, Some(change))
             }
@@ -15504,6 +15566,8 @@ impl AppRuntime {
                     path: project.path.display().to_string(),
                     title: project.title.clone(),
                     kind: project.kind,
+                    opened_at: project.opened_at.clone(),
+                    folder_gone: self.recent_folder_is_gone(&project.path),
                     project_key: self
                         .recent_project_key(&project.path)
                         .map(ToString::to_string),
@@ -15565,6 +15629,8 @@ impl AppRuntime {
                     path: project.path.display().to_string(),
                     title: project.title.clone(),
                     kind: project.kind,
+                    opened_at: None,
+                    folder_gone: false,
                     project_key: None,
                 })
                 .collect(),

@@ -1142,6 +1142,20 @@ test("phase19: failed-state [Open log] sends open_update_log with the log_path",
   ]);
 });
 
+// installer-and-update FR-065 with logs-window FR-010.
+test("a page with Logs shows gwt's own log instead of opening a file elsewhere", () => {
+  const fixture = createFixture();
+  let shown = 0;
+  const controller = createUpdateCtaController({ ...fixture.options, showLog: () => { shown += 1; } });
+  controller.showAvailable("9.26.0");
+  fixture.document.getElementById("update-cta").click();
+  controller.handleUpdateApplyError({ stage: "Replace binary", reason: "EPERM", log_path: "/logs/update.log" });
+  fixture.document.querySelector("[data-update-modal-open-log]").click();
+  assert.equal(shown, 1);
+  assert.ok(!fixture.document.querySelector("[data-update-modal-open-log]"), "the log is not behind the dialog");
+  assert.equal(fixture.sent.some(message => message.kind === "open_update_log"), false);
+});
+
 test("phase19: failed-state [Close] closes modal and returns CTA to available", () => {
   const fixture = createFixture();
   const controller = createUpdateCtaController(fixture.options);

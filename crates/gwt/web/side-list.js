@@ -82,6 +82,7 @@ function projectRow(project, waiting, current, icon, errors) {
       : project.error ? ["error", "A task has an error"]
         : project.running ? ["running", `${plural(project.running, "task")} running`] : ["", ""];
   return {
+    pm: project.pm_error && project.pm === "stopped" ? "error" : project.pm ?? null,
     key: project.project_key, name, icon, wideIcon: letters(icon).length > 1, picture: project.picture ?? null, ownIcon: Boolean(project.mark || project.picture),
     url: `${projectUrlPath(project.project_key)}?view=chat`,
     // What keeps the project itself from working, and its tasks with an error,
