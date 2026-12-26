@@ -2247,6 +2247,50 @@ mod tests {
         launch(gwt_agent::AgentId::Codex).expect_err("Codex needs these hooks itself");
     }
 
+    /// hook-registration-ownership AC-020 (FR-036): `AGENTS.md` belongs to the
+    /// project, also where an earlier gwt left its block in it.
+    #[test]
+    fn no_registration_or_repair_changes_a_byte_of_agents_md() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let _codex = ScopedEnvOverride::set("CODEX_HOME", temp.path().join("codex-home"));
+        let worktree = temp.path().join("repo");
+        std::fs::create_dir_all(&worktree).unwrap();
+        repoint_git(&worktree, &["init", "--quiet"]);
+        let instructions = worktree.join("AGENTS.md");
+        let bytes = b"# Rules\r\n\n<!-- BEGIN gwt managed skills -->\n- gwt-old\n\
+            <!-- END gwt managed skills -->\n\xff and no last line ending";
+        std::fs::write(&instructions, bytes).unwrap();
+        let unchanged = |step: &str| {
+            assert_eq!(std::fs::read(&instructions).unwrap(), bytes, "{step}");
+        };
+
+        for step in ["registration", "registration again"] {
+            for agent in [
+                gwt_agent::AgentId::ClaudeCode,
+                gwt_agent::AgentId::Codex,
+                gwt_agent::AgentId::Copilot,
+            ] {
+                super::refresh_managed_gwt_assets_for_agent(&worktree, &agent).unwrap();
+                unchanged(&format!("{step} for {agent:?}"));
+            }
+            super::refresh_managed_gwt_assets_for_worktree(&worktree).unwrap();
+            unchanged(&format!("{step} for every tool"));
+        }
+
+        let hooks = [".claude/settings.local.json", ".codex/hooks.json"];
+        for relative in hooks {
+            std::fs::remove_file(worktree.join(relative)).unwrap();
+        }
+        super::regenerate_existing_managed_hook_configs(&worktree).unwrap();
+        for relative in hooks {
+            assert!(worktree.join(relative).is_file(), "{relative} is repaired");
+        }
+        unchanged("repair");
+        super::refresh_existing_managed_gwt_assets_for_worktree(&worktree).unwrap();
+        unchanged("refresh of what is there");
+    }
+
     #[test]
     fn pm_runtime_isolates_project_configuration_and_keeps_project_data_readable() {
         let temp = tempfile::tempdir().unwrap();

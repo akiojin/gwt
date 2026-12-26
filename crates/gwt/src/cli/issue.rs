@@ -15479,6 +15479,36 @@ mod tests {
         );
     }
 
+    /// issue-auto-improve-monitor AC-123 (FR-174): the label is an optimization,
+    /// so GitHub refusing it does not keep an Issue out of the queue.
+    #[test]
+    fn queue_push_takes_an_issue_whose_queue_label_could_not_be_added() {
+        let tmp = TempDir::new().expect("tempdir");
+        let _home = ScopedGwtHome::set(tmp.path().join("home"));
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).expect("repo dir");
+        let mut env = crate::cli::TestEnv::new(repo.clone());
+        queue_push_issue(&mut env, 4803, None);
+        env.client.set_labels(IssueNumber(4803), &[]).unwrap();
+        env.client
+            .fail_next_issue_patch(ApiError::Network("down".into()));
+
+        let (code, payload) = run_queue_push(&mut env, vec![4803], false);
+
+        assert_eq!(code, 0, "{payload}");
+        assert_eq!(payload["refused"], serde_json::json!([]));
+        assert_eq!(queued_numbers(&repo), vec![4803]);
+        assert!(
+            fetched(&env, 4803).labels.is_empty(),
+            "the label really was refused"
+        );
+        // The claim, not the label, says who has the Issue.
+        let claims = gwt_github::issue_auto_claim::extract_claim_comments(
+            &env.client.comments(IssueNumber(4803)),
+        );
+        assert_eq!(claims.len(), 1, "{claims:?}");
+    }
+
     /// Issue #4819 AC-5: the queue claim carries a lease, so an expired one is
     /// not a refusal. This is the asymmetry that made
     /// `launch_now` admit an Issue `queue.push` kept declining.

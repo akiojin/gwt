@@ -349,6 +349,76 @@ fn add_agent_owner_creates_a_second_session_for_the_same_tool_and_worktree() {
     owner_fixture_block_on(owner.shutdown());
 }
 
+/// core/execution-gate-removal AC-002, AC-008: a missing Work item never
+/// refuses a launch, with or without an earlier execution record of the Issue.
+#[test]
+fn an_issue_without_a_work_item_starts_with_and_without_an_execution_record() {
+    use gwt::cli::execution_state::{self, ExecutionControlStatus, ExecutionOwnerKind};
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let root = temp.path().join("repo");
+    pane_control_tests::control_init_repo(&root);
+    seed_owner_fixture_roster(&root, 8);
+    configure_owner_fixture_tools(&root, &["pane-contract-fixture"]);
+    let recorded = pane_control_tests::control_launch_config(&root, 42);
+    let unrecorded = pane_control_tests::control_launch_config(&root, 43);
+    let worktree = recorded.working_dir.clone().unwrap();
+    execution_state::materialize_at_launch(
+        &worktree,
+        ExecutionOwnerKind::Issue,
+        42,
+        "earlier-session",
+        "gwt-execute",
+        false,
+    )
+    .unwrap();
+    assert!(matches!(
+        execution_state::settle(
+            &worktree,
+            "earlier-session",
+            execution_state::ExecutionSettlement::Blocked {
+                reason: "the earlier agent stopped".into(),
+                missing_verification: None,
+            },
+        )
+        .unwrap(),
+        execution_state::SettleResult::Settled(_)
+    ));
+    let owner = owner_fixture_block_on(
+        gwt::project_runtime::test_support::ProjectOwnerHarness::start(&root),
+    )
+    .unwrap();
+    assert_eq!(
+        execution_state::load(&worktree).unwrap().unwrap().status,
+        ExecutionControlStatus::Blocked
+    );
+    assert!(
+        execution_state::load(unrecorded.working_dir.as_deref().unwrap())
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        gwt_core::workspace_projection::load_workspace_work_items(&root)
+            .unwrap()
+            .is_none_or(|works| works.work_items.is_empty()),
+        "neither Issue has a Work item"
+    );
+
+    for (name, issue, config) in [("recorded", 42, recorded), ("unrecorded", 43, unrecorded)] {
+        // Fails here with the refusal when the launch is not accepted.
+        let live = pane_control_tests::control_owner_launch(&owner, name, config);
+        assert!(live.pty.try_wait().unwrap().is_none(), "#{issue} runs");
+        assert_eq!(
+            live.session.as_ref().unwrap().linked_issue_number,
+            Some(issue)
+        );
+    }
+    owner_fixture_block_on(owner.shutdown());
+}
+
 #[test]
 fn manual_launch_live_local_holder_requires_typed_decision_before_materialization() {
     let temp = tempdir().expect("tempdir");

@@ -45,6 +45,82 @@ fn app_runtime_issue_launch_wizard_seeds_issue_workspace_context() {
     assert_eq!(context.title.as_deref(), Some("Fix Launch Agent trace"));
 }
 
+/// core/scheduler AC-039: finding out which tools can take an Issue hands none
+/// of them the Issue's words. No plan or limit of these accounts is known here.
+#[cfg(unix)]
+#[test]
+fn checking_which_tools_can_take_an_issue_sends_none_of_its_text() {
+    const TITLE: &str = "Rotate the payroll keys";
+    const BODY: &str = "The old keys leaked in March";
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).expect("create repo");
+    init_repo(&repo);
+    Cache::new(issue_cache_root(&repo))
+        .write_snapshot(&sample_issue_snapshot(
+            3096,
+            TITLE,
+            &["bug"],
+            BODY,
+            "2026-06-20T00:00:00Z",
+        ))
+        .expect("write issue cache");
+    seed_owner_fixture_roster(&repo, 2);
+    configure_owner_fixture_tools(&repo, &["claude", "codex"]);
+    gwt::execution_environments::mutate(|store| {
+        for tool in ["claude", "codex"] {
+            store.register_account(tool);
+        }
+        Ok(())
+    })
+    .expect("sign in to two tools");
+
+    // Every tool writes down what it is given, as arguments and as input.
+    let bin = temp.path().join("bin");
+    fs::create_dir_all(&bin).expect("create bin");
+    let sent = temp.path().join("sent.log");
+    for descriptor in gwt_agent::builtin_agent_descriptors() {
+        gwt_core::test_support::write_executable_script(
+            &bin.join(descriptor.command),
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' \"${{0##*/}} $*\" >> '{0}'\ncat >> '{0}'\nprintf '1.2.3\\n'\n",
+                sent.display()
+            ),
+        )
+        .expect("write recording tool");
+    }
+    let _path = prepend_tool_parent_to_path(&bin.join("claude"));
+    let _no_custom = ScopedEnvOverride::set(gwt_agent::DISABLE_GLOBAL_CUSTOM_AGENTS_ENV, "1");
+
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    runtime.launch_wizard_cache.refresh_agent_options();
+    runtime
+        .open_launch_wizard_for_branch(
+            "tab-1",
+            &repo,
+            "work/issue-3096",
+            Some(3096),
+            Some(LinkedIssueKind::Issue),
+        )
+        .expect("open the Issue's launch");
+    let prefs = gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&repo))
+        .expect("scheduler settings");
+    assert!(!prefs.tools_for_issue(3096).is_empty());
+
+    let sent = fs::read_to_string(&sent).expect("the tools were asked");
+    for tool in ["claude --version", "codex --version"] {
+        assert!(sent.lines().any(|line| line == tool), "{tool}: {sent}");
+    }
+    for text in [TITLE, BODY, "3096"] {
+        assert!(!sent.contains(text), "a check sent \"{text}\": {sent}");
+    }
+}
+
 // #3426: the unified Issue surface preset collapses to LinkedIssueKind::Issue,
 // so the wizard must re-canonicalize the kind from the cached SPEC header
 // before seeding the Work owner context.
@@ -1245,6 +1321,100 @@ fn launch_complete_workers_preserve_other_launches_when_finishing_out_of_order()
         }
         owner.shutdown().await;
     });
+}
+
+/// core/session-start AC-004: of three sessions that start together, the one
+/// that fails does not stop the other two.
+#[test]
+fn a_session_that_fails_to_start_leaves_the_two_beside_it_to_start() {
+    use gwt::project_runtime::events::OwnerCommand;
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let root = temp.path().join("repo");
+    pane_control_tests::control_init_repo(&root);
+    seed_owner_fixture_roster(&root, 8);
+    configure_owner_fixture_tools(&root, &["pane-contract-fixture"]);
+    let [first, second, mut failing] =
+        [41, 42, 43].map(|issue| pane_control_tests::control_launch_config(&root, issue));
+    // A file where the prompt's directory belongs fails this worktree only.
+    failing.pending_initial_prompt = Some("Start this task".into());
+    let blocked = failing
+        .working_dir
+        .as_deref()
+        .expect("worktree")
+        .join(".gwt/tmp");
+    fs::create_dir_all(blocked.parent().expect("parent")).expect("create .gwt");
+    fs::write(&blocked, b"not a directory").expect("block the prompt directory");
+
+    let owner = owner_fixture_block_on(
+        gwt::project_runtime::test_support::ProjectOwnerHarness::start(&root),
+    )
+    .expect("project owner");
+    configure_owner_fixture_start_gate(&owner);
+    let launch_command = |name: &str, config: gwt_agent::LaunchConfig| {
+        let id = owner.pane_id(name);
+        OwnerCommand::LaunchAgent {
+            tab_id: id.split_once("::").expect("project pane").0.into(),
+            id,
+            operation_id: format!("{name}-operation"),
+            config: Box::new(config),
+            metadata: Box::default(),
+            cols: 80,
+            rows: 24,
+        }
+    };
+    let executor = tokio::runtime::Runtime::new().expect("fixture executor");
+    executor.block_on(async {
+        let mut starting = Vec::new();
+        for (name, config) in [("first", first), ("second", second)] {
+            let checkpoint = owner
+                .pause_next_agent_launch()
+                .await
+                .expect("launch checkpoint");
+            let command = launch_command(name, config);
+            let client = owner.client();
+            let launch = tokio::spawn(async move { client.command(command).await });
+            // test-hygiene: allow-wall-clock-deadline hang guard for the actual owner preparation checkpoint; the checkpoint establishes ordering
+            let prepared = tokio::time::timeout(Duration::from_secs(30), checkpoint.wait())
+                .await
+                .expect("the launch reaches its checkpoint");
+            starting.push((checkpoint, launch, prepared));
+        }
+
+        let failed = owner.command(launch_command("failing", failing)).await;
+        assert!(
+            format!("{failed:?}").contains("create initial prompt directory"),
+            "the third start must fail by itself: {failed:?}"
+        );
+
+        for (checkpoint, launch, prepared) in starting {
+            checkpoint.release();
+            let receipt = launch
+                .await
+                .expect("launch task")
+                .expect("a start beside the failed one still completes");
+            assert_eq!(
+                receipt["session_id"].as_str(),
+                prepared.session_id.as_deref()
+            );
+            let live = owner
+                .probe(&prepared.id, prepared.incarnation)
+                .await
+                .expect("the started session is still there");
+            assert!(live.pty.try_wait().expect("child state").is_none());
+            owner
+                .command(OwnerCommand::Close {
+                    id: prepared.id,
+                    incarnation: prepared.incarnation,
+                })
+                .await
+                .expect("exact child cleanup");
+        }
+    });
+    executor.block_on(owner.shutdown());
 }
 
 #[test]
