@@ -14691,10 +14691,12 @@ function ReleaseAction({ version, currentVersion, blocked, apply, confirm }) {
     }
   );
 }
-const FOR_USERS = ["features", "bug fixes", "performance", "revert"];
+const FOR_USERS = ["security", "upgrade notes", "features", "bug fixes", "performance", "revert"];
+const FOR_BUILDERS = /* @__PURE__ */ new Set(["documentation", "refactor", "styling", "testing", "ci", "build", "miscellaneous tasks", "merge", "version"]);
 function byReader({ sections }) {
-  const rank = (section) => FOR_USERS.indexOf(String(section.heading || "").trim().toLowerCase());
-  const users = sections.filter((section) => !section.heading || rank(section) >= 0).sort((left, right) => rank(left) - rank(right));
+  const kind = (section) => String(section.heading || "").trim().toLowerCase();
+  const rank = (section) => !section.heading ? -1 : FOR_USERS.includes(kind(section)) ? FOR_USERS.indexOf(kind(section)) : FOR_USERS.length;
+  const users = sections.filter((section) => !FOR_BUILDERS.has(kind(section))).sort((left, right) => rank(left) - rank(right));
   return { users, builders: sections.filter((section) => !users.includes(section)) };
 }
 function Section({ section }) {

@@ -536,7 +536,7 @@ test("Issue #5321 responsive summary and on-demand preview", async ({ page }, in
   const failure = root.locator('[data-action="monitor-diagnostics"]');
   for (const [extra, text, failed] of [
     [{ enabled: false, state: "disabled", active_count: 0 }, "Off", false],
-    [{ enabled: true, state: "idle", active_count: 0, max_active_agents: 2, queue_len: 0 }, "Idle · 0 queued · 0 of 2 active", false],
+    [{ enabled: true, state: "idle", active_count: 0, max_active_agents: 2, queue_len: 0 }, "Idle · 2 queued · 0 of 2 active", false], // the tasks in line on this computer count too
     [{ enabled: true, state: "active", active_count: 1, max_active_agents: 2, queue_len: 2 }, "Running · 2 queued · 1 of 2 active", false],
     [{ enabled: true, state: "active", active_count: 2, max_active_agents: 2, queue_len: 2 }, "Running · 2 queued · 2 of 2 active", false],
     [{ enabled: true, state: "error", active_count: 0, last_error: "Fixture current failure" }, "Error · 2 queued · 0 of 2 active", true],

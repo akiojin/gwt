@@ -290,13 +290,16 @@ function ReleaseAction({ version, currentVersion, blocked, apply, confirm }) {
   );
 }
 
-// The kinds a person who uses gwt can notice, in this order. The rest (tests,
-// documents, refactoring) is for the people who build it, and is folded.
-const FOR_USERS = ["features", "bug fixes", "performance", "revert"];
+// What a person who uses gwt can notice comes first, in this order. The kinds
+// of work on gwt itself are folded. A kind that is on neither list may matter
+// to anyone, so it stays in view.
+const FOR_USERS = ["security", "upgrade notes", "features", "bug fixes", "performance", "revert"];
+const FOR_BUILDERS = new Set(["documentation", "refactor", "styling", "testing", "ci", "build", "miscellaneous tasks", "merge", "version"]);
 function byReader({ sections }) {
-  const rank = section => FOR_USERS.indexOf(String(section.heading || "").trim().toLowerCase());
-  // Text without a heading is a note written for everyone.
-  const users = sections.filter(section => !section.heading || rank(section) >= 0).sort((left, right) => rank(left) - rank(right));
+  const kind = section => String(section.heading || "").trim().toLowerCase();
+  // Text without a heading is a note written for everyone, and stands on top.
+  const rank = section => !section.heading ? -1 : FOR_USERS.includes(kind(section)) ? FOR_USERS.indexOf(kind(section)) : FOR_USERS.length;
+  const users = sections.filter(section => !FOR_BUILDERS.has(kind(section))).sort((left, right) => rank(left) - rank(right));
   return { users, builders: sections.filter(section => !users.includes(section)) };
 }
 
