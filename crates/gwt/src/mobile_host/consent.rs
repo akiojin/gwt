@@ -35,7 +35,7 @@ fn prompt(request: &Request) -> String {
         .split_at_checked(3)
         .unwrap_or((&request.check_code, ""));
     format!(
-        "Does your phone show this number now?\n\n{first} {last}\n\nPhone: \u{201c}{}\u{201d}\n\nThe phone will see one project\u{2019}s terminals and can type into them. If you did not ask for this, choose Cancel.",
+        "Does your phone show this number now?\n\n{first} {last}\n\nPhone: \u{201c}{}\u{201d}\n\nThe phone will see one project\u{2019}s terminals, tasks and talk with the PM. It can type into the terminals, write to the PM and answer questions. If you did not ask for this, choose Cancel.",
         request.name
     )
 }

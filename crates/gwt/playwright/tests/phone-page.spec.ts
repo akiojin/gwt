@@ -1,0 +1,105 @@
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { expect, test } from "@playwright/test";
+
+const ORIGIN = "https://phone.test";
+// The runner copies the tests to a folder that holds none of the phone's page.
+const CRATE = path.join(process.env.GWT_PLAYWRIGHT_CHECKOUT_ROOT ?? path.resolve(__dirname, "../../../.."), "crates/gwt");
+const TYPES: Record<string, string> = { ".css": "text/css", ".js": "text/javascript", ".html": "text/html" };
+
+const VIEW = {
+  pm: { state: "limit", until: "2026-12-26T10:30:00Z" },
+  problem: null,
+  messages: [
+    { id: "1", pm: false, text: "Put the settings on one page, and tell me when it is ready to look at.", at: "2026-12-26T07:58:00Z" },
+    { id: "2", pm: true, text: "I split it into two tasks: the page itself, and moving the saved values. The first one is running now.\n\nThe second starts once the first is merged.", at: "2026-12-26T07:59:00Z" },
+    { id: "3", pm: false, text: "Good. See https://example.com/a-very-long-address-without-any-place-to-break-it/and-more-of-it-after-that", at: "2026-12-26T08:50:00Z" },
+    { id: "4", pm: true, text: "One question about the name of the page waits for you.", at: "2026-12-26T08:52:00Z" },
+  ],
+  questions: [
+    {
+      id: "name", question: "Which name should the settings page have?", why: "Both names fit. People asked for “Preferences” twice.", issue: 412,
+      at: "2026-12-26T08:52:00Z", later: false, on_computer: false,
+      options: [
+        { label: "Settings", effect: "Nothing else changes", recommended: true },
+        { label: "Preferences", effect: "The menu and the guide change too", recommended: false },
+      ],
+    },
+    { id: "empty", question: "What should the empty list say?", why: "", issue: 415, at: "2026-12-26T08:10:00Z", later: true, on_computer: false, options: [] },
+    {
+      id: "updates", question: "Turn on automatic updates?", why: "The PM asked gwt to change a setting.", issue: null,
+      at: "2026-12-25T06:00:00Z", later: false, on_computer: true, options: [{ label: "Yes", effect: "", recommended: false }],
+    },
+  ],
+  tasks: [
+    { issue: 412, title: "Put the settings on one page", state: "waiting", window: "w1" },
+    { issue: 415, title: "Say what to do when a list is empty", state: "running", window: "w2" },
+    { issue: 398, title: "Keep the saved values when the page moves to another place", state: "error", window: "w3" },
+    { issue: 377, title: "Write the guide", state: "idle", window: null },
+    { issue: null, title: "Codex", state: "stopped", window: "w4" },
+  ],
+};
+
+// mobile-remote-access FR-034, AC-032: what a connected phone shows of its
+// project. The link to the PC has tests of its own.
+test("the phone's project page fits a phone", async ({ page }, info) => {
+  await page.route(`${ORIGIN}/**`, async route => {
+    const name = new URL(route.request().url()).pathname.slice(1) || "index.html";
+    const file = path.join(CRATE, name === "vendor/tokens.css" ? "web/styles/tokens.css" : `web-mobile/${name}`);
+    const body = await readFile(file, "utf8").catch(() => null);
+    if (body === null) return route.fulfill({ status: 404 });
+    // Without its script the page would ask for a computer to connect to.
+    return route.fulfill({
+      contentType: TYPES[path.extname(name)] ?? "text/plain",
+      body: name === "index.html" ? body.replace(/<script type="module".*<\/script>/, "") : body,
+    });
+  });
+  await page.setViewportSize({ width: 390, height: 780 });
+  await page.goto(`${ORIGIN}/`);
+  await page.evaluate(async view => {
+    document.documentElement.dataset.theme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    const module = "/project.js";
+    const { ProjectScreen, keptWords } = await import(module);
+    const element = (name: string, props = {}, ...children: Node[]) => {
+      const node = Object.assign(document.createElement(name), props);
+      node.append(...children);
+      return node;
+    };
+    const asked: object[] = [];
+    const ask = async (what: object) => void asked.push(what);
+    const screen = new ProjectScreen(element, { ask, kept: keptWords(), now: () => new Date("2026-12-26T09:00:00Z") });
+    document.getElementById("page")!.replaceChildren(screen.node);
+    screen.receive(view);
+    Object.assign(window, { asked });
+  }, VIEW);
+
+  const tabs = page.getByRole("navigation", { name: "Screens" });
+  const shoot = async (name: string) => {
+    for (const [width, height] of [[390, 780], [360, 640], [320, 568]]) {
+      await page.setViewportSize({ width, height });
+      await expect(tabs).toBeInViewport({ ratio: 1 });
+      const wide = await page.locator("body").evaluate(body =>
+        [...body.querySelectorAll("*")].filter(node => node.getBoundingClientRect().right > innerWidth + 1).map(node => node.className || node.tagName));
+      expect(wide, `${name} stays inside ${width}px`).toEqual([]);
+      // The list scrolls inside the page; the page itself does not.
+      expect(await page.evaluate(() => document.documentElement.scrollHeight - innerHeight), `${name} has one scrollbar at ${width}px`).toBeLessThanOrEqual(0);
+      const shot = info.outputPath(`phone-${name}-${width}.png`);
+      await page.screenshot({ path: shot });
+      await info.attach(`phone-${name}-${width}`, { path: shot, contentType: "image/png" });
+    }
+  };
+
+  await expect(page.getByText("The PM has reached its usage limit until")).toBeVisible();
+  await shoot("pm");
+
+  await tabs.getByRole("button", { name: "Needs you" }).click();
+  await expect(tabs.getByRole("button", { name: "Needs you" })).toContainText("2");
+  await expect(page.getByText("Answer this one on your computer.")).toBeAttached();
+  await shoot("questions");
+  await page.getByRole("button", { name: "Settings" }).click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { asked: object[] }).asked)).toEqual([{ ask: "choose", question: "name", option: 0 }]);
+
+  await tabs.getByRole("button", { name: "Tasks" }).click();
+  await expect(page.getByText("Problem · #398")).toBeVisible();
+  await shoot("tasks");
+});

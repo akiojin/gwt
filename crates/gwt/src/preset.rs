@@ -106,8 +106,8 @@ impl WindowPreset {
             Self::Logs => "Logs",
             // SPEC-3671 FR-014: the three Knowledge-surface faces must be
             // tellable apart from an open window's title.
-            Self::Issue => "Issues",
-            Self::Scheduler => "Issues",
+            Self::Issue => "Tasks",
+            Self::Scheduler => "Tasks",
             Self::Spec => "SPEC",
             // SPEC-3671 FR-015: the surface lists Works (launches).
             Self::Work => "Work",
@@ -199,6 +199,12 @@ impl WindowPreset {
     /// Legacy Issues hosts remain readable until workspace load migrates them.
     pub fn hosts_issue_preview(self) -> bool {
         matches!(self, Self::Issue | Self::Scheduler)
+    }
+
+    /// One project shows one of these at a time: asking for it again opens the
+    /// one that is there. Every session has a window of its own.
+    pub fn is_singleton_surface(self) -> bool {
+        !self.is_agent_terminal() && self != Self::Shell
     }
 
     pub fn is_agent_terminal(self) -> bool {
@@ -504,7 +510,7 @@ mod tests {
         assert!(WindowPreset::ALL.contains(&WindowPreset::Issue));
         assert!(!WindowPreset::ALL.contains(&WindowPreset::Scheduler));
         // SPEC-3671 FR-014 / FR-015: each face is identifiable from its title.
-        assert_eq!(WindowPreset::Issue.title(), "Issues");
+        assert_eq!(WindowPreset::Issue.title(), "Tasks");
         for preset in [
             WindowPreset::Issue,
             WindowPreset::Scheduler,
@@ -518,7 +524,7 @@ mod tests {
             WindowPreset::Settings.canonical_surface_preset(),
             WindowPreset::Settings
         );
-        assert_eq!(WindowPreset::Scheduler.title(), "Issues");
+        assert_eq!(WindowPreset::Scheduler.title(), "Tasks");
         assert_eq!(WindowPreset::Spec.title(), "SPEC");
         assert_eq!(WindowPreset::AgentKanban.title(), "Agent Kanban");
         assert_eq!(WindowPreset::Work.title(), "Work");
@@ -578,7 +584,7 @@ mod tests {
         assert_eq!(
             error,
             PresetResolveError::NotLaunchable {
-                preset: "Issues".to_string()
+                preset: "Tasks".to_string()
             }
         );
 

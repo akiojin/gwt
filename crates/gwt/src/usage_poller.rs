@@ -6,6 +6,7 @@
 //! [`BackendEvent::ProviderUsage`].
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -27,11 +28,40 @@ use gwt::BackendEvent;
 /// rather than an `EventLoopProxy` keeps this module free of the event enum.
 pub type AccountsObserver = Arc<dyn Fn(Vec<ProviderUsage>) + Send + Sync>;
 
+/// Wakes the poller before its next tick.
+#[derive(Default)]
+pub struct UsageRefresh {
+    wake: Notify,
+    /// A person asked, or changed what is read.
+    reread: AtomicBool,
+}
+
+impl UsageRefresh {
+    /// Read everything again, without the pause between two reads of an
+    /// account.
+    pub fn reread(&self) {
+        self.reread.store(true, Ordering::Release);
+        self.wake.notify_one();
+    }
+
+    /// A window opened and shows nothing yet. What is known is enough, so the
+    /// pause holds however often windows open or connect again.
+    pub fn show(&self) {
+        self.wake.notify_one();
+    }
+
+    /// Whether everything is to be read again.
+    async fn asked(&self) -> bool {
+        self.wake.notified().await;
+        self.reread.swap(false, Ordering::AcqRel)
+    }
+}
+
 /// Spawn the usage poller onto the shared tokio runtime.
 pub fn spawn_usage_poller(
     runtime: &tokio::runtime::Runtime,
     clients: ClientHub,
-    refresh: Arc<Notify>,
+    refresh: Arc<UsageRefresh>,
     project_roots: Arc<RwLock<Vec<PathBuf>>>,
     observe_accounts: AccountsObserver,
 ) {
@@ -81,7 +111,7 @@ impl Source {
 
 async fn run(
     clients: ClientHub,
-    refresh: Arc<Notify>,
+    refresh: Arc<UsageRefresh>,
     project_roots: Arc<RwLock<Vec<PathBuf>>>,
     observe_accounts: AccountsObserver,
 ) {
@@ -99,11 +129,11 @@ async fn run(
     let mut ticker = interval(Duration::from_secs(TICK_SECS));
     ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
-        // A refresh request immediately rereads local authentication and usage. Claude
-        // automatic HTTP requests retain the 180s cadence floor.
+        // What a person asks for is read at once. Every other read keeps the
+        // 180s between two Claude requests.
         let forced = tokio::select! {
             _ = ticker.tick() => false,
-            _ = refresh.notified() => true,
+            reread = refresh.asked() => reread,
         };
         // FR-007: do nothing (no network, no credential access) when the GUI
         // is closed.
@@ -132,6 +162,9 @@ async fn run(
             observe_accounts(monitored);
         }
         clients.dispatch(usage_events(&snapshot, clients.browser_scopes(), &roots));
+        if let Some(message) = gwt::daily_tokens::due(&snapshot.consumption) {
+            clients.dispatch(vec![OutboundEvent::global_update_notice("info", message)]);
+        }
     }
 }
 
@@ -249,7 +282,7 @@ mod tests {
 
     #[test]
     fn issue8115_disconnected_autonomous_project_skips_usage_ticks_and_refreshes() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::atomic::AtomicUsize;
 
         let temp = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
@@ -289,7 +322,7 @@ mod tests {
             .build()
             .unwrap();
         runtime.block_on(async {
-            let refresh = Arc::new(Notify::new());
+            let refresh = Arc::new(UsageRefresh::default());
             let poller = run(
                 clients,
                 refresh.clone(),
@@ -303,13 +336,26 @@ mod tests {
                 _ = &mut poller => panic!("poller terminated"),
                 _ = async {
                     tokio::time::sleep(Duration::from_secs(TICK_SECS + 1)).await;
-                    refresh.notify_one();
+                    refresh.reread();
                     tokio::task::yield_now().await;
                 } => {}
             }
         });
         drop(runtime);
         assert_eq!(workers.load(Ordering::SeqCst), 0);
+    }
+
+    /// FR-006: only a person skips the pause between two Claude requests.
+    #[tokio::test]
+    async fn a_window_that_opens_does_not_ask_for_a_new_read() {
+        let refresh = UsageRefresh::default();
+        refresh.show();
+        assert!(!refresh.asked().await);
+        refresh.reread();
+        refresh.show();
+        assert!(refresh.asked().await);
+        refresh.show();
+        assert!(!refresh.asked().await);
     }
 
     /// Issue #9051: the lanes cost nothing until they are chosen, and nothing
@@ -330,7 +376,7 @@ mod tests {
             runtime.block_on(async {
                 let poller = run(
                     ClientHub::default(),
-                    Arc::new(Notify::new()),
+                    Arc::new(UsageRefresh::default()),
                     Arc::new(RwLock::new(vec![temp.path().join("project")])),
                     Arc::new(|_| {}),
                 );

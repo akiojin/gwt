@@ -5,6 +5,13 @@ export function focusElement(element) {
   element?.focus();
 }
 
+// A field whose text goes on being written.
+export function focusAtEnd(field) {
+  if (!field) return;
+  field.focus();
+  field.setSelectionRange?.(field.value.length, field.value.length);
+}
+
 export function focusFirstEnabledButton(element) {
   if (!element) return;
   const button = [...element.querySelectorAll("button")].find(candidate => !candidate.disabled);

@@ -60,6 +60,8 @@ test("a repository is searched, looked into, copied and opened", () => {
   answer(found, { clone_parent: "/home/dev/Workspace" });
   assert.match(find('[data-open-row="base"]').textContent, /main/);
   assert.match(find('[data-open-row="place"]').textContent, /\/home\/dev\/Workspace\/library-desk/);
+  // bug-report-sheet FR-014: automatic work also publishes gwt's own reports.
+  assert.match(find('[data-open-row="auto"]').textContent, /merged after the Project Manager confirms them.*reports about problems in gwt itself are sent .* without asking you\. Anyone can read them/);
   assert.match(open().textContent, /2 issues by people who cannot write to the repository/);
   press("[data-open-start]");
   assert.deepEqual(last("clone_project_start"), { kind: "clone_project_start", url: "https://github.com/example/library-desk", parent_path: "/home/dev/Workspace" });
@@ -91,6 +93,7 @@ test("a repository without write access opens for talking only", () => {
   answer({ ...found, repository: "example/tide-clock", can_write: false }, { clone_parent: "/w" });
   assert.match(open().textContent, /can be opened to talk about it/);
   assert.match(find('[data-open-row="auto"]').textContent, /Not available/);
+  assert.doesNotMatch(open().textContent, /reports about problems/, "nothing is sent where nothing runs by itself");
   assert.equal(find("[data-open-start]").disabled, false);
 });
 
@@ -201,6 +204,26 @@ test("the accounts a project uses are chosen before it opens", () => {
   assert.equal(start(), undefined);
   mode(1);
   assert.deepEqual(start(), ["codex"], "the earlier choice comes back");
+});
+
+test("a project does not open on other accounts when the chosen ones are gone", () => {
+  const { find, type, answer, socket, press } = fixture("?view=open&from=folder");
+  const deliver = view => socket.deliver({ kind: "execution_environments", view });
+  deliver(computer);
+  type("/home/dev/client-work");
+  answer(found);
+  press('[data-open-row="accounts"] button');
+  const row = () => find('[data-open-row="accounts"]');
+  row().querySelectorAll('input[type="radio"]')[1].click();
+  for (const id of ["claude", "claude-2"]) row().querySelector(`label[data-account="${id}"] input`).click();
+  // The one that was chosen is deleted, and one or more others stay.
+  for (const accounts of [computer.accounts.slice(0, 2), computer.accounts.slice(0, 1)]) {
+    deliver({ ...computer, accounts, environments: computer.environments.slice(0, 1) });
+    assert.equal(find("[data-open-start]").disabled, true);
+    assert.match(find("[data-open-warning]").textContent, /accounts you chose for this project are gone/);
+  }
+  row().querySelectorAll('input[type="radio"]')[0].click();
+  assert.equal(find("[data-open-start]").disabled, false);
 });
 
 test("nothing is asked with a single account, or for a project that chose before", () => {
