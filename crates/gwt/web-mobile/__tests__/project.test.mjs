@@ -1,0 +1,192 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { parseHTML } from "linkedom";
+import { Asks, ProjectScreen, keptWords, pmNote, timeLabel } from "../project.js";
+
+const NOW = new Date(2026, 11, 26, 18, 0);
+const at = (hour, day = 26) => new Date(2026, 11, day, hour, 5).toISOString();
+const question = (change = {}) => ({
+  id: "q1",
+  question: "Which name?",
+  why: "It is clearer.",
+  issue: 19,
+  at: at(9),
+  options: [
+    { label: "Keep", effect: "nothing changes", recommended: false },
+    { label: "Rename", effect: "", recommended: true },
+  ],
+  later: false,
+  on_computer: false,
+  ...change,
+});
+const view = (change = {}) => ({
+  kind: "mobile_project",
+  pm: { state: "ready" },
+  messages: [
+    { id: "m1", pm: false, text: "How far are we?", at: at(9) },
+    { id: "m2", pm: true, text: "<b>Two</b> tasks are left.", at: at(10) },
+  ],
+  questions: [question()],
+  problem: null,
+  tasks: [
+    { issue: 19, title: "Rename it", state: "waiting", window: "w1" },
+    { issue: 20, title: "Write the guide", state: "idle", window: null },
+  ],
+  ...change,
+});
+
+function open(options = {}) {
+  const { document } = parseHTML("<!doctype html><html><body></body></html>");
+  globalThis.document = document;
+  const element = (name, properties = {}, ...children) => {
+    const node = Object.assign(document.createElement(name), properties);
+    node.append(...children);
+    return node;
+  };
+  const asked = [];
+  const screen = new ProjectScreen(element, {
+    ask: ask => new Promise((resolve, reject) => asked.push({ ask, resolve, reject })),
+    now: () => NOW,
+    ...options,
+  });
+  document.body.append(screen.node);
+  screen.receive(options.view ?? view());
+  const press = (label, inside = screen.node) =>
+    [...inside.querySelectorAll("button")].find(button => button.textContent.startsWith(label)).onclick();
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  return { screen, asked, press, settle };
+}
+
+test("the talk is drawn as text, and the count says what waits", () => {
+  const { screen } = open();
+  assert.deepEqual([...screen.log.querySelectorAll(".words")].map(node => node.textContent), [
+    "You: How far are we?",
+    "PM: <b>Two</b> tasks are left.",
+  ]);
+  assert.equal(screen.log.querySelector("b"), null);
+  assert.equal(screen.tabs[1].count.textContent, "1");
+  screen.receive(view({ questions: [question({ later: true })] }));
+  assert.equal(screen.tabs[1].count.hidden, true, "a question put off does not call");
+});
+
+test("a message stays until the computer took it, and is never sent twice by itself", async () => {
+  const { screen, asked, settle } = open();
+  screen.message.value = "Go on";
+  screen.tell();
+  screen.tell();
+  assert.deepEqual(asked.map(({ ask }) => ask), [{ ask: "tell", text: "Go on" }]);
+  asked[0].reject(new Error("closed"));
+  await settle();
+  assert.equal(screen.message.value, "Go on");
+  assert.match(screen.problem.textContent, /Check before you send it again/);
+  assert.equal(asked.length, 1);
+  screen.tell();
+  asked[1].resolve();
+  await settle();
+  assert.equal(screen.message.value, "");
+  assert.equal(screen.problem.hidden, true);
+});
+
+test("a question is answered by its option, in own words, or put off", async () => {
+  const { screen, asked, press, settle } = open();
+  press("Rename");
+  assert.ok([...screen.questions.querySelectorAll("button")].every(button => button.disabled));
+  asked[0].reject(Object.assign(new Error("This question no longer waits for an answer."), { refused: true }));
+  await settle();
+  assert.match(screen.questions.textContent, /no longer waits/);
+  press("Answer in your own words");
+  const field = screen.questions.querySelector("textarea");
+  field.value = "Neither";
+  field.oninput();
+  screen.receive(view());
+  assert.equal(screen.questions.querySelector("textarea").value, "Neither", "a new view keeps the words");
+  screen.questions.querySelector("form").onsubmit({ preventDefault() {} });
+  asked[1].resolve();
+  await settle();
+  press("Decide later");
+  assert.deepEqual(asked.map(({ ask }) => ask), [
+    { ask: "choose", question: "q1", option: 1 },
+    { ask: "answer", question: "q1", text: "Neither" },
+    { ask: "later", question: "q1" },
+  ]);
+  screen.receive(view({ questions: [] }));
+  assert.match(screen.questions.textContent, /Nothing needs you/);
+  assert.equal(screen.kept.answers.size, 0);
+});
+
+test("what makes gwt act is answered on the computer", () => {
+  const { screen } = open({ view: view({ questions: [question({ on_computer: true })], problem: "unreadable" }) });
+  assert.equal(screen.questions.querySelectorAll("button, textarea").length, 0);
+  assert.match(screen.questions.textContent, /Answer this one on your computer/);
+  assert.match(screen.questions.textContent, /may be incomplete/);
+});
+
+test("a task opens its terminal while it has one", () => {
+  const opened = [];
+  const { screen, press } = open({ openTerminal: window => opened.push(window) });
+  press("Tasks");
+  assert.equal(screen.panes.tasks.hidden, false);
+  assert.equal(screen.panes.pm.hidden, true);
+  assert.equal(screen.tasks.querySelectorAll("button").length, 1);
+  screen.tasks.querySelector("button").onclick();
+  assert.equal(opened.at(-1), "w1");
+  assert.equal(screen.panes.terminal.hidden, false);
+});
+
+test("what was typed and where the person was outlive a lost connection", () => {
+  const kept = keptWords();
+  const first = open({ kept });
+  first.screen.message.value = "Half a thou";
+  first.screen.message.oninput();
+  first.screen.show("questions");
+  const { screen } = open({ kept });
+  assert.equal(screen.message.value, "Half a thou");
+  assert.equal(screen.panes.questions.hidden, false);
+});
+
+test("the PM's state is said in plain words", () => {
+  assert.equal(pmNote({ state: "ready" }, NOW), "");
+  assert.match(pmNote({ state: "stopped" }, NOW), /not running/);
+  assert.equal(pmNote({ state: "limit", until: null }, NOW), "The PM has reached its usage limit.");
+  assert.match(pmNote({ state: "limit", until: at(20) }, NOW), /until 8:05\sPM\.$/);
+  assert.equal(timeLabel(at(9, 24), NOW), "Dec 24");
+  assert.equal(timeLabel("not a time", NOW), "");
+  const { screen } = open({ view: view({ pm: { state: "stopped" } }) });
+  assert.equal(screen.send.disabled, true);
+});
+
+test("a computer that sends no project shows its terminals alone", () => {
+  const kept = keptWords();
+  const { screen } = open({ kept, view: view() });
+  const element = screen.element;
+  const old = new ProjectScreen(element, { ask() {}, kept });
+  assert.equal(old.nav.hidden, true);
+  assert.equal(old.panes.terminal.hidden, false);
+  assert.equal(kept.tab, "pm", "nothing was chosen");
+  old.receive(view());
+  assert.equal(old.nav.hidden, false);
+  assert.equal(old.panes.pm.hidden, false);
+});
+
+test("an ask ends by the computer's word, or unsure", async () => {
+  const frames = [];
+  const asks = new Asks(frame => frames.push(frame), 20);
+  const [done, refused, lost, late] = [1, 2, 3, 4].map(id => asks.ask({ ask: "tell", text: `${id}` }));
+  assert.deepEqual(frames[0], { type: "project_ask", id: 1, ask: { ask: "tell", text: "1" } });
+  asks.receive({ id: 1, error: null });
+  asks.receive({ id: 2, error: "No PM" });
+  asks.receive({ id: 9, error: null });
+  const ends = await Promise.allSettled([done, refused, lost, late]);
+  assert.deepEqual(ends.map(({ status, reason }) => [status, reason?.refused]), [
+    ["fulfilled", undefined],
+    ["rejected", true],
+    ["rejected", undefined],
+    ["rejected", undefined],
+  ]);
+  assert.equal(ends[1].reason.message, "No PM");
+  const again = asks.ask({ ask: "tell", text: "5" });
+  asks.end();
+  await assert.rejects(again, error => !error.refused);
+  await assert.rejects(asks.ask({ ask: "tell", text: "あ".repeat(6000) }), { refused: true });
+  assert.equal(frames.length, 5, "what is too long is not sent");
+});

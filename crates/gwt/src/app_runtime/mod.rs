@@ -5,6 +5,7 @@ use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 mod mobile_input;
 mod mobile_panel;
+mod mobile_project;
 
 #[derive(Default)]
 pub(crate) struct AppEventQueue {
@@ -168,6 +169,7 @@ fn user_event_priority(event: &UserEvent) -> AppEventPriority {
         UserEvent::MobileControl(..)
         | UserEvent::MobileInput(_)
         | UserEvent::MobileResync(_)
+        | UserEvent::MobileProject(_)
         | UserEvent::MobilePanel(..)
         | UserEvent::MobilePhoneAnswer(..)
         | UserEvent::AgentFrontend { .. }
