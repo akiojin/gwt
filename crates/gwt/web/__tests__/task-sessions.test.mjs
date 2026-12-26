@@ -110,6 +110,14 @@ test("a stuck task says what it waits for, unless an agent works or something el
   assert.equal(stuck({ inbox: { 7: { state: "queued", issue: { state: "open" } } } }), null);
 });
 
+test("a task that was started again after a stop says nothing more of the stop", () => {
+  const at = "2026-12-25T01:00:00Z", status = { task_stops: [{ issue_number: 7, state: "stopped", by: "person", at }] };
+  const stop = (state, minutes) => taskOf(7, { ...sources({ windows: [window("a", { status: state, runtime_started_at_ms: Date.parse(at) + minutes * 60_000 })] }), status }).stop;
+  assert.match(stop("stopped", -5).line, /^You stopped this task/);
+  assert.match(stop("running", -5).line, /^You stopped this task/, "the terminal is still closing");
+  assert.equal(stop("running", 1), null);
+});
+
 test("a session says what it used and what keeps its work open", () => {
   const given = { ...sources({ windows: [window("a")], telemetry: { by_window: { a: { kind: "bug_fix", branch: "work/7", ahead_of_develop: 2, input_tokens: 12_300, output_tokens: 40,
     tokens_per_minute: [0, 5, 0, 0], last_action: "status" } } } }),
@@ -123,6 +131,8 @@ test("a session says what it used and what keeps its work open", () => {
   assert.deepEqual(session.open, [["Blocked by", "Waits for #5"], ["Verification state", "Failed"], ["Merge waits for", "Checks are running"],
     ["Still open", "User answer"], ["What fixes it", "The agent runs the checks again. The agent goes on with the task"], ["Tries", "2 automatic tries"]]);
   assert.deepEqual(session.progress, [["Now", "The parser reads both forms."], ["Next", "Run the import tests"]]);
+  const filled = { ...given, works: [{ ...given.works[0], progress_summary: "- Claude Code is running", next_action: "Check Board for latest updates" }] };
+  assert.deepEqual(taskOf(7, filled).sessions[0].progress, [], "what gwt fills in is not what the agent said");
   given.works[0].works[0].execution_diagnosis.blocked_reason = null;
   assert.equal(taskOf(7, given).sessions[0].open.some(([label]) => label === "What fixes it"), false, "nothing is broken, so nothing is to be fixed");
   assert.deepEqual(taskOf(7, sources({ windows: [window("a")] })).sessions[0].open, []);

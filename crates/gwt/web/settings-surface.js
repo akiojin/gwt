@@ -16,6 +16,7 @@
 // - mountPmSettings(host): the Project Manager's state and rules. Returns what ends it.
 // - pmOverview, standingInstructions: how every PM is, and what they always
 //   follow (pm-overview.js). Read while their section is open.
+// - projectContainers: the containers of the project (project-containers.js).
 // - projectHooks: the person's scripts for this project (project-hooks.js).
 // - projectMemory: what its agents learned (project-memory.js).
 // - mountProjectsFolder(host): where new projects go. Returns the mounted island.
@@ -100,6 +101,7 @@ export function createSettingsSurface({
   teamSettings = null,
   pmOverview = null,
   standingInstructions = null,
+  projectContainers = null,
   ownComputers = null,
   copyText = async text => { await document.defaultView.navigator.clipboard.writeText(text); return true; },
   scheduleFrame,
@@ -148,6 +150,7 @@ export function createSettingsSurface({
     measurementEnabled: true,
     measurementRetentionDays: 30,
     workerCount: null,
+    dailyTokens: null,
     lowerWhenBusy: true,
     speed: "",
     paidSpeedAllowed: false,
@@ -291,6 +294,7 @@ export function createSettingsSurface({
       measurementEnabled: event.measurement_enabled !== false,
       measurementRetentionDays: Number.isInteger(event.measurement_retention_days) ? event.measurement_retention_days : 30,
       workerCount: Number.isInteger(event.worker_count) ? event.worker_count : null,
+      dailyTokens: Number.isInteger(event.daily_tokens_millions) ? event.daily_tokens_millions : null,
       lowerWhenBusy: event.lower_when_busy !== false,
       speed: event.speed || "normal",
       paidSpeedAllowed: event.paid_speed_allowed === true,
@@ -539,6 +543,7 @@ export function createSettingsSurface({
         send(message);
       } }) }),
       scripts: projectHooks && (host => released(projectHooks.mount(host))),
+      containers: projectContainers && (host => projectContainers.mount(host)),
       memory: projectMemory && (host => released(projectMemory.mount(host))),
       team: teamSettings && (host => teamSettings.mount(host, { openSharing: () => openSection(body, "board", true) })),
       pmOverview: pmOverview && (host => pmOverview.mount(host)),

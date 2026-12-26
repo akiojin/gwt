@@ -169,6 +169,11 @@ impl NoticeSignal {
             _ => return None,
         };
         match event {
+            BackendEvent::SchedulerToast { message, .. }
+                if ANSWERS_ON_SCREEN.contains(&message.as_str()) =>
+            {
+                None
+            }
             BackendEvent::SchedulerToast {
                 level,
                 message,
@@ -295,6 +300,9 @@ struct SavedNotices {
 }
 
 const LAUNCH_REQUESTED: &str = "Issues launch requested";
+
+/// The dialog that opened or closed already answers the press.
+const ANSWERS_ON_SCREEN: [&str; 2] = ["Issues settings opened", "Issues settings saved"];
 
 /// Times, durations and the number of a repeated request vary between
 /// occurrences of one cause. The page's `normalizeMonitorText` follows the

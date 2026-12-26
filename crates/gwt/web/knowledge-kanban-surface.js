@@ -1050,7 +1050,9 @@ export function createKnowledgeKanbanSurface({
       let issueWorkAssociationKey = workAssociationKey(getActiveWorkProjection?.());
       function schedulerCounts(status = {}) {
         const count = value => Number.isInteger(value) && value >= 0 ? value : 0;
-        return { queue: count(status.queue_len), active: count(status.active_count),
+        // The queue of this computer counts too; a task that started is not in line.
+        const line = (status.terminal_queue || []).filter(entry => entry.number !== status.active_issue_number).length;
+        return { queue: Math.max(count(status.queue_len), line), active: count(status.active_count),
           maxActive: count(status.max_active_agents ?? 1) };
       }
 
@@ -2869,11 +2871,11 @@ export function createKnowledgeKanbanSurface({
         const { entry, queue } = context;
         const past = (detail.related_works || []).flatMap(work => work.agents || [])
           .flatMap(agent => agent.sessions || []).filter(session => !session.is_active).length;
-        const live = issueRowActionAvailable("open-window", context);
+        const live = issueRowActionAvailable("open-window", context), group = issueListGroupForEntry(entry, context.windowId);
         return {
           priority: {
-            status: queue ? `Position ${queue.index + 1} of ${queue.length} in the launch queue` : "Not in the launch queue",
-            actions: (queue ? ["move-to-top", "move-up", "move-down"] : ["queue-push"])
+            status: group === "active" ? "It has started" : queue ? `Position ${queue.index + 1} of ${queue.length} in the launch queue` : "Not in the launch queue",
+            actions: group === "active" ? [] : (queue ? ["move-to-top", "move-up", "move-down"] : ["queue-push"])
               .filter(action => issueRowActionAvailable(action, context)).map(action => issueRowActionView(action, context)),
           },
           sessions: {
@@ -2983,8 +2985,11 @@ export function createKnowledgeKanbanSurface({
       // Where a task that did not begin stands: its turn, why it waits, and the
       // tasks next to it in the queue.
       function issuePlaceView(windowId, { entry, queue, state }) {
+        const group = issueListGroupForEntry(entry, windowId);
+        // The queue still names a task for a moment after it started.
+        if (group === "active") return null;
         if (!queue) {
-          return issueListGroupForEntry(entry, windowId) === "backlog"
+          return group === "backlog"
             ? { title: "Not in the queue yet", waits: ["The PM decides when it joins the queue. If it is urgent, add it here."], near: [] } : null;
         }
         const queued = canonicalQueuedKnowledgeEntries(state), first = queue.index === 0;

@@ -8,7 +8,7 @@ const selectState = state => state;
 // What the page says above its views: a lost connection, a project that
 // opened, and what went wrong.
 export function HubNotices({ store }) {
-  const { offline, opened, error } = useStoreSelector(store, selectState);
+  const { offline, opened, error, needs } = useStoreSelector(store, selectState);
   return (
     <>
       <p className="gwt-hub__offline" role="status" hidden={!offline}>{offline}</p>
@@ -16,6 +16,7 @@ export function HubNotices({ store }) {
         <span>Opened {opened.name}. </span>
         <a className="gwt-hub__notice-link" href={opened.href} data-project-key={opened.key}>Go to the project</a>
       </> : null}</p>
+      <p className="gwt-hub__notice" role="status" data-hub-needs-project="" hidden={!needs}>{needs}</p>
       <p className="gwt-hub__error" role="alert" hidden={!error}>{error}</p>
     </>
   );

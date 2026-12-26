@@ -201,6 +201,12 @@ impl WindowPreset {
         matches!(self, Self::Issue | Self::Scheduler)
     }
 
+    /// One project shows one of these at a time: asking for it again opens the
+    /// one that is there. Every session has a window of its own.
+    pub fn is_singleton_surface(self) -> bool {
+        !self.is_agent_terminal() && self != Self::Shell
+    }
+
     pub fn is_agent_terminal(self) -> bool {
         matches!(self, Self::Agent | Self::Claude | Self::Codex)
     }

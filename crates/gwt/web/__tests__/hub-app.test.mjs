@@ -121,6 +121,7 @@ test("Projects are found by name, and closed ones by their path without showing 
   sockets[0].open();
   const many = Array.from({ length: 20 }, (_, index) => ({
     id: `tab-${index}`, project_key: index.toString(16).padStart(16, "0"), title: `Project ${index + 1}`, kind: "git",
+    path: `/Users/me/work/${index === 6 ? "shop" : "other"}`,
   }));
   sockets[0].deliver(hubState(many, [{ path: "/Users/me/keiba", title: "KeibaDB", kind: "git", project_key: projectB.project_key }]));
   const open = () => [...document.querySelectorAll('[data-hub-list="open"] a.gwt-hub__project')].map(link => link.textContent);
@@ -138,6 +139,9 @@ test("Projects are found by name, and closed ones by their path without showing 
   search.value = "me/kei";
   search.dispatchEvent(new document.defaultView.Event("input", { bubbles: true }));
   assert.equal(document.querySelector('[data-hub-list="recent"] a').textContent, "KeibaDB");
+  search.value = "work/shop";
+  search.dispatchEvent(new document.defaultView.Event("input", { bubbles: true }));
+  assert.deepEqual(open(), ["Project 7"], "an open project is found by its place too");
   assert.doesNotMatch(document.body.innerHTML, /\/Users\/me/);
 });
 
@@ -146,6 +150,22 @@ test("an action link lands on the Projects view", () => {
     assert.equal(fixture(action).document.querySelector("[data-hub]").dataset.hubView, "projects", action);
   }
   assert.equal(fixture("?view=unknown").document.querySelector("[data-hub]").dataset.hubView, "home");
+});
+
+test("a screen that needs a project says so when none is open", () => {
+  const { app, document, sockets } = fixture();
+  sockets[0].open();
+  sockets[0].deliver(hubState([], []));
+  const said = () => document.querySelector("[data-hub-needs-project]");
+  assert.equal(said().hidden, true);
+  for (const [open, words] of [[app.openSettings, /gwt settings are shown/], [() => app.openInProject("updates"), /gwt updates/], [() => app.openInProject("bug"), /report about gwt/], [() => app.runCommand("open-logs"), /This screen belongs to a project/]]) {
+    open();
+    assert.equal(document.querySelector("[data-hub]").dataset.hubView, "projects");
+    assert.match(said().textContent, /^Open a project first\./);
+    assert.match(said().textContent, words);
+  }
+  app.showView("home");
+  assert.equal(said().hidden, true, "it goes with the screen it was said on");
 });
 
 test("empty catalog states are explicit", () => {
