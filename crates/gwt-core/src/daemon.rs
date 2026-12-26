@@ -532,7 +532,8 @@ pub enum ClientFrame {
     /// Request a snapshot of the daemon's current runtime stats.
     Status,
     /// Read back a recent committed Issues control after its ACK was lost.
-    IssueMonitorControlReceipt { id: String },
+    #[serde(rename = "issue_monitor_control_receipt")]
+    SchedulerControlReceipt { id: String },
     /// Launch one verification command from the daemon instead of from the
     /// caller's process tree (Issue #4409).
     ///
@@ -649,7 +650,8 @@ pub struct DaemonStatus {
     /// daemons omit it; clients must not treat a missing projection from a live
     /// daemon as permission to reconstruct runtime state from stale cache.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub issue_monitor: Option<Value>,
+    #[serde(rename = "issue_monitor")]
+    pub scheduler: Option<Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

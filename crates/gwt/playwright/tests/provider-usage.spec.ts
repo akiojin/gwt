@@ -8,6 +8,7 @@ import { expect, test } from "@playwright/test";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { gotoLiveGwt } from "./_helpers/live-gwt";
 import { chooseInNavigation } from "./_helpers/navigation";
+import { openSettingsTab } from "./_helpers/settings";
 
 const liveUrl = process.env.GWT_PLAYWRIGHT_BASE_URL;
 
@@ -270,7 +271,7 @@ test.describe("Execution environment definitions", () => {
     await surface(page).getByRole("button", { name: "Details for Claude Code 1" }).click();
     await expect(surface(page).getByRole("button", { name: "Delete", exact: true })).toBeDisabled();
     await expect(surface(page)).toContainText("This is the tool's own sign-in.");
-    await expect(surface(page).locator("[data-used-by]")).toContainText("Usage Fixture");
+    await expect(surface(page).locator("[data-project]").first()).toContainText("Usage Fixture");
     await surface(page).getByRole("button", { name: "← Accounts" }).click();
 
     // Whose account it is comes first; one that cannot be added says why.
@@ -384,49 +385,40 @@ test.describe("Execution environment definitions", () => {
     expect(errors, "zero console/page errors").toEqual([]);
   });
 
-  // SPEC settings-and-profiles FR-034: a project chooses; the order is this computer's.
-  test("a project turns its available execution environments on and off (AC-2)", async ({ page }, info) => {
+  // SPEC settings-and-profiles FR-034: a project chooses among this computer's accounts.
+  test("a project chooses the accounts it uses (AC-2)", async ({ page }, info) => {
     test.skip(Boolean(liveUrl), "uses the deterministic fixture backend");
     const errors = captureUsageErrors(page);
     await open(page, true);
-    await page.locator('[data-settings-tab="issues"]').click();
-    const list = page.locator("[data-settings-environments]");
-    const names = list.locator(".project-environments__name");
-    const claude = list.getByRole("switch", { name: "Claude Code 1", exact: true });
-    const codex = list.getByRole("switch", { name: "Codex 1", exact: true });
-    await expect(names).toHaveText(["Claude Code 1", "Codex 1"]);
-    await expect(list).toContainText("Nothing is chosen for this project yet.");
-    await expect(list.getByRole("button", { name: /^Move / })).toHaveCount(0);
-    await page.screenshot({ path: info.outputPath("project-environments.png"), fullPage: true });
-
-    // The row follows the saved answer, not the click.
+    await openSettingsTab(page, "issues");
+    const list = page.locator("[data-project-accounts]");
+    await expect(list).toContainText("Same as this computer · 2 accounts");
+    await page.screenshot({ path: info.outputPath("project-accounts.png"), fullPage: true });
+    await list.getByRole("radio", { name: /^Choose for this project/ }).click();
+    const claude = list.getByRole("checkbox", { name: /Claude/ });
+    const codex = list.getByRole("checkbox", { name: /ChatGPT|Codex/ });
     await codex.click();
+    // The row follows the saved answer, not the click. The last one stays.
     await expect(codex).not.toBeChecked();
-    await expect(list).not.toContainText("Nothing is chosen");
-    // The last one cannot be turned off, and the row says why.
     await expect(claude).toBeDisabled();
-    await expect(list).toContainText("At least one stays on.");
-
+    await expect(list).toContainText("At least one stays checked.");
     await codex.click();
-    await expect(codex).toBeChecked();
     await expect(claude).toBeEnabled();
-    await expect(names).toHaveText(["Claude Code 1", "Codex 1"]);
-    expect(await sent(page, "set_project_execution_environments")).toEqual([
-      { kind: "set_project_execution_environments", environment_ids: ["claude"] },
-      { kind: "set_project_execution_environments", environment_ids: ["claude", "codex"] },
-    ]);
+    await expect(codex).toBeChecked();
+    expect((await sent(page, "set_project_accounts")).map((message: any) => message.account_ids)).toEqual([
+      ["claude", "codex"], ["claude"], ["claude", "codex"]]);
 
-    await list.getByRole("button", { name: "Manage execution environments" }).click();
+    await list.getByRole("button", { name: "Tools and accounts" }).click();
     await expect(page.locator(".exec-env").getByRole("heading", { level: 1, name: "Accounts" })).toBeVisible();
     expect(errors, "zero console/page errors").toEqual([]);
   });
 
-  // Issue #4777 AC-DK1: the same Docker fields on both screens.
+  // Issue #4777 AC-DK1.
   test("a project sets the Docker service and lifecycle of an environment (Issue #4777)", async ({ page }, info) => {
     test.skip(Boolean(liveUrl), "uses the deterministic fixture backend");
     const errors = captureUsageErrors(page);
     await open(page, true);
-    await page.locator('[data-settings-tab="issues"]').click();
+    await openSettingsTab(page, "issues");
     const settings = page.locator("[data-settings-environments]");
     const service = settings.getByLabel("Docker service for Codex 1");
     const lifecycle = settings.getByLabel("Docker lifecycle for Codex 1");
@@ -435,54 +427,68 @@ test.describe("Execution environment definitions", () => {
     await expect(lifecycle).toBeEnabled();
     await lifecycle.selectOption("Recreate");
     await expect(lifecycle).toHaveValue("Recreate");
-    // The project kept its own order until the next choice.
-    await expect(settings.locator("[data-own-order]")).toContainText("Codex 1, Claude Code 1");
     await expect(service).toHaveValue("db");
     await service.scrollIntoViewIfNeeded();
     await page.screenshot({ path: info.outputPath("project-docker-settings.png"), fullPage: true });
 
-    await settings.getByRole("button", { name: "Manage execution environments" }).click();
-    const list = surface(page).locator('[data-environment-list="project"]');
-    await expect(list.getByLabel("Docker service for Codex 1")).toHaveValue("db");
-    await list.getByLabel("Docker service for Codex 1").selectOption("");
-    await expect(list.getByLabel("Docker lifecycle for Codex 1")).toBeDisabled();
-    await list.getByLabel("Docker service for Claude Code 1").selectOption("app");
-    await expect(list.getByLabel("Docker lifecycle for Claude Code 1")).toBeEnabled();
+    await service.selectOption("");
+    await expect(lifecycle).toBeDisabled();
+    await settings.getByLabel("Docker service for Claude Code 1").selectOption("app");
+    await expect(settings.getByLabel("Docker lifecycle for Claude Code 1")).toBeEnabled();
     expect(await sent(page, "set_project_environment_docker")).toEqual([
       { kind: "set_project_environment_docker", environment_id: "codex", docker_service: "db" },
       { kind: "set_project_environment_docker", environment_id: "codex", docker_lifecycle_intent: "Recreate" },
       { kind: "set_project_environment_docker", environment_id: "codex", docker_service: null },
       { kind: "set_project_environment_docker", environment_id: "claude", docker_service: "app" },
     ]);
-    await list.scrollIntoViewIfNeeded();
-    await page.screenshot({ path: info.outputPath("project-docker-environments.png"), fullPage: true });
     expect(errors, "zero console/page errors").toEqual([]);
   });
 
-  // Issue #7648 AC-6: the open project's choice is made on the
-  // Execution environments screen itself.
-  test("the screen changes which environments the open project uses (Issue #7648 AC-6)", async ({ page }, info) => {
+  // SPEC tools-and-accounts FR-032
+  test("an account says which projects use it", async ({ page }, info) => {
     test.skip(Boolean(liveUrl), "uses the deterministic fixture backend");
     const errors = captureUsageErrors(page);
     await open(page);
     await chooseInNavigation(page, '[data-destination="environments"]');
-    const list = surface(page).locator('[data-environment-list="project"]');
-    const names = list.locator(".project-environments__name");
-    await expect(names).toHaveText(["Claude Code 1", "Codex 1"]);
-    await expect(list.getByRole("button", { name: "Manage execution environments" })).toHaveCount(0);
-    await list.getByRole("switch", { name: "Codex 1", exact: true }).click();
-    await expect(list.getByRole("switch", { name: "Claude Code 1", exact: true })).toBeDisabled();
-    expect(await sent(page, "set_project_execution_environments")).toEqual([
-      { kind: "set_project_execution_environments", environment_ids: ["claude"] },
-    ]);
-    await page.screenshot({ path: info.outputPath("environments-priority.png"), fullPage: true });
+    await surface(page).getByRole("button", { name: "Details for Claude Code 1" }).click();
+    const projects = surface(page).locator('[aria-label="Projects"]');
+    await expect(projects.locator('[data-project="0123456789abcdef"]')).toContainText("Same as this computer, so it is used");
+    await expect(projects.locator('[data-project="123456789abcdef0"]')).toContainText("Not chosen, so it is not used");
+    await projects.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: info.outputPath("account-projects.png"), fullPage: true });
+    expect(errors, "zero console/page errors").toEqual([]);
+  });
+
+  // SPEC tools-and-accounts FR-033
+  test("the project's chat says when every account chosen for it is at its limit", async ({ page }, info) => {
+    test.skip(Boolean(liveUrl), "uses the deterministic fixture backend");
+    const errors = captureUsageErrors(page);
+    await open(page, true);
+    await chooseInNavigation(page, '.project-screens [data-surface="chat"]');
+    const notice = page.locator('[data-chat-notice="accounts"]');
+    const reset = new Date(Date.now() + 2 * 3_600_000).toISOString();
+    const claude = (used_percent: number) => [{ provider: "claude_code", limit_reached: used_percent === 100,
+      windows: [{ kind: "five_hour", used_percent, resets_at: reset }], state: { kind: "ok" } }];
+    await emitProviderUsage(page, claude(100));
+    await expect(notice).toHaveCount(0);
+    const choose = (ids: string[] | null) => page.evaluate(ids => (window as any).__chooseProjectAccounts(ids), ids);
+    await choose(["claude"]);
+    await expect(notice).toContainText("Every chosen account is at its limit");
+    await page.screenshot({ path: info.outputPath("chosen-accounts-limit.png") });
+    await emitProviderUsage(page, claude(20));
+    await expect(notice).toHaveCount(0);
+    await choose([]);
+    await expect(notice).toContainText("The chosen accounts cannot be used now");
+    await page.screenshot({ path: info.outputPath("chosen-accounts-gone.png") });
+    await notice.getByRole("button", { name: "Choose again" }).click();
+    await expect(page.locator("[data-project-accounts]")).toContainText("The chosen accounts are gone.");
     expect(errors, "zero console/page errors").toEqual([]);
   });
 
   test("the Project Manager's settings lead to the accounts, which say what it uses", async ({ page }) => {
     const errors = captureUsageErrors(page);
     await open(page, true);
-    await page.locator('[data-settings-tab="pm"]').click();
+    await openSettingsTab(page, "pm");
     await page.locator('[data-settings-panel="pm"]').getByRole("button", { name: "Open accounts", exact: true }).click();
     await expect(surface(page).getByRole("heading", { level: 1, name: "Accounts", exact: true })).toBeVisible();
     expect(errors).toEqual([]);
@@ -641,6 +647,7 @@ async function installProviderUsageBackend(page: any, withSettings = false, with
         ...(withPools ? [{ id: "grok", name: "Grok Build 1", account_id: "grok", via_tool: "grok", runtime: {} as any }] : []),
       ],
       saved: false,
+      chosen: null as string[] | null,
       list: ["codex", "claude"],
       docker: {} as Record<string, any>,
       pmSaved: false,
@@ -670,6 +677,11 @@ async function installProviderUsageBackend(page: any, withSettings = false, with
           accounts: environmentState.accounts.map(account => ({ ...account, service_name: SERVICE_NAMES[account.tool],
             delete_blocked_reason: account.id === account.tool ? "This is the tool's own sign-in. Sign out in the tool itself to remove it." : undefined })),
           active_sessions: [],
+          project_accounts: [
+            { project_key: "0123456789abcdef", title: "Usage Fixture", same: !environmentState.chosen, takes_later: !environmentState.chosen,
+              accounts: environmentState.chosen || environmentState.accounts.map(account => account.id) },
+            { project_key: "123456789abcdef0", title: "Client work", same: false, takes_later: false, accounts: ["codex"] },
+          ],
           pool_providers: ["claude", "codex", "agy"].map(tool => ({ tool, tool_name: TOOL_NAMES[tool], service_name: SERVICE_NAMES[tool],
             blocked_reason: tool === "agy" ? "This tool is not installed. Install it first." : undefined })),
           environments,
@@ -689,7 +701,8 @@ async function installProviderUsageBackend(page: any, withSettings = false, with
             }),
           },
           project: {
-            project_root: "/fixture", saved: environmentState.saved, docker_services: ["app", "db"],
+            project_root: "/fixture", saved: environmentState.saved, docker_services: ["app", "db"], takes_later: !environmentState.chosen,
+            same: !environmentState.chosen, accounts: environmentState.chosen || environmentState.accounts.map(account => account.id),
             entries: environmentState.list.map(id => {
               const environment = environmentState.environments.find(item => item.id === id)!;
               return { environment_id: id, tool: environment.via_tool, tool_name: TOOL_NAMES[environment.via_tool], name: environment.name,
@@ -733,8 +746,8 @@ async function installProviderUsageBackend(page: any, withSettings = false, with
           environmentState.pmList = message.environment_ids;
           environmentState.pmSaved = true;
           break;
-        case "set_project_execution_environments":
-          environmentState.list = message.environment_ids;
+        case "set_project_accounts":
+          environmentState.chosen = message.account_ids;
           environmentState.saved = true;
           break;
         case "set_project_environment_docker":
@@ -822,6 +835,10 @@ async function installProviderUsageBackend(page: any, withSettings = false, with
     (window as any).__setProjectEnvironments = (ids: string[]) => {
       environmentState.list = ids;
       environmentState.saved = true;
+      socketRef?.emit(environmentsView());
+    };
+    (window as any).__chooseProjectAccounts = (ids: string[] | null) => {
+      environmentState.chosen = ids;
       socketRef?.emit(environmentsView());
     };
     (window as any).__setEnvironmentRuntime = (id: string, runtime: unknown) => {

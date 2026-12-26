@@ -297,9 +297,20 @@ fn issue_4359_board_decision_notifies_mentioned_idle_session_once_with_shared_re
 #[test]
 fn board_notification_is_tried_again_only_while_nothing_was_typed() {
     use gwt::pm_registry::PmDeliveryReceiptStatus::{Prepared, Refused, Unconfirmed};
-    for (refusals, expected) in [
-        (1, vec![Prepared, Refused, Prepared, Unconfirmed]),
+    // The user's own words reach a resting agent as a decision does (SPEC
+    // task-conversation-screen FR-029).
+    for (author, kind, named, refusals, expected) in [
         (
+            AuthorKind::User,
+            BoardEntryKind::Request,
+            "The user's Board message",
+            1,
+            vec![Prepared, Refused, Prepared, Unconfirmed],
+        ),
+        (
+            AuthorKind::Agent,
+            BoardEntryKind::Decision,
+            "Board decision",
             3,
             vec![Prepared, Refused, Prepared, Refused, Prepared, Refused],
         ),
@@ -312,21 +323,14 @@ fn board_notification_is_tried_again_only_while_nothing_was_typed() {
             .pty
             .write_input(b"\x1b[1;1R")
             .expect("ConPTY cursor reply");
-        let mut decision = BoardEntry::new(
-            AuthorKind::Agent,
-            "test",
-            BoardEntryKind::Decision,
-            "decided",
-            None,
-            None,
-            vec![],
-            vec![],
-        );
-        decision.mentions = vec![BoardMention::new(
+        let mut words =
+            BoardEntry::new(author, "test", kind, "decided", None, None, vec![], vec![]);
+        words.mentions = vec![BoardMention::new(
             BoardMentionTargetKind::Session,
             probe.session.as_ref().unwrap().id.clone(),
         )];
-        post_entry(&repo, decision).expect("persist decision");
+        let short_id = words.id[..12].to_string();
+        post_entry(&repo, words).expect("persist the words");
         let mut refresh = || {
             let (refreshed, _) = super::super::board::run_board_projection_refresh(
                 runtime.board_projection_refresh_job(&repo),
@@ -362,6 +366,12 @@ fn board_notification_is_tried_again_only_while_nothing_was_typed() {
                 .collect::<Vec<_>>(),
             expected,
             "{receipts:?}"
+        );
+        assert_eq!(
+            receipts[0].body_sha256,
+            gwt::pm_registry::pm_delivery_prompt_sha256(&format!(
+                "[gwt Board notification — not an owner message] {named} {short_id} mentions this session; run board.show before continuing."
+            ))
         );
     }
 }
@@ -1314,7 +1324,7 @@ fn app_runtime_knowledge_load_joins_latest_project_monitor_snapshot() {
 
     let mut held = pm_wake_inbox_item(44, gwt::MonitorInboxState::SourceExcluded);
     held.exclusion_reason = Some("Excluded by label: hold".to_string());
-    let mut monitor = test_monitor(gwt::IssueMonitorConfig::default());
+    let mut monitor = test_monitor(gwt::SchedulerConfig::default());
     monitor.terminal_queue_push(&[42, 43], "operator", "2026-07-28T00:00:00Z");
     monitor.inbox = vec![
         pm_wake_inbox_item(42, gwt::MonitorInboxState::Queued),
@@ -1322,7 +1332,7 @@ fn app_runtime_knowledge_load_joins_latest_project_monitor_snapshot() {
         pm_wake_inbox_item(43, gwt::MonitorInboxState::Queued),
         held,
     ];
-    let _ = runtime.issue_monitor_snapshot_events_for(None, Some(&repo), monitor);
+    let _ = runtime.scheduler_snapshot_events_for(None, Some(&repo), monitor);
 
     let window_id = combined_window_id("tab-1", "issue-1");
     assert!(runtime

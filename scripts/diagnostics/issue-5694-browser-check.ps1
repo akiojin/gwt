@@ -237,7 +237,7 @@ skipPermissionsArgs = ["--fixture-unattended"]
         $savedEnvironment[$key] = [Environment]::GetEnvironmentVariable($key)
         [Environment]::SetEnvironmentVariable($key, $testVariables[$key])
     }
-    & node "$deps/node_modules/@playwright/test/cli.js" test --config crates/gwt/playwright/playwright.config.ts --workers=1 "--project=$Theme" issue-monitor-authority-live.spec.ts @PlaywrightArguments
+    & node "$deps/node_modules/@playwright/test/cli.js" test --config crates/gwt/playwright/playwright.config.ts --workers=1 "--project=$Theme" scheduler-authority-live.spec.ts @PlaywrightArguments
     if ($LASTEXITCODE -ne 0) { throw "Playwright failed with exit $LASTEXITCODE" }
 } finally {
     try {

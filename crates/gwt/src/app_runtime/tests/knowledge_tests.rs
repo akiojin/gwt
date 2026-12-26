@@ -1226,8 +1226,8 @@ fn frontend_user_action_logs_project_index_search_without_query_values() {
 }
 
 #[test]
-fn frontend_user_action_logs_issue_monitor_global_profile_configure() {
-    let log = super::super::frontend_user_action_log(&FrontendEvent::IssueMonitorConfigureProfile)
+fn frontend_user_action_logs_scheduler_global_profile_configure() {
+    let log = super::super::frontend_user_action_log(&FrontendEvent::SchedulerConfigureProfile)
         .expect("Issues configure profile user action log");
 
     assert_eq!(log.action, "issue_monitor_configure_profile");
@@ -1236,7 +1236,7 @@ fn frontend_user_action_logs_issue_monitor_global_profile_configure() {
 }
 
 #[test]
-fn app_runtime_open_issue_monitor_audits_navigation_without_mutation() {
+fn app_runtime_open_scheduler_audits_navigation_without_mutation() {
     let _env_lock = env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1246,12 +1246,12 @@ fn app_runtime_open_issue_monitor_audits_navigation_without_mutation() {
     for root in &roots {
         fs::create_dir_all(root).expect("project root");
     }
-    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&roots[0]);
-    let prefs = gwt::IssueMonitorPrefs {
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&roots[0]);
+    let prefs = gwt::SchedulerPrefs {
         priority_order: vec![3165, 3214],
         ..Default::default()
     };
-    gwt::save_issue_monitor_prefs(&prefs_path, &prefs).expect("seed stopped monitor");
+    gwt::save_scheduler_prefs(&prefs_path, &prefs).expect("seed stopped monitor");
     let tabs = roots
         .iter()
         .zip(["first", "other"])
@@ -1262,10 +1262,9 @@ fn app_runtime_open_issue_monitor_audits_navigation_without_mutation() {
         .project_context("first")
         .expect("authenticated project");
     let state = runtime.project_state(&context).expect("project state");
-    *state.issue_monitor_status_cache.borrow_mut() = Some(
-        test_monitor_with_prefs(gwt::IssueMonitorConfig::default(), prefs.clone()).status_view(),
-    );
-    let before_status = serde_json::to_value(&*state.issue_monitor_status_cache.borrow()).unwrap();
+    *state.scheduler_status_cache.borrow_mut() =
+        Some(test_monitor_with_prefs(gwt::SchedulerConfig::default(), prefs.clone()).status_view());
+    let before_status = serde_json::to_value(&*state.scheduler_status_cache.borrow()).unwrap();
     let before_workspace =
         serde_json::to_value(runtime.tab("first").unwrap().workspace.persisted()).unwrap();
     let request: FrontendEvent = serde_json::from_str(r#"{"kind":"open_issue_monitor"}"#)
@@ -1307,7 +1306,7 @@ fn app_runtime_open_issue_monitor_audits_navigation_without_mutation() {
     );
     assert_eq!(action.fields.get("mode").map(String::as_str), Some(""));
     assert_eq!(action.fields.get("ui_target").map(String::as_str), Some(""));
-    assert_eq!(gwt::load_issue_monitor_prefs(&prefs_path).unwrap(), prefs);
+    assert_eq!(gwt::load_scheduler_prefs(&prefs_path).unwrap(), prefs);
     assert_eq!(
         serde_json::to_value(runtime.tab("first").unwrap().workspace.persisted()).unwrap(),
         before_workspace
@@ -1317,7 +1316,7 @@ fn app_runtime_open_issue_monitor_audits_navigation_without_mutation() {
             &*runtime
                 .project_state(&context)
                 .unwrap()
-                .issue_monitor_status_cache
+                .scheduler_status_cache
                 .borrow()
         )
         .unwrap(),
@@ -1325,19 +1324,19 @@ fn app_runtime_open_issue_monitor_audits_navigation_without_mutation() {
     );
     assert_eq!(runtime.active_tab_id.as_deref(), Some("other"));
     assert!(runtime.window_details.is_empty());
-    assert!(runtime.issue_monitor_launch_queue.is_empty());
-    assert!(runtime.issue_monitor_launch_deliveries.is_empty());
+    assert!(runtime.scheduler_launch_queue.is_empty());
+    assert!(runtime.scheduler_launch_deliveries.is_empty());
     assert!(runtime
         .project_state(&context)
         .unwrap()
         .launch_wizard
         .is_none());
 
-    let start = super::super::frontend_user_action_log(&FrontendEvent::SetIssueMonitorEnabled {
+    let start = super::super::frontend_user_action_log(&FrontendEvent::SetSchedulerEnabled {
         enabled: true,
     })
     .expect("existing Start audit");
-    let launch = super::super::frontend_user_action_log(&FrontendEvent::IssueMonitorLaunchNow {
+    let launch = super::super::frontend_user_action_log(&FrontendEvent::SchedulerLaunchNow {
         issue_number: 3165,
         linked_issue_kind: None,
     })

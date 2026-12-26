@@ -1,7 +1,7 @@
 //! Machine-wide agent admission preference and one-time project migration.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs, io,
     path::{Path, PathBuf},
     time::SystemTime,
@@ -9,16 +9,16 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::issue_monitor::{
-    IssueMonitorMaxActiveChange, IssueMonitorMaxActiveChangeSource, IssueMonitorMaxActiveMode,
-    IssueMonitorPrefs,
+use crate::scheduler::{
+    SchedulerMaxActiveChange, SchedulerMaxActiveChangeSource, SchedulerMaxActiveMode,
+    SchedulerPrefs,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Policy {
-    pub mode: IssueMonitorMaxActiveMode,
+    pub mode: SchedulerMaxActiveMode,
     pub manual_limit: Option<usize>,
-    pub last_change: Option<IssueMonitorMaxActiveChange>,
+    pub last_change: Option<SchedulerMaxActiveChange>,
     /// How much work runs at once on this computer (work-slots FR-004), also
     /// while Auto may lower it. Unset until [`settle_worker_count`] decided it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -31,13 +31,13 @@ pub const NEW_COMPUTER_WORKERS: usize = 2;
 impl Policy {
     /// "Do less while this computer is busy" (work-slots FR-005).
     pub fn lowers_when_busy(&self) -> bool {
-        self.mode == IssueMonitorMaxActiveMode::Auto
+        self.mode == SchedulerMaxActiveMode::Auto
     }
 }
 
 #[derive(Serialize, Deserialize)]
 struct AppliedControl {
-    change: IssueMonitorMaxActiveChange,
+    change: SchedulerMaxActiveChange,
     previous_policy: Policy,
 }
 
@@ -49,6 +49,10 @@ struct StoredPolicy {
     // rare operator writes cannot be identified by wall-clock timestamps.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     applied_controls: BTreeMap<String, AppliedControl>,
+    /// Whether `worker_count` counts an agent that several projects share
+    /// once. The first versions that kept a number counted it per project.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    shared_counted_once: bool,
 }
 
 pub fn path() -> PathBuf {
@@ -93,8 +97,9 @@ fn read_stored(path: &Path) -> io::Result<Option<StoredPolicy>> {
     let stored: StoredPolicy = serde_json::from_str(&content)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     match (stored.policy.mode, stored.policy.manual_limit) {
-        (IssueMonitorMaxActiveMode::Auto, None)
-        | (IssueMonitorMaxActiveMode::Manual, Some(1..)) => Ok(Some(stored)),
+        (SchedulerMaxActiveMode::Auto, None) | (SchedulerMaxActiveMode::Manual, Some(1..)) => {
+            Ok(Some(stored))
+        }
         _ => Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "invalid machine agent policy",
@@ -114,6 +119,7 @@ pub fn ensure_migrated() -> io::Result<Policy> {
     let policy = legacy_policy()?;
     save(&StoredPolicy {
         applied_controls: BTreeMap::new(),
+        shared_counted_once: true,
         policy: policy.clone(),
     })?;
     Ok(policy)
@@ -121,7 +127,7 @@ pub fn ensure_migrated() -> io::Result<Policy> {
 
 pub fn set(
     max_active_agents_override: Option<usize>,
-    source: IssueMonitorMaxActiveChangeSource,
+    source: SchedulerMaxActiveChangeSource,
     changed_at: &str,
 ) -> io::Result<Policy> {
     set_with_control_id(
@@ -135,11 +141,11 @@ pub fn set(
 /// Apply a durable control once, even when a project receipt must be retried.
 pub fn set_with_control_id(
     max_active_agents_override: Option<usize>,
-    source: IssueMonitorMaxActiveChangeSource,
+    source: SchedulerMaxActiveChangeSource,
     changed_at: &str,
     control_id: &str,
 ) -> io::Result<Policy> {
-    let change = IssueMonitorMaxActiveChange {
+    let change = SchedulerMaxActiveChange {
         changed_at: changed_at.to_string(),
         source,
         max_active_agents_override,
@@ -157,12 +163,13 @@ pub fn set_with_control_id(
     };
     let stored = stored.unwrap_or(StoredPolicy {
         policy: Policy {
-            mode: IssueMonitorMaxActiveMode::Auto,
+            mode: SchedulerMaxActiveMode::Auto,
             manual_limit: None,
             last_change: None,
             worker_count: None,
         },
         applied_controls: BTreeMap::new(),
+        shared_counted_once: true,
     });
     apply_unlocked(stored, &change, control_id)
 }
@@ -171,9 +178,9 @@ pub fn set_with_control_id(
 /// boundary. A replay uses its original machine inputs while retaining today's
 /// machine policy; project inputs must still match that original observation.
 pub(crate) fn checked_update(
-    prefs: &IssueMonitorPrefs,
+    prefs: &SchedulerPrefs,
     expected_token: Option<&str>,
-    change: Option<&IssueMonitorMaxActiveChange>,
+    change: Option<&SchedulerMaxActiveChange>,
     control_id: &str,
 ) -> io::Result<Policy> {
     if let Some(change) = change {
@@ -205,7 +212,7 @@ pub(crate) fn checked_update(
             tracing::warn!(control_id, "project receipt has no matching machine control; read current settings and submit a fresh explicit Max active change");
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                crate::issue_monitor::ISSUE_MONITOR_CONFIG_CONFLICT_ERROR,
+                crate::scheduler::SCHEDULER_CONFIG_CONFLICT_ERROR,
             ));
         } else {
             &stored.policy
@@ -213,15 +220,15 @@ pub(crate) fn checked_update(
     } else {
         &stored.policy
     };
-    crate::issue_monitor::apply_machine_policy_to_prefs(&mut observed, comparison_policy);
-    crate::issue_monitor::check_expected_issue_monitor_config_token(&observed, expected_token)?;
+    crate::scheduler::apply_machine_policy_to_prefs(&mut observed, comparison_policy);
+    crate::scheduler::check_expected_scheduler_config_token(&observed, expected_token)?;
     match change {
         Some(change) => apply_unlocked(stored, change, control_id),
         None => Ok(stored.policy),
     }
 }
 
-fn validate_change(change: &IssueMonitorMaxActiveChange) -> io::Result<()> {
+fn validate_change(change: &SchedulerMaxActiveChange) -> io::Result<()> {
     if change.max_active_agents_override == Some(0) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -231,10 +238,7 @@ fn validate_change(change: &IssueMonitorMaxActiveChange) -> io::Result<()> {
     Ok(())
 }
 
-fn validate_replay(
-    applied: &AppliedControl,
-    change: &IssueMonitorMaxActiveChange,
-) -> io::Result<()> {
+fn validate_replay(applied: &AppliedControl, change: &SchedulerMaxActiveChange) -> io::Result<()> {
     if applied.change != *change {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -246,7 +250,7 @@ fn validate_replay(
 
 fn apply_unlocked(
     mut stored: StoredPolicy,
-    change: &IssueMonitorMaxActiveChange,
+    change: &SchedulerMaxActiveChange,
     control_id: &str,
 ) -> io::Result<Policy> {
     if let Some(applied) = stored.applied_controls.get(control_id) {
@@ -265,9 +269,9 @@ fn apply_unlocked(
     );
     stored.policy = Policy {
         mode: if change.max_active_agents_override.is_some() {
-            IssueMonitorMaxActiveMode::Manual
+            SchedulerMaxActiveMode::Manual
         } else {
-            IssueMonitorMaxActiveMode::Auto
+            SchedulerMaxActiveMode::Auto
         },
         manual_limit: change.max_active_agents_override,
         last_change: Some(change.clone()),
@@ -372,7 +376,7 @@ fn lock() -> io::Result<gwt_core::operation_deadline::NamedFileLock> {
 
 fn save(stored: &StoredPolicy) -> io::Result<()> {
     let bytes = serde_json::to_vec_pretty(stored).map_err(io::Error::other)?;
-    crate::issue_monitor::durable_atomic_write_siblings(&path(), &last_good_path(), &bytes)
+    crate::scheduler::durable_atomic_write_siblings(&path(), &last_good_path(), &bytes)
 }
 
 #[derive(Default, Deserialize)]
@@ -380,7 +384,7 @@ fn save(stored: &StoredPolicy) -> io::Result<()> {
 struct LegacyPrefs {
     schema_version: Option<u32>,
     max_active_agents: Option<usize>,
-    max_active_agents_mode: Option<IssueMonitorMaxActiveMode>,
+    max_active_agents_mode: Option<SchedulerMaxActiveMode>,
     max_active_last_change: Option<serde_json::Value>,
 }
 
@@ -405,7 +409,7 @@ fn legacy_policy() -> io::Result<Policy> {
         }
         let mode = legacy
             .max_active_agents_mode
-            .unwrap_or(IssueMonitorMaxActiveMode::Manual);
+            .unwrap_or(SchedulerMaxActiveMode::Manual);
         let changed_at = legacy
             .max_active_last_change
             .as_ref()
@@ -414,13 +418,13 @@ fn legacy_policy() -> io::Result<Policy> {
                 gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(changed_at).ok()
             })
             .unwrap_or_else(|| gwt_core::timestamp::UtcTimestamp::from(modified));
-        let rank = (mode == IssueMonitorMaxActiveMode::Auto, changed_at, path);
+        let rank = (mode == SchedulerMaxActiveMode::Auto, changed_at, path);
         if selected.as_ref().is_none_or(|(current, _)| rank > *current) {
             selected = Some((
                 rank,
                 Policy {
                     mode,
-                    manual_limit: (mode == IssueMonitorMaxActiveMode::Manual)
+                    manual_limit: (mode == SchedulerMaxActiveMode::Manual)
                         .then_some(legacy.max_active_agents.unwrap_or(1).max(1)),
                     last_change: legacy
                         .max_active_last_change
@@ -431,7 +435,7 @@ fn legacy_policy() -> io::Result<Policy> {
         }
     }
     Ok(selected.map(|(_, policy)| policy).unwrap_or(Policy {
-        mode: IssueMonitorMaxActiveMode::Auto,
+        mode: SchedulerMaxActiveMode::Auto,
         manual_limit: None,
         last_change: None,
         worker_count: None,
@@ -443,7 +447,11 @@ fn legacy_policy() -> io::Result<Policy> {
 /// policy, still without a number while a project cannot be read.
 pub fn settle_worker_count() -> io::Result<Policy> {
     let policy = ensure_migrated()?;
-    if policy.worker_count.is_some() {
+    let settled = |stored: &StoredPolicy| {
+        stored.policy.worker_count.is_some()
+            && (stored.shared_counted_once || !stored.count_may_be_repeated())
+    };
+    if load_stored()?.is_some_and(|stored| settled(&stored)) {
         return Ok(policy);
     }
     // Read before the settings lock is taken: a project's writer holds its own
@@ -458,55 +466,154 @@ pub fn settle_worker_count() -> io::Result<Policy> {
             "machine agent settings disappeared",
         )
     })?;
-    if stored.policy.worker_count.is_none() {
+    if settled(&stored) {
+        return Ok(stored.policy);
+    }
+    if let Some(count) = stored.policy.worker_count {
+        if before.shared && before.workers < count {
+            tracing::info!(
+                from = count,
+                to = before.workers,
+                "agents that several projects share are counted once"
+            );
+            keep_before_recount()?;
+            stored.policy.worker_count = Some(before.workers);
+        }
+    } else {
         // A fixed number stays the most there may be, and stays fixed.
         let count = stored
             .policy
             .manual_limit
-            .map_or(before, |limit| limit.min(before));
+            .map_or(before.workers, |limit| limit.min(before.workers));
         stored.policy.worker_count = Some(count);
         if stored.policy.manual_limit.is_some() {
             stored.policy.manual_limit = Some(count);
         }
-        save(&stored)?;
     }
+    stored.shared_counted_once = true;
+    save(&stored)?;
     Ok(stored.policy)
 }
 
-/// How many agents could work at once: those of every project whose Issues
-/// start, or everybody registered here when no project does. `None` while a
-/// project cannot be read.
-fn workers_before() -> io::Result<Option<usize>> {
+/// The files as they were before the number was counted again and the places
+/// that are too many go (work-slots FR-007). Putting both back while gwt is
+/// not running returns to that state. One that is there is never replaced.
+fn before_recount_paths() -> [(PathBuf, PathBuf); 2] {
+    [path(), crate::agent_registry::path()].map(|file| {
+        let kept = file.with_extension("before-recount.json");
+        (file, kept)
+    })
+}
+
+/// Without a copy nothing is changed; the next start tries again.
+fn keep_before_recount() -> io::Result<()> {
+    for (file, kept) in before_recount_paths() {
+        if kept.try_exists()? {
+            continue;
+        }
+        match fs::read(&file) {
+            Ok(content) => crate::scheduler::durable_atomic_write(&kept, &content)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+impl StoredPolicy {
+    /// Whether the number may be the one an earlier version counted, and not
+    /// one that a person chose. A fixed number is always a person's.
+    fn count_may_be_repeated(&self) -> bool {
+        let Some(count) = self.policy.worker_count else {
+            return false;
+        };
+        // Choosing a number on the screen is always the last change, and going
+        // back to Auto by the older control keeps the fixed number before it.
+        let chosen_on_screen = count <= crate::machine_settings::MAX_WORKERS
+            && self
+                .policy
+                .last_change
+                .as_ref()
+                .is_some_and(|change| change.source == SchedulerMaxActiveChangeSource::Gui);
+        self.policy.lowers_when_busy()
+            && !chosen_on_screen
+            && !self
+                .applied_controls
+                .values()
+                .any(|applied| applied.change.max_active_agents_override == Some(count))
+    }
+}
+
+/// How many agents could work at once before the number was one for all
+/// projects.
+struct WorkersBefore {
+    workers: usize,
+    /// Whether an agent is on the list of more than one project.
+    shared: bool,
+}
+
+/// Those of every project whose Issues start, or everybody registered here
+/// when no project does. An agent that several projects share is one, and the
+/// places gwt adds by itself ([`crate::agent_names::ensure_places`]) are none.
+/// `None` while a project cannot be read.
+fn workers_before() -> io::Result<Option<WorkersBefore>> {
     let Some(projects) = projects()? else {
         return Ok(None);
     };
-    let running: usize = projects
-        .into_iter()
-        .filter(|prefs| prefs.enabled)
-        .map(|prefs| {
-            prefs
-                .agent_roster
-                .map_or(1, |roster| roster.implementation_enabled_count())
-        })
-        .sum();
+    let workers_of = |prefs: &SchedulerPrefs| -> BTreeSet<String> {
+        prefs
+            .agent_roster
+            .iter()
+            .flat_map(|roster| roster.workers())
+            .filter(|member| !member.place)
+            .map(|member| member.agent_member_id.clone())
+            .collect()
+    };
+    // Also in a project that starts nothing now: it may have when an earlier
+    // version counted.
+    let mut everybody = BTreeSet::new();
+    let mut shared = false;
+    let mut distinct = BTreeSet::new();
+    // A project without a list could do one Issue at a time.
+    let mut without_list = 0;
+    for prefs in &projects {
+        let workers = workers_of(prefs);
+        shared |= !everybody.is_disjoint(&workers);
+        if prefs.enabled {
+            if prefs.agent_roster.is_none() {
+                without_list += 1;
+            }
+            distinct.extend(workers.iter().cloned());
+        }
+        everybody.extend(workers);
+    }
+    let running = distinct.len() + without_list;
     if running > 0 {
-        return Ok(Some(running));
+        return Ok(Some(WorkersBefore {
+            workers: running,
+            shared,
+        }));
     }
     let registered = crate::agent_registry::SessionMemberSnapshot::load()?
         .members()
         .iter()
-        .filter(|member| !member.holds_pm_role() && member.only_projects.is_empty())
+        .filter(|member| {
+            !member.holds_pm_role() && member.only_projects.is_empty() && !member.place
+        })
         .count();
-    Ok(Some(if registered == 0 {
-        NEW_COMPUTER_WORKERS
-    } else {
-        registered
+    Ok(Some(WorkersBefore {
+        workers: match registered {
+            0 if shared => everybody.len(),
+            0 => NEW_COMPUTER_WORKERS,
+            registered => registered,
+        },
+        shared,
     }))
 }
 
 /// The settings of every project of this computer, or `None` while one of
 /// them cannot be read.
-pub(crate) fn projects() -> io::Result<Option<Vec<IssueMonitorPrefs>>> {
+pub(crate) fn projects() -> io::Result<Option<Vec<SchedulerPrefs>>> {
     let entries = match fs::read_dir(gwt_core::paths::gwt_projects_dir()) {
         Ok(entries) => Some(entries),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
@@ -518,7 +625,7 @@ pub(crate) fn projects() -> io::Result<Option<Vec<IssueMonitorPrefs>>> {
         if !path.try_exists()? {
             continue;
         }
-        match crate::load_issue_monitor_prefs(&path) {
+        match crate::load_scheduler_prefs(&path) {
             Ok(prefs) => projects.push(prefs),
             Err(error) => {
                 tracing::warn!(%error, "what this computer takes over is decided once every project can be read");
@@ -559,14 +666,14 @@ pub fn set_workers(
     // Versions before this one read `mode` and `manual_limit` only.
     stored.policy = Policy {
         mode: if lower {
-            IssueMonitorMaxActiveMode::Auto
+            SchedulerMaxActiveMode::Auto
         } else {
-            IssueMonitorMaxActiveMode::Manual
+            SchedulerMaxActiveMode::Manual
         },
         manual_limit,
-        last_change: Some(IssueMonitorMaxActiveChange {
+        last_change: Some(SchedulerMaxActiveChange {
             changed_at: changed_at.to_string(),
-            source: IssueMonitorMaxActiveChangeSource::Gui,
+            source: SchedulerMaxActiveChangeSource::Gui,
             max_active_agents_override: manual_limit,
         }),
         worker_count: Some(count),
@@ -630,18 +737,18 @@ mod tests {
     fn unreadable_settings_answer_from_the_last_good_copy() {
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
-        let source = IssueMonitorMaxActiveChangeSource::Gui;
+        let source = SchedulerMaxActiveChangeSource::Gui;
         set(Some(3), source, "2026-12-24T00:00:00Z").unwrap();
         let project = gwt_core::paths::gwt_projects_dir()
             .join("one")
             .join("project-state/issue-monitor.json");
-        crate::save_issue_monitor_prefs(&project, &IssueMonitorPrefs::default()).unwrap();
+        crate::save_scheduler_prefs(&project, &SchedulerPrefs::default()).unwrap();
 
         for broken in [&b"{"[..], b"\xff", br#"{"mode":"manual","manual_limit":0}"#] {
             fs::write(path(), broken).unwrap();
             assert_eq!(load().unwrap().unwrap().manual_limit, Some(3));
             assert_eq!(
-                crate::load_issue_monitor_prefs(&project)
+                crate::load_scheduler_prefs(&project)
                     .unwrap()
                     .max_active_agents,
                 3
@@ -681,7 +788,7 @@ mod tests {
         fs::write(&auto, "{").unwrap();
 
         let policy = ensure_migrated().unwrap();
-        assert_eq!(policy.mode, IssueMonitorMaxActiveMode::Auto);
+        assert_eq!(policy.mode, SchedulerMaxActiveMode::Auto);
         assert_eq!(policy.manual_limit, None);
         assert_eq!(policy.last_change, None);
         assert_eq!(load().unwrap(), Some(policy));
@@ -732,7 +839,7 @@ mod tests {
         }
 
         let policy = ensure_migrated().unwrap();
-        assert_eq!(policy.mode, IssueMonitorMaxActiveMode::Manual);
+        assert_eq!(policy.mode, SchedulerMaxActiveMode::Manual);
         assert_eq!(policy.manual_limit, Some(7));
         assert_eq!(policy.last_change, None);
     }
@@ -746,8 +853,8 @@ mod tests {
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let project =
             gwt_core::paths::gwt_projects_dir().join("a/project-state/issue-monitor.json");
-        crate::save_issue_monitor_prefs(&project, &IssueMonitorPrefs::default()).unwrap();
-        let prefs = crate::load_issue_monitor_prefs(&project).unwrap();
+        crate::save_scheduler_prefs(&project, &SchedulerPrefs::default()).unwrap();
+        let prefs = crate::load_scheduler_prefs(&project).unwrap();
         let token = prefs.config_token();
         let policy = load().unwrap().unwrap();
         let before = fs::read(path()).unwrap();
@@ -763,7 +870,7 @@ mod tests {
             policy
         );
         assert_eq!(fs::read(path()).unwrap(), before);
-        let error = set(Some(2), IssueMonitorMaxActiveChangeSource::Gui, "now").unwrap_err();
+        let error = set(Some(2), SchedulerMaxActiveChangeSource::Gui, "now").unwrap_err();
         assert!(
             error.to_string().contains("settings lock deadline"),
             "{error}"
@@ -798,7 +905,7 @@ mod tests {
 
         let changed = set(
             Some(4),
-            IssueMonitorMaxActiveChangeSource::Gui,
+            SchedulerMaxActiveChangeSource::Gui,
             "verbatim timestamp",
         )
         .unwrap();
@@ -808,23 +915,18 @@ mod tests {
         assert_eq!(load().unwrap(), Some(changed));
         assert_eq!(
             load().unwrap().unwrap().last_change,
-            Some(IssueMonitorMaxActiveChange {
+            Some(SchedulerMaxActiveChange {
                 changed_at: "verbatim timestamp".to_string(),
-                source: IssueMonitorMaxActiveChangeSource::Gui,
+                source: SchedulerMaxActiveChangeSource::Gui,
                 max_active_agents_override: Some(4),
             })
         );
-        let auto = set(
-            None,
-            IssueMonitorMaxActiveChangeSource::JsonOperation,
-            "later",
-        )
-        .unwrap();
-        assert_eq!(auto.mode, IssueMonitorMaxActiveMode::Auto);
+        let auto = set(None, SchedulerMaxActiveChangeSource::JsonOperation, "later").unwrap();
+        assert_eq!(auto.mode, SchedulerMaxActiveMode::Auto);
         assert_eq!(auto.manual_limit, None);
         assert_eq!(auto.last_change.unwrap().max_active_agents_override, None);
         assert_eq!(
-            set(Some(0), IssueMonitorMaxActiveChangeSource::Gui, "bad")
+            set(Some(0), SchedulerMaxActiveChangeSource::Gui, "bad")
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::InvalidInput
@@ -839,7 +941,7 @@ mod tests {
     }
 
     fn project(name: &str, enabled: bool, agents: usize) -> PathBuf {
-        let mut prefs = serde_json::to_value(IssueMonitorPrefs::default()).unwrap();
+        let mut prefs = serde_json::to_value(SchedulerPrefs::default()).unwrap();
         prefs["enabled"] = json!(enabled);
         let members: Vec<_> = (0..agents)
             .map(|index| {
@@ -866,12 +968,7 @@ mod tests {
                 project(name, *enabled, *agents);
             }
             if let Some(limit) = fixed {
-                set(
-                    Some(limit),
-                    IssueMonitorMaxActiveChangeSource::Gui,
-                    "before",
-                )
-                .unwrap();
+                set(Some(limit), SchedulerMaxActiveChangeSource::Gui, "before").unwrap();
                 // The version before this one kept no number of its own.
                 let mut stored: serde_json::Value =
                     serde_json::from_slice(&fs::read(path()).unwrap()).unwrap();
@@ -893,6 +990,140 @@ mod tests {
             (Some(8), true)
         );
         assert_eq!(settled(&[], None), (Some(NEW_COMPUTER_WORKERS), true));
+    }
+
+    /// Several projects that use the same agents, with the ids `0..agents`;
+    /// the last `places` of them were added by gwt.
+    fn shared_projects(enabled: &[bool], agents: usize, places: usize) {
+        for (index, enabled) in enabled.iter().enumerate() {
+            let mut prefs = serde_json::to_value(SchedulerPrefs::default()).unwrap();
+            prefs["enabled"] = json!(enabled);
+            let members: Vec<_> = (0..agents)
+                .map(|agent| {
+                    json!({
+                        "agent_member_id": format!("agent-{agent}"),
+                        "name": format!("Agent {agent}"), "created_at": "2026-10-01T00:00:00Z",
+                        "place": agent + places >= agents,
+                    })
+                })
+                .collect();
+            prefs["agent_roster"] = json!({"schema_version": 1, "revision": 1, "members": members});
+            legacy(&format!("shared-{index}"), prefs);
+        }
+    }
+
+    /// work-slots AC-005: an agent that every project uses is one agent.
+    #[test]
+    fn agents_that_projects_share_count_once() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for enabled in [vec![true; 8], vec![true, false, false], vec![true]] {
+            let home = tempfile::tempdir().unwrap();
+            let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+            shared_projects(&enabled, 9, 4);
+            assert_eq!(settle_worker_count().unwrap().worker_count, Some(5));
+        }
+    }
+
+    /// work-slots FR-007: a number that an earlier version counted once per
+    /// project is put right once; a person's own number and separate lists
+    /// are left alone.
+    #[test]
+    fn a_number_counted_per_project_is_put_right_once() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let earlier = |count: usize| {
+            let mut stored: serde_json::Value =
+                serde_json::from_slice(&fs::read(path()).unwrap()).unwrap();
+            let stored_fields = stored.as_object_mut().unwrap();
+            stored_fields.insert("worker_count".into(), json!(count));
+            stored_fields.remove("shared_counted_once");
+            fs::write(path(), stored.to_string()).unwrap();
+        };
+        let settled = || settle_worker_count().unwrap().worker_count;
+        let source = SchedulerMaxActiveChangeSource::JsonOperation;
+        let fresh_home = || {
+            let home = tempfile::tempdir().unwrap();
+            let guard = gwt_core::test_support::ScopedGwtHome::set(home.path());
+            ensure_migrated().unwrap();
+            (guard, home)
+        };
+        {
+            let _home = fresh_home();
+            shared_projects(&[true, false, false], 9, 4);
+            set(None, source, "1").unwrap();
+            earlier(40);
+            let before = fs::read(path()).unwrap();
+            assert_eq!(settled(), Some(5));
+            let [(_, kept), _] = before_recount_paths();
+            assert_eq!(fs::read(kept).unwrap(), before);
+            // Once: what the person sets later stays.
+            set_workers(Some(12), None, "2").unwrap();
+            assert_eq!(settled(), Some(12));
+        }
+        {
+            let _home = fresh_home();
+            shared_projects(&[false, false], 9, 4);
+            earlier(3);
+            assert_eq!(settled(), Some(3));
+            assert!(before_recount_paths()
+                .iter()
+                .all(|(_, kept)| !kept.exists()));
+        }
+        {
+            let _home = fresh_home();
+            shared_projects(&[true, true], 9, 4);
+            set_workers(Some(12), None, "1").unwrap();
+            earlier(12);
+            assert_eq!(settled(), Some(12));
+        }
+        {
+            let _home = fresh_home();
+            shared_projects(&[true, true], 9, 4);
+            set(Some(20), source, "1").unwrap();
+            earlier(20);
+            assert_eq!(settled(), Some(20));
+            set(None, source, "2").unwrap();
+            earlier(20);
+            assert_eq!(settled(), Some(20));
+        }
+        {
+            let _home = fresh_home();
+            project("a", true, 4);
+            project("b", false, 4);
+            earlier(8);
+            assert_eq!(settled(), Some(8));
+        }
+    }
+
+    #[test]
+    fn the_first_state_before_a_recount_is_the_one_kept() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let files = before_recount_paths();
+        let write = |text: &str| {
+            for (file, _) in &files {
+                fs::create_dir_all(file.parent().unwrap()).unwrap();
+                fs::write(file, text).unwrap();
+            }
+        };
+        write("before");
+        keep_before_recount().unwrap();
+        write("after");
+        keep_before_recount().unwrap();
+        for (_, kept) in &files {
+            assert_eq!(fs::read_to_string(kept).unwrap(), "before");
+        }
+        // A list that cannot be read stops the recount.
+        fs::remove_file(&files[1].0).unwrap();
+        fs::remove_file(&files[1].1).unwrap();
+        fs::create_dir(&files[1].0).unwrap();
+        assert!(keep_before_recount().is_err());
     }
 
     #[test]
@@ -921,10 +1152,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let seen = |policy: Policy| (policy.mode, policy.manual_limit, policy.worker_count);
-        let (auto, manual) = (
-            IssueMonitorMaxActiveMode::Auto,
-            IssueMonitorMaxActiveMode::Manual,
-        );
+        let (auto, manual) = (SchedulerMaxActiveMode::Auto, SchedulerMaxActiveMode::Manual);
         assert_eq!(
             seen(set_workers(Some(5), None, "1").unwrap()),
             (auto, None, Some(5))
@@ -938,7 +1166,7 @@ mod tests {
             (manual, Some(3), Some(3))
         );
         // The older controls say the same with one field.
-        let source = IssueMonitorMaxActiveChangeSource::JsonOperation;
+        let source = SchedulerMaxActiveChangeSource::JsonOperation;
         assert_eq!(seen(set(None, source, "4").unwrap()), (auto, None, Some(3)));
         assert_eq!(
             seen(set(Some(6), source, "5").unwrap()),
@@ -957,7 +1185,7 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
-        let source = IssueMonitorMaxActiveChangeSource::JsonOperation;
+        let source = SchedulerMaxActiveChangeSource::JsonOperation;
         set_with_control_id(Some(5), source, "same-second", "a").unwrap();
         let _fault = gwt_core::test_support::ScopedEnvOverride::set(
             "GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE",
@@ -988,23 +1216,20 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
-        let prefs = IssueMonitorPrefs::default();
+        let prefs = SchedulerPrefs::default();
         let mut observed = prefs.clone();
-        crate::issue_monitor::apply_machine_policy_to_prefs(
-            &mut observed,
-            &ensure_migrated().unwrap(),
-        );
+        crate::scheduler::apply_machine_policy_to_prefs(&mut observed, &ensure_migrated().unwrap());
         let stale_token = observed.config_token();
         let current = set_with_control_id(
             Some(3),
-            IssueMonitorMaxActiveChangeSource::Gui,
+            SchedulerMaxActiveChangeSource::Gui,
             "other-project",
             "other",
         )
         .unwrap();
-        let change = IssueMonitorMaxActiveChange {
+        let change = SchedulerMaxActiveChange {
             changed_at: "requested".to_string(),
-            source: IssueMonitorMaxActiveChangeSource::JsonOperation,
+            source: SchedulerMaxActiveChangeSource::JsonOperation,
             max_active_agents_override: Some(7),
         };
         assert_eq!(
@@ -1021,7 +1246,7 @@ mod tests {
         );
         assert_eq!(load().unwrap(), Some(current.clone()));
 
-        crate::issue_monitor::apply_machine_policy_to_prefs(&mut observed, &current);
+        crate::scheduler::apply_machine_policy_to_prefs(&mut observed, &current);
         let latest_token = observed.config_token();
         let bytes = fs::read(path()).unwrap();
         assert_eq!(
@@ -1042,16 +1267,13 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
-        let prefs = IssueMonitorPrefs::default();
+        let prefs = SchedulerPrefs::default();
         let mut observed = prefs.clone();
-        crate::issue_monitor::apply_machine_policy_to_prefs(
-            &mut observed,
-            &ensure_migrated().unwrap(),
-        );
+        crate::scheduler::apply_machine_policy_to_prefs(&mut observed, &ensure_migrated().unwrap());
         let original_token = observed.config_token();
-        let change = IssueMonitorMaxActiveChange {
+        let change = SchedulerMaxActiveChange {
             changed_at: "first".to_string(),
-            source: IssueMonitorMaxActiveChangeSource::JsonOperation,
+            source: SchedulerMaxActiveChangeSource::JsonOperation,
             max_active_agents_override: Some(7),
         };
         let _fault = gwt_core::test_support::ScopedEnvOverride::set(
@@ -1065,13 +1287,8 @@ mod tests {
                 .to_string()
                 .contains("parent sync failure")
         );
-        let later = set_with_control_id(
-            Some(3),
-            IssueMonitorMaxActiveChangeSource::Gui,
-            "later",
-            "b",
-        )
-        .unwrap();
+        let later = set_with_control_id(Some(3), SchedulerMaxActiveChangeSource::Gui, "later", "b")
+            .unwrap();
         assert_eq!(
             checked_update(&prefs, Some(&original_token), Some(&change), "a").unwrap(),
             later
@@ -1085,8 +1302,8 @@ mod tests {
                 .kind(),
             io::ErrorKind::WouldBlock
         );
-        let divergent = IssueMonitorMaxActiveChange {
-            source: IssueMonitorMaxActiveChangeSource::Gui,
+        let divergent = SchedulerMaxActiveChange {
+            source: SchedulerMaxActiveChangeSource::Gui,
             ..change.clone()
         };
         assert_eq!(

@@ -8,7 +8,7 @@ import { gotoLiveGwt, liveGwtProjectUrl, sendLiveGwtEvent } from "./_helpers/liv
 import { operationOutput, readOperationOutput } from "./_helpers/operation-envelope.mjs";
 import { openAgent } from "./_helpers/agent-entry";
 import { chooseInNavigation } from "./_helpers/navigation";
-import { setRunAutomatically, showTasks } from "./_helpers/tasks-screen";
+import { openTaskIssue, setRunAutomatically, showTasks } from "./_helpers/tasks-screen";
 
 let rosterReadSequence = 0;
 async function readCanonicalRoster(page: Page): Promise<any> {
@@ -530,7 +530,7 @@ test.describe("Issue queue real backend launch", () => {
         const source = await readFile(provider, "utf8");
         const lineHandler = "readline.createInterface({input:process.stdin}).on('line', line => {";
         if (macOsSwitch) {
-          env.RUST_LOG = "info,gwt::issue_monitor::switch_checkpoint::macos=debug";
+          env.RUST_LOG = "info,gwt::scheduler::switch_checkpoint::macos=debug";
           // The real TUI reads raw input. Darwin's canonical PTY buffer drops the full checkpoint prompt.
           await writeFile(provider, source.replace(lineHandler, "process.stdin.setRawMode(true);\n" + lineHandler));
           return;
@@ -3729,7 +3729,7 @@ request.catch(() => {});
       // The restored orphan must have a guarded close action even though its
       // Issue-linked branch is intentionally absent from Other.
       await chooseInNavigation(restored, '.project-screens [data-surface="issues"]');
-      await restored.locator(`.knowledge-row[data-issue-number="${fixture.issueNumber}"] .knowledge-row-select`).click();
+      await openTaskIssue(restored.locator(".surface-knowledge"), fixture.issueNumber);
       const orphanCard = restored.locator(`.knowledge-related-work[data-work-id="${seed.successorId}"]`);
       await expect(orphanCard).toBeVisible();
       await expect(orphanCard.locator('[data-action="close-work-done"]')).toBeEnabled();

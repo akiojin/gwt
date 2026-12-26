@@ -1374,7 +1374,7 @@ impl AppRuntime {
         let sessions_dir = self.sessions_dir.clone();
         let worktrees = startup_worktrees.to_vec();
         let proxy = self.proxy.clone();
-        self.deferred_issue_monitor_launches = Some(Vec::new());
+        self.deferred_scheduler_launches = Some(Vec::new());
         self.startup_generation_reaper_pending = true;
         if let Err(error) = self.blocking_tasks.try_spawn(move || {
             reap_defunct_active_generations(
@@ -2013,7 +2013,7 @@ impl AppRuntime {
 
         // Issue #4375 AC-4: the drain's internals, not just its total.
         log_restore_drain_breakdown(total, resume_ms, pm_ensure_ms);
-        events.extend(self.drain_startup_issue_monitor_launches());
+        events.extend(self.drain_startup_scheduler_launches());
         drop(self.startup_restore_drain_phase.take());
         events
     }
@@ -2297,7 +2297,7 @@ impl AppRuntime {
         let mut events = Vec::new();
         if let Some(context) = self.project_context(tab_id) {
             let event = if origin == RestoreOrigin::Automatic {
-                gwt::BackendEvent::IssueMonitorToast {
+                gwt::BackendEvent::SchedulerToast {
                     host_notice: false,
                     notification_transition: None,
                     notification_transition_id: None,
@@ -2587,8 +2587,8 @@ impl AppRuntime {
             .filter(|tab| tab.kind == gwt::ProjectKind::Git)
             .filter_map(|tab| {
                 let hash = gwt_core::paths::project_scope_hash(&tab.project_root).to_string();
-                let update_drain = gwt::load_issue_monitor_prefs(
-                    &gwt::issue_monitor_prefs_path_for_repo_path(&tab.project_root),
+                let update_drain = gwt::load_scheduler_prefs(
+                    &gwt::scheduler_prefs_path_for_repo_path(&tab.project_root),
                 )
                 .map(|prefs| prefs.update_drain.is_some())
                 .unwrap_or(false);
@@ -2607,7 +2607,7 @@ impl AppRuntime {
         &self,
         projects: &[gwt_core::update::UpdateResumeProject],
     ) -> Vec<String> {
-        let recovery_baseline = gwt::IssueMonitorPrefs::recovery_default();
+        let recovery_baseline = gwt::SchedulerPrefs::recovery_default();
         let mut released = Vec::new();
         for project in projects.iter().filter(|project| project.update_drain) {
             let Some(tab) = self.tabs.iter().find(|tab| {
@@ -2623,12 +2623,10 @@ impl AppRuntime {
                 );
                 continue;
             };
-            let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&tab.project_root);
-            match gwt::mutate_issue_monitor_prefs_recovering(
-                &prefs_path,
-                &recovery_baseline,
-                |prefs| prefs.update_drain = None,
-            ) {
+            let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&tab.project_root);
+            match gwt::mutate_scheduler_prefs_recovering(&prefs_path, &recovery_baseline, |prefs| {
+                prefs.update_drain = None
+            }) {
                 Ok(_) => released.push(project.hash.clone()),
                 Err(error) => tracing::warn!(
                     target: "gwt::startup",

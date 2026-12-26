@@ -10,7 +10,7 @@ import { createUiStateStore } from "./ui-state-store.js";
 const NOT_CONNECTED = "Not connected to gwt. Try again once the connection is back.";
 
 /** `replies` holds gwt's latest answer; the socket only writes it there. */
-function createSection({ send, replies, kind, island: name, actions: actionsOf, keep = view => view }) {
+export function createSection({ send, replies, kind, island: name, actions: actionsOf = () => ({}), keep = view => view }) {
   const model = createUiStateStore({ view: null, error: "", pending: "" });
   let request = 0;
 
@@ -32,11 +32,12 @@ function createSection({ send, replies, kind, island: name, actions: actionsOf, 
   const actions = Object.freeze({ refresh: () => ask("status"), ...actionsOf(ask) });
 
   return Object.freeze({
+    refresh: actions.refresh,
     /** Show it in `container` and read the state once. The returned function takes it away. */
-    mount(container) {
+    mount(container, props = {}) {
       model.update(() => ({ view: null, error: "", pending: "" }));
       const host = createIslandContainer(container);
-      const island = mountIsland(name, host, { store: model, actions });
+      const island = mountIsland(name, host, { store: model, actions, ...props });
       actions.refresh();
       return () => {
         request += 1;

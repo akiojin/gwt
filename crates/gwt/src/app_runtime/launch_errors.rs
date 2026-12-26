@@ -233,7 +233,7 @@ impl AppRuntime {
             gwt_core::error_ledger::ErrorTarget {
                 issue: view
                     .linked_issue_number
-                    .or(session.issue_monitor_launch_issue_number),
+                    .or(session.scheduler_launch_issue_number),
                 window_id: Some(session.wizard_id.clone()),
                 session_id: session
                     .manual_holder_intent

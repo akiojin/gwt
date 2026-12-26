@@ -202,11 +202,9 @@ pub fn rollback_worker_fresh_execution(
         .launch_feedback_context
         .as_ref()
         .is_some_and(|context| {
-            context
-                .issue_monitor_launch_binding_issue_number()
-                .is_some()
-                && context.issue_monitor_delivery_id.is_some()
-                && context.issue_monitor_autonomous_handoff.is_none()
+            context.scheduler_launch_binding_issue_number().is_some()
+                && context.scheduler_delivery_id.is_some()
+                && context.scheduler_autonomous_handoff.is_none()
         })
     {
         clear_durable_launch_recovery(sessions_dir, &pending.binding.session_id)?;
@@ -1376,8 +1374,8 @@ impl FinalizedAgentCapabilityLaunch<'_> {
             None,
             None,
         )?;
-        let bundle = crate::issue_monitor::issue_monitor_pending_launch_bundle(
-            &crate::issue_monitor_prefs_path_for_repo_path(project_root),
+        let bundle = crate::scheduler::scheduler_pending_launch_bundle(
+            &crate::scheduler_prefs_path_for_repo_path(project_root),
             owner.number,
         );
         crate::cli::execution_state::materialize_at_launch_with_facts(
@@ -2333,8 +2331,8 @@ pub fn compensate_genesis_workspace_projection(
 
 /// Retry the roster projection after exact genesis Session cleanup.
 pub fn reconcile_genesis_roster(project_root: &Path, sessions_dir: &Path) -> Result<(), String> {
-    let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(project_root);
-    if crate::load_issue_monitor_prefs(&prefs_path)
+    let prefs_path = crate::scheduler_prefs_path_for_repo_path(project_root);
+    if crate::load_scheduler_prefs(&prefs_path)
         .map_err(|error| error.to_string())?
         .agent_roster
         .is_some()

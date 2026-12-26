@@ -7,6 +7,7 @@
 
 use super::{
     github::MobileApp,
+    handshake::{PairingDesk, WaitingPhone},
     link::{LinkSetup, LinkStatus, Pairing},
     DeviceSummary, MobileHost, Stopped,
 };
@@ -66,6 +67,8 @@ pub enum PanelAction {
         create_repository: bool,
     },
     CancelPairing {},
+    /// Ask for the phone in this PC's own window; its answer decides
+    /// ([`MobileHost::answer_phone`]).
     Approve {
         request_id: String,
     },
@@ -96,7 +99,8 @@ pub struct PanelContext<'a> {
     pub home: &'a Path,
     pub app: Option<MobileApp>,
     pub setup: &'a dyn Fn(MobileApp) -> LinkSetup,
-    pub now: u64,
+    /// Opens the PC's own window for one phone, without waiting for it.
+    pub window: &'a dyn Fn(WaitingPhone, PairingDesk),
 }
 
 impl MobileHost {
@@ -135,10 +139,14 @@ impl MobileHost {
                 }
             }
             PanelAction::Approve { request_id } => {
-                let approved = self.approve_phone(&request_id, context.now);
-                // The view says what stopped and why.
-                if self.stopped().is_none() {
-                    approved.map_err(words)?;
+                let desk = self
+                    .link()
+                    .ok_or_else(|| words(super::link::LinkError::NotEnabled))?
+                    .desk();
+                if let Some(phone) = desk.ask(&request_id) {
+                    (context.window)(phone, desk.clone());
+                } else if !desk.is_waiting(&request_id) {
+                    return Err(words(super::link::LinkError::NoWaitingPhone));
                 }
             }
             PanelAction::Refuse { request_id } => {

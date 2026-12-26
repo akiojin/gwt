@@ -9,6 +9,7 @@ mod support;
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use gwt::mobile_host::handshake::check_code;
+use gwt_core::repo_hash::ProjectKey;
 use ring::{
     hmac,
     rand::SystemRandom,
@@ -657,23 +658,26 @@ async fn a_phone_that_cannot_be_saved_is_not_allowed() {
     let request_id = line.prove_pairing(&phone).await;
     stage.pairing("waiting").await;
 
-    let approve = || {
+    // The window's answer counts after the panel's own reply.
+    let allow = || {
         stage
             .pc
             .panel(json!({"action": "approve", "request_id": request_id}))
+            .unwrap();
+        stage.pc.panel(json!({"action": "status"})).unwrap()
     };
     // Found out before anything changed: the phone goes on waiting.
     stage.pc.refuse_writes(true);
-    assert!(approve().is_err());
+    let view = allow();
     stage.pc.refuse_writes(false);
-    let view = stage.pc.panel(json!({"action": "status"})).unwrap();
     assert_eq!(
         (&view["enabled"], &view["pairing"]["stage"]),
         (&json!(true), &json!("waiting"))
     );
+    assert!(view["pairing"]["problem"].is_string());
 
     stage.pc.block_device_list(true);
-    let view = approve().unwrap();
+    let view = allow();
     assert_eq!(view["enabled"], false);
     assert_eq!(view["stopped"]["unsaved"], "allowed_phone");
     line.ended().await;
@@ -901,6 +905,196 @@ async fn a_session_lives_on_only_while_the_phone_proves_its_key() {
     line.type_in("alive\r", 1);
     line.shows("alive").await;
     AHEAD.store(600, Ordering::Release);
+    line.ended().await;
+}
+
+/// The screen opens the PC's own window; only the answer there counts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_window_on_the_pc_answers_for_a_phone() {
+    let stage = stage(unix_now).await;
+    stage.pc.panel(json!({"action": "enable"})).unwrap();
+    *stage.pc.window.lock().unwrap() = None;
+    let mut phone = Phone::new(stage.code().await);
+    let mut line = stage.dial(&phone).await.unwrap();
+    let request_id = line.prove_pairing(&phone).await;
+    assert_eq!(stage.pairing("waiting").await["asking"], false);
+    let approve = json!({"action": "approve", "request_id": request_id});
+    for _ in 0..2 {
+        let view = stage.pc.panel(approve.clone()).unwrap();
+        assert_eq!(view["pairing"]["asking"], true);
+        assert_eq!(view["devices"], json!([]));
+    }
+    // Closed without an answer: the person may open it again.
+    stage.pc.answer(&request_id, Err("no display".into()));
+    let view = stage.pc.panel(json!({"action": "status"})).unwrap();
+    assert_eq!(view["pairing"]["asking"], false);
+    assert_eq!(view["link"]["last_failure"], "no display");
+    stage.pc.panel(approve).unwrap();
+    // An answer for another phone changes nothing.
+    stage.pc.answer(&Uuid::new_v4().to_string(), Ok(true));
+    let view = stage.pc.panel(json!({"action": "status"})).unwrap();
+    assert_eq!(view["devices"], json!([]));
+    stage.pc.answer(&request_id, Ok(true));
+    let paired = line.next("paired").await.unwrap();
+    phone.device_id = paired["device_id"].as_str().map(str::to_owned);
+    line.authenticate(&phone).await;
+    line.shows("ready$ ").await;
+
+    // Declined there: the phone is cut off.
+    *stage.pc.window.lock().unwrap() = Some(Ok(false));
+    let other = Phone::new(stage.code().await);
+    let mut line = stage.dial(&other).await.unwrap();
+    let request_id = line.prove_pairing(&other).await;
+    stage.pairing("waiting").await;
+    stage
+        .pc
+        .panel(json!({"action": "approve", "request_id": request_id}))
+        .unwrap();
+    line.ended().await;
+    let view = stage.pc.panel(json!({"action": "status"})).unwrap();
+    assert_eq!(view["devices"].as_array().unwrap().len(), 1);
+}
+
+/// Mailboxes are put away independently of each other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mailboxes_are_put_away_one_by_one() {
+    let stage = stage(unix_now).await;
+    stage.pc.panel(json!({"action": "enable"})).unwrap();
+    let (first, _) = stage.paired().await;
+    let (second, _) = stage.paired().await;
+    let (third, _) = stage.paired().await;
+    stage.github.lock().frozen = Some(first.code.issue);
+    for phone in [&first, &second] {
+        stage
+            .pc
+            .panel(json!({"action": "revoke", "device_id": phone.device_id}))
+            .unwrap();
+    }
+    wait_for(|| {
+        let state = stage.github.lock();
+        [&first, &second]
+            .iter()
+            .all(|phone| state.revoked.contains(&phone.code.token))
+    })
+    .await;
+    let view = stage
+        .view(|view| (view["link"]["revocations_left"] == 1).then(|| view.clone()))
+        .await;
+    assert!(view["link"]["github_problem"].is_string());
+    assert!(stage.dial(&third).await.is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_phone_is_put_away_when_its_time_is_over() {
+    static AHEAD: AtomicU64 = AtomicU64::new(0);
+    fn now() -> u64 {
+        unix_now() + AHEAD.load(Ordering::Acquire)
+    }
+    let stage = stage(now).await;
+    stage.pc.panel(json!({"action": "enable"})).unwrap();
+    let (phone, _) = stage.paired().await;
+    AHEAD.store(90 * 24 * 60 * 60, Ordering::Release);
+    wait_for(|| {
+        let state = stage.github.lock();
+        state.revoked.contains(&phone.code.token) && !state.mailboxes[0].open
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_phone_is_put_away_while_the_pc_is_signed_out() {
+    let stage = stage(unix_now).await;
+    stage.pc.panel(json!({"action": "enable"})).unwrap();
+    let (phone, _) = stage.paired().await;
+    stage.pc.signed_out.store(true, Ordering::Release);
+    stage.pc.turn_off_and_on().await;
+    stage
+        .pc
+        .panel(json!({"action": "revoke", "device_id": phone.device_id}))
+        .unwrap();
+    wait_for(|| stage.github.lock().revoked.contains(&phone.code.token)).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_repository_is_looked_at_again_after_turning_on() {
+    let stage = stage(unix_now).await;
+    stage.pc.panel(json!({"action": "enable"})).unwrap();
+    let (phone, _) = stage.paired().await;
+    stage.github.lock().repository.as_mut().unwrap()["private"] = json!(false);
+    stage.pc.turn_off_and_on().await;
+    let line = Line::prepare().await;
+    let body = phone.offer(&line.offer, line.connection_id, unix_now());
+    stage.write_offer(&phone.code, &body).await.unwrap();
+    stage
+        .view(|view| view["link"]["github_problem"].as_str().map(str::to_owned))
+        .await;
+    assert!(stage.answered(&phone.code, line.connection_id).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn turning_off_ends_the_preparation_too() {
+    let stage = stage(unix_now).await;
+    stage.pc.panel(json!({"action": "enable"})).unwrap();
+    stage.github.lock().undecided = true;
+    stage
+        .pc
+        .panel(json!({"action": "pair", "project": PROJECT, "create_repository": true}))
+        .unwrap();
+    stage.pairing("approve_at_github").await;
+    stage.pc.turn_off_and_on().await;
+    let asked = || stage.github.lock().calls.len();
+    let seen = asked();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(asked(), seen, "nobody waits for this approval any more");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn key_presses_are_handed_on_in_order() {
+    let stage = stage(unix_now).await;
+    stage.pc.panel(json!({"action": "enable"})).unwrap();
+    let (_phone, mut line) = stage.paired().await;
+    line.shows("ready$ ").await;
+    *stage.pc.held.lock().unwrap() = Some(Vec::new());
+    for sequence in 0..600 {
+        line.type_in(&"x".repeat(200), sequence);
+        if sequence % 50 == 0 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    // Each one done lets the next one follow.
+    let mut next = 0;
+    while next < 600 {
+        let held = stage.pc.held.lock().unwrap().replace(Vec::new()).unwrap();
+        assert!(held.len() <= 16, "{} at once", held.len());
+        for request in held {
+            request
+                .dispatch(|| ProjectKey::parse(PROJECT).ok(), unix_now, |_, _| Ok(()))
+                .unwrap();
+            next += 1;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    // Far more than anybody types ends the session, not the PC.
+    for sequence in 600..800 {
+        if line
+            .write
+            .send(
+                json!({
+                    "type": "terminal_input", "window": PANE, "data": "x".repeat(12_000),
+                    "sequence": sequence.to_string(),
+                })
+                .to_string(),
+            )
+            .is_err()
+        {
+            break;
+        }
+        if sequence % 10 == 0 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
     line.ended().await;
 }
 
