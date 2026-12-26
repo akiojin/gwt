@@ -1353,7 +1353,7 @@ fn prepare_pane_name_for_window(
         // Issue #7647: an agent may run any of the project's environments.
         if member.agent_id.as_deref() != tool
             && !tool.is_some_and(|tool| {
-                crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(
+                crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(
                     &pane.project_root,
                 ))
                 .is_ok_and(|prefs| prefs.environment_lists_tool(tool))
@@ -2260,7 +2260,7 @@ pub fn pane_owner_number(pane: &PaneProjection, sessions_dir: &Path) -> Option<u
     pane.window
         .linked_issue_number
         .or_else(|| {
-            crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(
+            crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(
                 &pane.project_root,
             ))
             .ok()
@@ -2388,8 +2388,7 @@ pub fn close_fleet_pane<T>(
                 .map(|session| session.worktree_path)
         })
         .unwrap_or_else(|| principal.canonical_project_root().into());
-    let prefs_path =
-        crate::issue_monitor_prefs_path_for_repo_path(principal.canonical_project_root());
+    let prefs_path = crate::scheduler_prefs_path_for_repo_path(principal.canonical_project_root());
     crate::cli::execution_state::with_fleet_cleanup_lease(
         &worktree,
         sessions_dir,
@@ -2399,7 +2398,7 @@ pub fn close_fleet_pane<T>(
                 &prefs_path.with_extension("lock"),
                 "fleet.close",
             )?;
-            let prefs = crate::load_issue_monitor_prefs(&prefs_path)?;
+            let prefs = crate::load_scheduler_prefs(&prefs_path)?;
             let same = |candidate: &str| {
                 candidate == id
                     || (!candidate.contains("::")
@@ -3296,10 +3295,10 @@ impl AgentDispatchCapture {
                         | AgentFrontendRequest::RecoverRestoredWindow { .. }) => {
                             self.close_request(client_id, &principal, request, &mut completion)
                         }
-                        AgentFrontendRequest::IssueMonitorScanNow {
+                        AgentFrontendRequest::SchedulerScanNow {
                             expected_project_scope,
                             launch_now,
-                        } => issue_monitor_scan_now_events(
+                        } => scheduler_scan_now_events(
                             &self.root,
                             &self.panes,
                             self.workspace.kind == crate::ProjectKind::Git,
@@ -3542,7 +3541,7 @@ fn close_reply(
     )]
 }
 
-pub fn issue_monitor_scope_matches(expected: &str, actual: &str) -> bool {
+pub fn scheduler_scope_matches(expected: &str, actual: &str) -> bool {
     expected.len() == actual.len()
         && expected
             .as_bytes()
@@ -3554,14 +3553,14 @@ pub fn issue_monitor_scope_matches(expected: &str, actual: &str) -> bool {
             == 0
 }
 
-pub fn issue_monitor_scan_permission(
+pub fn scheduler_scan_permission(
     root: &Path,
     panes: &[PaneProjection],
     project_available: bool,
     principal: &AgentSessionPrincipal,
     expected_scope: &str,
 ) -> Result<(), &'static str> {
-    if !issue_monitor_scope_matches(
+    if !scheduler_scope_matches(
         expected_scope,
         gwt_core::paths::project_scope_hash(principal.canonical_project_root()).as_str(),
     ) {
@@ -3582,7 +3581,7 @@ pub fn issue_monitor_scan_permission(
     if !project_available || !principal.authorizes_project_root(root) {
         return Err("project_not_open");
     }
-    match crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(root)) {
+    match crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(root)) {
         Ok(prefs) if prefs.enabled => Ok(()),
         Ok(_) => Err("monitor_disabled"),
         Err(error) => {
@@ -3592,7 +3591,7 @@ pub fn issue_monitor_scan_permission(
     }
 }
 
-fn issue_monitor_scan_now_events(
+fn scheduler_scan_now_events(
     root: &Path,
     panes: &[PaneProjection],
     project_available: bool,
@@ -3602,12 +3601,12 @@ fn issue_monitor_scan_now_events(
     launch_now: Option<u64>,
 ) -> Vec<OutboundEvent> {
     let result =
-        issue_monitor_scan_permission(root, panes, project_available, principal, expected_scope)
+        scheduler_scan_permission(root, panes, project_available, principal, expected_scope)
             .map_err(str::to_string)
             .and_then(|_| {
-                crate::daemon_publisher::publish_issue_monitor_control(
+                crate::daemon_publisher::publish_scheduler_control(
                     root,
-                    crate::runtime_daemon_events::issue_monitor_payload(
+                    crate::runtime_daemon_events::scheduler_payload(
                         "control",
                         match launch_now {
                             Some(number) => serde_json::json!({"launch_now": {"issue_number": number}}),
@@ -3618,8 +3617,8 @@ fn issue_monitor_scan_now_events(
                 )
                 .map_err(|error| {
                     if matches!(&error,
-                        crate::runtime_daemon_events::IssueMonitorControlPublishError::Rejected(message)
-                        if message == crate::runtime_daemon_events::ISSUE_MONITOR_CONTROL_SCAN_ALREADY_IN_FLIGHT_ERROR)
+                        crate::runtime_daemon_events::SchedulerControlPublishError::Rejected(message)
+                        if message == crate::runtime_daemon_events::SCHEDULER_CONTROL_SCAN_ALREADY_IN_FLIGHT_ERROR)
             {
                 "scan_already_in_flight".to_string()
             } else {
@@ -3630,7 +3629,7 @@ fn issue_monitor_scan_now_events(
             });
     vec![OutboundEvent::reply(
         client_id,
-        BackendEvent::IssueMonitorScanRequestResult {
+        BackendEvent::SchedulerScanRequestResult {
             accepted: result.is_ok(),
             reason: result.err(),
         },

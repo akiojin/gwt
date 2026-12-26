@@ -62,7 +62,7 @@ pub fn handle_user_prompt_submit(worktree: &Path, input: &str) {
     handle_user_prompt_submit_with_context(
         worktree,
         input,
-        crate::issue_monitor_review::review_dispatch_session_active(),
+        crate::scheduler_review::review_dispatch_session_active(),
     );
 }
 
@@ -135,7 +135,7 @@ pub fn handle_with_input(
         worktree,
         input,
         current_session,
-        crate::issue_monitor_review::review_dispatch_session_active(),
+        crate::scheduler_review::review_dispatch_session_active(),
     )
 }
 

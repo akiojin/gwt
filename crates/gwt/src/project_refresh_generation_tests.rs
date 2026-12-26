@@ -207,7 +207,7 @@ fn daemon_subscription_stays_observer_until_startup_canvas_is_ready() {
     // Capture ensure intent so it cannot retire the wire-only endpoint's PID.
     let (spawner, ensures) = crate::app_runtime::BlockingTaskSpawner::queued();
     app.blocking_tasks = spawner;
-    app.deferred_issue_monitor_launches = Some(Vec::new());
+    app.deferred_scheduler_launches = Some(Vec::new());
     app.startup_generation_reaper_pending = true;
     let mut subscribers = super::BoardDaemonSubscriberRegistry::default();
     subscribers.sync(&app, app.proxy.clone());
@@ -240,7 +240,7 @@ fn daemon_subscription_stays_observer_until_startup_canvas_is_ready() {
         "reaper completion alone must keep the observer connection"
     );
 
-    app.deferred_issue_monitor_launches = None;
+    app.deferred_scheduler_launches = None;
     subscribers.sync(&app, app.proxy.clone());
     disconnected_rx
         .recv_timeout(Duration::from_secs(5))

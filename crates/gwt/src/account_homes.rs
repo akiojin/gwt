@@ -320,14 +320,14 @@ fn has_file_sign_in(tool: &str, home: &Path) -> bool {
         Some(AgentId::Codex) => {
             home.join("auth.json").is_file()
                 && matches!(
-                    crate::issue_monitor::provider_auth_state(
+                    crate::scheduler::provider_auth_state(
                         "codex",
-                        &crate::issue_monitor::ProviderAuthProbe {
+                        &crate::scheduler::ProviderAuthProbe {
                             codex_home: Some(home),
                             ..Default::default()
                         }
                     ),
-                    crate::issue_monitor::ProviderAuthState::Authenticated
+                    crate::scheduler::ProviderAuthState::Authenticated
                 )
         }
         Some(AgentId::GrokBuild) => read("auth.json").is_some_and(|auth| {

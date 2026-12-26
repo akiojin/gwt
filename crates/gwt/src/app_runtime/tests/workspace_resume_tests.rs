@@ -1652,8 +1652,8 @@ fn issue_8938_a_seat_refused_by_the_startup_sweep_ends_its_restore_wait() {
     runtime.blocking_tasks = spawner;
 
     let now = gwt_core::timestamp::UtcTimestamp::now();
-    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
-    let mut prefs = gwt::load_issue_monitor_prefs(&prefs_path).expect("prefs");
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
+    let mut prefs = gwt::load_scheduler_prefs(&prefs_path).expect("prefs");
     for (session_id, issue, age_hours) in [("stale", 42_u64, 48), ("fresh", 43, 0)] {
         let mut session = gwt_agent::Session::new(&repo, "work/seat", gwt_agent::AgentId::Codex);
         session.id = session_id.to_string();
@@ -1665,8 +1665,8 @@ fn issue_8938_a_seat_refused_by_the_startup_sweep_ends_its_restore_wait() {
         session.save(&runtime.sessions_dir).expect("save session");
         prefs.restore_waits.insert(
             issue,
-            gwt::IssueMonitorRestoreWait {
-                candidate: gwt::IssueMonitorRestoreCandidate {
+            gwt::SchedulerRestoreWait {
+                candidate: gwt::SchedulerRestoreCandidate {
                     window_id: format!("project::agent-{session_id}"),
                     claim_id: format!("claim-{issue}"),
                     confirmed_at: (now - time::Duration::hours(49)).to_rfc3339(),
@@ -1683,7 +1683,7 @@ fn issue_8938_a_seat_refused_by_the_startup_sweep_ends_its_restore_wait() {
             },
         );
     }
-    gwt::save_issue_monitor_prefs(&prefs_path, &prefs).expect("save prefs");
+    gwt::save_scheduler_prefs(&prefs_path, &prefs).expect("save prefs");
 
     runtime.queue_startup_auto_resume_sessions(&HashSet::new());
     let queued = std::mem::take(
@@ -1695,7 +1695,7 @@ fn issue_8938_a_seat_refused_by_the_startup_sweep_ends_its_restore_wait() {
         task();
     }
 
-    let waits = gwt::load_issue_monitor_prefs(&prefs_path)
+    let waits = gwt::load_scheduler_prefs(&prefs_path)
         .expect("prefs")
         .restore_waits;
     assert_eq!(

@@ -1,7 +1,7 @@
 //! Cooperative switching beside the fixed project's physical runtime owner.
 use super::agent_dispatch::PtyWriterEntry;
 use crate as gwt;
-use gwt::issue_monitor::{
+use gwt::scheduler::{
     AgentSwitchAction, AgentSwitchDisposition, AgentSwitchIntent, AgentSwitchStage,
 };
 use std::{
@@ -13,7 +13,7 @@ use std::{
 
 pub(crate) struct AgentSwitchSourceExited {
     pub operation_id: String,
-    pub proof: gwt::issue_monitor::IssueMonitorRuntimeStopRequest,
+    pub proof: gwt::scheduler::SchedulerRuntimeStopRequest,
     pub pty: Arc<gwt_terminal::PtyHandle>,
 }
 
@@ -21,9 +21,9 @@ pub(super) fn apply_action(
     root: &Path,
     sessions: &Path,
     action: AgentSwitchAction,
-) -> Result<gwt::issue_monitor::AgentSwitchSnapshot, String> {
+) -> Result<gwt::scheduler::AgentSwitchSnapshot, String> {
     recover_previous_host_intents(root).map_err(|error| error.to_string())?;
-    gwt::issue_monitor::mutate_project_agent_switch(root, sessions, action)
+    gwt::scheduler::mutate_project_agent_switch(root, sessions, action)
 }
 
 pub(super) fn drive_pending(
@@ -33,12 +33,12 @@ pub(super) fn drive_pending(
     writers: &Arc<RwLock<HashMap<String, Arc<PtyWriterEntry>>>>,
     target_waited: &mut bool,
     retire: impl Fn(AgentSwitchSourceExited),
-) -> Result<gwt::issue_monitor::AgentSwitchSnapshot, String> {
-    let path = gwt::issue_monitor_prefs_path_for_repo_path(root);
+) -> Result<gwt::scheduler::AgentSwitchSnapshot, String> {
+    let path = gwt::scheduler_prefs_path_for_repo_path(root);
     if let Some(_guard) = SwitchTickGuard::claim(root) {
         recover_previous_host_intents(root).map_err(|error| error.to_string())?;
         ask_seats_of_a_stopping_project(root, sessions).map_err(|error| error.to_string())?;
-        let prefs = gwt::load_issue_monitor_prefs(&path).map_err(|error| error.to_string())?;
+        let prefs = gwt::load_scheduler_prefs(&path).map_err(|error| error.to_string())?;
         for intent in local_pending_switches(&prefs) {
             if let Err(error) = drive_switch(
                 root,
@@ -49,7 +49,7 @@ pub(super) fn drive_pending(
                 target_waited,
                 &retire,
             ) {
-                gwt::try_mutate_issue_monitor_prefs(&path, |prefs| {
+                gwt::try_mutate_scheduler_prefs(&path, |prefs| {
                     if let Some(current) =
                         prefs.agent_switch_intents.get(&intent.request.operation_id)
                     {
@@ -100,7 +100,7 @@ pub(super) fn drive_pending(
             }
         }
     }
-    gwt::load_issue_monitor_prefs(&path)
+    gwt::load_scheduler_prefs(&path)
         .map(|prefs| {
             prefs.agent_switch_snapshot(gwt_core::paths::project_scope_hash(root).as_str())
         })
@@ -111,18 +111,18 @@ pub(super) fn drive_pending(
 /// finish the piece of work it is on, save it and end. A seat that cannot be
 /// asked stays in the list of remaining seats, where a person decides.
 fn ask_seats_of_a_stopping_project(root: &Path, sessions: &Path) -> io::Result<()> {
-    let prefs = gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(root))?;
+    let prefs = gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(root))?;
     for issue_number in
         prefs.seats_to_ask_before_stop(&gwt::process::current_hostname(), Some(std::process::id()))
     {
-        let stop = gwt::issue_monitor::AgentSwitchStop {
+        let stop = gwt::scheduler::AgentSwitchStop {
             reason: "The Project is stopping".into(),
             project_deadline_ms: prefs.stop_deadline_ms,
             by: None,
-            next: gwt::issue_monitor::TaskStopNext::Hold,
+            next: gwt::scheduler::TaskStopNext::Hold,
         };
         if let Err(error) =
-            gwt::issue_monitor::request_save_before_stop(root, sessions, issue_number, stop)
+            gwt::scheduler::request_save_before_stop(root, sessions, issue_number, stop)
         {
             tracing::info!(issue_number, %error, "a seat of the stopping Project was not asked to save");
         }
@@ -131,14 +131,12 @@ fn ask_seats_of_a_stopping_project(root: &Path, sessions: &Path) -> io::Result<(
 }
 
 pub(super) fn has_pending_local_switch(root: &Path) -> io::Result<bool> {
-    let prefs = gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(root))?;
+    let prefs = gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(root))?;
     let pending = local_pending_switches(&prefs).next().is_some();
     Ok(pending)
 }
 
-fn local_pending_switches(
-    prefs: &gwt::IssueMonitorPrefs,
-) -> impl Iterator<Item = &AgentSwitchIntent> {
+fn local_pending_switches(prefs: &gwt::SchedulerPrefs) -> impl Iterator<Item = &AgentSwitchIntent> {
     let host = gwt::process::current_hostname();
     let host_pid = std::process::id();
     let host_started_at = gwt::process::host_process_start_time(host_pid);
@@ -188,8 +186,8 @@ fn switch_host_was_replaced(pid: u32, started_at: u64) -> bool {
 }
 
 fn recover_previous_host_intents(root: &Path) -> io::Result<()> {
-    let path = gwt::issue_monitor_prefs_path_for_repo_path(root);
-    let observed = gwt::load_issue_monitor_prefs(&path)?;
+    let path = gwt::scheduler_prefs_path_for_repo_path(root);
+    let observed = gwt::load_scheduler_prefs(&path)?;
     let host = gwt::process::current_hostname();
     let abandoned: Vec<_> = observed
         .agent_switch_intents
@@ -214,7 +212,7 @@ fn recover_previous_host_intents(root: &Path) -> io::Result<()> {
     if abandoned.is_empty() {
         return Ok(());
     }
-    gwt::try_mutate_issue_monitor_prefs(&path, |prefs| {
+    gwt::try_mutate_scheduler_prefs(&path, |prefs| {
         for old in &abandoned {
             if prefs.agent_switch_intents.get(&old.request.operation_id) != Some(old) {
                 continue;
@@ -376,29 +374,24 @@ fn checkpoint_attempt_finished_for_test(
 }
 
 fn set_switch_reason(root: &Path, intent: &AgentSwitchIntent, reason: &str) -> io::Result<()> {
-    gwt::try_mutate_issue_monitor_prefs(
-        &gwt::issue_monitor_prefs_path_for_repo_path(root),
-        |prefs| {
-            if prefs.agent_switch_intents.get(&intent.request.operation_id) == Some(intent)
-                && intent.reason.as_deref() != Some(reason)
-            {
-                prefs
-                    .transition_agent_switch(
-                        &intent.request.operation_id,
-                        intent.stage,
-                        Some(reason.into()),
-                    )
-                    .map_err(switch_io)?;
-            }
-            Ok(())
-        },
-    )?;
+    gwt::try_mutate_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(root), |prefs| {
+        if prefs.agent_switch_intents.get(&intent.request.operation_id) == Some(intent)
+            && intent.reason.as_deref() != Some(reason)
+        {
+            prefs
+                .transition_agent_switch(
+                    &intent.request.operation_id,
+                    intent.stage,
+                    Some(reason.into()),
+                )
+                .map_err(switch_io)?;
+        }
+        Ok(())
+    })?;
     Ok(())
 }
 
-fn checkpoint_activity_reason(
-    observation: &gwt::issue_monitor::AgentSwitchCwdObservation,
-) -> String {
+fn checkpoint_activity_reason(observation: &gwt::scheduler::AgentSwitchCwdObservation) -> String {
     // Bound the existing reason shown in the UI; PIDs are observations, not stop authority.
     let matching = &observation.matching_pids;
     let unknown = &observation.unknown_pids;
@@ -472,8 +465,8 @@ fn checkpoint_saved(intent: &AgentSwitchIntent, sessions: &Path) -> io::Result<(
         ));
     }
     let worktree = &proof.execution_identity.worktree_path;
-    gwt::issue_monitor::verify_switch_git_checkpoint(worktree, &checkpoint.verified_head)?;
-    gwt::issue_monitor::verify_switch_continuation(
+    gwt::scheduler::verify_switch_git_checkpoint(worktree, &checkpoint.verified_head)?;
+    gwt::scheduler::verify_switch_continuation(
         worktree,
         &source.id,
         &intent.request.operation_id,
@@ -487,34 +480,33 @@ fn prepare_switch_target(
     intent: &AgentSwitchIntent,
     number: u64,
 ) -> io::Result<(
-    gwt::IssueMonitorState,
-    Vec<super::installation::IssueMonitorAdmissionFileStamp>,
+    gwt::SchedulerState,
+    Vec<super::installation::SchedulerAdmissionFileStamp>,
 )> {
     let pending = |error: String| io::Error::new(io::ErrorKind::WouldBlock, error);
     let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
         std::time::Instant::now() + std::time::Duration::from_secs(30),
     );
-    let (owner, repo) = gwt::issue_monitor_worker::github_remote_owner_and_repo(root)
+    let (owner, repo) = gwt::scheduler_worker::github_remote_owner_and_repo(root)
         .map_err(|error| pending(error.to_string()))?;
     let cache_root = gwt::issue_cache::issue_cache_root_for_repo_path(root)
         .unwrap_or_else(|| gwt::issue_cache::issue_cache_root_for_repo_slug(&owner, &repo));
-    let cached =
-        gwt::issue_monitor_worker::load_cached_issue_monitor_candidate(&cache_root, number)
-            .ok_or_else(|| {
-                pending(
-                    "Next issue metadata is unavailable. Current work is kept; refresh plans."
-                        .into(),
-                )
-            })?;
-    gwt::issue_monitor_worker::try_refresh_issue_monitor_candidate(root, &owner, &repo, &cached)
-        .map_err(|error| {
+    let cached = gwt::scheduler_worker::load_cached_scheduler_candidate(&cache_root, number)
+        .ok_or_else(|| {
+            pending(
+                "Next issue metadata is unavailable. Current work is kept; refresh plans.".into(),
+            )
+        })?;
+    gwt::scheduler_worker::try_refresh_scheduler_candidate(root, &owner, &repo, &cached).map_err(
+        |error| {
             pending(format!(
                 "Next issue could not be checked. Current work is kept: {error}"
             ))
-        })?;
+        },
+    )?;
     let mut dependencies = Vec::new();
     let mut monitor =
-        super::installation::prepare_issue_monitor_spawn_capacity(root, number, &mut dependencies)
+        super::installation::prepare_scheduler_spawn_capacity(root, number, &mut dependencies)
             .map_err(pending)?;
     // Keep the candidate loaded with the admission stamps. A concurrent cache
     // refresh can supersede the earlier network response before hydration.
@@ -569,9 +561,9 @@ fn drive_switch(
     retire: impl Fn(AgentSwitchSourceExited),
 ) -> io::Result<bool> {
     use AgentSwitchStage::*;
-    let path = gwt::issue_monitor_prefs_path_for_repo_path(root);
+    let path = gwt::scheduler_prefs_path_for_repo_path(root);
     let host = gwt::process::current_hostname();
-    let current = gwt::load_issue_monitor_prefs(&path)?;
+    let current = gwt::load_scheduler_prefs(&path)?;
     if current
         .agent_switch_intents
         .get(&intent.request.operation_id)
@@ -595,7 +587,7 @@ fn drive_switch(
                 "The current assignment or return dependencies changed. Current work is kept."
             }
         };
-        gwt::try_mutate_issue_monitor_prefs(&path, |prefs| {
+        gwt::try_mutate_scheduler_prefs(&path, |prefs| {
             if prefs.agent_switch_intents.get(&intent.request.operation_id) == Some(intent) {
                 prefs
                     .transition_agent_switch(
@@ -613,7 +605,7 @@ fn drive_switch(
     if intent.checkpoint_is_overdue(gwt_core::timestamp::UtcTimestamp::now())
         && current_switch_runtime(root, intent, sessions).unwrap_or(false)
     {
-        gwt::try_mutate_issue_monitor_prefs(&path, |prefs| {
+        gwt::try_mutate_scheduler_prefs(&path, |prefs| {
             if prefs.agent_switch_intents.get(&intent.request.operation_id) == Some(intent) {
                 prefs
                     .transition_agent_switch(
@@ -662,7 +654,7 @@ fn drive_switch(
             )?;
             return Ok(false);
         }
-        let activity = gwt::issue_monitor::observe_agent_switch_checkpoint_cwd(
+        let activity = gwt::scheduler::observe_agent_switch_checkpoint_cwd(
             &proof.execution_identity.worktree_path,
             proof.child_pid,
             proof.child_started_at,
@@ -708,7 +700,7 @@ fn drive_switch(
                                 "Waiting for the current turn and input to settle. Current work is kept.",
                             ));
                         }
-                        let (saved, _) = gwt::try_mutate_issue_monitor_prefs(&path, |prefs| {
+                        let (saved, _) = gwt::try_mutate_scheduler_prefs(&path, |prefs| {
                             if prefs.agent_switch_intents.get(&intent.request.operation_id)
                                 != Some(intent)
                                 || !prefs.agent_switch_source_unchanged(intent, &host)
@@ -762,7 +754,7 @@ fn drive_switch(
                                     .map(|()| submitted.set(true))
                                     .map_err(|error| error.to_string());
                             }
-                            gwt::try_mutate_issue_monitor_prefs(&path, |prefs| {
+                            gwt::try_mutate_scheduler_prefs(&path, |prefs| {
                                 if prefs.agent_switch_intents.get(&intent.request.operation_id) != Some(expected)
                                     || !prefs.agent_switch_source_unchanged(expected, &host)
                                     || !exact_writer_is_current(writers, intent, entry) {
@@ -840,7 +832,7 @@ fn drive_switch(
                             "Waiting for a complete idle activity observation; current work is kept",
                         ));
                     }
-                    let activity = gwt::issue_monitor::observe_agent_switch_checkpoint_cwd(
+                    let activity = gwt::scheduler::observe_agent_switch_checkpoint_cwd(
                         &proof.execution_identity.worktree_path,
                         proof.child_pid,
                         proof.child_started_at,
@@ -852,7 +844,7 @@ fn drive_switch(
                         ));
                     }
                     reservation.with_unchanged_ordinary_input(revision, || {
-                    Ok(gwt::try_mutate_issue_monitor_prefs(&path, |prefs| {
+                    Ok(gwt::try_mutate_scheduler_prefs(&path, |prefs| {
                         if prefs.agent_switch_intents.get(&intent.request.operation_id) != Some(intent) {
                             return Err(switch_io("Switch changed before stop"));
                         }
@@ -872,18 +864,18 @@ fn drive_switch(
                         }
                         prefs.transition_agent_switch(&intent.request.operation_id, StoppingCurrent,
                             Some("Current work is saved. Waiting for the previous runtime to exit…".into())).map_err(switch_io)?;
-                        let mut monitor = gwt::IssueMonitorState::with_prefs(gwt::IssueMonitorConfig::default(), prefs.clone());
+                        let mut monitor = gwt::SchedulerState::with_prefs(gwt::SchedulerConfig::default(), prefs.clone());
                         let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
                         if let Some(number) = target_issue {
                             if !monitor.terminal_queue_move(number, 0, &now) {
                                 return Err(switch_io("The target is no longer queued; current work is kept"));
                             }
                         }
-                        let target = gwt::issue_monitor::IssueMonitorStopTarget { issue_number: proof.issue_number,
+                        let target = gwt::scheduler::SchedulerStopTarget { issue_number: proof.issue_number,
                             window_id: Some(intent.source.window_id.clone()), claim_id: Some(intent.source.claim_id.clone()),
                             delivery_id: intent.source.assignment.delivery_id.clone() };
                         let stopped = match intent.request.disposition {
-                            AgentSwitchDisposition::SwitchToTarget => monitor.stop_only_with_settlement(&target, "Saved checkpoint switch", &now, gwt::IssueMonitorExecutionSettlement::Active),
+                            AgentSwitchDisposition::SwitchToTarget => monitor.stop_only_with_settlement(&target, "Saved checkpoint switch", &now, gwt::SchedulerExecutionSettlement::Active),
                             AgentSwitchDisposition::SaveAndReturn => match &intent.stop {
                                 None => monitor.stop_for_save_and_return(&target, &now),
                                 // The Project goes on from here when it is started again.
@@ -898,7 +890,7 @@ fn drive_switch(
                                 }
                             },
                         };
-                        if !matches!(stopped, gwt::IssueMonitorStopOutcome::Stopped { .. }) {
+                        if !matches!(stopped, gwt::SchedulerStopOutcome::Stopped { .. }) {
                             return Err(switch_io("Exact source could not be stopped"));
                         }
                         *prefs = monitor.prefs();
@@ -922,7 +914,7 @@ fn drive_switch(
                 handle: Arc::clone(&entry.handle),
             }],
         )?;
-        let exited = gwt::load_issue_monitor_prefs(&path)?
+        let exited = gwt::load_scheduler_prefs(&path)?
             .agent_switch_intents
             .get(&intent.request.operation_id)
             .is_some_and(|saved| {
@@ -949,14 +941,12 @@ fn drive_switch(
     if intent.stage == StoppingCurrent && intent.runtime_exit_confirmed {
         // Normal admission still chooses the provider and enforces all readiness/claim gates.
         let _ = gwt::agent_names::read_project_roster(root, sessions).map_err(switch_io)?;
-        gwt::try_mutate_issue_monitor_prefs(&path, |prefs| {
+        gwt::try_mutate_scheduler_prefs(&path, |prefs| {
             if prefs.agent_switch_intents.get(&intent.request.operation_id) != Some(intent) {
                 return Ok(());
             }
-            let mut monitor = gwt::IssueMonitorState::with_prefs(
-                gwt::IssueMonitorConfig::default(),
-                prefs.clone(),
-            );
+            let mut monitor =
+                gwt::SchedulerState::with_prefs(gwt::SchedulerConfig::default(), prefs.clone());
             if !monitor.terminal_queue_move(
                 target_issue,
                 0,
@@ -979,7 +969,7 @@ fn drive_switch(
         return Ok(true);
     }
     if intent.stage == LaunchingNext {
-        gwt::try_mutate_issue_monitor_prefs(&path, |prefs| {
+        gwt::try_mutate_scheduler_prefs(&path, |prefs| {
             if prefs.agent_switch_intents.get(&intent.request.operation_id) == Some(intent) {
                 let member = prefs.agent_roster.as_ref().and_then(|roster| {
                     roster
@@ -1045,8 +1035,8 @@ mod tests {
         let member_id = roster.members[0].agent_member_id.clone();
         let a_key = gwt_core::paths::project_scope_hash(&a_root).to_string();
         let b_key = gwt_core::paths::project_scope_hash(&b_root).to_string();
-        let a_path = gwt::issue_monitor_prefs_path_for_repo_path(&a_root);
-        let b_path = gwt::issue_monitor_prefs_path_for_repo_path(&b_root);
+        let a_path = gwt::scheduler_prefs_path_for_repo_path(&a_root);
+        let b_path = gwt::scheduler_prefs_path_for_repo_path(&b_root);
         let operation = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
         let host = gwt::process::current_hostname();
         let mut assignment: gwt::agent_names::AgentMemberAssignment =
@@ -1057,7 +1047,7 @@ mod tests {
             "host_pid":std::process::id(), "host_started_at":1
             }))
             .unwrap();
-        gwt::try_mutate_issue_monitor_prefs(&b_path, |prefs| {
+        gwt::try_mutate_scheduler_prefs(&b_path, |prefs| {
             prefs.agent_roster.as_mut().unwrap().members[0].assignment = Some(assignment.clone());
             Ok(())
         })
@@ -1077,7 +1067,7 @@ mod tests {
                 "work_id":"saved-work","board_entry_id":"handoff"}
         }))
         .unwrap();
-        gwt::try_mutate_issue_monitor_prefs(&a_path, |prefs| {
+        gwt::try_mutate_scheduler_prefs(&a_path, |prefs| {
             prefs
                 .agent_switch_intents
                 .insert(operation.into(), intent.clone());
@@ -1090,7 +1080,7 @@ mod tests {
                 .unwrap(),
             );
             prefs.launch_bindings.insert("next-window".into(), 42);
-            prefs.launched_issues.push(gwt::IssueMonitorLaunchedIssue {
+            prefs.launched_issues.push(gwt::SchedulerLaunchedIssue {
                 issue_number: 42,
                 window_id: "next-window".into(),
             });
@@ -1108,7 +1098,7 @@ mod tests {
             |_| panic!("LaunchingNext does not retire a runtime"),
         )
         .unwrap();
-        let pending = gwt::load_issue_monitor_prefs(&a_path).unwrap();
+        let pending = gwt::load_scheduler_prefs(&a_path).unwrap();
         assert_eq!(
             pending.agent_switch_intents[operation].stage,
             AgentSwitchStage::LaunchingNext,
@@ -1118,7 +1108,7 @@ mod tests {
             .assignment
             .is_none());
         assert_eq!(
-            gwt::load_issue_monitor_prefs(&b_path)
+            gwt::load_scheduler_prefs(&b_path)
                 .unwrap()
                 .agent_roster
                 .unwrap()
@@ -1129,13 +1119,13 @@ mod tests {
         );
         // Assign the same Session/number in project A's own projection. Its
         // already-confirmed launch can now legitimately complete the switch.
-        gwt::try_mutate_issue_monitor_prefs(&b_path, |prefs| {
+        gwt::try_mutate_scheduler_prefs(&b_path, |prefs| {
             prefs.agent_roster.as_mut().unwrap().members[0].assignment = None;
             Ok(())
         })
         .unwrap();
         assignment.project_key = Some(a_key.clone());
-        gwt::try_mutate_issue_monitor_prefs(&a_path, |prefs| {
+        gwt::try_mutate_scheduler_prefs(&a_path, |prefs| {
             prefs.agent_roster.as_mut().unwrap().members[0].assignment = Some(assignment.clone());
             Ok(())
         })
@@ -1151,7 +1141,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            gwt::load_issue_monitor_prefs(&a_path)
+            gwt::load_scheduler_prefs(&a_path)
                 .unwrap()
                 .agent_switch_intents[operation]
                 .stage,

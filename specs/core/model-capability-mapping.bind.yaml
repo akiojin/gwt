@@ -8,8 +8,8 @@ criteria:
       - crates/gwt/src/execution_environments.rs
   FR-009:
     impl:
-      - crates/gwt/src/issue_monitor/environments.rs
-      - crates/gwt/src/issue_monitor/schedule.rs
+      - crates/gwt/src/scheduler/environments.rs
+      - crates/gwt/src/scheduler/schedule.rs
   FR-014:
     impl:
       - crates/gwt/src/pm_registry.rs
@@ -32,10 +32,10 @@ criteria:
       - crates/gwt/src/launch_wizard/model_ranks.rs
   AC-005:
     verify:
-      - crates/gwt/src/issue_monitor/environments.rs
+      - crates/gwt/src/scheduler/environments.rs
   AC-006:
     verify:
-      - crates/gwt/src/issue_monitor/environments.rs
+      - crates/gwt/src/scheduler/environments.rs
   AC-009:
     verify:
       - crates/gwt/web/__tests__/agents-surface.test.mjs

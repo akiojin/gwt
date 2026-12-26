@@ -586,7 +586,7 @@ fn sync_agent_window_titles_preserves_review_purpose() {
     let (mut runtime, window_id) =
         apply_title_sync_setup_tab_and_runtime(repo.clone(), Some("tab-1"));
     runtime
-        .issue_monitor_review_dispatch_windows
+        .scheduler_review_dispatch_windows
         .insert(window_id.clone());
     runtime
         .tab_mut("tab-1")
