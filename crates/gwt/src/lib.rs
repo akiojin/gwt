@@ -37,6 +37,7 @@ mod account_switch;
 pub mod containers;
 pub mod conversation_move;
 pub(crate) mod conversation_renewal;
+pub(crate) mod criteria_notice;
 pub mod custom_agents_dispatch;
 pub mod custom_agents_service;
 pub mod daemon_publisher;
