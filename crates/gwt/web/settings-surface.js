@@ -20,6 +20,7 @@
 // - projectMemory: what its agents learned (project-memory.js).
 // - mountProjectsFolder(host): where new projects go. Returns the mounted island.
 // - getThemeManager(): the page's one theme preference, or nothing before it starts.
+import { cleanMark } from "./side-list.js";
 import { createIslandContainer, mountIsland, placeIslandContainer, removeIslandContainer } from "./react/islands.js";
 import { NO_SUPPORTED_AGENTS, createSupportedAgents, supportedAgentMaintained, supportedAgentsListed } from "./supported-agents.js";
 import { createUiStateStore } from "./ui-state-store.js";
@@ -84,6 +85,8 @@ export function createSettingsSurface({
   mountEnvironmentSets,
   mountNotificationSettings,
   mountMessageStorage,
+  // The open projects with their marks (side-list.js).
+  sideStore = createUiStateStore({ projects: [] }),
   getThemeManager = null,
   projectEnvironmentSetsModel = createUiStateStore({}),
   // Issue #7728: the PM half of the project stop/start state.
@@ -139,6 +142,7 @@ export function createSettingsSurface({
   const machineSettingsModel = createUiStateStore({
     loaded: false,
     settingsDirectory: "",
+    openScreen: "home",
     terminalShell: null,
     terminalShells: [],
     measurementEnabled: true,
@@ -155,6 +159,8 @@ export function createSettingsSurface({
   // GitHub, so it happens when General is first shown and on request.
   const setupChecksModel = createUiStateStore({ checks: null, pending: false, error: "" });
   const issueSettingsModel = createUiStateStore({}, { scheduleFrame });
+  // What the last change of this project's mark came to.
+  const projectMarkModel = createUiStateStore({ pending: false, error: "", saved: 0 });
   const globalUpdateModel = createUiStateStore({ auto_apply_updates: null, auto_apply_updates_effective: false, draft: null, loaded: false, drains: {} }, { scheduleFrame });
   const updateCheckModel = createUiStateStore({ label: "" });
   const supportedAgentsModel = createUiStateStore(NO_SUPPORTED_AGENTS, { scheduleFrame });
@@ -163,6 +169,7 @@ export function createSettingsSurface({
     system: systemSettingsModel, machine: machineSettingsModel, setup: setupChecksModel, issues: issueSettingsModel,
     update: globalUpdateModel, updateCheck: updateCheckModel, customAgents: customAgentsModel, customAgentEditor: customAgentEditorModel,
     agentBackends: agentBackendsModel, environmentSets: projectEnvironmentSetsModel, projectManager: projectAutonomyPmModel,
+    projectMark: projectMarkModel, side: sideStore,
   };
   // The open windows, by the element that holds them.
   const windows = new Map();
@@ -278,6 +285,7 @@ export function createSettingsSurface({
     machineSettingsModel.update(() => ({
       loaded: true,
       settingsDirectory: event.settings_directory || "",
+      openScreen: event.open_screen || "home",
       terminalShell: event.terminal_shell || null,
       terminalShells: event.terminal_shells || [],
       measurementEnabled: event.measurement_enabled !== false,
@@ -292,6 +300,14 @@ export function createSettingsSurface({
     }));
     if (event.error) setSystemStatus(`Settings were not saved: ${event.error}`, "error");
     else if (saving) setSystemStatus("Saved.", "success");
+  }
+
+  function setProjectMark(root, mark) {
+    projectMarkModel.update(state => ({ ...state, pending: true, error: "" }));
+    if (projectSend(root)({ kind: "set_project_mark", mark }) === "unavailable") applyProjectMark({ error: "gwt is not connected." });
+  }
+  function applyProjectMark({ error }) {
+    projectMarkModel.update(state => ({ pending: false, error: error || "", saved: state.saved + (error ? 0 : 1) }));
   }
 
   function requestSetupChecks(identity = null) {
@@ -311,9 +327,13 @@ export function createSettingsSurface({
     globalUpdateModel.update(state => ({ ...state, draft: enabled }));
     send({ kind: "set_auto_apply_updates", enabled });
   }
+  function setUpdateHours(hours) {
+    globalUpdateModel.update(state => ({ ...state, hoursDraft: hours }));
+    send({ kind: "set_update_hours", hours });
+  }
   // An answer without a status is a refusal: what is saved shows again.
   function applyGlobalUpdateSettings({ status, project_root: root }) {
-    globalUpdateModel.update(state => ({ ...state, draft: null, ...(status && { ...status, loaded: true,
+    globalUpdateModel.update(state => ({ ...state, draft: null, hoursDraft: null, ...(status && { ...status, loaded: true,
       drains: { ...state.drains, [root || ""]: status.update_drain } }) }));
   }
   function applyUpdateApplyFailure(failure) {
@@ -535,6 +555,8 @@ export function createSettingsSurface({
         send({ kind: "focus_window", id: windowData.id });
       },
       openShortcuts: () => command("open-help"),
+      openGuide: () => command("open-guide"),
+      reportBug: () => command("report-bug"),
       openTerminal: () => command("spawn-shell"),
       openBranches: () => command("open-branches"),
       openLogs: () => focusOrSpawnPreset("logs"),
@@ -542,7 +564,7 @@ export function createSettingsSurface({
       copyText,
       checkForUpdates: () => send({ kind: "check_for_updates" }),
       openUpdateLog: path => send({ kind: "open_update_log", ...(path && { log_path: path }) }),
-      setAutoApplyUpdates, checkSetup: requestSetupChecks, saveMachine, setAutostart, setAgentResource,
+      setAutoApplyUpdates, setUpdateHours, checkSetup: requestSetupChecks, saveMachine, setAutostart, setAgentResource,
       setLanguage: language => {
         patchSystem({ language, statusMessage: "Saving…", statusKind: "info" });
         send({ kind: "update_system_settings", language });
@@ -562,6 +584,8 @@ export function createSettingsSurface({
       setAutonomous: enabled => projectSend(project.root)({ kind: "set_issue_monitor_autonomous_mode", enabled }),
       openWork: () => openSettings({ section: "work" }),
       chooseEnvironmentSet: name => chooseEnvironmentSet(project.root, name),
+      cleanMark,
+      setProjectMark: mark => setProjectMark(project.root, mark),
     };
   }
 
@@ -658,6 +682,7 @@ export function createSettingsSurface({
     applyAgentBackendsReceiveEvent,
     applySystemSettingsEvent,
     applyMachineSettings,
+    applyProjectMark,
     applySetupChecks,
     applyAutostartStatus,
     applyAutostartError,

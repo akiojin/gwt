@@ -525,6 +525,12 @@ pub enum FrontendEvent {
     UpdateNotificationSettings {
         settings: gwt_config::NotificationsConfig,
     },
+    /// notification-toast-center FR-036: a person read or dismissed rows of
+    /// [`BackendEvent::NoticeList`]. Every page hears the change.
+    MarkNotices {
+        ids: Vec<String>,
+        action: crate::notices::NoticeAction,
+    },
     RetryWorkspaceStateLoad,
     ProjectAggregateAck {
         revision: u64,
@@ -1455,6 +1461,16 @@ pub enum FrontendEvent {
     SetAutoApplyUpdates {
         enabled: bool,
     },
+    /// When gwt may update by itself. Answered like the preference above.
+    SetUpdateHours {
+        hours: crate::update_settings::UpdateHours,
+    },
+    /// The mark of this project in the navigation; none goes back to the one
+    /// from its name. Answered by [`BackendEvent::ProjectMark`].
+    SetProjectMark {
+        #[serde(default)]
+        mark: Option<String>,
+    },
     /// Read the current project's complete saved launch profile pool.
     #[serde(rename = "get_issue_monitor_profiles")]
     GetSchedulerProfiles,
@@ -2274,6 +2290,9 @@ pub struct ProjectOwnerHealthView {
 pub struct SideProjectView {
     pub project_key: String,
     pub title: String,
+    /// The mark a person chose; none is made from the title.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mark: Option<String>,
     /// Tasks at work, not agents: several agents can share one task.
     pub running: usize,
     pub error: bool,
@@ -2402,6 +2421,9 @@ pub struct HomeProjectConversationView {
     /// The PM waits for its provider's quota. Messages are kept until then.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pm_limit: Option<crate::pm_limit::PmLimit>,
+    /// Why the PM does not answer, when it is not the quota.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pm_hold: Option<crate::pm_hold::PmHold>,
     /// What was said to this PM meanwhile, oldest first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub held: Vec<crate::overall_pm::delivery::Held>,
@@ -2478,6 +2500,7 @@ impl HomeProjectConversationView {
             pm_window_id: None,
             pm_interrupted: false,
             pm_limit: None,
+            pm_hold: None,
             held: Vec::new(),
             waiting_count: queue.waiting_count,
             decisions: queue.items,
@@ -3640,6 +3663,24 @@ pub enum BackendEvent {
         tasks: Vec<SideTaskView>,
         /// Ids of the tasks that are no longer listed.
         removed: Vec<String>,
+    },
+    /// Whether the mark of a project was saved. The mark itself comes with the
+    /// list above, to every page.
+    ProjectMark {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// The notices of the open projects and of this machine, for every page:
+    /// everything once, then only what changed (notification-toast-center
+    /// FR-034). The newest `latest_at` comes first.
+    NoticeList {
+        /// This is the whole list and replaces what the page has.
+        full: bool,
+        notices: Vec<crate::notices::Notice>,
+        /// Ids of the rows that are no longer listed.
+        removed: Vec<String>,
+        /// How many rows were dropped to make room.
+        dropped: u64,
     },
     /// Issue #4538 AC-1: a `/p/<hash>` client whose hash resolves to neither
     /// an open Project nor a Recent entry. Carries the hash only, never a path.
@@ -4836,6 +4877,8 @@ pub enum BackendEvent {
         /// What to know about that folder, when it can cause trouble later.
         #[serde(skip_serializing_if = "Option::is_none")]
         projects_folder_note: Option<String>,
+        /// What gwt shows when it is opened.
+        open_screen: gwt_config::OpenScreen,
         /// None is Automatic: the login shell.
         terminal_shell: Option<String>,
         terminal_shells: Vec<String>,
@@ -5227,6 +5270,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
     // Each one builds on the one before it, so none may be dropped.
     BackendEventPolicy::new(
         "side_list",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::PreserveOrder,
+    ),
+    BackendEventPolicy::new(
+        "notice_list",
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::PreserveOrder,
     ),
@@ -5919,6 +5967,7 @@ impl BackendEvent {
             BackendEvent::OrphanDaemonResult { .. } => "orphan_daemon_result",
             BackendEvent::HubState { .. } => "hub_state",
             BackendEvent::SideList { .. } => "side_list",
+            BackendEvent::NoticeList { .. } => "notice_list",
             BackendEvent::ProjectNotFound { .. } => "project_not_found",
             BackendEvent::WorkspaceState { .. } => "workspace_state",
             BackendEvent::LocalAgentActivity { .. } => "local_agent_activity",
@@ -6087,6 +6136,7 @@ impl BackendEvent {
             BackendEvent::UpdateRestartImpact { .. } => "update_restart_impact",
             BackendEvent::SystemSettings { .. } => "system_settings",
             BackendEvent::MachineSettings { .. } => "machine_settings",
+            BackendEvent::ProjectMark { .. } => "project_mark",
             BackendEvent::BoardAuthStatus { .. } => "board_auth_status",
             BackendEvent::ProjectBoardConfig { .. } => "project_board_config",
             BackendEvent::SystemSettingsUpdated { .. } => "system_settings_updated",

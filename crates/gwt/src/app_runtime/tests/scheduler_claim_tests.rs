@@ -4413,6 +4413,116 @@ fn update_auto_apply_keeps_project_planners_and_releases_all_matching_drains() {
     }
 }
 
+/// installer-and-update FR-RC6: outside its hours an automatic update holds
+/// nothing, and the hours that begin next raise the hold again.
+#[test]
+fn an_automatic_update_waits_for_the_next_update_hours() {
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let _tz = gwt_core::test_support::ScopedEnvOverride::set("TZ", "UTC0");
+    let at = |text| gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(text).unwrap();
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_repo_with_initial_commit(&repo);
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
+    let since = at("2026-09-07T05:58:00Z");
+    gwt::save_scheduler_prefs(
+        &prefs_path,
+        &gwt::SchedulerPrefs {
+            enabled: true,
+            autonomous_mode: true,
+            update_drain: Some(gwt::SchedulerUpdateDrain {
+                version: "99.0.0".into(),
+                since: since.to_rfc3339(),
+                reason: gwt::SchedulerUpdateDrainReason::Auto,
+                automatic: Some(true),
+                blocking: Vec::new(),
+            }),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let payload = temp.path().join("gwt");
+    fs::write(&payload, "payload").unwrap();
+    gwt_core::update::persist_pending_update_manifest(&gwt_core::update::PendingUpdateManifest {
+        version: "99.0.0".into(),
+        asset_url: "https://example.invalid/gwt.tar.gz".into(),
+        payload: gwt_core::update::PreparedPayload::PortableBinary { path: payload },
+        downloaded_at: since.to_rfc3339(),
+        origin: gwt_core::update::PendingUpdateOrigin::Automatic,
+        auto_apply_deferred: false,
+        target_exe: None,
+    })
+    .unwrap();
+    gwt::update_settings::set(Some(true)).unwrap();
+    let tab = sample_project_tab("tab-0", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let (mut runtime, sent) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-0"));
+    runtime.set_update_hours_events("client", gwt::update_settings::UpdateHours::Night);
+    let held = || {
+        gwt::load_scheduler_prefs(&prefs_path)
+            .unwrap()
+            .update_drain
+            .is_some()
+    };
+    let withdrawn = |events: &[OutboundEvent]| {
+        events.iter().any(|event| {
+            matches!(
+                event.event,
+                BackendEvent::UpdateAutoApply {
+                    phase: gwt::protocol::UpdateAutoApplyPhase::Cancelled,
+                    ..
+                }
+            )
+        })
+    };
+
+    runtime.update_drain_tick_events_and_drain_at(at("2026-09-07T05:59:15Z"));
+    runtime.update_drain_tick_events_and_drain_at(at("2026-09-07T05:59:30Z"));
+    assert!(held(), "the update is still inside its hours");
+    let ended = runtime.update_drain_tick_events_and_drain_at(at("2026-09-07T06:00:00Z"));
+    assert!(withdrawn(&ended), "the announced apply is withdrawn");
+    assert!(!held(), "tasks start again during the day");
+    runtime.update_drain_tick_events_and_drain_at(at("2026-09-07T12:00:00Z"));
+    assert!(!held());
+
+    runtime.update_drain_tick_events_and_drain_at(at("2026-09-07T23:00:00Z"));
+    assert!(held(), "the staged update waits for its tasks again");
+    let context = runtime.project_context("tab-0").unwrap();
+    assert!(!runtime
+        .project_state(&context)
+        .unwrap()
+        .update_auto_apply
+        .is_cancelled("99.0.0"));
+
+    // A release found during the day is announced only once, so the hours
+    // that begin start its download.
+    gwt_core::update::clear_pending_update_manifest().unwrap();
+    let downloads = || {
+        sent.lock()
+            .unwrap()
+            .iter()
+            .filter(|event| {
+                matches!(
+                    recorded_project_payload(event),
+                    UserEvent::ApplyUpdateStart { .. }
+                )
+            })
+            .count()
+    };
+    runtime.pending_update = Some(gwt_core::update::UpdateState::Available {
+        current: "9.0.0".into(),
+        latest: "99.1.0".into(),
+        release_url: "https://example.invalid/release".into(),
+        asset_url: Some("https://example.invalid/gwt.tar.gz".into()),
+        checked_at: since,
+    });
+    runtime.start_automatic_update_download_at(at("2026-09-08T12:00:00Z"));
+    runtime.update_drain_tick_events_and_drain_at(at("2026-09-08T12:00:15Z"));
+    assert_eq!(downloads(), 0);
+    runtime.update_drain_tick_events_and_drain_at(at("2026-09-08T23:00:00Z"));
+    assert_eq!(downloads(), 1);
+}
+
 #[test]
 fn issue_7072_update_drain_reaps_stopped_holder_without_monitor_scan() {
     let temp = tempdir().expect("tempdir");

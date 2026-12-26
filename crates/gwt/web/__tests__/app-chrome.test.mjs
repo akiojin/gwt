@@ -365,3 +365,28 @@ test("AC-3: the header is one row that scrolls sideways when it must", async () 
   assert.match(row, /flex-wrap:\s*nowrap/, "entries never wrap onto another row");
   assert.match(row, /overflow-x:\s*auto/, "entries that do not fit scroll sideways");
 });
+
+test("⌘B hides the navigation of this browser tab, and the header brings it back", async () => {
+  const { document, chrome } = projectPage();
+  const kept = new Map();
+  Object.defineProperty(document.defaultView, "sessionStorage", { configurable: true,
+    value: { getItem: key => kept.get(key) ?? null, setItem: (key, value) => kept.set(key, value) } });
+  const show = () => document.querySelector("[data-show-navigation]");
+  assert.equal(show(), null);
+  chrome.toggleNavigation();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(document.documentElement.dataset.navigation, "hidden");
+  assert.equal(kept.get("gwt.navigationHidden"), "true", "the next page of this tab starts the same way");
+  await click(show());
+  assert.equal(document.documentElement.dataset.navigation, undefined);
+  assert.equal(show(), null);
+  assert.match(componentsCss, /@media \(min-width: 861px\) \{\s*html\[data-navigation="hidden"\] \{\s*--app-side-width: 0px;/);
+});
+
+test("the task of a window is found in any open project", () => {
+  const { chrome } = projectPage();
+  assert.equal(chrome.taskInWindow("tab::a"), null);
+  chrome.receive(sideList);
+  assert.equal(chrome.taskInWindow("tab::a").title, "#7 Faster start");
+  assert.equal(chrome.taskInWindow("tab::gone"), null);
+});

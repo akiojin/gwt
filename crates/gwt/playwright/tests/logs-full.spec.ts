@@ -52,6 +52,12 @@ test("records, their details and the filters fit every width", async ({ page }, 
   }
 });
 
+// bug-report-sheet FR-001: the same sheet as in the navigation.
+test("a gwt bug is reported from the logs", async ({ page }) => {
+  await logs(page).getByRole("button", { name: "Report a gwt bug" }).click();
+  await expect(page.getByRole("dialog", { name: "Report a gwt bug" })).toBeVisible();
+});
+
 // FR-025.
 test("messages between agents are read among the project's records", async ({ page }, info) => {
   await page.evaluate(() => (window as any).__emit({ kind: "log_messages", id: (window as any).__sent.find((message: any) => message.kind === "load_logs").id, messages: [
