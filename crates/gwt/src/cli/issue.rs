@@ -2409,6 +2409,16 @@ fn run_monitor_queue_push<E: CliEnv>(
         let snapshot = if source_repository.is_some() {
             match env.client().fetch(IssueNumber(*number), None) {
                 Ok(gwt_github::client::FetchResult::Updated(snapshot)) => Some(snapshot),
+                // No agent starts on one, and it would hold up what is behind it.
+                Err(error @ ApiError::PullRequestInsteadOfIssue(_)) => {
+                    outcomes.push(QueuePushOutcome {
+                        number: *number,
+                        accepted: false,
+                        refusal_code: Some(QUEUE_PUSH_REFUSAL_PULL_REQUEST),
+                        refusal_detail: Some(error.to_string()),
+                    });
+                    continue;
+                }
                 _ => None,
             }
         } else {
@@ -2789,6 +2799,7 @@ const QUEUE_PUSH_REFUSAL_CLAIMED_BY_OTHER_OWNER: &str = "claimed_by_other_owner"
 const QUEUE_PUSH_REFUSAL_NOT_IN_QUEUE_AFTER_WRITE: &str = "not_in_queue_after_write";
 const QUEUE_PUSH_REFUSAL_UNTRUSTED_SOURCE: &str = "untrusted_issue_source";
 const QUEUE_PUSH_REFUSAL_CLOSED: &str = "issue_closed";
+const QUEUE_PUSH_REFUSAL_PULL_REQUEST: &str = "pull_request";
 /// Scheduler FR-040: the Issue only groups other Issues.
 const QUEUE_PUSH_REFUSAL_GROUPS_ISSUES: &str = crate::scheduler::GROUPS_ISSUES;
 
@@ -15306,6 +15317,25 @@ mod tests {
             panic!("snapshot")
         };
         assert!(closed.comments.is_empty() && closed.labels.is_empty());
+    }
+
+    #[test]
+    fn queue_push_refuses_a_pull_request() {
+        let tmp = TempDir::new().expect("tempdir");
+        let _home = ScopedGwtHome::set(tmp.path().join("home"));
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).expect("repo dir");
+        let mut env = crate::cli::TestEnv::new(repo.clone());
+        queue_push_issue(&mut env, 4803, None);
+        env.client
+            .fail_next_fetch(ApiError::PullRequestInsteadOfIssue(IssueNumber(4901)));
+
+        let (code, payload) = run_queue_push(&mut env, vec![4901, 4803], false);
+
+        assert_eq!(code, 1);
+        assert_eq!(payload["accepted"], serde_json::json!([4803]));
+        let refusal = payload["results"][0].to_string();
+        assert!(refusal.contains("pull request, not an issue"), "{refusal}");
     }
 
     /// Scheduler FR-040 / AC-007: an Issue that only groups others is refused

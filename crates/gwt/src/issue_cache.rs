@@ -1677,6 +1677,19 @@ fn issue_read_found_none(error: &str) -> bool {
         .contains("could not resolve to an issue")
 }
 
+/// The numbers GitHub names when it refuses to read them as Issues.
+fn named_as_no_issue(error: &str) -> BTreeSet<u64> {
+    error
+        .to_ascii_lowercase()
+        .split("with the number of ")
+        .skip(1)
+        .filter_map(|rest| {
+            let digits = rest.find(|c: char| !c.is_ascii_digit());
+            rest[..digits.unwrap_or(rest.len())].parse().ok()
+        })
+        .collect()
+}
+
 /// What the reader must hold this pass, in fill priority order (FR-8651-6).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MonitorWorkingSetTargets {
@@ -2097,15 +2110,37 @@ pub(crate) fn refresh_monitor_working_set_with(
                 .and_then(|_| fetch_linked_prs(&numbers));
         // GitHub refuses the whole batch for one Issue that is gone, so find
         // it and ask again for the others.
-        if linked.as_ref().is_err_and(|e| issue_read_found_none(e)) {
+        if let Some(refused) = linked
+            .as_ref()
+            .err()
+            .filter(|error| issue_read_found_none(error))
+        {
+            let named = named_as_no_issue(refused);
             let before = numbers.len();
             numbers.retain(|number| {
                 let gone = matches!(fetch_issue(*number), Err(e) if issue_read_found_none(&e));
-                if gone {
+                // What reads fine and is refused all the same is a pull
+                // request. As a blocker it stays, with no pull request of its
+                // own. In the queue it is no Issue that could start.
+                let pull_request = !gone && named.contains(number);
+                if pull_request
+                    && set
+                        .rows
+                        .get(number)
+                        .is_some_and(|row| row.scope == MonitorWorkingSetScope::Named)
+                {
+                    if let Some(row) = set.rows.get_mut(number) {
+                        row.evidence.linked_prs = Some(MonitorWorkingSetObserved {
+                            value: Vec::new(),
+                            fetched_at: fetched_at.clone(),
+                            for_revision: row.updated_at.clone(),
+                        });
+                    }
+                } else if gone || pull_request {
                     set.rows.remove(number);
                     set.absent.insert(*number);
                 }
-                !gone
+                !gone && !pull_request
             });
             if numbers.len() < before {
                 dirty = true;
@@ -2838,6 +2873,66 @@ mod tests {
             assert_eq!(set.absent, BTreeSet::from([3]));
             assert!(!set.rows.contains_key(&3));
             assert!(set.rows[&7].evidence.linked_prs.is_some());
+        }
+
+        /// `gh issue view` answers for a pull request too, so reading it proves
+        /// nothing. GitHub's refusal names it.
+        #[test]
+        fn a_pull_request_does_not_take_the_issues_evidence() {
+            let cache = tempfile::TempDir::new().unwrap();
+            let mut set = MonitorWorkingSet::empty(REPO);
+            set.queue = vec![3, 7];
+            for (number, scope) in [
+                (3, MonitorWorkingSetScope::Head),
+                (5, MonitorWorkingSetScope::Named),
+                (7, MonitorWorkingSetScope::Head),
+            ] {
+                set.rows.insert(number, row(number, T0, scope));
+            }
+            seed(cache.path(), &mut set, T0);
+            let mut asked = Vec::new();
+            for number in [3, 5] {
+                request_monitor_working_set_issue(cache.path(), number).unwrap();
+            }
+            refresh_monitor_working_set_with(
+                cache.path(),
+                REPO,
+                &MonitorWorkingSetTargets {
+                    queue: vec![3, 7],
+                    head: vec![3, 7],
+                    active: Vec::new(),
+                },
+                at("2026-12-16T10:10:00Z"),
+                MonitorWorkingSetReaders {
+                    page: &mut |_| Ok(page(vec![])),
+                    issue: &mut |number| Ok(snapshot(number, T0, &["bug"])),
+                    linked_prs: &mut |numbers| {
+                        asked.push(numbers.to_vec());
+                        let refused = numbers
+                            .iter()
+                            .filter(|number| **number != 7)
+                            .map(|number| {
+                                format!(
+                                    "Could not resolve to an Issue with the number of {number}."
+                                )
+                            })
+                            .collect::<Vec<_>>();
+                        if refused.is_empty() {
+                            none_linked(numbers)
+                        } else {
+                            Err(format!("gh api graphql failed: {}", refused.join("\n")))
+                        }
+                    },
+                },
+                &mut |_| {},
+            )
+            .unwrap();
+            assert_eq!(asked.last(), Some(&vec![7]), "{asked:?}");
+            let set = load_monitor_working_set(cache.path(), REPO).unwrap();
+            assert!(set.rows[&7].evidence.linked_prs.is_some());
+            assert!(set.absent.contains(&3) && !set.rows.contains_key(&3));
+            let blocker = &set.rows[&5].evidence.linked_prs;
+            assert_eq!(blocker.as_ref().map(|prs| prs.value.len()), Some(0));
         }
 
         #[test]
