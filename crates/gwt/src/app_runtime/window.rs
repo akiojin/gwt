@@ -54,10 +54,6 @@ impl WindowScopedEntries for std::collections::HashSet<String> {
     }
 }
 
-fn shares_work_surface_singleton(preset: WindowPreset) -> bool {
-    matches!(preset, WindowPreset::Work | WindowPreset::Branches)
-}
-
 /// Result of a close request (Issue #3629 AC-10): `closed` reports whether the
 /// workspace record was actually removed, so callers can answer the requester
 /// instead of treating an empty event list as success.
@@ -106,6 +102,7 @@ macro_rules! window_scoped_state {
         $visit!($runtime, $id, pending_fresh_execution_launches);
         $visit!($runtime, $id, pending_auto_resume_sources);
         $visit!($runtime, $id, terminal_close_candidates);
+        $visit!($runtime, $id, windows_seen_before_a_stop);
         $visit!($runtime, $id, window_pty_statuses);
         $visit!($runtime, $id, window_output_bytes);
         $visit!($runtime, $id, pending_runtime_outputs);
@@ -139,10 +136,7 @@ impl AppRuntime {
         let canonical_preset = preset.canonical_surface_preset();
         let surface_owner = surface_owner
             .filter(|owner| *owner != WindowSurfaceOwner::Pm || !preset.is_agent_terminal());
-        if shares_work_surface_singleton(preset)
-            || (canonical_preset == WindowPreset::Settings
-                && surface_owner == Some(WindowSurfaceOwner::Pm))
-        {
+        if canonical_preset.is_singleton_surface() {
             let existing_id = {
                 let Some(tab) = self.tab_mut(&tab_id) else {
                     return Vec::new();
@@ -745,9 +739,13 @@ impl AppRuntime {
             return Vec::new();
         }
         // Idempotency / safety guard: only relaunch a window that is actually
-        // stopped or errored. A running agent must never be double-spawned.
+        // stopped, interrupted or errored. A running agent must never be double-spawned.
         match self.window_status(id) {
-            Some(WindowProcessStatus::Stopped) | Some(WindowProcessStatus::Error) => {}
+            Some(
+                WindowProcessStatus::Stopped
+                | WindowProcessStatus::Error
+                | WindowProcessStatus::Interrupted,
+            ) => {}
             _ => return Vec::new(),
         }
 
@@ -855,11 +853,16 @@ mod singleton_tests {
 
     #[test]
     fn work_surface_singleton_excludes_multi_instance_terminal_presets() {
-        assert!(shares_work_surface_singleton(WindowPreset::Work));
-        assert!(shares_work_surface_singleton(WindowPreset::Branches));
-        assert!(!shares_work_surface_singleton(WindowPreset::Agent));
-        assert!(!shares_work_surface_singleton(WindowPreset::Shell));
-        assert!(!shares_work_surface_singleton(WindowPreset::Claude));
-        assert!(!shares_work_surface_singleton(WindowPreset::Codex));
+        for screen in [
+            WindowPreset::Issue,
+            WindowPreset::Logs,
+            WindowPreset::Settings,
+        ] {
+            assert!(screen.is_singleton_surface());
+        }
+        assert!(!WindowPreset::Agent.is_singleton_surface());
+        assert!(!WindowPreset::Shell.is_singleton_surface());
+        assert!(!WindowPreset::Claude.is_singleton_surface());
+        assert!(!WindowPreset::Codex.is_singleton_surface());
     }
 }

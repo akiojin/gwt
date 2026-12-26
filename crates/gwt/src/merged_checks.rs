@@ -48,6 +48,28 @@ pub fn awaits_checks(item: &SchedulerInboxItem) -> bool {
         )
 }
 
+/// How many of the open checks of a delivered task only the person makes.
+///
+/// The boxes of the Issue say it, without a read from disk. A specification's
+/// boxes stay open after its criteria are certified, so it is not counted.
+pub fn own_checks(item: &SchedulerInboxItem) -> usize {
+    if !awaits_checks(item) || item.issue.is_spec() {
+        return 0;
+    }
+    let criteria = classify_acceptance_criteria(item.issue.body.as_deref().unwrap_or(""));
+    let own = |id: &&String| {
+        criteria
+            .criterion_texts
+            .iter()
+            .any(|(known, text)| known == *id && criterion_checker(text) == CriterionChecker::User)
+    };
+    criteria.unchecked.iter().filter(own).count()
+}
+
+pub(crate) fn is_none(count: &usize) -> bool {
+    *count == 0
+}
+
 /// The checks each of `items` waits for. Ordinary criteria are left out once
 /// they are certified: they say what was built, not what is left to look at.
 pub fn merged_checks(
@@ -156,25 +178,53 @@ pub fn report(
         .find(|item| item.issue.number == issue_number && awaits_checks(item))
         .ok_or("This task no longer waits for a check.")?;
     let criteria = classify_acceptance_criteria(item.issue.body.as_deref().unwrap_or(""));
-    let same = criteria.criterion_texts.iter().any(|(id, now)| {
-        id == criterion_id && criterion_checker(now) == CriterionChecker::User && words(now) == text
+    // An unnumbered item beside numbered ones is known by its text, as in the
+    // list the screen shows.
+    let numbered = |wanted: &str| {
+        let found = criteria.criterion_texts.iter().find(|(id, _)| id == wanted);
+        found.map(|(_, now)| now)
+    };
+    let unnumbered: Vec<_> = criteria
+        .unchecked
+        .iter()
+        .filter(|item| numbered(item).is_none())
+        .collect();
+    let now = numbered(criterion_id).or_else(|| {
+        unnumbered
+            .iter()
+            .copied()
+            .find(|item| *item == criterion_id)
     });
-    if !same {
+    if !now
+        .is_some_and(|now| criterion_checker(now) == CriterionChecker::User && words(now) == text)
+    {
         return Err("This check changed. Read it again, then answer.".into());
     }
     let note = note.trim();
     if note.len() > MAX_NOTE_BYTES || note.contains('\0') {
         return Err("This text is too long. Put it in a file and name the file.".into());
     }
-    let checked = format!("I checked {criterion_id} of Issue #{issue_number} after the merge");
-    Ok(match (works, note.is_empty()) {
+    let checked = match unnumbered.iter().position(|item| *item == criterion_id) {
+        None => {
+            format!("I checked {criterion_id} of Issue #{issue_number} after the merge")
+        }
+        Some(at) => format!(
+            "I made the check without a number (open one {} from the top) of Issue \
+             #{issue_number} after the merge",
+            at + 1
+        ),
+    };
+    let said = match (works, note.is_empty()) {
         (true, true) => format!("{checked}, and it works. Please certify it."),
         (true, false) => format!("{checked}, and it works. Please certify it.\n\n{note}"),
         (false, true) => return Err("Write what does not work.".into()),
         (false, false) => format!(
             "{checked}, and it does not work. Please keep the Issue open and add a task for the fix.\n\n{note}"
         ),
-    })
+    };
+    // As the page sends the person's words: without the Enter they stay in the
+    // PM's input box.
+    Ok(format!("{said}\r"))
 }
 
 #[cfg(test)]
@@ -197,6 +247,44 @@ mod tests {
         - [ ] AC-3: [host-verification] opens on Windows\n\
         - [ ] AC-4: uses less CPU (measurement)\n\
         - [x] AC-5: closes\n";
+
+    /// FR-034: only the person's own open checks, and only after the merge.
+    #[test]
+    fn only_the_persons_open_checks_of_a_delivered_task_are_counted() {
+        let body = format!("{BODY}- [ ] AC-6: feels right (owner)\n- [x] AC-7: fits (visual)\n");
+        let mut task = item(7, MonitorInboxState::AwaitingVerification, &body);
+        assert_eq!(own_checks(&task), 2);
+        task.state = MonitorInboxState::Launched;
+        assert_eq!(own_checks(&task), 0);
+        task.state = MonitorInboxState::AwaitingMeasurement;
+        assert_eq!(own_checks(&task), 2);
+        task.issue.state = SchedulerIssueState::Closed;
+        assert_eq!(own_checks(&task), 0);
+        let others = "## Acceptance Criteria\n- [ ] AC-1: opens (host-verification)\n";
+        let others = item(8, MonitorInboxState::AwaitingVerification, others);
+        assert_eq!(own_checks(&others), 0);
+    }
+
+    /// The list shows an unnumbered item beside numbered ones, so it takes an
+    /// answer as well. Its text is not repeated to the PM.
+    #[test]
+    fn a_check_without_a_number_takes_an_answer_too() {
+        let body = "## Acceptance Criteria\n- [x] AC-1: saves\n- [ ] The list reads well (visual)\n- [ ] opens (host-verification)\n";
+        let tasks = [item(7, MonitorInboxState::AwaitingVerification, body)];
+        let id = classify_acceptance_criteria(body)
+            .unchecked
+            .iter()
+            .find(|id| id.contains("reads well"))
+            .unwrap()
+            .clone();
+        let said = report(&tasks, 7, &id, "The list reads well", true, "").unwrap();
+        assert!(
+            said.contains("Issue #7") && !said.contains("reads well"),
+            "{said}"
+        );
+        assert!(report(&tasks, 7, &id, "Something else", true, "").is_err());
+        assert!(report(&tasks, 7, "opens (host-verification)", "opens", true, "").is_err());
+    }
 
     #[test]
     fn a_delivered_task_lists_what_is_left_to_check_and_who_looks() {
@@ -295,11 +383,12 @@ mod tests {
         };
         assert_eq!(
             answer(7, "AC-2", "The list reads well", true, " ").unwrap(),
-            "I checked AC-2 of Issue #7 after the merge, and it works. Please certify it."
+            "I checked AC-2 of Issue #7 after the merge, and it works. Please certify it.\r",
+            "it is sent, not only typed"
         );
         let failed = answer(7, "AC-2", "The list reads well", false, "Too small.\n").unwrap();
         assert!(failed.contains("does not work"), "{failed}");
-        assert!(failed.ends_with("\n\nToo small."), "{failed}");
+        assert!(failed.ends_with("\n\nToo small.\r"), "{failed}");
         assert!(!failed.contains("reads well"), "{failed}");
         for (issue, id, text, works, note) in [
             (7, "AC-2", "The list reads well", false, " "),

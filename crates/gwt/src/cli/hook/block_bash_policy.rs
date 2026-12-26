@@ -388,7 +388,7 @@ fn github_workflow_block_decision(command: &str) -> HookOutput {
             "GitHub reads may use direct `gh` commands. Route GitHub writes through gwt JSON-envelope operations so workflow gates and audit state see them.\n\n\
 Recommended alternatives:\n\
 - Permission stage: autonomous for bounded PM operations. Call the canonical operation directly without an approval stop; each run is audited, shown in Reports and, for lasting changes, left as a keep-or-undo Decide card. It never permits a raw API write or bypasses CI/ownership/reviewer gates. Irreversible third-party destruction, secret exfiltration and unsupported destructive deletion remain unavailable.\n\
-- Discussions/Board: JSON operations `discussion.create`, `board.config.set`\n\
+- Discussions: JSON operation `discussion.create`\n\
 - Repository administration (settings, archive, branch protection, required checks): the owner changes it on GitHub; `pm.capabilities` names where. Prepare the exact difference instead of writing it\n\
 - Release metadata: JSON operation `release.metadata.set`; publishing/assets/latest use the existing gated release workflow\n\
 - Automatic updates: JSON operation `update.settings.set`\n\
@@ -767,7 +767,7 @@ fn github_mutation_block_decision(command: &str) -> HookOutput {
 Recommended alternatives:\n\
 - Permission stage: autonomous for bounded PM operations. Call the canonical operation directly without an approval stop; each run is audited, shown in Reports and, for lasting changes, left as a keep-or-undo Decide card. It never permits a raw API write or bypasses CI/ownership/reviewer gates. Irreversible third-party destruction, secret exfiltration and unsupported destructive deletion remain unavailable.\n\
 - Repository administration (settings, archive, branch protection, required checks): the owner changes it on GitHub; `pm.capabilities` names where. Prepare the exact difference instead of writing it\n\
-- Discussions/Board: JSON operations `discussion.create`, `board.config.set`\n\
+- Discussions: JSON operation `discussion.create`\n\
 - PRs: JSON operations `pr.create`, `pr.edit`, `pr.ready`, `pr.comment`, `pr.reopen`, `pr.review.submit`, `pr.review_threads.reply_and_resolve`; authorized `pr.close` uses `pm.operation.execute`\n\
 - Issues/SPECs: JSON operations `issue.create`, `issue.edit`, `issue.comment`, `issue.close`, `issue.reopen`, `issue.spec.*`\n\
 - Actions: JSON operations `actions.rerun` and `actions.cancel`\n\

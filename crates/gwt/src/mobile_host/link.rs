@@ -235,14 +235,21 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// Create the private directories this feature owns. An existing one is only
 /// checked, never repaired.
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn private_directory(home: &Path) -> Result<std::path::PathBuf, StoreError> {
-    use std::os::unix::fs::DirBuilderExt as _;
+    #[cfg(unix)]
+    fn create(path: &Path) -> std::io::Result<()> {
+        use std::os::unix::fs::DirBuilderExt as _;
+        std::fs::DirBuilder::new().mode(0o700).create(path)
+    }
+    #[cfg(windows)]
+    use crate::windows_private::create_directory as create;
+
     let mut path = home.join(".gwt");
     std::fs::create_dir_all(&path)?;
     for name in ["mobile", "host"] {
         path.push(name);
-        match std::fs::DirBuilder::new().mode(0o700).create(&path) {
+        match create(&path) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error.into()),
@@ -252,14 +259,15 @@ fn private_directory(home: &Path) -> Result<std::path::PathBuf, StoreError> {
     Ok(path.canonicalize()?)
 }
 
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn private_directory(_: &Path) -> Result<std::path::PathBuf, StoreError> {
     Err(StoreError::UnsupportedPrivateStorage)
 }
 
 fn write_private(store: &LockedDirectory, name: &str, bytes: &[u8]) -> Result<(), StoreError> {
     let directory = store.checked_path()?;
-    // Created with mode 0600 on Unix, before any data is written.
+    // Created with mode 0600 on Unix and with the access list of the private
+    // directory on Windows, before any data is written.
     let mut file = tempfile::NamedTempFile::new_in(directory)?;
     file.write_all(bytes)?;
     file.as_file().sync_all()?;
@@ -302,7 +310,7 @@ impl Link {
                 key
             }
         };
-        let stored = match read_optional(&directory.join(LINK_FILE))? {
+        let mut stored = match read_optional(&directory.join(LINK_FILE))? {
             Some(bytes) => {
                 let mut stored: Stored =
                     serde_json::from_slice(&bytes).map_err(|_| LinkError::InvalidSettings)?;
@@ -331,10 +339,25 @@ impl Link {
         if binding.coordinator_origin() != setup.app.page_origin.trim_end_matches('/') {
             return Err(LinkError::InvalidSettings);
         }
-        let authorization = Arc::new(RwLock::new(
+        let authorization =
             MobileAuthorization::load_bound(&directory.join("devices.json"), &binding)
-                .map_err(StoreError::Io)?,
-        ));
+                .map_err(StoreError::Io)?;
+        // An access that ended while this file could not be written.
+        let ended: Vec<_> = authorization
+            .devices()
+            .into_iter()
+            .filter(|device| device.is_revoked())
+            .map(|device| device.id().to_owned())
+            .collect();
+        let (dropped, kept) = stored.phones.into_iter().partition(|phone| {
+            phone
+                .device_id
+                .as_ref()
+                .is_some_and(|device| ended.contains(device))
+        });
+        stored.phones = kept;
+        stored.withdrawn.extend(withdraw(dropped));
+        let authorization = Arc::new(RwLock::new(authorization));
         let (commands, inbox) = mpsc::channel(COMMANDS);
         let link = Arc::new(Self {
             setup,
@@ -593,6 +616,7 @@ impl Link {
         authority.revoke(device_id)?;
         authority.save(&path).map_err(DeviceUpdateError::Storage)?;
         drop(authority);
+        super::keep_back_words_of(device_id);
         self.release_device(device_id);
         Ok(())
     }

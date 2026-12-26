@@ -56,10 +56,16 @@ pub fn add_follow_up_task(
 
     let title = follow_up_title(text);
     let body = format!("## Purpose\n\n{text}\n\nFollows up #{finished}.\n");
+    let adding = crate::task_registration::one_at_a_time();
     let issue = match find_registered_issue(client, &title, &body).map_err(refused)? {
         Some(issue) => issue,
-        None => client.create_issue(&title, &body, &[]).map_err(refused)?,
+        None => {
+            let issue = client.create_issue(&title, &body, &[]).map_err(refused)?;
+            crate::work_results::record_created(project_root, issue.number.0);
+            issue
+        }
     };
+    drop(adding);
     // From here on the task exists: what fails is said, not returned.
     let number = issue.number.0;
     let mut missing = Vec::new();
@@ -174,6 +180,13 @@ mod tests {
         assert!(long.ends_with('…'));
     }
 
+    fn prefs_have_queue_time(root: &Path, issue: u64) -> bool {
+        crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(root))
+            .unwrap()
+            .queued_here_at(issue)
+            .is_some_and(|at| gwt_core::timestamp::UtcTimestamp::parse_rfc3339(&at).is_some())
+    }
+
     /// SPEC gui/task-conversation-screen AC-024.
     #[test]
     fn words_in_a_finished_task_make_one_task_under_its_theme_at_the_end() {
@@ -236,5 +249,36 @@ mod tests {
             .map(|entry| entry.number)
             .collect();
         assert_eq!(queue, [other, number]);
+        assert!(prefs_have_queue_time(&root, number));
+        let added = std::fs::read_to_string(
+            crate::scheduler_prefs_path_for_repo_path(&root).with_file_name("work-results.jsonl"),
+        )
+        .unwrap();
+        assert_eq!(added.matches("\"created\"").count(), 1, "{added}");
+    }
+
+    /// Two pages, or a second try after a lost connection.
+    #[test]
+    fn the_same_words_sent_twice_at_once_make_one_task() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let cache = Cache::new(temp.path().join("cache"));
+        let client = FakeIssueClient::new();
+        let task = client.create_issue("Work", "body", &[]).unwrap().number;
+        client
+            .set_state(task, IssueState::Closed, Some(IssueCloseReason::Completed))
+            .unwrap();
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    let _home = ScopedGwtHome::set(temp.path());
+                    let made =
+                        add_follow_up_task(&root, &cache, &client, task.0, "Fix the print view")
+                            .unwrap();
+                    assert_eq!(made.issue.number.0, task.0 + 1);
+                });
+            }
+        });
     }
 }

@@ -266,6 +266,11 @@ fn belongs_to_another_install(owner: Option<&Path>) -> bool {
 }
 
 impl PendingUpdateManifest {
+    /// Whether another gwt of this computer downloaded it and applies it.
+    pub fn is_of_another_install(&self) -> bool {
+        belongs_to_another_install(self.target_exe.as_deref())
+    }
+
     pub fn target_for(&self, exe: &Path) -> PendingUpdateTarget {
         let resolve = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         match self.target_exe.as_deref() {
@@ -577,6 +582,10 @@ pub struct UpdateResumeMarker {
     /// installer moves the executable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_exe: Option<PathBuf>,
+    /// The installer finished but Windows keeps the old files until it is
+    /// restarted (FR-108). Until then the old version is no failed update.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub os_restart_required: bool,
 }
 
 /// The helper starts within seconds of the marker. A process under its id that
@@ -607,6 +616,16 @@ impl UpdateResumeMarker {
             .is_some_and(|(applied, started)| started > applied + UPDATE_HELPER_START_SLACK_SECS)
     }
 
+    /// Whether the operating system still has to restart. An unknown start
+    /// time counts as a restart, or the update would never settle.
+    fn awaits_os_restart(&self, os_started_at: Option<u64>) -> bool {
+        self.os_restart_required
+            && UtcTimestamp::parse_rfc3339(&self.started_at)
+                .map(|at| at.whole_seconds_since(UtcTimestamp::UNIX_EPOCH))
+                .zip(os_started_at.and_then(|at| i64::try_from(at).ok()))
+                .is_some_and(|(applied, os_started)| os_started <= applied)
+    }
+
     fn started_by_another_install(&self) -> bool {
         belongs_to_another_install(self.target_exe.as_deref())
     }
@@ -632,6 +651,45 @@ pub fn update_resume_target() -> Option<PathBuf> {
 /// start. An abandoned apply of another install blocks nobody.
 pub fn update_awaits_restart(now: UtcTimestamp) -> bool {
     load_update_resume_marker().is_some_and(|marker| !marker.abandoned_by_another_install(now))
+}
+
+/// The update of this install that is complete once the operating system
+/// restarts (FR-108).
+pub fn update_awaiting_os_restart() -> Option<UpdateResumeMarker> {
+    load_update_resume_marker().filter(|marker| {
+        marker.os_restart_required
+            && !marker.started_by_another_install()
+            && marker.awaits_os_restart(os_started_at())
+    })
+}
+
+/// What the person has to do for [`update_awaiting_os_restart`].
+pub fn os_restart_notice(version: &str) -> String {
+    format!("gwt v{version} is installed. Restart Windows to start using it.")
+}
+
+/// The installer asked for a restart of Windows: say so in the marker of the
+/// apply it belongs to.
+#[cfg(any(test, target_os = "windows"))]
+fn record_os_restart_required(target_exe: &Path) -> Result<(), String> {
+    let _lock = wait_for_pending_update_manifest_lock(&pending_update_dir())?;
+    let Some(mut marker) = load_update_resume_marker().filter(|marker| {
+        marker
+            .target_exe
+            .as_deref()
+            .is_none_or(|owner| owner == target_exe)
+    }) else {
+        return Ok(());
+    };
+    marker.os_restart_required = true;
+    persist_update_resume_marker(&marker)?;
+    log_update_event("os_restart_required", &[("version", &marker.to_version)]);
+    Ok(())
+}
+
+/// When the operating system started, in Unix seconds.
+fn os_started_at() -> Option<u64> {
+    sysinfo::System::boot_time().ok().filter(|at| *at > 0)
 }
 
 /// Wall-clock start of a live process, in Unix seconds.
@@ -1134,6 +1192,11 @@ fn settle_update_resume_marker_for_startup(
     let normalize = |v: &str| v.trim().trim_start_matches('v').to_string();
     let observed_version = normalize(current_version);
     let applied = !foreign && observed_version == normalize(&marker.to_version);
+    if !applied && !foreign && marker.awaits_os_restart(os_started_at()) {
+        // Neither a success nor a failure yet: the marker, the payload and the
+        // hold on another apply stay for the start after that restart.
+        return None;
+    }
     let (outcome, result) = if applied {
         (
             UpdateResumeOutcome::Applied,
@@ -2431,7 +2494,9 @@ impl UpdateManager {
     fn is_normal_update_candidate(&self, version: &Version) -> bool {
         *version > self.current_version
             && !load_update_apply_result_in(&self.updates_dir).is_some_and(|result| {
-                result.outcome == UpdateApplyOutcome::Failure
+                // The file is one for every gwt of this computer (FR-8211-3).
+                !belongs_to_another_install(result.target_exe.as_deref())
+                    && result.outcome == UpdateApplyOutcome::Failure
                     && parse_tag_version(&result.to_version).as_ref() == Some(version)
             })
     }
@@ -2567,6 +2632,11 @@ fn log_swap<T>(target_exe: &Path, swap: impl FnOnce() -> Result<T, String>) -> R
 fn new_version_starts(new_exe: &Path, executor: &dyn ProcessExecutor) -> Result<(), String> {
     const ANSWER_LIMIT: Duration = Duration::from_secs(30);
 
+    // gwt answers `--version` since v9.185.0. An older one, which a person can
+    // still go back to, starts and then ends with this code because it does not
+    // know the option. Its gwtd always answered.
+    const UNKNOWN_OPTION: i32 = 2;
+
     for exe in [new_exe.to_path_buf(), companion_binary_path(new_exe)?] {
         let refused = |reason: String| {
             format!(
@@ -2582,7 +2652,8 @@ fn new_version_starts(new_exe: &Path, executor: &dyn ProcessExecutor) -> Result<
                     .hide_window(true),
             )
             .map_err(refused)?;
-        if !answer.success && !answer.timed_out {
+        let started = exe == new_exe && answer.code == Some(UNKNOWN_OPTION);
+        if !answer.success && !answer.timed_out && !started {
             return Err(refused(answer.status_display));
         }
     }
@@ -2701,6 +2772,8 @@ fn internal_run_installer_stages(
                 ));
             }
         }
+        #[cfg(target_os = "windows")]
+        let mut os_restart_required = false;
         let restart_exe = log_swap(target_exe, || -> Result<PathBuf, String> {
             Ok(match installer_kind {
                 InstallerKind::MacDmg => {
@@ -2744,12 +2817,13 @@ fn internal_run_installer_stages(
                     {
                         // Recheck after the parent exits. Automatic apply must never
                         // opt into UAC or the explicit legacy migration path.
-                        run_windows_msi_with_eligibility(
+                        let installed = run_windows_msi_with_eligibility(
                             installer,
                             restart.allow_elevation,
                             automatic_refusal.map_or(Ok(()), Err),
                             executor,
                         )?;
+                        os_restart_required = installed == MsiOutcome::OsRestartRequired;
                         resolve_windows_restart_executable(target_exe)
                     }
                     #[cfg(not(target_os = "windows"))]
@@ -2762,6 +2836,16 @@ fn internal_run_installer_stages(
 
         let restart_exe = fs::canonicalize(&restart_exe).unwrap_or(restart_exe);
         finish_cli_update_apply(cli_marker)?;
+        #[cfg(target_os = "windows")]
+        if os_restart_required {
+            // The install itself is complete, so gwt opens again either way.
+            if let Err(error) = record_os_restart_required(target_exe) {
+                log_update_event(
+                    "fail",
+                    &[("stage", "os_restart_required"), ("reason", &error)],
+                );
+            }
+        }
         executor
             .run(
                 ProcessRequest::new(&restart_exe)
@@ -3662,6 +3746,7 @@ fn windows_msi_argument_list(installer: &Path) -> Vec<String> {
         "/i".to_string(),
         installer.to_string_lossy().to_string(),
         "/passive".to_string(),
+        "/norestart".to_string(),
         "GWT_ALLOW_LEGACY_MIGRATION=1".to_string(),
     ]
 }
@@ -3672,7 +3757,7 @@ fn run_windows_msi_with_eligibility(
     allow_elevation: bool,
     eligibility: Result<(), String>,
     executor: &dyn ProcessExecutor,
-) -> Result<(), String> {
+) -> Result<MsiOutcome, String> {
     if let Err(reason) = eligibility {
         return if allow_elevation {
             run_windows_msi_with_uac(installer, executor)
@@ -3690,26 +3775,44 @@ fn run_windows_msi_with_eligibility(
                 .mode(ExecutionMode::Status),
         )
         .map_err(|err| format!("Failed to run msiexec: {err}"))?;
-    // ERROR_SUCCESS_REBOOT_REQUIRED is a completed install. /norestart
-    // suppresses an OS reboot; the existing GWT restart/version check settles it.
-    if !output.success && output.code != Some(3010) {
-        return Err(format!("msiexec exited with {}", output.status_display));
+    msi_outcome(&output)
+}
+
+#[cfg(any(test, target_os = "windows"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MsiOutcome {
+    Installed,
+    /// ERROR_SUCCESS_REBOOT_REQUIRED: a completed install whose files Windows
+    /// swaps when it restarts. /norestart leaves that to the person.
+    OsRestartRequired,
+}
+
+#[cfg(any(test, target_os = "windows"))]
+fn msi_outcome(output: &crate::process_executor::ProcessOutput) -> Result<MsiOutcome, String> {
+    match output.code {
+        Some(3010) => Ok(MsiOutcome::OsRestartRequired),
+        _ if output.success => Ok(MsiOutcome::Installed),
+        _ => Err(format!("msiexec exited with {}", output.status_display)),
     }
-    Ok(())
 }
 
 #[cfg(any(test, target_os = "windows"))]
 fn run_windows_msi_with_uac(
     installer: &Path,
     executor: &dyn ProcessExecutor,
-) -> Result<(), String> {
-    // Trigger UAC for msiexec via PowerShell.
+) -> Result<MsiOutcome, String> {
+    // Trigger UAC for msiexec via PowerShell, and hand its exit code on. A
+    // declined prompt must stop the script, or it would exit with success.
     let arg_list = windows_msi_argument_list(installer)
         .into_iter()
         .map(|arg| format!("'{}'", arg.replace('\'', "''")))
         .collect::<Vec<_>>()
         .join(", ");
-    let args = format!("Start-Process msiexec.exe -Verb RunAs -Wait -ArgumentList @({arg_list})");
+    let args = format!(
+        "$ErrorActionPreference = 'Stop'; \
+         $msi = Start-Process msiexec.exe -Verb RunAs -Wait -PassThru -ArgumentList @({arg_list}); \
+         exit $msi.ExitCode"
+    );
     let output = executor
         .run(
             ProcessRequest::new("powershell")
@@ -3719,10 +3822,7 @@ fn run_windows_msi_with_uac(
                 .mode(ExecutionMode::Status),
         )
         .map_err(|e| format!("Failed to run msiexec: {e}"))?;
-    if !output.success {
-        return Err(format!("msiexec exited with {}", output.status_display));
-    }
-    Ok(())
+    msi_outcome(&output)
 }
 
 #[derive(Debug, Clone)]
@@ -4436,6 +4536,18 @@ mod tests {
             target_exe: None,
         })
         .unwrap();
+
+        let version = Version::parse("99.0.0").unwrap();
+        assert!(!mgr.is_normal_update_candidate(&version));
+        let result = load_update_apply_result().unwrap();
+        // What failed for another gwt of this computer says nothing here.
+        persist_update_apply_result(&UpdateApplyResult {
+            target_exe: Some(home.path().join("elsewhere").join("gwt")),
+            ..result.clone()
+        })
+        .unwrap();
+        assert!(mgr.is_normal_update_candidate(&version));
+        persist_update_apply_result(&result).unwrap();
 
         let state = mgr.check_manual_for_executable(None);
         assert!(matches!(state, UpdateState::Available { latest, .. } if latest == "99.0.0"));
@@ -5492,13 +5604,15 @@ mod tests {
         assert_eq!(args[0], "-NoProfile");
         assert_eq!(args[1], "-Command");
         assert!(
-            args[2].starts_with("Start-Process msiexec.exe -Verb RunAs -Wait -ArgumentList @("),
+            args[2].starts_with(
+                "$ErrorActionPreference = 'Stop'; $msi = Start-Process msiexec.exe -Verb RunAs -Wait -PassThru -ArgumentList @("
+            ) && args[2].ends_with("); exit $msi.ExitCode"),
             "got: {}",
             args[2]
         );
         assert!(
             args[2].contains(
-                "'/i', 'C:/temp/gwt-windows-x86_64.msi', '/passive', 'GWT_ALLOW_LEGACY_MIGRATION=1'"
+                "'/i', 'C:/temp/gwt-windows-x86_64.msi', '/passive', '/norestart', 'GWT_ALLOW_LEGACY_MIGRATION=1'"
             ),
             "got: {}",
             args[2]
@@ -5548,7 +5662,17 @@ mod tests {
         let installer = Path::new("staged/gwt.msi");
         let mock = MockProcessExecutor::new();
         mock.push_program_response("msiexec.exe", ProcessOutput::failed(3010));
-        run_windows_msi_with_eligibility(installer, false, Ok(()), &mock).unwrap();
+        assert_eq!(
+            run_windows_msi_with_eligibility(installer, false, Ok(()), &mock).unwrap(),
+            MsiOutcome::OsRestartRequired
+        );
+        mock.push_program_response("powershell", ProcessOutput::failed(3010));
+        assert_eq!(
+            run_windows_msi_with_eligibility(installer, true, Err("machine".into()), &mock)
+                .unwrap(),
+            MsiOutcome::OsRestartRequired,
+            "the elevated installer hands its exit code on"
+        );
         mock.push_program_response("msiexec.exe", ProcessOutput::failed(1603));
         assert!(
             run_windows_msi_with_eligibility(installer, false, Ok(()), &mock)
@@ -5749,6 +5873,13 @@ mod tests {
             assert_eq!(fs::read(target_exe.with_file_name("gwtd")).unwrap(), b"old");
             assert_eq!(reopened, 1, "the old gwt comes back");
         }
+
+        // One from before v9.185.0 does not know `--version`, but it starts.
+        let (result, _) = apply(Ok(ProcessOutput::failed(2)), ProcessOutput::succeeded());
+        result.expect("a person can go back to it");
+        assert_eq!(fs::read(&target_exe).unwrap(), b"new");
+        let refused = apply(Ok(ProcessOutput::failed(2)), ProcessOutput::failed(2)).0;
+        assert!(refused.unwrap_err().contains("does not start"));
 
         // Slow is not broken: a busy device must still get its update.
         let slow = ProcessOutput {
@@ -6115,6 +6246,7 @@ mod tests {
                 "/i".to_string(),
                 "C:/temp/gwt-windows-x86_64.msi".to_string(),
                 "/passive".to_string(),
+                "/norestart".to_string(),
                 "GWT_ALLOW_LEGACY_MIGRATION=1".to_string(),
             ]
         );
@@ -7603,6 +7735,7 @@ mod tests {
             attempt: 1,
             helper_pid: None,
             target_exe: None,
+            os_restart_required: false,
         }
     }
 
@@ -7652,6 +7785,61 @@ mod tests {
         let settled = settle(UtcTimestamp::now() - time::Duration::days(2))
             .expect("this process started long after the apply");
         assert_eq!(settled.outcome, UpdateResumeOutcome::Applied);
+    }
+
+    /// FR-108: after the installer asked for a restart of Windows, the old
+    /// version is neither a failure nor offered again. The start after that
+    /// restart settles it, one way or the other.
+    #[test]
+    fn an_install_that_waits_for_windows_settles_after_windows_restarted() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::test_support::ScopedGwtHome::set(home.path());
+        let legacy = serde_json::to_value(sample_resume_marker()).unwrap();
+        assert!(legacy.get("os_restart_required").is_none(), "as before");
+        let now = UtcTimestamp::now();
+        let marker = UpdateResumeMarker {
+            started_at: now.to_rfc3339(),
+            ..sample_resume_marker()
+        };
+        let exe = Path::new("C:/gwt/gwt.exe");
+        persist_update_resume_marker(&marker).unwrap();
+        assert_eq!(update_awaiting_os_restart(), None);
+        record_os_restart_required(exe).unwrap();
+        let waiting = update_awaiting_os_restart().expect("Windows has not restarted");
+        assert_eq!(waiting.to_version, "9.31.0");
+        assert!(update_awaits_restart(now), "no second apply meanwhile");
+        for _ in 0..2 {
+            assert_eq!(settle_update_resume_marker("9.30.0", now), None);
+        }
+        assert_eq!(load_update_apply_result(), None, "nothing failed");
+
+        let settle = |started_at: &str, version: &str| {
+            persist_update_resume_marker(&UpdateResumeMarker {
+                started_at: started_at.into(),
+                ..waiting.clone()
+            })
+            .unwrap();
+            settle_update_resume_marker(version, now).map(|settled| settled.outcome)
+        };
+        // An apply from before the last start of this computer.
+        let before = "2001-01-01T00:00:00Z";
+        assert_eq!(settle(before, "9.31.0"), Some(UpdateResumeOutcome::Applied));
+        assert_eq!(
+            settle(before, "9.30.0"),
+            Some(UpdateResumeOutcome::VersionMismatch {
+                observed_version: "9.30.0".into()
+            })
+        );
+        assert_eq!(update_awaiting_os_restart(), None);
+
+        // The marker of another install is not this installer's to change.
+        persist_update_resume_marker(&UpdateResumeMarker {
+            target_exe: Some("C:/other/gwt.exe".into()),
+            ..marker
+        })
+        .unwrap();
+        record_os_restart_required(exe).unwrap();
+        assert!(!load_update_resume_marker().unwrap().os_restart_required);
     }
 
     // Issue #4038 (AC-4): a marker whose `to_version` matches the running

@@ -14,9 +14,11 @@
 //! used only after GitHub confirms that it is private.
 
 pub mod issue_work;
+mod on_github;
 pub mod own_machines;
 pub mod panel;
 pub mod questions;
+pub mod record;
 pub mod team;
 
 use std::{
@@ -44,6 +46,8 @@ use gwt_core::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+
+use record::{Act, Entry};
 
 const ITEM_PREFIX: &str = "request-task";
 const STATE_FILE: &str = "project-state/shared-request-tasks.json";
@@ -395,20 +399,20 @@ fn apply(
     }
 }
 
-/// `owner/repository` of a GitHub remote, whatever way it is written.
-fn github_repository(remote: &str) -> Option<String> {
-    gwt_core::repo_hash::normalize_origin_url(remote)
-        .strip_prefix("github.com/")
-        .map(str::to_string)
-}
-
 fn is_private_on_github(repository: &str) -> Result<bool, String> {
     let endpoint = format!("repos/{repository}");
     let output = gwt_core::process_console::spawn_logged_blocking(
         &gwt_core::process_console::global(),
         gwt_core::process_console::ProcessKind::Gh,
         "gh",
-        &["api", endpoint.as_str(), "--jq", ".visibility"],
+        &[
+            "api",
+            endpoint.as_str(),
+            "--hostname",
+            "github.com",
+            "--jq",
+            ".visibility",
+        ],
         gwt_core::process_console::SpawnOptions::new("gh api repository visibility"),
     )
     .map_err(|error| error.to_string())?;
@@ -425,16 +429,18 @@ fn confirm_private(
     now: UtcTimestamp,
     is_private: impl FnOnce(&str) -> Result<bool, String>,
 ) -> Result<(), SharingError> {
-    let Some(repository) = github_repository(&state.remote) else {
-        return Ok(());
-    };
     let age = state
         .private_confirmed_at
         .map(|at| now.whole_seconds_since(at));
     if age.is_some_and(|age| (0..PRIVATE_CHECK_SECONDS).contains(&age)) {
         return Ok(());
     }
-    match is_private(&repository) {
+    let answer = match on_github::repository(&state.remote) {
+        Ok(None) => return Ok(()),
+        Ok(Some(repository)) => is_private(&repository),
+        Err(reason) => Err(reason),
+    };
+    match answer {
         Ok(true) => {
             state.private_confirmed_at = Some(now);
             Ok(())
@@ -472,6 +478,7 @@ fn exchange(
         .collect();
     state.others.clear();
     let mut failure = None;
+    let mut asked_here = Vec::new();
     for received in collected.documents {
         if let Err(reason) = received.check(Purpose::OwnMachines, &project) {
             state
@@ -498,12 +505,19 @@ fn exchange(
                 continue;
             }
             match apply(&store, me, &from, request) {
-                Ok(outcome) => state.results.push(ChangeResult {
-                    request_id: request.id.clone(),
-                    to: from.clone(),
-                    outcome,
-                    at: now,
-                }),
+                Ok(outcome) => {
+                    let act = match outcome {
+                        ChangeOutcome::Applied { .. } => Act::ChangeMade,
+                        ChangeOutcome::Refused { .. } => Act::ChangeRefused,
+                    };
+                    asked_here.push((act, document.machine_name.clone()));
+                    state.results.push(ChangeResult {
+                        request_id: request.id.clone(),
+                        to: from.clone(),
+                        outcome,
+                        at: now,
+                    });
+                }
                 Err(error) => failure = Some(error),
             }
         }
@@ -535,6 +549,17 @@ fn exchange(
         state.delivered = false;
         // What was applied and what is being said is on disk before it is sent.
         save(project_root, state)?;
+        // A result is on disk now, so the change is not made again.
+        for (act, computer) in asked_here.drain(..) {
+            record::add(
+                project_root,
+                &Entry {
+                    own_computers: true,
+                    with: Some(computer),
+                    ..Entry::here(act, record::Role::Person)
+                },
+            );
+        }
         link.publish(&document)?;
         state.delivered = true;
     }
@@ -726,13 +751,13 @@ pub fn request_change(
     let _lock = lock(project_root)?;
     let mut state = load(project_root, &remote)?;
     let invalid = |reason: &str| SharingError::Invalid(reason.into());
-    let holder = state
+    let (holder, computer) = state
         .others
         .iter()
         .find(|document| {
             !issue_work::is_work(item) && document.records.iter().any(|record| record.item == item)
         })
-        .map(|document| document.machine.clone())
+        .map(|document| (document.machine.clone(), document.machine_name.clone()))
         .ok_or_else(|| invalid("no other machine shares this request; read the shared list"))?;
     if changed_task(action) != task_id(item, &holder) {
         return Err(invalid(
@@ -760,6 +785,14 @@ pub fn request_change(
     };
     state.waiting.push(request.clone());
     save(project_root, &state)?;
+    record::add(
+        project_root,
+        &Entry {
+            own_computers: true,
+            with: Some(computer),
+            ..Entry::here(Act::ChangeAsked, record::Role::Pm)
+        },
+    );
     Ok(request)
 }
 

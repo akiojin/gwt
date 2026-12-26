@@ -4169,6 +4169,8 @@ enum SchedulerControl {
     TerminalQueuePush(Vec<u64>),
     /// SPEC #3165 TQ-9: remove Issues from this terminal's explicit queue.
     TerminalQueueRemove(Vec<u64>),
+    /// Take over the queue saved under another name of a computer.
+    TerminalQueueAdopt(String),
     TerminalQueueMove {
         issue_number: u64,
         position: usize,
@@ -5486,6 +5488,13 @@ fn apply_routine_scheduler_control(
             );
             true
         }
+        SchedulerControl::TerminalQueueAdopt(terminal) => {
+            monitor.adopt_terminal_queue(
+                &terminal,
+                &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+            );
+            true
+        }
         SchedulerControl::TerminalQueueMove {
             issue_number,
             position,
@@ -6035,6 +6044,7 @@ fn try_apply_accepted_scheduler_control_with_disk_migration_observed(
                             _ => converged_result,
                         };
                     converged.set_last_control_receipt(receipt.clone());
+                    converged.keep_recorded_tries(disk);
                     // Authority change is historical receipt evidence; compare
                     // project-owned fields independently of the shared policy.
                     if converged_result != Some(receipt.should_scan)
@@ -8847,6 +8857,11 @@ fn decode_scheduler_control_in_repo(
                     .map(serde_json::Value::as_u64)
                     .collect::<Option<Vec<_>>>()?;
                 return Some(SchedulerControl::TerminalQueuePush(issue_numbers));
+            }
+            if let Some(adopt) = payload.get("terminal_queue_adopt") {
+                return Some(SchedulerControl::TerminalQueueAdopt(
+                    adopt.get("terminal")?.as_str()?.to_string(),
+                ));
             }
             if let Some(move_entry) = payload.get("terminal_queue_move") {
                 return Some(SchedulerControl::TerminalQueueMove {
@@ -18631,6 +18646,7 @@ exit 0
                 review_attempts: None,
                 merged_evidence_reviews: Vec::new(),
                 gate_hold: None,
+                tries: Vec::new(),
                 switch_halt: None,
                 cancelled_claim_phase: None,
             }],
@@ -18754,6 +18770,7 @@ exit 0
                 review_attempts: None,
                 merged_evidence_reviews: Vec::new(),
                 gate_hold: None,
+                tries: Vec::new(),
                 switch_halt: None,
                 cancelled_claim_phase: None,
             }],
@@ -20306,6 +20323,10 @@ exit 0
             decoded(serde_json::json!({"terminal_queue_move":{"issue_number":42,"position":0}}))
                 .is_some(),
             "Kanban control reaches daemon"
+        );
+        assert_eq!(
+            decoded(serde_json::json!({"terminal_queue_adopt":{"terminal":"old-mac"}})),
+            Some(SchedulerControl::TerminalQueueAdopt("old-mac".into()))
         );
         assert!(
             decoded(serde_json::json!({"terminal_queue_auto_refill":{"enabled":true,"limit":5}}))
@@ -25420,6 +25441,7 @@ exit 0
                     review_attempts: None,
                     merged_evidence_reviews: Vec::new(),
                     gate_hold: None,
+                    tries: Vec::new(),
                     switch_halt: None,
                     cancelled_claim_phase: None,
                 }],
@@ -25950,6 +25972,7 @@ exit 1
                     review_attempts: None,
                     merged_evidence_reviews: Vec::new(),
                     gate_hold: None,
+                    tries: Vec::new(),
                     switch_halt: None,
                     cancelled_claim_phase: None,
                 }],
@@ -31043,6 +31066,7 @@ exit 1
                 review_attempts: None,
                 merged_evidence_reviews: Vec::new(),
                 gate_hold: None,
+                tries: Vec::new(),
                 switch_halt: None,
                 cancelled_claim_phase: None,
             }],
@@ -31124,6 +31148,7 @@ exit 1
                 review_attempts: None,
                 merged_evidence_reviews: Vec::new(),
                 gate_hold: None,
+                tries: Vec::new(),
                 switch_halt: None,
                 cancelled_claim_phase: None,
             }],
@@ -31257,6 +31282,7 @@ exit 1
                     review_attempts: None,
                     merged_evidence_reviews: Vec::new(),
                     gate_hold: None,
+                    tries: Vec::new(),
                     switch_halt: None,
                     cancelled_claim_phase: None,
                 },
@@ -31291,6 +31317,7 @@ exit 1
                     review_attempts: None,
                     merged_evidence_reviews: Vec::new(),
                     gate_hold: None,
+                    tries: Vec::new(),
                     switch_halt: None,
                     cancelled_claim_phase: None,
                 },
@@ -31375,6 +31402,7 @@ exit 1
                 review_attempts: None,
                 merged_evidence_reviews: Vec::new(),
                 gate_hold: None,
+                tries: Vec::new(),
                 switch_halt: None,
                 cancelled_claim_phase: None,
             }],
@@ -32343,6 +32371,7 @@ exit 1
                 review_attempts: None,
                 merged_evidence_reviews: Vec::new(),
                 gate_hold: None,
+                tries: Vec::new(),
                 switch_halt: None,
                 cancelled_claim_phase: None,
             }],
@@ -32469,6 +32498,7 @@ exit 1
                 review_attempts: None,
                 merged_evidence_reviews: Vec::new(),
                 gate_hold: None,
+                tries: Vec::new(),
                 switch_halt: None,
                 cancelled_claim_phase: None,
             }],
@@ -32622,6 +32652,7 @@ exit 1
                 review_attempts: None,
                 merged_evidence_reviews: Vec::new(),
                 gate_hold: None,
+                tries: Vec::new(),
                 switch_halt: None,
                 cancelled_claim_phase: None,
             }],
@@ -33056,6 +33087,7 @@ exit 1
             review_attempts: None,
             merged_evidence_reviews: Vec::new(),
             gate_hold: None,
+            tries: Vec::new(),
             switch_halt: None,
             cancelled_claim_phase: None,
         };
@@ -33308,6 +33340,7 @@ exit 1
                     review_attempts: None,
                     merged_evidence_reviews: Vec::new(),
                     gate_hold: None,
+                    tries: Vec::new(),
                     switch_halt: None,
                     cancelled_claim_phase: None,
                 }],
@@ -34369,6 +34402,7 @@ exit 1
                     review_attempts: None,
                     merged_evidence_reviews: Vec::new(),
                     gate_hold: None,
+                    tries: Vec::new(),
                     switch_halt: None,
                     cancelled_claim_phase: None,
                 }],
@@ -34678,6 +34712,7 @@ exit 1
             review_attempts: None,
             merged_evidence_reviews: Vec::new(),
             gate_hold: None,
+            tries: Vec::new(),
             switch_halt: None,
             cancelled_claim_phase: None,
         };

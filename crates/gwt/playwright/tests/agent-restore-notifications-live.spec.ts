@@ -242,7 +242,7 @@ test("Codex config failures retain cause, file, and recovery in launch error sur
     await gotoLiveGwt(page, BASE);
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
     const drawer = page.locator("#notification-center");
-    await tellNotices(page, { id: "config", level: "error", issue_number: 4153, message: "An Issues request failed.", details: diagnostic });
+    await tellNotices(page, { id: "config", level: "error", issue_number: 4153, message: "Something gwt did for the tasks failed. Open the details to see what went wrong.", details: diagnostic });
     await page.locator("#op-notifications-button").click();
     const row = drawer.locator(".notification-center__item").filter({ hasText: "codex_config_preflight:" });
     await expect(row).toHaveCount(1);
@@ -296,7 +296,7 @@ test("automatic restore errors stay in Notifications while manual errors open a 
     await page.locator("#op-notifications-button").click();
 
     const restoreError = "Unable to restore saved Agent: configured executable is unavailable.";
-    await tellNotices(page, { id: "restore", level: "error", message: "An Issues request failed.", details: restoreError });
+    await tellNotices(page, { id: "restore", level: "error", message: "Something gwt did for the tasks failed. Open the details to see what went wrong.", details: restoreError });
     await expect(bell).toHaveAttribute("data-unread", "1");
     await expect(bell.locator(".app-head__error")).toBeVisible();
     await expect(wizard).toBeHidden();

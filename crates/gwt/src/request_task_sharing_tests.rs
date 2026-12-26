@@ -70,7 +70,7 @@ impl Fixture {
         self.on(machine, |project| sync_now(project).unwrap())
     }
 
-    fn track(&self, machine: &str, id: &str) {
+    pub(super) fn track(&self, machine: &str, id: &str) {
         self.on(machine, |project| {
             let store = TaskStore::for_repo(project);
             let request = Request {

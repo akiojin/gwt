@@ -972,6 +972,16 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 branches: optional_string_vec(params, "branches")?,
             })
         }
+        "worktree.saved_work" | "worktree.saved-work" => {
+            reject_unknown_params(params, &["branch", "limit"], "worktree.saved_work")?;
+            CliCommand::Worktree(crate::cli::worktree_gc::WorktreeCommand::SavedWork {
+                branch: optional_string(params, "branch")?,
+                limit: optional_u64(params, "limit")?
+                    .map_or(crate::cli::worktree_gc::SAVED_WORK_LIMIT, |limit| {
+                        limit.min(200) as usize
+                    }),
+            })
+        }
         "worktree.gc_build_artifacts" | "worktree.gc-build-artifacts" => {
             reject_unknown_params(
                 params,
@@ -1558,7 +1568,6 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         | "actions.release_policy.rollback"
         | "actions.diagnostic.policy.add"
         | "actions.diagnostic.policy.rollback"
-        | "board.config.set"
         | "repository.required_checks.update"
         | "repository.settings.set"
         | "repository.branch_protection.update"
@@ -1690,6 +1699,9 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 update_drain,
             })
         }
+        "scheduler.timing" => CliCommand::Issue(IssueCommand::MonitorTiming {
+            project_root: optional_path(params, "project_root")?,
+        }),
         "scheduler.profiles" => CliCommand::Issue(IssueCommand::MonitorProfiles {
             project_root: optional_path(params, "project_root")?,
         }),
@@ -2039,7 +2051,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         "hook.doctor" => hook_doctor(params)?,
         "memory.add" => memory_add(params)?,
         "decision.register" | "decision.list" | "decision.attach" | "decision.merge"
-        | "decision.answer" | "decision.defer" | "decision.withdraw" => {
+        | "decision.answer" | "decision.defer" | "decision.record" | "decision.withdraw" => {
             decision_operation(envelope.operation.as_str(), params)?
         }
         "discussion.update" => discussion_update(params)?,
@@ -3401,6 +3413,8 @@ fn decision_operation(
                     "option_effects",
                     "recommendation",
                     "reason",
+                    "against",
+                    "unknowns",
                 ],
                 operation,
             )?;
@@ -3414,6 +3428,8 @@ fn decision_operation(
                 option_effects: optional_string_vec(params, "option_effects")?,
                 recommendation: optional_string(params, "recommendation")?,
                 reason: optional_string(params, "reason")?,
+                against: optional_string(params, "against")?,
+                unknowns: optional_string(params, "unknowns")?,
                 session_id: None,
                 from_pm: false,
             }))
@@ -3443,6 +3459,25 @@ fn decision_operation(
             DecisionCommand::Answer {
                 id: required_string(params, "id")?,
                 answer: required_string(params, "answer")?,
+            }
+        }
+        "decision.record" => {
+            use gwt_core::decision_queue::RecordOutcome;
+            reject_unknown_params(params, &["id", "place", "unneeded"], operation)?;
+            DecisionCommand::Record {
+                id: required_string(params, "id")?,
+                outcome: match (
+                    optional_string(params, "place")?,
+                    optional_string(params, "unneeded")?,
+                ) {
+                    (Some(place), None) => RecordOutcome::Place(place),
+                    (None, Some(why)) => RecordOutcome::Unneeded(why),
+                    _ => {
+                        return Err(CliParseError::InvalidJson(
+                            "params needs either place (where the answer is written) or unneeded (why it need not be)".into(),
+                        ))
+                    }
+                },
             }
         }
         "decision.withdraw" => {
@@ -5401,6 +5436,7 @@ mod tests {
                 conflict: None,
                 unresolved_review_threads: None,
                 coderabbit_review_complete: None,
+                held_as_draft: None,
                 number: 4139,
                 title: "a PR".to_string(),
                 url: "https://example.com/pr/4139".to_string(),
@@ -6523,6 +6559,25 @@ mod tests {
             }
             other => panic!("unexpected command: {other:?}"),
         }
+    }
+
+    #[test]
+    fn worktree_saved_work_reads_one_branch_or_all() {
+        use crate::cli::worktree_gc::{WorktreeCommand, SAVED_WORK_LIMIT};
+        for (params, branch, limit) in [
+            (json!({}), None, SAVED_WORK_LIMIT),
+            (json!({"branch": "work/a", "limit": 5}), Some("work/a"), 5),
+            (json!({"limit": 100_000}), None, 200),
+        ] {
+            match ok("worktree.saved_work", params) {
+                CliCommand::Worktree(WorktreeCommand::SavedWork {
+                    branch: named,
+                    limit: shown,
+                }) => assert_eq!((named.as_deref(), shown), (branch, limit)),
+                other => panic!("unexpected command: {other:?}"),
+            }
+        }
+        err("worktree.saved_work", json!({"delete": true}));
     }
 
     /// Issue #7324: an unqualified `worktree.remove_merged` is a dry run.
@@ -8187,6 +8242,10 @@ mod tests {
         assert_eq!(
             ok("scheduler.questions", json!({})),
             CliCommand::Issue(IssueCommand::MonitorQuestions { project_root: None })
+        );
+        assert_eq!(
+            ok("scheduler.timing", json!({})),
+            CliCommand::Issue(IssueCommand::MonitorTiming { project_root: None })
         );
         assert_eq!(
             ok(
@@ -11222,6 +11281,7 @@ mod tests {
             attempt: 1,
             helper_pid: None,
             target_exe: None,
+            os_restart_required: false,
         })
         .unwrap();
         assert!(

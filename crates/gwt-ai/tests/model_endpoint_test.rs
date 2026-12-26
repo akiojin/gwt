@@ -7,7 +7,10 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use gwt_ai::{look_at_endpoint, ApiFormat, EndpointAddress, EndpointProblem};
+use gwt_ai::{
+    list_company_models, listed_models, look_at_endpoint, ApiFormat, EndpointAddress,
+    EndpointProblem,
+};
 
 const LIST: &str = r#"{"object":"list","data":[{"id":"small"},{"id":"large"},{"id":"small"}]}"#;
 
@@ -164,6 +167,24 @@ fn the_key_goes_with_every_request_and_its_problems_have_their_own_reason() {
 }
 
 #[test]
+fn a_look_before_a_start_asks_for_the_list_alone() {
+    let server = Server::start(&[("/v1/models", "200 OK", LIST)], "404 Not Found");
+    let models = listed_models(&server.address, Some("sk-key")).unwrap();
+    assert_eq!(models.unwrap(), ["small", "large"]);
+    let asked = server.asked();
+    assert_eq!(asked.len(), 1);
+    assert!(asked[0].key.as_deref().unwrap().ends_with("sk-key"));
+
+    let guarded = Server::start(&[], "401 Unauthorized");
+    assert_eq!(
+        listed_models(&guarded.address, None),
+        Err(EndpointProblem::KeyNeeded)
+    );
+    let without_a_list = Server::start(&[], "404 Not Found");
+    assert_eq!(listed_models(&without_a_list.address, None), Ok(None));
+}
+
+#[test]
 fn a_server_that_guards_only_its_answers_still_asks_for_the_key() {
     let guarded = Server::start(&[("/v1/models", "404 Not Found", "{}")], "401 Unauthorized");
     assert_eq!(
@@ -276,5 +297,55 @@ fn a_service_that_bills_is_not_a_local_model() {
     for text in ["https://notz.ai", "https://openai.com.example.test"] {
         let address = EndpointAddress::parse(text).expect(text);
         assert!(!address.is_paid_service(), "{text}");
+    }
+}
+
+/// runtime-environment-model FR-036, for a company whose address gwt knows.
+#[test]
+fn the_list_of_a_company_tells_whether_it_takes_the_key() {
+    use EndpointProblem as Problem;
+    let found = |models: &[&str]| Ok(Some(models.iter().map(|id| (*id).to_owned()).collect()));
+    for (status, body, expected) in [
+        ("200 OK", LIST, found(&["small", "large"])),
+        ("401 Unauthorized", "{}", Err(Problem::KeyRefused)),
+        // Some refuse the key inside an answer that is a success for HTTP.
+        (
+            "200 OK",
+            r#"{"code":401,"msg":"token expired or incorrect","success":false}"#,
+            Err(Problem::KeyRefused),
+        ),
+        (
+            "400 Bad Request",
+            r#"{"error":{"code":"401","message":"wrong"}}"#,
+            Err(Problem::KeyRefused),
+        ),
+        ("429 Too Many Requests", "{}", Err(Problem::NotNow)),
+        ("503 Service Unavailable", "{}", Err(Problem::NotNow)),
+        ("302 Found", "{}", Err(Problem::Redirected)),
+        // It answered, and says nothing of the key.
+        ("403 Forbidden", "{}", Ok(None)),
+        ("404 Not Found", "{}", Ok(None)),
+        ("200 OK", "<html>", Ok(None)),
+    ] {
+        let server = Server::start(&[("/models", status, body)], "404 Not Found");
+        let url = format!("{}/models", server.address.root());
+        assert_eq!(
+            list_company_models(&url, " sk-key_1 "),
+            expected,
+            "{status} {body}"
+        );
+        let asked = server.asked();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].key.as_deref(), Some("Bearer sk-key_1"));
+    }
+    for (key, expected) in [
+        (" ", Problem::KeyNeeded),
+        ("sk key", Problem::KeyFormat),
+        ("sk-$(id)", Problem::KeyFormat),
+    ] {
+        assert_eq!(
+            list_company_models("http://127.0.0.1:9/models", key),
+            Err(expected)
+        );
     }
 }

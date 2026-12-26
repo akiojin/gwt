@@ -115,6 +115,53 @@ fn paused_pm_blocks_queued_and_pending_wakes_but_accepts_direct_input() {
     );
 }
 
+/// A wake that waited behind a busy PM is dropped once the person writes to
+/// it. What the wake was for is still news then.
+#[test]
+fn a_held_wake_that_is_dropped_leaves_its_news_unseen() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (repo, mut runtime, pm_id) = pm_wake_fixture(&temp);
+    gwt::overall_pm::set_enabled(true).unwrap();
+    let monitor = test_monitor_with_prefs(
+        gwt::SchedulerConfig::default(),
+        gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&repo)).unwrap(),
+    );
+    let now = "2026-12-26T01:00:00Z";
+    let rows = vec![pm_wake_inbox_item(42, gwt::MonitorInboxState::NeedsHuman)];
+    let tick = gwt::pm_quiet::Tick::read(
+        &repo,
+        &monitor,
+        Some(rows),
+        &Default::default(),
+        now,
+        Default::default,
+    );
+    let Ok(wake) =
+        runtime.pm_periodic_wake_decision_for_monitor_with_tick_at(&repo, &monitor, now, &tick)
+    else {
+        panic!("a change wakes the PM");
+    };
+    assert_eq!(tick.reason(&repo, now), None, "it is being told");
+    runtime
+        .project_state_for_root_mut(&repo)
+        .unwrap()
+        .pending_pm_wakes
+        .insert(pm_id.clone(), wake);
+    gwt::pm_registry::save_pm_loop_state(
+        &gwt::pm_registry::pm_loop_state_path_for_repo_path(&repo),
+        &Default::default(),
+    )
+    .unwrap();
+
+    runtime.flush_pending_pm_wake(&pm_id);
+
+    assert_eq!(tick.reason(&repo, now), Some(gwt::pm_quiet::Reason::Round));
+}
+
 #[test]
 fn paused_pm_retains_agent_idle_edges_until_resume() {
     let _env_lock = env_test_lock()
@@ -1455,8 +1502,14 @@ fn with_the_overall_pm_a_quiet_project_is_left_alone_until_something_changes() {
     assert_eq!(monitor.inbox.len(), 2);
     let mut woken = |monitor: &gwt::SchedulerState, time: &str| {
         let now = format!("2026-12-26T{time}:00Z");
-        let tick =
-            gwt::pm_quiet::Tick::read(&repo, monitor, None, &Default::default(), &now, || false);
+        let tick = gwt::pm_quiet::Tick::read(
+            &repo,
+            monitor,
+            None,
+            &Default::default(),
+            &now,
+            Default::default,
+        );
         runtime
             .pm_periodic_wake_decision_for_monitor_with_tick_at(&repo, monitor, &now, &tick)
             .is_ok()
@@ -1490,11 +1543,15 @@ fn with_the_overall_pm_a_quiet_project_is_left_alone_until_something_changes() {
     gwt::overall_pm::set_enabled(true).unwrap();
     let saved = test_monitor_with_prefs(gwt::SchedulerConfig::default(), monitor.prefs());
     assert!(saved.inbox.is_empty());
+    let standing = std::cell::RefCell::new(std::collections::BTreeSet::new());
+    let criteria = std::cell::RefCell::new(None);
     let reason = |state, gone: [u64; 1]| {
-        let rows = vec![pm_wake_inbox_item(42, state)];
+        let mut rows = vec![pm_wake_inbox_item(42, state)];
+        rows[0].criteria_change = criteria.borrow().clone();
         let now = "2026-12-27T00:00:00Z";
-        let tick =
-            gwt::pm_quiet::Tick::read(&repo, &saved, Some(rows), &gone.into(), now, || false);
+        let tick = gwt::pm_quiet::Tick::read(&repo, &saved, Some(rows), &gone.into(), now, || {
+            standing.borrow().clone()
+        });
         let reason = tick.reason(&repo, now);
         if let Some(reason) = &reason {
             tick.woken(&repo, reason, now).unwrap();
@@ -1504,6 +1561,20 @@ fn with_the_overall_pm_a_quiet_project_is_left_alone_until_something_changes() {
     let round = Some(gwt::pm_quiet::Reason::Round);
     assert_eq!(reason(gwt::MonitorInboxState::Launched, [7]), round);
     assert_eq!(reason(gwt::MonitorInboxState::Launched, [7]), None);
+    // A second open question is news although the first still waits, and so is
+    // each change of the criteria an agent works on.
+    for change in ["question-1", "question-2"] {
+        standing.borrow_mut().insert(change.to_string());
+        assert_eq!(reason(gwt::MonitorInboxState::Launched, [7]), round);
+        assert_eq!(reason(gwt::MonitorInboxState::Launched, [7]), None);
+    }
+    for revision in ["one", "two"] {
+        let change = serde_json::json!({"noticed_at": "2026-12-27T00:00:00Z",
+            "revision": revision, "added": ["AC-3"]});
+        *criteria.borrow_mut() = Some(serde_json::from_value(change).unwrap());
+        assert_eq!(reason(gwt::MonitorInboxState::Launched, [7]), round);
+        assert_eq!(reason(gwt::MonitorInboxState::Launched, [7]), None);
+    }
     assert_eq!(reason(gwt::MonitorInboxState::AgentFailed, [7]), round);
     assert_eq!(reason(gwt::MonitorInboxState::AgentFailed, [8]), round);
 }
@@ -2546,6 +2617,8 @@ fn the_scheduled_read_finds_questions_whose_issue_closed() {
             options: vec!["Yes".into(), "No".into()],
             recommendation: Some("Yes".into()),
             reason: Some("They were asked for.".into()),
+            against: Some("They may be long.".into()),
+            unknowns: Some("None".into()),
             session_id: Some("session-1".into()),
             ..Default::default()
         },

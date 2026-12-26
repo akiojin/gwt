@@ -540,7 +540,7 @@ fn the_logs_screen_lists_the_messages_between_agents() {
     runtime.blocking_tasks = spawner;
     let id = combined_window_id("tab-1", "logs-1");
     let load = |scope| {
-        runtime.load_logs_scoped_events("client-1", &id, scope);
+        runtime.load_logs_scoped_events("client-1", &id, scope, None);
         for task in std::mem::take(&mut *tasks.lock().unwrap()) {
             task();
         }
@@ -2307,4 +2307,55 @@ fn issue_7772_owner_status_carries_the_hook_state_that_arms_the_idle_wake() {
         1,
         "the owner-projected turn end must request one PM idle wake"
     );
+}
+
+/// board-remote-discussion-sync FR-034: the switch is saved from the settings
+/// of a project, and the answer says what it means there.
+#[test]
+fn sharing_messages_is_saved_and_answered_for_the_open_project() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).expect("repo");
+    init_repo_with_initial_commit(&repo);
+    let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let (mut runtime, _recorded) =
+        sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let mut ask = |event: serde_json::Value| -> Vec<serde_json::Value> {
+        let scope = ClientScope::Project(runtime.test_context().project_key.clone());
+        runtime
+            .handle_frontend_event_in_scope(
+                "page".into(),
+                serde_json::from_value(event).expect("frontend event"),
+                &scope,
+            )
+            .into_iter()
+            .map(|event| serde_json::to_value(event.event).expect("reply"))
+            .collect()
+    };
+    let shown = ask(serde_json::json!({"kind": "get_project_board_config", "project_root": repo}));
+    assert_eq!(shown[0]["sharing"]["enabled"], false, "off until asked for");
+
+    let shared = ask(serde_json::json!({"kind": "update_board_discussions", "enabled": true}));
+    assert_eq!(shared.len(), 1);
+    assert_eq!(shared[0]["kind"], "project_board_config");
+    assert_eq!(shared[0]["project_root"], shown[0]["project_root"]);
+    assert_eq!(shared[0]["sharing"]["enabled"], true);
+    assert!(
+        shared[0].get("message").is_none(),
+        "a saved switch needs no words"
+    );
+
+    let retried = ask(serde_json::json!({"kind": "retry_board_sharing", "project_root": repo}));
+    assert!(retried.is_empty(), "GitHub is asked off the event loop");
+    assert_eq!(tasks.lock().unwrap().len(), 1);
+    ask(
+        serde_json::json!({"kind": "retry_board_sharing", "project_root": temp.path().join("other")}),
+    );
+    assert_eq!(tasks.lock().unwrap().len(), 1, "not for another project");
+
+    let stopped = ask(serde_json::json!({"kind": "update_board_discussions", "enabled": false}));
+    assert_eq!(stopped[0]["sharing"]["enabled"], false);
 }

@@ -10,7 +10,7 @@
 //! count. The records of a project are never read for it.
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     sync::{mpsc, Arc, LazyLock, Mutex, PoisonError},
     time::Duration,
@@ -135,6 +135,12 @@ pub enum NoticeSignal {
         last_error: Option<String>,
         blackout: Option<String>,
     },
+    /// The merged tasks of a project that wait for the person's own checks.
+    /// `None` when the project has no task at all, or none was read yet.
+    Checks {
+        project_key: String,
+        tasks: Option<Vec<(u64, String)>>,
+    },
     Window {
         project_key: String,
         window_id: String,
@@ -155,6 +161,17 @@ impl NoticeSignal {
     /// What `event` tells a project or every page. How something ended that a
     /// page of a project asked for belongs to the project as well;
     /// `project_of_page` finds it. The rest of a reply is that page's own.
+    /// Something a person should know about a project, without an issue.
+    pub fn project_info(project_key: String, message: String) -> Self {
+        Self::Issues {
+            project_key: Some(project_key),
+            level: "info".into(),
+            transition: None,
+            message,
+            issue_number: None,
+        }
+    }
+
     pub(crate) fn of(
         target: &DispatchTarget,
         event: &BackendEvent,
@@ -169,6 +186,11 @@ impl NoticeSignal {
             _ => return None,
         };
         match event {
+            BackendEvent::SchedulerToast { message, .. }
+                if ANSWERS_ON_SCREEN.contains(&message.as_str()) =>
+            {
+                None
+            }
             BackendEvent::SchedulerToast {
                 level,
                 message,
@@ -187,6 +209,16 @@ impl NoticeSignal {
                 project_key: project_key?,
                 last_error: status.last_error.clone(),
                 blackout: status.agent_blackout.clone(),
+            }),
+            BackendEvent::SchedulerInbox { items } => Some(Self::Checks {
+                project_key: project_key?,
+                tasks: (!items.is_empty()).then(|| {
+                    items
+                        .iter()
+                        .filter(|item| item.own_checks > 0)
+                        .map(|item| (item.issue.number, item.issue.title.clone()))
+                        .collect()
+                }),
             }),
             BackendEvent::WindowState { window_id, state } => Some(Self::Window {
                 project_key: project_key?,
@@ -276,6 +308,10 @@ pub struct NoticeList {
     windows: HashMap<String, (WindowProcessStatus, Option<String>)>,
     /// What each project's Issues said last, with the row it made.
     standing: HashMap<String, Standing>,
+    /// The merged tasks each project was told to have for the person to check.
+    checks: BTreeMap<String, Vec<u64>>,
+    /// The projects whose tasks were read since gwt started.
+    checks_read: HashSet<String>,
     sent: Option<Sent>,
     saver: Option<Saver>,
 }
@@ -292,9 +328,18 @@ struct SavedNotices {
     version: u32,
     dropped: u64,
     notices: Vec<Notice>,
+    /// So that a check is told once, also when gwt starts again.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    checks: BTreeMap<String, Vec<u64>>,
 }
 
 const LAUNCH_REQUESTED: &str = "Issues launch requested";
+
+/// The dialog that opened or closed already answers the press.
+const ANSWERS_ON_SCREEN: [&str; 2] = [SETTINGS_OPENED, SETTINGS_SAVED];
+/// What gwt says when the scheduler's settings open and are saved.
+pub const SETTINGS_OPENED: &str = "Scheduler settings opened";
+pub const SETTINGS_SAVED: &str = "Scheduler settings saved";
 
 /// Times, durations and the number of a repeated request vary between
 /// occurrences of one cause. The page's `normalizeMonitorText` follows the
@@ -331,16 +376,14 @@ fn scan_went_on(text: &str) -> bool {
 }
 
 fn failure_message(text: &str) -> String {
-    let problem = if text.starts_with("Issues scan stalled") {
-        "The Issues scan stalled."
+    let words = if text.starts_with("Issues scan stalled") {
+        "gwt has not checked the tasks for a while. The task list may be out of date."
     } else if text.to_ascii_lowercase().contains("scan failed") {
-        "The Issues scan failed."
+        "gwt could not check the tasks. The task list may be out of date. gwt tries again by itself."
     } else {
-        "An Issues request failed."
+        "Something gwt did for the tasks failed. Open the details to see what went wrong."
     };
-    format!(
-        "{problem} Issue information may be out of date. Check Issues before starting more work."
-    )
+    words.to_owned()
 }
 
 const MACHINE: &str = "machine";
@@ -379,12 +422,20 @@ impl NoticeList {
                 None
             }
         };
-        let (rows, dropped) =
-            saved.map_or_else(Default::default, |saved| (saved.notices, saved.dropped));
+        Self {
+            saver: Saver::spawn(path),
+            ..Self::from_saved(saved)
+        }
+    }
+
+    fn from_saved(saved: Option<SavedNotices>) -> Self {
+        let (rows, dropped, checks) = saved.map_or_else(Default::default, |saved| {
+            (saved.notices, saved.dropped, saved.checks)
+        });
         Self {
             rows,
             dropped,
-            saver: Saver::spawn(path),
+            checks,
             ..Self::default()
         }
     }
@@ -407,6 +458,7 @@ impl NoticeList {
         SavedNotices {
             version: FILE_VERSION,
             dropped: self.dropped,
+            checks: self.checks.clone(),
             notices: self
                 .rows
                 .iter()
@@ -439,6 +491,9 @@ impl NoticeList {
                 last_error,
                 blackout,
             } => self.observe_standing(project_key, last_error, blackout, now),
+            NoticeSignal::Checks { project_key, tasks } => {
+                self.observe_checks(&project_key, tasks.as_deref(), now)
+            }
             NoticeSignal::Window {
                 project_key,
                 window_id,
@@ -502,6 +557,66 @@ impl NoticeList {
         self.record(row);
     }
 
+    /// One row for each merged task with a check that only the person makes. It
+    /// is read when nothing is left to check. The list arrives often.
+    ///
+    /// `None` is a project without any task. That is also what a project says
+    /// before its first scan, so it ends no notice until tasks were read, and
+    /// it never makes one that was told before news again.
+    fn observe_checks(
+        &mut self,
+        project_key: &str,
+        tasks: Option<&[(u64, String)]>,
+        now: UtcTimestamp,
+    ) {
+        if tasks.is_some() {
+            self.checks_read.insert(project_key.to_owned());
+        } else if !self.checks_read.contains(project_key) {
+            return;
+        }
+        let scanned = tasks.is_some();
+        let tasks = tasks.unwrap_or_default();
+        let id_of = |number: u64| row_id(Some(project_key), &["checks", &number.to_string()]);
+        let over: Vec<_> = self
+            .rows
+            .iter()
+            .filter(|row| row.project_key.as_deref() == Some(project_key) && !row.resolved)
+            .filter(|row| {
+                row.issue_number.is_some_and(|number| {
+                    row.id == id_of(number) && !tasks.iter().any(|(task, _)| *task == number)
+                })
+            })
+            .map(|row| row.id.clone())
+            .collect();
+        for id in over {
+            self.resolve(&id);
+        }
+        if !scanned {
+            return;
+        }
+        let now_open = tasks.iter().map(|(number, _)| *number).collect();
+        let told = self.checks.insert(project_key.to_owned(), now_open);
+        for (number, title) in tasks {
+            let id = id_of(*number);
+            // One that was dismissed stays away, and one kept over a restart
+            // is not told again.
+            if self.is_open(&id) || told.as_ref().is_some_and(|told| told.contains(number)) {
+                continue;
+            }
+            let mut row = Notice::new(
+                id,
+                Some(project_key.to_owned()),
+                NotificationCategory::Decision,
+                "info",
+                format!("“{title}” is merged. Open it to check what only you can check."),
+                now,
+            );
+            row.title = Some("Ready for you to check".to_owned());
+            row.issue_number = Some(*number);
+            self.record(row);
+        }
+    }
+
     /// A state that lasts: it makes one row when it begins, and reads it when
     /// it ends. Status arrives often and mostly says the same.
     fn observe_standing(
@@ -532,21 +647,43 @@ impl NoticeList {
                     learns
                 }),
                 Some(text) => {
+                    // Tasks that are not ready say themselves what they need.
+                    let plain = text.starts_with(crate::scheduler::NOTHING_READY);
                     let mut row = Notice::new(
                         blackout_row,
                         Some(project_key.clone()),
                         NotificationCategory::Info,
                         "error",
-                        "No implementation agent is running. Ready issues are waiting. Check your accounts and Tasks at once in Settings.".to_owned(),
+                        if plain {
+                            text.clone()
+                        } else {
+                            "No implementation agent is running. Ready issues are waiting. Check your accounts and Tasks at once in Settings.".to_owned()
+                        },
                         now,
                     );
-                    row.set_details(Some(text));
+                    row.set_details((!plain).then_some(text.as_str()));
                     row.state = Some(NoticeState::NoAgent);
                     self.record(row);
                 }
             }
         }
         standing.blackout = blackout;
+        if first {
+            // A failure from before gwt started again is over unless it is
+            // reported now.
+            let still = last_error.as_deref();
+            self.update(|row| {
+                let ends = row.state == Some(NoticeState::IssuesFailure)
+                    && row.project_key.as_ref() == Some(&project_key)
+                    && !row.resolved
+                    && !still.is_some_and(|text| {
+                        row.id == row_id(Some(&project_key), &["issues", "error", "", &cause(text)])
+                    });
+                row.resolved |= ends;
+                row.unread &= !ends;
+                ends
+            });
+        }
         if standing.last_error.as_deref().map(cause) != last_error.as_deref().map(cause) {
             if let Some(row) = standing.error_row.take() {
                 self.resolve(&row);
@@ -699,6 +836,15 @@ impl NoticeList {
     pub fn forget_window(&mut self, window_id: &str) {
         self.windows.remove(window_id);
         self.remove(|row| row.level == "error" && row.window_id.as_deref() == Some(window_id));
+        // Nobody waits in it any more.
+        self.update(|row| {
+            let ends = row.category == NotificationCategory::Decision
+                && row.window_id.as_deref() == Some(window_id)
+                && !row.resolved;
+            row.resolved |= ends;
+            row.unread &= !ends;
+            ends
+        });
     }
 
     fn is_open(&self, id: &str) -> bool {

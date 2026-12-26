@@ -45,6 +45,9 @@ impl Fixture {
             ("user.email", "t@example.com"),
             ("user.name", "t"),
             ("remote.origin.url", "https://github.com/owner/project.git"),
+            // A launch fetches the remote. No test may wait for GitHub, so the
+            // fetch ends at a closed port of this machine.
+            ("http.proxy", "http://127.0.0.1:9"),
         ] {
             git(&repo, &["config", key, value]);
         }
@@ -90,6 +93,30 @@ impl Fixture {
             .trim()
             .is_empty()
     }
+}
+
+/// settings-and-profiles FR-045: a branch the settings protect stays, though
+/// everything in it has landed.
+#[test]
+fn a_branch_protected_in_the_settings_stays() {
+    let fixture = Fixture::new();
+    let kept = fixture.worktree("issue-1");
+    fixture.worktree("issue-2");
+    let path = gwt_core::paths::gwt_config_path();
+    std::fs::create_dir_all(path.parent().expect("config folder")).expect("config folder");
+    std::fs::write(path, "protected_branches = [\"work/issue-1\"]\n").expect("settings");
+
+    let results = fixture.remove(&["work/issue-1", "work/issue-2"], &[]);
+
+    assert_eq!(results[0].status, BranchCleanupResultStatus::Failed);
+    assert!(
+        results[0].message.contains("protected in the gwt settings"),
+        "{}",
+        results[0].message
+    );
+    assert!(kept.is_dir() && fixture.has_branch("work/issue-1"));
+    assert_eq!(results[1].status, BranchCleanupResultStatus::Success);
+    assert!(!fixture.has_branch("work/issue-2"));
 }
 
 /// The requested merged worktree goes with its branch, and what its agent

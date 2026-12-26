@@ -37,7 +37,7 @@ fn an_address_is_used_once_it_answered_and_turned_off_again() {
         assert_eq!((on.error, on.last_error), (None, None));
         assert!(on.last_success.is_some());
         assert_eq!(on.computers.len(), 1);
-        assert_eq!((on.computers[0].requests, on.computers[0].work), (0, 0));
+        assert!(on.computers[0].requests.is_empty() && on.computers[0].work.is_empty());
         assert!(!on.this_computer.is_empty());
 
         let off = answer_with(project, &Request::TurnOff, unasked);
@@ -47,6 +47,71 @@ fn an_address_is_used_once_it_answered_and_turned_off_again() {
         fixture.sync("laptop").machines.len(),
         1,
         "what was sent stays"
+    );
+}
+
+#[test]
+fn a_request_of_another_computer_is_read_with_its_title_and_goal() {
+    let fixture = Fixture::new();
+    fixture.track("laptop", "desk-order");
+    fixture.sync("laptop");
+    fixture.sync("desk");
+    let reply = fixture.on("desk", |project| {
+        answer_with(project, &Request::Status, unasked)
+    });
+    let sent = fixture.on("desk", |project| view(project).unwrap());
+    let task = &sent.machines[0].tasks[0].task;
+    let [request] = &reply.computers[0].requests[..] else {
+        panic!("{:?}", reply.computers);
+    };
+    assert_eq!(request.title, task.draft.title);
+    assert_eq!(request.goal, task.draft.purpose);
+    assert!(!request.title.is_empty() && !request.goal.is_empty());
+    assert_eq!(request.status, task.status);
+}
+
+#[test]
+fn requests_that_go_on_come_before_those_that_ended() {
+    let task = |title: &str, status, next: Option<&str>, wait: Option<&str>| TaskView {
+        item: title.into(),
+        seen: gwt_core::sharing::Version { term: 1, seq: 1 },
+        changed_at: UtcTimestamp::UNIX_EPOCH,
+        change_waiting: false,
+        task: serde_json::from_value(serde_json::json!({
+            "draft": {"id": title, "title": title, "purpose": "", "completion_conditions": [],
+                "issue_numbers": [], "goal_ids": [], "assignee": null},
+            "parent_id": null, "status": status, "condition_revision": 1, "review_generation": 1,
+            "review_required": false, "next_action": next, "wait_reason": wait,
+        }))
+        .unwrap(),
+    };
+    let computer = computer(
+        &MachineView {
+            machine: gwt_core::sharing::MachineId::generate(),
+            name: "laptop".into(),
+            changed_at: UtcTimestamp::UNIX_EPOCH,
+            tasks: vec![
+                task("done", "completed", Some("nothing"), None),
+                task("later", "pending", None, None),
+                task("held", "waiting", Some("send it"), Some("the size")),
+                task("now", "in_progress", Some("send it"), None),
+            ],
+        },
+        &[],
+    );
+    let lines: Vec<_> = computer
+        .requests
+        .iter()
+        .map(|request| (request.title.as_str(), request.next.as_deref()))
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            ("now", Some("send it")),
+            ("held", Some("the size")),
+            ("later", None),
+            ("done", None)
+        ]
     );
 }
 

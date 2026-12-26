@@ -113,6 +113,9 @@ fn read_review_diff<E: fmt::Display>(
 /// running waits before a timer-driven scan reads its gate evidence again.
 const SCHEDULER_CI_WAIT_RECHECK: Duration = Duration::from_secs(60);
 
+/// How long an answer that holds every start is kept.
+const UNPROTECTED_RECHECK: Duration = Duration::from_secs(60);
+
 /// Base-branch protection for the autonomous gate, cached per repository and
 /// branch within the scan's read max age. Failures are never cached.
 fn fetch_branch_protection_for_monitor(
@@ -120,11 +123,21 @@ fn fetch_branch_protection_for_monitor(
     repo_slug: &str,
     branch: &str,
 ) -> gwt_core::Result<gwt_git::branch_protection::BranchProtectionStatus> {
+    let key = format!("{}|{repo_slug}|{branch}", repo_path.display());
+    let (now, max_age) = (Instant::now(), monitor_read_max_age());
+    // Nothing starts until the owner protects the branch: see soon that they did.
+    let guarded = BRANCH_PROTECTION_READS
+        .get(&key, now, max_age)
+        .is_some_and(|protection| protection.is_verified());
     cached_remote_read(
         &BRANCH_PROTECTION_READS,
-        format!("{}|{repo_slug}|{branch}", repo_path.display()),
-        monitor_read_max_age(),
-        Instant::now(),
+        key,
+        if guarded {
+            max_age
+        } else {
+            max_age.map(|age| age.min(UNPROTECTED_RECHECK))
+        },
+        now,
         || gwt_git::branch_protection::try_fetch_branch_protection(repo_slug, branch),
     )
 }
@@ -645,6 +658,19 @@ impl CandidateSnapshot {
                 result.deferred = Some(*number);
                 break;
             };
+            // A primary starts once every Issue of its bundle was read, or is
+            // known not to be there (FR-089): it would start without them.
+            let unread = |member: &u64| {
+                !set.absent.contains(member)
+                    && !set
+                        .rows
+                        .get(member)
+                        .is_some_and(|row| Self::valid(row, *member, prefs, &version, now))
+            };
+            if row.open && crate::issue_cache::bundled_with(row).iter().any(unread) {
+                result.deferred = Some(*number);
+                break;
+            }
             result.rows.insert(*number, row.clone());
             if row.open
                 && row
@@ -2307,7 +2333,9 @@ fn spec_cache_entry_readiness(entry: &CacheEntry) -> SchedulerReadiness {
             .map(String::as_str)
             .filter(|content| !content.trim().is_empty())
     };
-    let (Some(_plan), Some(tasks)) = (section("plan"), section("tasks")) else {
+    let (Some(_spec), Some(_plan), Some(tasks)) =
+        (section("spec"), section("plan"), section("tasks"))
+    else {
         return SchedulerReadiness::NotReady;
     };
     let progress = crate::spec_tasks::parse_tasks_progress(tasks);
@@ -2324,7 +2352,7 @@ fn spec_cache_entry_readiness_failure(entry: &CacheEntry) -> Option<String> {
     if let Some(error) = entry.spec_parse_error.as_ref() {
         return Some(format!("targeted refresh parse failed: {error}"));
     }
-    let missing = ["plan", "tasks"]
+    let missing = ["spec", "plan", "tasks"]
         .into_iter()
         .filter(|name| {
             entry
@@ -2334,15 +2362,11 @@ fn spec_cache_entry_readiness_failure(entry: &CacheEntry) -> Option<String> {
                 .is_none_or(|content| content.trim().is_empty())
         })
         .map(|name| {
-            if name == "tasks" {
-                "tasks section missing or empty (0 tasks)"
-            } else {
-                "plan section missing or empty"
-            }
+            let count = if name == "tasks" { " (0 tasks)" } else { "" };
+            format!("{name} section missing or empty{count}")
         })
         .collect::<Vec<_>>();
-    (!missing.is_empty())
-        .then(|| format!("plan/tasks readiness incomplete: {}", missing.join("; ")))
+    (!missing.is_empty()).then(|| format!("SPEC readiness incomplete: {}", missing.join("; ")))
 }
 
 fn cached_readiness_failures(
@@ -4125,8 +4149,18 @@ fn prune_delivered_work_branches_observed(
         report.skipped_reason = Some(format!("git fetch origin --prune failed: {error}"));
         return report;
     }
+    let kept = match crate::worktree::protected_by_settings() {
+        Ok(kept) => kept,
+        Err(error) => {
+            report.skipped_reason = Some(error);
+            return report;
+        }
+    };
     let branches = match gwt_git::merged_branch_prune::list_remote_work_branches(repo_path) {
-        Ok(branches) => branches,
+        Ok(branches) => branches
+            .into_iter()
+            .filter(|branch| !kept.contains(branch))
+            .collect::<Vec<_>>(),
         Err(error) => {
             report.skipped_reason = Some(format!("git ls-remote failed: {error}"));
             return report;
@@ -4970,7 +5004,15 @@ fn advance_one_autonomous_issue(
                         reason = %reason,
                         "Issues: autonomous gate closed"
                     );
-                    if monitor.record_gate_closed(issue_number, reason, now) {
+                    let parked = monitor.record_gate_closed(issue_number, reason, now);
+                    monitor.note_failed_checks(
+                        issue_number,
+                        crate::scheduler_gate::failed_check_links(
+                            &inputs.branch_protection,
+                            &rollup,
+                        ),
+                    );
+                    if parked {
                         return Ok(());
                     }
                 }
@@ -6938,6 +6980,52 @@ pub(crate) mod tests {
         assert_eq!(issues[2].readiness, crate::SchedulerReadiness::NotReady);
     }
 
+    /// Issue #9043: a SPEC without its own requirements is not ready, and the
+    /// row names that section. A complete SPEC and a plain Issue stay as
+    /// they were.
+    #[test]
+    fn issue_9043_a_spec_without_requirements_is_not_ready() {
+        let updated_at = "2026-08-05T10:00:00Z";
+        let complete = structured_spec(41, updated_at, "Plan", "- [ ] T-001");
+        let mut empty = structured_spec(42, updated_at, "Plan", "- [ ] T-001");
+        empty.body = empty.body.replace("\nSpec body\n", "\n \n");
+        let mut absent = structured_spec(43, updated_at, "Plan", "- [ ] T-001");
+        absent.body = absent.body.replace("spec=body\n", "").replace(
+            "<!-- artifact:spec BEGIN -->\nSpec body\n<!-- artifact:spec END -->\n\n",
+            "",
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::new(dir.path().to_path_buf());
+        let read = |snapshot: &IssueSnapshot| {
+            cache.write_snapshot(snapshot).unwrap();
+            let entry = cache.load_entry(snapshot.number).unwrap();
+            (
+                spec_cache_entry_readiness(&entry),
+                spec_cache_entry_readiness_failure(&entry),
+            )
+        };
+        assert_eq!(
+            read(&complete),
+            (crate::SchedulerReadiness::ReadyWithOpenTasks, None)
+        );
+        for snapshot in [&empty, &absent] {
+            assert_eq!(
+                read(snapshot),
+                (
+                    crate::SchedulerReadiness::NotReady,
+                    Some("SPEC readiness incomplete: spec section missing or empty".into())
+                )
+            );
+        }
+        let mut plain = structured_spec(44, updated_at, "Plan", "- [ ] T-001");
+        plain.body = "Fix the login screen".into();
+        cache.write_snapshot(&plain).unwrap();
+        assert_eq!(
+            cached_scheduler_candidate(cache.load_entry(plain.number).unwrap()).readiness,
+            crate::SchedulerReadiness::NotApplicable
+        );
+    }
+
     fn multipart_spec(updated_at: &str) -> IssueSnapshot {
         let mut snapshot = structured_spec(42, updated_at, "Plan", "");
         snapshot.body = snapshot
@@ -7581,6 +7669,7 @@ pub(crate) mod tests {
         );
         monitor.inbox.push(crate::SchedulerInboxItem {
             stuck: None,
+            own_checks: 0,
             criteria_change: None,
             start_waits: Vec::new(),
             dependency: None,

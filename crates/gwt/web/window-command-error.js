@@ -13,7 +13,14 @@ const PRESENTATIONS = {
   },
   input: {
     title: "Input failed",
-    message: "Your input was not delivered to the window. Reopen the window and enter it again.",
+    message: "Your input did not reach the window. If its agent has ended, write in the conversation of its task: the agent starts again and reads it first.",
+  },
+  // Issue #9048: nothing failed. The program is not there yet, and what was
+  // typed is not kept for it.
+  input_while_starting: {
+    title: "Still starting",
+    message: "Your input was not delivered because the window is still starting. Type it again once it has started.",
+    passing: true,
   },
   stop: {
     title: "Stop failed",
@@ -43,5 +50,6 @@ export function windowCommandErrorPresentation(event) {
     title: presentation.title,
     message: presentation.nextAction ? `${headline} ${presentation.nextAction}` : headline,
     details,
+    passing: presentation.passing === true,
   };
 }

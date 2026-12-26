@@ -2045,7 +2045,7 @@ fn app_runtime_different_prompt_after_submit_emits_clear_then_waiting_reentry() 
 }
 
 #[test]
-fn app_runtime_pane_send_marks_resolution_before_delayed_submit() {
+fn only_the_terminal_answers_an_approval_and_marks_its_resolution() {
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let (mut runtime, window_id) = runtime_state_hook_fixture(temp.path());
@@ -2062,16 +2062,31 @@ fn app_runtime_pane_send_marks_resolution_before_delayed_submit() {
     let pane = owner_runtime_probe(&runtime, &window_id);
     let fingerprint = pane.policy.approval.unwrap().active_fingerprint;
 
-    let queued =
-        runtime.pane_send_input_to_window_events("client-1".to_string(), &window_id, "1\r", None);
+    // Words from a conversation are no answer to it.
+    let queued = runtime.pane_send_input_to_window_events(
+        "client-1".to_string(),
+        &window_id,
+        "Yes, go on\r",
+        None,
+    );
     assert!(queued.is_empty());
-    // The owner marks the exact prompt before dispatching the physical worker;
-    // its typed ACK proves that the delayed submit also completed successfully.
     let events = drain_browser_owner_input(&mut runtime);
-
     assert!(events
         .iter()
-        .any(|event| matches!(event.event, BackendEvent::PaneSendResult { ok: true, .. })));
+        .any(|event| matches!(event.event, BackendEvent::PaneSendResult { ok: false, .. })));
+    assert!(
+        !owner_runtime_probe(&runtime, &window_id)
+            .policy
+            .approval
+            .unwrap()
+            .resolution_started
+    );
+    // The owner marks the exact prompt before the keys reach the program; the
+    // typed ACK proves that they did.
+    assert!(runtime.terminal_input_events(&window_id, "1\r").is_empty());
+    assert!(drain_browser_owner_input(&mut runtime)
+        .iter()
+        .all(|event| !matches!(event.event, BackendEvent::WindowCommandError { .. })));
     assert_eq!(
         owner_runtime_probe(&runtime, &window_id)
             .policy
@@ -2777,17 +2792,21 @@ fn log_entry_events_send_global_to_consumers_and_project_only_to_owner() {
 // preset in place, preserving the window id and re-registering its runtime.
 #[test]
 fn restart_window_events_relaunches_stopped_process_window_in_place() {
+    for status in [
+        WindowProcessStatus::Stopped,
+        WindowProcessStatus::Interrupted,
+    ] {
+        assert_process_window_restarts_in_place(status);
+    }
+}
+
+fn assert_process_window_restarts_in_place(status: WindowProcessStatus) {
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
-    let tab = sample_project_tab_with_window_at(
-        "tab-1",
-        "shell-1",
-        repo,
-        WindowPreset::Shell,
-        WindowProcessStatus::Stopped,
-    );
+    let tab =
+        sample_project_tab_with_window_at("tab-1", "shell-1", repo, WindowPreset::Shell, status);
     let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
     let window_id = combined_window_id("tab-1", "shell-1");
     runtime.register_window("tab-1", "shell-1");

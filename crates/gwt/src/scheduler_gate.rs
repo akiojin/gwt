@@ -105,6 +105,19 @@ impl AcceptanceCriteria {
             && external
     }
 
+    /// Whether `reason` came from [`Self::rejection_reason`]. A persisted row
+    /// keeps only the words, and the screen says the same in its own.
+    pub fn is_rejection_reason(reason: &str) -> bool {
+        [
+            "no acceptance criteria heading found",
+            "acceptance criteria heading `",
+            "`AC-N:` checklist items were found only",
+            "no machine-checkable acceptance criteria",
+        ]
+        .iter()
+        .any(|start| reason.starts_with(start))
+    }
+
     /// Actionable rejection reason naming the missing element (Issue #3930
     /// AC-2), or `None` when the criteria are machine-checkable.
     pub fn rejection_reason(&self) -> Option<String> {
@@ -169,6 +182,13 @@ pub struct CriteriaChange {
     pub reworded: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub removed: Vec<String>,
+    /// When the agent at work was told, and when it read the criteria as they
+    /// are now (Issue #9153). Projected by `scheduler.status`, never stored
+    /// here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub told_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_at: Option<String>,
 }
 
 impl CriteriaChange {
@@ -209,6 +229,8 @@ impl AcceptanceSnapshot {
             added: Vec::new(),
             reworded: Vec::new(),
             removed: Vec::new(),
+            told_at: None,
+            read_at: None,
         };
         for (id, words) in &current.criterion_texts {
             match text(before, id) {
@@ -878,6 +900,34 @@ fn required_check_state(items: &[serde_json::Value], required: &str) -> Option<C
         }
     }
     state
+}
+
+/// Where GitHub shows the result of each required check that failed, by the
+/// name of the check (task-conversation-screen FR-081). A check that names no
+/// `https` page is left out.
+pub fn failed_check_links(
+    branch_protection: &gwt_git::branch_protection::BranchProtectionStatus,
+    rollup_json: &str,
+) -> std::collections::BTreeMap<String, String> {
+    let gwt_git::branch_protection::BranchProtectionStatus::Verified { required_checks } =
+        branch_protection
+    else {
+        return Default::default();
+    };
+    let items: Vec<serde_json::Value> = serde_json::from_str(rollup_json).unwrap_or_default();
+    items
+        .iter()
+        .filter(|item| matches!(ci_item_state(item), CiItemState::Failed))
+        .filter_map(|item| {
+            let name = ci_item_name(item)
+                .filter(|name| required_checks.iter().any(|required| required == name))?;
+            let page = ["detailsUrl", "targetUrl"]
+                .iter()
+                .find_map(|field| item.get(field).and_then(serde_json::Value::as_str))
+                .filter(|page| page.starts_with("https://"))?;
+            Some((name.to_string(), page.to_string()))
+        })
+        .collect()
 }
 
 /// The check name for a rollup item: `name` for a CheckRun, `context` for a
@@ -1625,6 +1675,42 @@ mod tests {
                 classify_ci_rollup(rollup, &req(&["build"])),
                 CiOutcome::Failed
             );
+        }
+
+        /// task-conversation-screen FR-081: only a required check that failed
+        /// is led to, and only to a web page.
+        #[test]
+        fn a_failed_required_check_names_the_page_of_its_result() {
+            let protection = gwt_git::branch_protection::BranchProtectionStatus::Verified {
+                required_checks: req(&["build", "lint", "test", "old"]),
+            };
+            let run = |name: &str, conclusion: &str, page: &str| {
+                serde_json::json!({"__typename": "CheckRun", "name": name, "status": "COMPLETED",
+                    "conclusion": conclusion, "detailsUrl": page})
+            };
+            let rollup = serde_json::json!([
+                run("build", "FAILURE", "https://github.com/o/r/actions/runs/1/job/2"),
+                run("lint", "SUCCESS", "https://github.com/o/r/actions/runs/1/job/3"),
+                run("test", "FAILURE", "javascript:alert(1)"),
+                run("optional", "FAILURE", "https://github.com/o/r/actions/runs/1/job/4"),
+                {"__typename": "StatusContext", "context": "old", "state": "ERROR",
+                    "targetUrl": "https://ci.example.com/5"},
+            ])
+            .to_string();
+            let links: Vec<_> = failed_check_links(&protection, &rollup)
+                .into_iter()
+                .collect();
+            assert_eq!(
+                links,
+                [
+                    (
+                        "build".to_string(),
+                        "https://github.com/o/r/actions/runs/1/job/2".to_string()
+                    ),
+                    ("old".to_string(), "https://ci.example.com/5".to_string()),
+                ]
+            );
+            assert!(failed_check_links(&protection, "not json").is_empty());
         }
 
         /// GitHub returns concurrent runs of one check in no fixed order.

@@ -369,3 +369,146 @@ fn the_rows_come_back_after_a_restart_and_the_same_wait_is_not_new() {
     assert!(NoticeList::open(path.clone()).rows().is_empty());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "not a list");
 }
+
+/// Opening and saving the agent settings is seen on the screen itself.
+#[test]
+fn a_press_that_the_screen_answers_leaves_no_notice() {
+    let signal = |message: &str| {
+        NoticeSignal::of(
+            &DispatchTarget::Project(PROJECT.parse().expect("project key")),
+            &BackendEvent::SchedulerToast {
+                notification_transition_id: None,
+                notification_transition: None,
+                level: "info".into(),
+                message: message.into(),
+                issue_number: None,
+                host_notice: false,
+            },
+            |_| None,
+        )
+    };
+    assert_eq!(signal(SETTINGS_OPENED), None);
+    assert_eq!(signal(SETTINGS_SAVED), None);
+    assert!(signal("Issues launch requested").is_some());
+}
+
+#[test]
+fn tasks_that_are_not_ready_are_told_as_that_and_not_as_an_account() {
+    let mut list = NoticeList::default();
+    let text = format!("{}Open one.", crate::scheduler::NOTHING_READY);
+    let signal = NoticeSignal::Standing {
+        project_key: PROJECT.into(),
+        last_error: None,
+        blackout: Some(text.clone()),
+    };
+    observe(&mut list, signal, 1);
+    let row = &list.rows()[0];
+    assert_eq!((&row.message, &row.details), (&text, &None));
+    assert_eq!(row.state, Some(NoticeState::NoAgent));
+}
+
+fn checks(tasks: &[(u64, &str)]) -> NoticeSignal {
+    let tasks = tasks
+        .iter()
+        .map(|(number, title)| (*number, title.to_string()))
+        .collect();
+    NoticeSignal::Checks {
+        project_key: PROJECT.into(),
+        tasks: Some(tasks),
+    }
+}
+
+/// notification-toast-center FR-036: a restart is no news. Before its first
+/// scan a project says that it has no task at all.
+#[test]
+fn a_check_that_was_told_is_not_told_again_after_a_restart() {
+    let nothing_read = || NoticeSignal::Checks {
+        project_key: PROJECT.into(),
+        tasks: None,
+    };
+    let two = [(7, "Tidy the panel"), (8, "Export")];
+    let mut list = NoticeList::default();
+    observe(&mut list, checks(&two), 1);
+    let id_of = |list: &NoticeList, issue| {
+        let row = list.rows().iter().find(|row| row.issue_number == issue);
+        row.unwrap().id.clone()
+    };
+    list.apply(&[id_of(&list, Some(7))], NoticeAction::Dismiss);
+    list.apply(&[id_of(&list, Some(8))], NoticeAction::Read);
+
+    let saved = serde_json::to_vec(&list.saved()).unwrap();
+    let mut again = NoticeList::from_saved(Some(serde_json::from_slice(&saved).unwrap()));
+    observe(&mut again, nothing_read(), 2);
+    assert!(!again.rows()[0].resolved, "nothing is known yet");
+    observe(&mut again, checks(&two), 3);
+    let row = &again.rows()[0];
+    assert_eq!((again.rows().len(), row.issue_number), (1, Some(8)));
+    assert_eq!((row.count, row.unread, row.resolved), (1, false, false));
+
+    // The project's own process starts again, and then its last task is done.
+    observe(&mut again, nothing_read(), 4);
+    observe(&mut again, checks(&two), 5);
+    assert_eq!(again.rows().len(), 1);
+    assert!(!again.rows()[0].unread);
+}
+
+/// What was said before a restart, or in a window that is closed, is over.
+#[test]
+fn a_mark_whose_cause_is_gone_does_not_stay_unread() {
+    let mut list = NoticeList::default();
+    let status = |last_error: Option<&str>| NoticeSignal::Standing {
+        project_key: PROJECT.into(),
+        last_error: last_error.map(str::to_string),
+        blackout: None,
+    };
+    observe(&mut list, status(Some("GitHub did not answer")), 1);
+    assert!(list.rows()[0].unread);
+    let mut again = NoticeList {
+        rows: list.rows.clone(),
+        ..NoticeList::default()
+    };
+    observe(&mut again, status(Some("GitHub did not answer")), 2);
+    assert!(again.rows()[0].unread, "it still fails");
+    let mut again = NoticeList {
+        rows: list.rows.clone(),
+        ..NoticeList::default()
+    };
+    observe(&mut again, status(None), 2);
+    assert!(again.rows()[0].resolved && !again.rows()[0].unread);
+
+    let mut list = NoticeList::default();
+    observe(
+        &mut list,
+        window("a", WindowProcessStatus::Waiting, None),
+        3,
+    );
+    assert!(list.rows()[0].unread);
+    list.forget_window("a");
+    assert!(list.rows()[0].resolved && !list.rows()[0].unread);
+}
+
+/// issue-completion-settlement FR-034.
+#[test]
+fn a_task_to_check_after_the_merge_is_told_once_until_it_is_checked() {
+    let mut list = NoticeList::default();
+    let signal = checks;
+    observe(&mut list, signal(&[]), 1);
+    assert!(list.rows().is_empty());
+    observe(&mut list, signal(&[(7, "Tidy the panel")]), 2);
+    observe(&mut list, signal(&[(7, "Tidy the panel")]), 3);
+    let row = list.rows()[0].clone();
+    assert_eq!((list.rows().len(), row.count, row.unread), (1, 1, true));
+    assert_eq!(row.category, NotificationCategory::Decision);
+    assert_eq!(row.issue_number, Some(7));
+    list.apply(&[row.id], NoticeAction::Dismiss);
+    observe(&mut list, signal(&[(7, "Tidy the panel")]), 4);
+    assert!(list.rows().is_empty(), "one that was dismissed stays away");
+    observe(
+        &mut list,
+        signal(&[(7, "Tidy the panel"), (8, "Export")]),
+        5,
+    );
+    assert_eq!(list.rows()[0].issue_number, Some(8));
+    observe(&mut list, signal(&[]), 6);
+    assert!(list.rows().iter().all(|row| row.resolved && !row.unread));
+}

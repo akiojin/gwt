@@ -818,6 +818,10 @@ impl OwnerState {
     }
 
     pub(super) fn replay_account_input(&mut self, id: &str, incarnation: u64) {
+        // It waits for the question the new account's screen may ask first.
+        if self.choice_is_open(id) {
+            return;
+        }
         let Some(state) = self.account_switches.get_mut(id) else {
             return;
         };

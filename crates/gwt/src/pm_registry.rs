@@ -20,10 +20,12 @@ pub(crate) use machine_settings::{
     has_pm_source, migrate_legacy_pm_settings, with_adopted_pm_settings,
 };
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
+use gwt_core::file_version::FileVersion;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -355,6 +357,7 @@ fn project_manager_choice(
             .unwrap_or_default();
     let store = store.used_by(&prefs);
     let mut places = project_manager_places(&store, saved, &prefs.provider_quota_holds);
+    leave_out_missing_tools(&mut places, running, |tool| which::which(tool).is_ok());
     loop {
         let chosen =
             crate::environment_choice::choose_for_project_manager(&places, running)?.clone();
@@ -369,6 +372,28 @@ fn project_manager_choice(
             return Some((chosen, places));
         }
         places.retain(|place| *place != chosen);
+    }
+}
+
+/// A sign-in can be there without its tool, and moving to it would end a
+/// Project Manager that still works. With none of the tools here, the first one
+/// is waited for as before.
+fn leave_out_missing_tools(
+    places: &mut Vec<ProjectManagerPlace>,
+    running: Option<&ProjectManagerRuns>,
+    is_here: impl Fn(&str) -> bool,
+) {
+    let mut seen = std::collections::BTreeMap::new();
+    let mut stays = |place: &ProjectManagerPlace| {
+        running.is_some_and(|running| running.tool == place.tool)
+            || *seen
+                .entry(place.tool.clone())
+                .or_insert_with(|| is_here(&place.tool))
+    };
+    let kept: Vec<bool> = places.iter().map(&mut stays).collect();
+    if kept.contains(&true) {
+        let mut kept = kept.into_iter();
+        places.retain(|_| kept.next().unwrap_or(true));
     }
 }
 
@@ -428,8 +453,12 @@ pub(crate) fn project_manager_places(
             });
         }
     }
-    // The user's one order goes across the tools.
-    places.sort_by_key(|place| store.place_in_order(&place.tool, place.account.as_deref()));
+    // The user's one order goes across the tools. While there is none, what is
+    // billed comes last, as the list of accounts shows it.
+    places.sort_by_key(|place| {
+        let at = store.place_in_order(&place.tool, place.account.as_deref());
+        (at, at.is_none() && place.billed)
+    });
     places
 }
 
@@ -808,6 +837,19 @@ impl PmStartBlock {
     }
 }
 
+/// A conversation the PM began without its earlier one
+/// (resident-pm-session-restore FR-003). Its chat says so where it happened.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PmNewConversation {
+    pub at: String,
+    /// Why the earlier one was not carried on, where gwt knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// How many of them are kept, the latest ones.
+const NEW_CONVERSATIONS_KEPT: usize = 20;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct PmPrefs {
     #[serde(default)]
@@ -823,6 +865,21 @@ pub struct PmPrefs {
     /// never outlive the condition that caused it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_block: Option<PmStartBlock>,
+    /// Every conversation this PM began, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub new_conversations: Vec<PmNewConversation>,
+}
+
+impl PmPrefs {
+    /// The new conversations its chat tells of. The first one a PM ever had
+    /// replaced nothing.
+    pub fn conversation_breaks(self) -> Vec<PmNewConversation> {
+        let mut began = self.new_conversations;
+        if began.first().is_some_and(|first| first.reason.is_none()) {
+            began.remove(0);
+        }
+        began
+    }
 }
 
 /// Outcome of a singleton registration attempt (FR-001).
@@ -1040,6 +1097,7 @@ static PM_DELIVERY_LOOKUP_ANSWER: PmDeliveryLookupCache = PmDeliveryLookupCache:
 thread_local! {
     /// How many times this thread read the delivery log to answer a lookup.
     static PM_DELIVERY_LOG_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static PROJECT_PREFS_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// The rows of one operation. Only rows naming `operation_id` are decoded: the
@@ -5776,11 +5834,48 @@ pub fn take_pm_settings_migration_notice(root: &Path) -> io::Result<Option<Strin
     machine_settings::notice(&pm_prefs_path_for_repo_path(root))
 }
 
+/// PM preferences as last parsed. They share their file with the project's
+/// Agent records, and every hook of a working seat asks for them (Issue #8121).
+/// The version of the file is compared on every read, so a write by any process
+/// is read.
+static READ_PREFS: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, (FileVersion, PmPrefs)>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// One entry for each open project, with room to spare.
+const READ_PREFS_LIMIT: usize = 64;
+
 fn read_project_prefs(path: &Path) -> io::Result<PmPrefs> {
     crate::agent_registry::require_pm_storage_ready(path)?;
-    if !path.exists() {
+    // Looked at before the read, so a write during it is read next time.
+    let version = FileVersion::read(path);
+    if version.is_none() && !path.exists() {
         return Ok(PmPrefs::default());
     }
+    let known = || {
+        READ_PREFS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    if let Some((_, prefs)) = known()
+        .get(path)
+        .filter(|(read, _)| Some(read) == version.as_ref())
+    {
+        return Ok(prefs.clone());
+    }
+    let prefs = parse_project_prefs(path)?;
+    if let Some(version) = version.filter(FileVersion::is_settled) {
+        let mut known = known();
+        if known.len() >= READ_PREFS_LIMIT && !known.contains_key(path) {
+            known.clear();
+        }
+        known.insert(path.to_path_buf(), (version, prefs.clone()));
+    }
+    Ok(prefs)
+}
+
+fn parse_project_prefs(path: &Path) -> io::Result<PmPrefs> {
+    #[cfg(test)]
+    PROJECT_PREFS_PARSES.with(|count| count.set(count.get() + 1));
     let content = fs::read_to_string(path)?;
     serde_json::from_str(&content).map_err(|error| {
         let kind = match error.classify() {
@@ -5816,7 +5911,12 @@ fn save_pm_prefs_unlocked(path: &Path, prefs: &PmPrefs) -> io::Result<()> {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Default::default(),
             Err(error) => return Err(error),
         };
-        for key in ["title_activity", "worktree_freshness", "start_block"] {
+        for key in [
+            "title_activity",
+            "worktree_freshness",
+            "start_block",
+            "new_conversations",
+        ] {
             current.remove(key);
         }
         current.append(document.as_object_mut().expect("PM preferences object"));
@@ -6501,14 +6601,84 @@ pub fn clear_pm_start_block(prefs_path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Note that the PM began a new conversation, and why the earlier one was not
+/// carried on.
+pub fn record_new_conversation(prefs_path: &Path, reason: Option<String>) -> io::Result<()> {
+    mutate_pm_prefs(prefs_path, |prefs| {
+        prefs.new_conversations.push(PmNewConversation {
+            at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_millis(),
+            reason,
+        });
+        let dropped = prefs
+            .new_conversations
+            .len()
+            .saturating_sub(NEW_CONVERSATIONS_KEPT);
+        prefs.new_conversations.drain(..dropped);
+    })?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_conversation_is_told_unless_it_is_the_first() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("agents.json");
+        let told = || {
+            load_pm_prefs(&path)
+                .expect("prefs")
+                .conversation_breaks()
+                .into_iter()
+                .map(|began| began.reason)
+                .collect::<Vec<_>>()
+        };
+
+        record_new_conversation(&path, None).expect("first");
+        assert!(told().is_empty(), "a first conversation replaced nothing");
+        record_new_conversation(&path, Some("It moves to Codex.".into())).expect("moved");
+        record_new_conversation(&path, None).expect("after a stop");
+        assert_eq!(told(), [Some("It moves to Codex.".to_string()), None]);
+
+        for _ in 0..NEW_CONVERSATIONS_KEPT + 5 {
+            record_new_conversation(&path, Some("again".into())).expect("record");
+        }
+        assert_eq!(told().len(), NEW_CONVERSATIONS_KEPT);
+    }
 
     /// Issue #8623: a saved Claude Code conversation resumes only under the
     /// account it was started with. A PM Session that never recorded that
     /// account cannot be resumed, so Restart must not offer its handle — the
     /// owner would refuse the launch and leave the PM down.
+    /// launch-resolver FR-026: a sign-in whose tool is not on this computer is
+    /// no place to move to.
+    #[test]
+    fn the_project_manager_does_not_move_to_a_tool_that_is_not_here() {
+        let place = |tool: &str| ProjectManagerPlace {
+            tool: tool.into(),
+            account: Some(tool.into()),
+            room: None,
+            billed: false,
+        };
+        let left = |running: Option<&str>, here: &[&str]| -> Vec<String> {
+            let mut places = vec![place("claude"), place("codex"), place("grok")];
+            let running = running.map(|tool| ProjectManagerRuns {
+                tool: tool.into(),
+                account: None,
+                lowered: false,
+            });
+            leave_out_missing_tools(&mut places, running.as_ref(), |tool| here.contains(&tool));
+            places.into_iter().map(|place| place.tool).collect()
+        };
+        assert_eq!(left(Some("claude"), &["claude"]), ["claude"]);
+        assert_eq!(left(None, &["codex"]), ["codex"]);
+        // What runs now is there, whatever the search says.
+        assert_eq!(left(Some("claude"), &["codex"]), ["claude", "codex"]);
+        // The first is waited for while there is none.
+        assert_eq!(left(None, &[]), ["claude", "codex", "grok"]);
+    }
+
     #[test]
     fn claude_restart_handle_needs_the_conversation_account() {
         let temp = tempfile::tempdir().expect("tempdir");
@@ -6765,6 +6935,44 @@ mod tests {
         let wire = serde_json::to_value(&block).expect("serialize");
         assert_eq!(wire["kind"], "launch_failed");
         assert_eq!(wire["restart_clears_it"], true);
+    }
+
+    /// Issue #8121: every hook of a working seat asks for these, and the file
+    /// also holds the Agent records of the project.
+    #[test]
+    fn unchanged_pm_prefs_are_parsed_once_and_every_change_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("project/project-state/agents.json");
+        let block = |reason: &str| {
+            clear_pm_start_block(&path).unwrap();
+            let block = PmStartBlock::new(PmStartBlockKind::MigrationPending, reason);
+            record_pm_start_block(&path, block).unwrap();
+        };
+        let age = || {
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60))
+                .unwrap();
+        };
+        let load = || {
+            PROJECT_PREFS_PARSES.with(|count| count.set(0));
+            let prefs = load_pm_prefs(&path).unwrap();
+            (
+                prefs.start_block.map(|block| block.reason),
+                PROJECT_PREFS_PARSES.with(std::cell::Cell::get),
+            )
+        };
+        assert_eq!(load(), (None, 0), "no file is no preference");
+        block("first");
+        age();
+        assert_eq!(load(), (Some("first".into()), 1));
+        assert_eq!(load(), (Some("first".into()), 0));
+        block("other");
+        assert_eq!(load(), (Some("other".into()), 1));
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(load(), (None, 0));
     }
 
     #[test]

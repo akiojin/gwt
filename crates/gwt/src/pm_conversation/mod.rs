@@ -151,9 +151,12 @@ struct ConversationKey {
 }
 
 impl ConversationKey {
-    fn from_session(session: &Session) -> Result<Self, PmConversationSnapshot> {
+    /// `with_work`: for an agent's Session. A PM on Grok Build keeps its
+    /// terminal view, because its requests are taken in from the hooks.
+    fn from_session(session: &Session, with_work: bool) -> Result<Self, PmConversationSnapshot> {
         let id = session.exact_resume_session_id();
         let supported = matches!(session.agent_id, AgentId::ClaudeCode | AgentId::Codex)
+            || (with_work && session.agent_id == AgentId::GrokBuild)
             || (recorded::is_recorded(&session.agent_id)
                 && recorded::directory(&session.worktree_path).is_some());
         if !supported || session.runtime_target != gwt_agent::LaunchRuntimeTarget::Host {
@@ -186,6 +189,7 @@ impl ConversationKey {
                 .as_ref()
                 .map(|root| root.path.clone())
                 .or_else(gwt_core::usage::codex::codex_home),
+            AgentId::GrokBuild => crate::account_homes::grok_session_home(session),
             _ => recorded::directory(&session.worktree_path),
         };
         Ok(Self {
@@ -201,6 +205,16 @@ impl ConversationKey {
         match self.agent {
             AgentId::ClaudeCode => gwt_core::usage::claude::transcript_for_session(home, &self.id),
             AgentId::Codex => gwt_core::usage::codex::rollout_for_session(home, &self.id),
+            // Its summary names the worktree; the records name only the id.
+            AgentId::GrokBuild => {
+                use gwt_core::usage::grok::{
+                    resumable_session_summary, GrokSessionStoreAvailability::Present,
+                };
+                match resumable_session_summary(home, &self.id, &self.cwd) {
+                    Ok(Present(summary)) => Some(summary.with_file_name("updates.jsonl")),
+                    _ => None,
+                }
+            }
             _ => Some(recorded::file(home, &self.id)).filter(|path| path.is_file()),
         }
     }
@@ -451,7 +465,7 @@ impl PmConversationReader {
         limit: usize,
         before: Option<&str>,
     ) -> HomeConversationPage {
-        let key = match ConversationKey::from_session(session) {
+        let key = match ConversationKey::from_session(session, self.with_work) {
             Ok(key) => key,
             Err(snapshot) => {
                 self.cached = None;
@@ -542,8 +556,12 @@ impl PmConversationReader {
             message_indices: HashMap::new(),
             identity_seen: false,
             skipped_records: false,
-            work: (self.with_work && matches!(key.agent, AgentId::ClaudeCode | AgentId::Codex))
-                .then(session::WorkLog::default),
+            work: (self.with_work
+                && matches!(
+                    key.agent,
+                    AgentId::ClaudeCode | AgentId::Codex | AgentId::GrokBuild
+                ))
+            .then(session::WorkLog::default),
         });
         let parsed = file
             .seek(SeekFrom::Start(cached.offset))
@@ -837,6 +855,18 @@ pub(crate) fn internal_prompt(text: &str) -> bool {
                 return false;
             }
             remaining = rest[end..].trim_start();
+            if remaining.is_empty() {
+                return true;
+            }
+            continue;
+        }
+        // A notice of the decision queue spans lines.
+        if let Some(length) = gwt_core::decision_queue::notice_length(remaining) {
+            let rest = &remaining[length..];
+            if !rest.is_empty() && !rest.starts_with(['\r', '\n']) {
+                return false;
+            }
+            remaining = rest.trim_start();
             if remaining.is_empty() {
                 return true;
             }

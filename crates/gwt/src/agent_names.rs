@@ -1013,10 +1013,16 @@ pub(crate) fn resize_shared_roster(
 
 /// Have as many places as may work at once, in every project (work-slots
 /// FR-004 and FR-027), and take back the ones that are too many and never held
-/// work. Nothing is written while the number is right.
-pub fn ensure_places(count: usize) -> io::Result<()> {
-    let count = count.min(MAX_AGENT_ROSTER_SIZE);
-    let registered = crate::agent_registry::SessionMemberSnapshot::load()?
+/// work. A conversation that waits to be restored keeps its place without
+/// working (FR-011), so there is one more for each of them. Nothing is written
+/// while the number is right. `false` means that there is no project yet whose
+/// list can hold the places, so it has to be asked again.
+pub fn ensure_places(count: usize) -> io::Result<bool> {
+    let snapshot = crate::agent_registry::SessionMemberSnapshot::load()?;
+    let count = count
+        .saturating_add(snapshot.most_waiting_seats())
+        .min(MAX_AGENT_ROSTER_SIZE);
+    let registered = snapshot
         .members()
         .iter()
         .filter(|member| !member.holds_pm_role() && member.only_projects.is_empty())
@@ -1024,10 +1030,10 @@ pub fn ensure_places(count: usize) -> io::Result<()> {
     // Without a registry every project still has its own list, and nobody to
     // share the places with.
     if registered == 0 || registered == count {
-        return Ok(());
+        return Ok(registered == count);
     }
     if registered > count {
-        return crate::agent_registry::remove_unused_places(count).map(|_| ());
+        return crate::agent_registry::remove_unused_places(count).map(|_| true);
     }
     for entry in std::fs::read_dir(gwt_core::paths::gwt_projects_dir())? {
         let path = entry?.path().join("project-state/issue-monitor.json");
@@ -1053,10 +1059,10 @@ pub fn ensure_places(count: usize) -> io::Result<()> {
                 }
                 Ok(())
             })
-            .map(|_| ());
+            .map(|_| true);
         }
     }
-    Ok(())
+    Ok(false)
 }
 
 pub(crate) fn assignment_belongs_to(root: &Path, assignment: &AgentMemberAssignment) -> bool {
@@ -1065,6 +1071,9 @@ pub(crate) fn assignment_belongs_to(root: &Path, assignment: &AgentMemberAssignm
         .as_deref()
         .is_none_or(|key| key == gwt_core::paths::project_scope_hash(root).as_str())
 }
+
+/// Every place that could take the work has some already.
+pub(crate) const NO_IDLE_MEMBER: &str = "No idle Agent member is available";
 
 /// Resolve a retained Session through its exact source, without changing its
 /// bytes. `None` is a session without a registered member, whether or not it
@@ -2155,6 +2164,11 @@ pub(crate) fn reserve_review_member(
 
 fn session_belongs_to_project(root: &Path, session: &gwt_agent::Session) -> bool {
     let expected = gwt_core::paths::project_scope_hash(root);
+    if session.project_state_root.is_none() && !session.worktree_path.exists() {
+        // A worktree that was cleaned up cannot be asked any more, so what was
+        // recorded while it was there decides alone.
+        return session.repo_hash.as_deref() == Some(expected.as_str());
+    }
     session
         .repo_hash
         .as_deref()
@@ -2517,7 +2531,7 @@ fn reserve_project_member_inner(
                         .position(|member| matches_tool(member) && member.assignment.is_none() && !pinned_elsewhere(&member.agent_member_id))
                 })
         }
-        .ok_or_else(|| std::io::Error::other("No idle Agent member is available"))?;
+        .ok_or_else(|| std::io::Error::other(NO_IDLE_MEMBER))?;
         if !matches_tool(&roster.members[index]) {
             return Err(std::io::Error::other("Selected Agent has a different registered person or fixed tool; waiting for its exact registered profile"));
         }

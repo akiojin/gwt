@@ -114,20 +114,24 @@ pub fn snapshot_fingerprint(status: &SchedulerAgentStatus) -> String {
 }
 
 /// `inbox` holds the project's Issues as the last scan saw them.
-/// `standing_work` says that an open question of an agent or an open concern
-/// waits for the PM, `gone` which Issues a waiting question lost.
+/// `standing_work` names the open questions of agents and the open concerns
+/// that wait for the PM, `gone` which Issues a waiting question lost.
 fn observe(
     project_root: &Path,
     monitor: &SchedulerState,
     inbox: &[SchedulerInboxItem],
     gone: &BTreeSet<u64>,
-    standing_work: bool,
+    standing_work: BTreeSet<String>,
 ) -> Observation {
     // As it is saved, so that what only one process holds is no change.
     let status = SchedulerState::with_prefs(Default::default(), monitor.prefs()).agent_status();
     let mut lines = vec![
         snapshot_fingerprint(&status),
-        format!("{standing_work}:{}:{gone:?}", status.update_drain.is_some()),
+        // A second one is news although the first still waits.
+        format!(
+            "{standing_work:?}:{}:{gone:?}",
+            status.update_drain.is_some()
+        ),
     ];
     // The inbox leaves out an open Issue that nobody queued. It is the PM's to
     // decide about, so a new one is news and an old one is open work.
@@ -135,7 +139,7 @@ fn observe(
     for row in inbox {
         unqueued.remove(&row.issue.number);
     }
-    let mut open_work = standing_work || !unqueued.is_empty();
+    let mut open_work = !standing_work.is_empty() || !unqueued.is_empty();
     lines.push(format!("{unqueued:?}"));
     let mut rows: Vec<&SchedulerInboxItem> = inbox.iter().collect();
     rows.sort_by_key(|row| row.issue.number);
@@ -146,13 +150,17 @@ fn observe(
         );
         let reason = row.exclusion_reason.as_deref().unwrap_or_default();
         lines.push(format!(
-            "{}:{:?}:{}:{}:{}:{}",
+            "{}:{:?}:{}:{}:{}:{}:{}",
             row.issue.number,
             row.state,
             row.error_message.is_some(),
             row.stuck.is_some(),
             row.launched_window_id.as_deref().unwrap_or_default(),
-            reason.split_once(':').map_or(reason, |(kind, _)| kind)
+            reason.split_once(':').map_or(reason, |(kind, _)| kind),
+            // managed-hooks-v2 FR-065: each change is news of its own.
+            row.criteria_change
+                .as_ref()
+                .map_or("", |change| change.revision.as_str())
         ));
     }
     Observation {
@@ -209,7 +217,7 @@ impl Tick {
         cached: Option<Vec<SchedulerInboxItem>>,
         gone: &BTreeSet<u64>,
         now: &str,
-        standing_work: impl FnOnce() -> bool,
+        standing_work: impl FnOnce() -> BTreeSet<String>,
     ) -> Self {
         let observe = || {
             let inbox = match cached {

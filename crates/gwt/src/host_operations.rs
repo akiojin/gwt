@@ -536,7 +536,7 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     ),
     (
         "ModelServer",
-        "Add or change a local model on gwt's Accounts screen. The user chooses where the work is sent.",
+        "Add or change a local model or a key of another company on gwt's Accounts screen. The user chooses where the work is sent.",
     ),
     ("MovePoolAccount", ACCOUNT_ORDER),
     (
@@ -605,7 +605,7 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     ("StartGithubSignIn", SIGN_IN),
     (
         "StartMigration",
-        "Open the project in gwt and choose Migrate in the dialog that shows the backup.",
+        "Open the project in gwt and choose Change the layout in the dialog that names the copy it saves first.",
     ),
     ("StartToolSignIn", SIGN_IN),
     (
@@ -621,12 +621,16 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     ("UpdateAgentBackend", ENTER_KEY),
     (
         "UpdateBoardDiscussions",
-        "The user turns this on in ~/.gwt/config.toml; gwt's README shows how. In a public repository it makes Board posts public.",
+        "The user turns this on in gwt's Settings, under Notifications & messages. In a public repository it makes Board posts public.",
     ),
     ("UpdateBoardOauthPort", BOARD),
     ("UpdateBoardProviderConfig", BOARD),
     ("UpdateCustomAgent", ENTER_KEY),
     ("UpdateExecutionEnvironment", ACCOUNT_LIST),
+    (
+        "UpdateProjectBoardConfig",
+        "Bring a project's messages back to this computer in gwt's settings, under Notifications & messages.",
+    ),
     ("UsePoolAccount", ACCOUNT_ORDER),
 ];
 const SIGN_IN: &str = "Sign in or out of the account in gwt's settings.";
@@ -1400,7 +1404,7 @@ mod tests {
         let set = find("settings.board_provider.set").unwrap();
         let event = build_event(set, sample(set.name).as_object().unwrap(), "ja").unwrap();
         assert!(
-            matches!(event, FrontendEvent::UpdateSystemSettings { language, .. } if language == "ja")
+            matches!(event, FrontendEvent::UpdateSystemSettings { language, .. } if language.as_deref() == Some("ja"))
         );
     }
 

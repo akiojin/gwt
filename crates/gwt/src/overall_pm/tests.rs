@@ -297,6 +297,10 @@ fn home_shows_the_question_the_overall_pm_asked_itself() {
     let fixture = Fixture::on(&["a"]);
     let view = || home::read(&[], home::PmState::Running, false, None);
     assert_eq!(view().waiting_total, 0);
+    // Its new conversation is told here as well (AC-047).
+    let prefs = crate::pm_registry::pm_prefs_path_for_repo_path(&home_root());
+    crate::pm_registry::record_new_conversation(&prefs, Some("Gone.".into())).unwrap();
+    assert_eq!(view().new_conversations[0].reason.as_deref(), Some("Gone."));
     queue::register(
         &home_root(),
         &Registration {
@@ -306,6 +310,8 @@ fn home_shows_the_question_the_overall_pm_asked_itself() {
             materials: Some("Both are ready.".into()),
             options: vec!["a".into(), "b".into()],
             recommendation: Some("a".into()),
+            against: Some("None found".into()),
+            unknowns: Some("None".into()),
             session_id: Some(PM.into()),
             from_pm: true,
             ..Default::default()
@@ -585,6 +591,49 @@ fn a_prompt_only_a_hook_reported_is_passed_on_with_proof() {
     assert!(deliver().is_empty());
     conversation::forward(Vec::new(), to(), |text| text == "Publish it").unwrap();
     assert_eq!(deliver().len(), 1);
+}
+
+/// mobile-remote-access FR-008: a phone does nothing any more once its access
+/// was ended, also not with words that still wait for a PM.
+#[test]
+fn words_of_a_phone_whose_access_ended_reach_no_pm() {
+    let _fixture = Fixture::on(&["a"]);
+    let phone = |id: &str, allowed: bool| delivery::FromPhone {
+        device_id: id.into(),
+        still_allowed: Box::new(move || allowed),
+    };
+    let ended = delivery::hold("a", "From the lost phone", Some(&phone("lost", true))).unwrap();
+    delivery::hold("a", "From my phone", Some(&phone("mine", true))).unwrap();
+    delivery::hold("a", "From the computer", None).unwrap();
+    delivery::end_phone("lost").unwrap();
+    // One that was on its way when the access ended is not kept either.
+    let late = delivery::hold("a", "Too late", Some(&phone("lost", false))).unwrap_err();
+    assert_eq!(late.kind(), io::ErrorKind::PermissionDenied);
+
+    let texts = |held: Vec<delivery::Held>| -> Vec<(String, bool)> {
+        held.into_iter()
+            .map(|held| (held.text, held.access_ended))
+            .collect()
+    };
+    assert_eq!(
+        texts(delivery::held().unwrap().remove("a").unwrap()),
+        [
+            ("From the lost phone".to_owned(), true),
+            ("From my phone".to_owned(), false),
+            ("From the computer".to_owned(), false),
+        ],
+        "the person still sees them"
+    );
+    let due = delivery::due_in_channels(UtcTimestamp::now()).unwrap();
+    let prompts: Vec<_> = due
+        .waiting
+        .iter()
+        .map(|delivery| delivery.prompt().unwrap())
+        .collect();
+    assert_eq!(prompts, ["From my phone\r", "From the computer\r"]);
+    assert_eq!(delivery::claim(&ended.id, "pm-a").unwrap(), None);
+    conversation::cancel_held(&ended.id).unwrap();
+    assert_eq!(delivery::held().unwrap()["a"].len(), 2);
 }
 
 #[test]

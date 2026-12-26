@@ -3772,7 +3772,7 @@ impl ContinueWorkCoordinator<'_> {
             }
         };
         if outcome == gwt::ContinueWorkOutcomeKind::StartedWithHandoff {
-            config.args.push(handoff_context(
+            config.append_initial_prompt(handoff_context(
                 &target.resume_context,
                 &work_id,
                 &predecessor_binding,
@@ -4507,17 +4507,7 @@ pub fn configure_provider_continuation_with_grok_home(
     if exact_resume_is_safe {
         return gwt::ContinueWorkOutcomeKind::ContinuedConversation;
     }
-    // The Claude builder has already materialized the native arguments.
-    // Changing only the mode would still send the rejected ID to the CLI.
-    if config.agent_id == gwt_agent::AgentId::ClaudeCode {
-        if let Some(index) = config.args.windows(2).position(|pair| {
-            pair[0] == "--resume" && Some(pair[1].as_str()) == config.resume_session_id.as_deref()
-        }) {
-            config.args.drain(index..index + 2);
-        }
-    }
-    config.session_mode = gwt_agent::SessionMode::Normal;
-    config.resume_session_id = None;
+    config.start_over();
     gwt::ContinueWorkOutcomeKind::StartedWithHandoff
 }
 
