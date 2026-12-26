@@ -152,7 +152,7 @@ test('selected Task reads correlate key, request and Session and retain confirme
     const retained = model.readPmWindowState().windows.pm;
     assert.equal(retained.requestTasks, latest.requestTasks);
     assert.equal(retained.tasksUpdatedAt, latest.tasksUpdatedAt);
-    assert.match(retained.requestTasksError, /Reload themes/);
+    assert.match(retained.requestTasksError, /read again by itself/);
   }
   const reload = model.requestPmTaskDetail('pm', 'two');
   model.applyPmWindowReceiveEvent(detailReply(reload));
@@ -205,7 +205,7 @@ test('Task read errors preserve confirmed data in the shared immutable model and
   assert.match(pm().requestTasksError, /unavailable/i);
   update(null, { request_tasks: { state: 'error', message: "Request tasks could not be read. Restore this project's saved task store and try again." } });
   assert.equal(model.readPmWindowState().windows.pm.requestTasks, before);
-  assert.match(pm().requestTasksError, /Themes could not be read.*saved theme store/s);
+  assert.match(pm().requestTasksError, /Requests could not be read.*saved request store/s);
   update('Unreadable reports', { request_tasks: taskOverview([trackedTask('fresh')]) });
   assert.equal(model.readPmWindowState().windows.pm.requestTasks.tasks[0].key, 'fresh',
     'Reports failure cannot hide independently confirmed Task data');

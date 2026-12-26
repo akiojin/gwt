@@ -9,7 +9,7 @@
   color: var(--color-text);
   background: var(--color-canvas);
   font-family: var(--font-body);
-  font-size: var(--type-sm);
+  font-size: var(--type-base);
   container-type: inline-size;
 }
 .task-talk p,
@@ -23,7 +23,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2) var(--space-3);
-  padding: var(--space-2) var(--space-4);
+  padding: var(--space-2) var(--space-5);
   border-bottom: 1px solid var(--color-border);
 }
 .task-talk__head h1 {
@@ -31,7 +31,7 @@
   min-width: 0;
   overflow: hidden;
   color: var(--color-text-strong);
-  font-size: var(--type-md);
+  font-size: var(--type-sm);
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -43,30 +43,32 @@
 .task-talk__status:is([data-state="idle"], [data-state="stopped"], [data-state="queued"], [data-state="unknown"]) { color: var(--color-state-idle); }
 .task-talk__status[data-state="done"] { color: var(--color-state-done); }
 .task-talk__status:is([data-state="error"], [data-state="interrupted"]) { color: var(--color-state-blocked); }
-.task-talk__tabs { display: flex; padding: var(--space-0-5); border-radius: var(--radius-md); background: var(--color-surface-elevated); }
+.task-talk__tabs { display: flex; padding: var(--space-0-5); border-radius: var(--radius-sm); background: var(--color-surface-elevated); }
 .task-talk__tabs button {
   min-height: 28px;
   padding: 0 var(--space-3);
   border: 0;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-xs);
   color: var(--color-text-muted);
   background: none;
   font: inherit;
   cursor: pointer;
+  font-size: var(--type-xs);
 }
 .task-talk__tabs button[aria-pressed="true"] { color: var(--color-text-strong); background: var(--color-surface); box-shadow: var(--shadow-1); }
 .task-talk__agents button {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  min-height: 32px;
-  padding: 0 var(--space-3);
+  min-height: 26px;
+  padding: 0 10px;
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-sm);
   color: var(--color-text);
   background: var(--color-surface);
   font: inherit;
   cursor: pointer;
+  font-size: var(--type-xs);
 }
 .task-talk__agents button[aria-pressed="true"] { border-color: var(--color-focus-ring); background: var(--color-accent-soft); }
 /* The theme and what the agent runs on, in one line that wraps. */
@@ -78,14 +80,14 @@
   gap: var(--space-1) var(--space-3);
   padding: var(--space-1) var(--space-4);
   border-bottom: 1px solid var(--color-border);
-  color: var(--color-text-muted);
+  color: var(--color-text-faint);
   font-size: var(--type-xs);
 }
 .task-talk__glance .text-button { max-width: 100%; overflow: hidden; font-size: inherit; text-overflow: ellipsis; white-space: nowrap; }
 .task-talk__checks { margin: var(--space-1) 0 0; padding: 0; color: var(--color-text-muted); font-size: var(--type-xs); list-style: none; }
 :is(.task-talk__stalled, .task-talk__paused) { flex: none; margin: 0; padding: var(--space-2) var(--space-4); border-bottom: 1px solid var(--color-border); color: var(--color-state-blocked); overflow-wrap: anywhere; }
 .task-talk__paused { color: var(--color-text); }
-.task-talk__progress { display: grid; flex: none; gap: var(--space-0-5); margin: 0; padding: var(--space-2) var(--space-4); border-bottom: 1px solid var(--color-border); font-size: var(--type-sm); }
+.task-talk__progress { display: grid; flex: none; gap: var(--space-0-5); margin: 0; padding: var(--space-2) var(--space-4); border-bottom: 1px solid var(--color-border); font-size: var(--type-base); }
 .task-talk__progress > div { display: grid; grid-template-columns: 3rem minmax(0, 1fr); gap: var(--space-2); }
 .task-talk__progress dt { color: var(--color-text-muted); }
 /* Two lines each at most: the conversation has the rest. */
@@ -105,7 +107,7 @@
 .task-talk__stop legend { padding: 0 0 var(--space-1); color: var(--color-text-muted); font-size: var(--type-xs); }
 .task-talk__stop label { display: flex; gap: var(--space-2); cursor: pointer; }
 .task-talk__stop input[type="radio"] { flex: none; margin: var(--space-1) 0 0; }
-.task-talk__reason { box-sizing: border-box; min-width: 0; min-height: 36px; padding: 0 var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-md); color: var(--color-text); background: var(--color-canvas); font: inherit; }
+.task-talk__reason { box-sizing: border-box; min-width: 0; min-height: 30px; padding: 0 var(--space-3); border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); color: var(--color-text); background: var(--color-field); font: inherit; }
 :is(.task-talk__stop, .task-talk__stalled, .task-talk__paused, .task-talk__stopped, .task-talk__answered, .task-talk__composer) small { display: block; color: var(--color-text-muted); font-size: var(--type-xs); }
 .task-talk__stopped,
 .task-talk__answered { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
@@ -123,7 +125,7 @@
 .task-talk:has(.task-talk__facts) { --task-talk-side: calc(18rem + 2 * var(--space-4) + 1px); }
 .task-talk__list,
 .task-talk__composer { --task-talk-gutter: max(var(--space-4), calc((100cqi - var(--task-talk-side) - 760px) / 2)); }
-.task-talk__list { gap: var(--space-3); padding: var(--space-4) var(--task-talk-gutter); overflow-y: auto; overflow-wrap: anywhere; }
+.task-talk__list { gap: var(--space-4); padding: var(--space-5) var(--task-talk-gutter) var(--space-8); overflow-y: auto; overflow-wrap: anywhere; }
 .task-talk__list > * { flex: none; }
 .task-talk__list > .text-button { align-self: center; }
 .task-talk__facts { flex: none; box-sizing: border-box; width: var(--task-talk-side); padding: var(--space-4); border-inline-start: 1px solid var(--color-border); overflow-y: auto; }
@@ -131,20 +133,20 @@
 .task-talk__used h2 { margin: 0 0 var(--space-1); color: var(--color-text-strong); font-size: var(--type-sm); font-weight: 600; }
 .task-talk__used p { margin: 0; color: var(--color-text-muted); font-size: var(--type-caption); }
 
-.task-talk__message { display: flex; gap: var(--space-2); }
+.task-talk__message { display: flex; gap: 10px; }
 .task-talk__mark {
   display: inline-grid;
   flex: none;
   place-items: center;
-  width: 24px;
-  height: 24px;
-  border-radius: var(--radius-pill);
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-sm);
   color: var(--color-text-muted);
   background: var(--color-surface-elevated);
 }
-.task-talk__said { min-width: 0; max-width: min(100%, 40rem); }
-.task-talk__who { display: flex; flex-wrap: wrap; gap: 0 var(--space-2); margin-bottom: var(--space-1); color: var(--color-text-muted); font-size: var(--type-xs); }
-.task-talk__who b { color: var(--color-text-strong); font-weight: 600; }
+.task-talk__said { min-width: 0; max-width: min(100%, 600px); }
+.task-talk__who { display: flex; flex-wrap: wrap; gap: 0 var(--space-2); margin-bottom: var(--space-1); color: var(--color-text-faint); font-size: var(--type-xs); }
+.task-talk__who b { color: var(--color-text-strong); font-weight: 500; font-size: var(--type-caption); }
 .task-talk__words {
   width: fit-content;
   max-width: 100%;
@@ -153,6 +155,8 @@
   border: 1px solid var(--color-border);
   border-radius: var(--radius-sm) var(--radius-lg) var(--radius-lg);
   background: var(--color-surface);
+  font-size: var(--type-sm);
+  line-height: 1.7;
 }
 .task-talk__words pre { max-width: 100%; overflow-x: auto; }
 .task-talk__words .knowledge-markdown-body > * { margin-block: 0; }
@@ -169,7 +173,7 @@
 .task-talk__message[data-continued] .task-talk__mark { visibility: hidden; }
 .task-talk__message[data-continued] .task-talk__who { display: none; }
 
-.task-talk__fold { max-width: 40rem; min-width: 0; }
+.task-talk__fold { max-width: 620px; min-width: 0; }
 .task-talk__list > [data-item] > .task-talk__fold { margin-inline-start: var(--space-8); }
 .task-talk__line {
   display: flex;
@@ -181,7 +185,7 @@
   padding: 0 var(--space-2);
   border: 0;
   border-radius: var(--radius-md);
-  color: var(--color-text-muted);
+  color: var(--color-text-faint);
   background: none;
   font: inherit;
   font-size: var(--type-xs);
@@ -316,7 +320,7 @@ button.task-talk__line:hover { background: var(--color-surface-elevated); }
   padding: var(--space-2);
   border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-lg);
-  background: var(--color-surface);
+  background: var(--color-field);
 }
 /* One box, as in the chat with the PM (app.css, .gwt-home__box). */
 .task-talk__composer:focus-within { border-color: var(--color-focus-ring); }
@@ -357,13 +361,13 @@ button.task-talk__line:hover { background: var(--color-surface-elevated); }
   height: 28px;
   padding: 0;
   border: 0;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-sm);
   color: var(--color-text-muted);
   background: none;
   font: inherit;
   cursor: pointer;
 }
-.task-files__attach { width: 36px; height: 36px; border: 1px solid var(--color-border); background: var(--color-surface); }
+.task-files__attach { width: 30px; height: 30px; border: 1px solid var(--color-border); background: var(--color-surface); }
 :is(.task-files__remove, .task-files__attach):hover:not(:disabled) { color: var(--color-text); background: var(--color-surface-elevated); }
 :is(.task-files__remove, .task-files__attach):disabled { cursor: default; opacity: 0.5; }
 
@@ -390,9 +394,9 @@ button.task-talk__line:hover { background: var(--color-surface-elevated); }
   box-sizing: border-box;
   padding: var(--space-2) var(--space-3);
   border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-sm);
   color: var(--color-text);
-  background: var(--color-canvas);
+  background: var(--color-field);
   font: inherit;
   resize: vertical;
 }
@@ -405,6 +409,8 @@ button.task-talk__line:hover { background: var(--color-surface-elevated); }
   line-height: 1.6;
   resize: none;
   field-sizing: content;
+  font-size: var(--type-sm);
+  min-height: 2.75rem;
 }
 .task-talk__composer textarea:focus-visible { outline: none; }
 .task-talk__composer p { grid-column: 1 / -1; padding-inline: var(--space-2); font-size: var(--type-xs); }

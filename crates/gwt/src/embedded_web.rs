@@ -247,8 +247,6 @@ root_js_modules! {
     // The notices of every project; hub-app.js imports it at top level.
     "all-notices.js" => "createAllNotices",
     "notice-list.js" => "createNoticeList",
-    "home-tasks.js" => "createHomeTasks",
-    "home-tasks-model.js" => "createHomeTasksModel",
     // Issue #7731 — host of the first-run setup. hub-app.js and
     // settings-surface.js import this at module top level, so the asset
     // MUST be registered or the ES module load 404s.
@@ -266,6 +264,7 @@ root_js_modules! {
     "project-execution-environments.js" => "renderProjectExecutionEnvironments",
     "project-specs.js" => "createProjectSpecs",
     "project-themes.js" => "createProjectThemes",
+    "project-requests.js" => "createProjectRequests",
     // SPEC #7007 — host of the Branches screen. app.js and
     // branches-cleanup-surface.js import this at module top level.
     "repository-screen.js" => "createRepositoryScreen",

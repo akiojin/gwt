@@ -56,8 +56,6 @@ const ROOT_MODULES = new Set([
   "chat-notices.js",
   "pm-notices.js",
   "pm-reply.js",
-  "home-tasks.js",
-  "home-tasks-model.js",
   "attachment-upload.js",
   // Issue #7731 — first-run setup host imported by hub-app.js and settings-surface.js.
   "first-run-setup.js",
@@ -69,6 +67,7 @@ const ROOT_MODULES = new Set([
   "registration-notice.js",
   "project-specs.js",
   "project-themes.js",
+  "project-requests.js",
   "repository-screen.js",
   // SPEC #7007 T-014 — typed window command error presentation imported by app.js.
   "window-command-error.js",

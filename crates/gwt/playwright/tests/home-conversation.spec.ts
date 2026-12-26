@@ -9,7 +9,7 @@
 import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
-import { HUB_URL, installEmbeddedRoutes, serveEmbeddedFrontend } from "./_helpers/embedded-frontend";
+import { HUB_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { chooseInNavigation } from "./_helpers/navigation";
 
 const key = (index: number) => index.toString(16).padStart(16, "0");
@@ -514,32 +514,10 @@ for (const width of [1440, 390]) {
 }
 
 test.describe("Home conversation with the Project Manager", () => {
-  test("Issue #8711 shows Themes and keeps the tasks route and action ID", async ({ page }, info) => {
-    await openHome(page, themeOf(info.project.name), twoProjects);
-    const entry = page.locator("[data-home-tasks]");
-    await expect(entry).toHaveAccessibleName("Themes");
-    await entry.click();
-    await expect(page.locator("[data-hub-view]")).toHaveAttribute("data-hub-view", "tasks");
-    const themes = page.getByRole("region", { name: "Themes", exact: true });
-    await expect(themes.getByRole("heading", { name: "Themes", exact: true })).toBeVisible();
-    await expect(themes.getByRole("button", { name: "Reload themes" })).toBeVisible();
-    await themes.getByRole("button", { name: "Back to Home" }).click();
-    await expect(entry).toBeVisible();
-    await page.goto(new URL("?view=tasks", page.url()).href);
-    await expect(themes).toBeVisible();
-  });
-
-  test("Issue #8704 Tasks and Decisions lead with Back to Home at phone width", async ({ page }, testInfo) => {
+  test("Issue #8704 Decisions lead with Back to Home at phone width", async ({ page }, testInfo) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await openHome(page, themeOf(testInfo.project.name), twoProjects);
     const home = page.locator("[data-home]");
-    await home.locator("[data-home-tasks]").click();
-    const tasks = page.locator(".home-tasks");
-    const back = tasks.getByRole("button", { name: "Back to Home" });
-    await expect(back).toBeInViewport();
-    expect((await back.boundingBox())!.x).toBeLessThan((await tasks.locator("h1").boundingBox())!.x);
-    await back.click();
-    await expect(home).toBeVisible();
     await page.goto(new URL("/?view=decisions", page.url()).href);
     const link = home.getByRole("link", { name: "Back to Home" });
     await expect(link).toBeInViewport();
@@ -704,8 +682,9 @@ test.describe("Home conversation with the Project Manager", () => {
     const home = page.locator("[data-home]");
     const waiting = home.locator("[data-decision-waiting]");
     await expect(waiting).toHaveCount(3);
-    await expect(waiting.first().locator(".gwt-home__words")).toHaveCSS("border-inline-start-width", "4px");
-    await expect(home.locator("[data-home-greeting] .gwt-home__words")).not.toHaveCSS("border-inline-start-width", "4px");
+    // A question that waits has an amber frame around it; what the PM just says has none.
+    const frame = (words: ReturnType<Page["locator"]>) => words.evaluate(node => getComputedStyle(node).borderInlineStartColor);
+    expect(await frame(waiting.first().locator(".gwt-home__words"))).not.toBe(await frame(home.locator("[data-home-greeting] .gwt-home__words").first()));
     await page.setViewportSize({ width: 390, height: 844 });
     const link = home.getByRole("link", { name: "View all decisions" });
     await expect(link).toBeInViewport();
@@ -1067,154 +1046,6 @@ test("Issue #8086 two tabs show both sides of the PM conversation", async ({ con
   }
   await other.screenshot({ path: testInfo.outputPath(`home-two-tabs-${theme}.png`) });
   expect(errors.flat()).toEqual([]);
-});
-
-async function openThemePanel(page: Page, theme: string, origin: string) {
-  await openHome(page, theme, twoProjects, undefined, origin);
-  await page.locator("[data-home-tasks]").click();
-  await page.evaluate(key => (window as any).__homeEvent({ kind: "workspace_state", workspace: {
-    tabs: [{ project_key: key, workspace: { windows: [{ id: "pm", session_id: "session", is_pm: true }] } }],
-  } }), alpha.project_key);
-  await page.waitForFunction(() => (window as any).__homeSent.some((m: any) => m.kind === "load_pm_reports"));
-}
-
-test("#3431 a late correction receipt preserves another theme's draft", async ({ page }, info) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  const errors = collectBrowserErrors(page);
-  const server = await serveEmbeddedFrontend();
-  try {
-    await openThemePanel(page, themeOf(info.project.name), server.origin);
-    await page.evaluate(() => {
-      const win = window as any;
-      const tasks = ["First", "Second"].map(key => ({ key, title: key, status: "pending" }));
-      win.__homeEvent({ kind: "pm_reports", id: "pm", session_id: "session",
-        request_id: win.__homeSent.find((m: any) => m.kind === "load_pm_reports").request_id,
-        version: { epoch: "tasks", revision: 1 }, snapshot: true,
-        current: { request_tasks: { state: "ready", revision: 1, total: tasks.length, tasks } } });
-    });
-    const title = page.getByRole("textbox", { name: "Theme title" });
-    const save = page.getByRole("button", { name: "Save correction" });
-    const edit = async (key: string, revision: number) => {
-      const details = page.getByRole("button", { name: `View theme details: ${key}`, exact: true });
-      await details.focus();
-      await expect(details).toBeFocused();
-      await details.press("Enter");
-      expect(await page.evaluate(() => (window as any).__homeSent.at(-1))).toMatchObject({
-        kind: "load_pm_request_task", task_key: key,
-      });
-      await page.evaluate(({ key, revision }) => {
-        const win = window as any;
-        win.__homeEvent({ kind: "pm_request_task", id: "pm", request_id: win.__homeSent.at(-1).request_id,
-          result: { state: "detail", key, revision, detail: { status: "pending",
-            editable_draft: { title: key, purpose: "Review", completion_conditions: ["Reviewed"] } } } });
-      }, { key, revision });
-      await expect(title).toHaveValue(key);
-      await page.getByRole("textbox", { name: "Reason", exact: true }).fill("Clarify title");
-      await title.fill(key + " draft");
-    };
-    await edit("First", 1);
-    await save.click();
-    await edit("Second", 2);
-    await expect(save).toBeDisabled();
-    await page.evaluate(() => {
-      const win = window as any;
-      const mutation = win.__homeSent.find((m: any) => m.kind === "update_pm_request_task");
-      win.__homeEvent({ kind: "pm_request_task", id: "pm", request_id: mutation.request_id,
-        result: { state: "ready", receipt: { action: "update", operation_id: mutation.request.operation_id, revision: 2 } } });
-    });
-    await expect(save).toBeEnabled();
-    await expect(title).toHaveValue("Second draft");
-    await expect(title).toBeFocused();
-    await expect(page.getByText(/Theme change recorded/)).toHaveCount(0);
-  } finally {
-    await server.close();
-  }
-  expect(errors).toEqual([]);
-});
-
-test("#3431 duplicate receipts keep the first Themes refresh valid", async ({ page }, info) => {
-  const errors = collectBrowserErrors(page);
-  // Task operations use the browser's secure-context crypto.randomUUID.
-  const server = await serveEmbeddedFrontend();
-  try {
-    await openThemePanel(page, themeOf(info.project.name), server.origin);
-    const snapshot = async (revision: number) => {
-      await page.waitForFunction(n => (window as any).__homeSent.filter((m: any) => m.kind === "load_pm_reports").length >= n, revision);
-      await page.evaluate(revision => {
-        const win = window as any;
-        const request = win.__homeSent.filter((m: any) => m.kind === "load_pm_reports")[revision - 1];
-        const tasks = revision === 1 ? [{ key: "one", title: "Prepare report", status: "pending" }] : [];
-        win.__homeEvent({ kind: "pm_reports", id: "pm", session_id: "session", request_id: request.request_id,
-          version: { epoch: "tasks", revision }, snapshot: true,
-          current: { request_tasks: { state: "ready", revision, total: tasks.length, tasks } } });
-      }, revision);
-    };
-    await snapshot(1);
-    await page.getByRole("button", { name: "View theme details" }).click();
-    await page.evaluate(() => {
-      const win = window as any;
-      win.__homeEvent({ kind: "pm_request_task", id: "pm", request_id: win.__homeSent.at(-1).request_id,
-        result: { state: "detail", key: "one", revision: 1, detail: { status: "pending" } } });
-    });
-    await page.getByRole("textbox", { name: "Reason", exact: true }).fill("Withdraw request");
-    await page.getByRole("button", { name: "Cancel theme" }).click();
-    await page.evaluate(() => {
-      const win = window as any;
-      const mutation = win.__homeSent.find((m: any) => m.kind === "cancel_pm_request_task");
-      const reply = { kind: "pm_request_task", id: "pm", request_id: mutation.request_id,
-        result: { state: "ready", receipt: { action: "cancel", operation_id: mutation.request.operation_id, revision: 3 } } };
-      win.__homeEvent(reply);
-      win.__homeEvent(reply);
-    });
-    await page.getByRole("button", { name: "Reload details" }).click();
-    await page.evaluate(() => {
-      const win = window as any;
-      const read = win.__homeSent.findLast((m: any) => m.kind === "load_pm_request_task");
-      win.__homeEvent({ kind: "pm_request_task", id: "pm", request_id: read.request_id,
-        result: { state: "detail", key: "one", revision: 2, detail: { status: "pending" } } });
-    });
-    await snapshot(2);
-    await expect(page.getByText("No themes yet.")).toBeVisible();
-    await expect(page.getByText(/Details may be stale/)).toBeVisible();
-    await expect(page.getByRole("button", { name: "Cancel theme" })).toBeDisabled();
-    await expect(page.getByRole("textbox", { name: "Reason", exact: true })).toHaveValue("Withdraw request");
-  } finally {
-    await server.close();
-  }
-  expect(errors).toEqual([]);
-});
-
-test("#8715 Home Tasks dates a retained zero and clears the warning on recovery", async ({ page }, info) => {
-  const errors = collectBrowserErrors(page);
-  await openHome(page, themeOf(info.project.name), twoProjects);
-  await page.locator("[data-home-tasks]").click();
-  await page.evaluate(key => (window as any).__homeEvent({ kind: "workspace_state", workspace: {
-    tabs: [{ project_key: key, workspace: { windows: [{ id: "pm", session_id: "session", is_pm: true }] } }],
-  } }), alpha.project_key);
-  const panel = page.getByRole("region", { name: "Themes" });
-  const reload = panel.getByRole("button", { name: "Reload themes" });
-  const reply = async (revision: number, taskRevision: number | null) => {
-    await page.waitForFunction(n => (window as any).__homeSent.filter((m: any) => m.kind === "load_pm_reports").length === n, revision);
-    await page.evaluate(({ revision, taskRevision }) => {
-      const request = (window as any).__homeSent.at(-1);
-      (window as any).__homeEvent({ kind: "pm_reports", id: "pm", session_id: "session", request_id: request.request_id,
-        version: { epoch: "tasks", revision }, snapshot: true,
-        current: { request_tasks: taskRevision === null ? { state: "error", message: "Offline" } : { state: "ready", revision: taskRevision, total: 0, tasks: [] } } });
-    }, { revision, taskRevision });
-  };
-  await expect(panel).toContainText("Loading themes");
-  await reply(1, 5);
-  await expect(panel).toContainText("0 themes");
-  await reload.click();
-  await reply(2, null);
-  await expect(panel).toContainText(/Offline.*Last updated: .*\d+:\d+.*0 themes/);
-  await reload.click();
-  await reply(3, 4);
-  await expect(panel).toContainText(/older.*Last updated: .*0 themes/);
-  await reload.click();
-  await reply(4, 5);
-  await expect(panel).not.toContainText("Last updated");
-  expect(errors).toEqual([]);
 });
 
 test("Issue #8694 unnamed projects hide the key while decisions reach the right project", async ({ page }, info) => {

@@ -37,6 +37,7 @@ const COPY = {
   selected: count => `${count} selected`,
   waiting: rest => `${rest} more waiting`,
   fewer: "Show fewer",
+  notSorted: count => `${count} ${count === 1 ? "message is" : "messages are"} not sorted into requests yet.`,
   adopt: "Move them to this computer",
   adoptHelp: "Do this when it is this computer's earlier name, or that computer is gone.",
   more: rest => `Show more (${rest} left)`,
@@ -160,7 +161,7 @@ function Section({ section, selected, actions }) {
           <>
             <span className="task-tally"><span className="task-tally__bar"><i style={{ width: `${section.progress.percent}%` }} /></span>
               {`${section.progress.done} / ${section.progress.total}`}</span>
-            <button type="button" className="wizard-button is-compact" data-open-theme={section.number} onClick={() => actions.openTheme(section.number)}>{COPY.theme}</button>
+            <button type="button" className="text-button" data-open-theme={section.number} onClick={() => actions.openTheme(section.number)}>{COPY.theme}</button>
           </>
         ) : <span className="task-tally">{`${section.count} ${section.count === 1 ? "task" : "tasks"}`}</span>}
       </div>
@@ -252,6 +253,39 @@ function LooseWork({ loose, actions }) {
   );
 }
 
+// What the person asked the PM, folded until it is wanted (FR-083).
+function Asked({ asked, actions }) {
+  return (
+    <section className="task-section" data-task-section="asked" aria-label={asked.title}>
+      <div className="task-section__head">
+        <button type="button" className="task-section__fold" aria-expanded={!asked.folded} onClick={() => actions.fold("asked", !asked.folded)}>
+          <Chevron open={!asked.folded} /><h2>{asked.title}</h2></button>
+        <span className="task-tally">{asked.tally}</span>
+      </div>
+      {asked.folded ? null : (
+        <div className="task-rows" role="list" aria-label={asked.title}>
+          {asked.problem ? <p className="task-note" role="status">{asked.problem}</p> : null}
+          {asked.pending ? <p className="task-note">{COPY.notSorted(asked.pending)}</p> : null}
+          {asked.rows.map(row => (
+            <div key={row.key} className="knowledge-row" role="listitem" data-request={row.key}>
+              <button type="button" className="knowledge-row-select" onClick={() => actions.openRequest(row.key)}>
+                <span className="task-row__text">
+                  <span className="task-row__title">{row.title}</span>
+                  {row.notes.length ? <small>{row.notes.map(note => <span key={note}>{note}</span>)}</small> : null}
+                </span>
+                <span className="task-row__state">{row.state}</span>
+              </button>
+            </div>
+          ))}
+          {asked.more ? <button type="button" className="task-more" data-action="show-asked" onClick={() => actions.show("asked", asked.more.next)}>
+            <Chevron open />{COPY.more(asked.more.rest)}</button> : null}
+          {asked.unlisted ? <p className="task-note">{asked.unlisted}</p> : null}
+        </div>
+      )}
+    </section>
+  );
+}
+
 function SelectionBar({ selection, actions }) {
   return (
     <div className="issue-bulk-bar" role="toolbar" aria-label="Selected tasks">
@@ -323,6 +357,7 @@ function List({ view, selected, actions }) {
         onReload={actions.loadFinished} onClearSearch={() => { actions.leaveEmpty("search"); focusElement(inputRef.current); }} /> : null}
       {view.sections.map(section => <Section key={section.id} section={section} selected={selected} actions={actions} />)}
       <LooseWork loose={view.loose} actions={actions} />
+      {view.asked ? <Asked asked={view.asked} actions={actions} /> : null}
       {view.reportNote ? <p className="task-note">{view.reportNote}{" "}
         <button type="button" className="task-link" data-action="report-details" onClick={actions.openReports}>What is sent</button></p> : null}
     </>
