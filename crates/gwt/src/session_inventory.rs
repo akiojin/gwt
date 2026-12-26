@@ -60,18 +60,21 @@ fn cached_runtime_with_stamp(
     path: &Path,
     stamp: impl FnOnce() -> std::io::Result<(SystemTime, u64)>,
 ) -> std::io::Result<Arc<SessionRuntimeState>> {
-    let mut cache = RUNTIME_CACHE
-        .get_or_init(Mutex::default)
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // Never held while the disk is waited for: every project looks here.
+    let cache = || {
+        RUNTIME_CACHE
+            .get_or_init(Mutex::default)
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
     let (modified, size) = match stamp() {
         Ok(stamp) => stamp,
         Err(error) => {
-            cache.remove(path);
+            cache().remove(path);
             return Err(error);
         }
     };
-    if let Some(hit) = cache
+    if let Some(hit) = cache()
         .get(path)
         .filter(|hit| hit.modified == modified && hit.size == size)
     {
@@ -85,15 +88,15 @@ fn cached_runtime_with_stamp(
         Err(error) if error.kind() == std::io::ErrorKind::InvalidData => Err(error.to_string()),
         Err(error) => {
             // Retry transient I/O failures even if the file stamp is unchanged.
-            cache.remove(path);
+            cache().remove(path);
             return Err(error);
         }
     };
-    cache.remove(path);
+    cache().remove(path);
     // A writer may atomically replace the sidecar during the read. Never memoize
     // that result against a stamp that no longer describes the file.
     if runtime_stamp(path).is_ok_and(|after| after == (modified, size)) {
-        cache.insert(
+        cache().insert(
             path.to_path_buf(),
             CachedRuntime {
                 modified,
@@ -2021,6 +2024,31 @@ mod tests {
             cached_runtime(&path).unwrap_err().kind(),
             std::io::ErrorKind::NotFound
         );
+    }
+
+    /// Issue #9051: a sidecar on a disk that does not answer holds up only
+    /// whoever reads it.
+    #[cfg(unix)]
+    #[test]
+    fn a_sidecar_that_does_not_answer_holds_up_no_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let stuck = dir.path().join("stuck.json");
+        let missing = dir.path().join("missing.json");
+        gwt_core::test_support::make_fifo(&stuck);
+        std::thread::scope(|scope| {
+            let reader = scope.spawn(|| cached_runtime(&stuck).map(drop));
+            // Opens once the reader is waiting for the contents.
+            let writer = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&stuck)
+                .unwrap();
+            assert_eq!(
+                cached_runtime(&missing).unwrap_err().kind(),
+                std::io::ErrorKind::NotFound
+            );
+            drop(writer);
+            assert!(reader.join().unwrap().is_err(), "an empty file is refused");
+        });
     }
 
     #[test]
