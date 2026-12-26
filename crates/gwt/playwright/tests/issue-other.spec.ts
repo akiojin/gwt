@@ -547,8 +547,8 @@ test("restored Issue work stays visible and permits close only for the exact orp
   await expect(cards.nth(0)).toContainText("Recovered Issue work");
   await expect(cards.nth(0).getByRole("button", { name: "Done", exact: true })).toBeEnabled();
   await expect(cards.nth(0).getByRole("button", { name: "Discard", exact: true })).toBeEnabled();
-  await expect(cards.nth(1).getByRole("button", { name: "Done unavailable: live_agent", exact: true })).toBeDisabled();
-  await expect(cards.nth(1).getByRole("button", { name: "Discard unavailable: live_agent", exact: true })).toBeDisabled();
+  await expect(cards.nth(1).getByRole("button", { name: "Done unavailable: An agent still works on it. Stop the agent first.", exact: true })).toBeDisabled();
+  await expect(cards.nth(1).getByRole("button", { name: "Discard unavailable: An agent still works on it. Stop the agent first.", exact: true })).toBeDisabled();
   await expect(cards.nth(2).locator(".workspace-detail-work-actions")).toHaveCount(0);
   await expect.poll(() => messages(page, "close_work")).toEqual([]);
 

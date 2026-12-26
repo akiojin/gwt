@@ -33,10 +33,75 @@ pub enum ApiForm {
     ChatCompletions,
 }
 
+/// A company whose models Claude Code and Codex can use with a key of its
+/// own. The person never types these addresses. A company is here only when
+/// its own guide names the tools and the addresses (FR-037).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OtherCompany {
+    ZAi,
+    DeepSeek,
+    Moonshot,
+}
+
+impl OtherCompany {
+    pub const ALL: [Self; 3] = [Self::ZAi, Self::DeepSeek, Self::Moonshot];
+
+    /// The name in gwt's files and messages. It never changes.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::ZAi => "zai",
+            Self::DeepSeek => "deepseek",
+            Self::Moonshot => "moonshot",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|company| company.id() == id)
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::ZAi => "Z.ai",
+            Self::DeepSeek => "DeepSeek",
+            Self::Moonshot => "Moonshot AI",
+        }
+    }
+
+    /// What its models are called.
+    pub fn product(self) -> &'static str {
+        match self {
+            Self::ZAi => "GLM",
+            Self::DeepSeek => "DeepSeek",
+            Self::Moonshot => "Kimi",
+        }
+    }
+
+    /// Where it lists the models a key can use, without writing any text.
+    pub fn models_url(self) -> &'static str {
+        match self {
+            Self::ZAi => "https://api.z.ai/api/anthropic/v1/models",
+            Self::DeepSeek => "https://api.deepseek.com/models",
+            Self::Moonshot => "https://api.moonshot.ai/v1/models",
+        }
+    }
+
+    /// Its address for one form, as its guide writes it for the tool.
+    fn url(self, form: ApiForm) -> &'static str {
+        match (self, form) {
+            (Self::ZAi, ApiForm::Messages) => "https://api.z.ai/api/anthropic",
+            (Self::ZAi, _) => "https://api.z.ai/api/v1",
+            (Self::DeepSeek, ApiForm::Messages) => "https://api.deepseek.com/anthropic",
+            (Self::DeepSeek, _) => "https://api.deepseek.com",
+            (Self::Moonshot, ApiForm::Messages) => "https://api.moonshot.ai/anthropic",
+            (Self::Moonshot, _) => "https://api.moonshot.ai/v1",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModelService<'a> {
-    /// GLM of Z.ai, which has an address of its own for each form.
-    ZAi,
+    /// It has an address of its own for each form.
+    Company(OtherCompany),
     /// A server at an address the user gave, with the forms it answered to.
     Server { url: &'a str, forms: &'a [ApiForm] },
 }
@@ -65,9 +130,9 @@ pub fn form_for(tool: &AgentId, service: &ModelService<'_>) -> Result<ApiForm, S
         _ => return Err(format!("{name} cannot be connected to another service.")),
     };
     let offered: &[ApiForm] = match service {
-        // Whether other tools may use the plan is not confirmed.
-        ModelService::ZAi if *tool == AgentId::QwenCode => &[],
-        ModelService::ZAi => &[Messages, Responses],
+        // Their guides name Claude Code and Codex, not this tool.
+        ModelService::Company(_) if *tool == AgentId::QwenCode => &[],
+        ModelService::Company(_) => &[Messages, Responses],
         ModelService::Server { forms, .. } => forms,
     };
     spoken
@@ -75,7 +140,9 @@ pub fn form_for(tool: &AgentId, service: &ModelService<'_>) -> Result<ApiForm, S
         .copied()
         .find(|form| offered.contains(form))
         .ok_or_else(|| match service {
-            ModelService::ZAi => format!("{name} cannot use a Z.ai account."),
+            ModelService::Company(company) => {
+                format!("{name} cannot use an API key of {}.", company.name())
+            }
             ModelService::Server { .. } => {
                 format!("This server does not speak an API that {name} can use.")
             }
@@ -147,10 +214,7 @@ pub fn connect(
     }
     let key = key.map(str::trim).filter(|key| !key.is_empty());
     let root = match service {
-        ModelService::ZAi => match form {
-            ApiForm::Messages => "https://api.z.ai/api/anthropic",
-            _ => "https://api.z.ai/api",
-        },
+        ModelService::Company(company) => company.url(form),
         ModelService::Server { url, .. } => {
             let url = url.trim().trim_end_matches('/');
             url.strip_suffix("/v1").unwrap_or(url)
@@ -190,7 +254,11 @@ pub fn connect(
         (AgentId::Codex, _) => {
             let at = codex_runner_prefix_len(&config.command, &config.args)
                 .ok_or("This way to start Codex cannot be connected to another service.")?;
-            let provider = codex_provider("gwt", &format!("{root}/v1"), key.is_some());
+            let url = match service {
+                ModelService::Company(_) => root.to_owned(),
+                ModelService::Server { .. } => format!("{root}/v1"),
+            };
+            let provider = codex_provider("gwt", &url, key.is_some());
             config.args.splice(at..at, provider);
             choose_model(config, model);
             // A provider of its own never gets the user's sign-in.
@@ -529,7 +597,13 @@ mod tests {
         config
             .args
             .splice(0..0, ["--yes".into(), "@openai/codex@latest".into()]);
-        let secret = connect(&mut config, &ModelService::ZAi, Some(KEY), "glm-5.4").unwrap();
+        let secret = connect(
+            &mut config,
+            &ModelService::Company(OtherCompany::ZAi),
+            Some(KEY),
+            "glm-5.4",
+        )
+        .unwrap();
         assert_eq!(config.args[1], "@openai/codex@latest");
         assert_eq!(
             config.args[2..7],
@@ -550,6 +624,42 @@ mod tests {
         let service = server(&[ApiForm::Responses]);
         assert_eq!(connect(&mut config, &service, None, "m").unwrap(), None);
         assert!(!config.args.iter().any(|arg| arg.contains("env_key")));
+    }
+
+    #[test]
+    fn each_company_is_reached_at_the_addresses_its_guide_names() {
+        for (company, messages, responses) in [
+            (
+                OtherCompany::ZAi,
+                "https://api.z.ai/api/anthropic",
+                "https://api.z.ai/api/v1",
+            ),
+            (
+                OtherCompany::DeepSeek,
+                "https://api.deepseek.com/anthropic",
+                "https://api.deepseek.com",
+            ),
+            (
+                OtherCompany::Moonshot,
+                "https://api.moonshot.ai/anthropic",
+                "https://api.moonshot.ai/v1",
+            ),
+        ] {
+            assert_eq!(OtherCompany::from_id(company.id()), Some(company));
+            let service = ModelService::Company(company);
+            let mut claude = started(AgentId::ClaudeCode);
+            let secret = connect(&mut claude, &service, Some(KEY), "m").unwrap();
+            assert_eq!(claude.env_vars["ANTHROPIC_BASE_URL"], messages);
+            assert_key_is_apart(&claude, secret.as_ref());
+            let mut codex = started(AgentId::Codex);
+            codex.command = "codex".into();
+            let secret = connect(&mut codex, &service, Some(KEY), "m").unwrap();
+            let address =
+                format!(r#"--config=model_providers.gwt-connection.base_url="{responses}""#);
+            assert!(codex.args.contains(&address), "{:?}", codex.args);
+            assert_key_is_apart(&codex, secret.as_ref());
+        }
+        assert_eq!(OtherCompany::from_id("someone-else"), None);
     }
 
     #[test]
@@ -627,8 +737,8 @@ mod tests {
     #[test]
     fn a_pair_without_a_way_to_connect_is_refused_and_changes_nothing() {
         for (agent, service) in [
-            (AgentId::QwenCode, ModelService::ZAi),
-            (AgentId::GrokBuild, ModelService::ZAi),
+            (AgentId::QwenCode, ModelService::Company(OtherCompany::ZAi)),
+            (AgentId::GrokBuild, ModelService::Company(OtherCompany::ZAi)),
             (AgentId::Codex, server(&[ApiForm::ChatCompletions])),
             (AgentId::ClaudeCode, server(&[])),
         ] {
@@ -642,7 +752,13 @@ mod tests {
             assert_eq!(config.env_vars, before.env_vars);
         }
         let mut config = started(AgentId::ClaudeCode);
-        assert!(connect(&mut config, &ModelService::ZAi, Some(KEY), " ").is_err());
+        assert!(connect(
+            &mut config,
+            &ModelService::Company(OtherCompany::ZAi),
+            Some(KEY),
+            " "
+        )
+        .is_err());
     }
 
     #[test]

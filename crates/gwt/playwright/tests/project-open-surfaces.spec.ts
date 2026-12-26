@@ -67,35 +67,13 @@ test.describe("Project open entry surfaces", () => {
     await expect.poll(() => sentMessageKinds(page)).toContain("open_project_dialog");
   });
 
-  test("active Project Ctrl+O exposes pending, cancellation and manual path fallback", async ({ page }, testInfo) => {
-    const liveBase = process.env.GWT_PLAYWRIGHT_BASE_URL;
-    if (liveBase) {
-      await page.addInitScript(() => {
-        const recordedSends: string[] = [];
-        (window as any).__gwtProjectOpenFixture = {
-          recordedSends,
-          reply: (detail: unknown) => window.dispatchEvent(new CustomEvent("__gwt_test_inject", { detail })),
-        };
-        const originalSend = WebSocket.prototype.send;
-        WebSocket.prototype.send = function (data) {
-          if (typeof data === "string" && ["open_project_dialog", "reopen_recent_project"].includes(JSON.parse(data).kind)) {
-            recordedSends.push(data);
-            return;
-          }
-          return originalSend.call(this, data);
-        };
-      });
-      await gotoLiveGwt(page, liveBase, { enableTestBridge: true });
-    } else {
-      await bootProjectOpenFixture(page, [fixtureTab("git")]);
-    }
+  test("Open Folder exposes pending, cancellation and manual path fallback", async ({ page }, testInfo) => {
+    await bootProjectOpenFixture(page, []);
     const theme = testInfo.project.name.includes("light") ? "light" : "dark";
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-    const trigger = page.locator('.project-screens [data-surface="issues"]');
+    const trigger = page.locator('#picker-open-project');
     await expect(trigger).toBeEnabled();
-    await trigger.focus();
-    await expect(trigger).toBeFocused();
-    await page.keyboard.press('Control+o');
+    await trigger.click();
     const modal = page.locator('#open-project-path-modal');
     await expect(modal).toBeVisible();
     await expect(modal).toHaveClass('modal-backdrop open');
@@ -171,7 +149,6 @@ test.describe("Project open entry surfaces", () => {
     await expect(pickerError).toHaveText(errorMessage);
     await expect(pickerError.locator('*')).toHaveCount(0);
     expect(await pickerError.evaluate(element => element.hidden)).toBe(false);
-    await expect(page.locator('#project-picker')).not.toHaveClass(/visible/);
     await expect(page.locator('#project-onboarding')).not.toHaveClass(/visible/);
     await expect(modal.locator('[data-open-project-path]')).toHaveValue('E:\\repos\\manual');
     expect(await input.evaluate(element => element === (window as any).__openProjectInput)).toBe(true);
@@ -200,6 +177,58 @@ test.describe("Project open entry surfaces", () => {
     await expect(pickerError).toHaveText('Another folder failed');
     await expect(page.locator('#project-onboarding')).not.toHaveClass(/visible/);
     await page.screenshot({ animations: 'disabled', path: testInfo.outputPath(`project-picker-error-${theme}.png`) });
+  });
+
+  test("active Project Ctrl+O goes to the screen that adds a project", async ({ page }) => {
+    await bootProjectOpenFixture(page, [fixtureTab("git")]);
+    await page.locator('.project-screens [data-surface="issues"]').focus();
+    await page.keyboard.press("Control+o");
+    await expect(page).toHaveURL(/\/\?view=open$/);
+    await expect(page.locator("[data-open-project]")).toBeVisible();
+  });
+
+  // workspace-initialization AC-047.
+  test("a folder that needs another layout offers the change or a way out", async ({ page }, testInfo) => {
+    await bootProjectOpenFixture(page, [fixtureTab("git")]);
+    const theme = testInfo.project.name.includes("light") ? "light" : "dark";
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    const detect = (locked: string[]) => page.evaluate(locked_worktrees => (window as any).__gwtProjectOpenFixture.reply({
+      kind: "migration_detected", tab_id: "tab-git", project_root: "/fixture/library-desk", branch: "main", has_dirty: true, locked_worktrees,
+    }), locked);
+    const dialog = page.locator("#migration-modal .modal-shell");
+    const change = dialog.getByRole("button", { name: "Change the layout", exact: true });
+    await detect([]);
+    await expect(dialog.getByRole("heading", { name: "Change how this folder is laid out" })).toBeVisible();
+    await expect(dialog.getByRole("button")).toHaveText(["Not now", "Change the layout"]);
+    await expect(change).toBeEnabled();
+    await page.screenshot({ animations: "disabled", path: testInfo.outputPath(`layout-change-${theme}.png`) });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await detect(["/fixture/library-desk-hotfix"]);
+    await expect(change).toBeDisabled();
+    await expect(dialog.getByRole("button", { name: "Not now", exact: true })).toBeInViewport();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await page.screenshot({ animations: "disabled", path: testInfo.outputPath(`layout-change-locked-phone-${theme}.png`) });
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeVisible();
+    expect(await sentMessageKinds(page)).not.toContain("start_migration");
+    // AC-048: a change that stopped half way offers its ways out, and asks once more before it is left.
+    await page.evaluate(() => (window as any).__gwtProjectOpenFixture.reply({
+      kind: "migration_error", tab_id: "tab-git", phase: "backup", recovery: "interrupted", message: "stopped",
+    }));
+    await expect(dialog.getByRole("button")).toHaveText(["Not now", "Leave as it is…", "Continue", "Put everything back"]);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeVisible();
+    expect(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+    await page.screenshot({ animations: "disabled", path: testInfo.outputPath(`layout-stopped-phone-${theme}.png`) });
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.screenshot({ animations: "disabled", path: testInfo.outputPath(`layout-stopped-${theme}.png`) });
+    await dialog.getByRole("button", { name: "Leave as it is…", exact: true }).click();
+    await expect(dialog).toContainText("The copy is not deleted");
+    await dialog.getByRole("button", { name: "Back", exact: true }).click();
+    expect(await sentMessageKinds(page)).not.toContain("start_migration");
+    await dialog.getByRole("button", { name: "Not now", exact: true }).click();
+    await expect(page).toHaveURL(/\/\?view=projects$/);
+    await expect(page.locator("[data-hub-projects]")).toBeVisible();
   });
 
   test("Clone from GitHub click opens the clone modal from the picker", async ({
@@ -342,7 +371,7 @@ async function installProjectOpenBackend(
         recordedSends,
         reply: (event: { kind: string }) => {
           // Project snapshots must pass the Project connection's guard.
-          const socket = event.kind === 'workspace_state' ? projectSocket : hubSocket;
+          const socket = event.kind === 'workspace_state' || event.kind.startsWith('migration_') ? projectSocket : hubSocket;
           socket?.emit(event);
         },
       },

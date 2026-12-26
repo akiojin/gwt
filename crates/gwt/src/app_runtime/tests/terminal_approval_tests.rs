@@ -2777,17 +2777,21 @@ fn log_entry_events_send_global_to_consumers_and_project_only_to_owner() {
 // preset in place, preserving the window id and re-registering its runtime.
 #[test]
 fn restart_window_events_relaunches_stopped_process_window_in_place() {
+    for status in [
+        WindowProcessStatus::Stopped,
+        WindowProcessStatus::Interrupted,
+    ] {
+        assert_process_window_restarts_in_place(status);
+    }
+}
+
+fn assert_process_window_restarts_in_place(status: WindowProcessStatus) {
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
-    let tab = sample_project_tab_with_window_at(
-        "tab-1",
-        "shell-1",
-        repo,
-        WindowPreset::Shell,
-        WindowProcessStatus::Stopped,
-    );
+    let tab =
+        sample_project_tab_with_window_at("tab-1", "shell-1", repo, WindowPreset::Shell, status);
     let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
     let window_id = combined_window_id("tab-1", "shell-1");
     runtime.register_window("tab-1", "shell-1");

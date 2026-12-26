@@ -29,6 +29,11 @@ pub fn refusal(tool: &str) -> Option<String> {
     if service_for(tool).is_none() {
         return Some("This tool does not take an API key in gwt.".into());
     }
+    store_refusal()
+}
+
+/// Why this computer cannot keep any API key, if so.
+pub fn store_refusal() -> Option<String> {
     keys::unavailable().map(|_| {
         "This computer has no credential store that gwt can use, so an API key cannot be saved here."
             .into()

@@ -38,6 +38,7 @@ node_check crates/gwt/web/finished-work.js
 node_check crates/gwt/web/needs-you.js
 node_check crates/gwt/web/chat-notices.js
 node_check crates/gwt/web/pm-notices.js
+node_check crates/gwt/web/pm-reply.js
 node_check crates/gwt/web/first-run-setup.js
 node_check crates/gwt/web/project-specs.js
 node_check crates/gwt/web/project-themes.js
@@ -71,6 +72,7 @@ node_check crates/gwt/web/guide.js
 node_check crates/gwt/web/developer-mode.js
 node_check crates/gwt/web/team-settings.js
 node_check crates/gwt/web/pm-overview.js
+node_check crates/gwt/web/project-containers.js
 node_check crates/gwt/web/provider-usage-surface.js
 node_check crates/gwt/web/terminal-attachments.js
 node_check crates/gwt/web/project-index-search-surface.js

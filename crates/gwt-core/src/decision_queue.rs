@@ -24,6 +24,9 @@ use crate::{
 
 const SCHEMA_VERSION: u32 = 1;
 const MAX_TEXT_BYTES: usize = 16 * 1024;
+const MAX_RECORD_BYTES: usize = 300;
+/// The target of a card that asks to keep or undo what the PM already did.
+const RATIFICATION_TARGET_PREFIX: &str = "pm-operation:";
 /// How many taken back cards a snapshot carries. `list` has them all.
 const SHOWN_WITHDRAWN: usize = 20;
 /// The latest answers a snapshot carries.
@@ -156,6 +159,24 @@ pub struct DecisionAnswer {
     pub answered_at: UtcTimestamp,
 }
 
+/// Where an answer was written down, so that whoever works later finds it in
+/// the Issue or the spec and not only here (multi-agent-discussion-mode FR-055).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnswerRecord {
+    #[serde(flatten)]
+    pub outcome: RecordOutcome,
+    pub recorded_at: UtcTimestamp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordOutcome {
+    /// The Issue, spec or page that says it now.
+    Place(String),
+    /// Why there is nothing to write.
+    Unneeded(String),
+}
+
 /// How a card ended before the user opened it again (FR-028, FR-029). Nothing
 /// that was said is lost: the card only waits once more.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -164,6 +185,8 @@ pub struct EarlierEnd {
     pub answer: Option<DecisionAnswer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub withdrawal: Option<Withdrawal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record: Option<AnswerRecord>,
     pub reopened_at: UtcTimestamp,
 }
 
@@ -192,6 +215,12 @@ pub struct DecisionItem {
     pub recommendation: Option<String>,
     #[serde(default)]
     pub reason: Option<String>,
+    /// What speaks against the recommendation, and what nobody knows yet, in
+    /// the asker's words. Absent on gwt's own cards and on older ones.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub against: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unknowns: Option<String>,
     #[serde(default)]
     pub impact: Option<String>,
     #[serde(default)]
@@ -205,6 +234,12 @@ pub struct DecisionItem {
     pub status: DecisionStatus,
     #[serde(default)]
     pub answer: Option<DecisionAnswer>,
+    /// Set when an answer arrives that belongs in the Issue or the spec.
+    /// Absent on answers from before gwt asked for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_record: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record: Option<AnswerRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub withdrawal: Option<Withdrawal>,
     /// The ends the user took back, the oldest first.
@@ -289,6 +324,20 @@ impl DecisionItem {
         self.earlier.len() * 2 + usize::from(self.status != DecisionStatus::Open)
     }
 
+    /// An answer about what the product should be is written down. One that
+    /// only lets gwt or the PM do a step, or keeps what the PM did, is not.
+    fn answer_belongs_in_a_record(&self) -> bool {
+        self.kind.reaches_user()
+            && self.confirms.is_none()
+            && !self.target.starts_with(FEEDBACK_TARGET_PREFIX)
+            && !self.target.starts_with(RATIFICATION_TARGET_PREFIX)
+    }
+
+    /// Answered, and nobody said yet where that stands.
+    fn waits_for_record(&self) -> bool {
+        self.status == DecisionStatus::Answered && self.needs_record && self.record.is_none()
+    }
+
     /// The user's own answer, unless gwt or the PM acts on it once and for
     /// all: an approval, a yes to starting work, or a report sent in public.
     fn answer_can_be_taken_back(&self) -> bool {
@@ -315,6 +364,10 @@ pub struct Registration {
     pub option_effects: Vec<String>,
     pub recommendation: Option<String>,
     pub reason: Option<String>,
+    /// Required on what reaches the user, "None found" included: a card that
+    /// only argues for its recommendation hides that nobody looked (FR-031).
+    pub against: Option<String>,
+    pub unknowns: Option<String>,
     pub session_id: Option<String>,
     /// The registered PM asks. Its question may belong to no Issue, and the
     /// answer goes to whichever PM is registered by then (Issue #9174).
@@ -342,6 +395,44 @@ pub struct QueueSnapshot {
     /// The latest answers, the newest first: what was asked and what was said.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub answered: Vec<AnsweredDecision>,
+    /// How many answers there are to read, of which `answered` has the newest.
+    #[serde(default)]
+    pub answered_count: usize,
+    /// How many of all answers nobody has written down yet.
+    #[serde(default)]
+    pub unrecorded_count: usize,
+}
+
+/// Which answers to read back: the newest `limit` that hold every word.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnswerSearch {
+    #[serde(default)]
+    pub words: String,
+    #[serde(default = "shown_answered")]
+    pub limit: usize,
+}
+
+fn shown_answered() -> usize {
+    SHOWN_ANSWERED
+}
+
+impl Default for AnswerSearch {
+    fn default() -> Self {
+        Self {
+            words: String::new(),
+            limit: SHOWN_ANSWERED,
+        }
+    }
+}
+
+impl AnswerSearch {
+    fn finds(&self, item: &DecisionItem, said: &DecisionAnswer) -> bool {
+        let issue = item.issue.map(|number| format!("#{number}"));
+        let text = format!("{}\n{}", item.question, said.text).to_lowercase();
+        self.words
+            .split_whitespace()
+            .all(|word| text.contains(&word.to_lowercase()) || issue.as_deref() == Some(word))
+    }
 }
 
 /// One answered card as the user reads it back. The waiting card's materials
@@ -352,6 +443,11 @@ pub struct AnsweredDecision {
     pub issue: Option<u64>,
     pub question: String,
     pub answer: DecisionAnswer,
+    /// Whether someone still has to write it down.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub waits_for_record: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record: Option<AnswerRecord>,
     /// Whether [`reopen`] still takes this answer back.
     #[serde(default)]
     pub can_take_back: bool,
@@ -486,6 +582,8 @@ fn new_item(
         option_effects: Vec::new(),
         recommendation: None,
         reason: None,
+        against: None,
+        unknowns: None,
         impact: None,
         owner: None,
         detail_text: None,
@@ -493,6 +591,8 @@ fn new_item(
         waiters: Vec::new(),
         status: DecisionStatus::Open,
         answer: None,
+        needs_record: false,
+        record: None,
         withdrawal: None,
         earlier: Vec::new(),
         merged_into: None,
@@ -532,6 +632,8 @@ pub fn register(repo_path: &Path, input: &Registration) -> Result<RegisterOutcom
     let session_id = required_text("session_id", input.session_id.as_deref(), &mut missing)?;
     let recommendation = optional_text("recommendation", input.recommendation.as_deref())?;
     let reason = optional_text("reason", input.reason.as_deref())?;
+    let against = optional_text("against", input.against.as_deref())?;
+    let unknowns = optional_text("unknowns", input.unknowns.as_deref())?;
     let mut options = Vec::new();
     for option in &input.options {
         if let Some(option) = optional_text("option", Some(option))? {
@@ -554,6 +656,20 @@ pub fn register(repo_path: &Path, input: &Registration) -> Result<RegisterOutcom
         }
         if recommendation.is_none() {
             missing.push("recommendation".to_string());
+        }
+        for (name, says, text) in [
+            (
+                "against",
+                "what speaks against the recommendation",
+                &against,
+            ),
+            ("unknowns", "what is not known yet", &unknowns),
+        ] {
+            if text.is_none() {
+                missing.push(format!(
+                    "{name} ({says}; when you looked and found nothing, say so)"
+                ));
+            }
         }
     }
     if !missing.is_empty() {
@@ -591,6 +707,8 @@ pub fn register(repo_path: &Path, input: &Registration) -> Result<RegisterOutcom
         item.option_effects = option_effects;
         item.recommendation = recommendation;
         item.reason = reason;
+        item.against = against;
+        item.unknowns = unknowns;
         item.waiters.push(waiter);
         queue.items.push(item.clone());
         Ok((
@@ -701,7 +819,7 @@ pub fn register_pm_ratification(
     register_owner_decision(
         repo_path,
         &OwnerDecision {
-            target: &format!("pm-operation:{operation}"),
+            target: &format!("{RATIFICATION_TARGET_PREFIX}{operation}"),
             question: &format!("Keep or undo the PM's `{operation}` changes?"),
             materials: entry,
             options: &PM_RATIFICATION_OPTIONS,
@@ -1048,12 +1166,54 @@ pub fn answer(repo_path: &Path, id: &str, text: &str, by: AnsweredBy) -> Result<
         let index = open_index(queue, id)?;
         let item = &mut queue.items[index];
         item.status = DecisionStatus::Answered;
+        item.needs_record = item.answer_belongs_in_a_record();
         item.answer = Some(DecisionAnswer {
             text,
             by,
             answered_at: UtcTimestamp::now(),
         });
         item.tell_waiters();
+        Ok((item.clone(), true))
+    })
+}
+
+/// Say where an answer was written down. `by_waiter` is a session that is not
+/// the PM: it may only speak for a decision it waited on.
+pub fn record(
+    repo_path: &Path,
+    id: &str,
+    outcome: RecordOutcome,
+    by_waiter: Option<&str>,
+) -> Result<DecisionItem> {
+    let (RecordOutcome::Place(text) | RecordOutcome::Unneeded(text)) = &outcome;
+    if text.trim().is_empty() || text.len() > MAX_RECORD_BYTES || text.contains('\n') {
+        return invalid(
+            "a decision record is one line of at most 300 bytes: where the answer is written, or why it need not be",
+        );
+    }
+    update(repo_path, |queue| {
+        let index = resolve_merged(queue, id)?;
+        let waits = |item: &DecisionItem| {
+            by_waiter.is_none_or(|session| {
+                item.waiters.iter().any(|waiter| {
+                    matches!(waiter, Waiter::Session { session_id } if session_id == session)
+                })
+            })
+        };
+        let item = &mut queue.items[index];
+        if !waits(item) {
+            return invalid(format!(
+                "decision {} is recorded by the PM or a session that waited for it",
+                item.id
+            ));
+        }
+        if item.status != DecisionStatus::Answered {
+            return invalid(format!("decision {} has no answer to record", item.id));
+        }
+        item.record = Some(AnswerRecord {
+            outcome,
+            recorded_at: UtcTimestamp::now(),
+        });
         Ok((item.clone(), true))
     })
 }
@@ -1143,6 +1303,7 @@ pub fn reopen(repo_path: &Path, id: &str) -> Result<DecisionItem> {
         let end = EarlierEnd {
             answer: item.answer.take(),
             withdrawal: item.withdrawal.take(),
+            record: item.record.take(),
             reopened_at: UtcTimestamp::now(),
         };
         // The PM took it back and its waiters went on, so the PM hears the
@@ -1228,8 +1389,15 @@ pub fn delivery_message(item: &DecisionItem, waiter: &Waiter) -> String {
          Decision {} ({issue}{}).\n\
          Question: {}\n\
          Answer: {text}{instead}\n\
-         Continue the work with this answer.",
-        item.id, item.target, item.question
+         Continue the work with this answer.{}",
+        item.id,
+        item.target,
+        item.question,
+        if item.waits_for_record() {
+            " Write it where later work looks, its Issue and the spec it changes, and then say where with `decision.record` (`id`, `place`)."
+        } else {
+            ""
+        }
     )
 }
 
@@ -1274,7 +1442,7 @@ pub fn mark_delivered(repo_path: &Path, id: &str, waiter: &Waiter, news: usize) 
 }
 
 /// The single place the waiting count is computed.
-fn snapshot_of(queue: &QueueFile) -> QueueSnapshot {
+fn snapshot_of(queue: &QueueFile, search: &AnswerSearch) -> QueueSnapshot {
     let mut fresh: Vec<(usize, &DecisionItem)> = queue
         .items
         .iter()
@@ -1305,11 +1473,18 @@ fn snapshot_of(queue: &QueueFile) -> QueueSnapshot {
                 .as_ref()
                 .map(|said| (said.answered_at, item, said))
         })
+        .filter(|(_, item, said)| search.finds(item, said))
         .collect();
     answered.sort_by_key(|(at, ..)| std::cmp::Reverse(*at));
     QueueSnapshot {
         waiting_count: items.len(),
         items,
+        answered_count: answered.len(),
+        unrecorded_count: queue
+            .items
+            .iter()
+            .filter(|item| item.waits_for_record())
+            .count(),
         withdrawn: withdrawn
             .into_iter()
             .take(SHOWN_WITHDRAWN)
@@ -1317,12 +1492,14 @@ fn snapshot_of(queue: &QueueFile) -> QueueSnapshot {
             .collect(),
         answered: answered
             .into_iter()
-            .take(SHOWN_ANSWERED)
+            .take(search.limit)
             .map(|(_, item, said)| AnsweredDecision {
                 id: item.id.clone(),
                 issue: item.issue,
                 question: item.question.clone(),
                 answer: said.clone(),
+                waits_for_record: item.waits_for_record(),
+                record: item.record.clone(),
                 can_take_back: item.answer_can_be_taken_back(),
             })
             .collect(),
@@ -1330,7 +1507,21 @@ fn snapshot_of(queue: &QueueFile) -> QueueSnapshot {
 }
 
 pub fn snapshot(repo_path: &Path) -> Result<QueueSnapshot> {
-    Ok(snapshot_of(&read_queue(&queue_path(repo_path))?))
+    snapshot_with_answers(repo_path, &AnswerSearch::default())
+}
+
+/// The same snapshot with the answers that `search` asks for.
+pub fn snapshot_with_answers(repo_path: &Path, search: &AnswerSearch) -> Result<QueueSnapshot> {
+    Ok(snapshot_of(&read_queue(&queue_path(repo_path))?, search))
+}
+
+/// The answers nobody has written down yet, the oldest first.
+pub fn unrecorded(repo_path: &Path) -> Result<Vec<DecisionItem>> {
+    Ok(read_queue(&queue_path(repo_path))?
+        .items
+        .into_iter()
+        .filter(DecisionItem::waits_for_record)
+        .collect())
 }
 
 /// Decisions for one issue (or all), so an agent checks before registering.
@@ -1489,6 +1680,8 @@ mod tests {
             option_effects: Vec::new(),
             recommendation: Some("Keep JSON".into()),
             reason: Some("Smallest change".into()),
+            against: Some("One file grows with every decision.".into()),
+            unknowns: Some("How large it gets in a year.".into()),
             session_id: Some(session.into()),
             from_pm: false,
         }
@@ -1508,6 +1701,31 @@ mod tests {
         }
         .scope()
         .unwrap()
+    }
+
+    /// FR-031: what the PM closes may leave both out, gwt's own cards carry
+    /// neither, and a queue written before they existed still reads.
+    #[test]
+    fn only_what_an_agent_puts_to_the_user_must_say_what_speaks_against_it() {
+        let (_home, _guard, repo) = scoped();
+        let one_sided = |kind: &str| Registration {
+            against: None,
+            unknowns: Some(" ".into()),
+            ..registration(1, kind, kind, "a")
+        };
+        for kind in ["product", "scope"] {
+            let error = register(&repo, &one_sided(kind)).unwrap_err().to_string();
+            assert!(
+                error.contains("against") && error.contains("unknowns"),
+                "{error}"
+            );
+        }
+        let technical = register(&repo, &one_sided("technical")).unwrap().item;
+        assert_eq!((technical.against, technical.unknowns), (None, None));
+        register_operation_confirmation(&repo, &confirmed_scope(), "- number: 12", "why").unwrap();
+        let saved = fs::read_to_string(queue_path(&repo)).unwrap();
+        assert!(!saved.contains("against") && !saved.contains("unknowns"));
+        assert_eq!(list(&repo, None, false).unwrap().len(), 2);
     }
 
     /// Issue #7518: an approval is for what the user just saw. A day later, or
@@ -1979,6 +2197,118 @@ mod tests {
         let technical = register(&repo, &technical).unwrap().item.id;
         answer(&repo, &technical, "In memory", AnsweredBy::Pm).unwrap();
         assert_eq!(snapshot(&repo).unwrap().answered.len(), 2);
+    }
+
+    /// multi-agent-discussion-mode FR-055: an answer waits to be written down
+    /// until the PM or a session that waited for it says where it stands.
+    #[test]
+    fn an_answer_waits_until_someone_says_where_it_is_written() {
+        let (_home, _guard, repo) = scoped();
+        let place = |text: &str| RecordOutcome::Place(text.into());
+        let ask = |kind: &str, target: &str| {
+            let input = registration(7742, kind, target, "one");
+            register(&repo, &input).unwrap().item.id
+        };
+        let (storage, format) = (ask("product", "storage"), ask("scope", "format"));
+        assert!(record(&repo, &storage, place("#7742"), None).is_err());
+        answer(&repo, &storage, "1. Keep JSON", AnsweredBy::User).unwrap();
+        answer(&repo, &format, "2. Move to SQLite", AnsweredBy::User).unwrap();
+        // None of these says what the product should be.
+        let technical = ask("technical", "cache");
+        answer(&repo, &technical, "In memory", AnsweredBy::Pm).unwrap();
+        let kept = register_pm_ratification(&repo, "queue.reorder", "Moved #3 up").unwrap();
+        answer(
+            &repo,
+            &kept.id,
+            PM_RATIFICATION_OPTIONS[0],
+            AnsweredBy::User,
+        )
+        .unwrap();
+        let once = register_operation_confirmation(&repo, &confirmed_scope(), "- 12", "why");
+        answer(
+            &repo,
+            &once.unwrap().id,
+            APPROVE_OPERATION,
+            AnsweredBy::User,
+        )
+        .unwrap();
+
+        assert_eq!(snapshot(&repo).unwrap().unrecorded_count, 2);
+        let waiting: Vec<_> = unrecorded(&repo).unwrap();
+        assert_eq!(waiting.len(), 2);
+        let told = pending_deliveries(&repo).unwrap();
+        let asks = |id: &str| {
+            told.iter()
+                .any(|news| news.decision_id == id && news.message.contains("`decision.record`"))
+        };
+        assert!(asks(&storage) && !asks(&technical));
+
+        for refused in [
+            record(&repo, &storage, place("#7742"), Some("two")),
+            record(&repo, &storage, place("  "), None),
+            record(&repo, &storage, place("a\nb"), None),
+        ] {
+            assert!(refused.is_err());
+        }
+        record(&repo, &storage, place("#7742"), Some("one")).unwrap();
+        let why = RecordOutcome::Unneeded("The spec says so already".into());
+        record(&repo, &format, why.clone(), None).unwrap();
+        let queue = snapshot(&repo).unwrap();
+        assert_eq!(queue.unrecorded_count, 0);
+        let row = |id: &str| queue.answered.iter().find(|row| row.id == id).unwrap();
+        assert_eq!(row(&format).record.as_ref().unwrap().outcome, why);
+        assert!(!row(&storage).waits_for_record);
+
+        // A new answer to the same question is written down again.
+        reopen(&repo, &storage).unwrap();
+        answer(&repo, &storage, "2. Move to SQLite", AnsweredBy::User).unwrap();
+        assert_eq!(snapshot(&repo).unwrap().unrecorded_count, 1);
+        let earlier = shown(&repo, &storage).earlier.remove(0);
+        assert_eq!(earlier.record.unwrap().outcome, place("#7742"));
+    }
+
+    /// Answers from before gwt asked where they are written wait for nothing.
+    #[test]
+    fn an_older_answer_is_not_reported_as_unwritten() {
+        let (_home, _guard, repo) = scoped();
+        let input = registration(7742, "product", "storage", "one");
+        let id = register(&repo, &input).unwrap().item.id;
+        answer(&repo, &id, "1. Keep JSON", AnsweredBy::User).unwrap();
+        let path = queue_path(&repo);
+        let saved = fs::read_to_string(&path).unwrap();
+        let older = saved.replace("\"needs_record\": true,", "");
+        assert_ne!(saved, older);
+        fs::write(&path, older).unwrap();
+        let queue = snapshot(&repo).unwrap();
+        assert_eq!((queue.answered.len(), queue.unrecorded_count), (1, 0));
+        assert!(!queue.answered[0].waits_for_record);
+    }
+
+    /// pm-conversation-home FR-051: every earlier answer can be reached.
+    #[test]
+    fn earlier_answers_are_found_by_their_words_and_their_issue() {
+        let (_home, _guard, repo) = scoped();
+        for number in 1..=25_u64 {
+            let mut input = registration(number, "product", "storage", "one");
+            input.question = Some(format!("Which Format does export {number} use?"));
+            let id = register(&repo, &input).unwrap().item.id;
+            answer(&repo, &id, &format!("Plan {number}"), AnsweredBy::User).unwrap();
+        }
+        let find = |words: &str, limit: usize| {
+            let search = AnswerSearch {
+                words: words.into(),
+                limit,
+            };
+            let queue = snapshot_with_answers(&repo, &search).unwrap();
+            let issues: Vec<_> = queue.answered.iter().filter_map(|row| row.issue).collect();
+            (queue.answered_count, issues)
+        };
+        assert_eq!(snapshot(&repo).unwrap().answered.len(), SHOWN_ANSWERED);
+        let (count, all) = find("", 40);
+        assert_eq!((count, all.len(), all[0], all[24]), (25, 25, 25, 1));
+        assert_eq!(find("#3", 20), (1, vec![3]));
+        assert_eq!(find("format PLAN 13", 20), (1, vec![13]));
+        assert_eq!(find("nothing like it", 20), (0, vec![]));
     }
 
     #[test]

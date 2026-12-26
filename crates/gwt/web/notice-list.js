@@ -31,7 +31,7 @@ export function createNoticeList({ send }) {
 export function shownNotice(row, project) {
   return {
     id: row.id, level: row.level, category: row.category, kind: row.window_id ? "attention" : "issue-monitor",
-    surface: false, key: "", title: row.title ?? "Issues", genericTitle: !row.title, message: row.message,
+    surface: false, key: "", title: row.title ?? "Scheduler", genericTitle: !row.title, message: row.message,
     project, issueNumber: row.issue_number, count: row.count, occurrences: row.times.map(at => ({ at })),
     latestAt: row.latest_at, details: row.details, hadDetails: row.had_details, unread: row.unread,
     resolved: row.resolved, activatable: true,

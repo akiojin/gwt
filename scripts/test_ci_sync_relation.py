@@ -21,6 +21,9 @@ class WorkflowPolicyTests(unittest.TestCase):
                       "workflow-wide cancellation must not kill a base-only run")
         runner = jobs.split("\n  test-python-runner:", 1)[1].split("\n  test-index-e2e:", 1)[0]
         self.assertIn("Run ignored e2e tests with real e5 model", runner)
+        self.assertIn("steps.real-model.outcome == 'failure'", runner.split("e5_failed:", 1)[1].splitlines()[0],
+                      "a failure of the tests themselves has to be reported too")
+        self.assertIn("id: real-model", runner)
         signal = jobs.split("\n  test-index-e2e:", 1)[1].split("\n  test-windows-core-build:", 1)[0]
         self.assertIn("needs.test-python-runner.outputs.e5_failed == 'true'", signal)
         self.assertNotIn("pip install", signal)

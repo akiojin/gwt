@@ -50,6 +50,20 @@ impl AppRuntime {
             profile_dispatch::project_environment_set(root, change),
         )]
     }
+
+    /// The name of every open or recent project, by project key.
+    fn listed_project_names(&self) -> std::collections::BTreeMap<String, String> {
+        let recent = self.recent_projects.iter().filter_map(|project| {
+            let key = self.recent_project_key(&project.path)?;
+            Some((key.to_string(), project.title.clone()))
+        });
+        let open = self.tabs.iter().filter_map(|tab| {
+            let key = self.project_key_for_tab(&tab.id)?;
+            Some((key.to_string(), tab.title.clone()))
+        });
+        recent.chain(open).collect()
+    }
+
     pub(crate) fn load_profile_events(&mut self, client_id: &str, id: &str) -> Vec<OutboundEvent> {
         if let Err(message) = self.resolve_profile_window_context(id) {
             return vec![OutboundEvent::reply(
@@ -77,7 +91,11 @@ impl AppRuntime {
                 )];
             }
         };
-        match profile_dispatch::load_snapshot_at(&config_path, selected_profile.as_deref()) {
+        match profile_dispatch::load_snapshot_at(
+            &config_path,
+            selected_profile.as_deref(),
+            &self.listed_project_names(),
+        ) {
             Ok(snapshot) => {
                 self.profile_selections
                     .insert(id.to_string(), snapshot.selected_profile.clone());
@@ -417,8 +435,12 @@ impl AppRuntime {
             for window_id in self.profile_window_ids_for_tab(&tab_id) {
                 let selected_profile = self.profile_selections.get(&window_id).cloned();
                 let loaded = self.profile_config_path().and_then(|path| {
-                    profile_dispatch::load_snapshot_at(&path, selected_profile.as_deref())
-                        .map_err(|error| error.to_string())
+                    profile_dispatch::load_snapshot_at(
+                        &path,
+                        selected_profile.as_deref(),
+                        &self.listed_project_names(),
+                    )
+                    .map_err(|error| error.to_string())
                 });
                 match loaded {
                     Ok(snapshot) => {

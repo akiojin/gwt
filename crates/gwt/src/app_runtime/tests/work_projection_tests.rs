@@ -360,7 +360,40 @@ fn app_runtime_work_singleton_preserves_historical_duplicates() {
     assert!(runtime.persist_dispatcher.wait_idle());
     let persisted = load_workspace_state(&workspace_state_path(&repo))
         .expect("persisted historical Work windows");
-    assert_eq!(persisted.windows.len(), 2);
+    let ids: Vec<_> = persisted.windows.iter().map(|w| w.id.as_str()).collect();
+    assert_eq!(ids, ["branches-1"], "the next start keeps the one in use");
+}
+
+/// Issue #7007: one pane shows one screen, so a second Logs window is never
+/// seen and only makes every page read more.
+#[test]
+fn app_runtime_every_screen_is_opened_once() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).expect("create repo");
+    let tab = sample_project_tab("tab-1", "Repo", repo, ProjectKind::Git, &[]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    for _ in 0..2 {
+        for preset in [
+            WindowPreset::Issue,
+            WindowPreset::Logs,
+            WindowPreset::Settings,
+            WindowPreset::Index,
+        ] {
+            runtime.create_window_events(&runtime.test_context(), preset, None);
+        }
+    }
+    let ids: Vec<_> = runtime
+        .tab("tab-1")
+        .expect("tab")
+        .workspace
+        .persisted()
+        .windows
+        .iter()
+        .map(|window| window.id.clone())
+        .collect();
+    assert_eq!(ids.len(), 4, "{ids:?}");
 }
 
 #[test]

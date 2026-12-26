@@ -84,7 +84,7 @@ impl AdminError {
             "identity_mismatch" => ("The imported credential identity differs from config.json.", "Correct the explicit configuration using the issuance receipt's public identity, then inspect."),
             "invalid_configuration" => ("The fixed config.json is not a valid schema1 Host configuration.", "Correct config.json with public binding, project and identity only, then inspect."),
             "invalid_credential" => ("The source credential is invalid or outside its validity period.", "Obtain the correct private issued credential and trusted time before explicitly retrying; local inspection does not prove registry acceptance."),
-            "unsupported_private_storage" => ("Private storage validation is unavailable on this platform.", "Use a supported Unix host; Windows requires a private ACL adapter."),
+            "unsupported_private_storage" => ("Private storage validation is unavailable on this platform.", "Use macOS, Linux or Windows."),
             _ => ("Private storage is unavailable; success was not established.", "Inspect the private files and repair the cause; for an uncertain copy explicitly configure its public identity and run inspect before retrying."),
         };
         json!({"ok":false,"code":code,"diagnostic":diagnostic,"recovery":recovery})
