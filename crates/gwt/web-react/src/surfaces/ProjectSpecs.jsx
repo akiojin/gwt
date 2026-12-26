@@ -6,7 +6,7 @@ import { localTimeLabel, relativeTimeLabel } from "./time-labels.js";
 
 // Specs: the screen that reads a project's spec files (SPEC specs-screen). The
 // list on the left, the open spec on the right; in a narrow pane one replaces
-// the other. Read-only: changing a spec starts with the PM on Home.
+// the other. Read-only: changing a spec starts with this project's PM.
 const selectView = state => state;
 
 // Every string this surface shows.
@@ -26,7 +26,7 @@ const COPY = {
   counts: (requirements, acceptance) => `FR ${requirements} · AC ${acceptance}`,
   countsTitle: (requirements, acceptance) => `${requirements} requirements, ${acceptance} acceptance criteria`,
   emptyTitle: "No specs yet",
-  emptyBody: "This project has no spec files. gwt reads one spec per file from specs/<area>/<spec ID>.md. To start one, talk to the PM on Home.",
+  emptyBody: "This project has no spec files. gwt reads one spec per file from specs/<area>/<spec ID>.md. To start one, talk to this project's PM.",
   noneTitle: "No matching specs",
   noneSearch: query => `No spec contains “${query}”.`,
   noneSearchArea: (query, area) => `No spec in ${area} contains “${query}”.`,

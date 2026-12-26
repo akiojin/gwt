@@ -240,7 +240,7 @@ fn refresh_themes(known: &KnownThemes, root: &Path, client_factory: &RuntimeIssu
             }
         }
     }
-    match super::themes::theme_request(root, client_factory, None) {
+    match super::themes::theme_request(root, client_factory, &super::themes::ThemeRequest::Read) {
         Ok(view) => remember_themes(known, root, &view),
         Err(refusal) => tracing::debug!(reason = %refusal.0, "the themes could not be read"),
     }

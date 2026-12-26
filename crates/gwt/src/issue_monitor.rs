@@ -37,6 +37,7 @@ pub(crate) use launch_reservation::{LaunchDecision, LaunchInstruction, LaunchRes
 mod schedule;
 mod switch;
 mod switch_checkpoint;
+mod task_stop;
 pub use schedule::{
     mutate_project_agent_schedule, AgentAssignmentDecider, AgentAssignmentDecision,
     AgentAssignmentWait, AgentAssignmentWaitCause, AgentIssueReservation, AgentIssueSchedule,
@@ -57,6 +58,11 @@ pub use switch_checkpoint::{
     load_switch_resume_source, observe_agent_switch_checkpoint_cwd, observe_agent_switch_cwd,
     verify_switch_continuation, verify_switch_git_checkpoint, AgentSwitchCwdObservation,
 };
+pub use task_stop::{
+    keep_task_running, settle_task_stopped_by_hand, TaskStopActor, TaskStopHow, TaskStopNext,
+    TaskStopRecord, TaskStopState, TaskStopView,
+};
+pub(crate) use task_stop::{stop_reason, STOPPED_WITHOUT_REASON};
 
 fn saved_switch_resume(
     intents: &BTreeMap<String, AgentSwitchIntent>,
@@ -1186,6 +1192,9 @@ pub struct IssueMonitorPrefs {
     pub agent_issue_schedule: AgentIssueSchedule,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub agent_switch_intents: BTreeMap<String, AgentSwitchIntent>,
+    /// Who stopped each held task, and when.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub task_stops: BTreeMap<u64, TaskStopRecord>,
     /// Issue #8950: explicit launch instructions and the Session each opened.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub launch_reservations: Vec<LaunchReservation>,
@@ -1614,6 +1623,7 @@ impl Default for IssueMonitorPrefs {
             agent_roster: None,
             agent_issue_schedule: AgentIssueSchedule::default(),
             agent_switch_intents: BTreeMap::new(),
+            task_stops: BTreeMap::new(),
             launch_reservations: Vec::new(),
             schema_version: ISSUE_MONITOR_PREFS_SCHEMA_VERSION,
             enabled: false,
@@ -4701,6 +4711,9 @@ pub struct IssueMonitorStatusView {
     pub active_count: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drain: Option<ProjectDrain>,
+    /// Tasks somebody stopped, and stops that still wait for a save.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub task_stops: Vec<TaskStopView>,
     /// Distinct Issues requiring a human response in the current observation.
     /// Missing on older publishers and null when coverage is unavailable.
     #[serde(default)]
@@ -6068,6 +6081,8 @@ pub struct IssueMonitorState {
     agent_issue_schedule: AgentIssueSchedule,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     agent_switch_intents: BTreeMap<String, AgentSwitchIntent>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    task_stops: BTreeMap<u64, TaskStopRecord>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     launch_reservations: Vec<LaunchReservation>,
     /// Waiting launches this process already offered to the GUI.
@@ -9832,6 +9847,7 @@ impl IssueMonitorState {
             agent_roster: None,
             agent_issue_schedule: AgentIssueSchedule::default(),
             agent_switch_intents: BTreeMap::new(),
+            task_stops: BTreeMap::new(),
             launch_reservations: Vec::new(),
             offered_launch_reservations: BTreeSet::new(),
             agent_schedule_source: None,
@@ -9980,6 +9996,7 @@ impl IssueMonitorState {
         state.agent_roster = prefs.agent_roster.clone();
         state.agent_issue_schedule = prefs.agent_issue_schedule.clone();
         state.agent_switch_intents = prefs.agent_switch_intents.clone();
+        state.task_stops = prefs.task_stops.clone();
         state.launch_reservations = prefs.launch_reservations.clone();
         state.max_active_agents_mode = prefs.max_active_agents_mode;
         state.max_active_last_change = prefs.max_active_last_change.clone();
@@ -10169,6 +10186,7 @@ impl IssueMonitorState {
             agent_roster: self.agent_roster.clone(),
             agent_issue_schedule: self.agent_issue_schedule.clone(),
             agent_switch_intents: self.agent_switch_intents.clone(),
+            task_stops: self.kept_task_stops(),
             launch_reservations: self.launch_reservations.clone(),
             schema_version: if self.agent_registry_revision.is_some() {
                 2
@@ -14041,6 +14059,7 @@ impl IssueMonitorState {
         self.rebase_agent_issue_schedule(disk);
         // Switch intents are written only by explicit controls and Host transactions.
         self.agent_switch_intents = disk.agent_switch_intents.clone();
+        self.task_stops = disk.task_stops.clone();
         self.launch_reservations = disk.launch_reservations.clone();
         // SPEC #3914 FR-012: the pool has no daemon control of its own for
         // GUI saves, so disk owns it; a stale in-memory copy must not shrink it.
@@ -15952,6 +15971,7 @@ impl IssueMonitorState {
     }
 
     fn clear_recovered_issue_failure(&mut self, issue_number: u64) {
+        self.task_stops.remove(&issue_number);
         if let Some(reason) = self.failed_issues.remove(&issue_number) {
             self.failed_launch_started_at.remove(&issue_number);
             if self.last_error.as_deref() == Some(&format!("issue #{issue_number}: {reason}")) {
@@ -17663,6 +17683,7 @@ impl IssueMonitorState {
             other_terminal_queue_count,
             active_count: self.active_count(),
             drain: self.project_drain(),
+            task_stops: self.task_stop_views(),
             needs_human_count,
             max_active_agents: self.effective_max_active_agents(),
             max_active_agents_override: self.max_active_agents_policy().0,
@@ -22785,6 +22806,7 @@ impl IssueMonitorState {
         now: &str,
     ) {
         for number in issue_numbers {
+            self.task_stops.remove(number);
             self.terminal_queue_retirements.remove(number);
             // Someone chose it now, whatever its labels are.
             for review in [

@@ -828,6 +828,14 @@ pub enum FrontendEvent {
         decision_id: String,
         request_id: u64,
     },
+    /// Take back an own answer, or decide after all what the PM took back
+    /// (decision-queue FR-028, FR-029). Answered by `DecisionResult` with the
+    /// action `reopen`.
+    HomeReopenDecision {
+        project_key: String,
+        decision_id: String,
+        request_id: u64,
+    },
     /// Issue #7643: read the themes of this project (Issues that have
     /// sub-issues) and what was completed today, for the Themes screen.
     LoadThemes {
@@ -862,6 +870,15 @@ pub enum FrontendEvent {
     DeleteTheme {
         number: u64,
         request_id: u64,
+    },
+    /// SPEC gui/theme-management FR-019 to FR-024: change what a theme is for
+    /// or done when, stop it, start it again, or say that a finished one is
+    /// not finished. Answered as [`FrontendEvent::LoadThemes`] is.
+    ChangeTheme {
+        number: u64,
+        request_id: u64,
+        #[serde(flatten)]
+        change: crate::themes::ThemeChange,
     },
     /// Read explicitly posted reports for the registered PM window.
     LoadPmReports {
@@ -919,6 +936,12 @@ pub enum FrontendEvent {
     },
     /// "Decide later": keep the decision waiting at the tail of the queue.
     DeferDecision {
+        id: String,
+        request_id: u64,
+        decision_id: String,
+    },
+    /// `HomeReopenDecision` for a screen on the project's own connection.
+    ReopenDecision {
         id: String,
         request_id: u64,
         decision_id: String,
@@ -1258,6 +1281,24 @@ pub enum FrontendEvent {
     LoadTaskNotes {
         request_id: u64,
         issue_number: u64,
+    },
+    /// Go on from a finished task: `text` becomes a new Issue under the same
+    /// theme, last in the queue.
+    AddFollowUpTask {
+        request_id: u64,
+        issue_number: u64,
+        text: String,
+    },
+    /// Stop the agents of one task, or take a stop back that still waits for
+    /// its save. The task leaves the queue unless `next` puts it in front.
+    StopTask {
+        request_id: u64,
+        issue_number: u64,
+        how: crate::issue_monitor::TaskStopHow,
+        #[serde(default)]
+        next: crate::issue_monitor::TaskStopNext,
+        #[serde(default)]
+        reason: Option<String>,
     },
     /// Resume a saved Session with `text` as the first thing its agent reads.
     ContinueSession {
@@ -3849,7 +3890,8 @@ pub enum BackendEvent {
         request_id: Option<u64>,
     },
     /// Issue #7643: client-scoped reply to [`FrontendEvent::LoadThemes`] and
-    /// to a [`FrontendEvent::DeleteTheme`] that went through.
+    /// to a [`FrontendEvent::DeleteTheme`] or
+    /// [`FrontendEvent::ChangeTheme`] that went through.
     Themes {
         request_id: u64,
         view: Box<crate::themes::ThemesView>,
@@ -4318,6 +4360,27 @@ pub enum BackendEvent {
         /// What waits for the user's answer about this task.
         #[serde(skip_serializing_if = "Option::is_none")]
         question: Option<Box<gwt_core::decision_queue::DecisionItem>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Client-scoped reply to [`FrontendEvent::AddFollowUpTask`]. Without
+    /// `created` no task was made and `message` says why; with it, `message`
+    /// says what of the new task could not be done.
+    FollowUpTaskResult {
+        request_id: u64,
+        issue_number: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        created: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
+    /// Client-scoped reply to [`FrontendEvent::StopTask`]. Without an error the
+    /// stop was taken; `task_stops` of the status says how far it is.
+    StopTaskResult {
+        request_id: u64,
+        issue_number: u64,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
@@ -5775,6 +5838,8 @@ impl BackendEvent {
             BackendEvent::SessionWork { .. } => "session_work",
             BackendEvent::TaskNotes { .. } => "task_notes",
             BackendEvent::TaskNotesChanged {} => "task_notes_changed",
+            BackendEvent::FollowUpTaskResult { .. } => "follow_up_task_result",
+            BackendEvent::StopTaskResult { .. } => "stop_task_result",
             BackendEvent::SessionContinueResult { .. } => "session_continue_result",
             BackendEvent::WorkspaceResumeAgentStarted { .. } => "workspace_resume_agent_started",
             BackendEvent::ContinueWorkOutcome { .. } => "continue_work_outcome",

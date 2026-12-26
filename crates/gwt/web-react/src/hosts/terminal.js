@@ -12,3 +12,9 @@ export function writeTerminal(terminal, data, onParsed) {
 export function setPaneHidden(element, hidden) {
   element.hidden = hidden;
 }
+
+// A live terminal moves whole from one place to another.
+export function moveTerminal(terminal, place) {
+  const element = terminal?.element;
+  if (element && element.parentElement !== place) place.appendChild(element);
+}

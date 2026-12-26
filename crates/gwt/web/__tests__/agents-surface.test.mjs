@@ -207,7 +207,7 @@ test("disposing Agents releases active review rows and their controls", async ()
   const list = f.surface.element.querySelector(".roster-reviews");
   assert.ok(list.querySelector(".roster-review button"));
   f.surface.dispose();
-  assert.equal(list.querySelectorAll(".roster-review, button").length, 0);
+  assert.equal(f.surface.element.querySelectorAll(".roster-review, button").length, 0);
 });
 
 test("Issue #7035 Agents lists slot-occupying review windows with name, target and state, and counts them as busy", async () => {
@@ -396,7 +396,7 @@ test("Agents keeps a selected plan control and keyboard focus across unrelated c
   assert.ok(f.surface.element.querySelector(".roster-plans select") === select, "switch progress preserves Reassign controls");
   assert.ok(f.document.activeElement === select); assert.equal(select.value, "m2");
   f.surface.dispose();
-  assert.equal(section.querySelectorAll("button, select").length, 0, "disposing unmounts plans and switch controls");
+  assert.equal(f.surface.element.querySelectorAll("button, select").length, 0, "disposing unmounts plans and switch controls");
   assert.equal(section.isConnected, false);
 });
 
@@ -425,7 +425,8 @@ test("Past keeps a contributor row across updates and releases the panel content
   assert.ok(panel.querySelectorAll("tbody tr")[1] === row, "the same session retains its row");
   assert.equal(row.lastElementChild.textContent, "5");
   f.surface.dispose();
-  assert.equal(panel.childElementCount, 0);
+  assert.equal(panel.isConnected, false);
+  assert.equal(f.surface.element.childElementCount, 0);
 });
 
 test("Agents batches shared updates, keeps stable member selection, and releases its resources", async () => {
@@ -448,7 +449,7 @@ test("Agents batches shared updates, keeps stable member selection, and releases
   assert.equal(original.textContent, "Activity unavailable");
   f.surface.sync();
   const retained = notice() === original;
-  f.surface.dispose(); assert.equal(f.frames.size, 0);
+  f.surface.dispose(); assert.equal(f.frames.size, 0); assert.equal(f.surface.element.childElementCount, 0);
   assert.deepEqual({ retained, remaining: !!notice() }, { retained: true, remaining: false });
 });
 
@@ -547,7 +548,7 @@ test("a row shows this project's assignments only, and opens the exact one", asy
   row.querySelector('[data-assignment-project="project"]').click();
   assert.deepEqual(f.opened, [current], "it still requires the exact current census");
   f.surface.dispose();
-  assert.equal(row.querySelectorAll("[data-assignment-project]").length, 0);
+  assert.equal(f.surface.element.querySelectorAll("[data-assignment-project]").length, 0);
 });
 
 
@@ -664,7 +665,7 @@ test("Project app routes switch receipts and reads switches with Agents refresh 
   assert.match(app, /case "agent_switch_error":\s*applyAgentSwitchError\(event\)/);
   assert.match(app, /send\(\{ kind: "agent_switch", action \}\)/);
   assert.match(app, /onRefreshSchedule:.*requestAgentSwitch\(\)/);
-  assert.match(app, /if \(host && changed\).*requestAgentSwitch\(\)/);
+  assert.match(app, /setRosterHost = hostedScreen\([\s\S]{0,200}requestAgentSwitch\(\)/);
   assert.match(app, /clearAgentSwitch\(\)/);
 });
 
@@ -744,14 +745,14 @@ const historyAndPlans = surface => ({
   plans: surface.element.querySelector(".roster-plans"),
   current: surface.element.querySelector(".roster-current-work"),
   history: surface.element.querySelector(".roster-history:not(.roster-current-work)"),
-  project: surface.element.querySelector(".agent-history-plans-host"),
+  project: surface.element.querySelector(".agent-history-plans"),
 });
 
 test("AC-1/AC-2: the project's agents screen lists every member's history and the assignment plan", async () => {
   const f = await fixture({ schedule: planned() });
   assert.equal(f.surface.element.querySelector("h2").textContent, "Agent history");
   for (const [name, node] of Object.entries(historyAndPlans(f.surface))) assert.equal(node.hidden, name === "past", `${name} is shown on Agent history`);
-  const host = f.surface.element.querySelector(".agent-history-plans-host");
+  const host = f.surface.element.querySelector(".agent-history-plans");
   assert.equal(host.closest(".roster-team") !== null, true);
   const rows = [...host.querySelectorAll('table[aria-label="Agent history"] tbody tr')].map(row => row.dataset.sessionId);
   assert.deepEqual(rows, ["s2", "s0"]);

@@ -6,7 +6,7 @@ import { parseHTML } from "linkedom";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import "../__tests__/jsx-loader.mjs";
-import { AgentHistoryPlans } from "../src/surfaces/AgentHistoryPlans.jsx";
+import { HistoryPlans } from "../src/surfaces/AgentHistory.jsx";
 import { createUiStateStore } from "../../web/ui-state-store.js";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -40,7 +40,7 @@ async function mount(state, props = {}) {
   const store = createUiStateStore(state);
   const update = change => act(async () => store.update(change));
   const root = createRoot(document.body);
-  await act(async () => root.render(React.createElement(AgentHistoryPlans, { store, ...props })));
+  await act(async () => root.render(React.createElement(HistoryPlans, { store, ...props })));
   const cells = () => [...document.querySelectorAll('table[aria-label="Agent history"] tbody tr')]
     .map(row => [...row.children].map(cell => cell.textContent));
   const plans = () => [...document.querySelectorAll('[aria-label="Planned assignments"] li')].map(item => item.textContent);

@@ -241,6 +241,19 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::StopWindow { id } => {
             FrontendUserActionLog::new("stop_window", "window").window(id)
         }
+        FrontendEvent::AddFollowUpTask { issue_number, .. } => {
+            FrontendUserActionLog::new("add_follow_up_task", "issue")
+                .target(format!("#{issue_number}"))
+        }
+        FrontendEvent::StopTask {
+            issue_number, how, ..
+        } => FrontendUserActionLog::new("stop_task", "issue")
+            .target(format!("#{issue_number}"))
+            .mode(match how {
+                gwt::issue_monitor::TaskStopHow::AfterSave => "after_save",
+                gwt::issue_monitor::TaskStopHow::Now => "now",
+                gwt::issue_monitor::TaskStopHow::Keep => "keep",
+            }),
         FrontendEvent::RestartWindow { id } => {
             FrontendUserActionLog::new("restart_window", "window").window(id)
         }
@@ -615,6 +628,16 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::DeleteTheme { number, .. } => {
             FrontendUserActionLog::new("delete_theme", "themes").target(number.to_string())
         }
+        FrontendEvent::ChangeTheme { number, change, .. } => FrontendUserActionLog::new(
+            match change {
+                gwt::themes::ThemeChange::Describe { .. } => "describe_theme",
+                gwt::themes::ThemeChange::Stop => "stop_theme",
+                gwt::themes::ThemeChange::Restart => "restart_theme",
+                gwt::themes::ThemeChange::Unfinished { .. } => "unfinished_theme",
+            },
+            "themes",
+        )
+        .target(number.to_string()),
         FrontendEvent::SetProjectExecutionEnvironments { .. } => FrontendUserActionLog::new(
             "set_project_execution_environments",
             "execution_environments",
@@ -810,6 +833,9 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::HomeDeferDecision { decision_id, .. } => {
             FrontendUserActionLog::new("home_defer_decision", "pm").target(decision_id)
         }
+        FrontendEvent::HomeReopenDecision { decision_id, .. } => {
+            FrontendUserActionLog::new("home_reopen_decision", "pm").target(decision_id)
+        }
         FrontendEvent::ReopenPmRequestTask { id, .. } => {
             FrontendUserActionLog::new("reopen_pm_request_task", "pm").window(id)
         }
@@ -834,6 +860,11 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::DeferDecision {
             id, decision_id, ..
         } => FrontendUserActionLog::new("defer_decision", "pm")
+            .window(id)
+            .target(decision_id),
+        FrontendEvent::ReopenDecision {
+            id, decision_id, ..
+        } => FrontendUserActionLog::new("reopen_decision", "pm")
             .window(id)
             .target(decision_id),
         FrontendEvent::SetIssueMonitorEnabled { enabled } => {

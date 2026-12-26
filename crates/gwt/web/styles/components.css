@@ -560,9 +560,6 @@ body {
   position: absolute;
   inset: 0;
 }
-.split-surfaces[hidden] {
-  display: none !important;
-}
 .split-pane {
   flex: 1 1 0;
   min-width: 0;
@@ -924,6 +921,7 @@ body {
 .needs-you > * { flex: none; }
 .needs-you :is(h1, h2, p, dl, dd) { margin: 0; }
 .needs-you :focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
+.need-card:focus { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
 .needs-you__head { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2) var(--space-3); }
 .needs-you__head h1 { font-family: inherit; font-size: var(--type-lg); font-weight: 600; }
 .needs-you__head p { color: var(--color-text-muted); font-size: var(--type-xs); }

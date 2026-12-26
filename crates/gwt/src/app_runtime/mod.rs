@@ -1230,6 +1230,7 @@ enum WorktreeFormProjection {
 
 mod execution_environments;
 mod finished_work;
+mod follow_up_task;
 mod issue_monitor_delivery_ack;
 mod issue_monitor_list;
 mod issue_monitor_profiles;
@@ -1288,6 +1289,8 @@ mod seat_wait;
 mod session_history;
 mod side_list;
 mod task_notes;
+mod task_stop;
+pub(crate) use task_stop::TaskStopCompletion;
 pub(crate) mod terminal_convergence;
 mod title_sync;
 mod ui_trace;
@@ -12254,6 +12257,7 @@ impl AppRuntime {
             | FrontendEvent::CompletePmRequestTask { id, .. }
             | FrontendEvent::AnswerDecision { id, .. }
             | FrontendEvent::DeferDecision { id, .. }
+            | FrontendEvent::ReopenDecision { id, .. }
             | FrontendEvent::PasteImage { id, .. }
             | FrontendEvent::PasteImageUploaded { id, .. }
             | FrontendEvent::AttachmentUploadFailed { id, .. }
@@ -12314,6 +12318,8 @@ impl AppRuntime {
             | FrontendEvent::LoadSessionHistory { .. }
             | FrontendEvent::LoadSessionWork { .. }
             | FrontendEvent::LoadTaskNotes { .. }
+            | FrontendEvent::StopTask { .. }
+            | FrontendEvent::AddFollowUpTask { .. }
             | FrontendEvent::ContinueSession { .. }
             | FrontendEvent::OpenActiveWorkLaunchWizard { .. }
             | FrontendEvent::RunWorkspaceCleanup { .. }
@@ -12451,13 +12457,30 @@ impl AppRuntime {
                 &project_key,
                 request_id,
                 decision_id,
-                Some(answer),
+                pm_chat::DecisionRequest::Answer(answer),
             ),
             FrontendEvent::HomeDeferDecision {
                 project_key,
                 decision_id,
                 request_id,
-            } => self.home_decision_events(client_id, &project_key, request_id, decision_id, None),
+            } => self.home_decision_events(
+                client_id,
+                &project_key,
+                request_id,
+                decision_id,
+                pm_chat::DecisionRequest::Defer,
+            ),
+            FrontendEvent::HomeReopenDecision {
+                project_key,
+                decision_id,
+                request_id,
+            } => self.home_decision_events(
+                client_id,
+                &project_key,
+                request_id,
+                decision_id,
+                pm_chat::DecisionRequest::Reopen,
+            ),
             FrontendEvent::GetFirstRunSetup { refresh } => {
                 if refresh {
                     // A tool installed while gwt runs is found by detecting again.
@@ -12814,6 +12837,7 @@ impl AppRuntime {
             | FrontendEvent::CompletePmRequestTask { id, .. }
             | FrontendEvent::AnswerDecision { id, .. }
             | FrontendEvent::DeferDecision { id, .. }
+            | FrontendEvent::ReopenDecision { id, .. }
             | FrontendEvent::PasteImage { id, .. }
             | FrontendEvent::PasteImageUploaded { id, .. }
             | FrontendEvent::AttachmentUploadFailed { id, .. }
@@ -12979,6 +13003,11 @@ impl AppRuntime {
                 ..
             }
             | FrontendEvent::HomeDeferDecision {
+                project_key,
+                decision_id,
+                request_id,
+            }
+            | FrontendEvent::HomeReopenDecision {
                 project_key,
                 decision_id,
                 request_id,
@@ -13402,13 +13431,32 @@ impl AppRuntime {
                 &id,
                 request_id,
                 decision_id,
-                Some(answer),
+                pm_chat::DecisionRequest::Answer(answer),
             ),
             FrontendEvent::DeferDecision {
                 id,
                 request_id,
                 decision_id,
-            } => self.decision_events(context, client_id, &id, request_id, decision_id, None),
+            } => self.decision_events(
+                context,
+                client_id,
+                &id,
+                request_id,
+                decision_id,
+                pm_chat::DecisionRequest::Defer,
+            ),
+            FrontendEvent::ReopenDecision {
+                id,
+                request_id,
+                decision_id,
+            } => self.decision_events(
+                context,
+                client_id,
+                &id,
+                request_id,
+                decision_id,
+                pm_chat::DecisionRequest::Reopen,
+            ),
             FrontendEvent::PaneName { .. } => Vec::new(),
             FrontendEvent::PaneSendInput {
                 session_id,
@@ -13756,6 +13804,26 @@ impl AppRuntime {
                 request_id,
                 issue_number,
             } => self.load_task_notes_events(context, client_id, request_id, issue_number),
+            FrontendEvent::AddFollowUpTask {
+                request_id,
+                issue_number,
+                text,
+            } => self.add_follow_up_task_events(context, client_id, request_id, issue_number, text),
+            FrontendEvent::StopTask {
+                request_id,
+                issue_number,
+                how,
+                next,
+                reason,
+            } => self.stop_task_events(
+                context,
+                client_id,
+                request_id,
+                issue_number,
+                how,
+                next,
+                reason,
+            ),
             FrontendEvent::ContinueSession {
                 operation_id,
                 session_id,
@@ -14156,7 +14224,7 @@ impl AppRuntime {
                 self.finished_work_events(client_id, context, request_id)
             }
             FrontendEvent::LoadThemes { request_id } => {
-                self.theme_events(client_id, context, request_id, None)
+                self.theme_events(client_id, context, request_id, themes::ThemeRequest::Read)
             }
             FrontendEvent::Repository {
                 request_id,
@@ -14182,9 +14250,22 @@ impl AppRuntime {
             FrontendEvent::SetProjectEnvironmentSet { name } => {
                 self.project_environment_set_events(&client_id, &context.project_root, Some(name))
             }
-            FrontendEvent::DeleteTheme { number, request_id } => {
-                self.theme_events(client_id, context, request_id, Some(number))
-            }
+            FrontendEvent::DeleteTheme { number, request_id } => self.theme_events(
+                client_id,
+                context,
+                request_id,
+                themes::ThemeRequest::Delete(number),
+            ),
+            FrontendEvent::ChangeTheme {
+                number,
+                request_id,
+                change,
+            } => self.theme_events(
+                client_id,
+                context,
+                request_id,
+                themes::ThemeRequest::Change(number, change),
+            ),
             FrontendEvent::ListAgentBackends { agent } => vec![OutboundEvent::reply(
                 client_id,
                 gwt::agent_backend_dispatch::list_event(agent),

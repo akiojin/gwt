@@ -2,7 +2,7 @@
 id: specs-screen
 title: 仕様画面 — プロジェクトの仕様を読む画面
 area: gui
-version: 1
+version: 2
 revision: 1
 status: current
 depends_on:
@@ -65,7 +65,7 @@ supersedes_issues: []
 - **FR-011**: Markdown は、本文と共通の型付きの描画を使う（specs/gui/gui-full-refresh.md FR-013）。
 - **FR-020**: 基準の行に、状態、担当の課題、最新の証拠を出す（specs/pm/spec-progress-view.md FR-005〜FR-007）。課題の番号を押すと、課題の画面でその課題が開く。
 - **FR-012**: 依存する仕様は、題名と版の札で並べ、押すとその仕様の詳細に移る。一覧に無い依存先は、仕様 ID だけを押せない形で出す。
-- **FR-013**: 「Tell the PM what to change」で、その仕様の題名と仕様 ID を引用したホームの入力欄へ移る。引用は入力欄に入るだけで、送るのは人とする（specs/gui/issue-window-sole-work-surface.md FR-050 と同じ扱い）。
+- **FR-013**: 「Tell the PM what to change」で、同じ画面の「PM」のタブが開き、その仕様の題名と仕様 ID を引用した文が入力欄に入る。引用は入力欄に入るだけで、送るのは人とする（specs/gui/issue-window-sole-work-surface.md FR-050 と同じ扱い）。
 - **FR-014**: 「Open on GitHub」で、読み取り元のブランチのファイルを GitHub で開く。GitHub のリモートが無いとき、またはリモートのブランチから読んでいないときは、このリンクを出さない。
 
 ### 課題とのつながり
@@ -107,3 +107,4 @@ supersedes_issues: []
 ## 変更履歴
 
 - v1 r1（2026-12-25、#7007）：初版。全体のモックの「仕様」（オーナー決定 2026-12-25）を製品の画面として定めた。狭い幅は、モックのシートの代わりに、課題の画面と同じ「一覧と詳細の入れ替え」とした。
+- v2 r1（2026-12-26、#7007）：意味変更。PM へ伝える先を、ホームから、そのプロジェクトの「PM」のタブに替えた（FR-013）。
