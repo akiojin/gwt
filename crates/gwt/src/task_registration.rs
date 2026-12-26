@@ -36,6 +36,9 @@ pub struct AddedTask {
     pub title: String,
     pub theme: Option<u64>,
     pub warnings: Vec<String>,
+    /// False for one that was there already.
+    #[serde(skip)]
+    pub created: bool,
 }
 
 pub fn add_task(
@@ -78,6 +81,7 @@ pub fn add_task(
         (Some(issue), Some(theme)) if sits_in_another_theme(client, issue.number.0, theme)? => None,
         (found, _) => found,
     };
+    let created = registered.is_none();
     let issue: IssueSnapshot = match registered {
         Some(issue) => issue,
         None => client.create_issue(title, &body, &[])?,
@@ -106,6 +110,7 @@ pub fn add_task(
         title: issue.title,
         theme: under,
         warnings,
+        created,
     })
 }
 

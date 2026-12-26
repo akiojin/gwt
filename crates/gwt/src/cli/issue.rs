@@ -181,6 +181,7 @@ pub(super) fn run_with_data<E: CliEnv>(
             let body =
                 crate::session_launch::stamp_github_body(&body, env.github_writer().as_ref());
             let snapshot = env.client().create_issue(&title, &body, &labels)?;
+            crate::work_results::record_created(env.repo_path(), snapshot.number.0);
             super::intake_outcome::auto_record_issue_operation(
                 env.repo_path(),
                 "issue.create",
@@ -212,7 +213,11 @@ pub(super) fn run_with_data<E: CliEnv>(
             let reused = registered.is_some();
             let snapshot = match registered {
                 Some(snapshot) => snapshot,
-                None => env.client().create_issue(&title, &body, &labels)?,
+                None => {
+                    let snapshot = env.client().create_issue(&title, &body, &labels)?;
+                    crate::work_results::record_created(env.repo_path(), snapshot.number.0);
+                    snapshot
+                }
             };
             let lineage_error = if caller_is_pm {
                 owner_check
@@ -619,6 +624,14 @@ pub(super) fn run_with_data<E: CliEnv>(
         )?,
         IssueCommand::MonitorProfiles { project_root } => {
             run_monitor_profiles(env, project_root.as_deref(), out)?
+        }
+        IssueCommand::MonitorTiming { project_root } => {
+            let project_root = scheduler_project_root(env, project_root.as_deref())?;
+            let timing =
+                crate::work_results::timing::task_timing(&project_root).map_err(io_as_api_error)?;
+            out.push_str(&serde_json::to_string(&timing).map_err(super::serde_as_api_error)?);
+            out.push('\n');
+            0
         }
         IssueCommand::MonitorProfilesSet {
             project_root,
