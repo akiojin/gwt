@@ -5128,7 +5128,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             break;
           case "issue_monitor_queue_result":
             applySchedulerQueueResult(event);
-            taskScreen?.receive(event);
+            taskReplyModel.update(() => event);
             break;
           case "issue_monitor_inbox":
             applyKnowledgeSchedulerInbox(event.items);

@@ -116,10 +116,16 @@
 .task-talk__body { display: flex; flex: 1; min-height: 0; }
 .task-talk__list,
 .task-talk__terminal { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
-.task-talk__list { gap: var(--space-3); padding: var(--space-4); overflow-y: auto; overflow-wrap: anywhere; }
+/* The conversation and its composer share one centred column, as wide as the
+   one with the PM (app.css, .home-screen). The session's details take the end. */
+.task-talk { --task-talk-side: 0px; }
+.task-talk:has(.task-talk__facts) { --task-talk-side: 18rem; }
+.task-talk__list,
+.task-talk__composer { --task-talk-gutter: max(var(--space-4), calc((100cqi - var(--task-talk-side) - 760px) / 2)); }
+.task-talk__list { gap: var(--space-3); padding: var(--space-4) var(--task-talk-gutter); overflow-y: auto; overflow-wrap: anywhere; }
 .task-talk__list > * { flex: none; }
 .task-talk__list > .text-button { align-self: center; }
-.task-talk__facts { flex: none; width: 18rem; padding: var(--space-4); border-inline-start: 1px solid var(--color-border); overflow-y: auto; }
+.task-talk__facts { flex: none; box-sizing: border-box; width: var(--task-talk-side); padding: var(--space-4); border-inline-start: 1px solid var(--color-border); overflow-y: auto; }
 .task-talk__used { margin-top: var(--space-4); }
 .task-talk__used h2 { margin: 0 0 var(--space-1); color: var(--color-text-strong); font-size: var(--type-sm); font-weight: 600; }
 .task-talk__used p { margin: 0; color: var(--color-text-muted); font-size: var(--type-caption); }
@@ -300,7 +306,7 @@ button.task-talk__line:hover { background: var(--color-surface-elevated); }
   grid-template-columns: auto minmax(0, 1fr);
   align-items: center;
   gap: var(--space-1) var(--space-2);
-  margin: var(--space-2) var(--space-4) var(--space-3);
+  margin: var(--space-2) calc(var(--task-talk-gutter) + var(--task-talk-side)) var(--space-3) var(--task-talk-gutter);
   padding: var(--space-2);
   border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-lg);
