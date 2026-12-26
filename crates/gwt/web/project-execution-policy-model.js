@@ -59,7 +59,7 @@ const START_REASONS = {
 };
 function startReasonText(reason) {
   if (!reason) return 'Not known yet';
-  return START_REASONS[reason] || (reason.startsWith('runtime_unavailable') ? 'The runtime is unavailable' : 'Other reason');
+  return START_REASONS[reason] || (reason.startsWith('runtime_unavailable') ? 'The runtime is unavailable' : '');
 }
 
 function executionStatusView(state, title) {

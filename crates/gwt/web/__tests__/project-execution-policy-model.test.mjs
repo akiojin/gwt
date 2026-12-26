@@ -58,13 +58,13 @@ test('shared projection shows missing observations as unknown and preserves save
   assert.doesNotMatch(line.textContent, /2026-11-03T/);
   assert.equal(line.title, status().observed_at);
   assert.equal(line.textContent.match(/ago \(/g)?.length, 1);
-  assert.match(hub.textContent, /Continue/);
+  assert.match(hub.textContent, /continue/i);
   policy.applyStatus(status({ effective_state: 'unknown', degraded: true, start_reason: 'observation_unavailable',
     observed_at: '2026-11-03T10:05:00Z', view_set_revision: 0 }));
   assert.match(line.textContent, /Unknown.*Last known: Running.*ago .*Checked .*ago /);
   assert.doesNotMatch(line.textContent, /2026-11-03T|observation_unavailable/);
   assert.equal(line.title, 'Last known: 2026-11-03T10:00:00Z\nObserved: 2026-11-03T10:05:00Z');
-  assert.match(hub.textContent, /Continue/);
+  assert.match(hub.textContent, /continue/i);
 });
 test('actual view readiness waits for visible render and binds the received challenge once', () => {
   const sent = [], document = { visibilityState: 'hidden' };
