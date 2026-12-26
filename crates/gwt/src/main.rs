@@ -12025,9 +12025,9 @@ fn main() -> std::io::Result<()> {
     let front_door = gui_front_door_launch_surface(&browser_url);
     // SPEC-2785 FR-E: hand the bound URL to AppRuntime so
     // `open_server_url_events` can gate `OpenServerUrl` requests against it.
-    // SPEC-2970: background provider-usage poller. The shared Notify lets the
+    // SPEC-2970: background provider-usage poller. The shared handle lets the
     // Claude opt-in toggle request an immediate refresh.
-    let usage_refresh = std::sync::Arc::new(tokio::sync::Notify::new());
+    let usage_refresh = std::sync::Arc::new(usage_poller::UsageRefresh::default());
     let capacity_projects = Arc::new(RwLock::new(Vec::<(
         app_runtime::ProjectContext,
         (u64, u64),
