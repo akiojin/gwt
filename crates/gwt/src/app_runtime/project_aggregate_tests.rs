@@ -83,6 +83,57 @@ fn a_pointer_over_an_ended_pane_is_not_an_input_failure() {
     assert!(queued(&runtime) > before, "typed text is still tried");
 }
 
+/// Issue #9048: a window that starts and one whose program is gone say
+/// different things, and a key typed too early reaches nobody.
+#[test]
+fn input_to_a_starting_window_says_that_it_still_starts() {
+    let _env = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, _probe, id) = owner_browser_input_fixture(temp.path());
+    let started = runtime.runtimes.remove(&id).unwrap();
+    let told = |runtime: &mut AppRuntime, data: &str| {
+        runtime
+            .terminal_input_events(&id, data)
+            .into_iter()
+            .map(|event| match event.event {
+                BackendEvent::WindowCommandError { operation, .. } => operation,
+                other => panic!("unexpected {other:?}"),
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(told(&mut runtime, "y"), ["input"], "nothing starts");
+
+    runtime.pending_launch_completions.insert(
+        id.clone(),
+        super::launch::PendingLaunchCompletion {
+            generation: 1,
+            context: None,
+            current: Default::default(),
+            launch_in_flight: true,
+            operation_id: "operation".into(),
+            owner_pane_id: started.owner_pane_id.clone(),
+            client_cell: Default::default(),
+            cancel_ack: Default::default(),
+            pm_restart_resume: false,
+            manual_request: None,
+            manual_wizard: None,
+        },
+    );
+    assert_eq!(told(&mut runtime, "y"), ["input_while_starting"]);
+    assert!(told(&mut runtime, "\x1b[<35;10;4M").is_empty());
+    // A failed launch keeps its row, but nothing starts any more.
+    let pending = runtime.pending_launch_completions.get_mut(&id).unwrap();
+    pending.launch_in_flight = false;
+    assert_eq!(told(&mut runtime, "y"), ["input"]);
+
+    runtime.pending_launch_completions.remove(&id);
+    runtime.runtimes.insert(id.clone(), started);
+    assert!(told(&mut runtime, "y").is_empty(), "sent to the program");
+}
+
 #[test]
 fn remote_operation_failure_preserves_lifecycle_and_recovers_after_reattach() {
     use super::{RemoteRuntimeCommandCompletion, RemoteRuntimeCommandKind};
