@@ -8216,6 +8216,11 @@ body:has(.split-pane__body .gwt-updates) :is(.update-cta-shell, .update-check-de
 .repo-screen__section > h2 + .repo-screen__lead { margin-top: calc(-1 * var(--space-2)); }
 .repo-screen__count { margin-left: var(--space-2); color: var(--color-text-muted); font-size: 12px; font-weight: 400; }
 .repo-screen__buttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); }
+/* The bar of the ticked rows stays at the foot while the lists scroll. */
+.repo-screen__picked { position: sticky; z-index: 2; bottom: 0; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-2) var(--space-3); border: 1px solid var(--color-border-strong); border-radius: var(--radius-lg); background: var(--color-surface); box-shadow: var(--shadow-2); }
+.repo-screen__picked-count { flex: 1; min-width: 6em; color: var(--color-text-strong); font-weight: 600; }
+.repo-screen__picked > .repo-screen__error { flex-basis: 100%; }
+.repo-screen:has(.repo-screen__picked) { scroll-padding-bottom: 72px; }
 .repo-screen__more { align-self: flex-start; }
 .repo-screen__error { color: var(--color-state-blocked); overflow-wrap: anywhere; }
 .repo-screen__empty { padding: var(--space-4); border: 1px dashed var(--color-border-strong); border-radius: var(--radius-lg); color: var(--color-text-muted); }

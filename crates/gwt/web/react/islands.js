@@ -15087,6 +15087,7 @@ const COPY = {
     title: "Worktrees",
     lead: "Where the work of finished tasks can be cleaned up. Merged only says that the branch is in the base branch. What is inside is checked before anything is deleted.",
     selectMerged: (count) => `Select ${count} merged`,
+    picked: (count) => `${count} selected`,
     clear: "Clear selection",
     cleanUp: (count) => `Clean up ${count}…`,
     checking: ({ done, total }) => `Checking ${Math.min(done + 1, total)} of ${total}…`,
@@ -15271,7 +15272,6 @@ function Worktrees({ view, actions, onView }) {
   const rows = view.view.worktrees;
   const copy = COPY.worktrees;
   const merged = rows.filter((row) => row.branch && !row.kept).length;
-  const count = view.selected.length;
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "repo-screen__section", "aria-label": copy.title, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "repo-screen__bar", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
@@ -15281,16 +15281,24 @@ function Worktrees({ view, actions, onView }) {
         ] }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "repo-screen__lead", children: copy.lead })
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "repo-screen__buttons", children: count ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", disabled: Boolean(view.checking), onClick: actions.clearSelection, children: copy.clear }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "repo-screen__primary", "data-repo-clean-up": true, disabled: Boolean(view.checking) || view.loading, onClick: actions.check, children: view.checking ? copy.checking(view.checking) : copy.cleanUp(count) })
-      ] }) : merged ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", "data-repo-select-merged": true, onClick: actions.selectMerged, children: copy.selectMerged(merged) }) : null })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "repo-screen__buttons", children: merged && !view.selected.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", "data-repo-select-merged": true, onClick: actions.selectMerged, children: copy.selectMerged(merged) }) : null })
     ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "repo-screen__sr", role: "status", children: view.checking ? copy.checking(view.checking) : "" }),
-    view.checkError ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "repo-screen__error", role: "alert", children: view.checkError }) : null,
     rows.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "repo-screen__table", children: firstRows(rows, view.showAll.worktrees).map((worktree) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(WorktreeRow, { worktree, view, actions, onView }, worktree.path)) }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "repo-screen__empty", children: copy.empty }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ShowAll, { rows, open: view.showAll.worktrees, onOpen: () => actions.showAll("worktrees") }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(AutoCleanup, { view, actions })
+  ] });
+}
+function Picked({ view, actions }) {
+  const copy = COPY.worktrees;
+  const count = view.selected.length;
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "repo-screen__sr", role: "status", children: view.checking ? copy.checking(view.checking) : "" }),
+    count || view.checkError ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "repo-screen__picked", "data-repo-picked": true, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "repo-screen__picked-count", children: copy.picked(count) }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", disabled: !count || Boolean(view.checking), onClick: actions.clearSelection, children: copy.clear }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "repo-screen__primary", "data-repo-clean-up": true, disabled: !count || Boolean(view.checking) || view.loading, onClick: actions.check, children: view.checking ? copy.checking(view.checking) : copy.cleanUp(count) }),
+      view.checkError ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "repo-screen__error", role: "alert", children: view.checkError }) : null
+    ] }) : null
   ] });
 }
 function AutoCleanup({ view, actions }) {
@@ -15470,7 +15478,8 @@ function RepositoryScreen({ store, actions }) {
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Branches, { view, actions, onView }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(OnGithub, { view, actions }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Worktrees, { view, actions, onView }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Files, { view, actions, sectionRef: filesRef, viewerRef })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Files, { view, actions, sectionRef: filesRef, viewerRef }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Picked, { view, actions })
     ] }) : null
   ] });
 }

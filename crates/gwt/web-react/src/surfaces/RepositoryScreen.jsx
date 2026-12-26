@@ -49,6 +49,7 @@ const COPY = {
     title: "Worktrees",
     lead: "Where the work of finished tasks can be cleaned up. Merged only says that the branch is in the base branch. What is inside is checked before anything is deleted.",
     selectMerged: count => `Select ${count} merged`,
+    picked: count => `${count} selected`,
     clear: "Clear selection",
     cleanUp: count => `Clean up ${count}…`,
     checking: ({ done, total }) => `Checking ${Math.min(done + 1, total)} of ${total}…`,
@@ -284,7 +285,6 @@ function Worktrees({ view, actions, onView }) {
   const rows = view.view.worktrees;
   const copy = COPY.worktrees;
   const merged = rows.filter(row => row.branch && !row.kept).length;
-  const count = view.selected.length;
   return (
     <section className="repo-screen__section" aria-label={copy.title}>
       <div className="repo-screen__bar">
@@ -293,18 +293,9 @@ function Worktrees({ view, actions, onView }) {
           <p className="repo-screen__lead">{copy.lead}</p>
         </div>
         <div className="repo-screen__buttons">
-          {count ? (
-            <>
-              <button type="button" disabled={Boolean(view.checking)} onClick={actions.clearSelection}>{copy.clear}</button>
-              <button type="button" className="repo-screen__primary" data-repo-clean-up disabled={Boolean(view.checking) || view.loading} onClick={actions.check}>
-                {view.checking ? copy.checking(view.checking) : copy.cleanUp(count)}
-              </button>
-            </>
-          ) : merged ? <button type="button" data-repo-select-merged onClick={actions.selectMerged}>{copy.selectMerged(merged)}</button> : null}
+          {merged && !view.selected.length ? <button type="button" data-repo-select-merged onClick={actions.selectMerged}>{copy.selectMerged(merged)}</button> : null}
         </div>
       </div>
-      <p className="repo-screen__sr" role="status">{view.checking ? copy.checking(view.checking) : ""}</p>
-      {view.checkError ? <p className="repo-screen__error" role="alert">{view.checkError}</p> : null}
       {rows.length ? (
         <ul className="repo-screen__table">{firstRows(rows, view.showAll.worktrees).map(worktree => (
           <WorktreeRow key={worktree.path} worktree={worktree} view={view} actions={actions} onView={onView} />
@@ -313,6 +304,28 @@ function Worktrees({ view, actions, onView }) {
       <ShowAll rows={rows} open={view.showAll.worktrees} onOpen={() => actions.showAll("worktrees")} />
       <AutoCleanup view={view} actions={actions} />
     </section>
+  );
+}
+
+// What the ticked rows lead to. Rows are ticked in two lists, so this stays at
+// the foot of the screen, in sight from each of them.
+function Picked({ view, actions }) {
+  const copy = COPY.worktrees;
+  const count = view.selected.length;
+  return (
+    <>
+      <p className="repo-screen__sr" role="status">{view.checking ? copy.checking(view.checking) : ""}</p>
+      {count || view.checkError ? (
+        <div className="repo-screen__picked" data-repo-picked>
+          <span className="repo-screen__picked-count">{copy.picked(count)}</span>
+          <button type="button" disabled={!count || Boolean(view.checking)} onClick={actions.clearSelection}>{copy.clear}</button>
+          <button type="button" className="repo-screen__primary" data-repo-clean-up disabled={!count || Boolean(view.checking) || view.loading} onClick={actions.check}>
+            {view.checking ? copy.checking(view.checking) : copy.cleanUp(count)}
+          </button>
+          {view.checkError ? <p className="repo-screen__error" role="alert">{view.checkError}</p> : null}
+        </div>
+      ) : null}
+    </>
   );
 }
 
@@ -513,6 +526,7 @@ export function RepositoryScreen({ store, actions }) {
           <OnGithub view={view} actions={actions} />
           <Worktrees view={view} actions={actions} onView={onView} />
           <Files view={view} actions={actions} sectionRef={filesRef} viewerRef={viewerRef} />
+          <Picked view={view} actions={actions} />
         </>
       ) : null}
     </section>

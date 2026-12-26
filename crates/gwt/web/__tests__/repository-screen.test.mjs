@@ -179,6 +179,11 @@ test("a cleanup is checked first, and what would stay is told apart", async () =
   await page.open();
   await page.click("[data-repo-select-merged]");
   await page.click('[data-repo-pick="work/issue-9"]');
+  // FR-098: the button is one bar of the screen, not a part of either list.
+  const bar = page.find("[data-repo-picked]");
+  assert.equal(bar.parentElement.className, "repo-screen");
+  assert.match(bar.textContent, /^3 selectedClear selectionClean up 3…$/);
+  assert.equal(page.find("[data-repo-select-merged]"), null);
   await page.click("[data-repo-clean-up]");
   const asked = page.sent.at(-1);
   assert.deepEqual([asked.action, asked.branches], ["check_cleanup", ["work/issue-12-export", "work/issue-13", "work/issue-9"]]);
@@ -230,6 +235,7 @@ test("an older answer, a refusal and a lost connection never leave the screen wa
   page.screen.updateConnection(false);
   await settle();
   assert.match(page.text("[data-repo-clean-up]"), /Clean up 2/);
+  assert.match(page.text("[data-repo-picked]"), /connection was lost/, "what went wrong stands beside the button");
   assert.match(page.document.body.textContent, /connection was lost/);
   const before = page.sent.length;
   page.screen.updateConnection(true);
