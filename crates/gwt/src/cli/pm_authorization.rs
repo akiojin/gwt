@@ -933,7 +933,8 @@ mod tests {
         let (code, output, created) = call("discussion.create", topic.clone());
         assert_eq!((code, created), (0, 1));
         let reply: Value = serde_json::from_slice(&output).unwrap();
-        assert_eq!(reply["after"]["discussion"]["number"], 17);
+        let output: Value = serde_json::from_str(reply["output"].as_str().unwrap()).unwrap();
+        assert_eq!(output["after"]["discussion"]["number"], 17);
 
         topic["sync_board"] = true.into();
         let (code, _, created) = call("discussion.create", topic);
