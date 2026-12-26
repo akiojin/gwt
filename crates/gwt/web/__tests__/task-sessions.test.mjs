@@ -28,8 +28,10 @@ test("an ended agent makes room for the one at work, and stays when nobody is", 
 
 test("a task without a window shows the last agent the roster recorded for it", () => {
   const members = [{ name: "Mika", history: [history("old", "2026-12-01T00:00:00Z")] }, { name: "Ren", history: [history("new", "2026-12-20T00:00:00Z", { model: "Level 2" }), history("else", "2026-12-24T00:00:00Z", { issue_number: 9 })] }];
-  const [session, ...more] = taskOf(7, sources({ members })).sessions;
+  const { sessions: [session, ...more], earlier } = taskOf(7, sources({ members }));
   assert.equal(more.length, 0);
+  assert.deepEqual(earlier.map(({ id }) => id), ["old"], "who worked on it before follows, the last one first");
+  assert.deepEqual(taskOf(7, sources({ members, windows: [window("a")] })).earlier.map(({ id }) => id), ["new", "old"]);
   assert.deepEqual([session.id, session.name, session.tool, session.windowId, session.running], ["new", "Codex", "Codex", null, false]);
   assert.deepEqual(session.facts.find(([label]) => label === "Model"), ["Model", "Level 2"]);
   assert.deepEqual(taskOf(7, sources()).sessions, []);

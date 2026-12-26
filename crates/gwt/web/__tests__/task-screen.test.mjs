@@ -23,7 +23,7 @@ function page({ windows = [agentWindow("w1")], inbox = {}, answer = "sent" } = {
     sources: [model],
     send: message => { sent.push(message); return answer; },
     openTerminal: request => { terminals.push(request); return () => calls.push(`back ${request.id}`); },
-    onStop: (...args) => calls.push(["stop", ...args]), onOpen: () => calls.push("open"), onOpenIssue: number => calls.push(`issue ${number}`), onOpenDecisions: () => calls.push("decisions"), onBack: () => calls.push("list"),
+    onStop: (...args) => calls.push(["stop", ...args]), onOpen: () => calls.push("open"), onOpenIssue: number => calls.push(`issue ${number}`), onOpenTheme: number => calls.push(`theme ${number}`), onBack: () => calls.push("list"),
   });
   const host = document.createElement("section");
   document.body.appendChild(host);
@@ -118,23 +118,26 @@ test("the question a task waits with is answered under its conversation", () => 
   assert.equal(box(), null);
   notes({ question, error: "The messages could not be read." });
   assert.match(box().textContent, /Which tab comes first\?/);
-  assert.ok(box().querySelector('[data-option="1"]').classList.contains("primary"), "the recommended one leads");
-  at.click('[data-action="open-decisions"]');
-  assert.equal(at.calls.at(-1), "decisions");
-  at.click('[data-option="1"]');
+  assert.match(box().querySelector('[data-home-option="1"]').textContent, /Recommended/);
+  at.click('[data-home-option="1"]');
   const { request_id, ...sent } = asked()[0];
   assert.deepEqual(sent, { kind: "answer_decision", id: "p", decision_id: "d1", answer: "2. Logs" });
-  assert.equal(box().querySelector('[data-option="0"]').disabled, true);
+  assert.equal(box().querySelector('[data-home-option="0"]').disabled, true);
   at.screen.receive({ kind: "task_notes_changed" });
   notes({ question });
-  assert.equal(box().querySelector('[data-option="0"]').disabled, true, "a read meanwhile lets nothing be answered twice");
+  assert.equal(box().querySelector('[data-home-option="0"]').disabled, true, "a read meanwhile lets nothing be answered twice");
   assert.equal(at.screen.receive({ kind: "decision_result", id: "elsewhere", request_id, decision_id: "d1", ok: true }), false);
   assert.ok(box());
   assert.equal(result({ ok: false, error: "Answered already." }), true);
   assert.match(box().querySelector('[role="alert"]').textContent, /Answered already\./);
   notes({ error: "gwt is busy." });
   assert.match(box().querySelector('[role="alert"]').textContent, /Answered already\./, "a read that failed does not take the question away");
-  at.click('[data-option="0"]');
+  at.click("[data-home-defer]");
+  const later = at.asked("defer_decision")[0];
+  assert.deepEqual(later, { kind: "defer_decision", id: "p", request_id: later.request_id, decision_id: "d1" });
+  at.screen.receive({ kind: "decision_result", id: "p", request_id: later.request_id, decision_id: "d1", action: "defer", ok: true });
+  assert.match(box().querySelector(".need-pill").textContent, /Decide later/, "a question for later stays with its task");
+  at.click('[data-home-option="0"]');
   assert.equal(result({ ok: true }), true);
   assert.equal(box(), null);
   notes({ question });

@@ -3616,6 +3616,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         projectAutonomy: projectAutonomyProps,
         openShell: () => openShell(),
         openWindow: id => openAgentWindow(id),
+        agentModel: id => worksTelemetryModel.read().by_window?.[id]?.model,
+        // One press opens the task itself once someone worked on it.
+        openTask: issue => { if (!taskScreen?.has(issue)) return false; openTask({ issue }); return true; },
         openReports: () => bugReport.open(),
         loadIssueThemes: () => loadIssueThemes(),
         currentProjectRoot: () => activeProjectTab()?.project_root,
@@ -5614,7 +5617,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         onOpenIssue: number => runIssueWindowHeaderAction("open-issue", { linked_issue_number: number }),
         onOpenConversation: ({ messageId }) => openPmMessage(messageId),
         getProjectKey: activeProjectKey,
-        onHierarchyChange: renderAllKnowledgeBridgeWindows,
+        onHierarchyChange: () => { renderAllKnowledgeBridgeWindows(); taskScreen?.redraw(); },
         onClose: ({ deleted }) => {
           openSurface("issues");
           if (deleted) alertsToasts.push({ id: "theme-deleted", level: "info", title: `Theme #${deleted} was deleted`, message: "", timeoutMs: 4000 });
@@ -5660,14 +5663,15 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           projectKey: routeProjectKey, catalog: windowCatalogModel.read().catalog, activity: agentActivityModel.read(),
           roster: rosterModel.read(), telemetry: worksTelemetryModel.read(), inbox: issueMonitorModel.read().inboxByIssue,
           works: activeWorkProjectionModel.read()?.projection?.active_works, status: issueMonitorModel.read().status,
+          themeOf: projectThemes.parentTheme,
         }),
         sources: [windowCatalogModel, agentActivityModel, rosterModel, worksTelemetryModel, issueMonitorModel, activeWorkProjectionModel],
         openTerminal: openTaskTerminal,
         terminalActions,
         onStop: stopAgentWindow,
-        onOpen: () => requestAgentRoster(),
+        onOpen: () => { requestAgentRoster(); projectThemes.loadHierarchy(); },
         onOpenIssue: issue => runIssueWindowHeaderAction("open-issue", { linked_issue_number: issue }),
-        onOpenDecisions: () => openSurface("needs"),
+        onOpenTheme: number => { openSurface("themes"); projectThemes.openTheme(number); },
         onBack: () => openSurface("issues"),
       });
       // A question that was asked or answered changes how many wait.

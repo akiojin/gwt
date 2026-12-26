@@ -11,7 +11,7 @@ import { createDetachedIslandContainer, mountIsland, placeIslandContainer, remov
 // agent's terminal into an element and returns how to give it back, and
 // `terminalActions` copies from it, attaches files to it and sends it keys.
 // `project` is the page's own key: a decision is answered in its queue.
-export function createTaskScreen({ document, read, project, sources = [], send, openTerminal, terminalActions, onStop, onOpen, onOpenIssue, onOpenDecisions, onBack }) {
+export function createTaskScreen({ document, read, project, sources = [], send, openTerminal, terminalActions, onStop, onOpen, onOpenIssue, onOpenTheme, onBack }) {
   const element = createDetachedIslandContainer(document);
   const place = createUiStateStore({ number: null, title: "", shown: false });
   const talk = createTaskConversation({
@@ -20,7 +20,7 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
     onRetry: task => send({ kind: "issue_monitor_requeue", issue_number: task.number }),
     onAnswer: answerQuestion,
   });
-  const props = { store: talk.store, actions: { ...talk.actions, ...terminalActions, openIssue: () => onOpenIssue(place.read().number), openDecisions: onOpenDecisions }, openTerminal, onBack };
+  const props = { store: talk.store, actions: { ...talk.actions, ...terminalActions, openIssue: () => onOpenIssue(place.read().number), openTheme: onOpenTheme }, openTerminal, onBack };
   let island = null, drawn = null, wanted = null, onTerminal = false;
   // What was put on record about the task on the screen, read when it is shown
   // and again after the project's messages changed, one read at a time.
@@ -48,21 +48,24 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
     return true;
   }
   // One answer is on its way at a time; what came of it stands at the question.
-  const answering = question => ({ status: question.status, error: question.error, requestId: question.requestId });
+  const answering = question => ({ busy: question.busy, status: question.status, error: question.error, requestId: question.requestId });
   const mark = state => { notes = { ...notes, question: { ...notes.question, ...state } }; draw(); };
-  function answerQuestion(question, index) {
-    if (notes.question?.id !== question.id || notes.question.status === "sending") return;
+  // `answer` is what is recorded; without one the question waits for later.
+  function answerQuestion(question, answer) {
+    if (notes.question?.id !== question.id || notes.question.busy) return;
     const requestId = ++reads;
-    const went = send({ kind: "answer_decision", id: project, request_id: requestId, decision_id: question.id, answer: `${index + 1}. ${question.options[index]}` });
-    mark(went === "sent" ? { status: "sending", error: null, requestId } : { status: "failed", error: "Not connected to gwt. Answer again when the connection is back." });
+    const went = send({ ...(answer ? { kind: "answer_decision", answer } : { kind: "defer_decision" }), id: project, request_id: requestId, decision_id: question.id });
+    mark(went === "sent" ? { busy: true, status: answer ? "Sending your answer…" : null, error: null, requestId }
+      : { busy: false, status: null, error: "Not connected to gwt. Answer again when the connection is back." });
   }
   function receiveAnswer(event) {
-    const mine = event.id === project && notes.question?.status === "sending" && event.request_id === notes.question.requestId;
-    if (mine && event.ok) {
+    const mine = event.id === project && notes.question?.busy && event.request_id === notes.question.requestId;
+    if (mine && event.ok && event.action === "defer") mark({ busy: false, status: null, error: null, deferred: true });
+    else if (mine && event.ok) {
       answered = event.decision_id;
       notes = { ...notes, question: null };
       draw();
-    } else if (mine) mark({ status: "failed", error: event.error || "The answer was not recorded." });
+    } else if (mine) mark({ busy: false, status: null, error: event.error || "The answer was not recorded." });
     // Answered somewhere else, it is not asked here any more either.
     readNotes();
     return mine;
@@ -113,6 +116,8 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
       island = null;
       removeIslandContainer(element);
     },
+    // The page read what `read` gives anew, without a source of its own.
+    redraw: draw,
     receive: event => ["task_notes", "task_notes_changed"].includes(event?.kind) ? receiveNotes(event)
       : event?.kind === "decision_result" ? receiveAnswer(event) : talk.receive(event),
     // What was said while the connection was away is read again.
@@ -121,7 +126,7 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
       // while another screen stands here.
       reading = null;
       // Whether an answer arrived before the connection went is read again.
-      if (notes.question?.status === "sending") mark({ status: null, error: null });
+      if (notes.question?.busy) mark({ busy: false, status: null, error: null });
       if (!island) return;
       talk.refresh();
       readNotes();

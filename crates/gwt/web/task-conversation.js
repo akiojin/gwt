@@ -14,15 +14,18 @@ import { createUiStateStore } from "./ui-state-store.js";
 // A task, as the host gives it:
 //   { key, number, title,
 //     sessions: [{ id, name, tool, windowId, running, state, stateLabel, reason, facts, launch }],
+//     earlier: the same for those who worked on it before, the last one first,
+//     theme: { number, title } | null,
 //     failure: { stopped, reason, detail, nextAt, automatic, others, kept, canRetry } | null,
-//     question: { id, text, options, recommended, status, error } | null,
+//     question: a card of `needs-you.js` with `busy` | null,
 //     notes: [{ id, kind, title, text, at, author, replies }] }
 
 const EMPTY_SESSION = Object.freeze({
   stale: true, loaded: false, loading: false, loadingOlder: false, error: "", record: null, conversation: null, history: [],
   historyLimit: 0, hasOlder: false, work: [], opened: {}, output: null, sent: [], draft: "", sending: null, sendError: "",
 });
-const EMPTY = Object.freeze({ task: null, selected: null, tab: null, sessions: {}, retrying: false, retryError: "" });
+// `reached` counts the earlier agents whose conversation was asked for.
+const EMPTY = Object.freeze({ task: null, reached: 0, selected: null, tab: null, sessions: {}, retrying: false, retryError: "" });
 
 const LOST = "Not connected to gwt. Your text is kept; send it again when the connection is back.";
 const NOT_READ = "Not connected to gwt. The conversation is read again when the connection is back.";
@@ -136,15 +139,18 @@ function sessionFeed(session, identity) {
   return items;
 }
 
-function feedOf(task, sessions) {
-  const several = task.sessions.length > 1;
-  let items = task.sessions.flatMap(identity => {
+// Whose conversations stand on the screen.
+const shownSessions = ({ task, reached }) => task ? [...task.sessions, ...(task.earlier || []).slice(0, reached)] : [];
+
+function feedOf(task, shown, sessions) {
+  const several = shown.length > 1;
+  let items = shown.flatMap(identity => {
     const session = sessions[identity.id];
     return session?.loaded && !unsupported(session) ? sessionFeed(session, identity) : [];
   });
   // Two agents page on their own. Nothing older than the shortest loaded
   // record is shown, or the other agent would seem to have been silent.
-  const from = Math.max(0, ...task.sessions.map(({ id }) => sessions[id]?.hasOlder ? timeOf(sessions[id].history[0]?.timestamp) ?? 0 : 0));
+  const from = Math.max(0, ...shown.map(({ id }) => sessions[id]?.hasOlder ? timeOf(sessions[id].history[0]?.timestamp) ?? 0 : 0));
   if (several && from) items = items.filter(item => item.order >= from);
   for (const note of task.notes || []) {
     const order = timeOf(note.at) ?? 0;
@@ -159,14 +165,14 @@ function taskConversationView(state) {
   if (!task) return null;
   const selected = task.sessions.find(session => session.id === state.selected) ?? task.sessions[0] ?? null;
   const own = selected && (state.sessions[selected.id] ?? EMPTY_SESSION);
-  const several = task.sessions.length > 1;
+  const shown = shownSessions(state), several = shown.length > 1;
   const readable = !task.sessions.length || task.sessions.some(({ id }) => !unsupported(state.sessions[id]));
   // The conversation opens first, unless there is none to read.
   const tab = !selected ? "conversation" : !readable ? "terminal" : state.tab ?? "conversation";
-  const names = new Map(task.sessions.map(session => [session.id, session]));
+  const names = new Map(shown.map(session => [session.id, session]));
   const items = [];
   let previous = null;
-  for (const item of feedOf(task, state.sessions)) {
+  for (const item of feedOf(task, shown, state.sessions)) {
     const agent = item.sessionId ? names.get(item.sessionId) : null;
     const speaker = `${item.kind}:${item.sessionId ?? ""}`;
     const session = item.sessionId ? state.sessions[item.sessionId] : null;
@@ -179,7 +185,8 @@ function taskConversationView(state) {
   for (const { id } of task.sessions) for (const text of state.sessions[id]?.sent || []) {
     items.push({ kind: "sent", key: `sent:${text.id}`, sessionId: id, agent: names.get(id), text: text.text });
   }
-  const reads = task.sessions.map(({ id }) => state.sessions[id] ?? EMPTY_SESSION);
+  const reads = shown.map(({ id }) => state.sessions[id] ?? EMPTY_SESSION);
+  const unread = read => !read.loaded && !read.error;
   const continuation = own?.record?.continuation;
   const running = Boolean(own?.record ? own.record.running : selected?.running);
   const refused = !running && own?.loaded && continuation && !continuation.available;
@@ -189,11 +196,12 @@ function taskConversationView(state) {
     sessions: task.sessions, selected,
     unreadable: Boolean(selected && unsupported(own)),
     items,
-    loading: reads.some(read => !read.loaded && !read.error) && task.sessions.length > 0,
+    loading: reads.slice(0, task.sessions.length).some(unread), theme: task.theme ?? null,
     errors: [...new Set(reads.map(read => read.error).filter(Boolean))],
     details: [...new Set(reads.filter(read => read.loaded && !["ready", "unsupported"].includes(read.conversation?.availability))
       .map(read => read.conversation?.detail).filter(Boolean))],
-    hasOlder: reads.some(read => read.hasOlder), loadingOlder: reads.some(read => read.loadingOlder),
+    hasOlder: reads.some(read => read.hasOlder) || shown.length < task.sessions.length + (task.earlier?.length ?? 0),
+    loadingOlder: reads.some(read => read.loadingOlder) || reads.slice(task.sessions.length).some(unread),
     failure: task.failure ? { ...task.failure, retrying: state.retrying, error: state.retryError } : null,
     question: task.question ?? null,
     output: running ? { state: "live" } : own?.output ?? { state: "loading" },
@@ -238,8 +246,8 @@ export function createTaskConversation({ send, onRetry = () => "unavailable", on
   }
   // What the state still lacks is asked for here, one read at a time each. A
   // change that arrives during a read is read once more after it.
-  function followUp({ task, tab, selected, sessions }) {
-    for (const identity of task?.sessions || []) {
+  function followUp({ task, reached, tab, selected, sessions }) {
+    for (const identity of shownSessions({ task, reached })) {
       const session = sessions[identity.id] ?? EMPTY_SESSION;
       // The last output is large, so it is read when its terminal is looked at.
       const looked = (tab === "terminal" || unsupported(session)) && selected === identity.id;
@@ -268,16 +276,18 @@ export function createTaskConversation({ send, onRetry = () => "unavailable", on
     state.update(current => {
       if (!task) return EMPTY;
       const base = same ? current : EMPTY;
-      const shown = new Map((base.task?.sessions || []).map(session => [session.id, session]));
-      const sessions = Object.fromEntries(task.sessions.map(session => {
+      const shown = new Map(shownSessions(base).map(session => [session.id, session]));
+      // Who left keeps the place in the conversation when another agent starts.
+      const reached = Math.max(0, ...(task.earlier || []).map(({ id }, index) => shown.has(id) ? index + 1 : 0));
+      const sessions = Object.fromEntries(shownSessions({ task, reached }).map(session => {
         const own = base.sessions[session.id] ?? EMPTY_SESSION, before = shown.get(session.id);
         return [session.id, before && (before.running !== session.running || before.state !== session.state) ? { ...own, stale: true } : own];
       }));
       // A retry is over when the reason to retry changed.
       const retried = JSON.stringify(base.task?.failure ?? null) !== JSON.stringify(task.failure ?? null);
-      return { ...base, sessions, task: { ...task, sessions: task.sessions.map(session => kept(shown.get(session.id), session)),
+      return { ...base, sessions, reached, task: { ...task, sessions: task.sessions.map(session => kept(shown.get(session.id), session)),
         notes: (task.notes || []).map((note, index) => kept(base.task?.notes[index], note)) },
-        selected: shown.has(base.selected) && sessions[base.selected] ? base.selected : task.sessions[0]?.id ?? null,
+        selected: task.sessions.some(({ id }) => id === base.selected) ? base.selected : task.sessions[0]?.id ?? null,
         retrying: base.retrying && !retried, retryError: retried ? "" : base.retryError };
     });
   }
@@ -312,14 +322,19 @@ export function createTaskConversation({ send, onRetry = () => "unavailable", on
       if (!asked) change(sessionId, session => withSent(session, false, LOST));
     },
     loadOlder() {
-      const { task, sessions } = state.read();
+      const { task, reached, sessions } = state.read(), shown = shownSessions({ task, reached });
       let any = false;
-      for (const { id } of task?.sessions || []) {
+      for (const { id } of shown) {
         const session = sessions[id];
         if (!session?.hasOlder || session.loadingOlder || !session.history.length) continue;
         const asked = ask({ kind: "load_session_history", session_id: id, before: session.history[0].id }, { kind: "session_history", sessionId: id, older: true });
         if (asked) change(id, current => ({ ...current, loadingOlder: true }));
         any ||= asked;
+      }
+      // Nothing older is left of these, so the one who worked before follows.
+      if (!shown.some(({ id }) => sessions[id]?.hasOlder) && reached < (task?.earlier?.length ?? 0)) {
+        state.update(current => ({ ...current, reached: reached + 1 }));
+        any = true;
       }
       return any;
     },
@@ -343,7 +358,10 @@ export function createTaskConversation({ send, onRetry = () => "unavailable", on
       const sent = onRetry(task) !== "unavailable";
       state.update(current => ({ ...current, retrying: sent, retryError: sent ? "" : "Not connected to gwt. Try again when the connection is back." }));
     },
-    answer(index) { const { task } = state.read(); if (task?.question) onAnswer(task.question, index); },
+    // An option goes with its number, as the queue keeps it.
+    answer(_id, index) { const { question } = state.read().task ?? {}; if (question) onAnswer(question, `${index + 1}. ${question.options[index].value}`); },
+    answerText(_id, text) { const { question } = state.read().task ?? {}; if (question && text.trim()) onAnswer(question, text.trim()); },
+    defer() { const { question } = state.read().task ?? {}; if (question) onAnswer(question, null); },
   };
 
   // A receive only commits state; what follows from it is asked for above.

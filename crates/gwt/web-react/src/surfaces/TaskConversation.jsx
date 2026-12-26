@@ -6,6 +6,7 @@ import { TerminalHost } from "../hosts/TerminalHost.jsx";
 import { restoreScrollAnchor, scrollToEnd } from "../hosts/scroll.js";
 import { TaskMark } from "../components/TaskMark.jsx";
 import { SessionFacts } from "../components/SessionFacts.jsx";
+import { Answer } from "./NeedsYou.jsx";
 import { localTimeLabel, relativeTimeLabel } from "./time-labels.js";
 
 // One task's screen: the conversation with its agents opens first, what they
@@ -203,15 +204,22 @@ function Question({ question, actions }) {
   return (
     <section className="task-talk__question" data-question={question.id} aria-label="Waiting for your answer">
       <h2>Waiting for your answer</h2>
-      <p className="task-talk__plain">{question.text}</p>
-      <div className="task-talk__options">{(question.options || []).map((option, index) => (
-        <button type="button" key={index} className={`wizard-button${index === question.recommended ? " primary" : ""}`} data-option={index}
-          title={index === question.recommended ? "Recommended" : undefined} disabled={question.status === "sending"} onClick={() => actions.answer(index)}>{option}</button>
-      ))}
-        {actions.openDecisions ? <button type="button" className="text-button" data-action="open-decisions" onClick={actions.openDecisions}>{question.options?.length ? "See the details" : "Answer"}</button> : null}
-      </div>
-      {question.error ? <p className="task-talk__error" role="alert">{question.error}</p> : null}
+      <p className="task-talk__plain">{question.question}</p>
+      <Answer key={question.id} card={question} busy={question.busy} actions={actions} />
     </section>
+  );
+}
+
+// What matters of the agent at a glance; the rest is behind "Session".
+const SHOWN_FACTS = ["Level", "Kind", "Reasoning", "Model", "Context left"];
+function Glance({ view, actions }) {
+  const facts = SHOWN_FACTS.map(name => view.selected?.facts?.find(([label]) => label === name)).filter(Boolean);
+  if (!facts.length && !view.theme) return null;
+  return (
+    <p className="task-talk__glance">
+      {view.theme ? <button type="button" className="text-button" data-action="open-theme" title="Open this theme" onClick={() => actions.openTheme?.(view.theme.number)}>{view.theme.title}</button> : null}
+      {facts.map(([label, value]) => <span key={label} data-fact={label}>{label === "Context left" ? `${value} context left` : label === "Reasoning" ? `${value} reasoning` : value}</span>)}
+    </p>
   );
 }
 
@@ -305,7 +313,7 @@ export function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal,
       <header className="task-talk__head">
         {onBack ? <button type="button" className="text-button" data-action="back" onClick={onBack}>‹ Tasks</button> : null}
         <h1>{view.number && view.title !== `Issue #${view.number}` ? <span className="task-talk__number">#{view.number}</span> : null}{view.title}</h1>
-        {!view.several && selected?.stateLabel ? <Status session={selected} /> : null}
+        {view.sessions.length < 2 && selected?.stateLabel ? <Status session={selected} /> : null}
         {view.tabs.length ? <div className="task-talk__tabs" role="group" aria-label="View">{view.tabs.map(tab => (
           <button type="button" key={tab} data-view={tab} aria-pressed={view.tab === tab} onClick={() => actions.openTab(tab)}>{TABS[tab]}</button>))}</div> : null}
         {selected?.facts?.length ? <button type="button" className="text-button" data-action="facts" aria-expanded={facts} onClick={() => setFacts(!facts)}>Session</button> : null}
@@ -313,8 +321,9 @@ export function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal,
         {selected?.running && selected.windowId ? <button type="button" className="text-button" data-action="stop" aria-expanded={stopping === selected.id}
           onClick={() => setStopping(selected.id)}>Stop…</button> : null}
       </header>
+      <Glance view={view} actions={actions} />
       {selected?.running && stopping === selected.id ? <Stop key={selected.id} session={selected} number={view.number} actions={actions} onClose={() => setStopping(null)} /> : null}
-      {view.several ? <div className="task-talk__agents" role="group" aria-label="Agents on this task">{view.sessions.map(session => (
+      {view.sessions.length > 1 ? <div className="task-talk__agents" role="group" aria-label="Agents on this task">{view.sessions.map(session => (
         <button type="button" key={session.id} data-session={session.id} aria-pressed={session.id === selected.id} onClick={() => actions.select(session.id)}>
           <b>{session.name}</b>
           <Status session={session} /></button>))}</div> : null}

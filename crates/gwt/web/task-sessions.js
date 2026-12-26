@@ -1,4 +1,6 @@
 import { clockTime, issueRecord } from "./monitor-issues.js";
+import { cardOf } from "./needs-you.js";
+import { decisionItemFromQueue } from "./pm-chat.js";
 
 // One task as its screen needs it, from what the page already holds: the
 // windows and agents of the project, the roster's records and the issue's own
@@ -65,7 +67,7 @@ function openOf(sessionId, works, automatic) {
     ["Tries", automatic?.attempts > 1 && `${automatic.attempts} automatic tries`]].filter(([, value]) => value);
 }
 
-export function taskOf(number, { projectKey, title = "", catalog, activity, roster, telemetry, inbox, works = [], status }) {
+export function taskOf(number, { projectKey, title = "", catalog, activity, roster, telemetry, inbox, works = [], themeOf = () => null, status }) {
   const automatic = issueRecord(status, number);
   const windows = (catalog.appState.tabs || []).filter(tab => tab.project_key === projectKey);
   const launches = new Map(windows.flatMap(tab => tab.workspace?.launches || []).map(launch => [launch.window_id, launch]));
@@ -95,16 +97,15 @@ export function taskOf(number, { projectKey, title = "", catalog, activity, rost
   });
   let sessions = open.map(item => item.session).filter(Boolean);
   if (sessions.some(session => session.running)) sessions = sessions.filter(session => session.running);
+  // Everyone who worked on it before, the last one first.
+  let earlier = members.flatMap(member => (member.history || []).filter(record => record.issue_number === number).map(record => ({ member, record })))
+    .sort((left, right) => (Date.parse(right.record.started_at) || 0) - (Date.parse(left.record.started_at) || 0))
+    .map(({ member, record }) => ({ id: record.session_id, windowId: null, ...toolOf(record.provider, record.role === "review"), running: false, state: "stopped", stateLabel: "Stopped",
+      reason: "", launch: null, facts: factsOf({ record, member, sessionId: record.session_id, startedAt: record.started_at }) }))
+    .filter(({ id }, index, all) => all.findIndex(session => session.id === id) === index);
   // With nobody at work, the last one who was: its conversation can go on.
-  if (!sessions.length) {
-    const past = members.flatMap(member => (member.history || []).filter(record => record.issue_number === number).map(record => ({ member, record })))
-      .sort((left, right) => (Date.parse(right.record.started_at) || 0) - (Date.parse(left.record.started_at) || 0))[0];
-    if (past) {
-      const { member, record } = past;
-      sessions = [{ id: record.session_id, windowId: null, ...toolOf(record.provider, record.role === "review"), running: false, state: "stopped", stateLabel: "Stopped", reason: "", launch: null,
-        facts: factsOf({ record, member, sessionId: record.session_id, startedAt: record.started_at }) }];
-    }
-  }
+  if (!sessions.length) sessions = earlier.slice(0, 1);
+  earlier = earlier.filter(({ id }) => !sessions.some(session => session.id === id));
   const item = inbox?.[number], refused = open.find(entry => entry.launch?.failure);
   const failed = FAILED.has(item?.state) && item.issue?.state !== "closed";
   const failure = failed || refused ? {
@@ -113,15 +114,19 @@ export function taskOf(number, { projectKey, title = "", catalog, activity, rost
     // It waits outside the queue until it is put back.
     automatic: false, canRetry: failed,
   } : null;
-  return { key: `${projectKey}:${number}`, number, title: text(title) || text(item?.issue?.title) || `Issue #${number}`, sessions, failure, question: null, notes: [] };
+  return { key: `${projectKey}:${number}`, number, title: text(title) || text(item?.issue?.title) || `Issue #${number}`, sessions, earlier, failure,
+    theme: themeOf(number) ?? null,
+    question: null, notes: [] };
 }
 
 // What agents and the Project Manager put on record about this task, one line
 // each with its replies. Reports of ordinary progress stay out: the agents'
 // own words already say it.
 // The decision that waits for the person, in the words the queue has for it.
-export const questionFrom = item => ({ id: String(item.id), text: item.question || "Decision needed", options: item.options || [],
-  recommended: (item.options || []).indexOf(item.recommendation), status: null, error: null });
+export const questionFrom = queued => {
+  const item = decisionItemFromQueue(queued);
+  return { ...cardOf({ id: item.id, issue: null, item, status: null, error: null }), busy: false };
+};
 
 const NOTED = { decision: "decision", handoff: "handover", question: "question", blocked: "blocked", impact: "finding" };
 

@@ -52,12 +52,19 @@ async function openProject(page: Page, path = "") {
         const message = JSON.parse(raw);
         all.push(message);
         const reply = message.kind === "load_session_history" ? { kind: "session_history", history: {
-          record: { running: true, continuation: { available: false, keeps_conversation: true, unavailable: "running" } }, conversation } }
+          record: { running: true, continuation: { available: false, keeps_conversation: true, unavailable: "running" } },
+          conversation: message.session_id === "session-mika" ? conversation : { conversation_id: message.session_id, availability: "ready", older_messages: [], has_older: false, work: [],
+            messages: [{ id: "e1", role: "user", text: "Find out why the panel jumps.", timestamp: "2026-12-24T01:00:00Z" },
+              { id: "e2", role: "assistant", text: "Every run clears the panel, so its height changes.", timestamp: "2026-12-24T01:20:00Z" }] } } }
           : message.kind === "load_session_work" ? { kind: "session_work", work: { id: message.work_id, has_older: false,
             steps: [{ id: "s1", kind: "shell", tool: "Bash", title: "pnpm test", state: "done", output: "6 passed" }] } }
           : message.kind === "pane_send_input" ? { kind: "pane_send_result", ok: true }
+          : message.kind === "defer_decision" ? { kind: "decision_result", id: message.id, decision_id: message.decision_id, action: "defer", ok: true }
+          : message.kind === "agent_roster" ? { kind: "agent_roster", roster: { project_key: key, revision: 1, revision_decimal: "1", members: (window as any).__taskScreenMembers ?? [],
+            past_complete: true, past_contributors: [], error: null, by_session: { "session-mika": { model: "sonnet-5", provider: "Claude" } } } }
           : message.kind === "answer_decision" ? { kind: "decision_result", id: message.id, decision_id: message.decision_id, action: "answer", ok: true }
           : message.kind === "load_task_notes" ? { kind: "task_notes", issue_number: message.issue_number, ...(window as any).__taskScreenNotes ?? { entries: [] } } : null;
+        if (message.kind === "defer_decision") (window as any).__taskScreenNotes.question.deferred_seq = 1;
         if (message.kind === "answer_decision") delete (window as any).__taskScreenNotes.question;
         if (reply) this.emit({ ...reply, session_id: message.session_id, request_id: message.request_id });
       }
@@ -82,7 +89,8 @@ for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 
         (window as any).__taskScreenNotes = {
           entries: [post("n1", "decision", 3, "One tab for each command", "A second run of the same command reuses its tab."),
             post("n2", "handoff", 5, "The styles are ready", "The tab bar follows the side list. What is left: the keyboard.")],
-          question: { id: "d1", issue: 8231, question: "Should a finished command keep its tab?", options: ["Keep it until it is closed", "Close it after ten minutes"], recommendation: "Keep it until it is closed" },
+          question: { id: "d1", issue: 8231, question: "Should a finished command keep its tab?", detail_text: "A long session leaves many finished commands behind.",
+            option_effects: ["Nothing is lost, and the row of tabs grows.", "The row stays short. The output is still in the log."], impact: "Only the output panel", options: ["Keep it until it is closed", "Close it after ten minutes"], recommendation: "Keep it until it is closed" },
         };
       });
       const screen = await openProject(page);
@@ -97,10 +105,33 @@ for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 
       await photo(page, info, "task-screen-notes");
       await notes.first().getByRole("button").first().click();
       await expect(notes.first()).toContainText("reuses its tab");
+      await expect(question).toContainText("Nothing is lost, and the row of tabs grows.");
+      await question.getByRole("button", { name: "Details", exact: true }).click();
+      await expect(question).toContainText("Only the output panel");
+      await question.getByRole("button", { name: "Decide later", exact: true }).click();
+      await expect(question.locator(".need-pill")).toHaveText("Decide later");
       await question.getByRole("button", { name: "Keep it until it is closed" }).click();
       await expect(question).toHaveCount(0);
       expect((await sent(page)).filter(message => message.kind === "answer_decision")).toMatchObject([
         { id: APP_PROJECT_KEY, decision_id: "d1", answer: "1. Keep it until it is closed" }]);
+    });
+
+    test("goes on into the conversation of the agent who worked on it before", async ({ page }, info) => {
+      await page.addInitScript(() => {
+        (window as any).__taskScreenMembers = [{ agent_member_id: "m-one", agent_id: "codex", name: "Codex", created_at: "2026-12-20T00:00:00Z", history: [
+          { session_id: "session-before", issue_number: 8231, provider: "codex", role: "implementation", started_at: "2026-12-24T01:00:00Z" }] }];
+      });
+      const screen = await openProject(page);
+      await chooseInNavigation(page, '[data-side-task="t1"]');
+      const latest = screen.locator("[data-message=m2]"), earlier = screen.getByRole("button", { name: "Show earlier messages", exact: true });
+      await expect(latest).toBeVisible();
+      await earlier.click();
+      await expect(screen.locator("[data-message=e2]")).toContainText("Every run clears the panel");
+      await expect(screen.locator("[data-message]").first()).toContainText("Find out why the panel jumps.");
+      await expect(earlier).toHaveCount(0);
+      expect((await sent(page)).filter(message => message.kind === "load_session_history").map(message => message.session_id)).toEqual(["session-mika", "session-before"]);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+      await photo(page, info, "task-earlier-conversation");
     });
 
     test("opens on its conversation, and its terminal is the agent's own", async ({ page }, info) => {

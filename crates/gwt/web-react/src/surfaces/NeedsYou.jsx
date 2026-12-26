@@ -54,7 +54,9 @@ function Head({ row, mark, note, actions }) {
     : <div className="need-head">{inside}</div>;
 }
 
-function Card({ card, busy, inProject, actions }) {
+// What a question offers, wherever it stands: its options with what each of
+// them does, the person's own words, and what is known about it.
+export function Answer({ card, busy, onAsk, actions }) {
   const [open, setOpen] = useState(false);
   const [text, setText] = useState(null);
   const ownRef = useRef(null);
@@ -65,46 +67,50 @@ function Card({ card, busy, inProject, actions }) {
     if (text.trim() && !busy) actions.answerText(card.id, text);
   };
   return (
-    <article className="need-card" data-home-topic={card.id} data-decision-waiting="" aria-label={card.question}>
-      <Head row={card} mark={<TaskMark state="waiting" />} note={[card.kind, card.project].filter(Boolean).join(" · ")} actions={actions} />
-      <div className="need-card__body">
-        {card.deferred && !card.status ? <span className="need-pill">{COPY.deferred}</span> : null}
-        {card.lead ? <p className="need-card__lead">{card.lead}</p> : null}
-        {card.options.length ? <div className="need-options" data-explained={card.options.some(option => option.effect) || undefined}>
-          {card.options.map((option, index) => (
-            <button type="button" className="wizard-button" key={index} data-home-option={index} disabled={busy} aria-label={option.label}
-              aria-description={[option.recommended ? COPY.recommended : "", option.effect].filter(Boolean).join(". ") || undefined}
-              onClick={() => actions.answer(card.id, index)}>
-              <span>{option.label}{option.recommended ? <small>{COPY.recommended}</small> : null}</span>
-              {option.effect ? <small>{option.effect}</small> : null}
-            </button>
-          ))}
-        </div> : null}
-        {writing ? (
-          <form className="need-own" onSubmit={send}>
-            <textarea rows={2} autoFocus aria-label={COPY.ownLabel} value={text} readOnly={busy} onInput={event => setText(event.currentTarget.value)}
-              onKeyDown={event => {
-                if (event.nativeEvent?.isComposing || event.keyCode === 229) return;
-                if (event.key === "Escape") close();
-                else if (event.key === "Enter" && !event.shiftKey) send(event);
-              }} />
-            <button type="submit" className="wizard-button primary" disabled={busy || !text.trim()}>{COPY.send}</button>
-            <button type="button" className="text-button" onClick={close}>{COPY.cancel}</button>
-          </form>
-        ) : null}
-        <div className="need-actions">
-          {writing ? null : <button type="button" className="text-button" data-need-own ref={ownRef} disabled={busy} onClick={() => setText("")}>{COPY.own}</button>}
-          <button type="button" className="text-button" data-home-defer disabled={busy} onClick={() => actions.defer(card.id)}>{COPY.later}</button>
-          {card.facts.length ? <button type="button" className="text-button" data-need-details aria-expanded={open} onClick={() => setOpen(!open)}>{open ? COPY.close : COPY.details}</button> : null}
-          {inProject ? <button type="button" className="text-button" data-need-ask onClick={() => actions.askAbout(card.id)}>{COPY.ask}</button> : null}
-        </div>
-        {open ? <Facts facts={card.facts} /> : null}
-        {card.status ? <p className="gwt-home__status" role="status">{card.status}</p> : null}
-        {card.error ? <p className="gwt-home__status gwt-home__status--error" role="alert">{card.error}</p> : null}
+    <div className="need-card__body">
+      {card.deferred && !card.status ? <span className="need-pill">{COPY.deferred}</span> : null}
+      {card.lead ? <p className="need-card__lead">{card.lead}</p> : null}
+      {card.options.length ? <div className="need-options" data-explained={card.options.some(option => option.effect) || undefined}>
+        {card.options.map((option, index) => (
+          <button type="button" className="wizard-button" key={index} data-home-option={index} disabled={busy} aria-label={option.label}
+            aria-description={[option.recommended ? COPY.recommended : "", option.effect].filter(Boolean).join(". ") || undefined}
+            onClick={() => actions.answer(card.id, index)}>
+            <span>{option.label}{option.recommended ? <small>{COPY.recommended}</small> : null}</span>
+            {option.effect ? <small>{option.effect}</small> : null}
+          </button>
+        ))}
+      </div> : null}
+      {writing ? (
+        <form className="need-own" onSubmit={send}>
+          <textarea rows={2} autoFocus aria-label={COPY.ownLabel} value={text} readOnly={busy} onInput={event => setText(event.currentTarget.value)}
+            onKeyDown={event => {
+              if (event.nativeEvent?.isComposing || event.keyCode === 229) return;
+              if (event.key === "Escape") close();
+              else if (event.key === "Enter" && !event.shiftKey) send(event);
+            }} />
+          <button type="submit" className="wizard-button primary" disabled={busy || !text.trim()}>{COPY.send}</button>
+          <button type="button" className="text-button" onClick={close}>{COPY.cancel}</button>
+        </form>
+      ) : null}
+      <div className="need-actions">
+        {writing ? null : <button type="button" className="text-button" data-need-own ref={ownRef} disabled={busy} onClick={() => setText("")}>{COPY.own}</button>}
+        <button type="button" className="text-button" data-home-defer disabled={busy} onClick={() => actions.defer(card.id)}>{COPY.later}</button>
+        {card.facts.length ? <button type="button" className="text-button" data-need-details aria-expanded={open} onClick={() => setOpen(!open)}>{open ? COPY.close : COPY.details}</button> : null}
+        {onAsk ? <button type="button" className="text-button" data-need-ask onClick={onAsk}>{COPY.ask}</button> : null}
       </div>
-    </article>
+      {open ? <Facts facts={card.facts} /> : null}
+      {card.status ? <p className="gwt-home__status" role="status">{card.status}</p> : null}
+      {card.error ? <p className="gwt-home__status gwt-home__status--error" role="alert">{card.error}</p> : null}
+    </div>
   );
 }
+
+const Card = ({ card, busy, inProject, actions }) => (
+  <article className="need-card" data-home-topic={card.id} data-decision-waiting="" aria-label={card.question}>
+    <Head row={card} mark={<TaskMark state="waiting" />} note={[card.kind, card.project].filter(Boolean).join(" · ")} actions={actions} />
+    <Answer card={card} busy={busy} onAsk={inProject ? () => actions.askAbout(card.id) : null} actions={actions} />
+  </article>
+);
 
 function TakenBack({ row, actions }) {
   const [open, setOpen] = useState(false);

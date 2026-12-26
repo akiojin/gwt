@@ -336,11 +336,51 @@ test("stopping an agent asks once, and keeps its task out of the queue unless to
   page.close();
 });
 
-test("a pending question is answered in the conversation", () => {
+test("a pending question is answered in the conversation", async () => {
   const answers = [];
-  const page = screen(task([agent("a")], { question: { id: "q1", text: "Keep the old file?", options: ["Keep", "Remove"], recommended: 0 } }),
-    { onAnswer: (question, index) => answers.push([question.id, index]) });
-  page.click('[data-question] [data-option="1"]');
-  assert.deepEqual(answers, [["q1", 1]]);
+  const question = { id: "q1", question: "Keep the old file?", lead: "", deferred: false, facts: [{ label: "Impact", value: "The panel grows." }],
+    options: [{ value: "Keep", label: "Keep", effect: "Nothing changes.", recommended: true }, { value: "Remove", label: "Remove", effect: "", recommended: false }] };
+  const page = screen(task([agent("a")], { question }), { onAnswer: (asked, answer) => answers.push([asked.id, answer]) });
+  assert.match(page.text('[data-question] [data-home-option="0"]')[0], /Keep.*Recommended.*Nothing changes\./);
+  page.click('[data-question] [data-home-option="1"]');
+  page.click("[data-question] [data-home-defer]");
+  assert.deepEqual(answers, [["q1", "2. Remove"], ["q1", null]]);
+  page.click("[data-question] [data-need-details]");
+  await new Promise(resolve => setTimeout(resolve));
+  assert.match(page.text("[data-question] .need-facts")[0], /Impact.*The panel grows\./);
+  page.close();
+});
+
+test("the conversation goes on into the agents who worked on the task before, one at a time", () => {
+  const page = screen(task([agent("a")], { earlier: [agent("b", { running: false, windowId: null }), agent("c", { running: false, windowId: null })] }));
+  page.history("a", [words("a1", "assistant", "The third part.", 30)]);
+  assert.deepEqual(page.sent.map(message => message.session_id), ["a"], "nobody else is read before it is asked for");
+  const items = () => page.text("[data-item]").map(text => text.match(/The \w+ part/)[0]), older = '[data-action="older"]';
+  page.click(older);
+  assert.equal(page.last("load_session_history").session_id, "b");
+  assert.equal(page.container.querySelector(older).disabled, true);
+  page.history("b", [words("b1", "assistant", "The second part.", 20)], { running: false });
+  assert.deepEqual(items(), ["The second part", "The third part"]);
+  assert.equal(page.container.querySelector(".task-talk__agents"), null, "only who works on it now can be chosen");
+  // Another agent takes over: who was read stays where it was.
+  page.model.show(task([agent("d")], { earlier: [agent("a", { running: false, windowId: null }), agent("b", { running: false, windowId: null }), agent("c", { running: false, windowId: null })] }));
+  page.history("d", []);
+  assert.deepEqual(items(), ["The second part", "The third part"]);
+  page.click(older);
+  page.history("c", [words("c1", "assistant", "The first part.", 10)], { running: false });
+  assert.deepEqual(items(), ["The first part", "The second part", "The third part"]);
+  assert.equal(page.container.querySelector(older), null);
+  page.close();
+});
+
+test("the theme and what the agent runs on stand under the name of the task", () => {
+  const themes = [];
+  const page = screen(task([agent("a", { facts: [["Kind", "Design"], ["Level", "Level 2"], ["Context left", "61%"], ["Branch", "work/7"]] })], { theme: { number: 3, title: "Panels" } }),
+    { terminalActions: { openTheme: number => themes.push(number) } });
+  assert.deepEqual(page.text(".task-talk__glance > *"), ["Panels", "Level 2", "Design", "61% context left"]);
+  page.click('[data-action="open-theme"]');
+  assert.deepEqual(themes, [3]);
+  page.model.show(task([agent("a")]));
+  assert.equal(page.container.querySelector(".task-talk__glance"), null, "nothing measured takes no room");
   page.close();
 });
