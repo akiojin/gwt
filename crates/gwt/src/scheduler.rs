@@ -9790,7 +9790,6 @@ pub fn acknowledge_autonomous_handoff_user_prompt_submit_from_prefs(
                         && delivery.workspace_durable_window_id.as_deref()
                             == Some(target.window_id.as_str())
                     {
-                        monitor.pending_launch_deliveries.remove(delivery_index);
                         complete_launch = true;
                     }
                 }
@@ -9801,8 +9800,17 @@ pub fn acknowledge_autonomous_handoff_user_prompt_submit_from_prefs(
         } else if !launch_already_durable {
             return Ok(false);
         }
-        if complete_launch {
-            monitor.complete_active_launch_at(observed_target.issue_number, target.window_id, now);
+        // The delivery names the claim that authorized this launch. Confirm it
+        // the way the window does, so the launch keeps that claim.
+        if complete_launch
+            && !monitor.complete_active_launch_delivery_at(
+                observed_target.issue_number,
+                target.window_id,
+                target.delivery_id.as_deref(),
+                Some(now),
+            )
+        {
+            return Ok(false);
         }
         monitor.autonomous_handoffs[index].delivered_at = Some(now.to_string());
         monitor.autonomous_handoffs[index].delivery = AutonomousHandoffDeliveryState::Delivered {
@@ -23615,60 +23623,44 @@ impl SchedulerState {
         false
     }
 
+    /// Start the next queued Issue the way the running scheduler does: the
+    /// claim planner picks it, and the claim is then confirmed as if GitHub
+    /// had accepted it. Only tests call this; the scheduler plans claims and
+    /// lets its executor confirm them. Sharing the planner keeps the tests on
+    /// the conditions that decide a real launch.
     pub fn next_launch_request(&mut self, now: &str) -> Option<SchedulerLaunchRequest> {
-        let max_active = self.effective_max_active_agents();
-        if !self.gui_connected
-            || self.occupied_slot_count() >= max_active
-            || self.launch_admission_is_held_at(now)
-        {
-            return None;
-        }
-        self.reconcile_terminal_queue();
-        let pending_claims = self.pending_claim_issue_numbers();
-        let position = self.queue.iter().position(|issue| {
-            !self.has_monitor_pane_for_issue(*issue)
-                && !self.nominated_launch_holds_issue(*issue)
-                && !self.delivered_verification_launch_held(*issue)
-                && !self.spawn_admission_retry_held_at(*issue, now)
-                && (!(self.autonomous_mode && self.is_launch_window_timeout_retry(*issue))
-                    || (!pending_claims.contains(issue)
-                        && self.retry_ready_for_saved_profile(*issue, now)))
-                && !self.cancelled_claim_awaits_runtime(*issue)
-                && !self.open_pr_launch_held(*issue)
-                && self.launch_source_exclusion(*issue).is_none()
-                && self.scan_dependency_exclusion(*issue).is_none()
-                && self.agent_schedule_launch_exclusion(*issue).is_none()
-        })?;
-        let issue_number = *self.queue.get(position)?;
-        if !self.reserve_launch_attempt(issue_number, &uuid::Uuid::new_v4().to_string(), now) {
-            return None;
-        }
-        self.queue.remove(position)?;
-        if !self.active_launches.contains(&issue_number) {
-            self.active_launches.push(issue_number);
-        }
-        // #3223 follow-up: anchor the claim so a restored-but-never-acked
-        // launch can expire after claim_ttl_secs instead of leaking the slot.
-        self.launching_claimed_at
-            .insert(issue_number, now.to_string());
-        let linked_issue_kind = if let Some(item) = self
-            .inbox
-            .iter_mut()
-            .find(|item| item.issue.number == issue_number)
-        {
-            item.state = MonitorInboxState::Launching;
-            scheduler_linked_issue_kind(&item.issue)
-        } else {
-            LinkedIssueKind::Issue
-        };
-        Some(SchedulerLaunchRequest {
+        // One place more than the ones in use: a test takes one at a time.
+        let cap = self.occupied_slot_count() + self.slot_reserving_claim_count() + 1;
+        let effect = self
+            .plan_claims_for_test("launch-test/session", now, cap, |_| false)
+            .pop()?;
+        let SchedulerEffectPayload::AcquireClaim {
             issue_number,
-            branch_name: knowledge_launch_target_branch_name(linked_issue_kind, issue_number),
-            linked_issue_kind,
-            delivery_id: None,
-            launch_session_strategy: self.take_launch_session_strategy(issue_number),
-            reservation_id: None,
-        })
+            claim_id,
+            owner,
+            ..
+        } = effect.payload
+        else {
+            return None;
+        };
+        if !self.apply_confirmed_claim(issue_number, claim_id, owner, &effect.effect_id, now) {
+            return None;
+        }
+        self.launch_request_for(&format!("launch:{}", effect.effect_id))
+    }
+
+    fn launch_request_for(&self, delivery_id: &str) -> Option<SchedulerLaunchRequest> {
+        self.pending_launch_deliveries
+            .iter()
+            .find(|delivery| delivery.delivery_id == delivery_id)
+            .map(|delivery| SchedulerLaunchRequest {
+                issue_number: delivery.issue_number,
+                branch_name: delivery.branch_name.clone(),
+                linked_issue_kind: delivery.linked_issue_kind,
+                delivery_id: Some(delivery.delivery_id.clone()),
+                launch_session_strategy: delivery.launch_session_strategy,
+                reservation_id: None,
+            })
     }
 
     pub fn claim_next_launch_requests<C: IssueClient>(
@@ -24203,138 +24195,118 @@ impl SchedulerState {
         active_cap: usize,
         completed_probe: impl Fn(u64) -> bool,
     ) -> Vec<SchedulerLaunchRequest> {
-        // Issue #3683: expired claim blocks re-enter the queue before slots
-        // are consumed, so a lapsed claim can never starve its issue.
-        self.requeue_expired_claim_blocks(now);
         let mut launches = Vec::new();
-        let max_active = self.effective_max_active_agents().min(active_cap);
-        if max_active == 0 || self.launch_admission_is_held_at(now) {
-            return launches;
-        }
-        for number in self.dependency_probe_candidates(active_cap) {
-            self.record_dependency_completion(number, Some(completed_probe(number)));
-        }
-        while self.config.enabled && self.gui_connected && self.occupied_slot_count() < max_active {
-            let Some(issue_number) = self.queue.iter().copied().find(|issue_number| {
-                self.terminal_queue_contains(*issue_number)
-                    && !self.delivered_verification_launch_held(*issue_number)
-                    && !self.cancelled_claim_awaits_runtime(*issue_number)
-                    && !self.has_monitor_pane_for_issue(*issue_number)
-                    && !self.nominated_launch_holds_issue(*issue_number)
-                    && !self.open_pr_launch_held(*issue_number)
-                    && self.launch_source_exclusion(*issue_number).is_none()
-                    && self.scan_dependency_exclusion(*issue_number).is_none()
-                    && self
-                        .agent_schedule_launch_exclusion(*issue_number)
-                        .is_none()
-                    && self.retry_ready_for_saved_profile(*issue_number, now)
-            }) else {
-                break;
-            };
-            let Some(issue) = self.inbox_item(issue_number).map(|item| item.issue.clone()) else {
-                self.queue.retain(|queued| *queued != issue_number);
-                continue;
-            };
-            if completed_probe(issue.number) && self.record_linked_pr_completion(issue.number) {
-                tracing::info!(
-                    issue = issue.number,
-                    "Issues: completion probe found current-generation evidence"
-                );
-                continue;
+        loop {
+            let effects = self.plan_claims_for_test(owner, now, active_cap, &completed_probe);
+            if effects.is_empty() {
+                return launches;
             }
-            // Issue #4544 AC-2: evaluated here, above `acquire_claim`, because
-            // everything the AC forbids starts below this line — the GitHub
-            // claim comment, the launch request the GUI would materialize, the
-            // active slot `apply_confirmed_claim` takes, the daemon's launch
-            // state, and the agent window. Blocking above all of them means a
-            // launch that could not run unattended leaves nothing to clean up.
-            if let Some(record) = self.permission_readiness_block_for_launch(issue.number, now) {
-                tracing::warn!(
-                    issue = issue.number,
-                    gate_id = %record.gate_id,
-                    provider = %record.provider,
-                    "Issues: permission readiness blocked this launch before claiming it"
-                );
-                self.record_permission_readiness_block(issue, &record);
-                continue;
-            }
-            let kind = scheduler_linked_issue_kind(&issue);
-            let branch_name = knowledge_launch_target_branch_name(kind, issue.number);
-            let claim = ClaimComment {
-                comment_id: None,
-                claim_id: format!("gwt-auto-improve:{owner}:{}:{now}", issue.number),
-                owner: owner.to_string(),
-                issue_number: issue.number,
-                status: ClaimStatus::Active,
-                heartbeat_at: now.to_string(),
-                expires_at: expiry_from_now_lexical(now, self.config.claim_ttl_secs),
-                launched_work_id: Some(branch_name),
-            };
-
-            let attempted_claim_id = claim.claim_id.clone();
-            match acquire_claim(client, IssueNumber(issue.number), claim, now) {
-                Ok(ClaimAcquireOutcome::Acquired(claim)) => {
-                    let claim_id = claim.claim_id.clone();
-                    let synchronous_effect_id = format!("synchronous-claim:{claim_id}");
-                    let delivery_id = format!("launch:{synchronous_effect_id}");
-                    if self.apply_confirmed_claim(
-                        issue.number,
-                        claim_id,
-                        owner,
-                        &synchronous_effect_id,
-                        now,
-                    ) {
-                        self.record_claim_update_success(&claim, now);
-                        if let Some(request) = self
-                            .pending_launch_deliveries
-                            .iter()
-                            .find(|delivery| {
-                                delivery.issue_number == issue.number
-                                    && delivery.delivery_id == delivery_id
-                            })
-                            .map(|delivery| SchedulerLaunchRequest {
-                                issue_number: delivery.issue_number,
-                                branch_name: delivery.branch_name.clone(),
-                                linked_issue_kind: delivery.linked_issue_kind,
-                                delivery_id: Some(delivery.delivery_id.clone()),
-                                launch_session_strategy: delivery.launch_session_strategy,
-                                reservation_id: None,
-                            })
-                        {
-                            launches.push(request);
+            for effect in effects {
+                let SchedulerEffectPayload::AcquireClaim {
+                    issue_number,
+                    claim_id,
+                    owner,
+                    heartbeat_at,
+                    expires_at,
+                    launched_work_id,
+                    ..
+                } = effect.payload
+                else {
+                    continue;
+                };
+                let Some(issue) = self.inbox_item(issue_number).map(|item| item.issue.clone())
+                else {
+                    continue;
+                };
+                let claim = ClaimComment {
+                    comment_id: None,
+                    claim_id,
+                    owner: owner.clone(),
+                    issue_number,
+                    status: ClaimStatus::Active,
+                    heartbeat_at,
+                    expires_at,
+                    launched_work_id,
+                };
+                let attempted_claim_id = claim.claim_id.clone();
+                match acquire_claim(client, IssueNumber(issue_number), claim, now) {
+                    Ok(ClaimAcquireOutcome::Acquired(claim)) => {
+                        if self.apply_confirmed_claim(
+                            issue_number,
+                            claim.claim_id.clone(),
+                            owner,
+                            &effect.effect_id,
+                            now,
+                        ) {
+                            self.record_claim_update_success(&claim, now);
+                            launches.extend(
+                                self.launch_request_for(&format!("launch:{}", effect.effect_id)),
+                            );
                         }
                     }
-                }
-                Ok(ClaimAcquireOutcome::Blocked(claim)) => {
-                    self.record_blocked_by_claim(
-                        issue,
-                        claim.owner,
-                        claim.expires_at,
-                        Some(claim.claim_id.as_str()),
-                    );
-                }
-                Ok(ClaimAcquireOutcome::Lost { winning_claim, .. }) => {
-                    self.record_blocked_by_claim(
-                        issue,
-                        winning_claim.owner,
-                        winning_claim.expires_at,
-                        Some(winning_claim.claim_id.as_str()),
-                    );
-                }
-                Err(error) => {
-                    self.record_claim_update_failure(
-                        issue.number,
-                        &attempted_claim_id,
-                        owner,
-                        format!("claim acquisition failed: {error}"),
-                        now,
-                    );
-                    self.last_error = Some(format!("issue #{}: {error}", issue.number));
-                    break;
+                    Ok(ClaimAcquireOutcome::Blocked(claim)) => {
+                        self.record_blocked_by_claim(
+                            issue,
+                            claim.owner,
+                            claim.expires_at,
+                            Some(claim.claim_id.as_str()),
+                        );
+                    }
+                    Ok(ClaimAcquireOutcome::Lost { winning_claim, .. }) => {
+                        self.record_blocked_by_claim(
+                            issue,
+                            winning_claim.owner,
+                            winning_claim.expires_at,
+                            Some(winning_claim.claim_id.as_str()),
+                        );
+                    }
+                    Err(error) => {
+                        self.record_claim_update_failure(
+                            issue.number,
+                            &attempted_claim_id,
+                            &owner,
+                            format!("claim acquisition failed: {error}"),
+                            now,
+                        );
+                        self.last_error = Some(format!("issue #{}: {error}", issue.number));
+                        return launches;
+                    }
                 }
             }
         }
-        launches
+    }
+
+    /// Plan claims with the production planner and hand back the ones a
+    /// scheduler would send to GitHub now. Claims the Project policy withholds
+    /// stay in the journal, as they do for the executor.
+    fn plan_claims_for_test(
+        &mut self,
+        owner: &str,
+        now: &str,
+        active_cap: usize,
+        completed_probe: impl Fn(u64) -> bool,
+    ) -> Vec<PendingSchedulerEffect> {
+        let known: BTreeSet<String> = self
+            .pending_effects
+            .iter()
+            .map(|effect| effect.effect_id.clone())
+            .collect();
+        self.prepare_claim_effects_with_probe(owner, now, active_cap, completed_probe);
+        let mut planned = Vec::new();
+        for effect in std::mem::take(&mut self.pending_effects) {
+            let sent = !known.contains(&effect.effect_id)
+                && matches!(
+                    effect.payload,
+                    SchedulerEffectPayload::AcquireClaim { issue_number, .. }
+                        if !self.claim_is_withheld(issue_number)
+                );
+            if sent {
+                planned.push(effect);
+            } else {
+                self.pending_effects.push(effect);
+            }
+        }
+        planned
     }
 
     pub fn take_pending_launch_requests(&mut self) -> Vec<SchedulerLaunchRequest> {
@@ -25538,30 +25510,62 @@ impl SchedulerState {
         true
     }
 
+    /// Report a launch as running. Only tests call this; see
+    /// [`Self::complete_active_launch_at`].
     pub fn complete_active_launch(&mut self, issue_number: u64, window_id: impl Into<String>) {
-        self.complete_active_launch_with_claim(issue_number, window_id.into(), None, None, None);
+        self.confirm_launch_for_test(issue_number, window_id.into(), None);
     }
 
-    /// Issue #4328: acknowledge a launch against the caller's clock.
+    /// Issue #4328: [`Self::complete_active_launch`] against the caller's clock.
     ///
     /// The ACK's instant is the boundary every canvas observation is ordered
     /// against (`window_observation_covers_launch`), so it has to come
-    /// from the same clock the observations do. A caller that already carries
-    /// the scan's `now` passes it here; the process clock is only the fallback
-    /// for the paths that carry no timestamp at all.
+    /// from the same clock the observations do. The process clock is only the
+    /// fallback for the paths that carry no timestamp at all.
     pub fn complete_active_launch_at(
         &mut self,
         issue_number: u64,
         window_id: impl Into<String>,
         confirmed_at: &str,
     ) {
-        self.complete_active_launch_with_claim(
-            issue_number,
-            window_id.into(),
-            None,
-            None,
-            Some(confirmed_at),
-        );
+        self.confirm_launch_for_test(issue_number, window_id.into(), Some(confirmed_at));
+    }
+
+    /// A launch the claim planner started has a delivery, and its window
+    /// confirms it step by step, as the GUI does. A launch a test set up
+    /// without one is only bound to its window.
+    fn confirm_launch_for_test(
+        &mut self,
+        issue_number: u64,
+        window: String,
+        confirmed_at: Option<&str>,
+    ) {
+        const MATERIALIZER: &str = "launch-test";
+        let delivered =
+            self.pending_launch_delivery_id(issue_number)
+                .is_some_and(|id| {
+                    self.claim_launch_delivery(issue_number, &id, MATERIALIZER, 1, &window, |_| {
+                        false
+                    }) && self.mark_launch_delivery_materialized(
+                        issue_number,
+                        &id,
+                        MATERIALIZER,
+                        &window,
+                    ) && self.mark_launch_delivery_workspace_durable(
+                        issue_number,
+                        &id,
+                        MATERIALIZER,
+                        &window,
+                    ) && self.complete_active_launch_delivery_at(
+                        issue_number,
+                        window.clone(),
+                        Some(&id),
+                        confirmed_at,
+                    )
+                });
+        if !delivered {
+            self.complete_active_launch_with_claim(issue_number, window, None, None, confirmed_at);
+        }
     }
 
     fn invalidate_idle_launch_observation(&mut self, issue_number: u64, window_id: &str) {
@@ -34366,9 +34370,16 @@ mod tests {
             max_active_agents_mode: SchedulerMaxActiveMode::Manual,
             // exactly what run_monitor_launch_now writes for issue 7
             priority_order: vec![7],
+            enabled: true,
             ..SchedulerPrefs::default()
         };
-        let mut monitor = test_monitor_with_prefs(SchedulerConfig::default(), prefs);
+        let mut monitor = test_monitor_with_prefs(
+            SchedulerConfig {
+                enabled: true,
+                ..SchedulerConfig::default()
+            },
+            prefs,
+        );
         monitor.set_gui_connected(true);
         scan_queued_candidates(
             &mut monitor,
@@ -34419,7 +34430,10 @@ mod tests {
         // to the next handler / the launch ACK's rescan, which re-claimed the
         // same issue (same-owner renewal) and spawned a DUPLICATE agent window
         // (observed live: Max 5 ⇒ 10 windows).
-        let mut monitor = test_monitor(SchedulerConfig::default());
+        let mut monitor = test_monitor(SchedulerConfig {
+            enabled: true,
+            ..SchedulerConfig::default()
+        });
         scan_queued_candidates(&mut monitor, &[issue(42)], "2026-07-02T00:00:00Z");
         monitor.set_gui_connected(true);
         let request = monitor
@@ -34429,7 +34443,13 @@ mod tests {
         assert_eq!(monitor.active_count(), 1, "claim holds an active slot");
 
         // Reload from prefs (what every GUI handler does).
-        let mut restored = test_monitor_with_prefs(SchedulerConfig::default(), monitor.prefs());
+        let mut restored = test_monitor_with_prefs(
+            SchedulerConfig {
+                enabled: true,
+                ..SchedulerConfig::default()
+            },
+            monitor.prefs(),
+        );
         restored.set_gui_connected(true);
         assert_eq!(
             restored.active_count(),
@@ -34737,7 +34757,10 @@ mod tests {
 
     #[test]
     fn issue_5140_compatibility_launching_rows_use_the_windowless_deadline() {
-        let mut monitor = test_monitor(SchedulerConfig::default());
+        let mut monitor = test_monitor(SchedulerConfig {
+            enabled: true,
+            ..SchedulerConfig::default()
+        });
         scan_queued_candidates(&mut monitor, &[issue(42)], "2026-07-02T00:00:00Z");
         monitor.set_gui_connected(true);
         assert!(monitor
@@ -34747,7 +34770,8 @@ mod tests {
 
         for anchor in [Some("2026-07-02T00:00:00Z"), None] {
             let mut prefs = monitor.prefs();
-            assert!(prefs.pending_launch_deliveries.is_empty());
+            // An earlier version saved such a row without its delivery.
+            prefs.pending_launch_deliveries.clear();
             prefs.launching_issues[0].claimed_at = anchor.map(str::to_string);
             let mut restored = test_monitor_with_prefs(SchedulerConfig::default(), prefs);
             restored.record_candidate(issue(42));
@@ -35507,7 +35531,10 @@ mod tests {
     #[test]
     fn stale_unbound_launch_with_a_live_pane_binds_the_pane_instead_of_requeueing() {
         // The anchor-only shape (no durable delivery).
-        let mut monitor = test_monitor(SchedulerConfig::default());
+        let mut monitor = test_monitor(SchedulerConfig {
+            enabled: true,
+            ..SchedulerConfig::default()
+        });
         scan_queued_candidates(&mut monitor, &[issue(42)], "2026-07-02T00:00:00Z");
         monitor.set_gui_connected(true);
         assert!(monitor
@@ -35623,7 +35650,10 @@ mod tests {
             ),
         ];
         for (label, windows, observed_at) in cases {
-            let mut monitor = test_monitor(SchedulerConfig::default());
+            let mut monitor = test_monitor(SchedulerConfig {
+                enabled: true,
+                ..SchedulerConfig::default()
+            });
             scan_queued_candidates(&mut monitor, &[issue(42)], "2026-07-02T00:00:00Z");
             monitor.set_gui_connected(true);
             assert!(monitor
@@ -35644,6 +35674,7 @@ mod tests {
     #[test]
     fn an_hour_of_scans_without_launch_acks_keeps_one_pane_per_active_issue() {
         let mut monitor = test_monitor(SchedulerConfig {
+            enabled: true,
             max_active: 2,
             ..SchedulerConfig::default()
         });
@@ -44708,6 +44739,7 @@ mod tests {
     #[test]
     fn issue_8526_spent_attempts_park_and_a_requeue_starts_a_fresh_budget() {
         let mut monitor = launched_monitor(42, "tab-1::agent-1");
+        monitor.config.enabled = true;
         monitor.set_autonomous_mode(true);
         monitor.autonomous_tuning.max_attempts = 2;
         assert_eq!(
@@ -45929,7 +45961,7 @@ mod tests {
     /// Issue #3757: skipping a backoff-held head entry means queue cleanup must
     /// remove the selected candidate, not blindly discard the queue head.
     #[test]
-    fn synchronous_claim_cleanup_preserves_backoff_held_queue_head() {
+    fn a_queued_issue_without_a_row_leaves_the_backoff_held_head_in_place() {
         use gwt_github::{FakeIssueClient, IssueNumber, IssueSnapshot, IssueState, UpdatedAt};
         let github_issue = |number| IssueSnapshot {
             author_login: None,
@@ -45966,7 +45998,8 @@ mod tests {
         assert!(monitor
             .claim_next_launch_requests(&client, "host-a/session-a", "2026-08-26T00:00:30Z")
             .is_empty());
-        assert_eq!(monitor.queued_issue_numbers(), vec![42]);
+        assert_eq!(monitor.queued_issue_numbers(), vec![42, 43]);
+        assert!(client.comments(IssueNumber(43)).is_empty());
     }
 
     #[test]
@@ -49547,12 +49580,21 @@ mod tests {
             assert!(client.comments(IssueNumber(43)).is_empty());
             assert_eq!(monitor.queue.iter().copied().collect::<Vec<_>>(), [43]);
             assert_eq!(monitor.active_count(), 1);
-            let observed = (
-                scan,
-                launches,
-                client.call_log(),
-                client.comments(IssueNumber(42)),
-            );
+            // Every claim has an id of its own; the rest must be the same.
+            let delivery_id = launches[0].delivery_id.clone().expect("delivery id");
+            let id = delivery_id
+                .strip_prefix("launch:claim:42:")
+                .expect("planned claim");
+            let observed = format!(
+                "{:?}",
+                (
+                    scan,
+                    &launches,
+                    client.call_log(),
+                    client.comments(IssueNumber(42)),
+                )
+            )
+            .replace(id, "id");
             if let Some(expected) = &baseline {
                 assert_eq!(
                     &observed, expected,
@@ -50741,11 +50783,6 @@ mod tests {
 
     #[test]
     fn deduped_confirmed_claim_returns_its_exact_delivery_not_the_queue_tail() {
-        use gwt_github::{
-            issue_auto_claim::render_claim_comment, CommentId, CommentSnapshot, FakeIssueClient,
-            IssueSnapshot, IssueState, UpdatedAt,
-        };
-
         let owner = "host/session";
         let now = "2026-07-28T00:00:00Z";
         let claim_id = format!("gwt-auto-improve:{owner}:42:{now}");
@@ -50776,41 +50813,14 @@ mod tests {
         monitor.set_inbox_state(42, MonitorInboxState::Queued);
         monitor.queue.push_front(42);
 
-        let client = FakeIssueClient::new();
-        let claim = ClaimComment {
-            comment_id: Some(CommentId(9)),
-            claim_id,
-            owner: owner.to_string(),
-            issue_number: 42,
-            status: ClaimStatus::Active,
-            heartbeat_at: now.to_string(),
-            expires_at: "2026-07-28T00:30:00Z".to_string(),
-            launched_work_id: Some("work/issue-42".to_string()),
-        };
-        client.seed(IssueSnapshot {
-            author_login: None,
-            number: IssueNumber(42),
-            title: "Issue 42".to_string(),
-            body: String::new(),
-            labels: Vec::new(),
-            state: IssueState::Open,
-            updated_at: UpdatedAt::new("t1"),
-            comments: vec![CommentSnapshot {
-                id: CommentId(9),
-                body: render_claim_comment(&claim),
-                updated_at: UpdatedAt::new("t1"),
-                origin: None,
-            }],
-        });
+        // GitHub answers the same claim again, after another one was confirmed.
+        assert!(monitor.apply_confirmed_claim(42, claim_id, owner, &synchronous_effect_id, now));
 
-        let requests = monitor.claim_next_launch_requests_with_active_cap(&client, owner, now, 2);
-
-        assert_eq!(requests.len(), 1);
-        assert_eq!(requests[0].issue_number, 42);
-        assert_eq!(
-            requests[0].delivery_id.as_deref(),
-            Some(expected_delivery_id.as_str())
-        );
+        let request = monitor
+            .launch_request_for(&expected_delivery_id)
+            .expect("the delivery of this claim");
+        assert_eq!(request.issue_number, 42);
+        assert_eq!(monitor.pending_launch_deliveries.len(), 2);
     }
 
     #[test]
@@ -54683,6 +54693,7 @@ mod tests {
     fn issue_5066_stuck_recovery_rebinds_a_restored_live_pane_without_relaunching() {
         for status in [WindowState::Running, WindowState::Idle] {
             let mut original = stuck_monitor(42, "2026-06-29T00:00:00Z");
+            original.config.enabled = true;
             original.launched_windows.remove(&42);
             let mut monitor = test_monitor_with_prefs(SchedulerConfig::default(), original.prefs());
             monitor.record_candidate(issue(42));
@@ -54735,6 +54746,7 @@ mod tests {
     fn issue_5066_stuck_recovery_preserves_live_runtime_without_a_canvas_snapshot() {
         let now = "2026-06-29T04:00:00Z";
         let mut original = stuck_monitor(42, "2026-06-29T00:00:00Z");
+        original.config.enabled = true;
         original.launched_windows.remove(&42);
         original
             .launching_claimed_at
@@ -61024,6 +61036,7 @@ mod tests {
             reader.record_merged(42);
             let mut writer = reader.clone();
             writer.set_gui_connected(true);
+            writer.config.enabled = true;
             assert!(writer.next_launch_request("2026-06-27T00:00:00Z").is_some());
             if !unacked {
                 writer.complete_active_launch_at(42, "tab-1::agent-2", "2026-06-27T00:00:05Z");
@@ -65224,7 +65237,10 @@ mod tests {
     /// launch started settles that launch.
     #[test]
     fn issue_4852_a_merge_older_than_the_launch_never_settles_it() {
-        let mut monitor = test_monitor(SchedulerConfig::default());
+        let mut monitor = test_monitor(SchedulerConfig {
+            enabled: true,
+            ..SchedulerConfig::default()
+        });
         scan_queued_candidates(&mut monitor, &[issue(4740)], "2026-10-01T10:00:00Z");
         monitor.set_gui_connected(true);
         assert!(monitor
@@ -65298,6 +65314,7 @@ mod tests {
             "2026-10-01T09:00:00Z",
         );
         let mut monitor = test_monitor(SchedulerConfig {
+            enabled: true,
             max_active: 1,
             ..SchedulerConfig::default()
         });
@@ -65554,7 +65571,10 @@ mod tests {
             ),
         ];
         for (label, snapshot, retained_panes) in cases {
-            let mut monitor = test_monitor(SchedulerConfig::default());
+            let mut monitor = test_monitor(SchedulerConfig {
+                enabled: true,
+                ..SchedulerConfig::default()
+            });
             scan_queued_candidates(&mut monitor, &[issue(4740)], "2026-10-01T10:00:00Z");
             monitor.set_gui_connected(true);
             assert!(monitor

@@ -43,6 +43,7 @@ fn autonomous_monitor() -> SchedulerState {
     test_monitor_with_prefs(
         SchedulerConfig::default(),
         SchedulerPrefs {
+            enabled: true,
             autonomous_mode: true,
             ..SchedulerPrefs::default()
         },
@@ -557,6 +558,93 @@ fn early_receipt_does_not_complete_an_undurable_launch() {
         materializer.launched_window_issue("tab-1::agent-answer"),
         Some(42)
     );
+}
+
+/// The receipt can come before the window reports itself, once the window and
+/// its workspace are durable. The launch it completes still names its claim.
+#[test]
+fn a_receipt_that_completes_the_launch_keeps_its_claim() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let prefs_path = dir.path().join("issue-monitor.json");
+    let mut monitor = autonomous_monitor();
+    monitor.set_max_active_agents(1);
+    let issue = auto_issue(42);
+    launch_autonomous(&mut monitor, &issue);
+    monitor.absorb_autonomous_handoffs(vec![handoff(42, "session-abc")]);
+    monitor.apply_pending_autonomous_handoffs(NOW);
+    monitor.answer_autonomous_handoff("handoff-42", "Yes", "2026-08-06T06:00:00Z");
+    monitor.resume_answered_autonomous_handoffs("2026-08-06T06:00:01Z");
+    assert!(monitor.apply_confirmed_claim(
+        42,
+        "claim-42",
+        "host/session",
+        "answer-effect-42",
+        "2026-08-06T06:00:02Z",
+    ));
+    let delivery_id = monitor
+        .pending_launch_delivery_id(42)
+        .expect("pending launch delivery");
+    assert!(monitor.claim_launch_delivery(
+        42,
+        &delivery_id,
+        "test-materializer",
+        std::process::id(),
+        "tab-1::agent-answer",
+        gwt::process::is_host_process_alive,
+    ));
+    assert!(monitor.mark_launch_delivery_materialized(
+        42,
+        &delivery_id,
+        "test-materializer",
+        "tab-1::agent-answer",
+    ));
+    assert!(monitor.mark_launch_delivery_workspace_durable(
+        42,
+        &delivery_id,
+        "test-materializer",
+        "tab-1::agent-answer",
+    ));
+    gwt::save_scheduler_prefs(&prefs_path, &monitor.prefs()).expect("persist launch");
+    let prepared = match gwt::prepare_autonomous_handoff_delivery_from_prefs(
+        &prefs_path,
+        42,
+        "2026-08-06T06:00:03Z",
+    )
+    .expect("prepare")
+    .expect("ready")
+    {
+        AutonomousHandoffDeliveryPreparation::Ready(prepared) => prepared,
+        other => panic!("expected Ready, got {other:?}"),
+    };
+    let (mut target, receipt) = answer_delivery_identities(42);
+    target.delivery_id = Some(delivery_id.clone());
+    assert!(gwt::bind_autonomous_handoff_delivery_target_from_prefs(
+        &prefs_path,
+        &prepared.handoff_id,
+        &prepared.session_id,
+        prepared.attempt,
+        &target,
+    )
+    .expect("bind exact pending target"));
+
+    assert!(
+        gwt::acknowledge_autonomous_handoff_user_prompt_submit_from_prefs(
+            &prefs_path,
+            "session-abc",
+            &receipt,
+            &prepared.prompt,
+            "2026-08-06T06:00:04Z",
+        )
+        .expect("accept early receipt")
+    );
+    let prefs = gwt::load_scheduler_prefs(&prefs_path).expect("load receipt state");
+    assert!(prefs.pending_launch_deliveries.is_empty());
+    let running = test_monitor_with_prefs(SchedulerConfig::default(), prefs);
+    assert_eq!(
+        running.launched_window_issue("tab-1::agent-answer"),
+        Some(42)
+    );
+    assert_eq!(running.live_claim_id(42).as_deref(), Some("claim-42"));
 }
 
 /// Stop/disable revokes launch ownership. A delayed provider receipt may mark
