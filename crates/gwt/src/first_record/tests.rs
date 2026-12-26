@@ -163,6 +163,75 @@ fn the_first_record_holds_the_files_and_no_secret() {
     assert_eq!(said(&folder, &["rev-list", "--count", "HEAD"]), "1");
 }
 
+// workspace-initialization FR-073 and AC-059.
+#[test]
+fn secrets_are_found_by_name_and_anywhere_in_a_text() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("notes");
+    let key = format!("sk-{}", "a1B2".repeat(8));
+    let secret = [
+        ".envrc",
+        ".ssh/config",
+        "infra/prod.tfstate",
+        "config/master.key",
+        "Passwords.txt",
+        "wp-config.php",
+    ];
+    for path in secret {
+        put(&folder, path, "x");
+    }
+    put(&folder, ".npmrc", "//registry.example/:_authToken=abc-1");
+    put(
+        &folder,
+        "late.log",
+        &format!("{}{key}", "line\n".repeat(400_000)),
+    );
+    let wide: Vec<u8> = format!("\u{feff}{key}")
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    fs::write(folder.join("wide.ps1"), wide).unwrap();
+    let ordinary = [
+        ("web/.npmrc", "_authToken=${NPM_TOKEN}\nengine-strict=true"),
+        ("src/password.py", "def ask(): ..."),
+        ("prod.tfvars.example", "region = 1"),
+        ("secrets.md.example", "x"),
+    ];
+    for (path, text) in ordinary {
+        put(&folder, path, text);
+    }
+    let (probe, _) = computer(Err("not asked"), None);
+    let found = look(&folder, probe.as_ref());
+    let mut left: Vec<_> = found.left_out.iter().map(|left| &*left.path).collect();
+    left.sort_unstable();
+    let mut expected = [&secret[..], &[".npmrc", "late.log", "wide.ps1"]].concat();
+    expected.sort_unstable();
+    assert_eq!(left, expected);
+    assert!(found
+        .left_out
+        .iter()
+        .all(|left| left.why == LeftOutReason::Secret));
+    assert_eq!(found.files, ordinary.len());
+}
+
+// workspace-initialization FR-072: what comes in after the look stays out.
+#[test]
+fn a_file_that_comes_in_meanwhile_is_not_recorded() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = notes(root.path());
+    let (real, _) = computer(Err(""), None);
+    let place = folder.clone();
+    let probe: Arc<Probe> = Arc::new(move |program: &str, args: &[&str]| {
+        if args.contains(&"add") {
+            fs::write(place.join("late.txt"), "late")?;
+        }
+        real(program, args)
+    });
+    let refused = start(&folder, None, probe.as_ref()).unwrap_err();
+    assert!(refused.contains("late.txt"), "{refused}");
+    assert!(!folder.join(".git").exists());
+}
+
 // workspace-initialization FR-072 and AC-060.
 #[test]
 fn a_folder_goes_to_a_private_repository_only() {
@@ -192,7 +261,7 @@ fn a_folder_goes_to_a_private_repository_only() {
     start(&folder, Some("notes"), probe.as_ref()).unwrap();
     assert_eq!(
         *asked.lock().unwrap(),
-        ["api --method POST user/repos -f name=notes -F private=true"]
+        ["api --hostname github.com --method POST user/repos -f name=notes -F private=true"]
     );
     let branch = said(&folder, &["symbolic-ref", "--short", "HEAD"]);
     assert_eq!(
@@ -205,7 +274,31 @@ fn a_folder_goes_to_a_private_repository_only() {
     );
     // A push that failed is asked again without a second repository.
     start(&folder, Some("notes"), probe.as_ref()).unwrap();
-    assert_eq!(asked.lock().unwrap().len(), 1);
+    assert_eq!(
+        asked.lock().unwrap()[1..],
+        ["api --hostname github.com repos/person/notes"]
+    );
+    // Opened to everyone since then: nothing more is sent.
+    let sent = said(&github, &["rev-parse", &branch]);
+    said(
+        &folder,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "next",
+        ],
+    );
+    let (probe, _) = computer(Ok(public), Some(github.clone()));
+    assert!(start(&folder, Some("notes"), probe.as_ref())
+        .unwrap_err()
+        .contains("no file was sent"));
+    assert_eq!(said(&github, &["rev-parse", &branch]), sent);
 
     for name in ["", "..", "-x", "a b", "a/b", "日記"] {
         assert!(

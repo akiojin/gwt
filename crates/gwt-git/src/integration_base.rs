@@ -62,6 +62,12 @@ pub fn choose_base_branch(repo_path: &Path, branch: Option<&str>) -> Result<()> 
         .ok_or_else(|| GwtError::Other("This project has no Git repository.".into()))?;
     let chosen = match branch.map(str::trim) {
         Some(branch) => {
+            // gwt deletes these once they are delivered.
+            if !offered_as_base(branch) {
+                return Err(GwtError::Other(format!(
+                    "Work cannot start from {branch}. Choose another branch."
+                )));
+            }
             let root = crate::worktree::main_worktree_root(repo_path)?;
             crate::WorktreeManager::new(&root).fetch_base_branch(branch)?;
             (automatic_base_branch(repo_path).as_deref() != Some(branch)).then_some(branch)
@@ -266,7 +272,7 @@ mod tests {
         assert_eq!(prepare().unwrap(), "origin/release/next");
 
         // A name `origin` does not have changes nothing.
-        for name in ["missing", "", "--upload-pack=x", "a..b"] {
+        for name in ["missing", "", "--upload-pack=x", "a..b", "work/issue-1"] {
             assert!(choose_base_branch(&repo, Some(name)).is_err(), "{name}");
         }
         assert_eq!(chosen_base_branch(&repo).as_deref(), Some("release/next"));
