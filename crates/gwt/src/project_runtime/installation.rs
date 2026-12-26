@@ -385,8 +385,21 @@ fn settle_refused_restore_seat(
     if settled || retried || crate::pm_registry::is_pm_worktree(&restore.source.worktree_path) {
         return Ok(());
     }
-    crate::agent_names::settle_refused_seat(root, sessions_dir, &restore.source.id, finished)
-        .map(|_| ())
+    let waits =
+        crate::agent_names::settle_refused_seat(root, sessions_dir, &restore.source.id, finished)?
+            && !finished;
+    if waits {
+        // Its place is taken for as long as it waits, and no work is done there.
+        let places = crate::machine_agent_settings::load().and_then(|policy| {
+            policy
+                .and_then(|policy| policy.worker_count)
+                .map_or(Ok(true), crate::agent_names::ensure_places)
+        });
+        if let Err(error) = places {
+            tracing::warn!(%error, "no place was made beside a conversation that waits");
+        }
+    }
+    Ok(())
 }
 
 /// Preserve the existing local landed-worktree refusal without fetching.
@@ -1457,6 +1470,10 @@ pub fn install_agent_launch(
             &input.sessions_dir,
             AdmissionScope::Monitor {
                 unattended: recheck_auto,
+                review: input
+                    .launch_feedback_context
+                    .as_ref()
+                    .is_some_and(|feedback| feedback.scheduler_review_dispatch),
             },
             spawn_pane,
         )
@@ -2606,7 +2623,12 @@ impl SchedulerSpawnAdmissionInput {
                         ),
                     ]
                 } else if is_scheduler_prefs_path(path) {
-                    vec![SchedulerAdmissionFileStamp::read_prefs_fence(path, None)]
+                    // Another project: unreadable settings hold nothing here.
+                    SchedulerAdmissionFileStamp::read_prefs_fence(path, None)
+                        .ok()
+                        .map(Ok)
+                        .into_iter()
+                        .collect()
                 } else if *path == capacity_path {
                     vec![SchedulerAdmissionFileStamp::read_with_role(
                         path,
@@ -2620,7 +2642,7 @@ impl SchedulerSpawnAdmissionInput {
                 }
             })
             .collect::<std::io::Result<Vec<_>>>()
-            .map_err(|error| format!("Cannot inspect Monitor spawn admission: {error}"))?;
+            .map_err(|error| format!("{}{error}", crate::scheduler::ADMISSION_READ_REFUSAL))?;
         tracing::info!(
             target: "gwt.launch.timing",
             phase = "monitor_admission_metadata",
@@ -2698,7 +2720,7 @@ pub(super) fn prepare_scheduler_spawn_capacity(
 ) -> Result<crate::SchedulerState, String> {
     let prefs =
         crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(project_root))
-            .map_err(|error| format!("Monitor capacity read failed: {error}"))?;
+            .map_err(|error| format!("{}{error}", crate::scheduler::CAPACITY_READ_REFUSAL))?;
     let dependency_roots = monitor_dependency_roots(&prefs, issue_number);
     let mut monitor = crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs);
     crate::scheduler_worker::bind_scheduler_source_repository(&mut monitor, project_root);
@@ -2712,7 +2734,9 @@ pub(super) fn prepare_scheduler_spawn_capacity(
                     for path in [source.join("meta.json"), source.join("body.md")] {
                         dependencies.push(
                             SchedulerAdmissionFileStamp::read_issue_cache(&path).map_err(
-                                |error| format!("Cannot inspect Monitor spawn admission: {error}"),
+                                |error| {
+                                    format!("{}{error}", crate::scheduler::ADMISSION_READ_REFUSAL)
+                                },
                             )?,
                         );
                     }
@@ -2731,7 +2755,10 @@ pub(super) fn prepare_scheduler_spawn_capacity(
                             dependencies.push(
                                 SchedulerAdmissionFileStamp::read_issue_cache(&path).map_err(
                                     |error| {
-                                        format!("Cannot inspect Monitor spawn admission: {error}")
+                                        format!(
+                                            "{}{error}",
+                                            crate::scheduler::ADMISSION_READ_REFUSAL
+                                        )
                                     },
                                 )?,
                             );
@@ -2771,10 +2798,17 @@ pub fn prepare_host_update_drain_launch_hold(
     });
     let mut hold = None;
     for project_root in project_roots {
-        let prefs = crate::scheduler::load_scheduler_prefs_for_running_version(
+        let prefs = match crate::scheduler::load_scheduler_prefs_for_running_version(
             &crate::scheduler_prefs_path_for_repo_path(project_root),
-        )
-        .map_err(|error| format!("Cannot check host update_drain admission: {error}"))?;
+        ) {
+            Ok(prefs) => prefs,
+            // One project's broken settings must not stop the other projects.
+            Err(error) => {
+                tracing::warn!(project_root = %project_root.display(), %error,
+                    "host update_drain check skipped a project whose settings cannot be read");
+                continue;
+            }
+        };
         if let Some(drain) = prefs.effective_update_drain().filter(|drain| {
             pending
                 .as_ref()
@@ -2794,7 +2828,8 @@ pub fn prepare_host_update_drain_launch_hold(
                     )
                 };
                 format!(
-                    "Host update_drain for v{} in {} since {} holds new agent launches; {}",
+                    "{}{} in {} since {} holds new agent launches; {}",
+                    crate::scheduler::UPDATE_DRAIN_REFUSAL,
                     drain.version,
                     project_root.display(),
                     drain.since,
@@ -3760,7 +3795,8 @@ pub(crate) fn prepare_owner_agent_admission(
         if !review_dispatch {
             if let Some(reason) = monitor.launch_dependency_exclusion(issue_number) {
                 return Err(format!(
-                    "Issues dependency admission refused Issue #{issue_number}: {reason}"
+                    "{}{issue_number}: {reason}",
+                    crate::scheduler::DEPENDENCY_ADMISSION_REFUSAL
                 ));
             }
         }
@@ -4161,10 +4197,10 @@ pub(crate) fn prepare_owner_agent_admission(
             let store = crate::execution_environments::load().ok();
             let own = Some(config.agent_id.command());
             let work = prefs.work_to_start(store.as_ref(), number, own);
-            Some((work, prefs.tools_at_limit()))
+            Some((work, prefs.tools_at_limit(), prefs.queued_here_at(number)))
         });
         // A session without an Issue has no level to record.
-        record_model_rank(config, work.as_ref().map(|(work, _)| work.level));
+        record_model_rank(config, work.as_ref().map(|(work, _, _)| work.level));
         // Only a session that starts work counts: a resumed conversation goes
         // on with its own, and a review judges somebody else's.
         if let Some(number) = worked_issue.filter(|_| {
@@ -4186,10 +4222,13 @@ pub(crate) fn prepare_owner_agent_admission(
             let start = crate::work_results::WorkStart {
                 tool: config.agent_id.command(),
                 model: config.model.as_deref(),
-                kind: work.as_ref().and_then(|(work, _)| work.kind),
-                level: work.as_ref().map(|(work, _)| work.level),
+                kind: work.as_ref().and_then(|(work, _, _)| work.kind),
+                level: work.as_ref().map(|(work, _, _)| work.level),
                 sent_back,
-                limited: work.map(|(_, limited)| limited).unwrap_or_default(),
+                queued_at: work
+                    .as_ref()
+                    .and_then(|(_, _, queued_at)| queued_at.clone()),
+                limited: work.map(|(_, limited, _)| limited).unwrap_or_default(),
             };
             if let Err(error) = crate::work_results::record_start(input.project_root, number, start)
             {

@@ -4,12 +4,13 @@
 use std::path::Path;
 
 use gwt_core::{coordination::PERSON_QUESTION_REPLIES, timestamp::UtcTimestamp};
-use gwt_github::{Cache, IssueClient};
+use gwt_github::{Cache, FetchResult, IssueClient, IssueNumber};
 use serde::{Deserialize, Serialize};
 
 use super::{
     questions::{self, QuestionView},
-    team::{self, TeamView},
+    record::{self, Act, Entry},
+    team::{self, TeamAction, TeamView},
 };
 use crate::board_discussions;
 
@@ -18,6 +19,8 @@ use crate::board_discussions;
 pub enum Request {
     /// Everything, the others' work as GitHub has it now included.
     Status,
+    /// Only what is shared at all, for the mark beside the project's name.
+    Sharing,
     ShareProgress {
         enabled: bool,
     },
@@ -25,14 +28,21 @@ pub enum Request {
     StopQuestions {
         stopped: bool,
     },
+    /// Offer stopped work, take the offer back or say no to one.
+    Change {
+        issue: u64,
+        change: TeamAction,
+    },
 }
 
 impl Request {
     pub fn name(&self) -> &'static str {
         match self {
             Self::Status => "status",
+            Self::Sharing => "sharing",
             Self::ShareProgress { .. } => "share_progress",
             Self::StopQuestions { .. } => "stop_questions",
+            Self::Change { .. } => "change",
         }
     }
 }
@@ -49,7 +59,10 @@ pub struct Reply {
     pub questions_stopped: bool,
     pub reply_limit: usize,
     pub questions: Vec<QuestionView>,
-    /// Only in the answer to [`Request::Status`].
+    /// The latest acts of both sides, newest first.
+    pub record: Vec<Entry>,
+    /// Only in the answers that asked GitHub: [`Request::Status`] and
+    /// [`Request::Change`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub team: Option<TeamView>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -75,25 +88,38 @@ fn answer_with<C: IssueClient>(
     client: impl FnOnce(&(String, String)) -> Result<C, String>,
 ) -> Reply {
     let mut errors = Vec::new();
+    let mut done = |saved: Result<(), String>, changed: bool, act| match saved {
+        Ok(()) if changed => record::add(root, &Entry::here(act, record::Role::Person)),
+        Ok(()) => {}
+        Err(error) => errors.push(format!("The setting was not saved: {error}")),
+    };
     match request {
-        Request::Status => {}
+        Request::Status | Request::Sharing | Request::Change { .. } => {}
         Request::ShareProgress { enabled } => {
-            if let Err(error) = write_share_progress(*enabled) {
-                errors.push(format!("The setting was not saved: {error}"));
-            }
+            let act = if *enabled {
+                Act::ProgressShown
+            } else {
+                Act::ProgressHidden
+            };
+            let changed = shares_progress() != *enabled;
+            done(write_share_progress(*enabled), changed, act);
         }
         Request::StopQuestions { stopped } => {
-            if let Err(error) = questions::set_stopped(root, *stopped) {
-                errors.push(format!("The setting was not saved: {error}"));
-            }
+            let act = if *stopped {
+                Act::QuestionsStopped
+            } else {
+                Act::QuestionsResumed
+            };
+            let changed = questions::is_stopped(root) != *stopped;
+            let saved = questions::set_stopped(root, *stopped).map_err(|error| error.to_string());
+            done(saved, changed, act);
         }
     }
     let mut reply = Reply {
         repository: repository
             .as_ref()
             .map(|(owner, repo)| format!("{owner}/{repo}")),
-        share_progress: gwt_config::Settings::load()
-            .is_ok_and(|settings| settings.team.share_progress),
+        share_progress: shares_progress(),
         questions_stopped: questions::is_stopped(root),
         reply_limit: PERSON_QUESTION_REPLIES,
         ..Reply::default()
@@ -102,14 +128,27 @@ fn answer_with<C: IssueClient>(
         reply.board_shared = true;
         reply.visibility = sharing.visibility;
     }
+    if *request == Request::Sharing {
+        return reply;
+    }
     let mut me = None;
-    if let (Request::Status, Some(repository)) = (request, &repository) {
+    let asks_github = matches!(request, Request::Status | Request::Change { .. });
+    if let (true, Some(repository)) = (asks_github, &repository) {
         match client(repository) {
             Ok(client) => {
                 me = questions::person(&client);
                 let cache = crate::issue_cache::issue_cache_root_for_repo_path_or_detached(root);
-                match team::read(&Cache::new(cache), &client, UtcTimestamp::now()) {
-                    Ok(view) => reply.team = Some(view),
+                let cache = Cache::new(cache);
+                if let Request::Change { issue, change } = request {
+                    if let Err(error) = change_offer(root, &client, &cache, *issue, change) {
+                        errors.push(format!("#{issue} did not change: {error}."));
+                    }
+                }
+                match team::read(&cache, &client, UtcTimestamp::now()) {
+                    Ok(view) => {
+                        record::notice(root, &view);
+                        reply.team = Some(view);
+                    }
                     Err(error) => errors.push(error),
                 }
             }
@@ -120,8 +159,34 @@ fn answer_with<C: IssueClient>(
         Ok(view) => reply.questions = view.questions,
         Err(error) => errors.push(error),
     }
+    match record::read(root, &board_discussions::accounts(root)) {
+        Ok(entries) => reply.record = entries,
+        Err(error) => errors.push(error),
+    }
     reply.error = (!errors.is_empty()).then(|| errors.join(" "));
     reply
+}
+
+fn change_offer<C: IssueClient>(
+    root: &Path,
+    client: &C,
+    cache: &Cache,
+    issue: u64,
+    change: &TeamAction,
+) -> Result<(), String> {
+    let person = record::Role::Person;
+    team::act(root, client, issue, change, person, UtcTimestamp::now())?;
+    // The list starts from the copies here, which do not hold a new offer yet.
+    if let Ok(FetchResult::Updated(now)) = client.fetch(IssueNumber(issue), None) {
+        if let Err(error) = cache.write_snapshot(&now) {
+            tracing::warn!(%error, issue, "the offer shows up after the next sync");
+        }
+    }
+    Ok(())
+}
+
+fn shares_progress() -> bool {
+    gwt_config::Settings::load().is_ok_and(|settings| settings.team.share_progress)
 }
 
 fn write_share_progress(enabled: bool) -> Result<(), String> {

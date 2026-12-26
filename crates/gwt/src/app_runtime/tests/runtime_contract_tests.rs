@@ -1470,7 +1470,7 @@ fn app_runtime_rejects_removed_legacy_memo_window_creation() {
 }
 
 #[test]
-fn app_runtime_legacy_issue_create_routes_to_issues_and_keeps_distinct_views() {
+fn app_runtime_legacy_issue_create_routes_to_issues_and_opens_a_screen_once() {
     let temp = tempdir().expect("tempdir");
     let _home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
@@ -1494,7 +1494,7 @@ fn app_runtime_legacy_issue_create_routes_to_issues_and_keeps_distinct_views() {
             .windows
         {
             assert_eq!(window.preset, WindowPreset::Issue);
-            assert_eq!(window.title, "Issues");
+            assert_eq!(window.title, "Tasks");
         }
     }
     let before = runtime
@@ -1515,8 +1515,8 @@ fn app_runtime_legacy_issue_create_routes_to_issues_and_keeps_distinct_views() {
             .persisted()
             .windows
             .len(),
-        before + 2,
-        "split views may create distinct Settings windows"
+        before + 1,
+        "a screen that is open is shown again, not opened twice"
     );
 }
 
@@ -1642,10 +1642,37 @@ fn decision_registration(session_id: &str, target: &str) -> gwt_core::decision_q
         options: vec!["Keep JSON".into(), "Move to SQLite".into()],
         option_effects: Vec::new(),
         recommendation: Some("Keep JSON".into()),
+        against: Some("None found".into()),
+        unknowns: Some("None".into()),
         reason: None,
         session_id: Some(session_id.into()),
         from_pm: false,
     }
+}
+
+/// The session that waits was restarted since: its conversation runs in another
+/// session, and the answer goes there.
+#[test]
+fn a_decision_answer_follows_the_conversation_that_waits() {
+    use gwt_core::decision_queue as queue;
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, probe, _) = owner_browser_input_fixture(temp.path());
+    let repo = temp.path().join("browser-input-project");
+    let mut session = probe.session.as_ref().unwrap().clone();
+    let item = queue::register(&repo, &decision_registration("session-before", "storage"))
+        .unwrap()
+        .item;
+    queue::answer(&repo, &item.id, "1. Keep JSON", queue::AnsweredBy::User).unwrap();
+    runtime.scan_decision_answers();
+    drain_decision_queue(&mut runtime);
+    assert_eq!(queue::pending_deliveries(&repo).unwrap().len(), 1);
+
+    session.restore_source_session_id = Some("session-before".into());
+    session.save(&runtime.sessions_dir).unwrap();
+    runtime.scan_decision_answers();
+    drain_decision_queue(&mut runtime);
+    assert!(queue::pending_deliveries(&repo).unwrap().is_empty());
 }
 
 /// Issue #7742 AC-2: the answer goes from gwtd straight into the pane of the

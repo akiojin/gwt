@@ -25,8 +25,8 @@ const COPY = {
   tabsLabel: "Project screens",
   pm: {
     title: "Project Manager",
-    waiting: count => `${count} decision${count === 1 ? "" : "s"} waiting`,
-    none: "no decisions waiting",
+    waiting: count => `${count} waiting for you`,
+    none: "nothing waits for you",
     // What the PM of all projects is doing, as the shape and the word beside it.
     states: {
       running: ["active", "Running"], starting: ["launching", "Starting"],
@@ -52,7 +52,7 @@ const COPY = {
     notifications: { label: "Notifications", title: "Notifications: what the PM and the agents reported" },
     more: { label: "More", title: "All screens" },
     chat: { label: "PM", title: "Talk with this project's Project Manager" },
-    needs: { label: "Needs you", title: "Decisions waiting in this project" },
+    needs: { label: "Needs you", title: "What waits for you in this project" },
     issues: { label: "Tasks", title: "Tasks: every open task by theme, and what runs now (⌘3)" },
     history: { label: "Agent history", title: "Agent history: assignments and plans for this project" },
     specs: { label: "Specs", title: "Specs: what this project is meant to do, read from its spec files" },
@@ -104,6 +104,9 @@ const DESTINATIONS = Object.freeze([
   { id: "project-settings", surface: "project-settings", rail: "settings", place: "project-more" },
 ]);
 
+// Screens of this computer that a project's page serves.
+const SERVED_BY_A_PROJECT = new Set(["settings", "updates", "bug"]);
+
 // The screens that belong to the project a page shows.
 const PROJECT_SURFACES = new Set(DESTINATIONS.filter(({ place }) => place.startsWith("project-") || place === "project").map(({ surface }) => surface));
 const TAB_SURFACES = new Set(DESTINATIONS.filter(({ place, surface }) => place === "tabs" && surface).map(({ surface }) => surface));
@@ -131,7 +134,8 @@ function chromeView(shown, handlers) {
   const state = ["themes", "task", "agent"].includes(shown.surface) ? { ...shown, surface: "issues" } : shown;
   const entry = destination => {
     const copy = COPY.destinations[destination.copy || destination.id];
-    const reason = destination.kind === "sheet" || typeof handlers[destination.opens || destination.id] === "function"
+    const served = !state.noProjects || !SERVED_BY_A_PROJECT.has(destination.id);
+    const reason = destination.kind === "sheet" || (served && typeof handlers[destination.opens || destination.id] === "function")
       ? "" : COPY.unavailable.needsProject;
     return {
       id: destination.id,
@@ -215,6 +219,7 @@ function chromeView(shown, handlers) {
     brand: COPY.brand,
     device: state.device,
     project: state.project,
+    sharing: state.sharing,
     navLabel: COPY.navLabel,
     sideLabel: COPY.sideLabel,
     switchLabel: COPY.switchProject,
@@ -233,8 +238,8 @@ function chromeView(shown, handlers) {
 export function createAppChrome({ document, handlers = {}, currentKey = null }) {
   const sideList = createSideList({ currentKey });
   let state = {
-    connection: "unavailable", notice: null,
-    decisions: null, decisionsAtLeast: 0, needs: null, device: "", project: null, unread: 0, unreadDecisions: 0, unreadHasError: false, notificationsOpen: false, navigationOpen: false, surface: null, version: "", pmState: null,
+    connection: "unavailable", notice: null, noProjects: false,
+    decisions: null, decisionsAtLeast: 0, needs: null, device: "", project: null, sharing: null, unread: 0, unreadDecisions: 0, unreadHasError: false, notificationsOpen: false, navigationOpen: false, surface: null, version: "", pmState: null,
     navigationHidden: readNavigationHidden(document.defaultView),
   };
   setNavigationHidden(document, state.navigationHidden);
@@ -324,6 +329,12 @@ export function createAppChrome({ document, handlers = {}, currentKey = null }) 
     setProject: project => {
       if (JSON.stringify(project) !== JSON.stringify(state.project)) set({ project });
     },
+    // How the work of this project is shared, or null when it is not.
+    setSharing: sharing => {
+      if (JSON.stringify(sharing) !== JSON.stringify(state.sharing)) set({ sharing });
+    },
+    // The Hub page knows whether a project is open to serve these screens.
+    setNoProjects: noProjects => { if (noProjects !== state.noProjects) set({ noProjects }); },
     setNotifications: ({ count = 0, decisions = 0, hasError = false, open = false } = {}) =>
       set({ unread: count, unreadDecisions: decisions, unreadHasError: hasError, notificationsOpen: open }),
     setActiveSurface: surface => {

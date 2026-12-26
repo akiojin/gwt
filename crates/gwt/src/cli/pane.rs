@@ -602,7 +602,133 @@ async fn run_async(
             )
             .await
         }
+        PaneCommand::PmSendToIssue {
+            issue,
+            text,
+            operation_id,
+            reply_timeout_secs,
+            replaces,
+        } => {
+            let receipt_path = message_log.ok_or_else(|| {
+                "pm.message.send with issue requires this project's registered PM".to_string()
+            })?;
+            send_pm_message_to_issue(
+                ws_url,
+                project_root,
+                issue,
+                &text,
+                operation_id,
+                PmMessageTracking {
+                    receipt_path,
+                    reply_timeout_secs,
+                    replaces: replaces.as_deref(),
+                },
+            )
+            .await
+        }
     }
+}
+
+/// Issue #9163: deliver to the agent at work on `issue`. When there is none,
+/// keep the message for the one that starts or goes on next.
+async fn send_pm_message_to_issue(
+    ws_url: &str,
+    project_root: &str,
+    issue: u64,
+    text: &str,
+    operation_id: Option<String>,
+    tracking: PmMessageTracking<'_>,
+) -> Result<String, String> {
+    use pm_registry::messages;
+    let now = gwt_core::timestamp::UtcTimestamp::now();
+    let refused = |error: std::io::Error| format!("pm.message.send refused: {error}");
+    let kept = |message: &messages::PmMessage| {
+        let what = match message.state {
+            messages::PmMessageState::Held => format!(
+                "pm message kept for Issue #{issue}: no agent is at work on it. Its next agent gets it once, with its first input. Keeping it starts nobody"
+            ),
+            _ => format!(
+                "pm message for Issue #{issue} is no longer kept; read it with pm.message.read"
+            ),
+        };
+        format!("{what} (operation {})\n", message.operation_id)
+    };
+    if let Some(operation_id) = &operation_id {
+        // Asked again: what is kept stays kept, though an agent came since.
+        if let Ok(message) = messages::read_pm_message(tracking.receipt_path, operation_id, now) {
+            if message.held_for == Some(issue) {
+                return Ok(kept(&message));
+            }
+        }
+    }
+    match crate::pm_held_messages::issue_state(Path::new(project_root), issue) {
+        Some(gwt_github::client::IssueState::Open) => {}
+        Some(gwt_github::client::IssueState::Closed) => {
+            return Err(format!(
+                "pm.message.send refused: Issue #{issue} is closed, so no agent will take it"
+            ))
+        }
+        None => {
+            return Err(format!(
+                "pm.message.send refused: this project has no Issue #{issue} that gwt has read"
+            ))
+        }
+    }
+    let windows = request_window_list(ws_url, project_root).await?;
+    match agents_of_issue(&windows, issue).as_slice() {
+        [] => messages::hold_pm_message(
+            tracking.receipt_path,
+            issue,
+            &messages::PmMessageRequest {
+                operation_id: operation_id
+                    .unwrap_or_else(|| uuid::Uuid::new_v4().hyphenated().to_string()),
+                target_window_id: String::new(),
+                text: text.to_string(),
+                reply_timeout_secs: tracking.reply_timeout_secs,
+                replaces: tracking.replaces.map(str::to_string),
+            },
+            now,
+        )
+        .map(|message| kept(&message))
+        .map_err(refused),
+        [window] => {
+            send_pm_pane_input(
+                ws_url,
+                Some(project_root),
+                &window.id,
+                text,
+                operation_id.as_deref(),
+                Some(tracking),
+            )
+            .await
+        }
+        several => Err(format!(
+            "pm.message.send refused: Issue #{issue} has {} live agents; name one with id: {}",
+            several.len(),
+            several
+                .iter()
+                .map(|window| window.id.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+    }
+}
+
+/// The live agents that work on `issue`; its reviewers do not.
+fn agents_of_issue(windows: &[PersistedWindowState], issue: u64) -> Vec<&PersistedWindowState> {
+    windows
+        .iter()
+        .filter(|window| {
+            window.linked_issue_number == Some(issue)
+                && !window.is_pm
+                && resolve_pm_send_target(std::slice::from_ref(window), &window.id).is_ok()
+                && !window
+                    .session_id
+                    .as_deref()
+                    .and_then(crate::criteria_notice::load_session)
+                    .is_some_and(|session| session.review_dispatch)
+        })
+        .collect()
 }
 
 async fn name_pane(ws_url: &str, candidate: &str) -> Result<String, String> {
@@ -3434,6 +3560,38 @@ mod tests {
     // SPEC-3671 FR-005 / T-012: PM observability must never depend on placement. An
     // Issue-preview window is listed, resolvable, and addressable exactly like a canvas
     // window — losing this is what would take down autonomous operation.
+    /// Issue #9163: a stopped agent of the Issue does not count, and neither
+    /// does one of another Issue.
+    #[test]
+    fn a_message_for_an_issue_finds_only_its_live_agents() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let agent = |id: &str, issue: u64, status: WindowState| {
+            let mut window = window(id, WindowPreset::Codex, Some("codex"));
+            window.session_id = Some(format!("session-{id}"));
+            window.linked_issue_number = Some(issue);
+            window.status = status;
+            window
+        };
+        let mut pm = agent("pm", 7, WindowState::Running);
+        pm.is_pm = true;
+        let windows = [
+            pm,
+            agent("stopped", 7, WindowState::Stopped),
+            agent("elsewhere", 8, WindowState::Running),
+            agent("live", 7, WindowState::Idle),
+        ];
+        let found = |issue| {
+            agents_of_issue(&windows, issue)
+                .into_iter()
+                .map(|window| window.id.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(found(7), ["live"]);
+        assert!(found(9).is_empty());
+        assert!(agents_of_issue(&windows[..2], 7).is_empty());
+    }
+
     #[test]
     fn pm_operations_treat_issue_preview_windows_like_canvas_windows() {
         let mut canvas = window("tab-1::agent-1", WindowPreset::Agent, Some("codex"));

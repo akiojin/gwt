@@ -32,6 +32,11 @@ pub enum DecisionCommand {
     Defer {
         id: String,
     },
+    /// Say where an answer was written down, or why it need not be.
+    Record {
+        id: String,
+        outcome: queue::RecordOutcome,
+    },
     /// Take back a decision whose premise is gone.
     Withdraw {
         id: String,
@@ -103,9 +108,19 @@ pub fn run<E: CliEnv>(
                 }
             }
             let waiting = queue::snapshot(&repo).map_err(failed)?.waiting_count;
+            let unrecorded: Vec<_> = queue::unrecorded(&repo)
+                .map_err(failed)?
+                .into_iter()
+                .filter(|item| issue.is_none() || item.issue == issue)
+                .map(|item| {
+                    serde_json::json!({"id": item.id, "issue": item.issue,
+                        "question": item.question, "answer": item.answer})
+                })
+                .collect();
             render(
                 out,
-                serde_json::json!({"waiting_count": waiting, "decisions": decisions}),
+                serde_json::json!({"waiting_count": waiting, "decisions": decisions,
+                    "not_recorded": unrecorded}),
             );
         }
         DecisionCommand::Attach { id } => {
@@ -135,6 +150,13 @@ pub fn run<E: CliEnv>(
                     "delivery": "gwtd delivers the answer to each waiting session",
                 }),
             );
+        }
+        DecisionCommand::Record { id, outcome } => {
+            // The agent that waited for the answer writes it into its Issue.
+            let waiter = super::pm::ambient_session_id()
+                .filter(|_| !super::pm::caller_is_registered_pm(env.repo_path()));
+            let decision = queue::record(&repo, &id, outcome, waiter.as_deref()).map_err(failed)?;
+            render(out, serde_json::json!({"decision": decision}));
         }
         DecisionCommand::Withdraw {
             id,
@@ -197,6 +219,8 @@ mod tests {
             "materials": "Both options pass the existing tests.",
             "options": ["Keep JSON", "Move to SQLite"],
             "recommendation": "Keep JSON",
+            "against": "One file grows with every decision.",
+            "unknowns": "How large it gets in a year.",
         })
     }
 
@@ -243,8 +267,32 @@ mod tests {
             json!([])
         );
 
+        // What reaches the user says what speaks against it and what nobody
+        // knows yet (FR-031); saying so in words is enough.
+        for field in ["against", "unknowns"] {
+            let mut one_sided = product("storage");
+            one_sided[field] = json!("  ");
+            let error = invoke(&repo, "decision.register", one_sided).unwrap_err();
+            assert!(error.contains(field), "{error}");
+            assert!(error.contains("found nothing"), "{error}");
+        }
+        assert_eq!(
+            invoke(&repo, "decision.list", json!({})).unwrap()["decisions"],
+            json!([])
+        );
+
         let first = invoke(&repo, "decision.register", product("Queue storage")).unwrap();
         assert_eq!(first["created"], true);
+        assert_eq!(
+            (
+                &first["decision"]["against"],
+                &first["decision"]["unknowns"]
+            ),
+            (
+                &json!("One file grows with every decision."),
+                &json!("How large it gets in a year.")
+            )
+        );
         assert_eq!(
             first["decision"]["waiters"],
             json!([{"role": "session", "session_id": "agent-a"}])
@@ -398,6 +446,39 @@ mod tests {
         assert_eq!(answered["decision"]["status"], "answered");
         assert_eq!(answered["decision"]["answer"]["by"], "pm");
         drop(pm);
+
+        // Where the answer is written: the waiting agent says it, another one
+        // cannot, and the list names what is left.
+        let listed = || invoke(&repo, "decision.list", json!({})).unwrap()["not_recorded"].clone();
+        assert_eq!(listed()[0]["id"], kept.as_str());
+        for (session, params, refusal) in [
+            (
+                "agent-b",
+                json!({"id": kept, "place": "#7742"}),
+                "waited for it",
+            ),
+            ("agent-a", json!({"id": kept}), "either place"),
+            (
+                "agent-a",
+                json!({"id": kept, "place": "#7742", "unneeded": "Known"}),
+                "either place",
+            ),
+        ] {
+            let _agent = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, session);
+            let error = invoke(&repo, "decision.record", params).unwrap_err();
+            assert!(error.contains(refusal), "{error}");
+        }
+        let agent = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "agent-a");
+        // It waited on the card that was bundled into this one.
+        let recorded = invoke(
+            &repo,
+            "decision.record",
+            json!({"id": bundled, "place": "#7742 and the decision-queue spec"}),
+        )
+        .unwrap();
+        assert_eq!(recorded["decision"]["id"], kept.as_str());
+        assert_eq!(listed(), json!([]));
+        drop(agent);
 
         // A session that asks later reads the recorded answer.
         let _late = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "agent-c");

@@ -158,6 +158,7 @@ root_js_modules! {
     "team-settings.js" => "createTeamSettings",
     // SPEC settings-and-profiles FR-039/FR-040: Settings > PM. app.js imports it.
     "pm-overview.js" => "createPmOverview",
+    "project-containers.js" => "createProjectContainers",
     // SPEC-2809 — Console window for external process stdout/stderr live
     // tail (5 fixed kind tabs: gh / git / docker / agent / runner).
     // SPEC-2014 2026-05-29 amendment — Launch Agent setting controls.
@@ -228,11 +229,13 @@ root_js_modules! {
     "composer-files.js" => "createComposerFiles",
     "project-chat.js" => "createProjectChat",
     "side-list.js" => "createSideList",
+    "project-picture.js" => "drawPicture",
     // hub-app.js imports it at top level.
     "project-list-now.js" => "createProjectListNow",
     "needs-you.js" => "needsYou",
     "chat-notices.js" => "createChatNotices",
     "pm-notices.js" => "pmState",
+    "pm-reply.js" => "withReplies",
     "tasks-view.js" => "tasksView",
     "finished-work.js" => "createFinishedWork",
     // The notices of every project; hub-app.js imports it at top level.
@@ -246,6 +249,7 @@ root_js_modules! {
     "first-run-setup.js" => "createFirstRunSetup",
     // The setup in two steps; hub-app.js imports it at top level.
     "initial-setup.js" => "createInitialSetup",
+    "setup-python.js" => "pythonText",
     // What a person decides about an agent, shared by the setup and the page
     // that changes the crew later.
     // Opening a project for the first time; hub-app.js imports it at top level.

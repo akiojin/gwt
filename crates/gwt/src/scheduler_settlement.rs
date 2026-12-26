@@ -239,6 +239,60 @@ pub fn save_certification(
     .map(|_| ())
 }
 
+/// Save the judgments of one request (`judged`) with the earlier ones that
+/// `certification` keeps. What another request recorded meanwhile stays: a
+/// criterion that this one did not judge is taken as it is saved now, unless
+/// its wording changed or it was `dropped` on purpose.
+pub fn save_judgments(
+    project_root: &Path,
+    certification: &IssueCertification,
+    judged: usize,
+    dropped: &BTreeMap<String, String>,
+    acceptance: &AcceptanceCriteria,
+    still_closed: bool,
+) -> io::Result<()> {
+    update_certification(project_root, certification.issue_number, |saved| {
+        let mut updated = certification.clone();
+        let own = updated.criteria[..judged]
+            .iter()
+            .map(|criterion| criterion.id.clone())
+            .collect::<Vec<_>>();
+        let saved = saved
+            .ok()
+            .flatten()
+            .filter(|saved| !saved.settled || (still_closed && saved.completed != Some(false)));
+        for now in saved.into_iter().flat_map(|saved| saved.criteria) {
+            if own.contains(&now.id)
+                || dropped.contains_key(&now.id)
+                || !acceptance
+                    .criterion_texts
+                    .iter()
+                    .any(|(id, text)| *id == now.id && *text == now.text)
+            {
+                continue;
+            }
+            match updated
+                .criteria
+                .iter_mut()
+                .find(|criterion| criterion.id == now.id)
+            {
+                // This request may just have found its delivery.
+                Some(kept)
+                    if now.delivery.is_none()
+                        && *kept
+                            == (CertifiedCriterion {
+                                delivery: kept.delivery.clone(),
+                                ..now.clone()
+                            }) => {}
+                Some(kept) => *kept = now,
+                None => updated.criteria.push(now),
+            }
+        }
+        Some(updated)
+    })
+    .map(|_| ())
+}
+
 /// Replace one certification by what `update` makes of the saved one, while no
 /// other process can write it. `None` keeps it. Returns whether it was written.
 fn update_certification(
@@ -1259,6 +1313,81 @@ mod tests {
 
     fn repository() -> RepositoryIdentity {
         RepositoryIdentity::new("example", "repo")
+    }
+
+    /// Two requests that judge one criterion each keep both judgments, however
+    /// they overlap.
+    #[test]
+    fn judgments_recorded_meanwhile_stay() {
+        let repo = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(repo.path().join("home"));
+        let criterion = |id: &str, evidence: &str| CertifiedCriterion {
+            id: id.into(),
+            text: format!("{id} (measurement)"),
+            met: true,
+            evidence: evidence.into(),
+            owner_approval: None,
+            measured_by: Some("someone".into()),
+            delivery: None,
+            handed_to: None,
+        };
+        let certification = |criteria: Vec<CertifiedCriterion>| IssueCertification {
+            issue_number: 42,
+            certified_by: "pm".into(),
+            certified_at: "2026-12-26T00:00:00Z".into(),
+            criteria,
+            settled: false,
+            completed: None,
+        };
+        let mut acceptance = crate::scheduler_gate::classify_acceptance_criteria("");
+        acceptance.criterion_texts = ["AC-001", "AC-002", "AC-003"]
+            .map(|id| (id.to_string(), format!("{id} (measurement)")))
+            .to_vec();
+        let earlier = criterion("AC-003", "earlier");
+        save_certification(repo.path(), &certification(vec![earlier.clone()])).unwrap();
+        // Both requests read the certification before either one saved.
+        let save = |own: CertifiedCriterion, dropped: &BTreeMap<String, String>| {
+            save_judgments(
+                repo.path(),
+                &certification(vec![own, earlier.clone()]),
+                1,
+                dropped,
+                &acceptance,
+                false,
+            )
+            .unwrap()
+        };
+        save(criterion("AC-001", "first"), &BTreeMap::new());
+        save(criterion("AC-002", "second"), &BTreeMap::new());
+        let evidence = || {
+            let mut saved = load_certification(repo.path(), 42)
+                .unwrap()
+                .unwrap()
+                .criteria
+                .into_iter()
+                .map(|criterion| (criterion.id, criterion.evidence))
+                .collect::<Vec<_>>();
+            saved.sort();
+            saved
+        };
+        let pair = |id: &str, evidence: &str| (id.to_string(), evidence.to_string());
+        assert_eq!(
+            evidence(),
+            [
+                pair("AC-001", "first"),
+                pair("AC-002", "second"),
+                pair("AC-003", "earlier")
+            ]
+        );
+        // Its own judgment replaces the saved one, and one it dropped goes.
+        save(
+            criterion("AC-001", "again"),
+            &BTreeMap::from([pair("AC-002", "lapsed")]),
+        );
+        assert_eq!(
+            evidence(),
+            [pair("AC-001", "again"), pair("AC-003", "earlier")]
+        );
     }
 
     #[test]

@@ -26,12 +26,15 @@ use regex::Regex;
 pub const REDACTED: &str = "***redacted***";
 
 /// Credential shapes recognizable from the value alone. Every entry starts
-/// with a prefix its issuer publishes, so ordinary text stays readable.
+/// with a prefix its issuer publishes, or has a form that nothing else has,
+/// so ordinary text stays readable.
 const API_TOKEN_SHAPES: &[&str] = &[
     r"gh[pousr]_[A-Za-z0-9]{16,}",
     r"github_pat_[A-Za-z0-9_]{16,}",
     // OpenAI, Anthropic, OpenRouter and compatible services share `sk-`.
     r"\bsk-[A-Za-z0-9_-]{16,}",
+    // Z.ai: an id and a secret with a dot between them, without a prefix.
+    r"\b[0-9A-Fa-f]{32}\.[A-Za-z0-9]{12,}",
     // Stripe
     r"\b[rs]k_(?:live|test)_[A-Za-z0-9]{16,}",
     // xAI, Groq, Hugging Face, npm, GitLab
@@ -184,6 +187,11 @@ mod tests {
                 "{prefix} should be redacted"
             );
         }
+        let zai = format!("{}.{}", "0a1b".repeat(8), "Ab3D".repeat(4));
+        assert_eq!(
+            redact_line(&format!("request failed with {zai}, retry")),
+            format!("request failed with {REDACTED}, retry")
+        );
         let aws = format!("AKIA{}", "A1B2".repeat(4));
         assert_eq!(redact_line(&aws), REDACTED);
         let jwt = format!("eyJ{body}.{body}.{body}");
@@ -205,6 +213,8 @@ mod tests {
             "disk-usage-report-for-the-project-root",
             "npm_config_registry and npm_lifecycle_event",
             "sk-learn failed to import",
+            "commit 0a1b0a1b0a1b0a1b0a1b0a1b0a1b0a1b0a1b0a1b.",
+            "cache/0a1b0a1b0a1b0a1b0a1b0a1b0a1b0a1b.json",
         ] {
             assert_eq!(redact_line(line), line);
         }
