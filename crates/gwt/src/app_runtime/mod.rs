@@ -18502,6 +18502,12 @@ impl AppRuntime {
                     });
                     let genuine_restore_failure = !pure_owner_refusal;
                     let mut notification = if genuine_restore_failure {
+                        let detail = Self::restore_failure_detail(
+                            &error,
+                            restore_refusal
+                                .as_ref()
+                                .map(|refusal| refusal.code.as_str()),
+                        );
                         restore_feedback
                             .as_ref()
                             .and_then(|feedback| {
@@ -18513,7 +18519,7 @@ impl AppRuntime {
                                     source,
                                     feedback.origin,
                                     feedback.placeholder_existed,
-                                    Self::user_facing_launch_error_detail(&error),
+                                    detail,
                                 )
                             })
                             .unwrap_or_default()
@@ -18533,7 +18539,7 @@ impl AppRuntime {
                             code = restore_refusal
                                 .as_ref()
                                 .map_or("launch_error", |refusal| refusal.code.as_str()),
-                            detail = %Self::user_facing_launch_error_detail(&error),
+                            detail = %error,
                             "session restore launch failed"
                         );
                     }
