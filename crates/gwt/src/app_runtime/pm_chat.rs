@@ -364,9 +364,9 @@ fn reopen_decision(
     if let Some(number) = answered_for {
         let closed = gwt::issue_cache::issue_cache_root_for_repo_path(root)
             .and_then(|cache| {
-                gwt_github::Cache::new(cache).load_entry(gwt_github::IssueNumber(number))
+                gwt_github::Cache::new(cache).load_meta(gwt_github::IssueNumber(number))
             })
-            .is_some_and(|entry| entry.snapshot.state == gwt_github::IssueState::Closed);
+            .is_some_and(|meta| meta.state == "closed");
         if closed {
             return Err(gwt_core::GwtError::Config(format!(
                 "#{number} is finished, so nobody waits for a new answer. Tell the PM what should change."

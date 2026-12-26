@@ -200,7 +200,13 @@ test("AC-24: + Task adds a task with its words, its theme and its place in the q
   typeInto(field("title"), "  Search the logs  ");
   typeInto(field("body"), "Find a word.");
   field("theme")[Object.keys(field("theme")).find(key => key.startsWith("__reactProps$"))].onChange({ target: { value: "70" } });
+  // Add is off while it waits, so the dialog takes the focus and Escape still closes it.
+  let kept = false;
+  dialog.focus = () => { kept = true; };
+  Object.defineProperty(document, "activeElement", { configurable: true, value: dialog.querySelector('[data-action="issue-new-register"]') });
   submit();
+  assert.ok(kept);
+  delete document.activeElement;
   assert.deepEqual(asked(), [{ kind: "add_task", request_id: 1, title: "Search the logs", body: "Find a word.", theme: 70, queue: true }]);
   // A second press while GitHub answers adds no second task.
   submit();
