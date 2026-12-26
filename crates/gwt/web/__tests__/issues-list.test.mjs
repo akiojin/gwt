@@ -495,6 +495,192 @@ test("AC-050: the description is edited as GitHub holds it, and a refused save k
   assert.equal(page.sent.filter(message => message.kind === "edit_issue").length, 2);
 });
 
+// The task is read again, and holds what GitHub has by now.
+const reread = (page, detail) => {
+  const request = page.sent.filter(message => message.kind === "select_knowledge_bridge_entry").at(-1);
+  assert.ok(request, "the task is read again");
+  page.surface.applyKnowledgeReceiveEvent({ kind: "knowledge_detail", id: "win-1", knowledge_kind: "issue", request_id: request.request_id,
+    detail: { number: 6, title: "Issue 6", state: "open", labels: [], related_works: [], sections: [], ...detail } });
+};
+const described = body => ({ sections: [{ ...markdown(body), title: "Description" }] });
+
+test("AC-050: a description that changed while it is edited is not overwritten by the first Save", async t => {
+  const page = await edited(t);
+  page.action("edit-issue-body").click();
+  const field = () => page.body.querySelector('[data-issue-draft="body:6"]');
+  const save = () => submit(page.body.querySelector(".issue-body-form"));
+  typeInto(field(), "My words");
+  // The task is read again while the person writes.
+  page.surface.requestKnowledgeDetail("win-1", "issue", 6);
+  reread(page, described("Agent's words"));
+  assert.equal(shownIn(field()), "My words");
+  save();
+  assert.deepEqual(page.request().change, { kind: "body", body: "My words", previous: "Body" });
+
+  // Refused: the newer text is on screen, and a second Save is on purpose.
+  page.refuse("The description was changed meanwhile.");
+  reread(page, described("Agent's words"));
+  assert.equal(shownIn(field()), "My words");
+  assert.match(page.body.querySelector(".issue-detail-body").textContent, /Newer description on GitHub.*Agent's words/);
+  assert.match(page.body.querySelector(".issue-body-form [role=alert]").textContent, /Save again to replace it/);
+  save();
+  assert.equal(page.request().change.previous, "Agent's words");
+
+  // Changed once more meanwhile: that text is not overwritten unseen either.
+  page.refuse("The description was changed meanwhile.");
+  reread(page, described("Third text"));
+  assert.match(page.body.querySelector(".issue-detail-body").textContent, /Third text/);
+  save();
+  page.answer(described("My words"));
+  assert.equal(field(), null);
+  assert.doesNotMatch(page.body.querySelector(".issue-detail-body").textContent, /Newer description/);
+});
+
+test("AC-044: a title that changed while it is edited is told, and the next Save replaces it", async t => {
+  const page = await edited(t);
+  const save = () => submit(page.body.querySelector(".issue-title-form"));
+  page.action("rename-issue").click();
+  typeInto(page.body.querySelector('[data-issue-draft="title:6"]'), "My title");
+  page.surface.requestKnowledgeDetail("win-1", "issue", 6);
+  reread(page, { title: "Agent's title" });
+  save();
+  assert.equal(page.request().change.previous, "Issue 6");
+  page.refuse('The title was changed to "Agent\'s title" meanwhile.');
+  reread(page, { title: "Agent's title" });
+  assert.match(page.body.querySelector(".issue-title-form [role=alert]").textContent, /"Agent's title" now/);
+  assert.equal(shownIn(page.body.querySelector('[data-issue-draft="title:6"]')), "My title");
+  save();
+  assert.deepEqual(page.request().change, { kind: "rename", title: "My title", previous: "Agent's title" });
+});
+
+test("AC-050: a refusal for another reason does not let the next Save overwrite unseen", async t => {
+  const page = await edited(t);
+  page.action("edit-issue-body").click();
+  typeInto(page.body.querySelector('[data-issue-draft="body:6"]'), "My words");
+  submit(page.body.querySelector(".issue-body-form"));
+  page.refuse("GitHub did not change the description.");
+  reread(page, described("Body"));
+  assert.match(page.body.querySelector(".issue-body-form [role=alert]").textContent, /GitHub did not change/);
+  assert.doesNotMatch(page.body.querySelector(".issue-detail-body").textContent, /Newer description/);
+  submit(page.body.querySelector(".issue-body-form"));
+  assert.equal(page.request().change.previous, "Body");
+});
+
+for (const forced of [false, true]) {
+  test(`an edit whose answer is lost with the connection can be sent again (${forced ? "page repaired" : "reconnected"})`, async t => {
+    const page = await edited(t);
+    const { surface } = page;
+    const connection = online => {
+      surface.handleKnowledgeTransportChange(online, online && forced);
+      if (online && forced) surface.resyncKnowledge(["win-1"]);
+    };
+    connection(true);
+    page.action("edit-issue-body").click();
+    const field = () => page.body.querySelector('[data-issue-draft="body:6"]');
+    typeInto(field(), "My words");
+    submit(page.body.querySelector(".issue-body-form"));
+    assert.equal(field().disabled, true);
+    connection(false);
+    assert.equal(field().disabled, false);
+    assert.equal(shownIn(field()), "My words");
+    assert.match(page.body.querySelector(".issue-body-form [role=alert]").textContent, /connection to gwt was lost/);
+    connection(true);
+    reread(page, described("Body"));
+    assert.doesNotMatch(page.body.querySelector(".issue-detail-body").textContent, /Loading detail/);
+    submit(page.body.querySelector(".issue-body-form"));
+    assert.equal(page.request().change.previous, "Body");
+
+    // Lost again, but this time GitHub had taken it.
+    connection(false);
+    connection(true);
+    reread(page, described("My words"));
+    assert.equal(field(), null);
+  });
+
+  test(`a task opened as the connection is replaced does not stay on Loading detail (${forced ? "page repaired" : "reconnected"})`, async t => {
+    const page = await mount();
+    t.after(page.close);
+    page.show([issue(6), issue(7)]);
+    const { surface } = page;
+    const selects = () => page.sent.filter(message => message.kind === "select_knowledge_bridge_entry");
+    const connection = online => {
+      surface.handleKnowledgeTransportChange(online, online && forced);
+      if (online && forced) surface.resyncKnowledge(["win-1"]);
+    };
+    const loading = () => /Loading detail/.test(page.body.querySelector(".knowledge-detail-pane").textContent);
+    connection(true);
+    surface.requestKnowledgeDetail("win-1", "issue", 6);
+    connection(false);
+    connection(false);
+    connection(true);
+    assert.deepEqual(selects().map(message => message.number), [6, 6], "the read that was lost is asked for once more");
+    assert.equal(loading(), true);
+    reread(page, {});
+    assert.equal(loading(), false);
+
+    // Opened while offline: the page sends that request itself once it is back.
+    connection(false);
+    surface.requestKnowledgeDetail("win-1", "issue", 7);
+    connection(true);
+    assert.deepEqual(selects().map(message => message.number), [6, 6, 7]);
+    reread(page, { number: 7, title: "Issue 7" });
+    assert.equal(loading(), false);
+    connection(false);
+    connection(true);
+    assert.equal(selects().length, 3, "a task that was read is not read again");
+  });
+}
+
+test("AC-046: a close whose answer is lost stops the agents once the task is seen closed", async t => {
+  const page = await edited(t, { windows: [agent("run", 6)] });
+  page.surface.handleKnowledgeTransportChange(true);
+  page.action("close-issue").click();
+  page.action("close-issue-not-needed").click();
+  page.surface.handleKnowledgeTransportChange(false);
+  const stops = () => page.sent.filter(message => message.kind === "stop_window").map(message => message.id);
+  assert.deepEqual(stops(), []);
+  page.surface.handleKnowledgeTransportChange(true);
+  reread(page, { state: "closed" });
+  assert.deepEqual(stops(), ["run"]);
+});
+
+test("AC-046: two issues closed one after the other each stop their agent or say why not", async t => {
+  const page = await mount({ windows: [agent("six", 6), agent("seven", 7), agent("eight", 8)] });
+  t.after(page.close);
+  page.show([issue(6), issue(7), issue(8)]);
+  const closes = [6, 7, 8].map(number => {
+    page.openDetail(issue(number), { sections: [{ ...markdown("Body"), title: "Description" }] });
+    page.action("close-issue").click();
+    page.action("close-issue-not-needed").click();
+    return page.sent.filter(message => message.kind === "edit_issue").at(-1);
+  });
+  const receive = event => page.surface.applyKnowledgeReceiveEvent({ id: "win-1", knowledge_kind: "issue", ...event });
+  const closed = ({ request_id, number }) => receive({ kind: "knowledge_detail", request_id,
+    detail: { number, title: `Issue ${number}`, state: "closed", labels: [], sections: [], related_works: [] } });
+  const stops = () => page.sent.filter(message => message.kind === "stop_window").map(message => message.id);
+  closed(closes[0]);
+  assert.deepEqual(stops(), ["six"]);
+  receive({ kind: "knowledge_error", request_id: closes[1].request_id, message: "GitHub did not close the issue." });
+  closed(closes[2]);
+  assert.deepEqual(stops(), ["six", "eight"]);
+  page.openDetail(issue(7), { sections: [{ ...markdown("Body"), title: "Description" }] });
+  assert.match(page.body.querySelector(".issue-close-confirm [role=alert]").textContent, /did not close/);
+});
+
+test("a task opened before the Tasks screen was ever shown is read and shown", async t => {
+  const targets = new Map([["issue", { knowledgeKind: "issue", number: 900 }]]);
+  const page = await mount({ surface: { pendingIndexOpenTargetsByPreset: targets } });
+  t.after(page.close);
+  // The list need not hold the task, such as one that was closed.
+  page.show([issue(6)]);
+  const request = page.sent.find(message => message.kind === "select_knowledge_bridge_entry");
+  assert.equal(request?.number, 900);
+  page.surface.applyKnowledgeReceiveEvent({ kind: "knowledge_detail", id: "win-1", knowledge_kind: "issue", request_id: request.request_id,
+    detail: { number: 900, title: "Old task", state: "closed", labels: [], sections: [], related_works: [] } });
+  assert.equal(page.body.querySelector(".issue-detail-title").textContent, "Old task");
+  assert.equal(targets.size, 0);
+});
+
 test("AC-051: a similar open issue is offered before a second one is registered", async t => {
   const page = await edited(t);
   page.show([issue(6), { ...issue(7), title: "Export the board as Markdown" },
