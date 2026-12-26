@@ -546,6 +546,8 @@ pub struct AutonomousGateInputs {
     /// Issue #4726: whether GitHub can merge the PR as it stands. An armed
     /// auto-merge never gets past a conflicting or behind branch on its own.
     pub mergeability: gwt_git::pr_status::PrMergeability,
+    /// pr-management FR-005: a reviewer returned the PR on GitHub.
+    pub changes_requested: bool,
 }
 
 /// SPEC #3200 T-083/T-064/T-065/T-066 (FR-009..FR-016): the strong automated
@@ -557,7 +559,8 @@ pub struct AutonomousGateInputs {
 /// 3. the independent review verdict is `Pass`,
 /// 4. the acceptance criteria are unchanged since launch (no tamper),
 /// 5. the reviewed SHA equals the head SHA and is non-empty (TOCTOU binding),
-/// 6. the PR is neither conflicting nor behind its base (Issue #4726).
+/// 6. the PR is neither conflicting nor behind its base (Issue #4726),
+/// 7. no reviewer's request for changes stands on GitHub.
 ///
 /// Any divergence ⇒ [`GateDecision::Fail`] (fail-closed). This is the only
 /// function permitted to authorize `skipped(autonomous-mode)`.
@@ -585,6 +588,10 @@ pub fn evaluate_autonomous_gate(inputs: &AutonomousGateInputs) -> GateDecision {
 
     if let Some(reason) = unmergeable_reason(inputs.mergeability) {
         return GateDecision::Fail(reason.to_string());
+    }
+
+    if inputs.changes_requested {
+        return GateDecision::Fail(CHANGES_REQUESTED.to_string());
     }
 
     GateDecision::Pass
@@ -666,6 +673,9 @@ pub fn closed_gate_inputs(
     }
     if inputs.review != ReviewGateOutcome::Pass {
         closed.push("review: the independent review did not pass".to_string());
+    }
+    if inputs.changes_requested {
+        closed.push(format!("review: {CHANGES_REQUESTED}"));
     }
     if !inputs.acceptance_unchanged {
         closed.push("acceptance: criteria changed after launch".to_string());
@@ -815,6 +825,17 @@ pub enum GateAction {
 pub(crate) const FAILED_CHECK_STEERING: &str =
     "CI failed or independent review rejected — PM decision required";
 
+/// How a closed gate names a PR a reviewer returned.
+const CHANGES_REQUESTED: &str = "changes requested on GitHub";
+
+pub(crate) const CHANGES_REQUESTED_STEERING: &str =
+    "A reviewer asked for changes on GitHub. Have the comments addressed and the review updated there. Turn auto-merge on again once it is approved.";
+
+/// Whether passing the gate answers this request to the PM.
+pub(crate) fn is_gate_steering(reason: &str) -> bool {
+    [FAILED_CHECK_STEERING, CHANGES_REQUESTED_STEERING].contains(&reason)
+}
+
 /// Route a strong-gate evaluation to the monitor action (SPEC #3200 T-086).
 ///
 /// - all conditions hold ⇒ [`GateAction::Deliver`];
@@ -826,6 +847,8 @@ pub(crate) const FAILED_CHECK_STEERING: &str =
 ///   the new SHA, bounded by attempts);
 /// - PR conflicting or behind its base ⇒ [`GateAction::Remediate`] (Issue #4726:
 ///   an armed auto-merge would sit on it forever; a fresh attempt updates it);
+/// - a reviewer asked for changes on GitHub ⇒ [`GateAction::Hold`] (only that
+///   reviewer can withdraw it; a new attempt could not open the gate);
 /// - review passed and CI still pending ⇒ [`GateAction::WaitForCi`] (no attempt consumed);
 /// - CI failed or review rejected ⇒ [`GateAction::Hold`] (PM decides how to proceed).
 pub fn route_autonomous_gate(inputs: &AutonomousGateInputs) -> GateAction {
@@ -848,6 +871,11 @@ pub fn route_autonomous_gate(inputs: &AutonomousGateInputs) -> GateAction {
     }
     if let Some(reason) = unmergeable_reason(inputs.mergeability) {
         return GateAction::Remediate(format!("{reason} — update the branch"));
+    }
+    if inputs.changes_requested
+        && inputs.review == crate::issue_monitor_review::ReviewGateOutcome::Pass
+    {
+        return GateAction::Hold(CHANGES_REQUESTED_STEERING.to_string());
     }
     if matches!(inputs.ci, CiOutcome::Pending)
         && inputs.review == crate::issue_monitor_review::ReviewGateOutcome::Pass
@@ -1303,7 +1331,52 @@ mod tests {
                 reviewed_sha: "abc123".to_string(),
                 head_sha: "abc123".to_string(),
                 mergeability: gwt_git::pr_status::PrMergeability::Mergeable,
+                changes_requested: false,
             }
+        }
+
+        /// pr-management AC-008: gwt's own review and green checks do not
+        /// outvote a reviewer who returned the PR on GitHub.
+        #[test]
+        fn a_pr_returned_on_github_is_held_until_the_reviewer_agrees() {
+            for ci in [real_ci(), CiOutcome::Pending, CiOutcome::Failed] {
+                let inputs = AutonomousGateInputs {
+                    ci,
+                    changes_requested: true,
+                    ..all_pass_inputs()
+                };
+                assert!(matches!(
+                    evaluate_autonomous_gate(&inputs),
+                    GateDecision::Fail(_)
+                ));
+                assert_eq!(
+                    route_autonomous_gate(&inputs),
+                    GateAction::Hold(CHANGES_REQUESTED_STEERING.to_string())
+                );
+                assert!(closed_gate_inputs(&inputs, "[]", "develop")
+                    .contains(&"review: changes requested on GitHub".to_string()));
+            }
+            // A new head is reviewed first, and defects gwt found itself are
+            // still an attempt's work.
+            for inputs in [
+                AutonomousGateInputs {
+                    changes_requested: true,
+                    head_sha: "def456".to_string(),
+                    ..all_pass_inputs()
+                },
+                AutonomousGateInputs {
+                    changes_requested: true,
+                    review: ReviewGateOutcome::Findings,
+                    ..all_pass_inputs()
+                },
+            ] {
+                assert!(matches!(
+                    route_autonomous_gate(&inputs),
+                    GateAction::Remediate(_)
+                ));
+            }
+            assert!(is_gate_steering(CHANGES_REQUESTED_STEERING));
+            assert!(!is_gate_steering("something the PM was asked otherwise"));
         }
 
         /// Issue #4726 AC-1: CI green and review Pass must not arm an
