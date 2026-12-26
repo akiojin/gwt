@@ -154,7 +154,11 @@ impl HostWebRtcPeer {
         Ok(())
     }
 
+    /// A datagram that is not the phone's changes nothing.
     pub fn handle_input(&mut self, input: Input<'_>) -> Result<(), HostWebRtcError> {
+        if !self.rtc.accepts(&input) {
+            return Ok(());
+        }
         self.rtc.handle_input(input).map_err(|_| {
             self.close();
             HostWebRtcError::Transport
@@ -1725,6 +1729,8 @@ mod tests {
         };
 
         write(json!({"type": "project_open"}));
+        let name = crate::process::current_hostname();
+        assert_eq!(next().await, json!({"kind": "computer", "name": name}));
         let Some(MobileProjectRequest::View {
             project: asked,
             reply,

@@ -524,13 +524,15 @@ pub fn is_process_group_alive(process_group_id: u32) -> bool {
     }
 }
 
-/// The state and process group in a `/proc/<pid>/stat` line.
+/// The state and process group in a `/proc/<pid>/stat` line. A process that is
+/// being collected right now has no group any more, which reads as -1: group 0.
 #[cfg(target_os = "linux")]
 fn proc_stat_state_and_group(stat: &str) -> Option<(char, u32)> {
     let (_, fields) = stat.rsplit_once(')')?;
     let mut fields = fields.split_whitespace();
     let state = fields.next()?.chars().next()?;
-    Some((state, fields.nth(1)?.parse().ok()?))
+    let group = fields.nth(1)?.parse::<i64>().ok()?;
+    Some((state, u32::try_from(group).unwrap_or(0)))
 }
 
 /// Whether every process of a group that still exists has exited. Anything
@@ -573,17 +575,52 @@ fn process_group_has_exited(group: u32) -> bool {
             }
         }
         members.sort_unstable();
-        (!members.is_empty()).then_some(members)
+        Some(members)
     };
-    // A process can start another one and exit between two reads, so the same
-    // answer is needed twice.
-    exited_members().is_some_and(|members| exited_members() == Some(members))
+    for _ in 0..EXITED_GROUP_LOOKS {
+        // A process can start another one and exit between two reads, so the
+        // same answer is needed twice.
+        let Some(members) = exited_members() else {
+            return false;
+        };
+        match exited_members() {
+            Some(again) if again == members && !members.is_empty() => return true,
+            Some(_) => {}
+            None => return false,
+        }
+        // Nobody runs, but the last of them were collected while they were
+        // read. Only the system knows then whether the group is gone.
+        // SAFETY: signal 0 performs only an existence/permission probe.
+        let gone = unsafe { libc::kill(-(group as libc::pid_t), 0) } != 0
+            && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+        if gone {
+            return true;
+        }
+    }
+    false
 }
+
+/// Looks at a group whose exited members are being collected meanwhile.
+#[cfg(target_os = "linux")]
+const EXITED_GROUP_LOOKS: usize = 4;
 
 /// Check the exact PTY child or any surviving member of its process group.
 pub fn exact_pty_process_tree_is_alive(child_pid: u32, child_started_at: u64) -> bool {
     host_process_start_time(child_pid) == Some(child_started_at)
-        || is_process_group_alive(child_pid)
+        || exited_child_group_is_alive(child_pid, Some(child_started_at))
+}
+
+/// Whether something of an exited PTY child still runs in its process group.
+/// The system gives a pid out again only once no process has it as its group,
+/// so another process under that pid shows that the whole group is gone.
+pub(crate) fn exited_child_group_is_alive(child_pid: u32, child_started_at: Option<u64>) -> bool {
+    let recycled = || {
+        child_started_at
+            .filter(|started| *started > 0)
+            .zip(host_process_start_time(child_pid).filter(|started| *started > 0))
+            .is_some_and(|(child, now)| child != now)
+    };
+    is_process_group_alive(child_pid) && !recycled()
 }
 
 #[cfg(test)]
@@ -727,6 +764,48 @@ mod tests {
         drop(leader.stdin.take());
         std::io::Read::read_to_end(&mut leader.stdout.take().unwrap(), &mut Vec::new()).unwrap();
         leader.wait().unwrap();
+    }
+
+    /// A pid is given out again only once its group is empty.
+    #[cfg(unix)]
+    #[test]
+    fn a_process_under_a_recycled_pid_is_not_the_group_of_the_exited_child() {
+        // SAFETY: getpgrp has no preconditions or side effects.
+        let group = unsafe { libc::getpgrp() } as u32;
+        assert!(exited_child_group_is_alive(group, None));
+        if let Some(leader) = host_process_start_time(group).filter(|started| *started > 0) {
+            assert!(exited_child_group_is_alive(group, Some(leader)));
+            assert!(!exited_child_group_is_alive(group, Some(leader + 1)));
+            assert!(!exact_pty_process_tree_is_alive(group, leader + 1));
+        }
+    }
+
+    /// The last exited process of a group can be collected while the group is
+    /// looked at. Nothing ran at any time, so no look may say that it did.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_group_collected_while_it_is_looked_at_is_not_alive() {
+        use std::os::unix::process::CommandExt;
+        for round in 0..200 {
+            let mut child = gwt_core::process::hidden_command("true")
+                .process_group(0)
+                .spawn()
+                .unwrap();
+            let group = child.id();
+            // SAFETY: WNOWAIT leaves this test's own child waitable.
+            unsafe {
+                let mut info: libc::siginfo_t = std::mem::zeroed();
+                let options = libc::WEXITED | libc::WNOWAIT;
+                assert_eq!(libc::waitid(libc::P_PID, group, &mut info, options), 0);
+            }
+            let looked = std::thread::spawn(move || is_process_group_alive(group));
+            // Collect it at another moment of the look each time.
+            for _ in 0..round * 5 {
+                std::thread::yield_now();
+            }
+            child.wait().unwrap();
+            assert!(!looked.join().unwrap());
+        }
     }
 
     #[test]

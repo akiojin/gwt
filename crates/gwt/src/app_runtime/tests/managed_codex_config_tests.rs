@@ -258,6 +258,93 @@ fn migration_completion_ignores_reopened_tab_generation() {
     assert!(runtime.tabs[0].migration_pending);
 }
 
+/// workspace/workspace-initialization AC-022: nothing starts in a project whose
+/// layout still has to change, and the person is told why in plain words.
+#[test]
+fn every_way_to_start_work_is_refused_until_the_repository_is_converted() {
+    let _env_lock = env_test_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).expect("create repo");
+    init_repo_with_initial_commit(&repo);
+    let mut persisted = empty_workspace_state();
+    for (id, preset) in [
+        ("issues", WindowPreset::Issue),
+        ("agents", WindowPreset::AgentKanban),
+    ] {
+        persisted
+            .windows
+            .push(sample_window(id, preset, WindowProcessStatus::Ready));
+    }
+    persisted.next_z_index = 3;
+    let mut tab = migration_pending_tab("tab-1", repo.clone());
+    tab.workspace = WindowRegistry::from_persisted(persisted);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let context = runtime.test_context();
+    let issues = combined_window_id("tab-1", "issues");
+    let agents = combined_window_id("tab-1", "agents");
+
+    for request in [
+        FrontendEvent::OpenStartWorkInAgentKanban {
+            board_id: agents.clone(),
+            lane_id: gwt::AgentKanbanLane::Active,
+        },
+        FrontendEvent::OpenAgentKanbanLaunchWizard {
+            board_id: agents,
+            lane_id: gwt::AgentKanbanLane::Active,
+        },
+        FrontendEvent::OpenLaunchWizard {
+            id: issues.clone(),
+            branch_name: "work/issue-42".into(),
+            linked_issue_number: Some(42),
+        },
+        FrontendEvent::OpenActiveWorkLaunchWizard {
+            branch_name: "work/issue-42".into(),
+            linked_issue_number: Some(42),
+        },
+        FrontendEvent::OpenIssueLaunchWizard {
+            id: issues,
+            issue_number: 42,
+        },
+        FrontendEvent::SchedulerLaunchNow {
+            issue_number: 42,
+            linked_issue_kind: Some(LinkedIssueKind::Issue),
+        },
+        FrontendEvent::ResumeWorkspaceAgent {
+            operation_id: "resume-before-migration".into(),
+            session_id: "earlier-session".into(),
+            agent_session_id: None,
+        },
+    ] {
+        let asked = format!("{request:?}");
+        let events = runtime.handle_frontend_event("client-1".into(), request);
+        let told: String = events
+            .iter()
+            .map(|event| serde_json::to_string(&event.event).expect("serialize the answer"))
+            .collect();
+        assert!(
+            told.contains("Complete the project migration before"),
+            "{asked}: {told}"
+        );
+        assert!(!told.contains("fatal:"), "{asked}: {told}");
+    }
+
+    // No wizard opened, so there is nothing to materialize either.
+    assert!(runtime
+        .project_state(&context)
+        .expect("project state")
+        .launch_wizard
+        .is_none());
+    assert!(runtime
+        .handle_launch_wizard_action(&context, LaunchWizardAction::Submit)
+        .is_empty());
+    assert_eq!(runtime.tabs[0].workspace.persisted().windows.len(), 2);
+    assert_eq!(git_stdout(&repo, &["branch", "--list", "work/*"]), "");
+}
+
 #[test]
 fn handle_migration_done_repoints_tab_and_emits_project_event() {
     let temp = tempdir().expect("tempdir");

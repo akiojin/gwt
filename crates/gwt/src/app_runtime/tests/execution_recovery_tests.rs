@@ -2468,6 +2468,14 @@ fn app_runtime_stop_revokes_issue_time_capability_after_project_deletion() {
     });
 }
 
+fn antigravity_install_script() -> &'static str {
+    if cfg!(windows) {
+        "https://antigravity.google/cli/install.ps1"
+    } else {
+        "https://antigravity.google/cli/install.sh"
+    }
+}
+
 #[test]
 fn app_runtime_antigravity_missing_binary_launch_error_is_actionable() {
     let temp = tempdir().expect("tempdir");
@@ -2503,7 +2511,7 @@ No viable candidates found in PATH \
         })
         .expect("terminal status detail");
     assert!(detail.contains("Antigravity CLI (`agy`) was not found"));
-    assert!(detail.contains("https://antigravity.google/cli/install.sh"));
+    assert!(detail.contains(antigravity_install_script()), "{detail}");
     assert!(detail.contains("~/.local/bin"));
     assert!(!detail.contains("No viable candidates found in PATH"));
     assert!(!detail.contains("/private/var/folders"));
@@ -2521,7 +2529,10 @@ No viable candidates found in PATH \
         })
         .expect("launch failure diagnostic terminal output");
     assert!(diagnostic.contains("Antigravity CLI (`agy`) was not found"));
-    assert!(diagnostic.contains("https://antigravity.google/cli/install.sh"));
+    assert!(
+        diagnostic.contains(antigravity_install_script()),
+        "{diagnostic}"
+    );
     assert!(!diagnostic.contains("No viable candidates found in PATH"));
     assert!(!diagnostic.contains("node_modules/.bin"));
 }
@@ -2576,7 +2587,7 @@ No viable candidates found in PATH \
         })
         .expect("launch wizard open error");
     assert!(message.contains("Antigravity CLI (`agy`) was not found"));
-    assert!(message.contains("https://antigravity.google/cli/install.sh"));
+    assert!(message.contains(antigravity_install_script()), "{message}");
     assert!(message.contains("~/.local/bin"));
     assert!(!message.contains("No viable candidates found in PATH"));
     assert!(!message.contains("/private/var/folders"));
