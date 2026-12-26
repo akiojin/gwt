@@ -1585,6 +1585,16 @@ pub enum FrontendEvent {
         #[serde(default)]
         base_branch: Option<String>,
     },
+    /// Put a folder that is not under Git under it, with a private repository
+    /// on GitHub when `github_name` is given (first-run-setup FR-031), then
+    /// inspect it. Response is [`BackendEvent::ProjectInspected`]. Hub
+    /// connections only.
+    PutUnderGit {
+        request_id: String,
+        path: String,
+        #[serde(default)]
+        github_name: Option<String>,
+    },
     /// Open the terminal that signs `gh` in to GitHub, or that adds the
     /// permissions a sign-in lacks. It is driven and closed like an account's
     /// sign-in terminal, under the account id `github`. Hub connections only.

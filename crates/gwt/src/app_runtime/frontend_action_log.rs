@@ -167,6 +167,13 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::GithubRepositorySearch { query } => {
             FrontendUserActionLog::new("github_repository_search", "project").count(query.len())
         }
+        FrontendEvent::PutUnderGit { github_name, .. } => {
+            FrontendUserActionLog::new("put_under_git", "project").mode(if github_name.is_some() {
+                "github"
+            } else {
+                "local"
+            })
+        }
         FrontendEvent::CloneProjectStart {
             url, parent_path, ..
         } => FrontendUserActionLog::new("clone_project_start", "project")

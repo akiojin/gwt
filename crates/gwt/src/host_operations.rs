@@ -544,6 +544,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
         "ProjectMemory",
         "Correct or forget an entry in gwt's settings of the project, under Project memory. Agents add to it with memory.add.",
     ),
+    (
+        "PutUnderGit",
+        "Choose the folder under Open a project in gwt, then where to keep it: also on GitHub, or only on this computer.",
+    ),
     ("RenamePoolAccount", SIGN_IN_NAME),
     (
         "ReopenDecision",

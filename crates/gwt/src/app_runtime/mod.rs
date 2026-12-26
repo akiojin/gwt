@@ -1253,7 +1253,7 @@ mod developer_mode;
 mod first_run_setup;
 mod github_apps;
 mod team;
-use first_run_setup::SetupSave;
+use first_run_setup::{PutUnderGit, SetupSave};
 mod gui_slice;
 mod home_conversation;
 mod launch_errors;
@@ -12431,6 +12431,19 @@ impl AppRuntime {
                 repository,
                 path,
                 base_branch,
+                None,
+            ),
+            FrontendEvent::PutUnderGit {
+                request_id,
+                path,
+                github_name,
+            } => self.project_inspection_events(
+                client_id,
+                request_id,
+                None,
+                Some(path),
+                None,
+                Some(PutUnderGit { github_name }),
             ),
             FrontendEvent::StartGithubSignIn { add_permission } => {
                 self.start_github_sign_in_events(&client_id, add_permission)
@@ -12923,6 +12936,7 @@ impl AppRuntime {
             FrontendEvent::GetFirstRunSetup { .. }
             | FrontendEvent::SaveFirstRunSetup { .. }
             | FrontendEvent::InspectProject { .. }
+            | FrontendEvent::PutUnderGit { .. }
             | FrontendEvent::StartFirstRunSetup { .. }
             | FrontendEvent::StartToolSignIn { .. }
             | FrontendEvent::StartGithubSignIn { .. } => Vec::new(),

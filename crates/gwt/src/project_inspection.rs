@@ -117,6 +117,9 @@ pub struct FolderReport {
     /// change while there is one. Only for a checkout.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub locked: Vec<String>,
+    /// What putting it under Git would record. Only for a folder without Git.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_record: Option<crate::first_record::FirstRecord>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -165,6 +168,8 @@ fn inspect_folder(
             uncommitted: None,
             space: None,
             locked: Vec::new(),
+            first_record: (shape == FolderShape::NoGit)
+                .then(|| crate::first_record::look(path, probe.as_ref())),
         }),
         ..Default::default()
     };
@@ -199,6 +204,7 @@ fn inspect_folder(
             locked: git(&["worktree", "list", "--porcelain"])
                 .map(|list| locked_worktrees(&list))
                 .unwrap_or_default(),
+            first_record: None,
         });
     }
     let root = gwt_git::worktree::main_worktree_root(path).unwrap_or_else(|_| path.to_path_buf());
@@ -211,6 +217,12 @@ fn inspect_folder(
     report.branches = gwt_git::base_branch_choices(&root);
     let repository = git(&["remote", "get-url", "origin"])
         .and_then(|url| crate::scheduler_worker::parse_github_remote_url(url.trim()));
+    // Kept only on this computer: the branch that is there is the one.
+    if git(&["remote"]).is_some_and(|remotes| remotes.trim().is_empty()) {
+        report.base_branch = report.base_branch.or_else(|| {
+            git(&["symbolic-ref", "--short", "HEAD"]).map(|branch| branch.trim().to_owned())
+        });
+    }
     let Some((owner, name)) = repository else {
         return match base {
             Some(base) if !report.branches.iter().any(|branch| branch == base) => {

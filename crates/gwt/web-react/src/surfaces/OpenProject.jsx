@@ -44,6 +44,30 @@ function Pick({ view, actions, titleRef }) {
   );
 }
 
+function Keep({ view, actions, disabled }) {
+  return (
+    <div className="account-choice gwt-open__keep" data-open-keep={view.value}>
+      <div className="account-choice__modes" role="radiogroup" aria-label={view.label}>
+        {view.ways.map(way => (
+          <label key={way.id} className="account-choice__mode">
+            <input type="radio" name="gwt-open-keep" value={way.id} checked={way.id === view.value} disabled={disabled} onChange={() => actions.keep(way.id)} />
+            <span><b>{way.title}</b> <span>{way.text}</span></span>
+          </label>
+        ))}
+      </div>
+      {view.value === "github" ? (
+        <div className="gwt-open__form">
+          <label>
+            {view.name}
+            <input type="text" data-open-github-name autoComplete="off" spellCheck={false} maxLength={100} disabled={disabled}
+              defaultValue={view.githubName} onInput={event => actions.nameOnGithub(event.currentTarget.value)} />
+          </label>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 function Confirm({ view, actions, titleRef }) {
   return (
     <>
@@ -51,6 +75,7 @@ function Confirm({ view, actions, titleRef }) {
       <p className="gwt-initial__lead">{view.lead}</p>
       {view.note ? <p className="gwt-initial__notice">{view.note}</p> : null}
       {view.warning ? <p className="gwt-initial__notice gwt-initial__error" role="alert" data-open-warning>{view.warning}</p> : null}
+      {view.keep ? <Keep view={view.keep} actions={actions} disabled={view.opening} /> : null}
       {view.rows.length ? (
         <ul className="gwt-initial__list gwt-open__rows">
           {view.rows.map(row => (
@@ -65,8 +90,9 @@ function Confirm({ view, actions, titleRef }) {
         </ul>
       ) : null}
       {view.facts.length ? (
-        <details className="gwt-open__facts">
+        <details className="gwt-open__facts" key={view.factsTitle} open={view.factsOpen || undefined}>
           <summary>{view.factsTitle}</summary>
+          {view.factsNote ? <p className="gwt-initial__lead">{view.factsNote}</p> : null}
           <dl>{view.facts.map(fact => <div key={fact.label}><dt>{fact.label}</dt><dd>{fact.value}</dd></div>)}</dl>
         </details>
       ) : null}

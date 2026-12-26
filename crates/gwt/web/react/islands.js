@@ -11283,12 +11283,41 @@ function Pick({ view, actions, titleRef }) {
     ] }) }, result.id)) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { className: "gwt-initial__row", children: view.none }) }) : null
   ] });
 }
+function Keep({ view, actions, disabled }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "account-choice gwt-open__keep", "data-open-keep": view.value, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "account-choice__modes", role: "radiogroup", "aria-label": view.label, children: view.ways.map((way) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: "account-choice__mode", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { type: "radio", name: "gwt-open-keep", value: way.id, checked: way.id === view.value, disabled, onChange: () => actions.keep(way.id) }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: way.title }),
+        " ",
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: way.text })
+      ] })
+    ] }, way.id)) }),
+    view.value === "github" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "gwt-open__form", children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { children: [
+      view.name,
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+        "input",
+        {
+          type: "text",
+          "data-open-github-name": true,
+          autoComplete: "off",
+          spellCheck: false,
+          maxLength: 100,
+          disabled,
+          defaultValue: view.githubName,
+          onInput: (event) => actions.nameOnGithub(event.currentTarget.value)
+        }
+      )
+    ] }) }) : null
+  ] });
+}
 function Confirm({ view, actions, titleRef }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { tabIndex: -1, ref: titleRef, children: view.title }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-initial__lead", children: view.lead }),
     view.note ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-initial__notice", children: view.note }) : null,
     view.warning ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-initial__notice gwt-initial__error", role: "alert", "data-open-warning": true, children: view.warning }) : null,
+    view.keep ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Keep, { view: view.keep, actions, disabled: view.opening }) : null,
     view.rows.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "gwt-initial__list gwt-open__rows", children: view.rows.map((row) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { className: "gwt-initial__row", "data-open-row": row.id, children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "gwt-initial__text", children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: row.label }),
@@ -11309,13 +11338,14 @@ function Confirm({ view, actions, titleRef }) {
       ) : null,
       row.open ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AccountChoice.AccountChoice, { choice: row.choice, disabled: view.opening, onChoose: actions.useAccounts }) : null
     ] }, row.id)) }) : null,
-    view.facts.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("details", { className: "gwt-open__facts", children: [
+    view.facts.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("details", { className: "gwt-open__facts", open: view.factsOpen || void 0, children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("summary", { children: view.factsTitle }),
+      view.factsNote ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-initial__lead", children: view.factsNote }) : null,
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dl", { children: view.facts.map((fact) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: fact.label }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dd", { children: fact.value })
       ] }, fact.label)) })
-    ] }) : null,
+    ] }, view.factsTitle) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-initial__nav", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", "data-setup-back": true, disabled: view.opening, onClick: actions.back, children: view.back }),
       view.again ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", "data-open-again": true, onClick: actions.again, children: view.again }) : null,
