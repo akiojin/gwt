@@ -176,6 +176,54 @@ fn a_task_is_one_issue_and_shows_its_most_pressing_agent() {
     assert_eq!(list["projects"][0]["running"], 0);
 }
 
+/// A rehearsal: a task that was stopped once and finished later stayed
+/// "stopped" in the list for good, because of its first agent's window.
+#[test]
+fn a_finished_task_is_not_shown_as_stopped_for_an_earlier_agent() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut runtime = aggregate_test_runtime(temp.path());
+    for (first, later, shown) in [
+        (
+            WindowProcessStatus::Stopped,
+            WindowProcessStatus::Idle,
+            "idle",
+        ),
+        (
+            WindowProcessStatus::Idle,
+            WindowProcessStatus::Stopped,
+            "stopped",
+        ),
+        (
+            WindowProcessStatus::Waiting,
+            WindowProcessStatus::Idle,
+            "waiting",
+        ),
+    ] {
+        for reversed in [false, true] {
+            let mut windows =
+                [("first", first, 1_000), ("later", later, 2_000)].map(|(id, status, started)| {
+                    let mut window = sample_window(id, WindowPreset::Agent, status);
+                    window.linked_issue_number = Some(42);
+                    window.runtime_started_at_ms = Some(started);
+                    window
+                });
+            if reversed {
+                windows.reverse();
+            }
+            let tab = &mut runtime.tabs[0];
+            let mut persisted = tab.workspace.persisted().clone();
+            persisted.windows = windows.to_vec();
+            tab.workspace = WindowRegistry::from_persisted(persisted);
+            runtime.sent_side_list = None;
+            let list = change(&mut runtime).expect("the whole list");
+            let tasks = list["tasks"].as_array().unwrap();
+            let task = tasks.iter().find(|task| task["issue_number"] == 42);
+            assert_eq!(task.unwrap()["state"], shown);
+        }
+    }
+}
+
 #[test]
 fn a_page_that_connects_later_starts_from_the_list_the_others_have() {
     let temp = tempdir().unwrap();

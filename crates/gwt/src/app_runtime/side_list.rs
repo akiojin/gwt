@@ -356,7 +356,16 @@ impl AppRuntime {
                         .iter_mut()
                         .find(|task| task.issue_number == Some(number))
                 }) {
-                    if state < task.state {
+                    // Two agents at rest: the later one says how the task
+                    // ended. One stopped earlier said "stopped" for good.
+                    let rests =
+                        |state| matches!(state, SideTaskState::Stopped | SideTaskState::Idle);
+                    let speaks = if rests(state) && rests(task.state) {
+                        started > task.started_at_ms
+                    } else {
+                        state < task.state
+                    };
+                    if speaks {
                         task.state = state;
                         task.window_id = Some(id);
                     }
