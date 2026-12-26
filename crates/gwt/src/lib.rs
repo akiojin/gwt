@@ -116,6 +116,7 @@ pub mod project_open_control;
 pub mod project_runtime;
 pub mod project_specs;
 pub mod project_store_maintenance;
+pub mod project_task_list;
 pub mod project_transport;
 pub mod project_work_events;
 pub mod protocol;

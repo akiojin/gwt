@@ -1656,6 +1656,7 @@ dependencies = [
  "gwt-agent",
  "gwt-ai",
  "gwt-clipboard",
+ "gwt-compare",
  "gwt-config",
  "gwt-core",
  "gwt-docker",
