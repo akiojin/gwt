@@ -52,7 +52,17 @@ pub enum WorktreeCommand {
         /// Restrict the sweep to these branches; empty means every worktree.
         branches: Vec<String>,
     },
+    /// `worktree.saved_work` — list the uncommitted work that was set aside
+    /// before a worktree was removed (Issue #8069).
+    SavedWork {
+        /// Only the copies of this branch.
+        branch: Option<String>,
+        limit: usize,
+    },
 }
+
+/// How many saved copies `worktree.saved_work` describes by default.
+pub const SAVED_WORK_LIMIT: usize = 20;
 
 /// Directory whose removal frees the build cache.
 pub const BUILD_ARTIFACT_DIR: &str = "target";
@@ -280,6 +290,23 @@ pub(super) fn run<E: CliEnv>(
             let repo_path = env.repo_path().to_path_buf();
             let base = base.unwrap_or_else(|| gwt_git::integration_base_branch(&repo_path));
             let report = run_remove_merged(&repo_path, &base, &branches, dry_run)?;
+            out.push_str(
+                &serde_json::to_string_pretty(&report).map_err(super::serde_as_api_error)?,
+            );
+            out.push('\n');
+            Ok(0)
+        }
+        WorktreeCommand::SavedWork { branch, limit } => {
+            let (saved_work, total) =
+                gwt_git::saved_work::list_saved_work(env.repo_path(), branch.as_deref(), limit)
+                    .map_err(|error| {
+                        super::io_as_api_error(std::io::Error::other(error.to_string()))
+                    })?;
+            let report = serde_json::json!({
+                "total": total,
+                "shown": saved_work.len(),
+                "saved_work": saved_work,
+            });
             out.push_str(
                 &serde_json::to_string_pretty(&report).map_err(super::serde_as_api_error)?,
             );

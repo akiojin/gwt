@@ -442,6 +442,7 @@ pub const OPERATIONS: &[Operation] = &[
     op("workspace.work_repair", &[], Change, Project, &["work_id"]),
     op("worktree.gc_build_artifacts", &["worktree.gc-build-artifacts"], Delete, Project, &[]),
     op("worktree.remove_merged", &["worktree.remove-merged"], Delete, Project, &[]),
+    op("worktree.saved_work", &["worktree.saved-work"], Read, Project, &[]),
 ];
 
 /// Canonical spellings only — the names worth suggesting.

@@ -1469,6 +1469,12 @@ recognize — an ignored `.env`, a test result — is kept and names the file. T
 agent's own records (`tasks/`, `.gwt/`) are copied to
 `~/.gwt/projects/<repo-hash>/worktree-archive/` before the worktree goes.
 
+When a forced clean-up removes a worktree with uncommitted work, gwt sets that
+work aside first. `worktree.saved_work` lists the copies, newest first, with
+the branch, the time and the changed files, and gives the `git branch` command
+that brings one back as a new branch. It reads only; the copies stay until you
+delete them with Git.
+
 gwt can also remove the worktree of a task on its own once its Issue is closed.
 This is off by default. Switch it on in `~/.gwt/config.toml`, for the host or
 per project:
