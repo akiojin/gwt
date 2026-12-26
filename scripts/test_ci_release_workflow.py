@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -226,6 +227,66 @@ class NotarizeStepTests(unittest.TestCase):
         self.assertEqual(len(self.calls(lines, "notarytool submit ")), 1)
         self.assertEqual(self.calls(lines, "notarytool wait "), [])
         self.assertEqual(self.calls(lines, "stapler "), [])
+
+
+FAKE_CODESIGN = """#!/bin/bash
+# Records each call and fails on the one the test names.
+printf '%s\\n' "$*" >> "$FAKE_LOG"
+[[ -z "${FAKE_FAILS_ON:-}" || "$*" != *"$FAKE_FAILS_ON" ]]
+"""
+
+
+class SignAppBundleTests(unittest.TestCase):
+    """SPEC installer-and-update AC-066: the app is signed and checked before it is packed."""
+
+    APP = "dist/GWT.app"
+
+    def sign(self, **env):
+        with tempfile.TemporaryDirectory() as temp:
+            tool = Path(temp) / "codesign"
+            tool.write_text(FAKE_CODESIGN, encoding="utf-8")
+            tool.chmod(0o755)
+            log = Path(temp) / "calls.log"
+            log.touch()
+            result = subprocess.run(
+                [BASH, "-c", workflow_script("release.yml", "Sign app bundle")], cwd=temp,
+                env=dict(os.environ, PATH=f"{temp}{os.pathsep}{os.environ['PATH']}",
+                         FAKE_LOG=str(log), GWT_CODESIGN_IDENTITY="identity", **env),
+                text=True, capture_output=True)
+            return result, log.read_text(encoding="utf-8").splitlines()
+
+    def test_both_programs_are_signed_before_the_app_and_the_result_is_verified(self):
+        result, calls = self.sign()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        *signed, verified = calls
+        self.assertEqual({call.split()[-1] for call in signed[:-1]},
+                         {f"{self.APP}/Contents/MacOS/gwt", f"{self.APP}/Contents/MacOS/gwtd"})
+        self.assertEqual(signed[-1].split()[-1], self.APP, "the bundle seals what is inside")
+        for call in signed:
+            # Apple notarizes only a hardened runtime with a secure timestamp.
+            for option in ("--options runtime", "--timestamp", "--sign identity"):
+                self.assertIn(option, call)
+        for option in ("--verify", "--deep", "--strict", self.APP):
+            self.assertIn(option, verified.split())
+
+    def test_a_signature_that_fails_stops_the_release(self):
+        for target in ("Contents/MacOS/gwtd", "Contents/MacOS/gwt", "GWT.app",
+                       "--verbose=4 dist/GWT.app"):
+            with self.subTest(target=target):
+                result, calls = self.sign(FAKE_FAILS_ON=target)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertTrue(calls[-1].endswith(target), calls)
+
+    def test_the_dmg_job_signs_notarizes_and_checks_before_it_uploads(self):
+        workflow = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+        job = re.split(r"\n  (?=\S)", workflow.split("\n  build-dmg:\n", 1)[1], maxsplit=1)[0]
+        steps = ("Create app bundle", "Prepare macOS signing keychain", "Sign app bundle",
+                 "Create DMG", "Sign and notarize DMG", "Validate DMG contents", "Upload artifact")
+        places = [job.index(f"- name: {step}\n") for step in steps]
+        self.assertEqual(places, sorted(places))
+        validate = workflow_script("release.yml", "Validate DMG contents")
+        for check in ("hdiutil attach ", "codesign --verify --deep --strict"):
+            self.assertIn(check, validate)
 
 
 if __name__ == "__main__":

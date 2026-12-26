@@ -5478,6 +5478,89 @@ mod tests {
         );
     }
 
+    /// semantic-search-infrastructure AC-132, issue-spec-store AC-026.
+    #[test]
+    fn a_startup_refresh_without_github_goes_on_with_the_local_copy_and_reports_it() {
+        use gwt_core::{error_ledger, test_support::ScopedEnvOverride};
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().expect("tempdir");
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        // No request can leave: the `gh` this names does not exist.
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", temp.path().join("no-gh"));
+        let repo = temp.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        init_git_repo_with_origin(&repo);
+        run_git_at(
+            &repo,
+            &[
+                "-c",
+                "user.name=Offline",
+                "-c",
+                "user.email=offline@example.invalid",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "init",
+            ],
+        );
+        let repo_hash = detect_repo_hash(&repo).expect("repo hash");
+        let cache_root = crate::issue_cache::issue_cache_root_for_repo_hash(&repo_hash);
+        let cache = gwt_github::Cache::new(cache_root.clone());
+        // It never saw a full refresh, so the startup asks GitHub.
+        cache
+            .write_snapshot(&gwt_github::IssueSnapshot {
+                author_login: None,
+                number: gwt_github::IssueNumber(7),
+                title: "Kept".into(),
+                body: "body".into(),
+                labels: vec![],
+                state: gwt_github::IssueState::Open,
+                updated_at: gwt_github::UpdatedAt::new("2026-11-12T00:00:00Z"),
+                comments: vec![],
+            })
+            .unwrap();
+        let revision = std::fs::read_to_string(cache_root.join("source-revision")).unwrap();
+        let index_root = temp.path().join("index");
+        let index_meta = index_root.join(repo_hash.as_str()).join("issues/meta.json");
+        std::fs::create_dir_all(index_meta.parent().unwrap()).unwrap();
+        let indexed = serde_json::json!({"source_cache_revision": revision}).to_string();
+        std::fs::write(&index_meta, &indexed).unwrap();
+        let broker = RefreshBroker::open(temp.path().join("broker"), Duration::ZERO).unwrap();
+        let target = RefreshTarget::base(repo_hash.as_str(), [RefreshScope::Issues]);
+        broker
+            .submit(RefreshIntent {
+                protocol_version: REFRESH_INTENT_PROTOCOL_VERSION,
+                target: target.clone(),
+                desired_epoch: 7,
+                desired_snapshot: "snapshot-7".to_string(),
+                priority: JobPriority::Background,
+                reason: RefreshReason::Startup,
+                resource_class: RefreshResourceClass::Embedding,
+            })
+            .unwrap();
+        let claim = broker.claim_next().unwrap().expect("claimable");
+
+        execute_claimed_project_index_refresh_with(claim, &repo, &index_root, &PanicRunnerSpawner)
+            .expect("the startup goes on without GitHub");
+
+        let snapshot = broker.inspect().unwrap();
+        let refreshed = snapshot.target(&target).unwrap();
+        assert_eq!(refreshed.completed_epoch(), Some(7));
+        assert_eq!(refreshed.last_error(), None);
+        let kept = cache.load_entry(gwt_github::IssueNumber(7)).unwrap();
+        assert_eq!(kept.snapshot.title, "Kept");
+        assert_eq!(std::fs::read_to_string(&index_meta).unwrap(), indexed);
+        let reported = error_ledger::list_since(None).unwrap();
+        assert!(
+            reported
+                .iter()
+                .any(|row| row.kind == error_ledger::ErrorKind::CacheRefreshFailure),
+            "{reported:?}"
+        );
+    }
+
     #[test]
     fn issue_index_source_mismatch_requires_startup_rebuild() {
         let temp = tempfile::tempdir().expect("tempdir");

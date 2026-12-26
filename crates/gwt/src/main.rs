@@ -4654,6 +4654,7 @@ mod tests {
             linked_issue_kind: gwt::LinkedIssueKind::Issue,
             slice: None,
             design: None,
+            bundle: Vec::new(),
         };
         let review_payload = gwt::runtime_daemon_events::scheduler_payload(
             "review_dispatch",

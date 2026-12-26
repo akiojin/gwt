@@ -691,19 +691,22 @@ pub fn record_named_issue_assignment<C: gwt_github::IssueClient + ?Sized>(
         return Ok(false);
     }
     let who = session_label(&record);
-    let narrative = match previous_tool {
-        Some(previous) => format!("{previous} から {who}に引き継ぎ。"),
-        None => format!("{who}が作業を開始。"),
+    let narrative = match (previous_tool, crate::narrative::in_japanese()) {
+        (Some(previous), true) => format!("{previous} から {who}に引き継ぎ。"),
+        (Some(previous), false) => format!("Handed over from {previous} to {who}."),
+        (None, true) => format!("{who}が作業を開始。"),
+        (None, false) => format!("{who} started to work on it."),
     };
     record_named_comment(client, session, record, &narrative)
 }
 
 fn session_label(record: &NamedIssueRecord) -> String {
-    format!(
-        "{}（session {}）",
-        record.provider,
-        short_session(&record.session_id)
-    )
+    let (tool, session) = (&record.provider, short_session(&record.session_id));
+    if crate::narrative::in_japanese() {
+        format!("{tool}（session {session}）")
+    } else {
+        format!("{tool} (session {session})")
+    }
 }
 
 /// Name the producing session in the owner's append-only GitHub history.
@@ -719,11 +722,16 @@ pub fn record_named_issue_activity<C: gwt_github::IssueClient + ?Sized>(
     let Some(record) = named_record(session, phase, pr_number) else {
         return Ok(false);
     };
-    let narrative = match activity {
-        NamedIssueActivity::PrCreated { number } => {
-            format!("{}が PR #{number} を作成。", session_label(&record))
+    let who = session_label(&record);
+    let narrative = match (activity, crate::narrative::in_japanese()) {
+        (NamedIssueActivity::PrCreated { number }, true) => {
+            format!("{who}が PR #{number} を作成。")
         }
-        NamedIssueActivity::Completed => format!("{}が対応を完了。", session_label(&record)),
+        (NamedIssueActivity::PrCreated { number }, false) => {
+            format!("{who} opened PR #{number}.")
+        }
+        (NamedIssueActivity::Completed, true) => format!("{who}が対応を完了。"),
+        (NamedIssueActivity::Completed, false) => format!("{who} finished the work."),
     };
     record_named_comment(client, session, record, &narrative)
 }
@@ -1055,6 +1063,15 @@ mod tests {
         let comments = client.comments(IssueNumber(42));
         assert_eq!(comments.len(), 5);
         assert!(comments[4].body.contains("Claude Code から Codex"));
+
+        crate::narrative::tests::with_japanese(Some(false), || {
+            record_named_issue_assignment(&client, &successor, Some("Codex")).unwrap();
+        });
+        let last = client.comments(IssueNumber(42)).pop().unwrap().body;
+        assert!(
+            last.contains("Handed over from Codex to Claude Code (session successo)."),
+            "{last}"
+        );
     }
 
     #[test]
