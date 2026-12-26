@@ -1,6 +1,7 @@
 //! Host-side worktree maintenance that runs without an operator.
 
 pub mod cleanup;
+mod closed_works;
 pub mod gc;
 pub mod on_request;
 pub(crate) mod removal;
@@ -20,6 +21,7 @@ pub fn maintain(project_root: &std::path::Path, monitor: &crate::SchedulerState)
     let settings = current_settings();
     gc::maybe_spawn(project_root, &settings.build_artifact_gc);
     cleanup::maybe_spawn(project_root, &settings.worktree_cleanup, monitor);
+    closed_works::maybe_spawn(project_root, monitor);
     crate::request_task_sharing::maybe_spawn(project_root, &settings.task_sharing, monitor);
     crate::request_task_sharing::team::observe(project_root, &settings.team, monitor);
 }
