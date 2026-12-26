@@ -3665,7 +3665,7 @@ format_version: Some(1),
         let history_paths = [
             crate::cli::execution_state::state_path(&fixture.git.repo),
             crate::cli::verification_record::state_path(&fixture.git.repo),
-            crate::issue_monitor_prefs_path_for_repo_path(&fixture.git.repo),
+            crate::scheduler_prefs_path_for_repo_path(&fixture.git.repo),
             gwt_core::paths::gwt_workspace_projection_path_for_repo_path(&fixture.git.repo),
             gwt_core::paths::gwt_workspace_work_items_path_for_repo_path(&fixture.git.repo),
             gwt_core::paths::gwt_workspace_work_events_path_for_repo_path(&fixture.git.repo),

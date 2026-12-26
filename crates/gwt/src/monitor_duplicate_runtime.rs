@@ -151,7 +151,7 @@ pub fn capture_stop_request(
     window_id: &str,
     expected_session_id: Option<&str>,
     requested_at: &str,
-) -> io::Result<Option<crate::issue_monitor::IssueMonitorRuntimeStopRequest>> {
+) -> io::Result<Option<crate::scheduler::SchedulerRuntimeStopRequest>> {
     let Some(hold) =
         crate::cli::execution_state::owner_generation_hold_for_project(project_root, issue_number)?
     else {
@@ -234,7 +234,7 @@ pub fn capture_stop_request(
             "live holder runtime lacks exact process identity",
         ));
     };
-    Ok(Some(crate::issue_monitor::IssueMonitorRuntimeStopRequest {
+    Ok(Some(crate::scheduler::SchedulerRuntimeStopRequest {
         issue_number,
         window_id: window_id.into(),
         session_id: session.id,
@@ -278,10 +278,7 @@ impl MonitorRuntimeReconciler {
 }
 
 impl MonitorRuntimeScan {
-    pub(crate) fn reconcile_closed_slots(
-        &self,
-        prefs: &crate::IssueMonitorPrefs,
-    ) -> io::Result<bool> {
+    pub(crate) fn reconcile_closed_slots(&self, prefs: &crate::SchedulerPrefs) -> io::Result<bool> {
         let has_closed_slot = prefs.monitor_runtime_counts.values().any(|census| {
             census.host_pid == std::process::id()
                 && census
@@ -489,7 +486,7 @@ fn reconcile_projects(
     let mut repositories = BTreeMap::new();
     for (root, sessions) in projects {
         repositories
-            .entry(crate::issue_monitor_prefs_path_for_repo_path(root))
+            .entry(crate::scheduler_prefs_path_for_repo_path(root))
             .or_insert((root, sessions));
     }
     let mut censuses = BTreeMap::new();
@@ -498,7 +495,7 @@ fn reconcile_projects(
         let entries = entries
             .iter()
             .filter(|entry| {
-                crate::issue_monitor_prefs_path_for_repo_path(&entry.registration.project_root)
+                crate::scheduler_prefs_path_for_repo_path(&entry.registration.project_root)
                     == prefs_path
             })
             .cloned()
@@ -562,8 +559,8 @@ fn publish_counts(
     let host_started_at = crate::process::host_process_start_time(host_pid)
         .ok_or_else(|| io::Error::other("Monitor host process identity unavailable"))?;
     let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
-    let path = crate::issue_monitor_prefs_path_for_repo_path(project_root);
-    let record = |prefs: &mut crate::IssueMonitorPrefs| -> io::Result<()> {
+    let path = crate::scheduler_prefs_path_for_repo_path(project_root);
+    let record = |prefs: &mut crate::SchedulerPrefs| -> io::Result<()> {
         let dead_hosts = prefs
             .monitor_runtime_counts
             .values()
@@ -576,7 +573,7 @@ fn publish_counts(
             .map(|snapshot| {
                 // Nobody else writes for a dead host, so its last stamp must
                 // not outlive it when the clock was set back.
-                let ended = crate::issue_monitor::stamp_after(&snapshot.observed_at, &now);
+                let ended = crate::scheduler::stamp_after(&snapshot.observed_at, &now);
                 (snapshot.host_pid, snapshot.host_started_at, ended)
             })
             .collect::<Vec<_>>();
@@ -600,24 +597,19 @@ fn publish_counts(
             .is_some_and(|previous| previous.counts == counts && previous.windows == windows);
         let observed_at = previous
             .filter(|previous| {
-                crate::issue_monitor::stamped_before_the_clock_went_back(
-                    &previous.observed_at,
-                    &now,
-                )
+                crate::scheduler::stamped_before_the_clock_went_back(&previous.observed_at, &now)
             })
             .map_or_else(
                 || now.clone(),
-                |previous| crate::issue_monitor::stamp_after(&previous.observed_at, &now),
+                |previous| crate::scheduler::stamp_after(&previous.observed_at, &now),
             );
         // observed_at is an ordering fence, not a heartbeat. Preserve it
         // until membership changes; claim deadlines remain separate updates.
         if dead_hosts.is_empty() && unchanged {
             return Ok(());
         }
-        let mut monitor = crate::IssueMonitorState::with_prefs(
-            crate::IssueMonitorConfig::default(),
-            prefs.clone(),
-        );
+        let mut monitor =
+            crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
         for (pid, started, ended) in dead_hosts {
             monitor.record_monitor_runtime_counts(pid, started, BTreeMap::new(), ended);
         }
@@ -635,7 +627,7 @@ fn publish_counts(
     };
     let prefs = match committed_census_without_change(&path, &record) {
         Some(prefs) => prefs,
-        None => crate::try_mutate_issue_monitor_prefs(&path, record)?.0,
+        None => crate::try_mutate_scheduler_prefs(&path, record)?.0,
     };
     let mut complete_counts = BTreeMap::new();
     for host in prefs.monitor_runtime_counts.values() {
@@ -653,9 +645,9 @@ fn publish_counts(
 /// its durability confirmation, an error — is left to the transaction itself.
 fn committed_census_without_change(
     path: &Path,
-    record: &impl Fn(&mut crate::IssueMonitorPrefs) -> io::Result<()>,
-) -> Option<crate::IssueMonitorPrefs> {
-    let committed = crate::issue_monitor::load_settled_issue_monitor_prefs(path)?;
+    record: &impl Fn(&mut crate::SchedulerPrefs) -> io::Result<()>,
+) -> Option<crate::SchedulerPrefs> {
+    let committed = crate::scheduler::load_settled_scheduler_prefs(path)?;
     // Exactly what the transaction applies before it decides whether to save.
     let mut next = committed.clone();
     record(&mut next).ok()?;
@@ -664,13 +656,11 @@ fn committed_census_without_change(
 }
 
 fn park(project_root: &Path, issue_number: u64, reason: &str) -> io::Result<()> {
-    crate::try_mutate_issue_monitor_prefs(
-        &crate::issue_monitor_prefs_path_for_repo_path(project_root),
+    crate::try_mutate_scheduler_prefs(
+        &crate::scheduler_prefs_path_for_repo_path(project_root),
         |prefs| {
-            let mut monitor = crate::IssueMonitorState::with_prefs(
-                crate::IssueMonitorConfig::default(),
-                prefs.clone(),
-            );
+            let mut monitor =
+                crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
             let mut message = format!(
                 "duplicate Monitor runtimes: {reason}; no automatic stop (Issue #4466 AC-5)"
             );
@@ -698,7 +688,7 @@ fn park(project_root: &Path, issue_number: u64, reason: &str) -> io::Result<()> 
             }
             monitor.escalate_to_needs_human(
                 issue_number,
-                crate::issue_monitor::NeedsHumanKind::UserChoiceRequired,
+                crate::scheduler::NeedsHumanKind::UserChoiceRequired,
                 message,
             );
             *prefs = monitor.prefs();
@@ -744,16 +734,15 @@ pub fn stop_requested_runtimes(
     project_root: &Path,
     entries: &[RegisteredMonitorRuntime],
 ) -> io::Result<bool> {
-    let prefs = crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(
-        project_root,
-    ))?;
+    let prefs =
+        crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(project_root))?;
     apply_requested_runtime_stops(project_root, entries, &prefs.monitor_runtime_stop_requests)
 }
 
 fn apply_requested_runtime_stops(
     project_root: &Path,
     entries: &[RegisteredMonitorRuntime],
-    requests: &[crate::issue_monitor::IssueMonitorRuntimeStopRequest],
+    requests: &[crate::scheduler::SchedulerRuntimeStopRequest],
 ) -> io::Result<bool> {
     let mut refresh_inventory = false;
     for entry in entries
@@ -812,8 +801,8 @@ fn apply_requested_runtime_stops(
                 Ok(Some(true)) => {
                     // This receipt is written only after the exact captured
                     // process tree was reaped and its terminal Session saved.
-                    crate::try_mutate_issue_monitor_prefs(
-                        &crate::issue_monitor_prefs_path_for_repo_path(project_root),
+                    crate::try_mutate_scheduler_prefs(
+                        &crate::scheduler_prefs_path_for_repo_path(project_root),
                         |prefs| {
                             for intent in prefs.agent_switch_intents.values_mut() {
                                 if intent.accepts_runtime_exit_receipt()
@@ -839,8 +828,8 @@ fn apply_requested_runtime_stops(
     Ok(refresh_inventory)
 }
 
-fn is_confirmed_closed(prefs: &crate::IssueMonitorPrefs, number: u64) -> bool {
-    use crate::issue_monitor::{IssueClosureEvidence, IssueClosureState};
+fn is_confirmed_closed(prefs: &crate::SchedulerPrefs, number: u64) -> bool {
+    use crate::scheduler::{IssueClosureEvidence, IssueClosureState};
     prefs.closure_records.iter().any(|record| {
         record.issue_number == number
             && record.state == IssueClosureState::Closed
@@ -852,7 +841,7 @@ fn is_confirmed_closed(prefs: &crate::IssueMonitorPrefs, number: u64) -> bool {
 /// Run before publishing the physical census, using only handles owned here.
 fn reclaim_closed_idle_runtimes(
     prefs_path: &Path,
-    prefs: &crate::IssueMonitorPrefs,
+    prefs: &crate::SchedulerPrefs,
     entries: &[RegisteredMonitorRuntime],
 ) -> bool {
     use crate::cli::{action_obligation, execution_state};
@@ -920,10 +909,7 @@ fn reclaim_closed_idle_runtimes(
                             && state.obligations.iter().all(|item| item.settled.is_some())
                     });
                     Ok(clear
-                        && is_confirmed_closed(
-                            &crate::load_issue_monitor_prefs(prefs_path)?,
-                            number,
-                        ))
+                        && is_confirmed_closed(&crate::load_scheduler_prefs(prefs_path)?, number))
                 },
             )
         };
@@ -955,7 +941,7 @@ fn reconcile_project(
 
 /// One project's stored census, with what it was decided from.
 struct ProjectCensus {
-    prefs: crate::IssueMonitorPrefs,
+    prefs: crate::SchedulerPrefs,
     /// Read again only when this pass ended a runtime.
     refreshed_inventory: Option<crate::session_inventory::SessionInventory>,
     counts: BTreeMap<u64, usize>,
@@ -966,8 +952,8 @@ fn publish_project_census(
     sessions_dir: &Path,
     entries: &[RegisteredMonitorRuntime],
 ) -> io::Result<ProjectCensus> {
-    let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(project_root);
-    let prefs = crate::load_issue_monitor_prefs(&prefs_path)?;
+    let prefs_path = crate::scheduler_prefs_path_for_repo_path(project_root);
+    let prefs = crate::load_scheduler_prefs(&prefs_path)?;
     let stopped =
         apply_requested_runtime_stops(project_root, entries, &prefs.monitor_runtime_stop_requests)?;
     let reclaimed = reclaim_closed_idle_runtimes(&prefs_path, &prefs, entries);
@@ -1153,11 +1139,11 @@ fn settle_duplicate_runtimes(
             || {
                 // Repair the projection while authority is leased, before kill can
                 // emit a late WindowClosed/agent_failed for the discarded binding.
-                let (_, rebound) = crate::try_mutate_issue_monitor_prefs(
-                    &crate::issue_monitor_prefs_path_for_repo_path(project_root),
+                let (_, rebound) = crate::try_mutate_scheduler_prefs(
+                    &crate::scheduler_prefs_path_for_repo_path(project_root),
                     |prefs| {
-                        let mut monitor = crate::IssueMonitorState::with_prefs(
-                            crate::IssueMonitorConfig::default(),
+                        let mut monitor = crate::SchedulerState::with_prefs(
+                            crate::SchedulerConfig::default(),
                             prefs.clone(),
                         );
                         let rebound = monitor.bind_duplicate_runtime_holder(
@@ -1208,15 +1194,15 @@ mod prefs_io_tests {
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let project = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(project.path());
-        let path = crate::issue_monitor_prefs_path_for_repo_path(project.path());
-        let mut monitor = crate::IssueMonitorState::new(crate::IssueMonitorConfig::default());
+        let path = crate::scheduler_prefs_path_for_repo_path(project.path());
+        let mut monitor = crate::SchedulerState::new(crate::SchedulerConfig::default());
         monitor.record_monitor_runtime_counts(
             u32::MAX,
             1,
             BTreeMap::from([(6743, 1)]),
             "2026-01-01T00:00:00Z",
         );
-        crate::save_issue_monitor_prefs(&path, &monitor.prefs()).unwrap();
+        crate::save_scheduler_prefs(&path, &monitor.prefs()).unwrap();
         let projects = BTreeMap::from([(
             project.path().to_path_buf(),
             gwt_core::paths::gwt_sessions_dir(),
@@ -1225,7 +1211,7 @@ mod prefs_io_tests {
         for _ in 0..2 {
             reconcile_projects(&projects, &[]).unwrap();
         }
-        assert!(crate::load_issue_monitor_prefs(&path)
+        assert!(crate::load_scheduler_prefs(&path)
             .unwrap()
             .monitor_runtime_counts
             .values()
@@ -1245,8 +1231,8 @@ mod prefs_io_tests {
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let project = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(project.path());
-        let path = crate::issue_monitor_prefs_path_for_repo_path(project.path());
-        let mut monitor = crate::IssueMonitorState::new(crate::IssueMonitorConfig::default());
+        let path = crate::scheduler_prefs_path_for_repo_path(project.path());
+        let mut monitor = crate::SchedulerState::new(crate::SchedulerConfig::default());
         let own_started = crate::process::host_process_start_time(std::process::id()).unwrap();
         for (pid, started, issue) in [(u32::MAX, 1, 6743), (std::process::id(), own_started, 7)] {
             monitor.record_monitor_runtime_counts(
@@ -1256,10 +1242,10 @@ mod prefs_io_tests {
                 "2099-01-01T00:00:00Z",
             );
         }
-        crate::save_issue_monitor_prefs(&path, &monitor.prefs()).unwrap();
+        crate::save_scheduler_prefs(&path, &monitor.prefs()).unwrap();
 
         assert!(publish_counts(project.path(), &[]).unwrap().is_empty());
-        assert!(crate::load_issue_monitor_prefs(&path)
+        assert!(crate::load_scheduler_prefs(&path)
             .unwrap()
             .monitor_runtime_counts
             .values()
@@ -1291,7 +1277,7 @@ mod prefs_io_tests {
             .publish_current_census()
             .unwrap();
 
-        let path = crate::issue_monitor_prefs_path_for_repo_path(project.path());
+        let path = crate::scheduler_prefs_path_for_repo_path(project.path());
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         for path in [path.clone(), path.with_extension("committed.json")] {
             std::fs::write(path, "not json").unwrap();
@@ -1308,9 +1294,9 @@ mod prefs_io_tests {
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let project = gwt_core::paths::gwt_home().join("repo");
         std::fs::create_dir_all(&project).unwrap();
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&project);
+        let path = crate::scheduler_prefs_path_for_repo_path(&project);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let mut seed = serde_json::to_value(crate::IssueMonitorPrefs::default()).unwrap();
+        let mut seed = serde_json::to_value(crate::SchedulerPrefs::default()).unwrap();
         seed["agent_roster"] = serde_json::json!({"schema_version":1,"revision":1,"members":[{
             "agent_member_id":"a4263a32-14e9-4bb0-ab78-ec3d4816e811", "agent_id":"codex",
             "name":"Cedar", "enabled":true, "created_at":"2026-10-01T00:00:00Z"
@@ -1332,11 +1318,9 @@ mod prefs_io_tests {
         assert_eq!(decodes(), (0, 0), "an unchanged census decodes nothing");
 
         // A census that has something to record still commits it.
-        let mut prefs = crate::load_issue_monitor_prefs(&path).unwrap();
-        let mut monitor = crate::IssueMonitorState::with_prefs(
-            crate::IssueMonitorConfig::default(),
-            prefs.clone(),
-        );
+        let mut prefs = crate::load_scheduler_prefs(&path).unwrap();
+        let mut monitor =
+            crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
         monitor.record_monitor_runtime_counts(
             u32::MAX,
             1,
@@ -1344,7 +1328,7 @@ mod prefs_io_tests {
             "2000-01-01T00:00:01Z",
         );
         prefs.monitor_runtime_counts = monitor.prefs().monitor_runtime_counts;
-        crate::try_mutate_issue_monitor_prefs(&path, |committed| {
+        crate::try_mutate_scheduler_prefs(&path, |committed| {
             committed.monitor_runtime_counts = prefs.monitor_runtime_counts.clone();
             Ok(())
         })
@@ -1356,7 +1340,7 @@ mod prefs_io_tests {
             (0, 0),
             "a dead host is released in a transaction"
         );
-        assert!(crate::load_issue_monitor_prefs(&path)
+        assert!(crate::load_scheduler_prefs(&path)
             .unwrap()
             .monitor_runtime_counts
             .values()
@@ -1407,10 +1391,10 @@ mod prefs_io_tests {
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let project = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(project.path());
-        let path = crate::issue_monitor_prefs_path_for_repo_path(project.path());
+        let path = crate::scheduler_prefs_path_for_repo_path(project.path());
         let pid = std::process::id();
         let started = crate::process::host_process_start_time(pid).unwrap();
-        let mut monitor = crate::IssueMonitorState::new(crate::IssueMonitorConfig::default());
+        let mut monitor = crate::SchedulerState::new(crate::SchedulerConfig::default());
         monitor.record_monitor_runtime_counts(
             pid,
             started,
@@ -1421,30 +1405,30 @@ mod prefs_io_tests {
         fixture.extend(std::iter::repeat_n(' ', 524 * 1024 - fixture.len()));
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, &fixture).unwrap();
-        let before = crate::issue_monitor::prefs_io_counts_for_test();
+        let before = crate::scheduler::prefs_io_counts_for_test();
         // One five-second cadence: two census publications, capacity, claim renewal,
         // live-window lookup, and eight window observations on a convergence tick.
         for _ in 0..2 {
             publish_counts(project.path(), &[]).unwrap();
         }
         for _ in 0..11 {
-            crate::load_issue_monitor_prefs(&path).unwrap();
+            crate::load_scheduler_prefs(&path).unwrap();
         }
-        let after = crate::issue_monitor::prefs_io_counts_for_test();
+        let after = crate::scheduler::prefs_io_counts_for_test();
         let measured = (after.0 - before.0, after.1 - before.1);
         println!("Issue #5499: 536576-byte fixture, modeled 5s, 2 publications + 11 reads: parses={}, canonical writes={} (each write also saves a committed sidecar)", measured.0, measured.1);
         assert_eq!(measured, (1, 0));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), fixture);
 
-        let before = crate::issue_monitor::prefs_io_counts_for_test();
+        let before = crate::scheduler::prefs_io_counts_for_test();
         for _ in 0..2 {
             publish_counts(project.path(), &[]).unwrap();
         }
         for _ in 0..11 {
-            crate::load_issue_monitor_prefs(&path).unwrap();
+            crate::load_scheduler_prefs(&path).unwrap();
         }
         assert_eq!(
-            crate::issue_monitor::prefs_io_counts_for_test(),
+            crate::scheduler::prefs_io_counts_for_test(),
             before,
             "warm cadence performs no parses or writes"
         );
@@ -1463,14 +1447,11 @@ mod prefs_io_tests {
             BTreeMap::from([(43, 1)]),
             "2000-01-01T00:00:01Z",
         );
-        crate::save_issue_monitor_prefs(&path, &monitor.prefs()).unwrap();
-        let before = crate::issue_monitor::prefs_io_counts_for_test().1;
+        crate::save_scheduler_prefs(&path, &monitor.prefs()).unwrap();
+        let before = crate::scheduler::prefs_io_counts_for_test().1;
         assert!(publish_counts(project.path(), &[]).unwrap().is_empty());
-        assert_eq!(
-            crate::issue_monitor::prefs_io_counts_for_test().1 - before,
-            1
-        );
-        let prefs = crate::load_issue_monitor_prefs(&path).unwrap();
+        assert_eq!(crate::scheduler::prefs_io_counts_for_test().1 - before, 1);
+        let prefs = crate::load_scheduler_prefs(&path).unwrap();
         assert!(prefs
             .monitor_runtime_counts
             .values()
@@ -1583,16 +1564,14 @@ mod tests {
         });
         let (first, _first_guard) = runtime(project.path(), &sessions, &pair[0], 1);
         let (second, _second_guard) = runtime(project.path(), &sessions, &pair[1], 2);
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(project.path());
-        crate::save_issue_monitor_prefs(&prefs_path, &crate::IssueMonitorPrefs::default()).unwrap();
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(project.path());
+        crate::save_scheduler_prefs(&prefs_path, &crate::SchedulerPrefs::default()).unwrap();
         // No GUI event loop or pane.list exists in this fixture.
         reconcile_project(project.path(), &sessions, &[first.clone(), second.clone()]).unwrap();
-        let prefs = crate::load_issue_monitor_prefs(
-            &crate::issue_monitor_prefs_path_for_repo_path(project.path()),
-        )
-        .unwrap();
-        let monitor =
-            crate::IssueMonitorState::with_prefs(crate::IssueMonitorConfig::default(), prefs);
+        let prefs =
+            crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(project.path()))
+                .unwrap();
+        let monitor = crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs);
         assert_eq!(monitor.active_count(), 2, "both real PTYs consume slots");
         assert!(
             monitor.agent_status().needs_human.contains(&4466),
@@ -1618,12 +1597,10 @@ mod tests {
         let (peer, _peer_guard) = runtime(project.path(), &sessions, &pair[1], 2);
         // The worker has a captured handle for only one member, as with two hosts.
         reconcile_project(project.path(), &sessions, std::slice::from_ref(&local)).unwrap();
-        let prefs = crate::load_issue_monitor_prefs(
-            &crate::issue_monitor_prefs_path_for_repo_path(project.path()),
-        )
-        .unwrap();
-        let monitor =
-            crate::IssueMonitorState::with_prefs(crate::IssueMonitorConfig::default(), prefs);
+        let prefs =
+            crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(project.path()))
+                .unwrap();
+        let monitor = crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs);
         assert!(monitor.agent_status().needs_human.contains(&4466));
         assert!(local.handle.try_wait().unwrap().is_none());
         assert!(peer.handle.try_wait().unwrap().is_none());
@@ -1645,15 +1622,15 @@ mod tests {
             crate::cli::execution_state::seed_monitor_pair_for_test(project.path(), &sessions);
         let (first, _first_guard) = runtime(project.path(), &sessions, &pair[0], 1);
         let (requested, _requested_guard) = runtime(project.path(), &sessions, &pair[1], 2);
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(project.path());
-        crate::save_issue_monitor_prefs(
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(project.path());
+        crate::save_scheduler_prefs(
             &prefs_path,
-            &crate::IssueMonitorPrefs {
-                launched_issues: vec![crate::issue_monitor::IssueMonitorLaunchedIssue {
+            &crate::SchedulerPrefs {
+                launched_issues: vec![crate::scheduler::SchedulerLaunchedIssue {
                     issue_number: 4466,
                     window_id: first.registration.window_id.clone(),
                 }],
-                launch_reservations: vec![crate::issue_monitor::LaunchReservation {
+                launch_reservations: vec![crate::scheduler::LaunchReservation {
                     reservation_id: "requested-by-pm".into(),
                     issue_number: 4466,
                     agent_member_id: None,
@@ -1672,7 +1649,7 @@ mod tests {
         // another host runs the requested one.
         for entries in [vec![first.clone(), requested.clone()], vec![first.clone()]] {
             reconcile_project(project.path(), &sessions, &entries).unwrap();
-            let prefs = crate::load_issue_monitor_prefs(&prefs_path).unwrap();
+            let prefs = crate::load_scheduler_prefs(&prefs_path).unwrap();
             assert!(prefs
                 .launched_issues
                 .iter()
@@ -1688,7 +1665,7 @@ mod tests {
                 "a requested seat still occupies its slot"
             );
             let monitor =
-                crate::IssueMonitorState::with_prefs(crate::IssueMonitorConfig::default(), prefs);
+                crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs);
             assert!(!monitor.agent_status().needs_human.contains(&4466));
             assert!(first.handle.try_wait().unwrap().is_none());
             assert!(requested.handle.try_wait().unwrap().is_none());
@@ -1709,11 +1686,11 @@ mod tests {
             crate::cli::execution_state::seed_monitor_pair_for_test(project.path(), &sessions);
         let (local, _local_guard) = runtime(project.path(), &sessions, &pair[0], 1);
         let (_peer, _peer_guard) = runtime(project.path(), &sessions, &pair[1], 2);
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(project.path());
-        crate::save_issue_monitor_prefs(
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(project.path());
+        crate::save_scheduler_prefs(
             &prefs_path,
-            &crate::IssueMonitorPrefs {
-                launched_issues: vec![crate::issue_monitor::IssueMonitorLaunchedIssue {
+            &crate::SchedulerPrefs {
+                launched_issues: vec![crate::scheduler::SchedulerLaunchedIssue {
                     issue_number: 4466,
                     window_id: local.registration.window_id.clone(),
                 }],
@@ -1723,7 +1700,7 @@ mod tests {
         .unwrap();
         let reason = || {
             reconcile_project(project.path(), &sessions, std::slice::from_ref(&local)).unwrap();
-            crate::load_issue_monitor_prefs(&prefs_path)
+            crate::load_scheduler_prefs(&prefs_path)
                 .unwrap()
                 .failed_issues
                 .into_iter()
@@ -1767,20 +1744,19 @@ mod tests {
         let started = crate::process::host_process_start_time(pid).unwrap();
         old_host.kill().unwrap();
         old_host.wait().unwrap();
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(project.path());
-        let mut monitor = crate::IssueMonitorState::new(crate::IssueMonitorConfig::default());
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(project.path());
+        let mut monitor = crate::SchedulerState::new(crate::SchedulerConfig::default());
         monitor.record_monitor_runtime_counts(
             pid,
             started,
             BTreeMap::from([(4466, 2)]),
             "2026-01-01T00:00:00Z",
         );
-        crate::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).unwrap();
+        crate::save_scheduler_prefs(&prefs_path, &monitor.prefs()).unwrap();
         let projects = BTreeMap::from([(project.path().to_path_buf(), sessions)]);
         reconcile_projects(&projects, &[]).unwrap();
-        let prefs = crate::load_issue_monitor_prefs(&prefs_path).unwrap();
-        let monitor =
-            crate::IssueMonitorState::with_prefs(crate::IssueMonitorConfig::default(), prefs);
+        let prefs = crate::load_scheduler_prefs(&prefs_path).unwrap();
+        let monitor = crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs);
         assert_eq!(
             monitor.active_count(),
             0,
@@ -1802,12 +1778,12 @@ mod tests {
             crate::cli::execution_state::seed_monitor_pair_for_test(project.path(), &sessions);
         let (holder, _holder_guard) = runtime(project.path(), &sessions, &pair[0], 1);
         let (duplicate, _duplicate_guard) = runtime(project.path(), &sessions, &pair[1], 2);
-        let mut monitor = crate::IssueMonitorState::new(crate::IssueMonitorConfig::default());
+        let mut monitor = crate::SchedulerState::new(crate::SchedulerConfig::default());
         // A late duplicate ACK took the projection; it did not take ECR authority.
         monitor.complete_active_launch(4466, &holder.registration.window_id);
         monitor.complete_active_launch(4466, &duplicate.registration.window_id);
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(project.path());
-        crate::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).unwrap();
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(project.path());
+        crate::save_scheduler_prefs(&prefs_path, &monitor.prefs()).unwrap();
         let holder_before = std::fs::read(sessions.join("holder.toml")).unwrap();
         reconcile_project(
             project.path(),
@@ -1827,9 +1803,9 @@ mod tests {
             std::fs::read(sessions.join("holder.toml")).unwrap(),
             holder_before
         );
-        let mut monitor = crate::IssueMonitorState::with_prefs(
-            crate::IssueMonitorConfig::default(),
-            crate::load_issue_monitor_prefs(&prefs_path).unwrap(),
+        let mut monitor = crate::SchedulerState::with_prefs(
+            crate::SchedulerConfig::default(),
+            crate::load_scheduler_prefs(&prefs_path).unwrap(),
         );
         assert_eq!(monitor.active_count(), 1);
         assert_eq!(
@@ -2043,7 +2019,7 @@ mod stop_tests {
                 ..
             } = fixture;
             let root = project.path();
-            let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(root);
+            let prefs_path = crate::scheduler_prefs_path_for_repo_path(root);
             let cache =
                 Cache::new(crate::issue_cache::issue_cache_root_for_repo_path_or_detached(root));
             let revision = "2026-11-17T21:35:00Z";
@@ -2109,12 +2085,12 @@ mod stop_tests {
 
             action_obligation::mark_from_prompt(root, &session.id, "Create a pull request")
                 .unwrap();
-            let mut monitor = crate::IssueMonitorState::with_prefs(
-                crate::IssueMonitorConfig::default(),
-                crate::load_issue_monitor_prefs(&prefs_path).unwrap(),
+            let mut monitor = crate::SchedulerState::with_prefs(
+                crate::SchedulerConfig::default(),
+                crate::load_scheduler_prefs(&prefs_path).unwrap(),
             );
             monitor.record_closed(owner.number, Some(revision.into()));
-            crate::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).unwrap();
+            crate::save_scheduler_prefs(&prefs_path, &monitor.prefs()).unwrap();
             tick();
             assert_eq!(status()["occupied_slot_count"], 1, "unsettled obligation");
             let mismatch = status()["session_row_mismatch"]["working_without_active_row"]
@@ -2147,7 +2123,7 @@ mod stop_tests {
                 Some(vec![registered.clone()])
             })
             .unwrap();
-            let before = crate::load_issue_monitor_prefs(&prefs_path).unwrap();
+            let before = crate::load_scheduler_prefs(&prefs_path).unwrap();
             assert!(worker
                 .scan_trigger()
                 .reconcile_closed_slots(&before)
@@ -2175,7 +2151,7 @@ mod stop_tests {
                 ..
             } = fixture;
             let root = project.path().to_path_buf();
-            let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
+            let path = crate::scheduler_prefs_path_for_repo_path(&root);
             let host = crate::process::current_hostname();
             crate::agent_names::read_project_roster(&root, sessions).unwrap();
             let assignment: crate::agent_names::AgentMemberAssignment =
@@ -2189,13 +2165,13 @@ mod stop_tests {
                 }))
                 .unwrap();
             let window = "closed-tab::holder";
-            crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
+            crate::try_mutate_scheduler_prefs(&path, |prefs| {
                 prefs.agent_roster.as_mut().unwrap().members[0].assignment = Some(assignment);
                 prefs.enabled = false;
                 prefs.stop_deadline_ms = Some(1);
                 prefs
                     .launched_issues
-                    .push(crate::issue_monitor::IssueMonitorLaunchedIssue {
+                    .push(crate::scheduler::SchedulerLaunchedIssue {
                         issue_number: 4168,
                         window_id: window.into(),
                     });
@@ -2203,7 +2179,7 @@ mod stop_tests {
                 prefs.launched_claims.insert(4168, "claim".into());
                 prefs.launch_confirmations.insert(
                     4168,
-                    crate::issue_monitor::IssueMonitorLaunchConfirmation {
+                    crate::scheduler::SchedulerLaunchConfirmation {
                         window_id: window.into(),
                         claim_id: Some("claim".into()),
                         delivery_id: Some("delivery".into()),
@@ -2213,19 +2189,19 @@ mod stop_tests {
                 Ok(())
             })
             .unwrap();
-            let prefs = || crate::load_issue_monitor_prefs(&path).unwrap();
+            let prefs = || crate::load_scheduler_prefs(&path).unwrap();
             assert_eq!(prefs().seats_to_ask_before_stop(&host, None), [4168]);
 
             let ask = || {
-                crate::issue_monitor::request_save_before_stop(
+                crate::scheduler::request_save_before_stop(
                     &root,
                     sessions,
                     4168,
-                    crate::issue_monitor::AgentSwitchStop {
+                    crate::scheduler::AgentSwitchStop {
                         reason: "The Project is stopping".into(),
                         project_deadline_ms: Some(1),
                         by: None,
-                        next: crate::issue_monitor::TaskStopNext::Hold,
+                        next: crate::scheduler::TaskStopNext::Hold,
                     },
                 )
                 .unwrap()
@@ -2278,19 +2254,19 @@ mod stop_tests {
                 ..
             } = fixture;
             let root = project.path().to_path_buf();
-            let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
+            let path = crate::scheduler_prefs_path_for_repo_path(&root);
             let window = "closed-tab::holder";
-            let mut monitor = crate::IssueMonitorState::with_prefs(
-                crate::IssueMonitorConfig::default(),
-                crate::IssueMonitorPrefs {
+            let mut monitor = crate::SchedulerState::with_prefs(
+                crate::SchedulerConfig::default(),
+                crate::SchedulerPrefs {
                     enabled: true,
-                    launched_issues: vec![crate::issue_monitor::IssueMonitorLaunchedIssue {
+                    launched_issues: vec![crate::scheduler::SchedulerLaunchedIssue {
                         issue_number: 4168,
                         window_id: window.into(),
                     }],
                     launch_confirmations: std::collections::BTreeMap::from([(
                         4168,
-                        crate::issue_monitor::IssueMonitorLaunchConfirmation {
+                        crate::scheduler::SchedulerLaunchConfirmation {
                             window_id: window.into(),
                             claim_id: None,
                             delivery_id: None,
@@ -2301,7 +2277,7 @@ mod stop_tests {
                 },
             );
             monitor.terminal_queue_push(&[4168], "pm", "2026-12-24T00:00:00Z");
-            crate::save_issue_monitor_prefs(&path, &monitor.prefs()).unwrap();
+            crate::save_scheduler_prefs(&path, &monitor.prefs()).unwrap();
 
             let launches =
                 crate::machine_memory_guard::newest_launches(std::slice::from_ref(&root));
@@ -2313,16 +2289,16 @@ mod stop_tests {
                 "it no longer runs for the queue"
             );
 
-            let prefs = crate::load_issue_monitor_prefs(&path).unwrap();
+            let prefs = crate::load_scheduler_prefs(&path).unwrap();
             assert_eq!(prefs.monitor_runtime_stop_requests.len(), 1);
             let record = &prefs.autonomous_records[0];
             assert_eq!(record.attempts, 0, "the work did not fail");
             assert_eq!(
                 record.retry_hold_reason.as_deref(),
-                Some(crate::issue_monitor::MEMORY_SUSPEND_REASON)
+                Some(crate::scheduler::MEMORY_SUSPEND_REASON)
             );
             let monitor =
-                crate::IssueMonitorState::with_prefs(crate::IssueMonitorConfig::default(), prefs);
+                crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs);
             assert!(monitor.running_launches().is_empty());
             assert_eq!(monitor.local_terminal_queue_numbers(), vec![4168]);
 
@@ -2346,17 +2322,17 @@ mod stop_tests {
     /// runtime of that task, takes it out of the queue and says who did it.
     #[test]
     fn a_task_stopped_by_a_person_ends_and_stays_out_of_the_queue() {
-        use crate::issue_monitor::{TaskStopActor, TaskStopHow, TaskStopNext};
+        use crate::scheduler::{TaskStopActor, TaskStopHow, TaskStopNext};
         with_stop_fixture(|fixture| {
             let StopFixture { project, entry, .. } = fixture;
             let root = project.path().to_path_buf();
-            let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
+            let path = crate::scheduler_prefs_path_for_repo_path(&root);
             let window = "closed-tab::holder";
-            let mut monitor = crate::IssueMonitorState::with_prefs(
-                crate::IssueMonitorConfig::default(),
-                crate::IssueMonitorPrefs {
+            let mut monitor = crate::SchedulerState::with_prefs(
+                crate::SchedulerConfig::default(),
+                crate::SchedulerPrefs {
                     enabled: true,
-                    launched_issues: vec![crate::issue_monitor::IssueMonitorLaunchedIssue {
+                    launched_issues: vec![crate::scheduler::SchedulerLaunchedIssue {
                         issue_number: 4168,
                         window_id: window.into(),
                     }],
@@ -2364,7 +2340,7 @@ mod stop_tests {
                 },
             );
             monitor.terminal_queue_push(&[4168], "pm", "2026-12-26T00:00:00Z");
-            crate::save_issue_monitor_prefs(&path, &monitor.prefs()).unwrap();
+            crate::save_scheduler_prefs(&path, &monitor.prefs()).unwrap();
             let stop = |number| {
                 crate::cli::stop_task_launch(
                     &root,
@@ -2377,9 +2353,9 @@ mod stop_tests {
             assert_eq!(stop(4169), Ok(false), "no launch of the queue runs it");
             assert_eq!(stop(4168), Ok(true));
 
-            let monitor = crate::IssueMonitorState::with_prefs(
-                crate::IssueMonitorConfig::default(),
-                crate::load_issue_monitor_prefs(&path).unwrap(),
+            let monitor = crate::SchedulerState::with_prefs(
+                crate::SchedulerConfig::default(),
+                crate::load_scheduler_prefs(&path).unwrap(),
             );
             assert!(monitor.local_terminal_queue_numbers().is_empty());
             let [stopped] = monitor.task_stop_views().try_into().unwrap();
@@ -2404,18 +2380,18 @@ mod stop_tests {
                 root_exit_file,
             } = fixture;
             let owner = *owner;
-            let path = crate::issue_monitor_prefs_path_for_repo_path(project.path());
+            let path = crate::scheduler_prefs_path_for_repo_path(project.path());
             // A live launch can lose its canvas/ACK binding before an operator stop.
-            let initial = crate::IssueMonitorPrefs {
-                launching_issues: vec![crate::issue_monitor::IssueMonitorLaunchingIssue {
+            let initial = crate::SchedulerPrefs {
+                launching_issues: vec![crate::scheduler::SchedulerLaunchingIssue {
                     issue_number: 4168,
                     claimed_at: None,
                 }],
                 ..Default::default()
             };
-            crate::save_issue_monitor_prefs(&path, &initial).unwrap();
+            crate::save_scheduler_prefs(&path, &initial).unwrap();
             let mut stale =
-                crate::IssueMonitorState::with_prefs(crate::IssueMonitorConfig::default(), initial);
+                crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), initial);
             let before =
                 execution_state::load_owner_generation_ledger(project.path(), owner).unwrap();
             let mut env = crate::cli::TestEnv::new(project.path().into());
@@ -2438,7 +2414,7 @@ mod stop_tests {
                 output["runtime_target_source"],
                 "unique_current_execution_holder"
             );
-            let prefs = crate::load_issue_monitor_prefs(&path).unwrap();
+            let prefs = crate::load_scheduler_prefs(&path).unwrap();
             assert_eq!(prefs.monitor_runtime_stop_requests.len(), 1);
             let request = prefs.monitor_runtime_stop_requests[0].clone();
             let switch_operation = "a283fc81-50bc-47d2-b65f-55a515815231";
@@ -2454,15 +2430,15 @@ mod stop_tests {
             prefs
                 .agent_switch_intents
                 .insert(switch_operation.into(), switch_intent);
-            crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
+            crate::save_scheduler_prefs(&path, &prefs).unwrap();
             assert!(
                 request.window_id.is_empty(),
                 "window identity is diagnostic only"
             );
             stale.rebase_daemon_driver_prefs(&prefs);
-            crate::save_issue_monitor_prefs(&path, &stale.prefs()).unwrap();
+            crate::save_scheduler_prefs(&path, &stale.prefs()).unwrap();
             assert_eq!(
-                crate::load_issue_monitor_prefs(&path)
+                crate::load_scheduler_prefs(&path)
                     .unwrap()
                     .monitor_runtime_stop_requests,
                 vec![request.clone()]
@@ -2496,30 +2472,30 @@ mod stop_tests {
                     }
                     _ => changed.runtime_incarnation += 1,
                 }
-                let mut prefs = crate::load_issue_monitor_prefs(&path).unwrap();
+                let mut prefs = crate::load_scheduler_prefs(&path).unwrap();
                 prefs.monitor_runtime_stop_requests = vec![changed];
-                crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
+                crate::save_scheduler_prefs(&path, &prefs).unwrap();
                 reconcile(entry);
                 assert!(
                     entry.handle.try_wait().unwrap().is_none(),
                     "{mismatch} mismatch killed PTY"
                 );
                 assert!(
-                    !crate::load_issue_monitor_prefs(&path)
+                    !crate::load_scheduler_prefs(&path)
                         .unwrap()
                         .agent_switch_intents[switch_operation]
                         .runtime_exit_confirmed
                 );
             }
-            let mut prefs = crate::load_issue_monitor_prefs(&path).unwrap();
+            let mut prefs = crate::load_scheduler_prefs(&path).unwrap();
             prefs.monitor_runtime_stop_requests = vec![request];
             // A prior cleanup attempt may have left its outcome unknown.
             prefs
                 .agent_switch_intents
                 .get_mut(switch_operation)
                 .unwrap()
-                .stage = crate::issue_monitor::AgentSwitchStage::Unknown;
-            crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
+                .stage = crate::scheduler::AgentSwitchStage::Unknown;
+            crate::save_scheduler_prefs(&path, &prefs).unwrap();
             let process_alive = || is_process_alive(*child_pid);
             // The leader can exit, and its exit observer can persist Stopped, before
             // the next host worker tick. Its child still belongs to the captured PTY.
@@ -2560,7 +2536,7 @@ mod stop_tests {
                 "retained stop left descendant {child_pid} alive"
             );
             assert!(
-                crate::load_issue_monitor_prefs(&path)
+                crate::load_scheduler_prefs(&path)
                     .unwrap()
                     .agent_switch_intents[switch_operation]
                     .runtime_exit_confirmed,
@@ -2583,9 +2559,9 @@ mod stop_tests {
                 "runtime stop must leave Active ECR unchanged"
             );
             assert_eq!(
-                crate::IssueMonitorState::with_prefs(
-                    crate::IssueMonitorConfig::default(),
-                    crate::load_issue_monitor_prefs(&path).unwrap()
+                crate::SchedulerState::with_prefs(
+                    crate::SchedulerConfig::default(),
+                    crate::load_scheduler_prefs(&path).unwrap()
                 )
                 .active_count(),
                 0
@@ -2626,11 +2602,11 @@ mod stop_tests {
             if timing == CompletionTiming::BeforeStop {
                 complete();
             }
-            let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(project.path());
-            crate::save_issue_monitor_prefs(
+            let prefs_path = crate::scheduler_prefs_path_for_repo_path(project.path());
+            crate::save_scheduler_prefs(
                 &prefs_path,
-                &crate::IssueMonitorPrefs {
-                    launched_issues: vec![crate::IssueMonitorLaunchedIssue {
+                &crate::SchedulerPrefs {
+                    launched_issues: vec![crate::SchedulerLaunchedIssue {
                         issue_number: owner.number,
                         window_id: entry.registration.window_id.clone(),
                     }],
@@ -2745,10 +2721,10 @@ mod stop_tests {
             )
             .unwrap()
             .unwrap();
-            let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(fixture.project.path());
-            crate::save_issue_monitor_prefs(
+            let prefs_path = crate::scheduler_prefs_path_for_repo_path(fixture.project.path());
+            crate::save_scheduler_prefs(
                 &prefs_path,
-                &crate::IssueMonitorPrefs {
+                &crate::SchedulerPrefs {
                     monitor_runtime_stop_requests: vec![request.clone()],
                     ..Default::default()
                 },
@@ -2783,7 +2759,7 @@ mod stop_tests {
                 "unknown authority must retain its captured runtime"
             );
             assert_eq!(std::fs::read(session_path).unwrap(), session_before);
-            let prefs = crate::load_issue_monitor_prefs(&prefs_path).unwrap();
+            let prefs = crate::load_scheduler_prefs(&prefs_path).unwrap();
             assert_eq!(prefs.monitor_runtime_stop_requests, vec![request]);
             let host = prefs
                 .monitor_runtime_counts

@@ -77,7 +77,7 @@ pub(crate) struct KnownProject {
     pub(crate) title: String,
     /// What the project is called in a page's address.
     pub(crate) key: String,
-    pub(crate) prefs: gwt::IssueMonitorPrefs,
+    pub(crate) prefs: gwt::SchedulerPrefs,
 }
 
 /// Build the view from the definitions, the projects that use them, and the
@@ -382,7 +382,7 @@ fn account_session_view(
 /// why each entry ahead of it is not the one used.
 pub(crate) fn launch_wizard_environment_view(
     store: &Store,
-    prefs: &gwt::IssueMonitorPrefs,
+    prefs: &gwt::SchedulerPrefs,
     tool: &str,
     installed: &dyn Fn(&str) -> bool,
 ) -> Option<gwt::LaunchWizardExecutionEnvironmentView> {
@@ -468,8 +468,8 @@ pub(crate) fn save_opening_accounts(
 ) -> Result<(), String> {
     let store = environments::load().map_err(|error| error.to_string())?;
     let choice = accounts_choice(&store, Some(account_ids))?;
-    gwt::mutate_issue_monitor_prefs(
-        &gwt::issue_monitor_prefs_path_for_repo_path(project_root),
+    gwt::mutate_scheduler_prefs(
+        &gwt::scheduler_prefs_path_for_repo_path(project_root),
         |prefs| {
             prefs.environments_off = choice.off.clone();
             prefs.sign_ins_off = choice.sign_ins_off.clone();
@@ -483,7 +483,7 @@ pub(crate) fn save_opening_accounts(
 /// Whether a project already has a choice of its own, so opening it again
 /// does not ask.
 pub(crate) fn environments_chosen(prefs_path: &Path) -> bool {
-    gwt::load_issue_monitor_prefs(prefs_path).is_ok_and(|prefs| {
+    gwt::load_scheduler_prefs(prefs_path).is_ok_and(|prefs| {
         prefs.environments_off.is_some()
             || !prefs.execution_environments.is_empty()
             || !prefs.sign_ins_off.is_empty()
@@ -538,10 +538,10 @@ fn load_known_projects(roots: Vec<(PathBuf, String)>) -> Vec<KnownProject> {
     roots
         .into_iter()
         .filter_map(|(root, title)| {
-            let path = gwt::issue_monitor_prefs_path_for_repo_path(&root);
+            let path = gwt::scheduler_prefs_path_for_repo_path(&root);
             // <projects>/<key>/project-state/issue-monitor.json
             let key = path.ancestors().nth(2)?.file_name()?.to_str()?.to_owned();
-            let prefs = gwt::load_issue_monitor_prefs(&path).ok()?;
+            let prefs = gwt::load_scheduler_prefs(&path).ok()?;
             Some(KnownProject {
                 root,
                 title,
@@ -928,12 +928,12 @@ impl AppRuntime {
         &self,
         project_root: &Path,
         control: serde_json::Value,
-        local: impl FnOnce(&mut gwt::IssueMonitorState),
+        local: impl FnOnce(&mut gwt::SchedulerState),
     ) -> Result<(), String> {
-        match self.publish_issue_monitor_control(project_root, control) {
+        match self.publish_scheduler_control(project_root, control) {
             Ok(()) => Ok(()),
             Err(error) if error.allows_local_fallback() => self
-                .commit_local_issue_monitor_control_for_project(project_root, local)
+                .commit_local_scheduler_control_for_project(project_root, local)
                 .map(|_| ())
                 .map_err(|error| error.to_string()),
             Err(error) => Err(error.to_string()),
@@ -1512,10 +1512,9 @@ impl AppRuntime {
         ) -> Result<Vec<ProjectExecutionEnvironment>, String>,
     ) -> Result<(), String> {
         let store = environments::load().map_err(|error| error.to_string())?;
-        let mut prefs = gwt::load_issue_monitor_prefs(
-            &gwt::issue_monitor_prefs_path_for_repo_path(project_root),
-        )
-        .map_err(|error| error.to_string())?;
+        let mut prefs =
+            gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(project_root))
+                .map_err(|error| error.to_string())?;
         // A saved list alone would be the project's own choice of accounts.
         let same = prefs.environments_off.is_none() && prefs.uses_same_accounts();
         if same {
@@ -1671,7 +1670,7 @@ mod tests {
     }
 
     fn project(title: &str, tools: &[&str], saved: &[(&str, &str)]) -> KnownProject {
-        let mut prefs = gwt::IssueMonitorPrefs::default();
+        let mut prefs = gwt::SchedulerPrefs::default();
         prefs.set_launch_profile_pool(
             tools
                 .iter()
@@ -1716,7 +1715,7 @@ mod tests {
         let store = environments::load().unwrap();
         let work = store.accounts.last().unwrap().id.clone();
         let ids = |ids: &[&str]| -> Vec<String> { ids.iter().map(|id| id.to_string()).collect() };
-        let path = gwt::issue_monitor_prefs_path_for_repo_path(&root);
+        let path = gwt::scheduler_prefs_path_for_repo_path(&root);
         assert!(save_opening_accounts(&root, ids(&[])).is_err());
         assert!(save_opening_accounts(&root, ids(&["claude", "gone"])).is_err());
         assert!(!environments_chosen(&path));

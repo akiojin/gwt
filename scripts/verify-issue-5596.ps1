@@ -149,10 +149,10 @@ try {
     $enqueueSource = @'
 use std::{io::{self, Read}, path::PathBuf};
 fn request_scan(project: &std::path::Path) -> io::Result<()> {
-    let payload = gwt::runtime_daemon_events::issue_monitor_payload(
+    let payload = gwt::runtime_daemon_events::scheduler_payload(
         "control", serde_json::json!({"scan_now":{}}), std::process::id(),
     );
-    gwt::daemon_publisher::publish_durable_issue_monitor_control(project, payload)
+    gwt::daemon_publisher::publish_durable_scheduler_control(project, payload)
         .map_err(|error| io::Error::other(error.to_string()))
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -175,7 +175,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ => return Err("only the launch acceptance fixture admits a two-delivery batch".into()),
     };
     let deliveries = values.into_iter().map(serde_json::from_value)
-        .collect::<Result<Vec<gwt::issue_monitor::PendingIssueMonitorLaunchDelivery>, _>>()?;
+        .collect::<Result<Vec<gwt::scheduler::PendingSchedulerLaunchDelivery>, _>>()?;
     let delivery = &deliveries[0];
     let expected = fixture["expected_deliveries"].as_array().ok_or("missing fixture deliveries")?;
     let index = expected.iter().position(|row| row["issue_number"] == delivery.issue_number
@@ -193,8 +193,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Err("delivery does not match its scheduled fixture member".into());
         }
     }
-    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&project);
-    gwt::try_mutate_issue_monitor_prefs(&prefs_path, |prefs| {
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&project);
+    gwt::try_mutate_scheduler_prefs(&prefs_path, |prefs| {
         if !prefs.pending_launch_deliveries.is_empty() || !prefs.failed_issues.is_empty()
             || prefs.launch_confirmations.len() != index
             || expected[..index].iter().any(|row| {
@@ -208,11 +208,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Match the durable state produced by apply_confirmed_claim. A live
         // daemon rebase imports active reservations from launching_issues.
         for delivery in &deliveries {
-            prefs.launching_issues.push(gwt::issue_monitor::IssueMonitorLaunchingIssue {
+            prefs.launching_issues.push(gwt::scheduler::SchedulerLaunchingIssue {
                 issue_number: delivery.issue_number,
                 claimed_at: Some(delivery.created_at.clone()),
             });
-            prefs.claim_identities.push(gwt::issue_monitor::IssueMonitorClaimIdentity {
+            prefs.claim_identities.push(gwt::scheduler::SchedulerClaimIdentity {
                 issue_number: delivery.issue_number,
                 claim_id: delivery.claim_id.clone(),
                 owner: delivery.claim_owner.clone(),
@@ -343,9 +343,9 @@ server.listen(0,'127.0.0.1',()=>fs.writeFileSync(path.join(home,'github-url'),'h
   $streams.guiOut = $gui.StandardOutput.ReadToEndAsync()
   $streams.guiErr = $gui.StandardError.ReadToEndAsync()
   $sourceRevision = (& $realGit -C $repoRoot rev-parse HEAD).Trim()
-  $sourcePaths = @('crates/gwt/src/main.rs','crates/gwt/src/app_runtime/mod.rs','crates/gwt/src/app_runtime/wizard.rs','crates/gwt/src/app_runtime/launch.rs','crates/gwt/src/launch_runtime.rs','crates/gwt/src/launch_runtime/base_freshness.rs','crates/gwt/src/cli/gwtd_resolver.rs','crates/gwt/src/issue_monitor_worker.rs','crates/gwt-config/src/home.rs','crates/gwt-core/src/paths.rs','crates/gwt-core/src/logging/writer.rs','crates/gwt/src/perf/dispatch.rs',
+  $sourcePaths = @('crates/gwt/src/main.rs','crates/gwt/src/app_runtime/mod.rs','crates/gwt/src/app_runtime/wizard.rs','crates/gwt/src/app_runtime/launch.rs','crates/gwt/src/launch_runtime.rs','crates/gwt/src/launch_runtime/base_freshness.rs','crates/gwt/src/cli/gwtd_resolver.rs','crates/gwt/src/scheduler_worker.rs','crates/gwt-config/src/home.rs','crates/gwt-core/src/paths.rs','crates/gwt-core/src/logging/writer.rs','crates/gwt/src/perf/dispatch.rs',
     'crates/gwt/web/app.js','crates/gwt/web/terminal-viewport-reflow.js',
-    'scripts/verify-issue-5596.ps1','crates/gwt/playwright/tests/issue-monitor-launch-perf-live.spec.ts','crates/gwt/playwright/fixtures/issue-monitor-launch-provider.rs')
+    'scripts/verify-issue-5596.ps1','crates/gwt/playwright/tests/scheduler-launch-perf-live.spec.ts','crates/gwt/playwright/fixtures/issue-monitor-launch-provider.rs')
   if ($LaunchAcceptance) {
     $sourcePaths += @('crates/gwt/src/cli/daemon/server.rs','crates/gwt/src/project_runtime/owner.rs',
       'crates/gwt/src/project_runtime/launch.rs','crates/gwt/src/project_runtime/installation.rs','crates/gwt/src/project_runtime/monitor.rs')
@@ -492,7 +492,7 @@ fn main() -> std::io::Result<()> {
   # An absent remaining argument must not become an empty test filter: an
   # empty filter matches the whole suite instead of only the named file.
   $extraPlaywrightArgs = @($PlaywrightArgs | Where-Object { -not [string]::IsNullOrEmpty($_) })
-  $testFile = if ($PostAckDiagnostics) { 'issue-6422-post-ack-live.spec.ts' } else { 'issue-monitor-launch-perf-live.spec.ts' }
+  $testFile = if ($PostAckDiagnostics) { 'issue-6422-post-ack-live.spec.ts' } else { 'scheduler-launch-perf-live.spec.ts' }
   $start = New-OwnedProcess $node (@($cli,'test','--config',"$repoRoot/crates/gwt/playwright/playwright.config.ts",'--workers=1','--retries=0','--timeout','600000','--output',"$EvidenceDirectory/playwright",$testFile) + $extraPlaywrightArgs) $repoRoot
   $start.Environment['GWT_PLAYWRIGHT_BASE_URL'] = $url
   $start.Environment['GWT5596_HOME'] = $checkHome

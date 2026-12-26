@@ -146,7 +146,7 @@ pub struct DaemonEnsureInputs<'a> {
 #[derive(Clone)]
 struct PendingReplacement {
     endpoint: gwt_core::daemon::DaemonEndpoint,
-    authority_fence: crate::IssueMonitorAuthorityFenceState,
+    authority_fence: crate::SchedulerAuthorityFenceState,
     started_at: u64,
     stage: RetireStage,
     deadline: Instant,
@@ -928,7 +928,7 @@ struct UpdateDaemonTarget {
     owner: Option<(
         gwt_core::daemon::DaemonEndpoint,
         u64,
-        crate::IssueMonitorAuthorityFenceState,
+        crate::SchedulerAuthorityFenceState,
     )>,
 }
 
@@ -958,7 +958,7 @@ impl<'a> UpdateDaemonRetirement<'a> {
         let mut connections = Vec::<UpdateGuiConnection>::new();
         let mut seen = HashSet::new();
         for root in roots {
-            let prefs = crate::issue_monitor_prefs_path_for_repo_path(root);
+            let prefs = crate::scheduler_prefs_path_for_repo_path(root);
             if !seen.insert(prefs.clone()) {
                 continue;
             }
@@ -1000,9 +1000,9 @@ impl<'a> UpdateDaemonRetirement<'a> {
                 let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
                     gwt_core::operation_deadline::now() + Duration::from_secs(1),
                 );
-                if crate::issue_monitor::issue_monitor_daemon_lease_is_held(&prefs).map_err(
-                    |error| fail(&format!("authority lease could not be verified: {error}")),
-                )? {
+                if crate::scheduler::scheduler_daemon_lease_is_held(&prefs).map_err(|error| {
+                    fail(&format!("authority lease could not be verified: {error}"))
+                })? {
                     return Err(fail(
                         "the authority lease is held without an authenticated owner",
                     ));
@@ -1034,7 +1034,7 @@ impl<'a> UpdateDaemonRetirement<'a> {
         self,
         detach_gui: impl FnOnce(),
         cancelled: impl Fn() -> bool,
-    ) -> Result<Vec<crate::IssueMonitorAuthorityLease>, String> {
+    ) -> Result<Vec<crate::SchedulerAuthorityLease>, String> {
         let check_cancelled = || {
             if cancelled() {
                 Err("GWT quit was requested before the update could apply".to_string())
@@ -1097,7 +1097,7 @@ impl UpdateDaemonTarget {
     fn lease_after_exit(
         &self,
         home: &Path,
-    ) -> Result<Option<crate::IssueMonitorAuthorityLease>, String> {
+    ) -> Result<Option<crate::SchedulerAuthorityLease>, String> {
         if let Some((endpoint, started_at, fence)) = &self.owner {
             verify_retirement_authority(home, endpoint, fence)?;
             match crate::process::host_process_liveness(endpoint.pid) {
@@ -1113,7 +1113,7 @@ impl UpdateDaemonTarget {
         let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
             gwt_core::operation_deadline::now() + Duration::from_secs(1),
         );
-        let lease = match crate::issue_monitor::acquire_issue_monitor_daemon_lease(&self.prefs) {
+        let lease = match crate::scheduler::acquire_scheduler_daemon_lease(&self.prefs) {
             Ok(lease) => lease,
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok(None),
             Err(error) => return Err(format!("authority lease could not be verified: {error}")),
@@ -1177,12 +1177,12 @@ fn report_orphan_fault(project_root: &Path, detail: &str) {
 fn retirement_authority_fence(
     gwt_home: &Path,
     scope: &gwt_core::daemon::RuntimeScope,
-) -> Result<crate::IssueMonitorAuthorityFenceState, String> {
+) -> Result<crate::SchedulerAuthorityFenceState, String> {
     let prefs_path = gwt_home
         .join("projects")
         .join(&scope.repo_hash)
         .join("project-state/issue-monitor.json");
-    crate::load_issue_monitor_authority_fence(&prefs_path)
+    crate::load_scheduler_authority_fence(&prefs_path)
         .map_err(|error| format!("daemon retirement authority could not be verified: {error}"))
 }
 
@@ -1196,10 +1196,10 @@ fn verify_pending_retirement_authority(
 fn verify_retirement_authority(
     gwt_home: &Path,
     endpoint: &gwt_core::daemon::DaemonEndpoint,
-    fence: &crate::IssueMonitorAuthorityFenceState,
+    fence: &crate::SchedulerAuthorityFenceState,
 ) -> Result<(), String> {
     let current = retirement_authority_fence(gwt_home, &endpoint.scope)?;
-    if matches!(current, crate::IssueMonitorAuthorityFenceState::Active(_)) && &current != fence {
+    if matches!(current, crate::SchedulerAuthorityFenceState::Active(_)) && &current != fence {
         return Err("daemon authority changed during retirement".into());
     }
     let descriptor = match std::fs::read(endpoint.scope.endpoint_path(gwt_home)) {
@@ -1530,24 +1530,24 @@ mod tests {
             owner: Some((
                 endpoint.clone(),
                 birth,
-                crate::IssueMonitorAuthorityFenceState::Missing,
+                crate::SchedulerAuthorityFenceState::Missing,
             )),
         };
 
         assert!(target.lease_after_exit(home.path()).unwrap().is_none());
-        let holder = crate::issue_monitor::acquire_issue_monitor_daemon_lease(&prefs).unwrap();
+        let holder = crate::scheduler::acquire_scheduler_daemon_lease(&prefs).unwrap();
         // Model the original process exiting and the OS reusing its PID.
         target.owner = Some((
             endpoint,
             birth.wrapping_add(1),
-            crate::IssueMonitorAuthorityFenceState::Missing,
+            crate::SchedulerAuthorityFenceState::Missing,
         ));
         assert!(target.lease_after_exit(home.path()).unwrap().is_none());
         drop(holder);
         let lease = target.lease_after_exit(home.path()).unwrap().unwrap();
-        assert!(crate::issue_monitor::issue_monitor_daemon_lease_is_held(&prefs).unwrap());
+        assert!(crate::scheduler::scheduler_daemon_lease_is_held(&prefs).unwrap());
         drop(lease);
-        assert!(!crate::issue_monitor::issue_monitor_daemon_lease_is_held(&prefs).unwrap());
+        assert!(!crate::scheduler::scheduler_daemon_lease_is_held(&prefs).unwrap());
     }
 
     #[test]
@@ -2080,10 +2080,10 @@ mod tests {
             .join("projects")
             .join(&scope.repo_hash)
             .join("project-state/issue-monitor.json");
-        crate::save_issue_monitor_prefs(&prefs_path, &crate::IssueMonitorPrefs::default()).unwrap();
-        crate::persist_issue_monitor_authority_fence(
+        crate::save_scheduler_prefs(&prefs_path, &crate::SchedulerPrefs::default()).unwrap();
+        crate::persist_scheduler_authority_fence(
             &prefs_path,
-            &crate::IssueMonitorAuthorityFence::current_process(),
+            &crate::SchedulerAuthorityFence::current_process(),
         )
         .unwrap();
         assert!(ensure().unwrap_err().contains("authority changed"));
@@ -2091,7 +2091,7 @@ mod tests {
             *signals.lock().unwrap(),
             vec![(std::process::id(), DaemonRetireSignal::Term)]
         );
-        std::fs::remove_file(crate::issue_monitor_authority_fence_path(&prefs_path)).unwrap();
+        std::fs::remove_file(crate::scheduler_authority_fence_path(&prefs_path)).unwrap();
         assert!(matches!(
             ensure().expect("second ensure succeeds"),
             DaemonEnsureOutcome::RetiringStale { .. }
@@ -2147,10 +2147,10 @@ mod tests {
             .join("projects")
             .join(&replacement.scope.repo_hash)
             .join("project-state/issue-monitor.json");
-        crate::save_issue_monitor_prefs(&prefs_path, &crate::IssueMonitorPrefs::default()).unwrap();
-        let fence = crate::IssueMonitorAuthorityFence::current_process();
+        crate::save_scheduler_prefs(&prefs_path, &crate::SchedulerPrefs::default()).unwrap();
+        let fence = crate::SchedulerAuthorityFence::current_process();
         let (_, lease) =
-            crate::establish_issue_monitor_authority_fence(&prefs_path, &fence, |_| true).unwrap();
+            crate::establish_scheduler_authority_fence(&prefs_path, &fence, |_| true).unwrap();
         let supervisor =
             DaemonSupervisor::with_spawner(|_| panic!("a live retiring owner forbids replacement"));
         let signals = Mutex::new(Vec::new());
@@ -2178,13 +2178,13 @@ mod tests {
         fixture.server.join().unwrap();
         backdate_retirement_deadline(&supervisor);
         // A new generation must not inherit the old retirement authority.
-        crate::persist_issue_monitor_authority_fence(
+        crate::persist_scheduler_authority_fence(
             &prefs_path,
-            &crate::IssueMonitorAuthorityFence::current_process(),
+            &crate::SchedulerAuthorityFence::current_process(),
         )
         .unwrap();
         assert!(ensure().unwrap_err().contains("authority changed"));
-        crate::persist_issue_monitor_authority_fence(&prefs_path, &fence).unwrap();
+        crate::persist_scheduler_authority_fence(&prefs_path, &fence).unwrap();
         replacement.auth_token = "a-new-owner".into();
         gwt_core::daemon::persist_endpoint(&fixture.endpoint_path, &replacement).unwrap();
         assert!(ensure().unwrap_err().contains("endpoint changed"));
@@ -2205,7 +2205,7 @@ mod tests {
             ]
         );
         // A normal shutdown may revoke its fence before the process exits.
-        std::fs::remove_file(crate::issue_monitor_authority_fence_path(&prefs_path)).unwrap();
+        std::fs::remove_file(crate::scheduler_authority_fence_path(&prefs_path)).unwrap();
         assert!(matches!(
             ensure().unwrap(),
             DaemonEnsureOutcome::RetiringStale { .. }
@@ -2318,7 +2318,7 @@ mod tests {
                                 env!("CARGO_PKG_VERSION").into(),
                             )
                         },
-                        authority_fence: crate::IssueMonitorAuthorityFenceState::Missing,
+                        authority_fence: crate::SchedulerAuthorityFenceState::Missing,
                         started_at: real_started + 1,
                         stage: RetireStage::KillSent,
                         // test-hygiene: allow-wall-clock-deadline the deadline is supervisor state, not a wait: an already-elapsed deadline makes the next ensure tick observe the forced stage deterministically
@@ -2391,7 +2391,7 @@ mod tests {
                                 env!("CARGO_PKG_VERSION").into(),
                             )
                         },
-                        authority_fence: crate::IssueMonitorAuthorityFenceState::Missing,
+                        authority_fence: crate::SchedulerAuthorityFenceState::Missing,
                         started_at: real_started,
                         stage: RetireStage::KillSent,
                         // test-hygiene: allow-wall-clock-deadline the deadline is supervisor state, not a wait: an already-elapsed deadline makes the next ensure tick observe the forced stage deterministically

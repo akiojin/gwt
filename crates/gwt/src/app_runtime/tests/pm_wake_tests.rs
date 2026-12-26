@@ -17,7 +17,7 @@ fn paused_pm_retains_needs_human_and_fatal_deltas_for_one_resume_wake() {
     let _home = ScopedGwtHome::set(temp.path());
     let (repo, mut runtime, _) = pm_wake_fixture(&temp);
     seed_quiet_standing_supervision(&repo);
-    let monitor_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
+    let monitor_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
     let monitor_before = fs::read(&monitor_path).expect("Monitor prefs");
     let baseline = [pm_wake_inbox_item(41, gwt::MonitorInboxState::Queued)];
     assert!(runtime
@@ -160,8 +160,8 @@ fn resumed_pm_reconciles_fatal_only_monitor_work_after_restart() {
     let _home = ScopedGwtHome::set(temp.path());
     let (repo, mut runtime, _) = pm_wake_fixture(&temp);
     let mut monitor = test_monitor_with_prefs(
-        gwt::IssueMonitorConfig::default(),
-        gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(&repo)).unwrap(),
+        gwt::SchedulerConfig::default(),
+        gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&repo)).unwrap(),
     );
     let mut failed = pm_wake_inbox_item(41, gwt::MonitorInboxState::LaunchFailed);
     failed.error_message = Some("fatal launch failure".into());
@@ -418,7 +418,7 @@ fn codex_capacity_wait_notifies_pm_once_with_its_reason() {
         Some(WindowProcessStatus::Waiting)
     );
     let snapshot = runtime
-        .issue_monitor_window_snapshot_for_tab("tab-1", "2026-08-10T01:00:00Z")
+        .scheduler_window_snapshot_for_tab("tab-1", "2026-08-10T01:00:00Z")
         .unwrap();
     let pane = snapshot
         .windows
@@ -566,7 +566,7 @@ fn agent_idle_wake_excludes_waiting_and_waiting_release() {
     runtime.handle_runtime_hook_event(runtime_hook_state("running", "other-session"));
     runtime.provider_quota_holds.insert(
         id.into(),
-        gwt::IssueMonitorFailure::ProviderUsageLimit {
+        gwt::SchedulerFailure::ProviderUsageLimit {
             provider: "codex".into(),
             resets_at: None,
             evidence: None,
@@ -1073,10 +1073,10 @@ fn pm_wake_never_fires_without_a_live_registered_pm_or_with_monitor_off() {
     let escalated = [pm_wake_inbox_item(42, gwt::MonitorInboxState::NeedsHuman)];
 
     // Monitor off: the user parked the project; stay silent.
-    let monitor_prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
-    let mut monitor_prefs = gwt::load_issue_monitor_prefs(&monitor_prefs_path).expect("prefs");
+    let monitor_prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
+    let mut monitor_prefs = gwt::load_scheduler_prefs(&monitor_prefs_path).expect("prefs");
     monitor_prefs.enabled = false;
-    gwt::save_issue_monitor_prefs(&monitor_prefs_path, &monitor_prefs).expect("save prefs");
+    gwt::save_scheduler_prefs(&monitor_prefs_path, &monitor_prefs).expect("save prefs");
     assert!(
         runtime
             .pm_wake_decision_at(&repo, &escalated, "2026-08-08T01:01:00Z")
@@ -1084,7 +1084,7 @@ fn pm_wake_never_fires_without_a_live_registered_pm_or_with_monitor_off() {
         "a disabled Monitor must not wake the PM"
     );
     monitor_prefs.enabled = true;
-    gwt::save_issue_monitor_prefs(&monitor_prefs_path, &monitor_prefs).expect("save prefs");
+    gwt::save_scheduler_prefs(&monitor_prefs_path, &monitor_prefs).expect("save prefs");
 
     // Dead PM pane: the crash-resume path owns recovery, not the wake path.
     runtime.active_agent_sessions.remove(&pm_window_id);
@@ -1255,11 +1255,11 @@ fn malformed_or_old_quiet_timestamps_can_select_a_prompt_but_never_refresh_head(
     fs::write(repo.join("README.md"), "B\n").expect("write B");
     run_git(&repo, &["commit", "-am", "B"]);
     run_git(&repo, &["push", "origin", "develop"]);
-    gwt::save_issue_monitor_prefs(
-        &gwt::issue_monitor_prefs_path_for_repo_path(&repo),
-        &gwt::IssueMonitorPrefs {
+    gwt::save_scheduler_prefs(
+        &gwt::scheduler_prefs_path_for_repo_path(&repo),
+        &gwt::SchedulerPrefs {
             enabled: true,
-            ..gwt::IssueMonitorPrefs::default()
+            ..gwt::SchedulerPrefs::default()
         },
     )
     .expect("monitor prefs for stable remote identity");
@@ -1368,22 +1368,22 @@ fn periodic_wake_rearms_a_quiet_pm_with_standing_work() {
     let (repo, mut runtime, pm_window_id) = pm_wake_fixture(&temp);
 
     // Standing supervision work: one launched issue in the durable prefs.
-    let monitor_prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
+    let monitor_prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
     let mut monitor = test_monitor_with_prefs(
-        gwt::IssueMonitorConfig {
+        gwt::SchedulerConfig {
             enabled: true,
             max_active: 2,
-            ..gwt::IssueMonitorConfig::default()
+            ..gwt::SchedulerConfig::default()
         },
-        gwt::load_issue_monitor_prefs(&monitor_prefs_path).expect("prefs"),
+        gwt::load_scheduler_prefs(&monitor_prefs_path).expect("prefs"),
     );
-    gwt::scan_issue_monitor_candidates(
+    gwt::scan_scheduler_candidates(
         &mut monitor,
         &[pm_wake_inbox_item(42, gwt::MonitorInboxState::Queued).issue],
         "2026-08-10T00:00:00Z",
     );
     monitor.complete_active_launch(42, "tab-1::other-window");
-    gwt::save_issue_monitor_prefs(&monitor_prefs_path, &monitor.prefs()).expect("save prefs");
+    gwt::save_scheduler_prefs(&monitor_prefs_path, &monitor.prefs()).expect("save prefs");
 
     // Quiet loop: parked long ago.
     let loop_path = gwt::pm_registry::pm_loop_state_path_for_repo_path(&repo);
@@ -1517,15 +1517,15 @@ fn periodic_wake_uses_the_scheduled_snapshot_for_queue_only_work() {
     let temp = tempdir().expect("tempdir");
     let _home = ScopedGwtHome::set(temp.path());
     let (repo, mut runtime, pm_window_id) = pm_wake_fixture(&temp);
-    let monitor_prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
+    let monitor_prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
     let mut monitor = test_monitor_with_prefs(
-        gwt::IssueMonitorConfig::default(),
-        gwt::load_issue_monitor_prefs(&monitor_prefs_path).expect("prefs"),
+        gwt::SchedulerConfig::default(),
+        gwt::load_scheduler_prefs(&monitor_prefs_path).expect("prefs"),
     );
     monitor.terminal_queue_push(&[42], "operator", "2026-07-28T00:00:00Z");
-    gwt::save_issue_monitor_prefs(&monitor_prefs_path, &monitor.prefs())
+    gwt::save_scheduler_prefs(&monitor_prefs_path, &monitor.prefs())
         .expect("persist scheduled queue membership");
-    gwt::scan_issue_monitor_candidates(
+    gwt::scan_scheduler_candidates(
         &mut monitor,
         &[pm_wake_inbox_item(42, gwt::MonitorInboxState::Queued).issue],
         "2026-08-10T00:00:00Z",
@@ -1544,17 +1544,17 @@ fn periodic_wake_uses_the_scheduled_snapshot_for_queue_only_work() {
     runtime
         .project_state_mut(&runtime.test_context())
         .unwrap()
-        .issue_monitor_scheduled_scans_in_flight
+        .scheduler_scheduled_scans_in_flight
         .insert(monitor_prefs_path.clone());
     let events = runtime.complete_scheduled_scan_for_test(
         &repo,
         &monitor_prefs_path,
         "2026-08-10T01:00:00Z",
-        Ok(ScheduledIssueMonitorScanOutcome::Applied(Box::new(monitor))),
+        Ok(ScheduledSchedulerScanOutcome::Applied(Box::new(monitor))),
     );
     assert!(events.iter().any(|event| matches!(
         &event.event,
-        BackendEvent::IssueMonitorStatus { status } if status.queue_len == 1
+        BackendEvent::SchedulerStatus { status } if status.queue_len == 1
     )));
     assert_eq!(
         gwt::pm_registry::load_pm_loop_state(&loop_path)
@@ -1581,12 +1581,12 @@ fn scheduled_completion_rearms_periodic_wake_for_needs_human_work() {
     let temp = tempdir().expect("tempdir");
     let _home = ScopedGwtHome::set(temp.path());
     let (repo, mut runtime, _pm_window_id) = pm_wake_fixture(&temp);
-    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
     let mut monitor = test_monitor_with_prefs(
-        gwt::IssueMonitorConfig::default(),
-        gwt::load_issue_monitor_prefs(&prefs_path).expect("prefs"),
+        gwt::SchedulerConfig::default(),
+        gwt::load_scheduler_prefs(&prefs_path).expect("prefs"),
     );
-    gwt::scan_issue_monitor_candidates(
+    gwt::scan_scheduler_candidates(
         &mut monitor,
         &[pm_wake_inbox_item(42, gwt::MonitorInboxState::Queued).issue],
         "2026-08-10T00:00:00Z",
@@ -1596,7 +1596,7 @@ fn scheduled_completion_rearms_periodic_wake_for_needs_human_work() {
         gwt::NeedsHumanKind::UserChoiceRequired,
         "operator decision required",
     );
-    gwt::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).expect("needs-human prefs");
+    gwt::save_scheduler_prefs(&prefs_path, &monitor.prefs()).expect("needs-human prefs");
     let loop_path = gwt::pm_registry::pm_loop_state_path_for_repo_path(&repo);
     gwt::pm_registry::save_pm_loop_state(
         &loop_path,
@@ -1610,19 +1610,19 @@ fn scheduled_completion_rearms_periodic_wake_for_needs_human_work() {
     runtime
         .project_state_mut(&runtime.test_context())
         .unwrap()
-        .issue_monitor_scheduled_scans_in_flight
+        .scheduler_scheduled_scans_in_flight
         .insert(prefs_path.clone());
 
     let events = runtime.complete_scheduled_scan_for_test(
         &repo,
         &prefs_path,
         "2026-08-10T01:00:00Z",
-        Ok(ScheduledIssueMonitorScanOutcome::Applied(Box::new(monitor))),
+        Ok(ScheduledSchedulerScanOutcome::Applied(Box::new(monitor))),
     );
 
     assert!(events.iter().any(|event| matches!(
         &event.event,
-        BackendEvent::IssueMonitorStatus { status }
+        BackendEvent::SchedulerStatus { status }
             if status.autonomous_issues.iter().any(|issue| {
                 issue.issue_number == 42 && issue.needs_human
             })
@@ -1757,22 +1757,22 @@ fn wake_prompts_ask_for_a_report_only_when_the_cycle_changed_something() {
     let (repo, mut runtime, _pm_window_id) = pm_wake_fixture(&temp);
 
     // Standing supervision work so the periodic wake is eligible on its own.
-    let monitor_prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
+    let monitor_prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
     let mut monitor = test_monitor_with_prefs(
-        gwt::IssueMonitorConfig {
+        gwt::SchedulerConfig {
             enabled: true,
             max_active: 2,
-            ..gwt::IssueMonitorConfig::default()
+            ..gwt::SchedulerConfig::default()
         },
-        gwt::load_issue_monitor_prefs(&monitor_prefs_path).expect("prefs"),
+        gwt::load_scheduler_prefs(&monitor_prefs_path).expect("prefs"),
     );
-    gwt::scan_issue_monitor_candidates(
+    gwt::scan_scheduler_candidates(
         &mut monitor,
         &[pm_wake_inbox_item(42, gwt::MonitorInboxState::Queued).issue],
         "2026-08-17T00:00:00Z",
     );
     monitor.complete_active_launch(42, "tab-1::other-window");
-    gwt::save_issue_monitor_prefs(&monitor_prefs_path, &monitor.prefs()).expect("save prefs");
+    gwt::save_scheduler_prefs(&monitor_prefs_path, &monitor.prefs()).expect("save prefs");
 
     // The delta wake: baseline, then one genuinely new signal.
     assert!(runtime
@@ -1834,22 +1834,22 @@ fn delta_and_periodic_wakes_do_not_double_fire_in_one_window() {
     let (repo, mut runtime, _pm_window_id) = pm_wake_fixture(&temp);
 
     // Standing work so the periodic wake would be eligible on its own.
-    let monitor_prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
+    let monitor_prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
     let mut monitor = test_monitor_with_prefs(
-        gwt::IssueMonitorConfig {
+        gwt::SchedulerConfig {
             enabled: true,
             max_active: 2,
-            ..gwt::IssueMonitorConfig::default()
+            ..gwt::SchedulerConfig::default()
         },
-        gwt::load_issue_monitor_prefs(&monitor_prefs_path).expect("prefs"),
+        gwt::load_scheduler_prefs(&monitor_prefs_path).expect("prefs"),
     );
-    gwt::scan_issue_monitor_candidates(
+    gwt::scan_scheduler_candidates(
         &mut monitor,
         &[pm_wake_inbox_item(42, gwt::MonitorInboxState::Queued).issue],
         "2026-08-10T00:00:00Z",
     );
     monitor.complete_active_launch(42, "tab-1::other-window");
-    gwt::save_issue_monitor_prefs(&monitor_prefs_path, &monitor.prefs()).expect("save prefs");
+    gwt::save_scheduler_prefs(&monitor_prefs_path, &monitor.prefs()).expect("save prefs");
 
     // Baseline then a delta wake.
     assert!(runtime
@@ -1933,7 +1933,7 @@ fn periodic_wake_does_not_inject_while_pm_pane_has_unsent_input() {
 /// Issue #3702 AC-1: Issues activity wake uses the same inject
 /// path and must also wait while the user is mid-prompt.
 #[test]
-fn issue_monitor_activity_wake_does_not_inject_while_pm_pane_has_unsent_input() {
+fn scheduler_activity_wake_does_not_inject_while_pm_pane_has_unsent_input() {
     let _env_lock = env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1977,15 +1977,15 @@ fn daemon_status_runs_the_pm_wake_check_with_the_inbox_already_held() {
     };
     assert!(!checked(&runtime), "holding an inbox is not a wake check");
 
-    let status = gwt::IssueMonitorState::new(gwt::IssueMonitorConfig::default()).status_view();
-    runtime.issue_monitor_daemon_status_events(&repo, Box::new(status));
+    let status = gwt::SchedulerState::new(gwt::SchedulerConfig::default()).status_view();
+    runtime.scheduler_daemon_status_events(&repo, Box::new(status));
 
     assert!(checked(&runtime));
     assert_eq!(
         runtime
             .project_state(&context)
             .expect("project state")
-            .issue_monitor_inbox_cache
+            .scheduler_inbox_cache
             .borrow()
             .as_deref(),
         Some(inbox.as_slice())
@@ -2209,24 +2209,24 @@ fn scheduled_tick_scans_enabled_projects_and_skips_disabled_ones() {
 
     let tab = sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[]);
     let (mut runtime, recorded) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-1"));
-    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
 
     // Disabled: Tao still enqueues because checking prefs there would itself
     // be blocking I/O. The worker must observe disabled state and commit no
     // scan effects.
-    gwt::save_issue_monitor_prefs(
+    gwt::save_scheduler_prefs(
         &prefs_path,
-        &gwt::IssueMonitorPrefs {
+        &gwt::SchedulerPrefs {
             enabled: false,
-            ..gwt::IssueMonitorPrefs::default()
+            ..gwt::SchedulerPrefs::default()
         },
     )
     .expect("seed disabled prefs");
     let (spawner, scan_tasks) = BlockingTaskSpawner::queued();
     runtime.blocking_tasks = spawner;
     let disabled_prefs = fs::read(&prefs_path).expect("disabled prefs before scan");
-    super::super::reset_local_issue_monitor_fallback_commit_count();
-    let events = runtime.issue_monitor_scheduled_tick_events_at("2026-08-10T01:00:00Z");
+    super::super::reset_local_scheduler_fallback_commit_count();
+    let events = runtime.scheduler_scheduled_tick_events_at("2026-08-10T01:00:00Z");
     assert!(
         events.is_empty(),
         "the Tao tick only schedules background work"
@@ -2235,7 +2235,7 @@ fn scheduled_tick_scans_enabled_projects_and_skips_disabled_ones() {
         run_scheduled_scan_to_completion(&scan_tasks, &recorded);
     assert!(matches!(
         &outcome,
-        Ok(ScheduledIssueMonitorScanOutcome::DeferredToLiveDaemon)
+        Ok(ScheduledSchedulerScanOutcome::DeferredToLiveDaemon)
     ));
     assert!(
         runtime
@@ -2248,7 +2248,7 @@ fn scheduled_tick_scans_enabled_projects_and_skips_disabled_ones() {
             .is_empty(),
         "a disabled monitor produces no projection events"
     );
-    assert_eq!(super::super::local_issue_monitor_fallback_commit_count(), 0);
+    assert_eq!(super::super::local_scheduler_fallback_commit_count(), 0);
     assert_eq!(
         fs::read(&prefs_path).expect("disabled prefs after scan"),
         disabled_prefs,
@@ -2256,15 +2256,15 @@ fn scheduled_tick_scans_enabled_projects_and_skips_disabled_ones() {
     );
 
     // Enabled: the tick drives the local monitor commit path.
-    gwt::save_issue_monitor_prefs(
+    gwt::save_scheduler_prefs(
         &prefs_path,
-        &gwt::IssueMonitorPrefs {
+        &gwt::SchedulerPrefs {
             enabled: true,
-            ..gwt::IssueMonitorPrefs::default()
+            ..gwt::SchedulerPrefs::default()
         },
     )
     .expect("seed enabled prefs");
-    let events = runtime.issue_monitor_scheduled_tick_events_at("2026-08-10T01:05:00Z");
+    let events = runtime.scheduler_scheduled_tick_events_at("2026-08-10T01:05:00Z");
     assert!(
         events.is_empty(),
         "the tao tick only schedules background work"
@@ -2280,7 +2280,7 @@ fn scheduled_tick_scans_enabled_projects_and_skips_disabled_ones() {
     assert!(
         events
             .iter()
-            .any(|event| matches!(&event.event, BackendEvent::IssueMonitorStatus { .. })),
+            .any(|event| matches!(&event.event, BackendEvent::SchedulerStatus { .. })),
         "the tick must produce a monitor status snapshot for the enabled project"
     );
 }

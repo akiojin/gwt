@@ -1194,9 +1194,7 @@ impl AppRuntime {
                 monitor_result: match result {
                     Ok(()) => WindowCloseMonitorResult::Noop,
                     Err(error) => WindowCloseMonitorResult::Failed(
-                        gwt::runtime_daemon_events::IssueMonitorControlPublishError::Rejected(
-                            error,
-                        ),
+                        gwt::runtime_daemon_events::SchedulerControlPublishError::Rejected(error),
                     ),
                 },
             });

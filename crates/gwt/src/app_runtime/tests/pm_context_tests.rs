@@ -1179,8 +1179,8 @@ fn pm_process_launch_isolates_discovery_and_keeps_project_data_readable() {
                 profile_config_path: temp.path().join("missing-config.toml"),
                 agent_capability_issuer: None,
                 prepared_manual_launch_claim: None,
-                issue_monitor_trust_candidate: None,
-                issue_monitor_launch: false,
+                scheduler_trust_candidate: None,
+                scheduler_launch: false,
                 pm_restore_prior: None,
             },
             previous.as_ref(),
@@ -1250,15 +1250,15 @@ fn monitor_stored_version_selector_is_ignored_without_rewriting_the_profile() {
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let path = temp.path().join("issue-monitor.json");
     for version in ["latest", "0.121.0"] {
-        let mut profile = codex_issue_monitor_launch_profile();
+        let mut profile = codex_scheduler_launch_profile();
         profile.version = Some(version.into());
-        let prefs = gwt::IssueMonitorPrefs {
+        let prefs = gwt::SchedulerPrefs {
             launch_profile: Some(profile),
             ..Default::default()
         };
-        gwt::save_issue_monitor_prefs(&path, &prefs).expect("save profile");
+        gwt::save_scheduler_prefs(&path, &prefs).expect("save profile");
         let before = fs::read(&path).expect("profile bytes");
-        let loaded = gwt::load_issue_monitor_prefs(&path).expect("load profile");
+        let loaded = gwt::load_scheduler_prefs(&path).expect("load profile");
         let previous =
             gwt::LaunchWizardPreviousProfiles::from_profile(loaded.launch_profile.map(Into::into));
         let mut wizard = sample_ready_agent_launch_wizard_session("tab-1", temp.path()).wizard;
@@ -2081,7 +2081,7 @@ fn concurrent_pm_close_completions_keep_counted_fence_and_successor_cache() {
         .unwrap()
         .pm_sessions
         .insert(repo.clone(), "pm-successor".to_string());
-    let stale_status = BackendEvent::IssueMonitorToast {
+    let stale_status = BackendEvent::SchedulerToast {
         host_notice: false,
         notification_transition: None,
         notification_transition_id: None,
@@ -3178,8 +3178,8 @@ fn set_pm_auto_start_and_pause_resume_preserve_live_pm_and_monitor() {
         .expect("the settings write must broadcast pm_status");
     assert_eq!(status, (false, true), "status mirrors prefs + live pane");
 
-    let monitor_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
-    gwt::save_issue_monitor_prefs(&monitor_path, &gwt::IssueMonitorPrefs::default())
+    let monitor_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
+    gwt::save_scheduler_prefs(&monitor_path, &gwt::SchedulerPrefs::default())
         .expect("seed independent Monitor prefs");
     let monitor_before = fs::read(&monitor_path).expect("read Monitor prefs");
     let mut resumed_bytes = None;
@@ -4009,7 +4009,7 @@ fn check_refused_automatic_pm_resume(retryable: bool, recorded_account: bool, un
     );
     assert_eq!(
         events.iter().any(|event| matches!(&event.event,
-            BackendEvent::IssueMonitorToast { message, .. }
+            BackendEvent::SchedulerToast { message, .. }
                 if message.contains("original conversation account") && message.contains("new conversation")
         )),
         !recorded_account,
@@ -4158,7 +4158,7 @@ fn check_pm_restart(
     check_duplicate(&mut runtime);
     assert_eq!(
         events.iter().any(|event| matches!(&event.event,
-            BackendEvent::IssueMonitorToast { message, .. }
+            BackendEvent::SchedulerToast { message, .. }
                 if message.contains("could not resume") && message.contains("new conversation")
         )),
         !native_handle && !new_conversation,
@@ -4274,12 +4274,12 @@ fn check_pm_restart(
             )));
         } else if matches!(mode, RestartFailure::Registered) {
             assert!(events.iter().any(|event| matches!(&event.event,
-                BackendEvent::IssueMonitorToast { message, .. }
+                BackendEvent::SchedulerToast { message, .. }
                     if message.contains("Original account unavailable") && message.contains("Resuming the registered conversation")
             )));
         } else {
             assert!(events.iter().any(|event| matches!(&event.event,
-                BackendEvent::IssueMonitorToast { message, .. }
+                BackendEvent::SchedulerToast { message, .. }
                     if message.contains("Original account unavailable") && message.contains("new conversation")
             )));
             drain_pm_worktree_preparation(&mut runtime, &recorded_events);
@@ -4349,7 +4349,7 @@ fn unreadable_pm_status_never_fabricates_a_default_profile_or_token() {
         if configured_agent_id.is_empty() && project_key == gwt_core::paths::project_scope_hash(&repo).as_str())
     );
     assert_eq!(fs::read(&prefs).unwrap(), b"unreadable pm settings");
-    assert!(!gwt::issue_monitor_prefs_path_for_repo_path(&repo).exists());
+    assert!(!gwt::scheduler_prefs_path_for_repo_path(&repo).exists());
 }
 
 #[test]
@@ -4975,7 +4975,7 @@ fn ordinary_roster_read_refreshes_pm_profile_after_unavailable_retry() {
         unreachable!()
     };
 
-    assert!(!gwt::issue_monitor_prefs_path_for_repo_path(&repo).exists());
+    assert!(!gwt::scheduler_prefs_path_for_repo_path(&repo).exists());
     let mut foreign = context.clone();
     foreign.project_key = gwt_core::repo_hash::ProjectKey::parse("0123456789abcdef").unwrap();
     assert!(!runtime.project_context_is_current(&foreign));

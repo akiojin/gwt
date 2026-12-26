@@ -40,8 +40,8 @@ use serde_json::Value;
 
 use crate::cli::daemon::client::DaemonClient;
 use crate::runtime_daemon_events::{
-    IssueMonitorControlPublishError, ISSUE_MONITOR_CONTROL_BUSY_ERROR,
-    ISSUE_MONITOR_CONTROL_CHANNEL, ISSUE_MONITOR_CONTROL_RECOVERY_BLOCKED_ERROR,
+    SchedulerControlPublishError, SCHEDULER_CONTROL_BUSY_ERROR, SCHEDULER_CONTROL_CHANNEL,
+    SCHEDULER_CONTROL_RECOVERY_BLOCKED_ERROR,
 };
 
 /// Default per-stage timeout for the GUI / CLI hot path. 200 ms is
@@ -55,12 +55,12 @@ use crate::runtime_daemon_events::{
 const DEFAULT_TIMEOUT: Duration = Duration::from_millis(200);
 
 /// Normal controls keep the hot-path default; outcome fixtures may pin it.
-pub const ISSUE_MONITOR_CONTROL_BUDGET: gwt_core::deadline_budget::DeadlineBudget =
+pub const SCHEDULER_CONTROL_BUDGET: gwt_core::deadline_budget::DeadlineBudget =
     gwt_core::deadline_budget::DeadlineBudget::new("ISSUE_MONITOR_CONTROL", DEFAULT_TIMEOUT);
 
 /// Durable controls wait for the daemon's actual commit. Outcome fixtures pin
 /// this incidental budget explicitly; production still gets five seconds.
-pub const DURABLE_ISSUE_MONITOR_CONTROL_BUDGET: gwt_core::deadline_budget::DeadlineBudget =
+pub const DURABLE_SCHEDULER_CONTROL_BUDGET: gwt_core::deadline_budget::DeadlineBudget =
     gwt_core::deadline_budget::DeadlineBudget::new(
         "DURABLE_ISSUE_MONITOR_CONTROL",
         Duration::from_secs(5),
@@ -81,7 +81,7 @@ struct CachedEndpointError {
 /// holds its authority lease while serving connections, so reconnecting through
 /// the existing resolver picks up the current owner and token after a daemon
 /// restart. Commands with fallback semantics must continue to use
-/// [`publish_issue_monitor_control`].
+/// [`publish_scheduler_control`].
 pub struct PersistentEventPublisher {
     connections: HashMap<PathBuf, DaemonClient>,
     unavailable: HashMap<PathBuf, CachedEndpointError>,
@@ -184,43 +184,38 @@ pub fn publish_event(project_root: &Path, channel: &str, payload: Value) -> Resu
 /// the GUI distinguish a definitely-unsent transport failure from an
 /// ambiguous or explicitly rejected command. Only the former may use the
 /// local single-writer fallback.
-pub fn publish_issue_monitor_control(
+pub fn publish_scheduler_control(
     project_root: &Path,
     payload: Value,
-) -> Result<(), IssueMonitorControlPublishError> {
-    publish_issue_monitor_control_with_timeout(
+) -> Result<(), SchedulerControlPublishError> {
+    publish_scheduler_control_with_timeout(
         project_root,
         payload,
-        ISSUE_MONITOR_CONTROL_BUDGET.resolve(),
+        SCHEDULER_CONTROL_BUDGET.resolve(),
     )
 }
 
 /// Publish a durable command from a CLI or background worker. These callers
 /// can wait for the serialized prefs commit without blocking the GUI event
 /// loop. An ambiguous timeout still forbids replay or a local fallback.
-pub fn publish_durable_issue_monitor_control(
+pub fn publish_durable_scheduler_control(
     project_root: &Path,
     payload: Value,
-) -> Result<(), IssueMonitorControlPublishError> {
-    publish_issue_monitor_control_with_timeout(
+) -> Result<(), SchedulerControlPublishError> {
+    publish_scheduler_control_with_timeout(
         project_root,
         payload,
-        DURABLE_ISSUE_MONITOR_CONTROL_BUDGET.resolve(),
+        DURABLE_SCHEDULER_CONTROL_BUDGET.resolve(),
     )
 }
 
 /// Use a bounded custom budget for controls outside the GUI hot path.
-pub fn publish_issue_monitor_control_with_timeout(
+pub fn publish_scheduler_control_with_timeout(
     project_root: &Path,
     payload: Value,
     timeout: Duration,
-) -> Result<(), IssueMonitorControlPublishError> {
-    publish_issue_monitor_control_with_timeout_and_liveness(
-        project_root,
-        payload,
-        timeout,
-        is_alive,
-    )
+) -> Result<(), SchedulerControlPublishError> {
+    publish_scheduler_control_with_timeout_and_liveness(project_root, payload, timeout, is_alive)
 }
 
 #[derive(Debug)]
@@ -234,7 +229,7 @@ enum EndpointAbsenceEvidence {
 fn authority_owned_endpoint(
     gwt_home: &Path,
     requested_scope: &RuntimeScope,
-    fence: &crate::IssueMonitorAuthorityFence,
+    fence: &crate::SchedulerAuthorityFence,
     is_process_alive: &impl Fn(u32) -> bool,
 ) -> Result<DaemonEndpoint, String> {
     let daemon_dir = requested_scope.daemon_dir(gwt_home);
@@ -372,11 +367,11 @@ fn resolve_project_authority(
         .join("projects")
         .join(&scope.repo_hash)
         .join("project-state/issue-monitor.json");
-    let fence = crate::load_issue_monitor_authority_fence(&prefs_path)
+    let fence = crate::load_scheduler_authority_fence(&prefs_path)
         .map_err(|error| format!("project daemon authority is malformed or unreadable: {error}"))?;
     if let (
         AuthorityResolutionPurpose::RecoverUnderLease,
-        crate::IssueMonitorAuthorityFenceState::Active(fence),
+        crate::SchedulerAuthorityFenceState::Active(fence),
     ) = (purpose, &fence)
     {
         // v2 identity is the process-lifetime kernel lease, not a reusable PID.
@@ -386,7 +381,7 @@ fn resolve_project_authority(
             let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
                 gwt_core::operation_deadline::now() + Duration::from_secs(1),
             );
-            match crate::issue_monitor::acquire_issue_monitor_daemon_lease(&prefs_path) {
+            match crate::scheduler::acquire_scheduler_daemon_lease(&prefs_path) {
                 Ok(lease) => {
                     drop(lease);
                     return Ok(ProjectAuthorityResolution::Recover);
@@ -420,14 +415,14 @@ fn resolve_project_authority(
         }
     }
     match fence {
-        crate::IssueMonitorAuthorityFenceState::Missing => Ok(ProjectAuthorityResolution::Missing),
-        crate::IssueMonitorAuthorityFenceState::Active(fence) if is_process_alive(fence.pid) => {
+        crate::SchedulerAuthorityFenceState::Missing => Ok(ProjectAuthorityResolution::Missing),
+        crate::SchedulerAuthorityFenceState::Active(fence) if is_process_alive(fence.pid) => {
             authority_owned_endpoint(gwt_home, scope, &fence, &|pid| is_process_alive(pid))
                 .map(Box::new)
                 .map(ProjectAuthorityResolution::Live)
         }
-        crate::IssueMonitorAuthorityFenceState::Active(_)
-        | crate::IssueMonitorAuthorityFenceState::LegacyShutdownRevoke => {
+        crate::SchedulerAuthorityFenceState::Active(_)
+        | crate::SchedulerAuthorityFenceState::LegacyShutdownRevoke => {
             match purpose {
                 // The server must acquire the existing authority lease before
                 // binding; selecting recovery here does not grant ownership.
@@ -497,15 +492,15 @@ pub(crate) fn resolve_project_daemon_bootstrap(
 pub fn resolve_project_daemon_endpoint(
     project_root: &Path,
 ) -> Result<Option<DaemonEndpoint>, String> {
-    resolve_issue_monitor_endpoint_with_liveness(project_root, &is_alive)
+    resolve_scheduler_endpoint_with_liveness(project_root, &is_alive)
         .map_err(|error| error.to_string())
 }
 
-fn resolve_issue_monitor_endpoint_with_liveness(
+fn resolve_scheduler_endpoint_with_liveness(
     project_root: &Path,
     is_process_alive: &impl Fn(u32) -> bool,
-) -> Result<Option<DaemonEndpoint>, IssueMonitorControlPublishError> {
-    use IssueMonitorControlPublishError::{OutcomeUnknown, TransportUnavailable};
+) -> Result<Option<DaemonEndpoint>, SchedulerControlPublishError> {
+    use SchedulerControlPublishError::{OutcomeUnknown, TransportUnavailable};
 
     // Discovery failures have not sent a control. The local writer must still
     // recheck the authority fence under the prefs lock before committing.
@@ -577,21 +572,21 @@ fn endpoint_absence_evidence(
     }
 }
 
-fn publish_issue_monitor_control_with_timeout_and_liveness(
+fn publish_scheduler_control_with_timeout_and_liveness(
     project_root: &Path,
     payload: Value,
     timeout: Duration,
     is_process_alive: impl Fn(u32) -> bool,
-) -> Result<(), IssueMonitorControlPublishError> {
-    use IssueMonitorControlPublishError::TransportUnavailable;
+) -> Result<(), SchedulerControlPublishError> {
+    use SchedulerControlPublishError::TransportUnavailable;
 
     let started = std::time::Instant::now();
-    let endpoint =
-        match resolve_issue_monitor_endpoint_with_liveness(project_root, &is_process_alive)? {
-            Some(endpoint) => endpoint,
-            None => return Err(TransportUnavailable("daemon not running".to_string())),
-        };
-    publish_issue_monitor_control_to_endpoint(endpoint, payload, timeout, started)
+    let endpoint = match resolve_scheduler_endpoint_with_liveness(project_root, &is_process_alive)?
+    {
+        Some(endpoint) => endpoint,
+        None => return Err(TransportUnavailable("daemon not running".to_string())),
+    };
+    publish_scheduler_control_to_endpoint(endpoint, payload, timeout, started)
 }
 
 /// Hand one agent-window canvas snapshot to the daemon that owns the Issue
@@ -606,12 +601,12 @@ fn publish_issue_monitor_control_with_timeout_and_liveness(
 /// `classify_idle_windows` found no fresh snapshot on every scan, and every
 /// launch whose pane an auto-update restart killed held its slot until a PM
 /// issued `issue.monitor.stop` by hand.
-pub fn publish_issue_monitor_window_snapshot(
+pub fn publish_scheduler_window_snapshot(
     project_root: &Path,
-    snapshot: &crate::IssueMonitorWindowSnapshot,
+    snapshot: &crate::SchedulerWindowSnapshot,
     project_tab_ids: &std::collections::BTreeSet<String>,
-) -> Result<(), IssueMonitorControlPublishError> {
-    publish_issue_monitor_window_snapshot_with_timeout(
+) -> Result<(), SchedulerControlPublishError> {
+    publish_scheduler_window_snapshot_with_timeout(
         project_root,
         snapshot,
         project_tab_ids,
@@ -620,15 +615,15 @@ pub fn publish_issue_monitor_window_snapshot(
 }
 
 /// Publish the same canvas control with a caller-owned timeout budget.
-pub fn publish_issue_monitor_window_snapshot_with_timeout(
+pub fn publish_scheduler_window_snapshot_with_timeout(
     project_root: &Path,
-    snapshot: &crate::IssueMonitorWindowSnapshot,
+    snapshot: &crate::SchedulerWindowSnapshot,
     project_tab_ids: &std::collections::BTreeSet<String>,
     timeout: Duration,
-) -> Result<(), IssueMonitorControlPublishError> {
-    publish_issue_monitor_control_with_timeout(
+) -> Result<(), SchedulerControlPublishError> {
+    publish_scheduler_control_with_timeout(
         project_root,
-        crate::runtime_daemon_events::issue_monitor_payload(
+        crate::runtime_daemon_events::scheduler_payload(
             "control",
             serde_json::json!({ "window_snapshot": snapshot, "window_snapshot_project_tabs": project_tab_ids }),
             std::process::id(),
@@ -640,42 +635,42 @@ pub fn publish_issue_monitor_window_snapshot_with_timeout(
 /// Read the daemon-owned atomic Issues projection. `Ok(None)` means no
 /// live daemon has authority and callers may use their offline cache fallback.
 /// A live daemon without a projection is an ambiguous read and fails closed.
-pub fn read_issue_monitor_status(
+pub fn read_scheduler_status(
     project_root: &Path,
-) -> Result<Option<Value>, IssueMonitorControlPublishError> {
-    read_issue_monitor_status_with_timeout(project_root, DEFAULT_TIMEOUT)
+) -> Result<Option<Value>, SchedulerControlPublishError> {
+    read_scheduler_status_with_timeout(project_root, DEFAULT_TIMEOUT)
 }
 
 #[cfg(test)]
 thread_local! {
-    static ISSUE_MONITOR_STATUS_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static SCHEDULER_STATUS_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Status reads this thread has asked of the daemon.
 #[cfg(test)]
-pub(crate) fn issue_monitor_status_reads_for_test() -> usize {
-    ISSUE_MONITOR_STATUS_READS.with(std::cell::Cell::get)
+pub(crate) fn scheduler_status_reads_for_test() -> usize {
+    SCHEDULER_STATUS_READS.with(std::cell::Cell::get)
 }
 
 /// CLI operations may wait beyond the GUI hot-path budget for an atomic snapshot.
-pub(crate) fn read_issue_monitor_status_with_timeout(
+pub(crate) fn read_scheduler_status_with_timeout(
     project_root: &Path,
     timeout: Duration,
-) -> Result<Option<Value>, IssueMonitorControlPublishError> {
+) -> Result<Option<Value>, SchedulerControlPublishError> {
     #[cfg(test)]
-    ISSUE_MONITOR_STATUS_READS.with(|reads| reads.set(reads.get() + 1));
+    SCHEDULER_STATUS_READS.with(|reads| reads.set(reads.get() + 1));
     let started = std::time::Instant::now();
-    let Some(endpoint) = resolve_issue_monitor_endpoint_with_liveness(project_root, &is_alive)
+    let Some(endpoint) = resolve_scheduler_endpoint_with_liveness(project_root, &is_alive)
         .map_err(|error| match error {
-            IssueMonitorControlPublishError::OutcomeUnknown(cause) => {
-                let prefs = crate::issue_monitor_prefs_path_for_repo_path(project_root);
-                IssueMonitorControlPublishError::OutcomeUnknown(format!(
+            SchedulerControlPublishError::OutcomeUnknown(cause) => {
+                let prefs = crate::scheduler_prefs_path_for_repo_path(project_root);
+                SchedulerControlPublishError::OutcomeUnknown(format!(
                     "{cause}; prefs={} authority_marker={}. Recovery: preserve the prefs and \
                      authority marker, resolve the reported lock or invalid durable state with \
                      the PM, then restart only this project's daemon. Do not delete the \
                      authority marker or pending effects.",
                     prefs.display(),
-                    crate::issue_monitor_authority_fence_path(&prefs).display(),
+                    crate::scheduler_authority_fence_path(&prefs).display(),
                 ))
             }
             error => error,
@@ -683,15 +678,15 @@ pub(crate) fn read_issue_monitor_status_with_timeout(
     else {
         return Ok(None);
     };
-    read_issue_monitor_status_from_endpoint(endpoint, timeout, started).map(Some)
+    read_scheduler_status_from_endpoint(endpoint, timeout, started).map(Some)
 }
 
-fn read_issue_monitor_status_from_endpoint(
+fn read_scheduler_status_from_endpoint(
     endpoint: DaemonEndpoint,
     timeout: Duration,
     started: std::time::Instant,
-) -> Result<Value, IssueMonitorControlPublishError> {
-    use IssueMonitorControlPublishError::{OutcomeUnknown, Rejected};
+) -> Result<Value, SchedulerControlPublishError> {
+    use SchedulerControlPublishError::{OutcomeUnknown, Rejected};
 
     let remaining = timeout
         .checked_sub(started.elapsed())
@@ -736,7 +731,7 @@ fn read_issue_monitor_status_from_endpoint(
             })?
             .map_err(OutcomeUnknown)?;
         match response {
-            DaemonFrame::Status(status) => status.issue_monitor.ok_or_else(|| {
+            DaemonFrame::Status(status) => status.scheduler.ok_or_else(|| {
                 OutcomeUnknown("live daemon omitted Issues status projection".to_string())
             }),
             DaemonFrame::Error { message } => Err(Rejected(message)),
@@ -747,15 +742,15 @@ fn read_issue_monitor_status_from_endpoint(
     })
 }
 
-fn publish_issue_monitor_control_to_endpoint(
+fn publish_scheduler_control_to_endpoint(
     endpoint: DaemonEndpoint,
     mut payload: Value,
     timeout: Duration,
     started: std::time::Instant,
-) -> Result<(), IssueMonitorControlPublishError> {
-    use IssueMonitorControlPublishError::{OutcomeUnknown, RecoveryBlocked, Rejected};
+) -> Result<(), SchedulerControlPublishError> {
+    use SchedulerControlPublishError::{OutcomeUnknown, RecoveryBlocked, Rejected};
 
-    let remaining_budget = || -> Result<Duration, IssueMonitorControlPublishError> {
+    let remaining_budget = || -> Result<Duration, SchedulerControlPublishError> {
         timeout
             .checked_sub(started.elapsed())
             .filter(|remaining| !remaining.is_zero())
@@ -788,7 +783,7 @@ fn publish_issue_monitor_control_to_endpoint(
                 })?
                 .map_err(OutcomeUnknown)?;
             let publish_frame = ClientFrame::Publish {
-                channel: ISSUE_MONITOR_CONTROL_CHANNEL.to_string(),
+                channel: SCHEDULER_CONTROL_CHANNEL.to_string(),
                 payload: payload.clone(),
             };
             tokio::time::timeout_at(deadline, client.send_frame(&publish_frame))
@@ -820,7 +815,7 @@ fn publish_issue_monitor_control_to_endpoint(
                     let receipt = tokio::time::timeout(timeout, async {
                         let mut observer = DaemonClient::connect(&endpoint).await?;
                         observer
-                            .send_frame(&ClientFrame::IssueMonitorControlReceipt { id })
+                            .send_frame(&ClientFrame::SchedulerControlReceipt { id })
                             .await?;
                         observer.read_frame::<DaemonFrame>().await
                     })
@@ -835,11 +830,11 @@ fn publish_issue_monitor_control_to_endpoint(
             match response {
                 DaemonFrame::Ack => return Ok(()),
                 DaemonFrame::Error { message }
-                    if message == ISSUE_MONITOR_CONTROL_RECOVERY_BLOCKED_ERROR =>
+                    if message == SCHEDULER_CONTROL_RECOVERY_BLOCKED_ERROR =>
                 {
                     return Err(RecoveryBlocked);
                 }
-                DaemonFrame::Error { message } if message == ISSUE_MONITOR_CONTROL_BUSY_ERROR => {
+                DaemonFrame::Error { message } if message == SCHEDULER_CONTROL_BUSY_ERROR => {
                     wait_for_control_retry(deadline, busy_backoff, message).await?;
                     busy_backoff = busy_backoff
                         .saturating_mul(2)
@@ -861,8 +856,8 @@ async fn wait_for_control_retry(
     deadline: tokio::time::Instant,
     backoff: Duration,
     message: String,
-) -> Result<(), IssueMonitorControlPublishError> {
-    use IssueMonitorControlPublishError::Busy;
+) -> Result<(), SchedulerControlPublishError> {
+    use SchedulerControlPublishError::Busy;
 
     let now = tokio::time::Instant::now();
     let Some(remaining) = deadline.checked_duration_since(now) else {
@@ -934,7 +929,7 @@ async fn send_event(
 use crate::process::is_process_alive as is_alive;
 
 #[cfg(test)]
-mod issue_monitor_status_tests {
+mod scheduler_status_tests {
     #[test]
     fn issue_4193_monitor_status_reports_incompatible_protocol_versions() {
         let temp = tempfile::tempdir().expect("tempdir");
@@ -961,14 +956,13 @@ mod issue_monitor_status_tests {
             )
             .unwrap();
             if fenced {
-                crate::persist_issue_monitor_authority_fence(
-                    &crate::issue_monitor_prefs_path_for_repo_path(&project),
-                    &crate::IssueMonitorAuthorityFence::current_process(),
+                crate::persist_scheduler_authority_fence(
+                    &crate::scheduler_prefs_path_for_repo_path(&project),
+                    &crate::SchedulerAuthorityFence::current_process(),
                 )
                 .unwrap();
             }
-            let error =
-                super::read_issue_monitor_status(&project).expect_err("incompatible protocol");
+            let error = super::read_scheduler_status(&project).expect_err("incompatible protocol");
             assert!(!error.allows_local_fallback());
             let message = error.to_string();
             assert!(message.contains(&format!("actual={actual}")), "{message}");
@@ -985,13 +979,12 @@ mod issue_monitor_status_tests {
         let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
         let project = temp.path().join("repo");
         std::fs::create_dir_all(&project).expect("project");
-        let prefs = crate::issue_monitor_prefs_path_for_repo_path(&project);
-        crate::save_issue_monitor_prefs(&prefs, &crate::IssueMonitorPrefs::default())
-            .expect("prefs");
-        let marker = crate::issue_monitor_authority_fence_path(&prefs);
+        let prefs = crate::scheduler_prefs_path_for_repo_path(&project);
+        crate::save_scheduler_prefs(&prefs, &crate::SchedulerPrefs::default()).expect("prefs");
+        let marker = crate::scheduler_authority_fence_path(&prefs);
         std::fs::write(&marker, "{broken").expect("malformed authority marker");
 
-        let error = super::read_issue_monitor_status(&project).expect_err("blocked authority");
+        let error = super::read_scheduler_status(&project).expect_err("blocked authority");
         assert!(!error.allows_local_fallback());
         let diagnostic = error.to_string();
         assert!(
@@ -1022,7 +1015,7 @@ mod window_snapshot_publish_tests {
     use gwt_core::test_support::ScopedGwtHome;
     use tempfile::TempDir;
 
-    use crate::runtime_daemon_events::IssueMonitorControlPublishError;
+    use crate::runtime_daemon_events::SchedulerControlPublishError;
 
     /// Without a daemon the publish must report a real transport outcome. A
     /// platform where it silently does nothing leaves Issues' idle
@@ -1036,10 +1029,10 @@ mod window_snapshot_publish_tests {
         let home = TempDir::new().expect("home tempdir");
         let _home_guard = ScopedGwtHome::set(home.path());
 
-        let snapshot = crate::IssueMonitorWindowSnapshot {
+        let snapshot = crate::SchedulerWindowSnapshot {
             project_tab_id: "tab-1".to_string(),
             observed_at: "2026-09-08T01:11:27Z".to_string(),
-            windows: vec![crate::IssueMonitorWindowObservation {
+            windows: vec![crate::SchedulerWindowObservation {
                 monitor_owned: false,
                 window_id: "tab-1::agent-149".to_string(),
                 issue_number: Some(4009),
@@ -1051,7 +1044,7 @@ mod window_snapshot_publish_tests {
             }],
         };
 
-        let error = super::publish_issue_monitor_window_snapshot(
+        let error = super::publish_scheduler_window_snapshot(
             project.path(),
             &snapshot,
             &std::collections::BTreeSet::from([snapshot.project_tab_id.clone()]),
@@ -1061,7 +1054,7 @@ mod window_snapshot_publish_tests {
         assert!(
             matches!(
                 &error,
-                IssueMonitorControlPublishError::TransportUnavailable(message)
+                SchedulerControlPublishError::TransportUnavailable(message)
                     if message.contains("daemon not running")
             ),
             "the publish must be attempted, not skipped: {error:?}"
@@ -1161,11 +1154,10 @@ mod persistent_event_publish_tests {
             (json!({"review_verdict": {"issue_number": 42}}), true),
             (json!({"wait": {"issue_number": 43}}), false),
         ] {
-            let payload =
-                crate::runtime_daemon_events::issue_monitor_payload("control", command, 1);
+            let payload = crate::runtime_daemon_events::scheduler_payload("control", command, 1);
             let endpoint = endpoint.clone();
             let result = tokio::task::spawn_blocking(move || {
-                super::publish_issue_monitor_control_to_endpoint(
+                super::publish_scheduler_control_to_endpoint(
                     endpoint,
                     payload,
                     Duration::from_secs(2),
@@ -1179,7 +1171,7 @@ mod persistent_event_publish_tests {
             } else {
                 assert!(matches!(
                     result,
-                    Err(super::IssueMonitorControlPublishError::OutcomeUnknown(message))
+                    Err(super::SchedulerControlPublishError::OutcomeUnknown(message))
                         if message.contains("publish ack timeout")
                 ));
             }
@@ -1395,8 +1387,8 @@ mod tests {
 
     use super::{
         authority_owned_endpoint, publish_event_with_timeout,
-        publish_issue_monitor_control_with_timeout,
-        publish_issue_monitor_control_with_timeout_and_liveness,
+        publish_scheduler_control_with_timeout,
+        publish_scheduler_control_with_timeout_and_liveness,
     };
 
     /// Safety ceiling for the real-IPC retry-to-ACK test, not a budget that
@@ -1457,7 +1449,7 @@ mod tests {
         )
         .expect("persist live endpoint");
 
-        let error = publish_issue_monitor_control_with_timeout(
+        let error = publish_scheduler_control_with_timeout(
             project.path(),
             json!({"enabled": false}),
             Duration::from_millis(100),
@@ -1470,13 +1462,13 @@ mod tests {
         );
         assert!(matches!(
             error,
-            crate::runtime_daemon_events::IssueMonitorControlPublishError::OutcomeUnknown(_)
+            crate::runtime_daemon_events::SchedulerControlPublishError::OutcomeUnknown(_)
         ));
     }
 
     #[test]
     fn scope_resolution_failure_allows_local_fallback() {
-        let error = publish_issue_monitor_control_with_timeout(
+        let error = publish_scheduler_control_with_timeout(
             Path::new("relative-project-root"),
             json!({"enabled": false}),
             Duration::from_millis(100),
@@ -1486,7 +1478,7 @@ mod tests {
         assert!(error.allows_local_fallback());
         assert!(matches!(
             error,
-            crate::runtime_daemon_events::IssueMonitorControlPublishError::TransportUnavailable(message)
+            crate::runtime_daemon_events::SchedulerControlPublishError::TransportUnavailable(message)
                 if message.contains("scope resolution failed")
         ));
     }
@@ -1504,7 +1496,7 @@ mod tests {
         std::fs::create_dir_all(scope.endpoint_path(&gwt_core::paths::gwt_home()))
             .expect("replace endpoint file with a directory");
 
-        let error = publish_issue_monitor_control_with_timeout(
+        let error = publish_scheduler_control_with_timeout(
             project.path(),
             json!({"enabled": false}),
             Duration::from_millis(100),
@@ -1514,7 +1506,7 @@ mod tests {
         assert!(error.allows_local_fallback());
         assert!(matches!(
             error,
-            crate::runtime_daemon_events::IssueMonitorControlPublishError::TransportUnavailable(message)
+            crate::runtime_daemon_events::SchedulerControlPublishError::TransportUnavailable(message)
                 if message.contains("bootstrap resolve failed")
         ));
     }
@@ -1534,7 +1526,7 @@ mod tests {
             .expect("create endpoint parent");
         std::fs::write(&endpoint_path, b"{\"pid\":").expect("seed malformed endpoint");
 
-        let error = publish_issue_monitor_control_with_timeout(
+        let error = publish_scheduler_control_with_timeout(
             project.path(),
             json!({"enabled": false}),
             Duration::from_millis(100),
@@ -1544,7 +1536,7 @@ mod tests {
         assert!(error.allows_local_fallback());
         assert!(matches!(
             error,
-            crate::runtime_daemon_events::IssueMonitorControlPublishError::TransportUnavailable(message)
+            crate::runtime_daemon_events::SchedulerControlPublishError::TransportUnavailable(message)
                 if message.contains("endpoint evidence")
         ));
     }
@@ -1576,7 +1568,7 @@ mod tests {
         )
         .expect("persist live mismatched endpoint");
 
-        let error = publish_issue_monitor_control_with_timeout(
+        let error = publish_scheduler_control_with_timeout(
             project.path(),
             json!({"enabled": false}),
             Duration::from_millis(100),
@@ -1586,7 +1578,7 @@ mod tests {
         assert!(!error.allows_local_fallback());
         assert!(matches!(
             error,
-            crate::runtime_daemon_events::IssueMonitorControlPublishError::OutcomeUnknown(message)
+            crate::runtime_daemon_events::SchedulerControlPublishError::OutcomeUnknown(message)
                 if message.contains("incompatible daemon protocol")
                     && message.contains(&format!("actual={}", DAEMON_PROTOCOL_VERSION + 1))
                     && message.contains(&format!("expected={DAEMON_PROTOCOL_VERSION}"))
@@ -1623,7 +1615,7 @@ mod tests {
         )
         .expect("persist live scope-mismatched endpoint");
 
-        let error = publish_issue_monitor_control_with_timeout(
+        let error = publish_scheduler_control_with_timeout(
             project.path(),
             json!({"enabled": false}),
             Duration::from_millis(100),
@@ -1633,7 +1625,7 @@ mod tests {
         assert!(!error.allows_local_fallback());
         assert!(matches!(
             error,
-            crate::runtime_daemon_events::IssueMonitorControlPublishError::OutcomeUnknown(message)
+            crate::runtime_daemon_events::SchedulerControlPublishError::OutcomeUnknown(message)
                 if message.contains("live endpoint mismatch")
         ));
     }
@@ -1647,7 +1639,7 @@ mod tests {
         let home = TempDir::new().expect("home tempdir");
         let _home_guard = ScopedGwtHome::set(home.path());
 
-        let missing = publish_issue_monitor_control_with_timeout_and_liveness(
+        let missing = publish_scheduler_control_with_timeout_and_liveness(
             project.path(),
             json!({"enabled": false}),
             Duration::from_millis(100),
@@ -1670,7 +1662,7 @@ mod tests {
             &endpoint,
         )
         .expect("persist dead endpoint");
-        let dead = publish_issue_monitor_control_with_timeout_and_liveness(
+        let dead = publish_scheduler_control_with_timeout_and_liveness(
             project.path(),
             json!({"enabled": false}),
             Duration::from_millis(100),
@@ -1688,16 +1680,16 @@ mod tests {
         let project = TempDir::new().expect("project tempdir");
         let home = TempDir::new().expect("home tempdir");
         let _home_guard = ScopedGwtHome::set(home.path());
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(project.path());
-        crate::save_issue_monitor_prefs(&prefs_path, &crate::IssueMonitorPrefs::default())
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(project.path());
+        crate::save_scheduler_prefs(&prefs_path, &crate::SchedulerPrefs::default())
             .expect("seed prefs");
-        crate::persist_issue_monitor_authority_fence(
+        crate::persist_scheduler_authority_fence(
             &prefs_path,
-            &crate::IssueMonitorAuthorityFence::current_process(),
+            &crate::SchedulerAuthorityFence::current_process(),
         )
         .expect("persist active authority fence");
 
-        let error = publish_issue_monitor_control_with_timeout_and_liveness(
+        let error = publish_scheduler_control_with_timeout_and_liveness(
             project.path(),
             json!({"enabled": false}),
             Duration::from_millis(100),
@@ -1708,7 +1700,7 @@ mod tests {
         assert!(!error.allows_local_fallback());
         assert!(matches!(
             error,
-            crate::runtime_daemon_events::IssueMonitorControlPublishError::OutcomeUnknown(message)
+            crate::runtime_daemon_events::SchedulerControlPublishError::OutcomeUnknown(message)
                 if message.contains("authority fence")
         ));
     }
@@ -1724,12 +1716,12 @@ mod tests {
         let project = TempDir::new().expect("project tempdir");
         let home = TempDir::new().expect("home tempdir");
         let _home_guard = ScopedGwtHome::set(home.path());
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(project.path());
-        crate::save_issue_monitor_prefs(&prefs_path, &crate::IssueMonitorPrefs::default())
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(project.path());
+        crate::save_scheduler_prefs(&prefs_path, &crate::SchedulerPrefs::default())
             .expect("seed prefs");
-        crate::persist_issue_monitor_authority_fence(
+        crate::persist_scheduler_authority_fence(
             &prefs_path,
-            &crate::IssueMonitorAuthorityFence::current_process(),
+            &crate::SchedulerAuthorityFence::current_process(),
         )
         .expect("persist active authority fence");
         // The #3766 incident shape: the daemon dir exists (socket bound by the
@@ -1740,7 +1732,7 @@ mod tests {
         std::fs::create_dir_all(descriptor_path.parent().expect("daemon dir parent"))
             .expect("create daemon dir");
 
-        let error = publish_issue_monitor_control_with_timeout_and_liveness(
+        let error = publish_scheduler_control_with_timeout_and_liveness(
             project.path(),
             json!({"enabled": false}),
             Duration::from_millis(100),
@@ -1749,9 +1741,9 @@ mod tests {
         .expect_err("fence without descriptor cannot resolve an endpoint");
 
         let message = match error {
-            crate::runtime_daemon_events::IssueMonitorControlPublishError::OutcomeUnknown(
-                message,
-            ) => message,
+            crate::runtime_daemon_events::SchedulerControlPublishError::OutcomeUnknown(message) => {
+                message
+            }
             other => panic!("expected OutcomeUnknown, got {other:?}"),
         };
         assert!(
@@ -1775,7 +1767,7 @@ mod tests {
     #[test]
     fn active_authority_fence_routes_control_to_sibling_worktree_endpoint() {
         assert_publish_routes_to_sibling(|root, payload, timeout| {
-            publish_issue_monitor_control_with_timeout(root, payload, timeout)
+            publish_scheduler_control_with_timeout(root, payload, timeout)
                 .map_err(|error| format!("{error:?}"))
         });
     }
@@ -1825,12 +1817,12 @@ mod tests {
             &endpoint,
         )
         .expect("persist sibling endpoint");
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(project.path());
-        crate::save_issue_monitor_prefs(&prefs_path, &crate::IssueMonitorPrefs::default())
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(project.path());
+        crate::save_scheduler_prefs(&prefs_path, &crate::SchedulerPrefs::default())
             .expect("seed prefs");
-        crate::persist_issue_monitor_authority_fence(
+        crate::persist_scheduler_authority_fence(
             &prefs_path,
-            &crate::IssueMonitorAuthorityFence::current_process(),
+            &crate::SchedulerAuthorityFence::current_process(),
         )
         .expect("persist active authority fence");
 
@@ -1913,7 +1905,7 @@ mod tests {
             RuntimeTarget::Host,
         )
         .expect("sibling runtime scope");
-        let fence = crate::IssueMonitorAuthorityFence::current_process();
+        let fence = crate::SchedulerAuthorityFence::current_process();
         let endpoint = DaemonEndpoint::new(
             sibling_scope.clone(),
             fence.pid,
@@ -1943,14 +1935,14 @@ mod tests {
         let project = TempDir::new().expect("project tempdir");
         let home = TempDir::new().expect("home tempdir");
         let _home_guard = ScopedGwtHome::set(home.path());
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(project.path());
-        crate::save_issue_monitor_prefs(&prefs_path, &crate::IssueMonitorPrefs::default())
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(project.path());
+        crate::save_scheduler_prefs(&prefs_path, &crate::SchedulerPrefs::default())
             .expect("seed prefs");
-        let fence_path = crate::issue_monitor_authority_fence_path(&prefs_path);
+        let fence_path = crate::scheduler_authority_fence_path(&prefs_path);
         let malformed = b"{\"version\":1,";
         std::fs::write(&fence_path, malformed).expect("seed malformed authority fence");
 
-        let error = publish_issue_monitor_control_with_timeout_and_liveness(
+        let error = publish_scheduler_control_with_timeout_and_liveness(
             project.path(),
             json!({"enabled": false}),
             Duration::from_millis(100),
@@ -1961,7 +1953,7 @@ mod tests {
         assert!(!error.allows_local_fallback());
         assert!(matches!(
             error,
-            crate::runtime_daemon_events::IssueMonitorControlPublishError::OutcomeUnknown(message)
+            crate::runtime_daemon_events::SchedulerControlPublishError::OutcomeUnknown(message)
                 if message.contains("malformed or unreadable")
         ));
         assert_eq!(
@@ -1991,18 +1983,17 @@ mod tests {
             &endpoint,
         )
         .unwrap();
-        let prefs = crate::issue_monitor_prefs_path_for_repo_path(project.path());
-        crate::save_issue_monitor_prefs(&prefs, &crate::IssueMonitorPrefs::default()).unwrap();
-        crate::persist_legacy_issue_monitor_shutdown_revoke_fence(&prefs).unwrap();
-        let fence_path = crate::issue_monitor_authority_fence_path(&prefs);
+        let prefs = crate::scheduler_prefs_path_for_repo_path(project.path());
+        crate::save_scheduler_prefs(&prefs, &crate::SchedulerPrefs::default()).unwrap();
+        crate::persist_legacy_scheduler_shutdown_revoke_fence(&prefs).unwrap();
+        let fence_path = crate::scheduler_authority_fence_path(&prefs);
         for malformed in [false, true] {
             if malformed {
                 std::fs::write(&fence_path, b"not-json").unwrap();
             }
             let before = std::fs::read(&fence_path).unwrap();
             assert!(
-                super::resolve_issue_monitor_endpoint_with_liveness(project.path(), &|_| true)
-                    .is_err(),
+                super::resolve_scheduler_endpoint_with_liveness(project.path(), &|_| true).is_err(),
                 "uncertain fence must not route to a live local endpoint (malformed={malformed})"
             );
             assert_eq!(std::fs::read(&fence_path).unwrap(), before);
@@ -2035,7 +2026,7 @@ mod tests {
         )
         .expect("persist live endpoint fixture");
 
-        let error = publish_issue_monitor_control_with_timeout_and_liveness(
+        let error = publish_scheduler_control_with_timeout_and_liveness(
             project.path(),
             json!({"enabled": false}),
             // test-hygiene: allow-short-duration Publish budget the bootstrap below must exhaust; the sleep is longer by construction and load only lengthens it.
@@ -2051,7 +2042,7 @@ mod tests {
         assert!(!error.allows_local_fallback());
         assert!(matches!(
             error,
-            crate::runtime_daemon_events::IssueMonitorControlPublishError::OutcomeUnknown(message)
+            crate::runtime_daemon_events::SchedulerControlPublishError::OutcomeUnknown(message)
                 if message.contains("budget exhausted during scope/bootstrap")
         ));
     }
@@ -2087,8 +2078,7 @@ mod tests {
         let server = std::thread::spawn(move || {
             for response in [
                 DaemonFrame::Error {
-                    message: crate::runtime_daemon_events::ISSUE_MONITOR_CONTROL_BUSY_ERROR
-                        .to_string(),
+                    message: crate::runtime_daemon_events::SCHEDULER_CONTROL_BUSY_ERROR.to_string(),
                 },
                 DaemonFrame::Ack,
             ] {
@@ -2134,12 +2124,8 @@ mod tests {
         });
         let payload = json!({"enabled": false, "source": "busy-retry"});
 
-        publish_issue_monitor_control_with_timeout(
-            project.path(),
-            payload.clone(),
-            PUBLISH_HANG_GUARD,
-        )
-        .expect("explicit Busy is safely retried");
+        publish_scheduler_control_with_timeout(project.path(), payload.clone(), PUBLISH_HANG_GUARD)
+            .expect("explicit Busy is safely retried");
         server.join().expect("test daemon joins");
 
         assert_eq!(
@@ -2153,7 +2139,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn busy_control_budget_exhaustion_is_a_non_fallback_busy_error() {
         use crate::runtime_daemon_events::{
-            IssueMonitorControlPublishError, ISSUE_MONITOR_CONTROL_BUSY_ERROR,
+            SchedulerControlPublishError, SCHEDULER_CONTROL_BUSY_ERROR,
         };
 
         let budget = Duration::from_millis(100);
@@ -2161,7 +2147,7 @@ mod tests {
         let retry = super::wait_for_control_retry(
             started + budget,
             budget,
-            ISSUE_MONITOR_CONTROL_BUSY_ERROR.to_string(),
+            SCHEDULER_CONTROL_BUSY_ERROR.to_string(),
         );
         tokio::pin!(retry);
         assert!(futures_util::poll!(&mut retry).is_pending());
@@ -2180,8 +2166,8 @@ mod tests {
         assert!(!error.allows_local_fallback());
         assert!(matches!(
             error,
-            IssueMonitorControlPublishError::Busy(message)
-                if message == ISSUE_MONITOR_CONTROL_BUSY_ERROR
+            SchedulerControlPublishError::Busy(message)
+                if message == SCHEDULER_CONTROL_BUSY_ERROR
         ));
     }
 

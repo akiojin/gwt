@@ -121,7 +121,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `DeferDecision` | 対応 | `decision.defer` | 判断を判断待ちのままキューの末尾へ回す。件数は変わらない。 |
 | `PaneSendInput` | 対応 | `pane.send` | agent transport で呼び出し元自身のペインに入力を送る。 |
 | `PmPaneSendInput` | 対応 | `pm.message.send` | PM 権限を確認して同じプロジェクトの対象ペインへ送信する。 |
-| `AgentIssueMonitorScanNow` | GUI 内部 | — | agent transport 専用の即時スキャン要求。envelope の再キュー等が内部の通知経路として使う場合がある。 |
+| `AgentSchedulerScanNow` | GUI 内部 | — | agent transport 専用の即時スキャン要求。envelope の再キュー等が内部の通知経路として使う場合がある。 |
 | `PasteImage` | GUI 内部 | — | 旧クライアントによる直接ペーストを拒否し、アップロード経由へ誘導する。 |
 | `PasteImageUploaded` | GUI 内部 | — | ブラウザからアップロードした画像をペインへ渡す。接続に紐づくアップロードを照合する。 |
 | `AttachmentUploadFailed` | GUI 内部 | — | ブラウザの添付アップロード失敗を操作 ID に対応づける。 |
@@ -171,16 +171,16 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `OpenLaunchWizard` | GUI 内部 | — | 選択中の GUI ウィンドウに起動ウィザードを開く。 |
 | `OpenActiveWorkLaunchWizard` | GUI 内部 | — | 現在の Work を再利用するウィザードの起動入力を初期化する。 |
 | `LaunchWizardAction` | 一部対応 | `scheduler.launch_now` | Issue の起動に対応する。画面遷移と下書きは GUI のウィザードが持つ。 |
-| `SetIssueMonitorEnabled` | 対応 | `scheduler.config.set` | Issues モニターの有効状態を切り替える。GUI は起動設定が不足している場合にウィザードを開く。 |
+| `SetSchedulerEnabled` | 対応 | `scheduler.config.set` | Issues モニターの有効状態を切り替える。GUI は起動設定が不足している場合にウィザードを開く。 |
 | `SetProjectAutonomy` | 一部対応 | `scheduler.config.set`, `pm.pause`, `pm.resume` | プロジェクトの停止・開始（Issue #7728）。GUI は Issues の割り当てと PM 巡回を 1 操作で切り替える。CLI は `scheduler.config.set` の `enabled` と `pm.pause` / `pm.resume` を組み合わせる。最初の開始で自動実行モードもオンにする知らせは GUI だけが出し、CLI の開始はモードを変えない。 |
-| `SetIssueMonitorAutonomousMode` | 対応 | `scheduler.config.set` | プロジェクトの自動実行モードを切り替える。 |
+| `SetSchedulerAutonomousMode` | 対応 | `scheduler.config.set` | プロジェクトの自動実行モードを切り替える。 |
 | `GetUpdateSettings` | 対応 | `update.settings.status` | 更新の適用設定と現在の状態を取得する。 |
 | `GetHookDoctor` | 対応 | `hook.doctor` | プロジェクトの hook を診断し、明示された場合に修復する。 |
 | `UpdateUserHooks` | 一部対応 | `hook.doctor` | 登録済みフックの監査結果は同じ診断で読める。スクリプトの登録と削除は、利用者が画面で明示した操作に限る。 |
 | `SetAutoApplyUpdates` | 対応 | `update.settings.set` | アプリ全体の自動更新適用を変更する。envelope は既存の承認契約を使う。 |
 | `BugReport` | 一部対応 | `feedback.create`, `feedback.status`, `feedback.retry` | 不具合の報告を書く、公開される中身を見る、送る、送った後の状態を見る。GUI は利用者が全文を見てから送る。 |
-| `GetIssueMonitorProfiles` | 対応 | `scheduler.profiles` | 保存済みの Issues 起動プロファイルを取得する。 |
-| `IssueMonitorProfilesSet` | 対応 | `scheduler.profiles.set` | Issues が使う起動プロファイル群を更新する。 |
+| `GetSchedulerProfiles` | 対応 | `scheduler.profiles` | 保存済みの Issues 起動プロファイルを取得する。 |
+| `SchedulerProfilesSet` | 対応 | `scheduler.profiles.set` | Issues が使う起動プロファイル群を更新する。 |
 | `LoadFinishedWork` | 読み取り | — | 「Tasks」の画面に出す、終わったタスクと、種類と Level ごとの結果を読む（Issue #7007）。 |
 | `LoadThemes` | 読み取り | — | テーマ画面に出す、プロジェクトのテーマ（sub-issue を持つ Issue）と今日の完了数を読む（Issue #7643）。 |
 | `LoadLandedMetric` | 対応 | `metrics.landed` | 画面には出さず、PM が `gwtd` から読む。当日にプロジェクトの実装先ブランチへマージされた PR 数を、既存の観測データから返す。 |
@@ -212,19 +212,19 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `SetProjectAccounts` | 人だけ | — | このプロジェクトで使うアカウントを、「全体と同じ」か、選んだものだけかで保存する。アカウント自体は消さない。人の画面操作に限る。 |
 | `SetPmExecutionEnvironments` | 後回し | — | この端末の PM 専用の実行環境リストを優先度順で保存する。空のリストは保存側で拒否する。アプリ設定からの操作に限る（Issue #7732）。 |
 | `SetAgentExecutionEnvironments` | 後回し | — | エージェント設定から実行環境の優先度を保存する。空のリストはプロジェクト順を使う（Issue #7846）。 |
-| `SetIssueMonitorMaxActiveAgents` | 対応 | `scheduler.config.set` | Issues の同時稼働エージェント上限を変更する。 |
+| `SetSchedulerMaxActiveAgents` | 対応 | `scheduler.config.set` | Issues の同時稼働エージェント上限を変更する。 |
 | `GetRepositoryLabels` | 対応 | `repository.labels` | Issues の設定候補としてリポジトリのラベルを取得する。 |
-| `ReorderIssueMonitorIssues` | 対応 | `scheduler.priority.set` | Issues の優先順を一括で更新する。 |
-| `IssueMonitorQueuePush` | 対応 | `scheduler.queue.push` | 明示した Issue をキューに登録する。 |
-| `IssueMonitorQueueRemove` | 対応 | `scheduler.queue.remove` | 指定 Issue をキューから除外する。 |
-| `IssueMonitorQueueMove` | 対応 | `scheduler.queue.move` | 指定 Issue をキュー内で移動する。 |
-| `OpenIssueMonitor` | GUI 内部 | — | Issues 画面へのクライアント側の遷移を記録する。 |
-| `ListIssueMonitor` | 対応 | `scheduler.status` | Issues の実行状態を取得する。 |
+| `ReorderSchedulerIssues` | 対応 | `scheduler.priority.set` | Issues の優先順を一括で更新する。 |
+| `SchedulerQueuePush` | 対応 | `scheduler.queue.push` | 明示した Issue をキューに登録する。 |
+| `SchedulerQueueRemove` | 対応 | `scheduler.queue.remove` | 指定 Issue をキューから除外する。 |
+| `SchedulerQueueMove` | 対応 | `scheduler.queue.move` | 指定 Issue をキュー内で移動する。 |
+| `OpenScheduler` | GUI 内部 | — | Issues 画面へのクライアント側の遷移を記録する。 |
+| `ListScheduler` | 対応 | `scheduler.status` | Issues の実行状態を取得する。 |
 | `QuickRegisterIssue` | 一部対応 | `issue.create` | Issue の作成を行える。GUI には作成後に起動ウィザードへ進む選択がある。 |
-| `IssueMonitorLaunchNow` | GUI 内部 | — | Issue の手動起動ウィザードを開く。ウィザードで起動を確定する。 |
-| `IssueMonitorRequeue` | 対応 | `scheduler.requeue` | 失敗済みで稼働中の実行がない Issue をキューへ戻す。 |
-| `IssueMonitorConfigureIssue` | GUI 内部 | — | 個別 Issue の起動設定ウィザードを開く。 |
-| `IssueMonitorConfigureProfile` | GUI 内部 | — | Issues の起動プロファイル編集ウィザードを開く。 |
+| `SchedulerLaunchNow` | GUI 内部 | — | Issue の手動起動ウィザードを開く。ウィザードで起動を確定する。 |
+| `SchedulerRequeue` | 対応 | `scheduler.requeue` | 失敗済みで稼働中の実行がない Issue をキューへ戻す。 |
+| `SchedulerConfigureIssue` | GUI 内部 | — | 個別 Issue の起動設定ウィザードを開く。 |
+| `SchedulerConfigureProfile` | GUI 内部 | — | Issues の起動プロファイル編集ウィザードを開く。 |
 | `CheckForUpdates` | GUI 内部 | — | ヘッダーから明示的な更新確認を開始し、ホストの検出結果を表示へ反映する。 |
 | `ApplyUpdate` | GUI 内部 | — | 旧クライアント向けの更新再起動経路。 |
 | `ApplyUpdateStart` | 対応 | `update.download` | 更新のダウンロードと準備を行う。envelope は版を名指しする。利用者の確認が要る。 |

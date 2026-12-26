@@ -23,8 +23,8 @@ use regex::Regex;
 use serde::Serialize;
 
 use crate::{
-    issue_monitor_settlement::{load_certification, CertifiedCriterion, IssueCertification},
     project_specs::{load_criteria, SpecCriteria},
+    scheduler_settlement::{load_certification, CertifiedCriterion, IssueCertification},
 };
 
 /// The longest range one line may take on (`FR-001 to FR-200`).
@@ -323,7 +323,7 @@ fn named_list(items: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::issue_monitor_settlement::ProvenDelivery;
+    use crate::scheduler_settlement::ProvenDelivery;
 
     fn claims(body: &str) -> Vec<(String, Vec<String>)> {
         spec_claims(body)

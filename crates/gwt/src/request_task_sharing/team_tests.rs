@@ -115,9 +115,9 @@ fn a_team_sees_who_works_on_what_from_github_alone() {
 #[test]
 fn a_running_claim_says_how_far_it_is_only_when_the_person_shares_it() {
     let project = tempfile::tempdir().unwrap();
-    let monitor = IssueMonitorState::with_prefs(
-        crate::IssueMonitorConfig::default(),
-        crate::IssueMonitorPrefs::default(),
+    let monitor = SchedulerState::with_prefs(
+        crate::SchedulerConfig::default(),
+        crate::SchedulerPrefs::default(),
     );
     let share = |on| gwt_config::TeamConfig { share_progress: on };
     observe(project.path(), &share(true), &monitor);

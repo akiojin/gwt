@@ -7,12 +7,12 @@ use serde::Serialize;
 use time::{Duration, UtcOffset};
 
 use crate::{
-    issue_monitor::{IssueMonitorDependencyStatus, IssueMonitorInboxCoverage},
     pm_planning::{
         Goal, PlanningAction, PlanningChangeImpact, PlanningFieldChange, PlanningKind,
         PmPlanningState, RoadmapHorizon, RoadmapItem,
     },
-    IssueMonitorAgentStatus, IssueMonitorStatusSource, MonitorInboxState,
+    scheduler::{SchedulerDependencyStatus, SchedulerInboxCoverage},
+    MonitorInboxState, SchedulerAgentStatus, SchedulerStatusSource,
 };
 
 /// Compare the locked prior record with the proposed planning-only change.
@@ -131,7 +131,7 @@ pub struct PlanningAssessment {
 pub struct DependencyObservation {
     pub issue_number: u64,
     pub state: MonitorInboxState,
-    pub dependency: Option<IssueMonitorDependencyStatus>,
+    pub dependency: Option<SchedulerDependencyStatus>,
     pub missing_inputs: Vec<&'static str>,
 }
 
@@ -381,11 +381,11 @@ fn observe_recurring_runs(
 
 #[derive(Debug, Serialize)]
 pub struct MonitorEvidence {
-    pub source: Option<IssueMonitorStatusSource>,
+    pub source: Option<SchedulerStatusSource>,
     pub last_scan_at: Option<String>,
     pub scan_aborted: Option<bool>,
     pub active_launches_incomplete: bool,
-    pub inbox_coverage: Option<IssueMonitorInboxCoverage>,
+    pub inbox_coverage: Option<SchedulerInboxCoverage>,
 }
 
 /// Supplied admission facts, sharing the assessment's Monitor provenance.
@@ -431,7 +431,7 @@ pub struct QueueAgeLimitObservation {
 
 fn observe_terminal_queue(
     state: &PmPlanningState,
-    status: &IssueMonitorAgentStatus,
+    status: &SchedulerAgentStatus,
     monitor_missing_inputs: &[&'static str],
 ) -> Option<Vec<QueueResidencyObservation>> {
     let view = status.gui_status.as_ref()?;
@@ -517,7 +517,7 @@ fn observe_terminal_queue(
 pub struct IdleWindowObservation {
     pub window_id: String,
     pub issue_number: Option<u64>,
-    pub idle_kind: crate::issue_monitor::IssueMonitorIdleKind,
+    pub idle_kind: crate::scheduler::SchedulerIdleKind,
     pub bound: bool,
     pub pane_present: bool,
     pub idle_since: Option<String>,
@@ -525,7 +525,7 @@ pub struct IdleWindowObservation {
     pub missing_inputs: Vec<&'static str>,
 }
 
-fn observe_idle_windows(status: &IssueMonitorAgentStatus) -> Vec<IdleWindowObservation> {
+fn observe_idle_windows(status: &SchedulerAgentStatus) -> Vec<IdleWindowObservation> {
     let scan = status
         .last_scan_at
         .as_deref()
@@ -586,7 +586,7 @@ pub struct RetryDeadlineObservation {
 }
 
 /// A recorded retry deadline does not establish whether a hold is in force.
-fn observe_retry_deadlines(status: &IssueMonitorAgentStatus) -> Vec<RetryDeadlineObservation> {
+fn observe_retry_deadlines(status: &SchedulerAgentStatus) -> Vec<RetryDeadlineObservation> {
     let scan = status
         .last_scan_at
         .as_deref()
@@ -645,7 +645,7 @@ pub struct DeclaredWaitObservation {
 }
 
 /// Protection is Monitor-owned; timing only describes its supplied snapshot.
-fn observe_declared_waits(status: &IssueMonitorAgentStatus) -> Vec<DeclaredWaitObservation> {
+fn observe_declared_waits(status: &SchedulerAgentStatus) -> Vec<DeclaredWaitObservation> {
     let scan = status
         .last_scan_at
         .as_deref()
@@ -718,7 +718,7 @@ pub struct ClaimBlockObservation {
 }
 
 /// A deadline is not a release receipt; the snapshot has no block start time.
-fn observe_claim_blocks(status: &IssueMonitorAgentStatus) -> Vec<ClaimBlockObservation> {
+fn observe_claim_blocks(status: &SchedulerAgentStatus) -> Vec<ClaimBlockObservation> {
     let scan = status
         .last_scan_at
         .as_deref()
@@ -755,7 +755,7 @@ fn observe_claim_blocks(status: &IssueMonitorAgentStatus) -> Vec<ClaimBlockObser
 }
 
 /// Timing belongs to the supplied snapshot, never the reader's wall clock.
-fn observe_launch_activity(status: &IssueMonitorAgentStatus) -> Vec<LaunchActivityObservation> {
+fn observe_launch_activity(status: &SchedulerAgentStatus) -> Vec<LaunchActivityObservation> {
     let scan = status
         .last_scan_at
         .as_deref()
@@ -806,7 +806,7 @@ fn observe_launch_activity(status: &IssueMonitorAgentStatus) -> Vec<LaunchActivi
 
 fn observe_capacity(
     state: &PmPlanningState,
-    monitor: Option<&IssueMonitorAgentStatus>,
+    monitor: Option<&SchedulerAgentStatus>,
     monitor_missing_inputs: &[&'static str],
 ) -> CapacityObservation {
     let implementation_launches = monitor.map(|status| status.active_launches.clone());
@@ -1087,7 +1087,7 @@ pub struct MilestoneIssueStates {
 
 fn observe_inbox_states(
     issue_number: u64,
-    monitor: Option<&IssueMonitorAgentStatus>,
+    monitor: Option<&SchedulerAgentStatus>,
 ) -> Vec<MonitorInboxState> {
     let mut states = Vec::new();
     for row in monitor.into_iter().flat_map(|status| &status.inbox) {
@@ -1100,7 +1100,7 @@ fn observe_inbox_states(
 
 fn observe_issues(
     members: &BTreeSet<u64>,
-    monitor: Option<&IssueMonitorAgentStatus>,
+    monitor: Option<&SchedulerAgentStatus>,
 ) -> (Vec<MilestoneIssueStates>, Vec<u64>) {
     let mut observed_issue_states = Vec::new();
     let mut unobserved_issues = Vec::new();
@@ -1124,7 +1124,7 @@ fn observe_issues(
 /// other is current. Missing observations are never a complete empty census.
 pub fn assess_planning(
     state: &PmPlanningState,
-    monitor: Option<&IssueMonitorAgentStatus>,
+    monitor: Option<&SchedulerAgentStatus>,
 ) -> PlanningAssessment {
     let mut observed = BTreeSet::new();
     let mut missing_inputs = Vec::new();
@@ -1153,10 +1153,10 @@ pub fn assess_planning(
                 })
                 .map(|row| row.issue_number),
         );
-        if status.source != IssueMonitorStatusSource::Daemon
+        if status.source != SchedulerStatusSource::Daemon
             || status.active_launches_incomplete
             || status.inbox_coverage.as_ref().is_none_or(|coverage| {
-                coverage.source != crate::IssueMonitorCandidateSource::Live
+                coverage.source != crate::SchedulerCandidateSource::Live
                     || !coverage.missing_issue_numbers.is_empty()
             })
         {
@@ -1695,7 +1695,7 @@ mod tests {
     #[test]
     fn dependency_observations_preserve_canonical_facts_without_evaluating_readiness() {
         let state = PmPlanningState::default();
-        let mut monitor = crate::IssueMonitorState::new(Default::default()).agent_status();
+        let mut monitor = crate::SchedulerState::new(Default::default()).agent_status();
         monitor.inbox = serde_json::from_value(json!([
             {"issue_number":9,"state":"blocked_by_dependency","attempts":0,
              "dependency":{"blocked_by":[{"number":3},{"number":1},{"number":3}],"cycle":true,"bundle_with":[7,5]},
@@ -1773,7 +1773,7 @@ mod tests {
         assert_eq!(report.get("dependency_reachability"), Some(&reachability));
         assert_eq!(state, before.0);
         assert_eq!(serde_json::to_value(&monitor).unwrap(), before.1);
-        monitor.source = IssueMonitorStatusSource::DegradedCache;
+        monitor.source = SchedulerStatusSource::DegradedCache;
         let degraded = serde_json::to_value(assess_planning(&state, Some(&monitor))).unwrap();
         assert_eq!(degraded["dependency_observations"], expected);
         assert_eq!(degraded.get("dependency_impacts"), Some(&impacts));
@@ -1824,7 +1824,7 @@ mod tests {
             "roadmap_items":[{"id":"r","goal_id":"g","issues":[4,4]}]
         }))
         .unwrap();
-        let mut monitor = crate::IssueMonitorState::new(Default::default()).agent_status();
+        let mut monitor = crate::SchedulerState::new(Default::default()).agent_status();
         monitor.inbox = serde_json::from_value(json!([
             {"issue_number":4,"state":"queued","attempts":0,
              "dependency":{"blocked_by":[{"number":2},{"number":3}],"cycle":false,"bundle_with":[]}},
@@ -1871,7 +1871,7 @@ mod tests {
     #[test]
     fn terminal_queue_residency_preserves_supplied_rows_without_claiming_wait_time() {
         let state = PmPlanningState::default();
-        let mut monitor = crate::IssueMonitorState::new(Default::default()).agent_status();
+        let mut monitor = crate::SchedulerState::new(Default::default()).agent_status();
         monitor.last_scan_at = Some("2026-10-22T01:00:00.500Z".into());
         let inputs = [
             (9, "2026-10-22T01:59:00+01:00", Some(60), vec![]),
@@ -1895,7 +1895,7 @@ mod tests {
         monitor.gui_status.as_mut().unwrap().terminal_queue = inputs
             .iter()
             .map(
-                |(number, queued_at, _, _)| crate::issue_monitor::IssueMonitorTerminalQueueEntry {
+                |(number, queued_at, _, _)| crate::scheduler::SchedulerTerminalQueueEntry {
                     number: *number,
                     queued_at: (*queued_at).into(),
                     ..Default::default()
@@ -1915,14 +1915,14 @@ mod tests {
                 "age_seconds_at_scan":seconds,"missing_inputs":missing,"age_limits":[]})
             );
         }
-        monitor.source = IssueMonitorStatusSource::DegradedCache;
+        monitor.source = SchedulerStatusSource::DegradedCache;
         let degraded = serde_json::to_value(assess_planning(&state, Some(&monitor))).unwrap();
         assert_eq!(
             degraded["capacity"]["terminal_queue"],
             report["capacity"]["terminal_queue"]
         );
         assert_eq!(degraded["monitor"]["source"], "degraded_cache");
-        monitor.source = IssueMonitorStatusSource::Daemon;
+        monitor.source = SchedulerStatusSource::Daemon;
         assert_eq!(serde_json::to_value(&monitor).unwrap(), before);
         assert_eq!(state, PmPlanningState::default());
         for scan in [
@@ -1976,7 +1976,7 @@ mod tests {
             .unwrap(),
             ..Default::default()
         };
-        let mut monitor = crate::IssueMonitorState::new(Default::default()).agent_status();
+        let mut monitor = crate::SchedulerState::new(Default::default()).agent_status();
         monitor.active_launches = vec![9];
         monitor.last_scan_at = Some("2026-10-25T01:01:00Z".into());
         monitor.inbox_coverage = Some(serde_json::from_value(json!({
@@ -1988,13 +1988,11 @@ mod tests {
             "invalid",
             "2026-10-25T01:01:01Z",
         ]
-        .map(
-            |queued_at| crate::issue_monitor::IssueMonitorTerminalQueueEntry {
-                number: 9,
-                queued_at: queued_at.into(),
-                ..Default::default()
-            },
-        )
+        .map(|queued_at| crate::scheduler::SchedulerTerminalQueueEntry {
+            number: 9,
+            queued_at: queued_at.into(),
+            ..Default::default()
+        })
         .into();
         let before = (state.clone(), serde_json::to_value(&monitor).unwrap());
         let report = serde_json::to_value(assess_planning(&state, Some(&monitor))).unwrap();
@@ -2099,7 +2097,7 @@ mod tests {
             Some(&Value::Null)
         );
         monitor.scan_aborted = false;
-        monitor.source = IssueMonitorStatusSource::DegradedCache;
+        monitor.source = SchedulerStatusSource::DegradedCache;
         let degraded = serde_json::to_value(assess_planning(&state, Some(&monitor))).unwrap();
         assert_eq!(
             degraded["capacity"]["terminal_queue"][0]["age_limits"][0]["assessment"],
@@ -2111,7 +2109,7 @@ mod tests {
                 .unwrap()
                 .contains(&json!("complete_monitor_coverage"))
         );
-        monitor.source = IssueMonitorStatusSource::Daemon;
+        monitor.source = SchedulerStatusSource::Daemon;
         monitor.active_launches_incomplete = true;
         assert_eq!(
             serde_json::to_value(assess_planning(&state, Some(&monitor))).unwrap()["capacity"]
@@ -2156,7 +2154,7 @@ mod tests {
     fn traces_goals_categories_and_orphans_without_justifying_ambiguous_work() {
         let state = fixture();
         let before = state.clone();
-        let mut monitor = crate::IssueMonitorState::new(Default::default()).agent_status();
+        let mut monitor = crate::SchedulerState::new(Default::default()).agent_status();
         monitor.queue = vec![1, 2, 4];
         monitor.active_launches = vec![3, 3, 5];
         monitor.inbox = serde_json::from_value(json!([
@@ -2205,7 +2203,7 @@ mod tests {
             json!(["agent_failed"])
         );
         assert!(!report.to_string().contains("private reason"));
-        monitor.source = IssueMonitorStatusSource::DegradedCache;
+        monitor.source = SchedulerStatusSource::DegradedCache;
         monitor.active_launches_incomplete = true;
         let degraded = serde_json::to_value(assess_planning(&state, Some(&monitor))).unwrap();
         assert_eq!(degraded["issue_traces"], report["issue_traces"]);
@@ -2231,7 +2229,7 @@ mod tests {
         }))
         .unwrap();
         let before = state.clone();
-        let mut monitor = crate::IssueMonitorState::new(Default::default()).agent_status();
+        let mut monitor = crate::SchedulerState::new(Default::default()).agent_status();
         monitor.queue = vec![2];
         monitor.active_launches = vec![4];
         monitor.inbox = serde_json::from_value(json!([
@@ -2328,7 +2326,7 @@ mod tests {
             absent["roadmap_items"][0]["unobserved_issues"],
             json!([1, 2, 3])
         );
-        monitor.source = IssueMonitorStatusSource::DegradedCache;
+        monitor.source = SchedulerStatusSource::DegradedCache;
         let degraded = serde_json::to_value(assess_planning(&state, Some(&monitor))).unwrap();
         assert_eq!(degraded["roadmap_items"], *rows);
         assert_eq!(degraded["monitor"]["source"], "degraded_cache");
@@ -2405,8 +2403,8 @@ mod tests {
                 &json!(["forecast_evidence", "source_revision_ahead_of_planning"])
             ]
         );
-        let mut monitor = crate::IssueMonitorState::new(Default::default()).agent_status();
-        monitor.source = IssueMonitorStatusSource::DegradedCache;
+        let mut monitor = crate::SchedulerState::new(Default::default()).agent_status();
+        monitor.source = SchedulerStatusSource::DegradedCache;
         let monitor_before = serde_json::to_value(&monitor).unwrap();
         let degraded = serde_json::to_value(assess_planning(&state, Some(&monitor))).unwrap();
         assert_eq!(degraded["forecasts"], report["forecasts"]);
@@ -2458,8 +2456,8 @@ mod tests {
                 {"id":"maximum", "source_revision":u64::MAX, "revisions_since_source":null, "missing_inputs":["source_revision_ahead_of_planning"]}
             ])
         );
-        let mut monitor = crate::IssueMonitorState::new(Default::default()).agent_status();
-        monitor.source = IssueMonitorStatusSource::DegradedCache;
+        let mut monitor = crate::SchedulerState::new(Default::default()).agent_status();
+        monitor.source = SchedulerStatusSource::DegradedCache;
         let monitor_before = serde_json::to_value(&monitor).unwrap();
         let degraded = serde_json::to_value(assess_planning(&state, Some(&monitor))).unwrap();
         assert_eq!(degraded["decision_revisions"], report["decision_revisions"]);
@@ -2527,8 +2525,8 @@ mod tests {
                 {"id":"Same", "missing_inputs":[]}
             ])
         );
-        let mut monitor = crate::IssueMonitorState::new(Default::default()).agent_status();
-        monitor.source = IssueMonitorStatusSource::DegradedCache;
+        let mut monitor = crate::SchedulerState::new(Default::default()).agent_status();
+        monitor.source = SchedulerStatusSource::DegradedCache;
         let monitor_before = serde_json::to_value(&monitor).unwrap();
         let degraded = serde_json::to_value(assess_planning(&state, Some(&monitor))).unwrap();
         assert_eq!(degraded["decisions"], report["decisions"]);
@@ -2586,8 +2584,8 @@ mod tests {
                 {"id":"Same", "missing_inputs":[]}
             ])
         );
-        let mut monitor = crate::IssueMonitorState::new(Default::default()).agent_status();
-        monitor.source = IssueMonitorStatusSource::DegradedCache;
+        let mut monitor = crate::SchedulerState::new(Default::default()).agent_status();
+        monitor.source = SchedulerStatusSource::DegradedCache;
         let monitor_before = serde_json::to_value(&monitor).unwrap();
         let degraded = serde_json::to_value(assess_planning(&state, Some(&monitor))).unwrap();
         assert_eq!(degraded["risks"], report["risks"]);
@@ -2640,7 +2638,7 @@ mod tests {
             ]
         }))
         .unwrap();
-        let mut monitor = crate::IssueMonitorState::new(Default::default()).agent_status();
+        let mut monitor = crate::SchedulerState::new(Default::default()).agent_status();
         monitor.last_scan_at = Some("2024-02-29T20:30:00-04:00".into());
         let before = (state.clone(), serde_json::to_value(&monitor).unwrap());
         let report = serde_json::to_value(assess_planning(&state, Some(&monitor))).unwrap();
@@ -2678,7 +2676,7 @@ mod tests {
         assert_eq!(state, before.0);
         assert_eq!(serde_json::to_value(&monitor).unwrap(), before.1);
         monitor.last_scan_at = Some("2024-03-01T00:30:00Z".into());
-        monitor.source = IssueMonitorStatusSource::DegradedCache;
+        monitor.source = SchedulerStatusSource::DegradedCache;
         let degraded = serde_json::to_value(assess_planning(&state, Some(&monitor))).unwrap();
         assert_eq!(degraded["milestones"], report["milestones"]);
         assert_eq!(degraded["monitor"]["source"], "degraded_cache");
@@ -2721,7 +2719,7 @@ mod tests {
             {"id":"unique", "cadence":"opaque cadence", "owner":"pm", "miss_policy":"manual choice", "idempotency_key":"unique"}
         ]}))
         .unwrap();
-        let mut monitor = crate::IssueMonitorState::new(Default::default()).agent_status();
+        let mut monitor = crate::SchedulerState::new(Default::default()).agent_status();
         monitor.last_scan_at = Some("2024-03-01T00:30:00.000000001Z".into());
         let before = (state.clone(), serde_json::to_value(&monitor).unwrap());
         let report = serde_json::to_value(assess_planning(&state, Some(&monitor))).unwrap();
@@ -2752,7 +2750,7 @@ mod tests {
         }
         assert_eq!(state, before.0);
         assert_eq!(serde_json::to_value(&monitor).unwrap(), before.1);
-        monitor.source = IssueMonitorStatusSource::DegradedCache;
+        monitor.source = SchedulerStatusSource::DegradedCache;
         let degraded = serde_json::to_value(assess_planning(&state, Some(&monitor))).unwrap();
         assert_eq!(degraded["recurring_runs"], report["recurring_runs"]);
         assert_eq!(degraded["monitor"]["source"], "degraded_cache");
@@ -2805,7 +2803,7 @@ mod tests {
             ]
         }))
         .unwrap();
-        let mut monitor = crate::IssueMonitorState::new(Default::default()).agent_status();
+        let mut monitor = crate::SchedulerState::new(Default::default()).agent_status();
         monitor.last_scan_at = Some("2024-02-29T20:30:00-04:00".into());
         let before = (state.clone(), serde_json::to_value(&monitor).unwrap());
         let report = serde_json::to_value(assess_planning(&state, Some(&monitor))).unwrap();
@@ -2835,7 +2833,7 @@ mod tests {
         }
         assert_eq!(state, before.0);
         assert_eq!(serde_json::to_value(&monitor).unwrap(), before.1);
-        monitor.source = IssueMonitorStatusSource::DegradedCache;
+        monitor.source = SchedulerStatusSource::DegradedCache;
         monitor.last_scan_at = Some("2024-03-01T00:30:00Z".into());
         let degraded = serde_json::to_value(assess_planning(&state, Some(&monitor))).unwrap();
         assert_eq!(degraded["review_dates"], report["review_dates"]);
@@ -2886,7 +2884,7 @@ mod tests {
             }))
             .unwrap(),
         );
-        let mut monitor = crate::IssueMonitorState::new(Default::default()).agent_status();
+        let mut monitor = crate::SchedulerState::new(Default::default()).agent_status();
         monitor.queue = vec![8]; // Queue membership alone is not an inbox observation.
         monitor.inbox = serde_json::from_value(json!([
             {"issue_number":1,"state":"blocked_by_claim","attempts":0,
@@ -2967,7 +2965,7 @@ mod tests {
         assert!(!report.to_string().contains("private reason"));
         assert_eq!(state, before.0);
         assert_eq!(serde_json::to_value(&monitor).unwrap(), before.1);
-        monitor.source = IssueMonitorStatusSource::DegradedCache;
+        monitor.source = SchedulerStatusSource::DegradedCache;
         monitor.active_launches_incomplete = true;
         let degraded = serde_json::to_value(assess_planning(&state, Some(&monitor))).unwrap();
         assert_eq!(degraded["milestones"], report["milestones"]);
@@ -3020,7 +3018,7 @@ mod tests {
             ]
         }))
         .unwrap();
-        let mut monitor = crate::IssueMonitorState::new(Default::default()).agent_status();
+        let mut monitor = crate::SchedulerState::new(Default::default()).agent_status();
         monitor.inbox = serde_json::from_value(json!([
             {"issue_number":1,"state":"blocked_by_dependency","attempts":0},
             {"issue_number":2,"state":"queued","attempts":0,
@@ -3057,7 +3055,7 @@ mod tests {
             "roadmap_items":[{"id":"r","milestone_id":"m","issues":[4]}]
         }))
         .unwrap();
-        let mut monitor = crate::IssueMonitorState::new(Default::default()).agent_status();
+        let mut monitor = crate::SchedulerState::new(Default::default()).agent_status();
         monitor.inbox = serde_json::from_value(json!([
             {"issue_number":1,"state":"blocked_by_dependency","attempts":0},
             {"issue_number":2,"state":"queued","attempts":0,
@@ -3103,7 +3101,7 @@ mod tests {
             ]
         }))
         .unwrap();
-        let mut monitor = crate::IssueMonitorState::new(Default::default()).agent_status();
+        let mut monitor = crate::SchedulerState::new(Default::default()).agent_status();
         monitor.queue = vec![5];
         monitor.inbox = serde_json::from_value(json!([
             {"issue_number":2,"state":"needs_human","attempts":0,"error_message":"private reason",
@@ -3184,7 +3182,7 @@ mod tests {
             Some(&Value::Null)
         );
         assert_eq!(absent["goals"][0]["unobserved_issues"], json!([1, 2, 3, 5]));
-        monitor.source = IssueMonitorStatusSource::DegradedCache;
+        monitor.source = SchedulerStatusSource::DegradedCache;
         monitor.active_launches_incomplete = true;
         let degraded = serde_json::to_value(assess_planning(&state, Some(&monitor))).unwrap();
         assert_eq!(degraded["goals"], report["goals"]);
@@ -3244,7 +3242,7 @@ mod tests {
                 .unwrap()
                 .contains(&json!("metric_evidence")));
         }
-        let mut monitor = crate::IssueMonitorState::new(Default::default()).agent_status();
+        let mut monitor = crate::SchedulerState::new(Default::default()).agent_status();
         monitor.inbox = serde_json::from_value(json!([
             {"issue_number":1,"state":"queued","attempts":0,
              "dependency":{"blocked_by":[{"number":77}],"cycle":false,"bundle_with":[]}},
@@ -3302,7 +3300,7 @@ mod tests {
                 json!([number])
             );
         }
-        let mut monitor = crate::IssueMonitorState::new(Default::default()).agent_status();
+        let mut monitor = crate::SchedulerState::new(Default::default()).agent_status();
         monitor.inbox = serde_json::from_value(json!([
             {"issue_number":1,"state":"queued","attempts":0,
              "dependency":{"blocked_by":[{"number":77}],"cycle":false,"bundle_with":[]}},
@@ -3335,7 +3333,7 @@ mod tests {
     #[test]
     fn capacity_preserves_admission_facts_without_claiming_full_wip() {
         let state = fixture();
-        let mut monitor = crate::IssueMonitorState::new(Default::default()).agent_status();
+        let mut monitor = crate::SchedulerState::new(Default::default()).agent_status();
         monitor.active_launches = vec![3, 1, 3];
         monitor.review_windows = serde_json::from_value(json!([
             {"issue_number":3,"pr_number":30,"dispatched_at":"2026-10-21T00:00:00Z"},
@@ -3379,7 +3377,7 @@ mod tests {
         assert!(!report.to_string().contains("private reason"));
         assert_eq!(state, before.0);
         assert_eq!(serde_json::to_value(&monitor).unwrap(), before.1);
-        monitor.source = IssueMonitorStatusSource::DegradedCache;
+        monitor.source = SchedulerStatusSource::DegradedCache;
         monitor.active_launches_incomplete = true;
         let degraded = serde_json::to_value(assess_planning(&state, Some(&monitor))).unwrap();
         assert_eq!(
@@ -3406,7 +3404,7 @@ mod tests {
                 .unwrap()
                 .contains(&json!(key)));
         }
-        monitor.source = IssueMonitorStatusSource::Daemon;
+        monitor.source = SchedulerStatusSource::Daemon;
         monitor.active_launches_incomplete = false;
         monitor.pending_claim_issues = Some(vec![]);
         monitor.occupied_slot_count = Some(0);
@@ -3437,7 +3435,7 @@ mod tests {
             {"id":"dup","version":2,"wip_limit":0}
         ]))
         .unwrap();
-        let mut monitor = crate::IssueMonitorState::new(Default::default()).agent_status();
+        let mut monitor = crate::SchedulerState::new(Default::default()).agent_status();
         monitor.active_launches = vec![8, 2, 8];
         monitor.queue = vec![9];
         monitor.occupied_slot_count = Some(17);
@@ -3446,7 +3444,7 @@ mod tests {
             "github_target_count":0,"inbox_row_count":0,"missing_issue_numbers":[],"source":"live"
         })).unwrap());
         let before = (state.clone(), serde_json::to_value(&monitor).unwrap());
-        let evaluate = |monitor: Option<&IssueMonitorAgentStatus>| {
+        let evaluate = |monitor: Option<&SchedulerAgentStatus>| {
             serde_json::to_value(assess_planning(&state, monitor)).unwrap()
         };
         let report = evaluate(Some(&monitor));
@@ -3495,7 +3493,7 @@ mod tests {
             Value::Null
         );
         assert_eq!(absent["capacity"]["wip_limits"][0]["assessment"], "unknown");
-        monitor.source = IssueMonitorStatusSource::DegradedCache;
+        monitor.source = SchedulerStatusSource::DegradedCache;
         let degraded = evaluate(Some(&monitor));
         assert_eq!(
             degraded["capacity"]["wip_limits"][0]["assessment"],
@@ -3505,7 +3503,7 @@ mod tests {
             .as_array()
             .unwrap()
             .contains(&json!("complete_monitor_coverage")));
-        monitor.source = IssueMonitorStatusSource::Daemon;
+        monitor.source = SchedulerStatusSource::Daemon;
         monitor.active_launches_incomplete = true;
         assert_eq!(
             evaluate(Some(&monitor))["capacity"]["wip_limits"][0]["assessment"],
@@ -3555,7 +3553,7 @@ mod tests {
     #[test]
     fn idle_windows_preserve_monitor_facts_with_scan_relative_aging() {
         let state = fixture();
-        let mut monitor = crate::IssueMonitorState::new(Default::default()).agent_status();
+        let mut monitor = crate::SchedulerState::new(Default::default()).agent_status();
         monitor.last_scan_at = Some("2026-10-21T00:01:00Z".into());
         let window = |id: &str, issue, kind, since, bound, pane_present| {
             json!({
@@ -3615,7 +3613,7 @@ mod tests {
         ]))
         .unwrap();
         let before = (state.clone(), serde_json::to_value(&monitor).unwrap());
-        let evaluate = |monitor: Option<&IssueMonitorAgentStatus>| {
+        let evaluate = |monitor: Option<&SchedulerAgentStatus>| {
             serde_json::to_value(assess_planning(&state, monitor)).unwrap()
         };
         let report = evaluate(Some(&monitor));
@@ -3657,7 +3655,7 @@ mod tests {
             evaluate(None)["capacity"].get("idle_windows"),
             Some(&Value::Null)
         );
-        monitor.source = IssueMonitorStatusSource::DegradedCache;
+        monitor.source = SchedulerStatusSource::DegradedCache;
         let degraded = evaluate(Some(&monitor));
         assert_eq!(
             degraded["capacity"]["idle_windows"],
@@ -3687,7 +3685,7 @@ mod tests {
     #[test]
     fn launch_activity_is_relative_to_scan_without_inventing_liveness() {
         let state = fixture();
-        let mut monitor = crate::IssueMonitorState::new(Default::default()).agent_status();
+        let mut monitor = crate::SchedulerState::new(Default::default()).agent_status();
         monitor.last_scan_at = Some("2026-10-21T00:01:00Z".into());
         monitor.inbox = serde_json::from_value(json!([
             {"issue_number":9,"state":"launched","attempts":0,"last_activity_at":"2026-10-21T09:00:00+09:00"},
@@ -3734,7 +3732,7 @@ mod tests {
         assert!(!report.to_string().contains("private"));
         assert_eq!(state, before.0);
         assert_eq!(serde_json::to_value(&monitor).unwrap(), before.1);
-        monitor.source = IssueMonitorStatusSource::DegradedCache;
+        monitor.source = SchedulerStatusSource::DegradedCache;
         monitor.active_launches_incomplete = true;
         let degraded = serde_json::to_value(assess_planning(&state, Some(&monitor))).unwrap();
         assert_eq!(
@@ -3758,7 +3756,7 @@ mod tests {
     #[test]
     fn claim_blocks_report_deadlines_without_implying_release_or_blocked_age() {
         let state = fixture();
-        let mut monitor = crate::IssueMonitorState::new(Default::default()).agent_status();
+        let mut monitor = crate::SchedulerState::new(Default::default()).agent_status();
         monitor.last_scan_at = Some("2026-10-21T00:01:00Z".into());
         monitor.inbox = serde_json::from_value(json!([
             {"issue_number":9,"state":"blocked_by_claim","attempts":0,"claim_expires_at":"2026-10-21T09:02:00+09:00","blocked_by_owner":"private owner"},
@@ -3802,7 +3800,7 @@ mod tests {
         assert!(!report.to_string().contains("private"));
         assert_eq!(state, before.0);
         assert_eq!(serde_json::to_value(&monitor).unwrap(), before.1);
-        monitor.source = IssueMonitorStatusSource::DegradedCache;
+        monitor.source = SchedulerStatusSource::DegradedCache;
         monitor.active_launches_incomplete = true;
         let degraded = serde_json::to_value(assess_planning(&state, Some(&monitor))).unwrap();
         assert_eq!(
@@ -3834,7 +3832,7 @@ mod tests {
     #[test]
     fn declared_waits_preserve_protection_and_measure_only_snapshot_time() {
         let state = fixture();
-        let mut monitor = crate::IssueMonitorState::new(Default::default()).agent_status();
+        let mut monitor = crate::SchedulerState::new(Default::default()).agent_status();
         monitor.last_scan_at = Some("2026-10-21T00:01:00Z".into());
         let wait = |number, state, since, expires, in_force| {
             json!({
@@ -3894,7 +3892,7 @@ mod tests {
         assert!(!report.to_string().contains("private"));
         assert_eq!(state, before.0);
         assert_eq!(serde_json::to_value(&monitor).unwrap(), before.1);
-        monitor.source = IssueMonitorStatusSource::DegradedCache;
+        monitor.source = SchedulerStatusSource::DegradedCache;
         monitor.active_launches_incomplete = true;
         let degraded = serde_json::to_value(assess_planning(&state, Some(&monitor))).unwrap();
         assert_eq!(
@@ -3922,7 +3920,7 @@ mod tests {
     #[test]
     fn retry_deadlines_describe_supplied_timing_without_evaluating_holds() {
         let state = fixture();
-        let mut monitor = crate::IssueMonitorState::new(Default::default()).agent_status();
+        let mut monitor = crate::SchedulerState::new(Default::default()).agent_status();
         monitor.last_scan_at = Some("2026-10-21T00:01:00Z".into());
         monitor.inbox = serde_json::from_value(json!([
             {"issue_number":9,"state":"queued","attempts":0,
@@ -3983,7 +3981,7 @@ mod tests {
         assert!(!report.to_string().contains("private"));
         assert_eq!(state, before.0);
         assert_eq!(serde_json::to_value(&monitor).unwrap(), before.1);
-        monitor.source = IssueMonitorStatusSource::DegradedCache;
+        monitor.source = SchedulerStatusSource::DegradedCache;
         monitor.active_launches_incomplete = true;
         let degraded = serde_json::to_value(assess_planning(&state, Some(&monitor))).unwrap();
         assert_eq!(
@@ -4052,8 +4050,8 @@ mod tests {
             .as_array()
             .unwrap()
             .contains(&json!("monitor_observation")));
-        let mut monitor = crate::IssueMonitorState::new(Default::default()).agent_status();
-        monitor.source = crate::IssueMonitorStatusSource::DegradedCache;
+        let mut monitor = crate::SchedulerState::new(Default::default()).agent_status();
+        monitor.source = crate::SchedulerStatusSource::DegradedCache;
         monitor.active_launches_incomplete = true;
         monitor.last_scan_at = Some("2026-10-19T14:00:00Z".into());
         let report = serde_json::to_value(assess_planning(&state, Some(&monitor))).unwrap();

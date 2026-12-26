@@ -95,24 +95,24 @@ pub(crate) use gwt::project_runtime::installation::{
 /// Settle a successful terminal delivery for a window the Monitor still owns:
 /// daemon control first, exact-CAS local fallback otherwise. `Ok` means the
 /// slot release is committed; anything else keeps the window ineligible.
-pub(crate) fn settle_issue_monitor_terminal_delivery_in_background(
+pub(crate) fn settle_scheduler_terminal_delivery_in_background(
     project_root: &Path,
     window_id: &str,
     issue_number: u64,
     commit_timeout: Duration,
 ) -> Result<(), String> {
-    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(project_root);
-    let prefs = gwt::load_issue_monitor_prefs(&prefs_path)
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(project_root);
+    let prefs = gwt::load_scheduler_prefs(&prefs_path)
         .map_err(|error| format!("Issues prefs could not be read: {error}"))?;
-    let monitor = gwt::IssueMonitorState::with_prefs(gwt::IssueMonitorConfig::default(), prefs);
-    let target = gwt::IssueMonitorStopTarget {
+    let monitor = gwt::SchedulerState::with_prefs(gwt::SchedulerConfig::default(), prefs);
+    let target = gwt::SchedulerStopTarget {
         issue_number,
         claim_id: monitor.live_claim_id(issue_number),
         delivery_id: monitor.pending_launch_delivery_id(issue_number),
         window_id: Some(window_id.to_string()),
     };
     let publication = {
-        let payload = gwt::runtime_daemon_events::issue_monitor_payload(
+        let payload = gwt::runtime_daemon_events::scheduler_payload(
             "control",
             serde_json::json!({
                 "terminal_delivered": {
@@ -124,7 +124,7 @@ pub(crate) fn settle_issue_monitor_terminal_delivery_in_background(
             }),
             std::process::id(),
         );
-        gwt::daemon_publisher::publish_issue_monitor_control_with_timeout(
+        gwt::daemon_publisher::publish_scheduler_control_with_timeout(
             project_root,
             payload,
             commit_timeout,
@@ -136,11 +136,9 @@ pub(crate) fn settle_issue_monitor_terminal_delivery_in_background(
             let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
                 Instant::now() + commit_timeout,
             );
-            gwt::try_mutate_issue_monitor_prefs_without_authority_fence(&prefs_path, |prefs| {
-                let mut monitor = gwt::IssueMonitorState::with_prefs(
-                    gwt::IssueMonitorConfig::default(),
-                    prefs.clone(),
-                );
+            gwt::try_mutate_scheduler_prefs_without_authority_fence(&prefs_path, |prefs| {
+                let mut monitor =
+                    gwt::SchedulerState::with_prefs(gwt::SchedulerConfig::default(), prefs.clone());
                 monitor
                     .settle_exact_terminal_delivery(&target)
                     .map_err(|mismatch| {
@@ -177,11 +175,11 @@ fn observe_terminal_windows_with_monitor_loader(
     sessions_dir: &Path,
     snapshots: Vec<TerminalWindowSnapshot>,
     commit_timeout: Duration,
-    mut load_monitor: impl FnMut(&Path) -> Option<gwt::IssueMonitorState>,
+    mut load_monitor: impl FnMut(&Path) -> Option<gwt::SchedulerState>,
 ) -> Vec<TerminalWindowObservation> {
     // A tick shares each repository snapshot, including unreadable prefs. Settlement
     // below still reads fresh state and commits through its own exact CAS.
-    let mut monitors = HashMap::<PathBuf, Option<gwt::IssueMonitorState>>::new();
+    let mut monitors = HashMap::<PathBuf, Option<gwt::SchedulerState>>::new();
     snapshots
         .into_iter()
         .map(|snapshot| {
@@ -196,7 +194,7 @@ fn observe_terminal_windows_with_monitor_loader(
                 Ok(session) => {
                     let monitor = if session.linked_issue_number.is_some() {
                         let prefs_path =
-                            gwt::issue_monitor_prefs_path_for_repo_path(&snapshot.project_root);
+                            gwt::scheduler_prefs_path_for_repo_path(&snapshot.project_root);
                         monitors
                             .entry(prefs_path)
                             .or_insert_with_key(|path| load_monitor(path))
@@ -219,7 +217,7 @@ fn observe_terminal_windows_with_monitor_loader(
                         (TerminalCloseEligibility::Eligible(reason), Some(issue_number))
                             if monitor_owned =>
                         {
-                            match settle_issue_monitor_terminal_delivery_in_background(
+                            match settle_scheduler_terminal_delivery_in_background(
                                 &snapshot.project_root,
                                 &snapshot.monitor_window_id,
                                 issue_number,
@@ -292,7 +290,7 @@ impl AppRuntime {
         let proxy = self.proxy.clone();
         let sessions_dir = self.sessions_dir.clone();
         let profile_config_path = self.profile_config_path.clone();
-        let commit_timeout = self.issue_monitor_fallback_commit_timeout;
+        let commit_timeout = self.scheduler_fallback_commit_timeout;
         self.terminal_convergence_scan_in_flight = true;
         let fallback_grace = self.terminal_close_grace;
         let spawn = self.blocking_tasks.try_spawn(move || {
@@ -513,7 +511,7 @@ impl AppRuntime {
             );
             // The Monitor settlement was committed by the observer, so the
             // close must not publish a second (`window_closed`) transition.
-            events.extend(self.close_window_after_issue_monitor_finalize_events(&window_id));
+            events.extend(self.close_window_after_scheduler_finalize_events(&window_id));
         }
         events
     }
@@ -598,7 +596,7 @@ mod tests {
                 lifecycle_generation: Some(1),
             })
             .collect();
-        let paths = projects.map(|project| gwt::issue_monitor_prefs_path_for_repo_path(&project));
+        let paths = projects.map(|project| gwt::scheduler_prefs_path_for_repo_path(&project));
         assert_ne!(paths[0], paths[1]);
         let mut reads = HashMap::<PathBuf, usize>::new();
         // Swap the failed path next tick: neither successful nor failed reads survive it.
@@ -610,9 +608,9 @@ mod tests {
                 |path| {
                     *reads.entry(path.to_path_buf()).or_default() += 1;
                     (path != failed_path).then(|| {
-                        gwt::IssueMonitorState::with_prefs(
-                            gwt::IssueMonitorConfig::default(),
-                            gwt::IssueMonitorPrefs::default(),
+                        gwt::SchedulerState::with_prefs(
+                            gwt::SchedulerConfig::default(),
+                            gwt::SchedulerPrefs::default(),
                         )
                     })
                 },
@@ -667,10 +665,10 @@ mod tests {
                 }],
                 Duration::from_secs(5),
                 |_| {
-                    Some(gwt::IssueMonitorState::with_prefs(
-                        gwt::IssueMonitorConfig::default(),
-                        gwt::IssueMonitorPrefs {
-                            launched_issues: vec![gwt::IssueMonitorLaunchedIssue {
+                    Some(gwt::SchedulerState::with_prefs(
+                        gwt::SchedulerConfig::default(),
+                        gwt::SchedulerPrefs {
+                            launched_issues: vec![gwt::SchedulerLaunchedIssue {
                                 issue_number: 42,
                                 window_id: "tab-1::impl-42".to_string(),
                             }],
@@ -767,10 +765,10 @@ mod tests {
         let mut fresh = gwt_agent::Session::new(&repo, "work/issue-42", gwt_agent::AgentId::Codex);
         fresh.linked_issue_number = Some(42);
         fresh.update_status(gwt_agent::AgentStatus::Running);
-        let monitor = gwt::IssueMonitorState::with_prefs(
-            gwt::IssueMonitorConfig::default(),
-            gwt::IssueMonitorPrefs {
-                launched_issues: vec![gwt::IssueMonitorLaunchedIssue {
+        let monitor = gwt::SchedulerState::with_prefs(
+            gwt::SchedulerConfig::default(),
+            gwt::SchedulerPrefs {
+                launched_issues: vec![gwt::SchedulerLaunchedIssue {
                     issue_number: 42,
                     window_id: "tab-1::fresh".to_string(),
                 }],
@@ -1015,7 +1013,7 @@ mod tests {
     }
 
     fn stopped_monitor() -> MonitorTerminalFacts {
-        // What `IssueMonitorState::stop_only` leaves: the binding revoked,
+        // What `SchedulerState::stop_only` leaves: the binding revoked,
         // the row parked for a human, and a failure record naming the stop.
         MonitorTerminalFacts {
             needs_human: true,

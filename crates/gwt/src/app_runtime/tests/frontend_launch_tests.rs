@@ -1990,7 +1990,7 @@ fn manual_launch_origin_isolation_and_genesis_keep_automatic_intent() {
     let origins = [
         super::super::LaunchWizardOrigin::Knowledge,
         super::super::LaunchWizardOrigin::StartWork,
-        super::super::LaunchWizardOrigin::IssueMonitor,
+        super::super::LaunchWizardOrigin::Scheduler,
         super::super::LaunchWizardOrigin::WorkspaceResume,
     ];
     for origin in origins {
@@ -2280,14 +2280,14 @@ fn manual_update_check_replaces_staged_release_and_releases_its_drain() {
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).unwrap();
-    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
-    gwt::save_issue_monitor_prefs(
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
+    gwt::save_scheduler_prefs(
         &prefs_path,
-        &gwt::IssueMonitorPrefs {
-            update_drain: Some(gwt::IssueMonitorUpdateDrain {
+        &gwt::SchedulerPrefs {
+            update_drain: Some(gwt::SchedulerUpdateDrain {
                 version: "99.0.0".into(),
                 since: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
-                reason: gwt::IssueMonitorUpdateDrainReason::Auto,
+                reason: gwt::SchedulerUpdateDrainReason::Auto,
                 automatic: None,
                 blocking: Vec::new(),
             }),
@@ -2340,8 +2340,8 @@ fn manual_update_check_replaces_staged_release_and_releases_its_drain() {
             if state == &without_asset
     )));
 
-    let timeout = runtime.issue_monitor_fallback_commit_timeout;
-    runtime.issue_monitor_fallback_commit_timeout = Duration::ZERO;
+    let timeout = runtime.scheduler_fallback_commit_timeout;
+    runtime.scheduler_fallback_commit_timeout = Duration::ZERO;
     let failed = runtime.complete_manual_update_check(replacement.clone(), None);
     assert_eq!(
         gwt_core::update::load_pending_update_manifest(),
@@ -2365,12 +2365,12 @@ fn manual_update_check_replaces_staged_release_and_releases_its_drain() {
             ..
         }
     )));
-    runtime.issue_monitor_fallback_commit_timeout = timeout;
+    runtime.scheduler_fallback_commit_timeout = timeout;
     let events = runtime.complete_manual_update_check(replacement.clone(), None);
     assert_eq!(runtime.pending_update, Some(replacement));
     assert!(gwt_core::update::load_pending_update_manifest().is_none());
     assert!(!old_dir.exists());
-    assert!(gwt::load_issue_monitor_prefs(&prefs_path)
+    assert!(gwt::load_scheduler_prefs(&prefs_path)
         .unwrap()
         .update_drain
         .is_none());
@@ -3022,7 +3022,7 @@ fn app_runtime_dock_to_issue_refusals_notify_without_changing_the_window() {
         let before = workspace.persisted().clone();
         let events = runtime.dock_agent_window_to_issue_events(&agent_id);
         assert_eq!(events.len(), 1, "refusal must reach the frontend");
-        assert!(matches!(&events[0].event, BackendEvent::IssueMonitorToast {
+        assert!(matches!(&events[0].event, BackendEvent::SchedulerToast {
             level, message, issue_number, ..
         } if level == "warn" && message.contains(reason) && *issue_number == linked_issue));
         assert!(matches!(events[0].target, DispatchTarget::Project(_)));
@@ -3248,7 +3248,7 @@ fn app_runtime_spawn_agent_window_in_agent_kanban_falls_back_to_canvas_when_boar
 // SPEC-3671 FR-002 / T-007: an Issues auto-launch is mirrored inside the Issue
 // window instead of opening a canvas window.
 #[test]
-fn app_runtime_issue_monitor_launch_places_agent_window_in_issue_preview() {
+fn app_runtime_scheduler_launch_places_agent_window_in_issue_preview() {
     let _env_lock = env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -3257,10 +3257,10 @@ fn app_runtime_issue_monitor_launch_places_agent_window_in_issue_preview() {
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
-    gwt::save_issue_monitor_prefs(
-        &gwt::issue_monitor_prefs_path_for_repo_path(&repo),
-        &gwt::IssueMonitorPrefs {
-            max_active_agents_mode: gwt::issue_monitor::IssueMonitorMaxActiveMode::Manual,
+    gwt::save_scheduler_prefs(
+        &gwt::scheduler_prefs_path_for_repo_path(&repo),
+        &gwt::SchedulerPrefs {
+            max_active_agents_mode: gwt::scheduler::SchedulerMaxActiveMode::Manual,
             max_active_agents: 1,
             ..Default::default()
         },
@@ -3290,7 +3290,7 @@ fn app_runtime_issue_monitor_launch_places_agent_window_in_issue_preview() {
         .build();
 
     runtime
-        .spawn_agent_window_with_feedback("tab-1", config, None, issue_monitor_feedback(3671))
+        .spawn_agent_window_with_feedback("tab-1", config, None, scheduler_feedback(3671))
         .expect("Issues launch");
 
     assert_eq!(
@@ -3305,7 +3305,7 @@ fn app_runtime_issue_monitor_launch_places_agent_window_in_issue_preview() {
 // SPEC-3671 FR-002: without an Issue window there is nothing to mirror into, so the
 // launch keeps the canvas placement rather than becoming invisible.
 #[test]
-fn app_runtime_issue_monitor_launch_falls_back_to_canvas_without_issue_window() {
+fn app_runtime_scheduler_launch_falls_back_to_canvas_without_issue_window() {
     let _env_lock = env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -3314,10 +3314,10 @@ fn app_runtime_issue_monitor_launch_falls_back_to_canvas_without_issue_window() 
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
-    gwt::save_issue_monitor_prefs(
-        &gwt::issue_monitor_prefs_path_for_repo_path(&repo),
-        &gwt::IssueMonitorPrefs {
-            max_active_agents_mode: gwt::issue_monitor::IssueMonitorMaxActiveMode::Manual,
+    gwt::save_scheduler_prefs(
+        &gwt::scheduler_prefs_path_for_repo_path(&repo),
+        &gwt::SchedulerPrefs {
+            max_active_agents_mode: gwt::scheduler::SchedulerMaxActiveMode::Manual,
             max_active_agents: 1,
             ..Default::default()
         },
@@ -3336,7 +3336,7 @@ fn app_runtime_issue_monitor_launch_falls_back_to_canvas_without_issue_window() 
         .build();
 
     runtime
-        .spawn_agent_window_with_feedback("tab-1", config, None, issue_monitor_feedback(3671))
+        .spawn_agent_window_with_feedback("tab-1", config, None, scheduler_feedback(3671))
         .expect("Issues launch without issue window");
 
     assert_eq!(
@@ -3398,13 +3398,13 @@ fn app_runtime_manual_launch_keeps_canvas_placement_with_issue_window_open() {
             LaunchFeedbackContext {
                 client_id: "client-1".to_string(),
                 title: "Launch Agent".to_string(),
-                issue_monitor_issue_number: None,
-                issue_monitor_delivery_id: None,
-                issue_monitor_project_root: None,
-                issue_monitor_session_mode: None,
-                issue_monitor_autonomous_handoff: None,
-                issue_monitor_autonomous_submit_started: false,
-                issue_monitor_review_dispatch: false,
+                scheduler_issue_number: None,
+                scheduler_delivery_id: None,
+                scheduler_project_root: None,
+                scheduler_session_mode: None,
+                scheduler_autonomous_handoff: None,
+                scheduler_autonomous_submit_started: false,
+                scheduler_review_dispatch: false,
                 pending_review_dispatch: None,
             },
         )
@@ -3430,7 +3430,7 @@ fn app_runtime_manual_launch_keeps_canvas_placement_with_issue_window_open() {
 // SPEC-3671 FR-006 / T-013: Issues delivery tracking keys off the window id, not
 // the placement, so an off-canvas preview stays fully tracked.
 #[test]
-fn app_runtime_issue_monitor_tracks_launched_window_id_for_issue_preview() {
+fn app_runtime_scheduler_tracks_launched_window_id_for_issue_preview() {
     let _env_lock = env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -3439,10 +3439,10 @@ fn app_runtime_issue_monitor_tracks_launched_window_id_for_issue_preview() {
     let repo = temp.path().join("repo");
     fs::create_dir_all(&repo).expect("create repo");
     init_repo(&repo);
-    gwt::save_issue_monitor_prefs(
-        &gwt::issue_monitor_prefs_path_for_repo_path(&repo),
-        &gwt::IssueMonitorPrefs {
-            max_active_agents_mode: gwt::issue_monitor::IssueMonitorMaxActiveMode::Manual,
+    gwt::save_scheduler_prefs(
+        &gwt::scheduler_prefs_path_for_repo_path(&repo),
+        &gwt::SchedulerPrefs {
+            max_active_agents_mode: gwt::scheduler::SchedulerMaxActiveMode::Manual,
             max_active_agents: 1,
             ..Default::default()
         },
@@ -3457,9 +3457,9 @@ fn app_runtime_issue_monitor_tracks_launched_window_id_for_issue_preview() {
     );
     let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
     let delivery_id = "launch:issue-preview-tracking".to_string();
-    let mut feedback = issue_monitor_feedback(3671);
-    feedback.issue_monitor_delivery_id = Some(delivery_id.clone());
-    feedback.issue_monitor_project_root = Some(repo.clone());
+    let mut feedback = scheduler_feedback(3671);
+    feedback.scheduler_delivery_id = Some(delivery_id.clone());
+    feedback.scheduler_project_root = Some(repo.clone());
     let config = gwt_agent::AgentLaunchBuilder::new(gwt_agent::AgentId::ClaudeCode)
         .branch("work/issue-3671-tracking")
         .build();
@@ -3482,12 +3482,12 @@ fn app_runtime_issue_monitor_tracks_launched_window_id_for_issue_preview() {
     let window_id = super::super::combined_window_id("tab-1", &raw_id);
 
     assert!(matches!(
-        runtime.issue_monitor_launch_deliveries.get(&delivery_id),
-        Some(super::super::IssueMonitorLaunchDeliveryState::Materializing { window_id: tracked, .. })
+        runtime.scheduler_launch_deliveries.get(&delivery_id),
+        Some(super::super::SchedulerLaunchDeliveryState::Materializing { window_id: tracked, .. })
             if tracked == &window_id
     ));
     assert_eq!(
-        runtime.issue_monitor_issue_number_for_window(&repo, &window_id),
+        runtime.scheduler_issue_number_for_window(&repo, &window_id),
         Some(3671),
         "an off-canvas preview must still resolve back to its Issue number"
     );
@@ -3513,14 +3513,14 @@ fn owner_launch_failure_does_not_reconstruct_the_failed_delivery() {
     let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
     let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
     let mut monitor = test_monitor_with_prefs(
-        gwt::IssueMonitorConfig {
+        gwt::SchedulerConfig {
             enabled: true,
             max_active: 8,
             ..Default::default()
         },
-        gwt::IssueMonitorPrefs {
+        gwt::SchedulerPrefs {
             enabled: true,
-            max_active_agents_mode: gwt::issue_monitor::IssueMonitorMaxActiveMode::Manual,
+            max_active_agents_mode: gwt::scheduler::SchedulerMaxActiveMode::Manual,
             max_active_agents: 8,
             ..Default::default()
         },
@@ -3537,20 +3537,20 @@ fn owner_launch_failure_does_not_reconstruct_the_failed_delivery() {
     let delivery_id = monitor.prefs().pending_launch_deliveries[0]
         .delivery_id
         .clone();
-    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
-    gwt::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).unwrap();
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
+    gwt::save_scheduler_prefs(&prefs_path, &monitor.prefs()).unwrap();
     let prefs_before = fs::read(&prefs_path).unwrap();
     let window_id = combined_window_id("tab-1", "failed-launch");
-    let mut feedback = issue_monitor_feedback(4735);
-    feedback.issue_monitor_delivery_id = Some(delivery_id.clone());
-    feedback.issue_monitor_project_root = Some(repo.clone());
-    feedback.issue_monitor_session_mode = Some(gwt_agent::SessionMode::Resume);
+    let mut feedback = scheduler_feedback(4735);
+    feedback.scheduler_delivery_id = Some(delivery_id.clone());
+    feedback.scheduler_project_root = Some(repo.clone());
+    feedback.scheduler_session_mode = Some(gwt_agent::SessionMode::Resume);
     runtime
         .pending_launch_feedback_contexts
         .insert(window_id.clone(), feedback);
-    runtime.issue_monitor_launch_deliveries.insert(
+    runtime.scheduler_launch_deliveries.insert(
         delivery_id.clone(),
-        super::super::IssueMonitorLaunchDeliveryState::Materializing {
+        super::super::SchedulerLaunchDeliveryState::Materializing {
             window_id: window_id.clone(),
             // test-hygiene: allow-wall-clock-deadline exercise elapsed placeholder recovery without sleeping; the error projection establishes ordering.
             started_at: Instant::now() - Duration::from_secs(61),
@@ -3572,15 +3572,15 @@ fn owner_launch_failure_does_not_reconstruct_the_failed_delivery() {
             if id == &window_id && *status == WindowProcessStatus::Error
                 && detail.as_deref() == Some(reason)
     )));
-    let failed = runtime.issue_monitor_launch_deliveries[&delivery_id].clone();
+    let failed = runtime.scheduler_launch_deliveries[&delivery_id].clone();
     let (spawner, tasks) = BlockingTaskSpawner::queued();
     runtime.blocking_tasks = spawner;
-    let replay = runtime.auto_launch_issue_monitor_delivery_events_for_project(
+    let replay = runtime.auto_launch_scheduler_delivery_events_for_project(
         &repo,
         4735,
         LinkedIssueKind::Issue,
         Some(delivery_id.clone()),
-        gwt::IssueMonitorLaunchSessionStrategy::FreshRequired,
+        gwt::SchedulerLaunchSessionStrategy::FreshRequired,
     );
     assert_eq!(
         tasks.lock().unwrap().len(),
@@ -3588,15 +3588,12 @@ fn owner_launch_failure_does_not_reconstruct_the_failed_delivery() {
         "a failed immutable operation must not prepare a different launch after its placeholder TTL",
     );
     assert!(matches!(&failed,
-        super::super::IssueMonitorLaunchDeliveryState::LaunchFailed { message, session_mode, .. }
+        super::super::SchedulerLaunchDeliveryState::LaunchFailed { message, session_mode, .. }
             if message == reason && *session_mode == gwt_agent::SessionMode::Resume
     ));
-    assert_eq!(
-        runtime.issue_monitor_launch_deliveries[&delivery_id],
-        failed
-    );
+    assert_eq!(runtime.scheduler_launch_deliveries[&delivery_id], failed);
     assert!(replay.iter().any(|event| matches!(&event.event,
-        BackendEvent::IssueMonitorToast { message, .. } if message == reason
+        BackendEvent::SchedulerToast { message, .. } if message == reason
     )));
     assert_eq!(fs::read(&prefs_path).unwrap(), prefs_before);
 }
