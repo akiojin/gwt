@@ -28,7 +28,7 @@ async function page(queue) {
   globalThis.window = window;
   const sent = [], opened = [], host = name => document.getElementById(name);
   const chat = createProjectChat({ document, window, projectKey: KEY, send: message => { sent.push(message); return "sent"; },
-    onOpenThemes() {}, onDecisionsChange() {}, onOpenTask: (key, issue) => opened.push([key, issue]),
+    onOpenThemes() {}, onDecisionsChange() {}, onOpenTask: (key, issue, windowId) => opened.push(windowId ? [key, issue, windowId] : [key, issue]),
     onAskPm() { chat.setHost("needs", null); chat.setHost("chat", host("chat")); } });
   const last = kind => sent.filter(message => message.kind === kind).at(-1);
   const deliver = async decisions => {
@@ -347,6 +347,24 @@ test("a merged task that only the person can check stands here, and one press op
   await deliver({ decisions: [] });
   assert.equal(find('[data-needs="checks"]'), null);
   assert.ok(find("[data-needs-empty]"));
+});
+
+// decision-queue FR-019 (AC-010).
+test("an agent that asks in its terminal stands here, and one press opens that terminal", async () => {
+  const asking = [{ window_id: "tab-1::agent-1", issue_number: 42, title: "Tidy the panel", detail: "Approval needed" }, { window_id: "tab-1::agent-2", title: "Try a library" }];
+  const { chat, host, find, press, opened, deliver } = await page({ decisions: [], asking });
+  assert.equal(find("[data-needs-empty]"), null, "something needs the person");
+  assert.equal(find("[data-home-waitjump]").textContent, "2 agents waiting in their terminal");
+  const rows = [...find('[data-needs="asking"]').querySelectorAll("[data-need-asking]")];
+  assert.match(rows[0].textContent, /Tidy the panel.*Approval needed · #42/);
+  assert.match(rows[1].textContent, /Try a library.*Asks in its terminal/);
+  await press(rows[0].querySelector(".need-head"));
+  await press(rows[1].querySelector(".need-head"));
+  assert.deepEqual(opened, [[KEY, 42, "tab-1::agent-1"], [KEY, null, "tab-1::agent-2"]]);
+  chat.setHost("needs", null);
+  chat.setHost("needs", host("needs"));
+  await deliver({ decisions: [question("a")], asking: asking.slice(1), checks: [{ issue_number: 7, title: "Export", count: 1 }] });
+  assert.equal(find("[data-home-waitjump]").textContent, "1 decision waiting · 1 agent waiting in its terminal · 1 merged task to check");
 });
 
 const answered = (id, extra = {}) => ({ id, issue: 7, question: `Question ${id}?`, answer: { text: "1. Keep JSON", by: "user", answered_at: at(90) }, ...extra });

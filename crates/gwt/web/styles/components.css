@@ -1004,6 +1004,8 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 .need-head__text b { font-weight: 600; line-height: 1.5; }
 .need-head :is(small, time) { color: var(--color-text-muted); font-size: var(--type-xs); line-height: 1.6; }
 .need-head time { font-variant-numeric: tabular-nums; white-space: nowrap; }
+/* Also without a time: the mark stays at the edge. */
+.need-head > .task-chevron { grid-column: 4; }
 
 .need-answered__line { display: flex; align-items: center; }
 .need-answered__line > .need-head { flex: 1 1 0; width: auto; min-width: 0; }

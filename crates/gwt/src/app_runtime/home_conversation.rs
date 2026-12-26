@@ -8,7 +8,7 @@
 //! a window: the host resolves the rest from the project.
 
 use super::{overall_pm::read_held, *};
-use gwt::{pm_registry, protocol::HomePmView};
+use gwt::{pm_current::WaitingQueue, pm_registry, protocol::HomePmView};
 
 const NO_PM: &str =
     "No Project Manager is running for this project. Open the project, then try again.";
@@ -106,7 +106,11 @@ impl AppRuntime {
                     tab.project_root.clone(),
                     pm_available,
                     (pm_window, pm_limit, pm_hold),
-                    (reader, self.own_checks_of(&tab.project_root)),
+                    (
+                        reader,
+                        self.own_checks_of(&tab.project_root),
+                        self.asking_agents_of(tab),
+                    ),
                 ))
             })
             .collect();
@@ -121,7 +125,7 @@ impl AppRuntime {
                         root,
                         pm_available,
                         (pm_window, pm_limit, pm_hold),
-                        (reader, checks),
+                        (reader, checks, asking),
                     )| {
                         let mut project = gwt::HomeProjectConversationView::from_queue(
                             project_key,
@@ -141,6 +145,9 @@ impl AppRuntime {
                             );
                         }
                         project.checks = checks;
+                        project.asking =
+                            WaitingQueue::of(&project.decisions, project.waiting_count)
+                                .without_its_own(asking);
                         project.pm_window_id = pm_window;
                         project.pm_limit = pm_limit;
                         project.pm_hold = pm_hold;
@@ -235,6 +242,50 @@ impl AppRuntime {
             .collect()
     }
 
+    /// The agents of a project that wait in their terminal for the person's
+    /// answer. The PM asks in its chat, and what gwt goes on with by itself (a
+    /// quota, another account) asks for nothing.
+    pub(super) fn asking_agents_of(&self, tab: &ProjectTabRuntime) -> Vec<gwt::AskingAgentView> {
+        use gwt::pm_hold::{of_waiting_window, PmHold};
+        let state = self.project_state_for_tab(&tab.id);
+        let inbox = state.map(|state| state.scheduler_inbox_cache.borrow());
+        let inbox = inbox.as_ref().and_then(|inbox| inbox.as_deref());
+        let windows = tab.workspace.persisted().windows.iter();
+        windows
+            .filter(|window| crate::runtime_support::window_is_agent_pane(window))
+            .filter_map(|window| {
+                let id = combined_window_id(&tab.id, &window.id);
+                let status = self.window_status(&id).unwrap_or(window.status);
+                if status != WindowProcessStatus::Waiting
+                    || self.window_is_pm(&tab.project_root, &id, window)
+                    || self.window_quota_wait(&id).is_some()
+                {
+                    return None;
+                }
+                let PmHold::Asking { detail } =
+                    of_waiting_window(self.window_details.get(&id).map(String::as_str))
+                else {
+                    return None;
+                };
+                let issue = window.linked_issue_number.and_then(|number| {
+                    let mut items = inbox.unwrap_or_default().iter();
+                    items.find(|item| item.issue.number == number)
+                });
+                let own = || window.purpose_title.clone();
+                Some(gwt::AskingAgentView {
+                    issue_number: window.linked_issue_number,
+                    title: issue
+                        .map(|item| item.issue.title.clone())
+                        .or_else(own)
+                        .unwrap_or_else(|| window.title.clone()),
+                    detail,
+                    session_id: window.session_id.clone(),
+                    window_id: id,
+                })
+            })
+            .collect()
+    }
+
     /// Why the PM of this project does not answer, when it is not its quota.
     /// The reason of a refused start is read with the conversation.
     pub(super) fn pm_hold(
@@ -289,6 +340,7 @@ impl AppRuntime {
                     self.project_key_for_tab(&tab.id)?.to_string(),
                     tab.project_root.clone(),
                     self.own_checks_of(&tab.project_root).len(),
+                    self.asking_agents_of(tab),
                 ))
             })
             .collect();
@@ -297,10 +349,14 @@ impl AppRuntime {
         let spawn = self.blocking_tasks.try_spawn(move || {
             let projects = projects
                 .into_iter()
-                .map(|(project_key, root, checks_count)| gwt::DecisionCountView {
-                    project_key,
-                    checks_count,
-                    waiting_count: gwt::pm_current::waiting_decisions(&root),
+                .map(|(project_key, root, checks_count, asking)| {
+                    let queue = gwt::pm_current::waiting_queue(&root);
+                    gwt::DecisionCountView {
+                        project_key,
+                        checks_count,
+                        waiting_count: queue.as_ref().map(|queue| queue.count),
+                        asking_count: queue.unwrap_or_default().without_its_own(asking).len(),
+                    }
                 })
                 .collect();
             proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
