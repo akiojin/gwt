@@ -69,25 +69,25 @@ pub fn evaluate_disk_space(required: u64, available: u64) -> Result<(), Validati
 
 /// Run an IO-backed disk-space check for the given `project_root`. The
 /// migration writes a full backup before mutating the layout, so we require
-/// `directory_size × 2` bytes of headroom.
+/// `project size × 2` bytes of headroom.
 pub fn check_disk_space(project_root: &Path) -> Result<(), ValidationError> {
     let required = required_disk_space(project_root)?;
     let available = available_space(project_root).map_err(ValidationError::Io)?;
     evaluate_disk_space(required, available)
 }
 
-/// Free space a migration of `project_root` needs before it starts.
+/// Free space a migration of `project_root` needs before it starts. Symlinks
+/// are not followed.
 pub fn required_disk_space(project_root: &Path) -> Result<u64, ValidationError> {
-    Ok(directory_size(project_root)?.saturating_mul(2))
-}
-
-/// Compute the total bytes consumed by `path`, walking subdirectories.
-/// Symlinks are not followed.
-fn directory_size(path: &Path) -> Result<u64, ValidationError> {
+    // What gwt keeps from an earlier change is not copied again.
     let mut discovered = Vec::new();
-    // The root is the caller's input: if it is missing, that is a real error.
-    let root = measure_entry(path, &mut discovered)?;
-    Ok(root.saturating_add(drain_discovered(&mut discovered)?))
+    for entry in fs::read_dir(project_root)? {
+        let entry = entry?;
+        if !super::backup::is_own_entry(&entry.file_name()) {
+            discovered.push(entry.path());
+        }
+    }
+    Ok(drain_discovered(&mut discovered)?.saturating_mul(2))
 }
 
 /// Measure every path `read_dir` handed us, skipping the ones that are already
@@ -211,7 +211,7 @@ pub fn validate(project_root: &Path) -> Result<(), ValidationError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{directory_size, drain_discovered, ValidationError};
+    use super::{drain_discovered, required_disk_space, ValidationError};
     use std::fs;
 
     #[test]
@@ -238,10 +238,10 @@ mod tests {
     }
 
     #[test]
-    fn directory_size_propagates_not_found_for_a_missing_root() {
+    fn required_space_propagates_not_found_for_a_missing_root() {
         let root = tempfile::tempdir().expect("tempdir");
 
-        let error = directory_size(&root.path().join("missing"))
+        let error = required_disk_space(&root.path().join("missing"))
             .expect_err("a missing root must remain an error");
 
         assert!(

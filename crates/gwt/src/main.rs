@@ -2673,6 +2673,18 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
     )
 }
 
+/// A task that was added while its page went away still goes into the line the
+/// person asked for. Only gwt itself sends such a request for a project, after
+/// it took the page's own; a page that left can ask for nothing more.
+fn accepted_request_scope(
+    event: &FrontendEvent,
+    project: Option<&app_runtime::ProjectContext>,
+) -> Option<app_runtime::ClientScope> {
+    matches!(event, FrontendEvent::SchedulerQueuePush { .. })
+        .then(|| project.map(|it| app_runtime::ClientScope::Project(it.project_key.clone())))
+        .flatten()
+}
+
 fn browser_project_input_allowed(
     scope: Option<&app_runtime::ClientScope>,
     owner: Option<&gwt_core::repo_hash::ProjectKey>,
@@ -3917,6 +3929,29 @@ mod tests {
     }
 
     #[test]
+    fn only_a_task_that_gwt_queues_for_a_project_outlives_its_page() {
+        use crate::{accepted_request_scope, app_runtime::ClientScope};
+        let project = gwt_core::repo_hash::ProjectKey::parse("0123456789abcdef").unwrap();
+        let context = crate::app_runtime::ProjectContext {
+            tab_id: "a".into(),
+            project_key: project.clone(),
+            project_root: "project".into(),
+            generation: 1,
+        };
+        let queue = gwt::FrontendEvent::SchedulerQueuePush {
+            issue_numbers: vec![2],
+            force: false,
+        };
+        assert_eq!(
+            accepted_request_scope(&queue, Some(&context)),
+            Some(ClientScope::Project(project))
+        );
+        assert_eq!(accepted_request_scope(&queue, None), None, "from a page");
+        let other = gwt::FrontendEvent::ListScheduler;
+        assert_eq!(accepted_request_scope(&other, Some(&context)), None);
+    }
+
+    #[test]
     fn browser_input_fallback_requires_a_matching_project_scope() {
         use crate::{app_runtime::ClientScope, browser_project_input_allowed};
         let a = gwt_core::repo_hash::ProjectKey::parse("0123456789abcdef").unwrap();
@@ -4417,6 +4452,7 @@ mod tests {
             active_count: 0,
             drain: None,
             task_stops: Vec::new(),
+            person_stops: Default::default(),
             needs_human_count: Some(0),
             max_active_agents: 1,
             total_candidates: 1,
@@ -6275,6 +6311,7 @@ mod tests {
             usage_refresh: None,
             image_paste_sequence: std::sync::atomic::AtomicU64::new(0),
             agent_backend_probe_generation: 0,
+            migrations_running: HashMap::new(),
             agent_backend_latest_probe_generations: HashMap::new(),
         };
         runtime.rebuild_window_lookup();
@@ -11548,6 +11585,7 @@ fn bootstrap_app(
 }
 
 fn main() -> std::io::Result<()> {
+    gwt::end_on_panic();
     let _ = PROCESS_STARTED_AT.set(std::time::Instant::now());
     let argv: Vec<String> = std::env::args().collect();
     // POSIX bound launches still host the gate here (the gate `exec`s the target
@@ -12553,7 +12591,9 @@ fn main() -> std::io::Result<()> {
                 watchdog_guard.set_event(dispatch_kind.as_str());
                 // Resolve the immutable registration again after queueing: a disconnected
                 // client cannot retain input authority through the fallback queue.
-                let Some(scope) = clients.scope(&client_id) else {
+                let Some(scope) = clients.scope(&client_id).or_else(|| {
+                    accepted_request_scope(&event, completion_context.as_ref())
+                }) else {
                     return;
                 };
                 if let FrontendEvent::PaneSendInput { session_id, text, request_id } = &event {
