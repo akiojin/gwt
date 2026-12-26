@@ -10,10 +10,12 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/frontend-route.test.mjs \
   crates/gwt/web/__tests__/hub-app.test.mjs \
   crates/gwt/web/__tests__/all-notices.test.mjs \
+  crates/gwt/web/__tests__/notice-list.test.mjs \
   crates/gwt/web/__tests__/home-conversation.test.mjs \
   crates/gwt/web/__tests__/issues-list.test.mjs \
   crates/gwt/web/__tests__/home-screen.test.mjs \
   crates/gwt/web/__tests__/side-list.test.mjs \
+  crates/gwt/web/__tests__/project-list-now.test.mjs \
   crates/gwt/web/__tests__/tasks-view.test.mjs \
   crates/gwt/web/__tests__/finished-work.test.mjs \
   crates/gwt/web/__tests__/needs-you.test.mjs \

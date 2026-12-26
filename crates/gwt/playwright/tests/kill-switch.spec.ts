@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { APP_URL, installEmbeddedRoutes, APP_PROJECT_KEY } from "./_helpers/embedded-frontend";
 import { liveGwtProjectUrl } from "./_helpers/live-gwt";
 import { agentTerminal, openAgent } from "./_helpers/agent-entry";
+import { tellNotices } from "./_helpers/notices";
 
 const liveBase = process.env.GWT_PLAYWRIGHT_BASE_URL;
 const appUrl = liveBase
@@ -167,7 +168,7 @@ test.describe("Anshin Phase 1 kill-switch + attention", () => {
     expect(kinds).not.toContain("load_recovery_center");
   });
 
-  test("manual and Issues-linked panes dedupe waiting projection and rearm after running", async ({ page }) => {
+  test("manual and Issues-linked panes show one card for each wait", async ({ page }) => {
     if (!liveBase) await installEmbeddedRoutes(page);
     await installKillSwitchBackend(page);
     await page.goto(appUrl);
@@ -184,7 +185,7 @@ test.describe("Anshin Phase 1 kill-switch + attention", () => {
         tile: agentTerminal(page, id),
         statusChip: win.locator(".status-chip"),
         toast: page.locator(
-          `.toast-alerts__item[data-toast-id="attention-${id}"]`,
+          `.toast-alerts__item[data-toast-id="notice-${id}"]`,
         ),
       };
     };
@@ -194,8 +195,13 @@ test.describe("Anshin Phase 1 kill-switch + attention", () => {
     await expect(manual.tile).toBeVisible({ timeout: 10_000 });
     await expect(monitor.tile).toBeHidden();
 
-    const emitStatePair = (id: string, state: string) =>
-      page.evaluate(
+    // gwt makes one row of the pair and ends it when the agent goes on.
+    const tellState = (id: string, state: string) => tellNotices(page, {
+      id, category: "decision", level: "warn", title: "Waiting for input", message: `${id} is waiting for your input.`, window_id: id,
+      unread: state === "waiting", resolved: state !== "waiting",
+    });
+    const emitStatePair = async (id: string, state: string) => {
+      await page.evaluate(
         ({ id, state }) =>
           (window as any).__killSwitchFixture.emitBatchAndWait([
             { kind: "window_state", window_id: id, state },
@@ -203,6 +209,8 @@ test.describe("Anshin Phase 1 kill-switch + attention", () => {
           ]),
         { id, state },
       );
+      await tellState(id, state);
+    };
     const toastStats = () =>
       page.evaluate(() => (window as any).__killSwitchToastStats);
     const expectWaitingUi = async (ui) => {
@@ -230,8 +238,8 @@ test.describe("Anshin Phase 1 kill-switch + attention", () => {
               : [...node.querySelectorAll(".toast-alerts__item")];
             for (const item of items) {
               const toastId = item.getAttribute("data-toast-id") || "";
-              if (toastId.startsWith("attention-")) {
-                const id = toastId.slice("attention-".length);
+              if (toastId.startsWith("notice-")) {
+                const id = toastId.slice("notice-".length);
                 stats.attentionAdds[id] = (stats.attentionAdds[id] || 0) + 1;
               } else if (toastId === "agent-completion") {
                 stats.completionAdds += 1;
@@ -249,9 +257,8 @@ test.describe("Anshin Phase 1 kill-switch + attention", () => {
     // resulting controller/render work have crossed a two-frame barrier.
     await emitStatePair("agent-2", "waiting");
 
-    // SPEC #3206: attention renders in the shared alerts stack, deduped by
-    // window via data-toast-id; needs_input maps to the warn level; the whole
-    // card is the jump button (onActivate).
+    // SPEC #3206: the card of the row stands in the shared alerts stack; the
+    // whole card is the jump button (onActivate).
     await expect(manual.toast).toBeVisible();
     await expect(manual.toast).toHaveAttribute("data-level", "warn");
     await expect(manual.toast.locator(".toast-alerts__title")).toHaveText(
@@ -313,6 +320,7 @@ test.describe("Anshin Phase 1 kill-switch + attention", () => {
         { kind: "terminal_status", id: "agent-3", status: "waiting" },
       ]);
     });
+    await tellState("agent-3", "waiting");
     // A focus response also carries the backend workspace model. Deliver that
     // snapshot explicitly so stale fixture status cannot hide behind timing.
     await page.evaluate(() => (window as any).__killSwitchFixture.focusAndWait("agent-3"));

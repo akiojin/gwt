@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { parseHTML } from "linkedom";
 
 import { createProjectChat } from "../project-chat.js";
+import { quoteOf, splitQuote, withQuote } from "../pm-reply.js";
 
 const KEY = "aaaaaaaaaaaaaaaa";
 const reads = sent => sent.filter(message => message.kind === "load_home_conversation");
@@ -18,7 +19,7 @@ const answer = ({ chat, sent }, project = {}) => chat.receive({ kind: "home_conv
   projects: [{ project_key: KEY, title: "Alpha", pm_available: true, waiting_count: 0, decisions: [],
     conversation: { availability: "available", conversation_id: "c", messages: [] }, ...project }] });
 
-function page() {
+function page(options = {}) {
   const { document, window } = parseHTML('<!doctype html><html><body><div id="chat"></div><div id="needs"></div></body></html>');
   Object.assign(window, {
     location: new URL(`http://localhost/p/${KEY}`),
@@ -30,7 +31,7 @@ function page() {
   const chatHost = document.getElementById("chat"), needsHost = document.getElementById("needs");
   const chat = createProjectChat({
     onAskPm: () => chat.setHost("chat", chatHost), onOpenNeeds: () => chat.setHost("needs", needsHost),
-    document, window, projectKey: KEY, send: message => { sent.push(message); return "sent"; }, onOpenThemes() {}, onDecisionsChange() {},
+    document, window, projectKey: KEY, send: message => { sent.push(message); return "sent"; }, onOpenThemes() {}, onDecisionsChange() {}, ...options,
   });
   return { document, chat, sent, chatHost, needsHost };
 }
@@ -102,4 +103,123 @@ test("AC-035: a link opens the tab on its decision or its message, and only the 
     { id: "m-1", role: "assistant", text: "Tests pass." }, { id: "m-2", role: "assistant", text: "Merged." }] } });
   await settle();
   assert.match(chatHost.querySelector(".gwt-home__msg.is-highlighted").textContent, /Tests pass/);
+});
+
+const click = async node => { node.click(); await settle(); };
+const conversation = (messages, extra = {}) => ({ availability: "available", conversation_id: "c", messages, ...extra });
+// linkedom has no input value tracking, so the draft goes to React's handler.
+const handlers = node => node[Object.keys(node).find(key => key.startsWith("__reactProps"))];
+const write = async (host, text) => {
+  handlers(host.querySelector(".gwt-home__draft")).onChange({ target: { value: text } });
+  await settle();
+  handlers(host.querySelector(".gwt-home__composer")).onSubmit({ preventDefault() {} });
+  await settle();
+};
+
+// pm-conversation-home FR-011, FR-013.
+test("what the PM said can be replied to, and the reply leads back to it", async () => {
+  const shown = page();
+  const { chat, sent, chatHost } = shown;
+  chat.setHost("chat", chatHost);
+  const said = "**Tests** pass.\n\nMerge it?";
+  const messages = [{ id: "u-0", role: "user", text: "Check it" }, { id: "m-1", role: "assistant", text: said }, { id: "m-2", role: "assistant", text: "Idle." }];
+  answer(shown, { conversation: conversation(messages) });
+  await settle();
+  assert.equal(chatHost.querySelectorAll("[data-home-reply]").length, 2, "only what the PM said");
+
+  await click(chatHost.querySelector("[data-home-reply$='m-1']"));
+  const chip = chatHost.querySelector("[data-home-replychip]");
+  assert.match(chip.textContent, /Replying to.*Tests pass\. Merge it\?/);
+  assert.ok(chatHost.querySelector('input[type="file"]'), "a reply can carry files");
+  await write(chatHost, "Yes, go on");
+  const [send] = sent.filter(message => message.kind === "home_pm_send");
+  assert.equal(send.project_key, KEY);
+  assert.equal(send.text, "> Tests pass. Merge it?\n\nYes, go on\r", "the PM reads which message is meant");
+  assert.ok(chatHost.querySelector("[data-home-replychip]"), "kept until it is sent");
+  chat.receive({ kind: "pane_send_result", request_id: send.request_id, ok: true });
+  await settle();
+  assert.equal(chatHost.querySelector("[data-home-replychip]"), null);
+
+  // The conversation read back says the same after a reload.
+  answer(shown, { conversation: conversation([...messages, { id: "u-1", role: "user", text: "> Tests pass. Merge it?\n\nYes, go on" }]) });
+  await settle();
+  const quote = chatHost.querySelector("[data-home-quote]");
+  assert.equal(quote.tagName, "BUTTON");
+  assert.match(quote.closest(".gwt-home__msg").textContent, /Tests pass\. Merge it\?Yes, go on/);
+  assert.doesNotMatch(quote.closest(".gwt-home__msg").textContent, />/);
+  await click(quote);
+  assert.match(chatHost.querySelector(".is-highlighted").textContent, /Idle|Tests/);
+  assert.ok(chatHost.querySelector(".is-highlighted [data-home-reply$='m-1']"));
+});
+
+test("a reply whose message is not loaded still shows what it answers", async () => {
+  const shown = page();
+  shown.chat.setHost("chat", shown.chatHost);
+  answer(shown, { conversation: conversation([{ id: "u-1", role: "user", text: "> Long gone\n\nYes" }]) });
+  await settle();
+  const quote = shown.chatHost.querySelector("[data-home-quote]");
+  assert.equal(quote.tagName, "P", "nothing to go to");
+  assert.match(quote.textContent, /Long gone/);
+});
+
+test("the message a reply answers is drawn when it is far back", async () => {
+  const shown = page();
+  shown.chat.setHost("chat", shown.chatHost);
+  const talk = Array.from({ length: 120 }, (_, index) => ({ id: `m-${index}`, role: "assistant", text: `Report ${index}` }));
+  answer(shown, { conversation: conversation([...talk, { id: "u-1", role: "user", text: "> Report 3\n\nYes" }]) });
+  await settle();
+  assert.equal(shown.chatHost.querySelector("[data-home-reply$=':m-3']"), null);
+  await click(shown.chatHost.querySelector("[data-home-quote]"));
+  assert.ok(shown.chatHost.querySelector(".is-highlighted [data-home-reply$=':m-3']"));
+});
+
+test("a quote is one line, and only a quote in front is taken as one", () => {
+  const quote = quoteOf(`# Plan\n\n${"word ".repeat(80)}`);
+  assert.ok(quote.length <= 200 && quote.endsWith("…") && quote.startsWith("Plan word"));
+  assert.deepEqual(splitQuote(withQuote(quote, "Yes\n\n> not this")), { quote, text: "Yes\n\n> not this" });
+  for (const text of ["Yes", "> only quoted", "a\n\n> b\n\nc", undefined]) assert.deepEqual(splitQuote(text), { quote: "", text });
+  assert.equal(withQuote("", "Yes"), "Yes");
+});
+
+// resident-pm-session-restore FR-003.
+test("a PM that began a new conversation says so where it happened, and why", async () => {
+  const shown = page();
+  shown.chat.setHost("chat", shown.chatHost);
+  const [before, began, after] = [30, 20, 10].map(minutes => new Date(Date.now() - minutes * 60_000).toISOString());
+  const page1 = conversation([{ id: "m-1", role: "assistant", text: "Before", timestamp: before }, { id: "m-2", role: "assistant", text: "After", timestamp: after }]);
+  const marks = [{ at: new Date(Date.now() - 90 * 60_000).toISOString() }, { at: began, reason: "It moves from Claude Code to Codex." }];
+  answer(shown, { conversation: page1, new_conversations: marks });
+  await settle();
+  const line = [...shown.chatHost.querySelector(".gwt-home__timeline").children].map(node => node.dataset.chatNotice ?? node.textContent);
+  const at = line.lastIndexOf("new-conversation");
+  assert.match(line[at - 1], /Before/);
+  assert.match(line[at + 1], /After/);
+  const mark = [...shown.chatHost.querySelectorAll('[data-chat-notice="new-conversation"]')];
+  assert.equal(mark.length, 2);
+  assert.match(mark[1].textContent, /The PM started a new conversation.*It moves from Claude Code to Codex\./);
+
+  shown.chat.connected();
+  answer(shown, { conversation: { ...page1, conversation_id: "d", has_older: true }, new_conversations: marks });
+  await settle();
+  assert.equal(shown.chatHost.querySelectorAll('[data-chat-notice="new-conversation"]').length, 1, "an earlier one waits for its page");
+});
+
+// pm-conversation-home FR-014.
+test("the PM's terminal opens from the top of its conversation", async () => {
+  const opened = [];
+  const shown = page({ onPmAction: (id, { windowId }) => opened.push([id, windowId]) });
+  shown.chat.setHost("chat", shown.chatHost);
+  answer(shown);
+  await settle();
+  const button = () => shown.chatHost.querySelector(".gwt-home__head [data-home-terminal]");
+  assert.equal(button().disabled, true, "a PM that is not running has none");
+  assert.equal(button().title, "The PM is not running");
+  shown.chat.connected();
+  answer(shown, { pm_window_id: "tab-a::pm" });
+  await settle();
+  await click(button());
+  assert.deepEqual(opened, [["pm-terminal", "tab-a::pm"]]);
+  shown.chat.setHost("needs", shown.needsHost);
+  await settle();
+  assert.equal(shown.needsHost.querySelector("[data-home-terminal]"), null);
 });

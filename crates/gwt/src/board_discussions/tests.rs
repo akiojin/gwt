@@ -1128,3 +1128,72 @@ fn a_finished_round_frees_its_turn_whoever_still_has_the_file_open() {
     assert!(Turn::take(a.root()).unwrap().is_some());
     drop(copy);
 }
+
+#[test]
+fn settings_say_where_posts_would_go_before_the_switch_is_on() {
+    let home = tempfile::tempdir().unwrap();
+    let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+    let repo = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(repo.path().join(".git")).unwrap();
+    std::fs::write(repo.path().join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+
+    let view = settings_view(repo.path());
+    assert!(!view.enabled);
+    assert_eq!(view.category, "General");
+    assert_eq!(view.repository, None, "nowhere to share");
+    assert_eq!(view.problem, None, "off is not a problem");
+
+    std::fs::write(
+        repo.path().join(".git/config"),
+        "[remote \"origin\"]\n\turl = https://github.com/octo/app.git\n",
+    )
+    .unwrap();
+    let view = settings_view(repo.path());
+    assert!(!view.enabled);
+    assert_eq!(view.repository.as_deref(), Some("octo/app"));
+    assert_eq!((view.unsent, view.refused), (0, 0));
+
+    let config = Settings::global_config_path().unwrap();
+    crate::system_settings::write_board_discussions(&config, Some(true), Some("Ideas".into()))
+        .unwrap();
+    let outbox = Outbox::at(outbox::directory(repo.path()));
+    let post = |body: &str| {
+        let entry = Machine::draft(BoardEntryKind::Decision, body, None)
+            .finalize()
+            .unwrap();
+        outbox.file_post(&entry).unwrap();
+        entry.id
+    };
+    let (_, refused) = (post("one"), post("two"));
+    let mut item = outbox
+        .load()
+        .into_iter()
+        .find(|item| item.entry.id == refused)
+        .unwrap();
+    item.state = OutboxState::Failed;
+    outbox.update(&item).unwrap();
+    let Some(Ok(target)) = target(repo.path()) else {
+        panic!("shared");
+    };
+    let store = store_for(repo.path(), &target);
+    let mut state = store.state();
+    state.visibility = Some("PUBLIC".into());
+    state.failure = Some(Failure::new(Reason::CategoryMissing, "Ideas"));
+    state.next_attempt = Some(UtcTimestamp::now());
+    store.save_state(&state).unwrap();
+
+    let view = settings_view(repo.path());
+    assert!(view.enabled);
+    assert_eq!(view.category, "Ideas");
+    assert_eq!((view.unsent, view.refused), (1, 1));
+    assert_eq!(view.visibility.as_deref(), Some("PUBLIC"));
+    assert_eq!(view.problem, Some(Reason::CategoryMissing));
+    assert!(view.retry_at.is_some());
+
+    crate::system_settings::write_board_discussions(&config, Some(false), None).unwrap();
+    let view = settings_view(repo.path());
+    assert!(!view.enabled);
+    assert_eq!(view.problem, None, "nothing is tried while it is off");
+    assert_eq!(view.unsent, 1, "it would go out once sharing is back on");
+    assert_eq!(view.visibility.as_deref(), Some("PUBLIC"));
+}

@@ -2459,7 +2459,7 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::HomePmSend { .. }
             | FrontendEvent::HomeMessageMove { .. }
             | FrontendEvent::HomeMessageCancel { .. }
-            | FrontendEvent::LoadHomeSessions { .. }
+            | FrontendEvent::LoadToday { .. }
             | FrontendEvent::HomeAnswerDecision { .. }
             | FrontendEvent::HomeDeferDecision { .. }
             | FrontendEvent::HomeReopenDecision { .. }
@@ -6041,7 +6041,6 @@ mod tests {
             decision_answers_sent: Default::default(),
             decision_answers_in_flight: Default::default(),
             overall_pm: Default::default(),
-            known_themes: Default::default(),
             decision_answer_sequence: 0,
             terminal_close_candidates: HashMap::new(),
             terminal_convergence_scan_in_flight: false,

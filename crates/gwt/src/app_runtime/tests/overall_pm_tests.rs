@@ -323,78 +323,6 @@ fn home_shows_decisions_in_the_chat_and_tells_the_overall_pm_the_answer() {
 }
 
 #[test]
-fn home_lists_the_issue_sessions_of_every_project_without_the_pms() {
-    let temp = tempdir().unwrap();
-    let _home = ScopedGwtHome::set(temp.path());
-    let (mut runtime, _probe, window) = owner_browser_input_fixture(temp.path());
-    runtime.runtimes.get_mut(&window).unwrap().status = WindowProcessStatus::Idle;
-    let sessions = |runtime: &mut AppRuntime| {
-        hub(
-            runtime,
-            serde_json::json!({"kind": "load_home_sessions", "request_id": 3}),
-        )
-        .remove(0)["sessions"]
-            .clone()
-    };
-    assert_eq!(sessions(&mut runtime), serde_json::json!([]));
-    runtime.tabs[0]
-        .workspace
-        .set_linked_issue_number("agent", Some(42));
-    let listed = sessions(&mut runtime);
-    assert_eq!(listed[0]["issue_number"], 42);
-    assert_eq!(listed[0]["state"], "idle");
-}
-
-#[test]
-fn home_lists_what_stopped_and_what_is_next_with_their_themes() {
-    use gwt::MonitorInboxState::{Merged, NeedsHuman, Queued};
-    let temp = tempdir().unwrap();
-    let _home = ScopedGwtHome::set(temp.path());
-    let (mut runtime, _probe, _window) = owner_browser_input_fixture(temp.path());
-    let repo = runtime.tabs[0].project_root.clone();
-    let mut inbox: Vec<_> = [(40, NeedsHuman), (41, Merged)]
-        .into_iter()
-        .chain([42, 43, 44, 45, 46].map(|number| (number, Queued)))
-        .map(|(number, state)| pm_wake_inbox_item(number, state))
-        .collect();
-    inbox[0].error_message = Some("The checks kept failing.".into());
-    runtime.replace_knowledge_monitor_snapshot(&repo, &inbox);
-    // The order is the queue's own, and #42 waits outside of it.
-    let queue: Vec<gwt::scheduler::SchedulerTerminalQueueEntry> = [45, 44, 43, 46]
-        .map(|number| {
-            serde_json::from_value(serde_json::json!({"number": number, "queued_at": ""})).unwrap()
-        })
-        .into();
-    runtime.replace_knowledge_terminal_queue(&repo, &queue);
-    runtime.known_themes.lock().unwrap().insert(
-        repo,
-        crate::app_runtime::home_sessions::ProjectThemes::known(HashMap::from([(
-            45,
-            "Faster start".to_string(),
-        )])),
-    );
-
-    let shown = hub(
-        &mut runtime,
-        serde_json::json!({"kind": "load_home_sessions", "request_id": 3}),
-    )
-    .remove(0);
-    let numbers = |list: &serde_json::Value| -> Vec<u64> {
-        list.as_array()
-            .unwrap()
-            .iter()
-            .map(|issue| issue["issue_number"].as_u64().unwrap())
-            .collect()
-    };
-    assert_eq!(numbers(&shown["stopped"]), [40]);
-    assert_eq!(shown["stopped"][0]["reason"], "The checks kept failing.");
-    assert_eq!(numbers(&shown["next"]), [45, 44, 43]);
-    assert_eq!(shown["next"][0]["position"], 1);
-    assert_eq!(shown["next"][0]["theme"], "Faster start");
-    assert_eq!(shown["next"][1]["theme"], serde_json::Value::Null);
-}
-
-#[test]
 fn a_pm_that_waits_for_its_quota_keeps_what_is_said_until_it_goes_on() {
     // Its own channel does not need the overall PM.
     for overall in [true, false] {
@@ -496,6 +424,32 @@ fn keeps_what_is_said_until_the_quota_is_back(overall: bool) {
             "message_id": shown["held"][0]["id"], "request_id": 10}),
     );
     assert_eq!(late[0]["ok"], false);
+}
+
+/// AC-047: the chat learns when its PM went on without its conversation.
+#[test]
+fn a_new_conversation_is_told_to_the_chat_it_happened_in() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, _probe, _window) = owner_browser_input_fixture(temp.path());
+    let root = runtime.test_context().project_root.clone();
+    let mut told = || {
+        hub(
+            &mut runtime,
+            serde_json::json!({"kind": "load_home_conversation", "request_id": 1}),
+        )
+        .remove(0)["projects"][0]["new_conversations"]
+            .clone()
+    };
+    let prefs = gwt::pm_registry::pm_prefs_path_for_repo_path(&root);
+    gwt::pm_registry::record_new_conversation(&prefs, None).unwrap();
+    assert_eq!(told(), serde_json::Value::Null, "its first one");
+    let reason = Some("It moves from Claude Code to Codex.".to_string());
+    gwt::pm_registry::record_new_conversation(&prefs, reason.clone()).unwrap();
+    let marks = told();
+    assert_eq!(marks.as_array().unwrap().len(), 1);
+    assert_eq!(marks[0]["reason"], serde_json::json!(reason));
+    assert!(marks[0]["at"].as_str().unwrap().ends_with('Z'));
 }
 
 /// AC-041: the chat learns why the PM does not answer.
@@ -687,4 +641,79 @@ fn a_pm_its_limit_stopped_goes_on_with_another_contract() {
             [Some(first.clone()), Some(second.id.clone())]
         );
     }
+}
+
+#[test]
+fn the_list_of_projects_counts_what_landed_today_and_says_what_it_could_not_read() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, _probe, _window) = owner_browser_input_fixture(temp.path());
+    let records = gwt::scheduler_prefs_path_for_repo_path(&runtime.tabs[0].project_root)
+        .with_file_name("work-results.jsonl");
+    std::fs::create_dir_all(records.parent().unwrap()).unwrap();
+    let line = |issue: u64, at: &str, event: &str| {
+        serde_json::json!({"issue_number": issue, "at": at, "event": event, "tool": "codex"})
+            .to_string()
+    };
+    std::fs::write(
+        records,
+        [
+            line(8, "2026-01-01T01:00:00Z", "started"),
+            line(8, "2026-01-01T02:00:00Z", "landed"),
+            line(9, "2026-01-01T01:00:00Z", "started"),
+            line(9, "2999-01-01T00:00:00Z", "landed"),
+        ]
+        .join("\n"),
+    )
+    .unwrap();
+    let today = hub(
+        &mut runtime,
+        serde_json::json!({"kind": "load_today", "request_id": 3}),
+    )
+    .remove(0);
+    assert_eq!(today["kind"], "today");
+    assert_eq!(today["request_id"], 3);
+    assert_eq!(
+        today["finished"],
+        serde_json::json!({"count": 1, "unread_projects": 0})
+    );
+    // No pull requests were read for this project: that is not "none landed".
+    assert_eq!(
+        today["landed"],
+        serde_json::json!({"count": 0, "unread_projects": 1})
+    );
+}
+
+#[test]
+fn every_page_hears_what_the_overall_pm_is_doing() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, probe, window) = owner_browser_input_fixture(temp.path());
+    let session = probe.session.as_ref().unwrap().id.clone();
+    let pm = |runtime: &mut AppRuntime| {
+        let change = runtime.side_list_change()?;
+        assert_eq!(change.target, DispatchTarget::Hub);
+        Some(serde_json::to_value(&change.event).unwrap()["pm"].clone())
+    };
+    assert_eq!(pm(&mut runtime), Some(serde_json::Value::Null));
+    turn_on();
+    look(&mut runtime);
+    assert_eq!(pm(&mut runtime).unwrap(), "stopped");
+    let home = runtime.tabs.iter().find(|tab| tab.is_overall_pm_home());
+    let home = home.unwrap().id.clone();
+    let context = runtime.project_context(&home).unwrap();
+    runtime
+        .project_state_mut(&context)
+        .unwrap()
+        .pm_sessions
+        .insert(context.project_root.clone(), session);
+    runtime.runtimes.get_mut(&window).unwrap().status = WindowProcessStatus::Idle;
+    assert_eq!(pm(&mut runtime).unwrap(), "running");
+    assert_eq!(pm(&mut runtime), None, "told once");
+    runtime.window_details.insert(
+        window.clone(),
+        "Claude usage limit reached \u{2014} resumes after 2026-12-24T15:00:00Z".into(),
+    );
+    runtime.runtimes.get_mut(&window).unwrap().status = WindowProcessStatus::Waiting;
+    assert_eq!(pm(&mut runtime).unwrap(), "limit");
 }

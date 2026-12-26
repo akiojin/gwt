@@ -26,6 +26,8 @@ const FILTERS = [
 ];
 
 const NO_THEME = "none";
+const THEME_PILLS = { almost_done: "Almost done", stopped: "Stopped", finished: "Finished" };
+const ENDED = ["stopped", "finished"];
 const WAITING_SHOWN = 4;
 const PAGE = 50;
 
@@ -49,18 +51,18 @@ function sections({ tasks, themes, filter, folds, shown }) {
   const build = (id, theme) => {
     const own = tasks.filter(task => (owner.get(task.number) ?? NO_THEME) === id);
     const moving = own.filter(task => !isWaiting(task)), waiting = own.filter(isWaiting);
-    const finished = theme?.status === "almost_done";
+    const pill = THEME_PILLS[theme?.status] ?? "", finished = Boolean(pill);
     const limit = shown[id] ?? WAITING_SHOWN;
     const rest = Math.max(0, waiting.length - limit);
     const folded = folds[id] ?? finished;
     return {
       id: String(id), title: theme?.title ?? (themes.length ? "No theme" : "Tasks"), number: theme?.number ?? null,
       progress: theme ? { done: theme.completed, total: theme.total, percent: theme.percent } : null,
-      finished, folded, count: own.length, rows: folded ? [] : [...moving, ...waiting.slice(0, limit)].map(task => taskRow(task, {})),
-      empty: own.length ? "" : finished ? "All of its tasks are done." : "No tasks are left here.",
+      pill, folded, count: own.length, rows: folded ? [] : [...moving, ...waiting.slice(0, limit)].map(task => taskRow(task, {})),
+      empty: own.length ? "" : theme && theme.total === theme.completed && theme.total ? "All of its tasks are done." : "No tasks are left here.",
       more: folded || !rest ? null : { rest, next: limit + PAGE },
       less: !folded && !rest && waiting.length > WAITING_SHOWN,
-      rank: finished ? 2e6 : own.length ? Math.min(...own.map(rankOf)) : 1e6,
+      rank: ENDED.includes(theme?.status) ? 3e6 : finished ? 2e6 : own.length ? Math.min(...own.map(rankOf)) : 1e6,
     };
   };
   const all = [...themes.map(theme => build(theme.number, theme)), build(NO_THEME, null)];

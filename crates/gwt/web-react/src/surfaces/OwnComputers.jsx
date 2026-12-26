@@ -23,7 +23,36 @@ export function connectionText({ last_success: success, last_error: error }) {
 }
 
 export function computerText({ requests, work, changed_at: changed }) {
-  return `${plural(requests, "request")} · ${work} working on Issues · last change ${when(changed)}`;
+  return `${plural(requests.length, "request")} · ${work.length} working on Issues · last change ${when(changed)}`;
+}
+
+const REQUEST_STATES = { pending: "Queued", in_progress: "In progress", waiting: "Waiting", completed: "Completed", cancelled: "Cancelled" };
+const WORK_STATES = { starting: "Starting", working: "Working", waiting: "Waiting", reviewing: "Reviewing", delivering: "Delivering",
+  needs_person: "Needs you there", queued: "Queued", stopped: "Stopped", failed: "Failed", finished: "Finished" };
+
+function Line({ title, state, children }) {
+  return <li>
+    <span className="own-computers-line"><strong>{title}</strong><span>{state}</span></span>
+    {children}
+  </li>;
+}
+
+// Read only: a change is asked of the PM, which sends it to the computer that holds the request.
+function Contents({ name, requests, work }) {
+  if (requests.length + work.length === 0) return null;
+  return <details className="own-computers-contents">
+    <summary aria-label={`Requests and work on ${name}`}>Requests and work</summary>
+    {requests.length ? <ul aria-label="Requests">{requests.map((request, index) =>
+      <Line key={index} title={request.title} state={REQUEST_STATES[request.status] || request.status}>
+        {request.goal ? <Help>{request.goal}</Help> : null}
+        {request.next ? <Help>{`${request.status === "waiting" ? "Why it waits" : "Next"}: ${request.next}`}</Help> : null}
+        {request.change_waiting ? <Help>A change asked from here has no answer yet.</Help> : null}
+      </Line>)}</ul> : null}
+    {work.length ? <ul aria-label="Work on Issues">{work.map(item =>
+      <Line key={item.issue} title={`#${item.issue} ${item.title}`} state={WORK_STATES[item.state] || item.state}>
+        {item.doing ? <Help>{item.doing}</Help> : null}
+      </Line>)}</ul> : null}
+  </details>;
 }
 
 function Connected({ view, pending, actions }) {
@@ -35,7 +64,8 @@ function Connected({ view, pending, actions }) {
       <Press disabled={!!pending} onClick={actions.sync}>{pending === "sync" ? "Exchanging…" : "Exchange now"}</Press>
       <Press disabled={!!pending} onClick={actions.turnOff}>Turn off</Press>
     </SettingsRow>
-    {computers.map(computer => <SettingsRow key={computer.name + computer.changed_at} title={computer.name} help={computerText(computer)} />)}
+    {computers.map(computer => <SettingsRow key={computer.name + computer.changed_at} title={computer.name} help={computerText(computer)}
+      details={<Contents {...computer} />} />)}
     {unreadable.map(({ machine, reason }) => <SettingsRow key={machine} title="A computer that cannot be read" help={reason} />)}
     {computers.length + unreadable.length === 0
       ? <SettingsRow title="No other computer yet" help="Enter the same address there, with this project open. It shows up here within some minutes." /> : null}

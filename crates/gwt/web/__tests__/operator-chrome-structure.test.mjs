@@ -1896,13 +1896,7 @@ test("#7882: retired palette-only operations leave no internal route behind", ()
   }
 });
 
-test("FR-040 (安心): in-app attention toasts are wired with click-to-jump", () => {
-  // The attention toaster fires in-app toasts (no away gate); the renderer
-  // frames the window on click and respects reduced-motion via the CSS layer.
-  assert.match(appSource, /createAgentAttentionToaster/);
-  assert.match(appSource, /agentAttentionToaster\.handleRuntimeState/);
-  assert.match(appSource, /function showAttentionToast/);
-  assert.match(appSource, /frameWindow\(notice\.windowId\)/);
+test("FR-040 (安心): the corner cards drop their motion when the person asks for less", () => {
   // SPEC #3206: attention now renders through the shared bottom-right alerts
   // stack (.toast-alerts*), not its own .attention-toast block.
   assert.match(inlineStyle, /\.toast-alerts__item\s*\{/);
@@ -1913,15 +1907,7 @@ test("FR-040 (安心): in-app attention toasts are wired with click-to-jump", ()
   );
 });
 
-test("FR-040 refinement: error toasts persist, stack newest-on-top, share a fixed width", () => {
-  // SPEC #3206: the FR-040 contract is preserved through the shared alerts
-  // stack. Error stays until dismissed (timeoutMs 0 = sticky); quieter flavors
-  // auto-hide via timeoutMs.
-  assert.match(
-    appSource,
-    /flavor\s*===\s*"error"\s*\?\s*0\s*:/,
-    "error flavor must be sticky (timeoutMs 0)",
-  );
+test("FR-040 refinement: toasts stack newest-on-top, share a fixed width", () => {
   // Newest toast on top + collapse-on-close are owned by the shared region.
   assert.match(appSource, /newestOnTop:\s*true/, "alerts stack puts the freshest on top");
   assert.match(appSource, /animateDismiss:\s*true/, "alerts stack collapses on close");

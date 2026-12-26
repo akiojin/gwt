@@ -25,7 +25,7 @@ const decision = (id: string, minutes: number, question: string, options: string
   reason: "Nothing else changes by waiting.", status: "open", created_at: minutesAgo(minutes), deferred_seq: null,
 });
 
-type NativeMessage = { id: string; role: string; text: string; author?: string };
+type NativeMessage = { id: string; role: string; text: string; author?: string; timestamp?: string };
 type Conversation = {
   availability: string;
   messages: NativeMessage[];
@@ -38,7 +38,7 @@ type Backend = {
   recent?: unknown[];
   conversation: Array<{
     project_key: string; title: string; pm_available: boolean; decisions: unknown[]; error?: string;
-    pm_limit?: { returns_at: string | null }; held?: unknown[];
+    pm_limit?: { returns_at: string | null }; held?: unknown[]; new_conversations?: unknown[];
     conversation?: Conversation;
   }>;
   historyPageSize?: number;
@@ -232,6 +232,40 @@ for (const width of [1440, 390]) {
     await page.screenshot({ path: info.outputPath(`home-chat-question-${width}.png`) });
     await card.getByRole("button", { name: "Answer in your own words" }).click();
     await expect(home.locator("[data-home-replychip]")).toContainText("Which day should the return date move to?");
+    expect(errors).toEqual([]);
+  });
+
+  // AC-046 and AC-047.
+  test(`a reply leads back to what the PM said, and a new conversation is told at ${width}px`, async ({ page }, info) => {
+    const errors = collectBrowserErrors(page);
+    await page.setViewportSize({ width, height: 1000 });
+    const said = (id: string, role: string, minutes: number, text: string) => ({ id, role, text, timestamp: minutesAgo(minutes) });
+    const long = "The refresh is ready. All 214 tests pass, and the old screen stays until you say otherwise.";
+    await openHome(page, themeOf(info.project.name), { projects: [alpha], conversation: [{ ...twoProjects.conversation[0], decisions: [],
+      new_conversations: [{ at: minutesAgo(30), reason: "It moves from Claude Code to Codex." }],
+      conversation: { availability: "available", messages: [
+        said("m-1", "assistant", 50, long),
+        said("m-2", "user", 45, `> ${long}\n\nKeep it for one more week`),
+        said("m-3", "assistant", 20, "I took over. The old screen stays until next Friday."),
+      ] } }] });
+    const home = page.locator("[data-home]");
+    const mark = home.locator('[data-chat-notice="new-conversation"]');
+    await expect(mark).toContainText("started a new conversation");
+    await expect(mark).toContainText("It moves from Claude Code to Codex.");
+    await home.locator("[data-home-quote]").click();
+    await expect(home.locator(".is-highlighted")).toContainText("All 214 tests pass");
+    await home.locator(".gwt-home__msg", { hasText: "I took over" }).getByRole("button", { name: "Reply to this message" }).click();
+    const draft = home.getByRole("textbox", { name: "Message to the Project Manager" });
+    await expect(draft).toBeFocused();
+    await expect(home.locator("[data-home-replychip]")).toContainText("I took over.");
+    expect(await home.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+    await page.screenshot({ path: info.outputPath(`home-chat-reply-${width}.png`) });
+    await draft.fill("Good");
+    await draft.press("Enter");
+    await expect(home.locator("[data-home-replychip]")).toHaveCount(0);
+    const sent = await page.evaluate(() => (window as any).__homeSent);
+    expect(sent.at(-1)).toMatchObject({ kind: "home_pm_send", project_key: alpha.project_key,
+      text: "> I took over. The old screen stays until next Friday.\n\nGood\r" });
     expect(errors).toEqual([]);
   });
 
@@ -555,7 +589,7 @@ test.describe("Home conversation with the Project Manager", () => {
     await expect(home.locator(".gwt-home__composer")).toBeInViewport();
     await expect(home.locator("[data-home-waitjump]")).toHaveText("3 decisions waiting");
     await expect(page.locator('[data-destination="tab-projects"] .app-head__count')).toHaveText("3");
-    await expect(page.locator('[data-destination="pm"]')).toHaveAttribute("aria-current", "page");
+    await expect(page.locator('[data-destination="home"]')).toHaveAttribute("aria-current", "page");
     // Nothing about a project beyond its name is on Home.
     await expect(page.locator("[data-hub-projects]")).toBeHidden();
     for (const selector of ["a[href^='/p/']", "[data-hub-list]", "[data-project-execution]", "[data-project-health]", "[data-close-project]"]) {

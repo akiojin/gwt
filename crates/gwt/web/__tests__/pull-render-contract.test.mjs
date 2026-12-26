@@ -454,13 +454,13 @@ test("Autostart receivers commit shared state and reject bypass rendering", () =
   assert.ok(findings(bypass).length > 0);
 });
 
-test("Issues notification receiver only commits model data and rejects direct history rendering", () => {
+test("Issues notification receiver draws nothing and rejects direct history rendering", () => {
   const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
   const monitorFindings = source => scanModule(source, 'crates/gwt/web/app.js')
     .filter(finding => finding.root === 'receive' && finding.context === '/issue_monitor_toast');
   assert.deepEqual(monitorFindings(app), []);
-  const bypass = app.replace('schedulerNotificationModel.update(() => ({ ...event }));',
-    'notificationCenter.record(event);');
+  const bypass = app.replace('case "issue_monitor_toast":',
+    'case "issue_monitor_toast": notificationCenter.record(event);');
   assert.notEqual(bypass, app);
   assert.ok(monitorFindings(bypass).length > 0);
 });

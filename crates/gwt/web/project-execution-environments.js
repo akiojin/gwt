@@ -15,7 +15,7 @@ const some = (count, what) => `${count} ${what}${count === 1 ? "" : "s"}`;
 export function accountChoice(view, chosen, before = null) {
   const connections = connectionRows(view, accountPools(view, []), environmentRows(view, null, null));
   const same = chosen == null;
-  const rows = accountColumn(view, connections).filter(row => row.kind !== "local").map(row => {
+  const rows = accountColumn(view, connections).filter(row => !row.server).map(row => {
     const usable = row.on && !NOT_NOW.has(row.state.kind);
     return {
       id: row.id, product: [row.maker, row.product].filter(Boolean).join(" "), name: row.name, title: row.title, usable,
