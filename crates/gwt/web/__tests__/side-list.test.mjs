@@ -40,6 +40,15 @@ test("tasks are ordered by who waits, and the rest is folded", () => {
   assert.deepEqual(tasks.slice(0, 3).map(row => row.stateLabel), ["Needs you", "Error", "Running"]);
 });
 
+test("a single task that would be folded is shown by its name", () => {
+  const side = createSideList();
+  side.receive(whole([project(A, "gwt")], [task("shell", "idle")]));
+  assert.deepEqual(ids(side.store.read().tasks), ["shell"]);
+  assert.deepEqual(side.store.read().more, []);
+  side.receive(whole([project(A, "gwt")], [task("shell", "idle"), task("other", "idle")]));
+  assert.deepEqual(ids(side.store.read().more), ["other", "shell"]);
+});
+
 test("the next tasks of all projects are the first in line, but not of one that cannot be reached", () => {
   const side = createSideList();
   const next = (issue_number, position) => ({ issue_number, title: `Task ${issue_number}`, position });

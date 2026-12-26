@@ -118,7 +118,10 @@ function sideView({ list, waiting, currentKey }) {
     .sort((a, b) => a.position - b.position)
     .slice(0, NEXT_SHOWN);
   const shown = rows.filter(row => !row.folded).slice(0, TASKS_SHOWN);
-  return { loaded: list.loaded, projects, tasks: shown, more: rows.filter(row => !shown.includes(row)), next, pm: list.pm };
+  const more = rows.filter(row => !shown.includes(row));
+  // One task takes no more room than the button that would hide it.
+  if (more.length === 1) shown.push(more.pop());
+  return { loaded: list.loaded, projects, tasks: shown, more, next, pm: list.pm };
 }
 
 export function createSideList({ currentKey = null } = {}) {
