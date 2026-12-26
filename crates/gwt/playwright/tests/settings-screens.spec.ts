@@ -593,7 +593,7 @@ test.describe("Machine settings", () => {
     const ask = panel.getByRole("group", { name: "Other people will be able to read these messages" });
     await expect(ask).toContainText("octo/app is public: everybody on the internet can read them.");
     await expect(share).not.toBeChecked();
-    await pictures("settings-share-ask", ask);
+    await pictures("settings-share-ask", ask.getByRole("button", { name: "Share them", exact: true }));
     await ask.getByRole("button", { name: "Do not share", exact: true }).click();
     await expect(ask).toBeHidden();
     expect(await sent(page, "update_board_discussions")).toEqual([]);
