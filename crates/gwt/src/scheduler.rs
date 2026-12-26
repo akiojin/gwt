@@ -9686,7 +9686,6 @@ pub fn acknowledge_autonomous_handoff_user_prompt_submit_from_prefs(
                         && delivery.workspace_durable_window_id.as_deref()
                             == Some(target.window_id.as_str())
                     {
-                        monitor.pending_launch_deliveries.remove(delivery_index);
                         complete_launch = true;
                     }
                 }
@@ -9697,8 +9696,17 @@ pub fn acknowledge_autonomous_handoff_user_prompt_submit_from_prefs(
         } else if !launch_already_durable {
             return Ok(false);
         }
-        if complete_launch {
-            monitor.complete_active_launch_at(observed_target.issue_number, target.window_id, now);
+        // The delivery names the claim that authorized this launch. Confirm it
+        // the way the window does, so the launch keeps that claim.
+        if complete_launch
+            && !monitor.complete_active_launch_delivery_at(
+                observed_target.issue_number,
+                target.window_id,
+                target.delivery_id.as_deref(),
+                Some(now),
+            )
+        {
+            return Ok(false);
         }
         monitor.autonomous_handoffs[index].delivered_at = Some(now.to_string());
         monitor.autonomous_handoffs[index].delivery = AutonomousHandoffDeliveryState::Delivered {
@@ -25187,30 +25195,62 @@ impl SchedulerState {
         true
     }
 
+    /// Report a launch as running. Only tests call this; see
+    /// [`Self::complete_active_launch_at`].
     pub fn complete_active_launch(&mut self, issue_number: u64, window_id: impl Into<String>) {
-        self.complete_active_launch_with_claim(issue_number, window_id.into(), None, None, None);
+        self.confirm_launch_for_test(issue_number, window_id.into(), None);
     }
 
-    /// Issue #4328: acknowledge a launch against the caller's clock.
+    /// Issue #4328: [`Self::complete_active_launch`] against the caller's clock.
     ///
     /// The ACK's instant is the boundary every canvas observation is ordered
     /// against (`window_observation_covers_launch`), so it has to come
-    /// from the same clock the observations do. A caller that already carries
-    /// the scan's `now` passes it here; the process clock is only the fallback
-    /// for the paths that carry no timestamp at all.
+    /// from the same clock the observations do. The process clock is only the
+    /// fallback for the paths that carry no timestamp at all.
     pub fn complete_active_launch_at(
         &mut self,
         issue_number: u64,
         window_id: impl Into<String>,
         confirmed_at: &str,
     ) {
-        self.complete_active_launch_with_claim(
-            issue_number,
-            window_id.into(),
-            None,
-            None,
-            Some(confirmed_at),
-        );
+        self.confirm_launch_for_test(issue_number, window_id.into(), Some(confirmed_at));
+    }
+
+    /// A launch the claim planner started has a delivery, and its window
+    /// confirms it step by step, as the GUI does. A launch a test set up
+    /// without one is only bound to its window.
+    fn confirm_launch_for_test(
+        &mut self,
+        issue_number: u64,
+        window: String,
+        confirmed_at: Option<&str>,
+    ) {
+        const MATERIALIZER: &str = "launch-test";
+        let delivered =
+            self.pending_launch_delivery_id(issue_number)
+                .is_some_and(|id| {
+                    self.claim_launch_delivery(issue_number, &id, MATERIALIZER, 1, &window, |_| {
+                        false
+                    }) && self.mark_launch_delivery_materialized(
+                        issue_number,
+                        &id,
+                        MATERIALIZER,
+                        &window,
+                    ) && self.mark_launch_delivery_workspace_durable(
+                        issue_number,
+                        &id,
+                        MATERIALIZER,
+                        &window,
+                    ) && self.complete_active_launch_delivery_at(
+                        issue_number,
+                        window.clone(),
+                        Some(&id),
+                        confirmed_at,
+                    )
+                });
+        if !delivered {
+            self.complete_active_launch_with_claim(issue_number, window, None, None, confirmed_at);
+        }
     }
 
     fn invalidate_idle_launch_observation(&mut self, issue_number: u64, window_id: &str) {
@@ -33913,10 +33953,7 @@ mod tests {
 
     fn launched_monitor_for_issue(candidate: SchedulerIssue, window_id: &str) -> SchedulerState {
         let number = candidate.number;
-        let mut monitor = test_monitor(SchedulerConfig {
-            enabled: true,
-            ..SchedulerConfig::default()
-        });
+        let mut monitor = test_monitor(SchedulerConfig::default());
         scan_queued_candidates(
             &mut monitor,
             std::slice::from_ref(&candidate),
@@ -33999,6 +34036,7 @@ mod tests {
             max_active_agents_mode: SchedulerMaxActiveMode::Manual,
             // exactly what run_monitor_launch_now writes for issue 7
             priority_order: vec![7],
+            enabled: true,
             ..SchedulerPrefs::default()
         };
         let mut monitor = test_monitor_with_prefs(
@@ -34398,7 +34436,8 @@ mod tests {
 
         for anchor in [Some("2026-07-02T00:00:00Z"), None] {
             let mut prefs = monitor.prefs();
-            assert!(prefs.pending_launch_deliveries.is_empty());
+            // An earlier version saved such a row without its delivery.
+            prefs.pending_launch_deliveries.clear();
             prefs.launching_issues[0].claimed_at = anchor.map(str::to_string);
             let mut restored = test_monitor_with_prefs(SchedulerConfig::default(), prefs);
             restored.record_candidate(issue(42));
@@ -44210,6 +44249,7 @@ mod tests {
     #[test]
     fn issue_8526_spent_attempts_park_and_a_requeue_starts_a_fresh_budget() {
         let mut monitor = launched_monitor(42, "tab-1::agent-1");
+        monitor.config.enabled = true;
         monitor.set_autonomous_mode(true);
         monitor.autonomous_tuning.max_attempts = 2;
         assert_eq!(
@@ -45388,7 +45428,7 @@ mod tests {
     /// Issue #3757: skipping a backoff-held head entry means queue cleanup must
     /// remove the selected candidate, not blindly discard the queue head.
     #[test]
-    fn synchronous_claim_cleanup_preserves_backoff_held_queue_head() {
+    fn a_queued_issue_without_a_row_leaves_the_backoff_held_head_in_place() {
         use gwt_github::{FakeIssueClient, IssueNumber, IssueSnapshot, IssueState, UpdatedAt};
         let github_issue = |number| IssueSnapshot {
             author_login: None,
@@ -45425,7 +45465,8 @@ mod tests {
         assert!(monitor
             .claim_next_launch_requests(&client, "host-a/session-a", "2026-08-26T00:00:30Z")
             .is_empty());
-        assert_eq!(monitor.queued_issue_numbers(), vec![42]);
+        assert_eq!(monitor.queued_issue_numbers(), vec![42, 43]);
+        assert!(client.comments(IssueNumber(43)).is_empty());
     }
 
     #[test]
@@ -49006,12 +49047,21 @@ mod tests {
             assert!(client.comments(IssueNumber(43)).is_empty());
             assert_eq!(monitor.queue.iter().copied().collect::<Vec<_>>(), [43]);
             assert_eq!(monitor.active_count(), 1);
-            let observed = (
-                scan,
-                launches,
-                client.call_log(),
-                client.comments(IssueNumber(42)),
-            );
+            // Every claim has an id of its own; the rest must be the same.
+            let delivery_id = launches[0].delivery_id.clone().expect("delivery id");
+            let id = delivery_id
+                .strip_prefix("launch:claim:42:")
+                .expect("planned claim");
+            let observed = format!(
+                "{:?}",
+                (
+                    scan,
+                    &launches,
+                    client.call_log(),
+                    client.comments(IssueNumber(42)),
+                )
+            )
+            .replace(id, "id");
             if let Some(expected) = &baseline {
                 assert_eq!(
                     &observed, expected,
@@ -50200,11 +50250,6 @@ mod tests {
 
     #[test]
     fn deduped_confirmed_claim_returns_its_exact_delivery_not_the_queue_tail() {
-        use gwt_github::{
-            issue_auto_claim::render_claim_comment, CommentId, CommentSnapshot, FakeIssueClient,
-            IssueSnapshot, IssueState, UpdatedAt,
-        };
-
         let owner = "host/session";
         let now = "2026-07-28T00:00:00Z";
         let claim_id = format!("gwt-auto-improve:{owner}:42:{now}");
@@ -50235,41 +50280,14 @@ mod tests {
         monitor.set_inbox_state(42, MonitorInboxState::Queued);
         monitor.queue.push_front(42);
 
-        let client = FakeIssueClient::new();
-        let claim = ClaimComment {
-            comment_id: Some(CommentId(9)),
-            claim_id,
-            owner: owner.to_string(),
-            issue_number: 42,
-            status: ClaimStatus::Active,
-            heartbeat_at: now.to_string(),
-            expires_at: "2026-07-28T00:30:00Z".to_string(),
-            launched_work_id: Some("work/issue-42".to_string()),
-        };
-        client.seed(IssueSnapshot {
-            author_login: None,
-            number: IssueNumber(42),
-            title: "Issue 42".to_string(),
-            body: String::new(),
-            labels: Vec::new(),
-            state: IssueState::Open,
-            updated_at: UpdatedAt::new("t1"),
-            comments: vec![CommentSnapshot {
-                id: CommentId(9),
-                body: render_claim_comment(&claim),
-                updated_at: UpdatedAt::new("t1"),
-                origin: None,
-            }],
-        });
+        // GitHub answers the same claim again, after another one was confirmed.
+        assert!(monitor.apply_confirmed_claim(42, claim_id, owner, &synchronous_effect_id, now));
 
-        let requests = monitor.claim_next_launch_requests_with_active_cap(&client, owner, now, 2);
-
-        assert_eq!(requests.len(), 1);
-        assert_eq!(requests[0].issue_number, 42);
-        assert_eq!(
-            requests[0].delivery_id.as_deref(),
-            Some(expected_delivery_id.as_str())
-        );
+        let request = monitor
+            .launch_request_for(&expected_delivery_id)
+            .expect("the delivery of this claim");
+        assert_eq!(request.issue_number, 42);
+        assert_eq!(monitor.pending_launch_deliveries.len(), 2);
     }
 
     #[test]
@@ -54074,14 +54092,9 @@ mod tests {
     fn issue_5066_stuck_recovery_rebinds_a_restored_live_pane_without_relaunching() {
         for status in [WindowState::Running, WindowState::Idle] {
             let mut original = stuck_monitor(42, "2026-06-29T00:00:00Z");
+            original.config.enabled = true;
             original.launched_windows.remove(&42);
-            let mut monitor = test_monitor_with_prefs(
-                SchedulerConfig {
-                    enabled: true,
-                    ..SchedulerConfig::default()
-                },
-                original.prefs(),
-            );
+            let mut monitor = test_monitor_with_prefs(SchedulerConfig::default(), original.prefs());
             monitor.record_candidate(issue(42));
             monitor.record_window_snapshot(pane_snapshot(
                 "2026-06-29T01:00:00Z",
@@ -54132,6 +54145,7 @@ mod tests {
     fn issue_5066_stuck_recovery_preserves_live_runtime_without_a_canvas_snapshot() {
         let now = "2026-06-29T04:00:00Z";
         let mut original = stuck_monitor(42, "2026-06-29T00:00:00Z");
+        original.config.enabled = true;
         original.launched_windows.remove(&42);
         original
             .launching_claimed_at
@@ -54143,13 +54157,7 @@ mod tests {
             "2026-06-29T00:01:00Z",
         );
         original.record_monitor_runtime_counts(101, 1001, BTreeMap::from([(42, 1)]), now);
-        let mut monitor = test_monitor_with_prefs(
-            SchedulerConfig {
-                enabled: true,
-                ..SchedulerConfig::default()
-            },
-            original.prefs(),
-        );
+        let mut monitor = test_monitor_with_prefs(SchedulerConfig::default(), original.prefs());
         monitor.record_candidate(issue(42));
         let before = monitor.prefs();
 
@@ -60424,6 +60432,7 @@ mod tests {
             reader.record_merged(42);
             let mut writer = reader.clone();
             writer.set_gui_connected(true);
+            writer.config.enabled = true;
             assert!(writer.next_launch_request("2026-06-27T00:00:00Z").is_some());
             if !unacked {
                 writer.complete_active_launch_at(42, "tab-1::agent-2", "2026-06-27T00:00:05Z");

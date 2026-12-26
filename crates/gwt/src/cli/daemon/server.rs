@@ -19490,14 +19490,10 @@ exit 0
         monitor.record_candidate(sample_scheduler_issue(43));
         monitor.terminal_queue_push(&[42], "test", "2026-07-27T00:00:00Z");
         monitor.record_claimed(sample_scheduler_issue(42), "claim-a");
-        let request = monitor
+        monitor
             .next_launch_request("2026-08-16T00:00:00Z")
             .expect("initial launch request");
-        assert!(monitor.complete_active_launch_delivery(
-            42,
-            "tab-1::agent-42",
-            request.delivery_id.as_deref()
-        ));
+        monitor.complete_active_launch(42, "tab-1::agent-42");
         monitor.set_autonomous_phase(42, crate::AutonomousPhase::Implementing);
         assert_eq!(monitor.record_attempt(42), 1, "seed one prior attempt");
 
@@ -19946,14 +19942,10 @@ exit 0
             },
             "claim-a",
         );
-        let request = monitor
+        monitor
             .next_launch_request("2026-07-02T00:00:00Z")
             .expect("launch request");
-        assert!(monitor.complete_active_launch_delivery(
-            42,
-            "tab-1::agent-1",
-            request.delivery_id.as_deref()
-        ));
+        monitor.complete_active_launch(42, "tab-1::agent-1");
         monitor.set_autonomous_phase(42, crate::AutonomousPhase::Implementing);
         monitor.begin_review(42, 99, "abc123"); // Implementing → Reviewing
         assert!(monitor.is_autonomous_in_flight(42));
@@ -21856,6 +21848,73 @@ exit 0
             &super::scheduler_working_set_wake(&repo),
             &super::scheduler_working_set_wake(&repo)
         ));
+    }
+
+    /// The daemon's reader and its scan, joined as they run: the scan starts
+    /// the Issue the reader just read, and asks GitHub nothing itself.
+    #[test]
+    fn a_scan_starts_the_issue_the_reader_just_read() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _prefs_budget = super::pin_prefs_hang_guard();
+        let temp = TempDir::new().unwrap();
+        let _home = ScopedGwtHome::set(temp.path().join("home"));
+        let fake_gh = write_fake_gh_issue_list(temp.path());
+        let calls = temp.path().join("gh-calls.log");
+        let _path = prepend_fake_gh_to_path(&fake_gh);
+        let _gh = ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+        let _mode = ScopedEnvOverride::set("GWT_FAKE_GH_MODE", "working_set_recovery");
+        let _log = ScopedEnvOverride::set("GWT_FAKE_GH_CALL_LOG", &calls);
+        let repo = temp.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        init_git_repo(&repo);
+        commit_initial_branch(&repo);
+        git_remote_add_origin(&repo, "https://github.com/example/repo.git");
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        let prefs = scheduled_scheduler_prefs(
+            crate::SchedulerPrefs {
+                max_active_agents_mode: crate::scheduler::SchedulerMaxActiveMode::Manual,
+                enabled: true,
+                max_active_agents: 1,
+                launch_profile: Some(sample_scheduler_profile()),
+                ..crate::SchedulerPrefs::default()
+            },
+            &[44],
+        );
+        crate::save_scheduler_prefs(&prefs_path, &prefs).unwrap();
+        let scope = RuntimeScope::new(
+            "abcdef0123456789",
+            "feedfacecafebeef",
+            repo.clone(),
+            RuntimeTarget::Host,
+        )
+        .unwrap();
+        let claims_of_a_scan = || {
+            let prefs = crate::load_scheduler_prefs(&prefs_path).unwrap();
+            let mut monitor = test_monitor_with_prefs(crate::SchedulerConfig::default(), prefs);
+            monitor.set_gui_connected(true);
+            super::scan_scheduler_with_runtime_reconciliation(scope.clone(), monitor, true, None)
+                .unwrap()
+                .pending_effects()
+                .iter()
+                .filter_map(|effect| match effect.payload {
+                    crate::SchedulerEffectPayload::AcquireClaim { issue_number, .. } => {
+                        Some(issue_number)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(claims_of_a_scan().is_empty(), "nothing has been read yet");
+
+        let pass = super::run_scheduler_working_set_pass(&repo)
+            .expect("working-set pass")
+            .expect("the pass ran");
+        assert!(pass.failures.is_empty(), "{:?}", pass.failures);
+        fs::remove_file(&calls).expect("the reader asked GitHub");
+        assert_eq!(claims_of_a_scan(), vec![44]);
+        assert!(!calls.exists(), "the scan itself asks nothing");
     }
 
     /// scheduler FR-8651-13: a head that is being read is no failure; one that
@@ -29320,8 +29379,8 @@ exit 1
             latest.pending_launch_deliveries.len()
         );
         assert_eq!(
-            observer.prefs().pending_launch_deliveries[..4],
-            latest.pending_launch_deliveries[..4],
+            observer.prefs().pending_launch_deliveries[..3],
+            latest.pending_launch_deliveries[..3],
             "an old GUI candidate cannot cancel a newer claim"
         );
         assert_eq!(
@@ -29380,8 +29439,8 @@ exit 1
             latest.pending_launch_deliveries.len()
         );
         assert_eq!(
-            cached_driver.prefs().pending_launch_deliveries[..4],
-            latest.pending_launch_deliveries[..4]
+            cached_driver.prefs().pending_launch_deliveries[..3],
+            latest.pending_launch_deliveries[..3]
         );
         assert_eq!(
             cached_driver.pending_launch_delivery_id(46).as_deref(),

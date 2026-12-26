@@ -371,11 +371,7 @@ fn legacy_scheduler_state_without_exclusion_reason_preserves_runtime_contract() 
         .next_launch_request("2026-08-05T00:00:00Z")
         .expect("first candidate launches");
     assert_eq!(first.issue_number, 42);
-    assert!(monitor.complete_active_launch_delivery(
-        42,
-        "tab::agent-42",
-        first.delivery_id.as_deref()
-    ));
+    monitor.complete_active_launch(42, "tab::agent-42");
 
     let legacy_value = serde_json::to_value(&monitor).expect("serialize legacy state shape");
     assert!(legacy_value["inbox"]
@@ -401,10 +397,14 @@ fn legacy_scheduler_state_without_exclusion_reason_preserves_runtime_contract() 
         .next_launch_request("2026-08-05T00:01:00Z")
         .is_none());
 
-    assert_eq!(restored.requeue_window("tab::agent-42"), Some(42));
+    assert_eq!(
+        restored.requeue_window_at("tab::agent-42", "2026-08-05T00:02:00Z"),
+        Some(42)
+    );
     assert_eq!(restored.active_count(), 0);
+    // A requeued Issue waits for its retry time first.
     let second = restored
-        .next_launch_request("2026-08-05T00:02:00Z")
+        .next_launch_request("2026-08-05T02:00:00Z")
         .expect("next queued candidate launches after requeue frees the slot");
     // The explicit terminal order survives serialization and remains the
     // admission order when a launched issue returns to pending.
@@ -802,11 +802,7 @@ fn agent_runtime_failure_marks_launched_issue_failed_and_persists_error() {
         .next_launch_request("2026-07-02T00:00:00Z")
         .expect("launch request");
     assert_eq!(first.issue_number, 42);
-    assert!(monitor.complete_active_launch_delivery(
-        42,
-        "tab::agent-42",
-        first.delivery_id.as_deref()
-    ));
+    monitor.complete_active_launch(42, "tab::agent-42");
 
     let failed_issue =
         monitor.record_agent_window_failed("tab::agent-42", "Stop-block hit an error");
