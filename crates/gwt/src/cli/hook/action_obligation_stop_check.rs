@@ -214,6 +214,39 @@ pub(crate) fn handle_with_input_with_context(
         );
         return HookOutput::Silent;
     }
+    // Issue #3393 AC-20: what the same outage kept open three times in a row
+    // cannot be settled by one more turn. It stays open and holds only the
+    // operations that need it settled.
+    let suspended = crate::cli::obligation_suspension::suspended(&resolved, session.trim(), &open);
+    open.retain(|kind| !suspended.iter().any(|failure| failure.kind == *kind));
+    if open.is_empty() {
+        let list = suspended
+            .iter()
+            .map(|failure| {
+                format!(
+                    "{} (`{}` failed {} times in a row: {})",
+                    failure.kind.as_str(),
+                    failure.operation,
+                    failure.count,
+                    failure.cause
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        super::diagnostics::record_stop_gate_decision(
+            &resolved,
+            serde_json::json!({
+                "message": "Stop released with suspended obligations: the same failure kept them open",
+                "gate": "action-obligation-stop-check",
+                "issue": 3393,
+                "session_id": session.trim(),
+                "suspended": suspended,
+            }),
+        );
+        return HookOutput::system_message(format!(
+            "Warning: Stop no longer waits for {list}. It is still open: run the operation again once GitHub answers. Completion and Ready wait for it."
+        ));
+    }
     let kinds = open
         .iter()
         .map(|kind| kind.as_str())
@@ -238,6 +271,45 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join(".gwt")).unwrap();
         dir
+    }
+
+    // Issue #3393 AC-20/AC-21: an outage holds Stop for two failures, and
+    // never what the agent can still settle.
+    #[test]
+    fn the_same_outage_releases_stop_the_third_time() {
+        let _env = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let dir = tempfile::tempdir().unwrap();
+        crate::cli::trusted_store::init_git_repo_with_origin(dir.path());
+        action_obligation::mark_from_prompt(dir.path(), "sess-1", "Issue #1 にコメントを追加して")
+            .unwrap();
+        for held in [true, true, false] {
+            let mut answer = serde_json::json!({
+                "error_category": "external", "error_code": "EXTERNAL_TIMEOUT",
+            });
+            crate::cli::obligation_suspension::note_failure(
+                dir.path(),
+                Some("sess-1"),
+                "issue.comment",
+                "1",
+                &mut answer,
+            );
+            let output = handle_with_input(dir.path(), "{}", Some("sess-1"));
+            assert_eq!(matches!(output, HookOutput::StopBlock { .. }), held);
+            if let HookOutput::SystemMessage(text) = output {
+                assert!(text.contains("issue.comment` failed 3 times"), "{text}");
+                assert!(text.contains("still open"), "{text}");
+            }
+        }
+        action_obligation::mark_from_prompt(dir.path(), "sess-1", "バグを修正して").unwrap();
+        let HookOutput::StopBlock { reason } = handle_with_input(dir.path(), "{}", Some("sess-1"))
+        else {
+            panic!("work the agent can do still holds Stop");
+        };
+        assert!(reason.contains("[implementation]"), "{reason}");
     }
 
     // T-242 core: open producing obligations block Stop; settlement passes;
