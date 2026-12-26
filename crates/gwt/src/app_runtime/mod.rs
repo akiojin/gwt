@@ -2477,14 +2477,12 @@ impl WindowCloseFailure {
             "" => "A window".to_string(),
             title => format!("“{title}”"),
         };
-        if self.process_may_remain {
-            format!("{window} was closed, but gwt could not confirm that its program ended. It may still be running on this computer. ({})", self.error)
+        let said = if self.process_may_remain {
+            gwt::notices::CLOSED_PROGRAM_MAY_RUN
         } else {
-            format!(
-                "{window} was closed and its program ended, but the clean-up after it failed. ({})",
-                self.error
-            )
-        }
+            gwt::notices::CLOSED_CLEANUP_FAILED
+        };
+        format!("{window} {said} ({})", self.error)
     }
 }
 

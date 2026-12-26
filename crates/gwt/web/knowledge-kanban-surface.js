@@ -2601,7 +2601,8 @@ export function createKnowledgeKanbanSurface({
         };
         try {
           const outcome = send(message);
-          explain(outcome === "unavailable" || outcome === false
+          // The page itself says that nothing was sent without a connection.
+          explain(outcome === "unavailable" ? "" : outcome === false
             ? "Queue change could not be sent. Reconnect and try again."
             : outcome === "queued"
               ? "Queue change is waiting for reconnection; it has not been confirmed."

@@ -375,7 +375,28 @@ fn scan_went_on(text: &str) -> bool {
         })
 }
 
+/// What a closed window left behind (launch-flow-responsiveness AC-075). The
+/// window's title stands before these words and the cause after them.
+pub const CLOSED_PROGRAM_MAY_RUN: &str = "was closed, but gwt could not confirm that its program ended. It may still be running on this computer.";
+pub const CLOSED_CLEANUP_FAILED: &str =
+    "was closed and its program ended, but the clean-up after it failed.";
+
+/// The words of such a notice, and the cause that stands in its details.
+fn closed_window(text: &str) -> Option<(&str, &str)> {
+    let (said, cause) = [CLOSED_PROGRAM_MAY_RUN, CLOSED_CLEANUP_FAILED]
+        .iter()
+        .find_map(|said| Some(text.split_at(text.find(said)? + said.len())))?;
+    let cause = cause.trim();
+    let inner = cause
+        .strip_prefix('(')
+        .and_then(|rest| rest.strip_suffix(')'));
+    Some((said, inner.unwrap_or(cause)))
+}
+
 fn failure_message(text: &str) -> String {
+    if let Some((said, _)) = closed_window(text) {
+        return said.to_owned();
+    }
     let words = if text.starts_with("Issues scan stalled") {
         "gwt has not checked the tasks for a while. The task list may be out of date."
     } else if text.to_ascii_lowercase().contains("scan failed") {
@@ -574,7 +595,8 @@ impl NoticeList {
             now,
         );
         row.title = waits.then(|| "Needs your attention".to_owned());
-        row.set_details(failed.then_some(text));
+        let details = closed_window(text).map_or(text, |(_, cause)| cause);
+        row.set_details(failed.then_some(details));
         row.issue_number = issue_number;
         // The same stall, and one more try to start the same issue, are no
         // news once they were read.
