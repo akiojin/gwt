@@ -2283,7 +2283,9 @@ fn spec_cache_entry_readiness(entry: &CacheEntry) -> SchedulerReadiness {
             .map(String::as_str)
             .filter(|content| !content.trim().is_empty())
     };
-    let (Some(_plan), Some(tasks)) = (section("plan"), section("tasks")) else {
+    let (Some(_spec), Some(_plan), Some(tasks)) =
+        (section("spec"), section("plan"), section("tasks"))
+    else {
         return SchedulerReadiness::NotReady;
     };
     let progress = crate::spec_tasks::parse_tasks_progress(tasks);
@@ -2300,7 +2302,7 @@ fn spec_cache_entry_readiness_failure(entry: &CacheEntry) -> Option<String> {
     if let Some(error) = entry.spec_parse_error.as_ref() {
         return Some(format!("targeted refresh parse failed: {error}"));
     }
-    let missing = ["plan", "tasks"]
+    let missing = ["spec", "plan", "tasks"]
         .into_iter()
         .filter(|name| {
             entry
@@ -2310,15 +2312,11 @@ fn spec_cache_entry_readiness_failure(entry: &CacheEntry) -> Option<String> {
                 .is_none_or(|content| content.trim().is_empty())
         })
         .map(|name| {
-            if name == "tasks" {
-                "tasks section missing or empty (0 tasks)"
-            } else {
-                "plan section missing or empty"
-            }
+            let count = if name == "tasks" { " (0 tasks)" } else { "" };
+            format!("{name} section missing or empty{count}")
         })
         .collect::<Vec<_>>();
-    (!missing.is_empty())
-        .then(|| format!("plan/tasks readiness incomplete: {}", missing.join("; ")))
+    (!missing.is_empty()).then(|| format!("SPEC readiness incomplete: {}", missing.join("; ")))
 }
 
 fn cached_readiness_failures(
@@ -6937,6 +6935,52 @@ pub(crate) mod tests {
         assert!(issues[0].labels.is_empty());
         assert_eq!(issues[1].readiness, crate::SchedulerReadiness::NotReady);
         assert_eq!(issues[2].readiness, crate::SchedulerReadiness::NotReady);
+    }
+
+    /// Issue #9043: a SPEC without its own requirements is not ready, and the
+    /// row names that section. A complete SPEC and a plain Issue stay as
+    /// they were.
+    #[test]
+    fn issue_9043_a_spec_without_requirements_is_not_ready() {
+        let updated_at = "2026-08-05T10:00:00Z";
+        let complete = structured_spec(41, updated_at, "Plan", "- [ ] T-001");
+        let mut empty = structured_spec(42, updated_at, "Plan", "- [ ] T-001");
+        empty.body = empty.body.replace("\nSpec body\n", "\n \n");
+        let mut absent = structured_spec(43, updated_at, "Plan", "- [ ] T-001");
+        absent.body = absent.body.replace("spec=body\n", "").replace(
+            "<!-- artifact:spec BEGIN -->\nSpec body\n<!-- artifact:spec END -->\n\n",
+            "",
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::new(dir.path().to_path_buf());
+        let read = |snapshot: &IssueSnapshot| {
+            cache.write_snapshot(snapshot).unwrap();
+            let entry = cache.load_entry(snapshot.number).unwrap();
+            (
+                spec_cache_entry_readiness(&entry),
+                spec_cache_entry_readiness_failure(&entry),
+            )
+        };
+        assert_eq!(
+            read(&complete),
+            (crate::SchedulerReadiness::ReadyWithOpenTasks, None)
+        );
+        for snapshot in [&empty, &absent] {
+            assert_eq!(
+                read(snapshot),
+                (
+                    crate::SchedulerReadiness::NotReady,
+                    Some("SPEC readiness incomplete: spec section missing or empty".into())
+                )
+            );
+        }
+        let mut plain = structured_spec(44, updated_at, "Plan", "- [ ] T-001");
+        plain.body = "Fix the login screen".into();
+        cache.write_snapshot(&plain).unwrap();
+        assert_eq!(
+            cached_scheduler_candidate(cache.load_entry(plain.number).unwrap()).readiness,
+            crate::SchedulerReadiness::NotApplicable
+        );
     }
 
     fn multipart_spec(updated_at: &str) -> IssueSnapshot {
