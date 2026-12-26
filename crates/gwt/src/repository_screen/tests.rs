@@ -242,6 +242,124 @@ fn a_bare_project_lists_its_worktrees_by_their_place() {
     assert_eq!(kept(&view, "work/issue-3"), None);
 }
 
+fn github_names(view: &RepositoryView) -> Vec<&str> {
+    view.github.iter().map(|row| row.name.as_str()).collect()
+}
+
+/// AC-049: only what `origin` has and this computer does not, newest first.
+#[test]
+fn branches_that_are_only_on_github_are_listed_with_their_author() {
+    let fixture = Fixture::new();
+    let pushed = |name: &str, author: &str, date: &str| {
+        let tree = String::from_utf8(
+            gwt_core::process::hidden_command("git")
+                .args(["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", name])
+                .env("GIT_AUTHOR_NAME", author)
+                .env("GIT_COMMITTER_DATE", date)
+                .current_dir(&fixture.repo)
+                .output()
+                .expect("commit-tree")
+                .stdout,
+        )
+        .expect("utf8");
+        git(
+            &fixture.repo,
+            &[
+                "update-ref",
+                &format!("refs/remotes/{name}"),
+                tree.trim_end(),
+            ],
+        );
+    };
+    pushed("origin/fix/older", "Aki Mori", "2026-12-01T10:00:00+0900");
+    pushed(
+        "origin/work/issue-21-newer",
+        "Ren",
+        "2026-12-20T10:00:00+0900",
+    );
+    pushed("origin/main", "Aki Mori", "2026-12-21T10:00:00+0900");
+    pushed("fork/topic", "Aki Mori", "2026-12-21T10:00:00+0900");
+    pushed("origin/here", "Aki Mori", "2026-12-21T10:00:00+0900");
+    pushed("origin/followed", "Aki Mori", "2026-12-21T10:00:00+0900");
+    git(&fixture.repo, &["branch", "-q", "--no-track", "here"]);
+    git(
+        &fixture.repo,
+        &["branch", "-q", "--track", "other-name", "origin/followed"],
+    );
+    git(
+        &fixture.repo,
+        &["update-ref", "refs/remotes/origin/finished", "HEAD"],
+    );
+    git(
+        &fixture.repo,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/develop",
+        ],
+    );
+
+    let view = fixture.view(&[]);
+
+    let mut names = github_names(&view);
+    // Made by the fixture, today: the newest of them.
+    assert_eq!(names.remove(0), "finished");
+    assert_eq!(names, ["work/issue-21-newer", "fix/older"]);
+    let row = |name: &str| view.github.iter().find(|row| row.name == name).unwrap();
+    assert!(row("finished").merged);
+    let newer = row("work/issue-21-newer");
+    assert_eq!(
+        (newer.author.as_deref(), newer.issue, newer.merged),
+        (Some("Ren"), Some(21), false)
+    );
+    assert_eq!(row("fix/older").author.as_deref(), Some("Aki Mori"));
+    assert!(row("fix/older").updated.is_some());
+    assert_eq!(view.github_checked_at, None, "nothing was fetched yet");
+}
+
+/// AC-050: opening the screen asks GitHub nothing; a check follows it.
+#[test]
+fn github_is_asked_only_by_a_check() {
+    let fixture = Fixture::new();
+    let origin = fixture.tmp.path().join("origin.git");
+    let shown = origin.to_str().expect("utf8");
+    git(
+        &fixture.repo,
+        &[
+            "clone",
+            "-q",
+            "--bare",
+            fixture.repo.to_str().unwrap(),
+            shown,
+        ],
+    );
+    git(&fixture.repo, &["config", "remote.origin.url", shown]);
+    git(&origin, &["branch", "from-elsewhere", "develop"]);
+
+    assert!(github_names(&fixture.view(&[])).is_empty());
+    let checked = check_github(&fixture.repo, &[]).expect("checked");
+    assert_eq!(github_names(&checked), ["from-elsewhere"]);
+    let at = checked.github_checked_at.expect("when it was checked");
+    assert!(gwt_core::timestamp::UtcTimestamp::parse_rfc3339(&at).is_some());
+
+    git(&origin, &["branch", "-D", "from-elsewhere"]);
+    assert_eq!(github_names(&fixture.view(&[])), ["from-elsewhere"]);
+    assert!(!is_gone(&fixture.repo, "from-elsewhere"), "as far as known");
+    let checked = check_github(&fixture.repo, &[]).expect("checked");
+    assert!(github_names(&checked).is_empty(), "a deleted one goes");
+
+    std::fs::rename(&origin, fixture.tmp.path().join("away")).expect("origin goes away");
+    assert!(is_gone(&fixture.repo, "from-elsewhere"));
+    assert!(!is_gone(&fixture.repo, "develop"));
+    let refused = check_github(&fixture.repo, &[]).expect_err("unreachable");
+    assert!(refused.contains("GitHub could not be reached"), "{refused}");
+    assert_eq!(
+        fixture.view(&[]).github_checked_at,
+        None,
+        "a failed fetch is no check"
+    );
+}
+
 /// AC-044: one level at a time, folders first, without what is hidden.
 #[test]
 fn files_are_listed_one_level_at_a_time_without_hidden_ones() {
