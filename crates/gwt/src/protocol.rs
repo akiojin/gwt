@@ -525,6 +525,12 @@ pub enum FrontendEvent {
     UpdateNotificationSettings {
         settings: gwt_config::NotificationsConfig,
     },
+    /// notification-toast-center FR-036: a person read or dismissed rows of
+    /// [`BackendEvent::NoticeList`]. Every page hears the change.
+    MarkNotices {
+        ids: Vec<String>,
+        action: crate::notices::NoticeAction,
+    },
     RetryWorkspaceStateLoad,
     ProjectAggregateAck {
         revision: u64,
@@ -794,8 +800,9 @@ pub enum FrontendEvent {
         message_id: String,
         request_id: u64,
     },
-    /// The Issue sessions of every open project, for Home.
-    LoadHomeSessions {
+    /// What the open projects finished today, for the list of projects
+    /// (project-list-screen FR-010).
+    LoadToday {
         request_id: u64,
     },
     /// Issue #7654: read how many decisions every open project's queue has
@@ -850,6 +857,15 @@ pub enum FrontendEvent {
     /// sub-issues) and what was completed today, for the Themes screen.
     LoadThemes {
         request_id: u64,
+    },
+    /// SPEC gui/theme-management FR-025: add a task with what is wanted and
+    /// its theme. `queue` puts it into this terminal's queue as well.
+    AddTask {
+        request_id: u64,
+        #[serde(flatten)]
+        task: crate::task_registration::NewTask,
+        #[serde(default)]
+        queue: bool,
     },
     /// The tasks of this project that finished and how work ended, for the
     /// Tasks screen (issue-window-sole-work-surface FR-065, FR-066).
@@ -1455,6 +1471,16 @@ pub enum FrontendEvent {
     SetAutoApplyUpdates {
         enabled: bool,
     },
+    /// When gwt may update by itself. Answered like the preference above.
+    SetUpdateHours {
+        hours: crate::update_settings::UpdateHours,
+    },
+    /// The mark of this project in the navigation; none goes back to the one
+    /// from its name. Answered by [`BackendEvent::ProjectMark`].
+    SetProjectMark {
+        #[serde(default)]
+        mark: Option<String>,
+    },
     /// Read the current project's complete saved launch profile pool.
     #[serde(rename = "get_issue_monitor_profiles")]
     GetSchedulerProfiles,
@@ -1658,6 +1684,13 @@ pub enum FrontendEvent {
         #[serde(deserialize_with = "deserialize_positive_capacity_override")]
         max_active_agents: Option<usize>,
     },
+    /// How long a pull request may wait for its merge, and how often gwt lets
+    /// the agent correct one. A limit left out stays as it is.
+    #[serde(rename = "set_issue_monitor_delivery_limits")]
+    SetSchedulerDeliveryLimits {
+        #[serde(flatten)]
+        change: crate::scheduler::DeliveryLimitsChange,
+    },
     /// Read the current project's label catalog; refresh explicitly bypasses its cache.
     GetRepositoryLabels {
         #[serde(default)]
@@ -1673,6 +1706,9 @@ pub enum FrontendEvent {
     #[serde(rename = "issue_monitor_queue_push")]
     SchedulerQueuePush {
         issue_numbers: Vec<u64>,
+        /// The person was told that another machine has them and takes them.
+        #[serde(default)]
+        force: bool,
     },
     /// SPEC #3165 TQ-9: remove Issues from this terminal's explicit queue.
     /// A launch already running for them is not stopped.
@@ -2267,11 +2303,48 @@ pub struct ProjectOwnerHealthView {
 pub struct SideProjectView {
     pub project_key: String,
     pub title: String,
+    /// The mark a person chose; none is made from the title.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mark: Option<String>,
     /// Tasks at work, not agents: several agents can share one task.
     pub running: usize,
+    /// A task of it failed.
     pub error: bool,
+    /// Its own PM could not start or ended with an error.
+    pub pm_error: bool,
     /// Its backend cannot be reached now.
     pub disconnected: bool,
+    /// The first tasks in line, while the project starts tasks by itself.
+    pub next: Vec<SideNextView>,
+}
+
+/// One task in line, for the list of projects (project-list-screen FR-009).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SideNextView {
+    pub issue_number: u64,
+    pub title: String,
+    /// Its place in this project's line, counted from 1.
+    pub position: usize,
+}
+
+/// What the PM of the whole computer is doing, beside its entry in the
+/// navigation (gui-full-refresh FR-009).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SidePmState {
+    Running,
+    Starting,
+    /// It waits until its account can be used again.
+    Limit,
+    Stopped,
+}
+
+/// How many of something today, over the open projects. A project that could
+/// not be read is counted apart, so that nothing unknown reads as zero.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct TodayCount {
+    pub count: usize,
+    pub unread_projects: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -2395,6 +2468,9 @@ pub struct HomeProjectConversationView {
     /// The PM waits for its provider's quota. Messages are kept until then.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pm_limit: Option<crate::pm_limit::PmLimit>,
+    /// Why the PM does not answer, when it is not the quota.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pm_hold: Option<crate::pm_hold::PmHold>,
     /// What was said to this PM meanwhile, oldest first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub held: Vec<crate::overall_pm::delivery::Held>,
@@ -2421,38 +2497,6 @@ pub struct HomePmView {
     pub avatar: crate::agent_names::AgentAvatar,
 }
 
-/// One Issue session on Home, whichever project it belongs to (#8152).
-#[derive(Debug, Clone, Serialize)]
-pub struct HomeSessionView {
-    pub project_key: String,
-    pub project_name: String,
-    pub issue_number: Option<u64>,
-    pub title: String,
-    pub theme: Option<String>,
-    /// The tool it runs on. A session is known by its task, not by a name.
-    pub tool: String,
-    pub state: crate::WindowProcessStatus,
-    pub window_id: Option<String>,
-    pub updated_at: Option<String>,
-}
-
-/// An Issue without a session on Home's work list: what starts next, or what
-/// stopped and waits for the owner.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct HomeIssueView {
-    pub project_key: String,
-    pub project_name: String,
-    pub issue_number: u64,
-    pub title: String,
-    pub theme: Option<String>,
-    /// Its place in this project's queue, counted from 1.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub position: Option<usize>,
-    /// Why it stopped.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-}
-
 impl HomeProjectConversationView {
     pub fn from_queue(
         project_key: String,
@@ -2471,6 +2515,7 @@ impl HomeProjectConversationView {
             pm_window_id: None,
             pm_interrupted: false,
             pm_limit: None,
+            pm_hold: None,
             held: Vec::new(),
             waiting_count: queue.waiting_count,
             decisions: queue.items,
@@ -2529,6 +2574,9 @@ pub struct AppStateView {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ActiveWorkAgentView {
+    /// What a blocked agent waits for, as its last `blocked` post says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stuck: Option<gwt_core::stuck_reason::StuckReason>,
     pub session_id: String,
     pub window_id: Option<String>,
     pub agent_id: String,
@@ -3681,6 +3729,26 @@ pub enum BackendEvent {
         tasks: Vec<SideTaskView>,
         /// Ids of the tasks that are no longer listed.
         removed: Vec<String>,
+        /// The PM of the whole computer; unset while there is none.
+        pm: Option<SidePmState>,
+    },
+    /// Whether the mark of a project was saved. The mark itself comes with the
+    /// list above, to every page.
+    ProjectMark {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// The notices of the open projects and of this machine, for every page:
+    /// everything once, then only what changed (notification-toast-center
+    /// FR-034). The newest `latest_at` comes first.
+    NoticeList {
+        /// This is the whole list and replaces what the page has.
+        full: bool,
+        notices: Vec<crate::notices::Notice>,
+        /// Ids of the rows that are no longer listed.
+        removed: Vec<String>,
+        /// How many rows were dropped to make room.
+        dropped: u64,
     },
     /// Issue #4538 AC-1: a `/p/<hash>` client whose hash resolves to neither
     /// an open Project nor a Recent entry. Carries the hash only, never a path.
@@ -3798,15 +3866,13 @@ pub enum BackendEvent {
         ok: bool,
         error: Option<String>,
     },
-    /// Reply to [`FrontendEvent::LoadHomeSessions`].
-    HomeSessions {
+    /// Reply to [`FrontendEvent::LoadToday`].
+    Today {
         request_id: u64,
-        sessions: Vec<HomeSessionView>,
-        /// Issues whose work stopped without a session to open.
-        stopped: Vec<HomeIssueView>,
-        /// The first Issues in line, across the open projects.
-        next: Vec<HomeIssueView>,
-        unreadable: Vec<crate::overall_pm::home::Unreadable>,
+        /// Tasks whose work landed.
+        finished: TodayCount,
+        /// Pull requests merged into the branch the project works on.
+        landed: TodayCount,
     },
     /// Issue #7654: client-scoped reply to [`FrontendEvent::LoadDecisionCounts`].
     DecisionCounts {
@@ -4066,6 +4132,15 @@ pub enum BackendEvent {
         request_id: u64,
         message: String,
     },
+    /// Client-scoped reply to [`FrontendEvent::AddTask`]: the task, or why
+    /// none was added.
+    TaskAdded {
+        request_id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task: Option<Box<crate::task_registration::AddedTask>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// Client-scoped reply to [`FrontendEvent::LoadFinishedWork`]. `error` says
     /// why nothing could be read.
     FinishedWork {
@@ -4206,6 +4281,10 @@ pub enum BackendEvent {
         operation: String,
         issue_numbers: Vec<u64>,
         error: Option<String>,
+        /// Issues that stayed out of the queue, because another machine has
+        /// them. The same push with `force` takes them.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        held: Vec<crate::scheduler::queue_places::QueuedElsewhere>,
     },
     #[serde(rename = "issue_monitor_launch_failed")]
     SchedulerLaunchFailed {
@@ -4873,6 +4952,8 @@ pub enum BackendEvent {
         /// What to know about that folder, when it can cause trouble later.
         #[serde(skip_serializing_if = "Option::is_none")]
         projects_folder_note: Option<String>,
+        /// What gwt shows when it is opened.
+        open_screen: gwt_config::OpenScreen,
         /// None is Automatic: the login shell.
         terminal_shell: Option<String>,
         terminal_shells: Vec<String>,
@@ -5264,6 +5345,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
     // Each one builds on the one before it, so none may be dropped.
     BackendEventPolicy::new(
         "side_list",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::PreserveOrder,
+    ),
+    BackendEventPolicy::new(
+        "notice_list",
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::PreserveOrder,
     ),
@@ -5956,6 +6042,7 @@ impl BackendEvent {
             BackendEvent::OrphanDaemonResult { .. } => "orphan_daemon_result",
             BackendEvent::HubState { .. } => "hub_state",
             BackendEvent::SideList { .. } => "side_list",
+            BackendEvent::NoticeList { .. } => "notice_list",
             BackendEvent::ProjectNotFound { .. } => "project_not_found",
             BackendEvent::WorkspaceState { .. } => "workspace_state",
             BackendEvent::LocalAgentActivity { .. } => "local_agent_activity",
@@ -5979,7 +6066,7 @@ impl BackendEvent {
             BackendEvent::PmReports { .. } => "pm_reports",
             BackendEvent::HomeConversation { .. } => "home_conversation",
             BackendEvent::HomeMessageResult { .. } => "home_message_result",
-            BackendEvent::HomeSessions { .. } => "home_sessions",
+            BackendEvent::Today { .. } => "today",
             BackendEvent::DecisionCounts { .. } => "decision_counts",
             BackendEvent::PmOverview { .. } => "pm_overview",
             BackendEvent::StandingInstructions { .. } => "standing_instructions",
@@ -6004,6 +6091,7 @@ impl BackendEvent {
             BackendEvent::SchedulerStatus { .. } => "issue_monitor_status",
             BackendEvent::SchedulerProfiles { .. } => "issue_monitor_profiles",
             BackendEvent::Themes { .. } => "themes",
+            BackendEvent::TaskAdded { .. } => "task_added",
             BackendEvent::FinishedWork { .. } => "finished_work",
             BackendEvent::ThemeError { .. } => "theme_error",
             BackendEvent::Repository { .. } => "repository",
@@ -6124,6 +6212,7 @@ impl BackendEvent {
             BackendEvent::UpdateRestartImpact { .. } => "update_restart_impact",
             BackendEvent::SystemSettings { .. } => "system_settings",
             BackendEvent::MachineSettings { .. } => "machine_settings",
+            BackendEvent::ProjectMark { .. } => "project_mark",
             BackendEvent::BoardAuthStatus { .. } => "board_auth_status",
             BackendEvent::ProjectBoardConfig { .. } => "project_board_config",
             BackendEvent::SystemSettingsUpdated { .. } => "system_settings_updated",
@@ -6801,6 +6890,7 @@ mod tests {
             operation: "move".into(),
             issue_numbers: vec![42],
             error: None,
+            held: Vec::new(),
         };
         assert_eq!(
             serde_json::to_value(&event).expect("queue result wire shape"),
@@ -7893,6 +7983,7 @@ mod tests {
                     updated_at: "2026-01-01T00:00:00Z".to_string(),
                 }],
                 agents: vec![super::ActiveWorkAgentView {
+                    stuck: None,
                     session_id: "session-1".to_string(),
                     window_id: Some("tab-1::agent-1".to_string()),
                     agent_id: "codex".to_string(),

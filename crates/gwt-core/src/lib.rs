@@ -51,6 +51,7 @@ pub mod repo_hash;
 pub mod runtime;
 pub mod sharing;
 pub mod skill_state;
+pub mod stuck_reason;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 pub mod timestamp;

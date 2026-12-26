@@ -7,13 +7,14 @@
 
 use super::{
     github::MobileApp,
-    link::{LinkSetup, LinkStatus, Pairing},
+    handshake::{PairingDesk, WaitingPhone},
+    link::{Link, LinkSetup, LinkStatus, Pairing},
     DeviceSummary, MobileHost,
 };
 use crate::mobile_transport::MobileSessionLauncher;
 use gwt_core::repo_hash::ProjectKey;
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 use uuid::Uuid;
 
 /// gwt's registered GitHub App: client ID, slug, and the origin of the page the
@@ -66,6 +67,8 @@ pub enum PanelAction {
         create_repository: bool,
     },
     CancelPairing {},
+    /// Ask for the phone in this PC's own window; its answer decides
+    /// ([`MobileHost::answer_phone`]).
     Approve {
         request_id: String,
     },
@@ -94,7 +97,8 @@ pub struct PanelContext<'a> {
     pub home: &'a Path,
     pub app: Option<MobileApp>,
     pub setup: &'a dyn Fn(MobileApp) -> LinkSetup,
-    pub now: u64,
+    /// Opens the PC's own window for one phone, without waiting for it.
+    pub window: &'a dyn Fn(WaitingPhone, PairingDesk),
 }
 
 impl MobileHost {
@@ -133,28 +137,50 @@ impl MobileHost {
                 }
             }
             PanelAction::Approve { request_id } => {
-                self.approve_phone(&request_id, context.now)
-                    .map_err(words)?;
+                let desk = self
+                    .link()
+                    .ok_or_else(|| words(super::link::LinkError::NotEnabled))?
+                    .desk();
+                if let Some(phone) = desk.ask(&request_id) {
+                    (context.window)(phone, desk.clone());
+                } else if !desk.is_waiting(&request_id) {
+                    return Err(words(super::link::LinkError::NoWaitingPhone));
+                }
             }
             PanelAction::Refuse { request_id } => {
                 self.refuse_phone(&request_id).map_err(words)?;
             }
-            PanelAction::Revoke { device_id } => {
-                self.revoke_device(device_id)
-                    .map_err(|error| error.to_string())?;
-            }
+            PanelAction::Revoke { device_id } => match self.while_off(context) {
+                Some(link) => link
+                    .revoke_while_off(&device_id.to_string())
+                    .map_err(words)?,
+                None => self
+                    .revoke_device(device_id)
+                    .map_err(|error| error.to_string())?,
+            },
         }
+        // Off, the phones stay listed, so that their access can be ended.
+        let off = self.while_off(context);
+        if let Some(link) = &off {
+            link.tidy_while_off(context.launcher);
+        }
+        let link = self.link().or(off.as_ref());
         Ok(PanelView {
             available: context.app.is_some(),
             enabled: self.link().is_some(),
             page: context.app.as_ref().map(|app| app.page_origin.clone()),
             pairing: self.link().map(|link| link.pairing()).unwrap_or_default(),
-            link: self.link().map(|link| link.status()).unwrap_or_default(),
-            devices: if self.link().is_some() {
-                self.device_summaries().map_err(|error| error.to_string())?
-            } else {
-                Vec::new()
+            link: link.map(|link| link.status()).unwrap_or_default(),
+            devices: match link {
+                Some(link) => link.device_summaries().map_err(words)?,
+                None => Vec::new(),
             },
+        })
+    }
+
+    fn while_off(&mut self, context: &PanelContext<'_>) -> Option<Arc<Link>> {
+        self.link_while_off(context.home, || {
+            context.app.clone().map(|app| (context.setup)(app))
         })
     }
 }

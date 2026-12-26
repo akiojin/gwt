@@ -752,6 +752,8 @@ export function createKnowledgeKanbanSurface({
   send,
   parentThemeForIssue = () => undefined,
   loadIssueThemes = () => {},
+  reloadIssueThemes = () => {},
+  taskAddedModel = createUiStateStore({ reply: {} }),
   // The project's themes as `project-themes.js` derived them.
   issueThemes = () => ({ themes: [], truncated: false, completedToday: null }),
   finishedWork = createFinishedWork({ send: () => {} }),
@@ -812,8 +814,10 @@ export function createKnowledgeKanbanSurface({
   resolveSurfaceError = () => {},
   reportSurfaceNotice = () => {},
   openSurfaceNotice = () => false,
+  openLastingNotice = () => false,
   // FR-050: the ways from an Issue to Home and to its theme.
   openHome = () => {},
+  openChat = () => openHome(),
   openDecisions = () => {},
   askProjectManager = () => {},
   openTheme = () => {},
@@ -973,10 +977,7 @@ export function createKnowledgeKanbanSurface({
           [root, new Map(labels.map(label => [label.name, label.color]))]));
         renderAllKnowledgeBridgeWindows();
       });
-      let SCHEDULER_ERROR_KEY = "issue-monitor:last_error";
-      let reportedSchedulerError = "";
-      let schedulerErrorSequence = 0;
-      let surfaceErrorSequence = 0;
+      let reportedSchedulerError = null;
 
       function schedulerErrorText() {
         return currentMonitorDiagnostic()?.message || "";
@@ -989,52 +990,23 @@ export function createKnowledgeKanbanSurface({
           stage: status?.last_error_source === "scan_failure" ? status.last_scan_error?.phase : undefined });
       }
 
-      // Issue #3628 (AC-5) / SPEC #3885 FR-022: the fleet outage used to be a
-      // banner row of its own; it now reaches the operator through the center
-      // under its own key, so it never competes with `last_error` for a slot.
       const SCHEDULER_BLACKOUT_KEY = "issue-monitor:agent_blackout";
-      let reportedSchedulerBlackout = "";
+      let reportedSchedulerBlackout = false;
       const SCHEDULER_CAPACITY_KEY = "issue-monitor:capacity";
       let reportedSchedulerCapacity = "";
 
-      function syncSchedulerBlackoutReport() {
-        const blackout =
-          typeof schedulerModel.read().status?.agent_blackout === "string"
-            ? schedulerModel.read().status.agent_blackout.trim()
-            : "";
-        if (blackout === reportedSchedulerBlackout) return;
-        reportedSchedulerBlackout = blackout;
-        if (blackout) {
-          reportSurfaceError({ key: SCHEDULER_BLACKOUT_KEY, title: "Issues",
-            message: "No implementation agent is running. Ready issues are waiting. Check your accounts and Tasks at once in Settings.",
-            details: blackout });
-        } else {
-          resolveSurfaceError(SCHEDULER_BLACKOUT_KEY);
-        }
-      }
-
+      // gwt keeps the notices of an outage and of a failure of Issues itself
+      // (notification-toast-center FR-036). A page has a row of its own only
+      // when the person removed gwt's and asked for the details again; it ends
+      // with what it tells of.
       function syncSchedulerErrorReport() {
-        syncSchedulerBlackoutReport();
         syncSchedulerCapacityReport();
-        const diagnostic = currentMonitorDiagnostic();
-        const status = schedulerModel.read().status;
-        const occurrence = diagnostic ? JSON.stringify([diagnostic.key, diagnostic.stalled ? null : diagnostic.details,
-          !diagnostic.stalled && status.last_error_source === "scan_failure"
-            ? status.last_scan_error?.recorded_at || status.last_scan_at : ""]) : "";
-        if (occurrence === reportedSchedulerError) return;
-        const previousKey = reportedSchedulerError && SCHEDULER_ERROR_KEY;
-        reportedSchedulerError = occurrence;
-        if (diagnostic) {
-          if (previousKey && previousKey !== diagnostic.key) resolveSurfaceError(previousKey);
-          SCHEDULER_ERROR_KEY = diagnostic.key;
-          surfaceErrorSequence += 1;
-          schedulerErrorSequence = surfaceErrorSequence;
-          const notice = { key: SCHEDULER_ERROR_KEY, title: "Issues", message: diagnostic.message, details: diagnostic.details };
-          if (diagnostic.stalled) reportSurfaceNotice({ ...notice, level: "error" });
-          else reportSurfaceError(notice);
-        } else {
-          resolveSurfaceError(SCHEDULER_ERROR_KEY);
-        }
+        const blackout = Boolean(schedulerModel.read().status?.agent_blackout);
+        if (reportedSchedulerBlackout && !blackout) resolveSurfaceError(SCHEDULER_BLACKOUT_KEY);
+        reportedSchedulerBlackout = blackout;
+        const failure = currentMonitorDiagnostic()?.key ?? null;
+        if (reportedSchedulerError && reportedSchedulerError !== failure) resolveSurfaceError(reportedSchedulerError);
+        reportedSchedulerError = failure;
       }
 
       function issueWindowErrorKey(windowId) {
@@ -1046,8 +1018,6 @@ export function createKnowledgeKanbanSurface({
         if (message === (state.reportedError || "")) return;
         state.reportedError = message;
         if (message) {
-          surfaceErrorSequence += 1;
-          state.errorSequence = surfaceErrorSequence;
           reportSurfaceError({ key: issueWindowErrorKey(windowId), title: "Issue window", message });
         } else {
           resolveSurfaceError(issueWindowErrorKey(windowId));
@@ -1178,7 +1148,7 @@ export function createKnowledgeKanbanSurface({
         if (["disabled", "github_budget_hold", "quota_hold", "auth_required", "settings_required",
           "update_drain"].includes(state)) return "";
         if (schedulerModel.read().status.agent_blackout) return SCHEDULER_BLACKOUT_KEY;
-        return state === "error" && schedulerErrorText() ? SCHEDULER_ERROR_KEY : "";
+        return state === "error" && currentMonitorDiagnostic()?.key || "";
       }
 
       function schedulerCapacityNotice() {
@@ -1402,22 +1372,32 @@ export function createKnowledgeKanbanSurface({
         knowledgeEventRefreshModel.update(model => ({ kind: "monitor", revision: model.revision + 1 }));
       }
 
-      // SPEC #3885 Phase 5 (T-033 / FR-022): "+ Task" registers an Issue from a
-      // dialog. One serves every Issue window; it is made on first use.
-      const newIssueModel = createUiStateStore({ open: false, title: "", similar: [] });
+      // theme-management FR-025: "+ Task" adds a task a person already knows.
+      // One dialog serves every Issue window; it is made on first use. What was
+      // typed stays until the task is added, whatever closes the dialog.
+      const NEW_TASK = Object.freeze({ title: "", body: "", theme: null, queue: true, similar: [], error: "" });
+      const newIssueModel = createUiStateStore({ ...NEW_TASK, open: false, adding: false, themes: [] });
       let newIssueIsland = null;
-      // The title sent and not yet answered, and the one a failure gives back.
-      let registeringTitle = "";
-      let unregisteredTitle = "";
+      let addTaskRequest = 0;
 
-      function applyIssueRegistrationResult({ level, issue_number: number }) {
-        if (!registeringTitle) return;
-        if (number == null && level === "error") unregisteredTitle = registeringTitle;
-        else if (number == null) return;
-        registeringTitle = "";
-        // The refusal can arrive after the form is open again.
-        newIssueModel.update(form => form.open && !form.title ? { ...form, title: unregisteredTitle } : form);
-      }
+      // The answer to the last request. The task exists from here on, so what
+      // went wrong after that is said beside the list and not in the dialog.
+      taskAddedModel.subscribe(({ reply }) => reply, ({ request_id: requestId, task, error }) => {
+        if (requestId !== addTaskRequest || !newIssueModel.read().adding) return;
+        if (!task) {
+          newIssueModel.update(form => ({ ...form, adding: false, error: error || "The task could not be added." }));
+          return;
+        }
+        newIssueModel.update(form => ({ ...form, ...NEW_TASK, open: false, adding: false }));
+        const theme = task.theme ? ` to “${newIssueModel.read().themes.find(item => item.number === task.theme)?.title ?? `theme #${task.theme}`}”` : "";
+        for (const [windowId, state] of knowledgeBridgeStateMap) {
+          if (state.kind !== "issue") continue;
+          state.queueFeedback = [`Added #${task.number}${theme}.`, ...(task.warnings || [])].join(" ");
+          issueWindowViewModel.update(() => ({ windowId }));
+          requestKnowledgeBridge(windowId, "issue");
+        }
+        if (task.theme) reloadIssueThemes();
+      });
 
       // Before a second Issue for the same work is made. Only the Issues this
       // page already holds are compared, so typing reads nothing.
@@ -1434,12 +1414,17 @@ export function createKnowledgeKanbanSurface({
           newIssueIsland = mountIsland("new-issue", container, {
             store: newIssueModel,
             onClose: close,
-            onTitle: title => newIssueModel.update(form => ({ ...form, title, similar: issuesLike(title) })),
-            onRegister(title, launch) {
-              send({ kind: "quick_register_issue", title, launch });
-              registeringTitle = title;
-              unregisteredTitle = "";
+            onChange: change => newIssueModel.update(form => ({ ...form, ...change, error: "", ...("title" in change ? { similar: issuesLike(change.title) } : {}) })),
+            onAdd() {
+              const { title, body, theme, queue } = newIssueModel.read();
+              addTaskRequest += 1;
+              const sent = send({ kind: "add_task", request_id: addTaskRequest, title: title.trim(), body: body.trim(), theme, queue });
+              newIssueModel.update(form => (sent === "unavailable"
+                ? { ...form, error: "Not connected to gwt. Try again once the connection is back." } : { ...form, adding: true, error: "" }));
+            },
+            onAskPm() {
               close();
+              openChat();
             },
             onOpenIssue(number) {
               close();
@@ -1448,10 +1433,21 @@ export function createKnowledgeKanbanSurface({
             },
           });
         }
-        newIssueModel.update(() => ({ open: true, title: unregisteredTitle, similar: [] }));
+        // Only a theme that is open takes tasks.
+        const themes = issueThemes().themes.filter(({ status }) => status !== "stopped" && status !== "finished").map(({ number, title }) => ({ number, title }));
+        newIssueModel.update(form => ({ ...form, open: true, themes, theme: themes.some(({ number }) => number === form.theme) ? form.theme : null }));
       }
 
-
+      // A shortcut chooses the view of the Tasks screen, open or about to open.
+      let openingViewMode = "list";
+      function showTasksView(viewMode) {
+        openingViewMode = viewMode;
+        for (const [windowId, state] of knowledgeBridgeStateMap) {
+          if (state.kind !== "issue" || state.viewMode === viewMode) continue;
+          state.viewMode = viewMode;
+          issueWindowViewModel.update(() => ({ windowId }));
+        }
+      }
 
       function ensureKnowledgeBridgeState(windowId, knowledgeKind) {
         if (!knowledgeBridgeStateMap.has(windowId)) {
@@ -1465,7 +1461,7 @@ export function createKnowledgeKanbanSurface({
             // the default; split lays the running Issues out as detail +
             // terminal pairs. `expandedPairs` remembers which pairs the user
             // grew (T-005) so a data refresh does not shrink them back.
-            viewMode: "list",
+            viewMode: openingViewMode,
             issueDetailView: "issue",
             previewHidden: true,
             expandedPairs: new Set(),
@@ -3551,8 +3547,10 @@ export function createKnowledgeKanbanSurface({
           openDiagnostics: () => {
             const { status } = schedulerModel.read();
             const key = schedulerDiagnosticsKey(effectiveSchedulerState(status, normalizedSchedulerQuotaHold(status)));
-            openNotice(key, () => reportSurfaceError({ key, title: "Issues",
-              message: key === SCHEDULER_BLACKOUT_KEY ? status.agent_blackout : schedulerErrorText() }));
+            const blackout = key === SCHEDULER_BLACKOUT_KEY;
+            if (!key || openLastingNotice(blackout ? "no_agent" : "issues_failure")) return;
+            const { message, details } = blackout ? { message: status.agent_blackout } : currentMonitorDiagnostic();
+            openNotice(key, () => reportSurfaceError({ key, title: "Issues", message, details }));
           },
           openFailure: () => openNotice(issueWindowErrorKey(windowId),
             () => reportSurfaceError({ key: issueWindowErrorKey(windowId), title: "Issue window", message: state.error })),
@@ -4075,7 +4073,6 @@ export function createKnowledgeKanbanSurface({
         applyKnowledgeReceiveEvent,
         applyKnowledgeCacheRevision,
         applySchedulerStatus,
-        applyIssueRegistrationResult,
         applyRepositoryLabels,
         applySchedulerInbox,
         applyPmDecisions,
@@ -4084,5 +4081,6 @@ export function createKnowledgeKanbanSurface({
         scheduleSchedulerProjectionRefresh,
         handleKnowledgeTransportChange,
         refreshVisibleKnowledgeWindows,
+        showTasksView,
       };
 }

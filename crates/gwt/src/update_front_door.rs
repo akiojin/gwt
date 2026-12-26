@@ -985,6 +985,7 @@ fn permits_pending_manifest_at_bootstrap(
 /// project preference or recent-project entry cannot authorize an update.
 fn automatic_updates_enabled_at_bootstrap() -> bool {
     gwt::update_settings::enabled()
+        && gwt::update_settings::hours().allow_at(UtcTimestamp::now())
         && gwt::persistence::load_session_state(&gwt_core::paths::gwt_session_state_path())
             .is_ok_and(|session| {
                 session.tabs.iter().any(|tab| {

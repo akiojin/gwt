@@ -169,6 +169,7 @@ fn user_event_priority(event: &UserEvent) -> AppEventPriority {
         | UserEvent::MobileInput(_)
         | UserEvent::MobileResync(_)
         | UserEvent::MobilePanel(..)
+        | UserEvent::MobilePhoneAnswer(..)
         | UserEvent::AgentFrontend { .. }
         | UserEvent::PmConversationLoaded { .. }
         | UserEvent::MenuEvent(_)
@@ -1228,6 +1229,7 @@ enum WorktreeFormProjection {
     Resolve,
 }
 
+mod add_task;
 mod execution_environments;
 mod finished_work;
 mod follow_up_task;
@@ -1254,7 +1256,6 @@ mod team;
 use first_run_setup::SetupSave;
 mod gui_slice;
 mod home_conversation;
-mod home_sessions;
 mod launch_errors;
 mod loaders;
 mod merged_checks;
@@ -1294,7 +1295,9 @@ mod task_stop;
 pub(crate) use task_stop::TaskStopCompletion;
 pub(crate) mod terminal_convergence;
 mod title_sync;
+mod today;
 mod ui_trace;
+pub(crate) mod waiting_decisions;
 mod window;
 mod wizard;
 pub(crate) use startup::StartupAutoResumeAdmissionPrepared;
@@ -1875,8 +1878,11 @@ pub(crate) enum SchedulerLaneControl {
         changed_at: String,
         control_id: String,
     },
+    DeliveryLimits(gwt::scheduler::DeliveryLimitsChange),
     QueuePush {
         issue_numbers: Vec<u64>,
+        /// Take them from the queue of another machine.
+        force: bool,
         now: String,
     },
     QueueRemove {
@@ -1894,16 +1900,45 @@ impl SchedulerLaneControl {
     fn operation(&self) -> &'static str {
         match self {
             Self::MaxActive { .. } => "max-active",
+            Self::DeliveryLimits(_) => "delivery-limits",
             Self::QueuePush { .. } => "queue-push",
             Self::QueueRemove { .. } => "queue-remove",
             Self::QueueMove { .. } => "queue-move",
         }
     }
 
+    /// The control without the Issues another machine has, and those Issues.
+    /// `None` when nothing is left to do. It can ask GitHub.
+    fn without_held_elsewhere(
+        &self,
+        project_root: &Path,
+    ) -> (
+        Option<Self>,
+        Vec<gwt::scheduler::queue_places::QueuedElsewhere>,
+    ) {
+        let mut control = self.clone();
+        let Self::QueuePush {
+            issue_numbers,
+            force,
+            ..
+        } = &mut control
+        else {
+            return (Some(control), Vec::new());
+        };
+        let held =
+            gwt::scheduler::queue_places::held_before_push(project_root, issue_numbers, *force);
+        if held.is_empty() {
+            return (Some(control), held);
+        }
+        issue_numbers.retain(|number| held.iter().all(|other| other.issue_number != *number));
+        let left = !issue_numbers.is_empty();
+        (left.then_some(control), held)
+    }
+
     /// The reply a queue operation owes its origin client.
     fn queue_result(&self) -> Option<(&'static str, Vec<u64>)> {
         match self {
-            Self::MaxActive { .. } => None,
+            Self::MaxActive { .. } | Self::DeliveryLimits(_) => None,
             Self::QueuePush { issue_numbers, .. } => Some(("push", issue_numbers.clone())),
             Self::QueueRemove { issue_numbers, .. } => Some(("remove", issue_numbers.clone())),
             Self::QueueMove { issue_number, .. } => Some(("move", vec![*issue_number])),
@@ -1929,6 +1964,8 @@ pub(crate) struct SchedulerControlLane {
 pub(crate) struct PreparedSchedulerLaneControl {
     context: ProjectContext,
     ticket: Arc<()>,
+    /// Issues a push left out, because another machine has them.
+    pub(crate) held: Vec<gwt::scheduler::queue_places::QueuedElsewhere>,
     pub(crate) result: Result<
         Option<Box<gwt::SchedulerState>>,
         gwt::runtime_daemon_events::SchedulerControlPublishError,
@@ -2362,6 +2399,8 @@ pub struct AppRuntime {
     pub(crate) project_aggregates: HashMap<gwt_core::repo_hash::ProjectKey, ProjectAggregateState>,
     /// The navigation's list as every connected page has it.
     pub(crate) sent_side_list: Option<side_list::SideList>,
+    /// The notices of every project (notification-toast-center FR-033).
+    pub(crate) notices: gwt::notices::NoticeList,
     pub(crate) next_project_aggregate_revision: u64,
     pub(crate) notification_coordinator: gwt::project_notifications::NotificationCoordinator,
     pub(crate) tabs: Vec<ProjectTabRuntime>,
@@ -2546,10 +2585,9 @@ pub struct AppRuntime {
     /// Decision answers handed to a pane owner and not acknowledged yet.
     pub(crate) decision_answers_in_flight: HashMap<u64, pm_chat::DecisionAnswerInFlight>,
     pub(crate) decision_answer_sequence: u64,
+    pub(crate) waiting_decisions: waiting_decisions::WaitingDecisionsState,
     /// The overall PM and what waits for any PM (#8152).
     pub(crate) overall_pm: overall_pm::OverallPmRuntime,
-    /// Theme names by Issue, as last read, for the work list on Home.
-    pub(crate) known_themes: home_sessions::KnownThemes,
     /// Issue #3927 (SPEC #3340 FR-045): grace candidates for runtime-owned
     /// terminal close, keyed by combined window id. Process-local only.
     /// Issue #4084: agent windows launched as independent review dispatches
@@ -2562,6 +2600,8 @@ pub struct AppRuntime {
     /// One background terminal-convergence scan at a time.
     pub(crate) terminal_convergence_scan_in_flight: bool,
     pub(crate) update_drain_scan_in_flight: bool,
+    pub(crate) update_hours: gwt::update_settings::UpdateHoursGate,
+    pub(crate) project_marks: std::cell::OnceCell<BTreeMap<String, String>>,
     pub(crate) update_drain_host_blockers: Option<Vec<gwt::update_drain::UpdateBlocker>>,
     /// The GitHub limit the pages were last told about.
     pub(crate) github_limit: std::cell::RefCell<Option<gwt_core::github_budget::GithubRefusal>>,
@@ -5612,6 +5652,7 @@ impl AppRuntime {
             project_states: initial_project_states(&project_tab_incarnations),
             project_aggregates: HashMap::new(),
             sent_side_list: None,
+            notices: Default::default(),
             next_project_aggregate_revision: 0,
             notification_coordinator: Default::default(),
             project_tab_incarnations,
@@ -5690,13 +5731,15 @@ impl AppRuntime {
             pool_account_logins: HashMap::new(),
             decision_answers_sent: HashSet::new(),
             decision_answers_in_flight: HashMap::new(),
+            waiting_decisions: Default::default(),
             overall_pm: Default::default(),
-            known_themes: Default::default(),
             decision_answer_sequence: 0,
             scheduler_review_dispatch_windows: HashSet::new(),
             terminal_close_candidates: HashMap::new(),
             terminal_convergence_scan_in_flight: false,
             update_drain_scan_in_flight: false,
+            update_hours: Default::default(),
+            project_marks: Default::default(),
             update_drain_host_blockers: None,
             github_limit: Default::default(),
             terminal_close_grace: std::time::Duration::from_secs(
@@ -8443,17 +8486,21 @@ impl AppRuntime {
         let worker_ticket = ticket.clone();
         let fallback_timeout = self.scheduler_fallback_commit_timeout;
         let spawn = self.blocking_tasks.try_spawn(move || {
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                Self::commit_scheduler_lane_control(
-                    &worker_context.project_root,
-                    &request.control,
-                    fallback_timeout,
-                )
+            let (held, result) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let root = &worker_context.project_root;
+                let (control, held) = request.control.without_held_elsewhere(root);
+                let result = control.map_or(Ok(None), |control| {
+                    Self::commit_scheduler_lane_control(root, &control, fallback_timeout)
+                });
+                (held, result)
             }))
             .unwrap_or_else(|_| {
-                Err(
-                    gwt::runtime_daemon_events::SchedulerControlPublishError::OutcomeUnknown(
-                        "Issues control worker panicked".to_string(),
+                (
+                    Vec::new(),
+                    Err(
+                        gwt::runtime_daemon_events::SchedulerControlPublishError::OutcomeUnknown(
+                            "Issues control worker panicked".to_string(),
+                        ),
                     ),
                 )
             });
@@ -8461,6 +8508,7 @@ impl AppRuntime {
                 PreparedSchedulerLaneControl {
                     context: worker_context,
                     ticket: worker_ticket,
+                    held,
                     result,
                 },
             )));
@@ -8471,6 +8519,7 @@ impl AppRuntime {
                 .scheduler_lane_control_prepared_events(PreparedSchedulerLaneControl {
                 context,
                 ticket,
+                held: Vec::new(),
                 result: Err(
                     gwt::runtime_daemon_events::SchedulerControlPublishError::TransportUnavailable(
                         error,
@@ -8504,7 +8553,11 @@ impl AppRuntime {
                 }),
                 &gwt::daemon_publisher::SCHEDULER_CONTROL_BUDGET,
             ),
-            // Queue operations wait for the commit itself, as the CLI does.
+            // These wait for the commit itself, as the CLI does.
+            Control::DeliveryLimits(change) => (
+                serde_json::json!({ "delivery_limits": change }),
+                &gwt::daemon_publisher::DURABLE_SCHEDULER_CONTROL_BUDGET,
+            ),
             Control::QueuePush { issue_numbers, .. } => (
                 serde_json::json!({ "terminal_queue_push": { "issue_numbers": issue_numbers } }),
                 &gwt::daemon_publisher::DURABLE_SCHEDULER_CONTROL_BUDGET,
@@ -8562,13 +8615,23 @@ impl AppRuntime {
                 .map_err(|error| gwt::runtime_daemon_events::SchedulerControlPublishError::OutcomeUnknown(
                     format!("Max active save outcome is uncertain: {error}; reread the current machine setting before retrying")))
             }
-            Control::QueuePush { issue_numbers, now } => {
+            Control::DeliveryLimits(change) => {
                 Self::commit_local_scheduler_control_with_timeout(
                     project_root,
                     fallback_timeout,
-                    |monitor| monitor.terminal_queue_push(issue_numbers, "operator", now),
+                    |monitor| {
+                        // Checked before the control was queued.
+                        let _ = monitor.set_delivery_limits(*change);
+                    },
                 )
             }
+            Control::QueuePush {
+                issue_numbers, now, ..
+            } => Self::commit_local_scheduler_control_with_timeout(
+                project_root,
+                fallback_timeout,
+                |monitor| monitor.terminal_queue_push(issue_numbers, "operator", now),
+            ),
             Control::QueueRemove { issue_numbers, now } => {
                 Self::commit_local_scheduler_control_with_timeout(
                     project_root,
@@ -8598,6 +8661,7 @@ impl AppRuntime {
         let PreparedSchedulerLaneControl {
             context,
             ticket,
+            held,
             result,
         } = prepared;
         let Some(lane) = self.scheduler_control_lanes.get_mut(&context.project_key) else {
@@ -8633,15 +8697,33 @@ impl AppRuntime {
                     None,
                 ),
             };
-            if let Some((operation, issue_numbers)) = request.control.queue_result() {
-                events.push(OutboundEvent::reply(
-                    request.client_id.clone(),
-                    BackendEvent::SchedulerQueueResult {
-                        operation: operation.to_string(),
-                        issue_numbers,
-                        error: queue_error,
-                    },
-                ));
+            if let Some((operation, mut issue_numbers)) = request.control.queue_result() {
+                issue_numbers
+                    .retain(|number| held.iter().all(|other| other.issue_number != *number));
+                let result = |issue_numbers, error, held| {
+                    OutboundEvent::reply(
+                        request.client_id.clone(),
+                        BackendEvent::SchedulerQueueResult {
+                            operation: operation.to_string(),
+                            issue_numbers,
+                            error,
+                            held,
+                        },
+                    )
+                };
+                // The Issues left out come last, as a refusal of their own: the
+                // screen keeps the newest reply.
+                if !issue_numbers.is_empty() || held.is_empty() {
+                    events.push(result(issue_numbers, queue_error, Vec::new()));
+                }
+                if !held.is_empty() {
+                    let who: Vec<_> = held.iter().map(|other| other.sentence()).collect();
+                    events.push(result(
+                        held.iter().map(|other| other.issue_number).collect(),
+                        Some(format!("not added. {}", who.join(" "))),
+                        held,
+                    ));
+                }
             }
         }
         if drained {
@@ -10956,10 +11038,24 @@ impl AppRuntime {
     /// a version whose apply already failed, is refused unattended and falls
     /// back to the manual button with a notice.
     pub(crate) fn update_staged_events(&mut self, version: &str) -> Vec<OutboundEvent> {
+        let refusal = Self::staged_update_refusal(version);
+        self.update_staged_events_at(version, refusal, gwt_core::timestamp::UtcTimestamp::now())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn update_staged_events_with(
+        &mut self,
+        version: &str,
+        refusal: Option<gwt::update_drain::UpdateAutoApplyRefusal>,
+    ) -> Vec<OutboundEvent> {
+        self.update_staged_events_at(version, refusal, gwt_core::timestamp::UtcTimestamp::now())
+    }
+
+    fn staged_update_refusal(version: &str) -> Option<gwt::update_drain::UpdateAutoApplyRefusal> {
         let last_failed_version = gwt_core::update::load_own_update_apply_result()
             .filter(|result| result.outcome == gwt_core::update::UpdateApplyOutcome::Failure)
             .map(|result| result.to_version);
-        let refusal = gwt::update_drain::auto_apply_refusal(
+        gwt::update_drain::auto_apply_refusal(
             gwt_core::update::load_pending_update_manifest().is_some_and(|manifest| {
                 std::env::current_exe().map_or(true, |exe| {
                     gwt_core::update::prepared_payload_requires_elevation(&manifest.payload, &exe)
@@ -10967,18 +11063,18 @@ impl AppRuntime {
             }),
             last_failed_version.as_deref(),
             version,
-        );
-        self.update_staged_events_with(version, refusal)
+        )
     }
 
     /// The drain rides the same `config_set` control the operator uses, so
     /// daemon and local fallback agree; nothing about launches in flight
     /// changes (#4037). Sends nothing to the event loop: the only automatic
     /// route to a restart is [`Self::update_drain_tick_events`] (#4076 AC-2).
-    pub(crate) fn update_staged_events_with(
+    fn update_staged_events_at(
         &mut self,
         version: &str,
         refusal: Option<gwt::update_drain::UpdateAutoApplyRefusal>,
+        now: gwt_core::timestamp::UtcTimestamp,
     ) -> Vec<OutboundEvent> {
         let automatic = self
             .update_download_in_flight
@@ -10991,7 +11087,7 @@ impl AppRuntime {
             return self
                 .release_update_auto_apply_events(version, UpdateAutoApplyRelease::Deferred);
         }
-        if automatic && !self.automatic_updates_enabled() {
+        if automatic && !(self.automatic_updates_enabled() && self.update_hours.is_open(now)) {
             return Vec::new();
         }
         let mut events = Vec::new();
@@ -11235,6 +11331,11 @@ impl AppRuntime {
         if contexts.is_empty() {
             return Vec::new();
         }
+        let opened = if self.update_hours.just_opened(now) {
+            self.update_hours_opened_events(now)
+        } else {
+            Vec::new()
+        };
         let (panes, worktrees) = self.capture_update_quiescence_inputs();
         let sessions_dir = self.sessions_dir.clone();
         let restoring_session_ids = self.restoring_session_ids();
@@ -11328,7 +11429,72 @@ impl AppRuntime {
             self.update_drain_scan_in_flight = false;
             tracing::warn!(%error, "failed to spawn update drain observer");
         }
-        Vec::new()
+        opened
+    }
+
+    /// The hours began: take up what waited for them. A release is announced
+    /// once, so one found outside the hours is downloaded from here, and one
+    /// that was downloaded before they ended holds new tasks again.
+    fn update_hours_opened_events(
+        &mut self,
+        now: gwt_core::timestamp::UtcTimestamp,
+    ) -> Vec<OutboundEvent> {
+        let Some(manifest) = gwt_core::update::load_pending_update_manifest() else {
+            if self.update_download_in_flight.is_none() {
+                self.start_automatic_update_download_at(now);
+            }
+            return Vec::new();
+        };
+        let current = gwt_core::update::effective_current_version();
+        if manifest.origin != gwt_core::update::PendingUpdateOrigin::Automatic
+            || manifest.auto_apply_deferred
+            || !gwt_core::update::pending_version_is_newer(&manifest.version, &current)
+        {
+            return Vec::new();
+        }
+        let refusal = Self::staged_update_refusal(&manifest.version);
+        self.update_staged_events_at(&manifest.version, refusal, now)
+    }
+
+    /// Release the hold of an automatic update whose hours ended. Agents may
+    /// start tasks again, and the update stays staged for the next hours.
+    fn update_hours_ended_events(
+        &mut self,
+        context: &ProjectContext,
+        version: &str,
+        config_token: &str,
+    ) -> Vec<OutboundEvent> {
+        let scheduled = self
+            .project_state(context)
+            .is_some_and(|state| state.update_auto_apply.is_scheduled_for(version));
+        let mut events =
+            match self.release_update_auto_apply_for_project(context, version, config_token) {
+                Ok(events) => events,
+                Err(error) => {
+                    return self.scheduler_control_error_events(
+                        Some(&context.project_root),
+                        None,
+                        error,
+                        "update-drain",
+                        None,
+                    )
+                }
+            };
+        if let Some(state) = self.project_state_mut(context) {
+            state.update_auto_apply.allow_again();
+        }
+        events.push(update_notice(
+            "info",
+            format!("Update v{version} waits until 23:00, when gwt may update again. New tasks start as usual."),
+        ));
+        if scheduled {
+            events.push(OutboundEvent::broadcast(BackendEvent::UpdateAutoApply {
+                version: version.to_string(),
+                phase: gwt::protocol::UpdateAutoApplyPhase::Cancelled,
+                grace_secs: None,
+            }));
+        }
+        events
     }
 
     pub(crate) fn update_drain_observed_events(
@@ -11468,6 +11634,9 @@ impl AppRuntime {
                         None,
                     )
                 });
+        }
+        if automatic && !self.update_hours.is_open(now) {
+            return self.update_hours_ended_events(context, &drain.version, &prefs.config_token());
         }
         let outcome = gwt::update_drain::update_quiescence(&observation.snapshot);
         let wait_reason = match &outcome {
@@ -12331,9 +12500,7 @@ impl AppRuntime {
                 message_id,
                 request_id,
             } => self.home_message_events(client_id, message_id, None, request_id),
-            FrontendEvent::LoadHomeSessions { request_id } => {
-                self.home_sessions_events(client_id, request_id)
-            }
+            FrontendEvent::LoadToday { request_id } => self.today_events(client_id, request_id),
             FrontendEvent::HomePmSend {
                 project_key,
                 text,
@@ -12474,6 +12641,9 @@ impl AppRuntime {
             FrontendEvent::SetAutoApplyUpdates { enabled } => {
                 self.set_global_auto_apply_updates_events(&client_id, enabled)
             }
+            FrontendEvent::SetUpdateHours { hours } => {
+                self.set_update_hours_events(&client_id, hours)
+            }
             FrontendEvent::OpenUpdateLog { log_path } => {
                 self.open_update_log_events(&client_id, log_path)
             }
@@ -12596,6 +12766,7 @@ impl AppRuntime {
             FrontendEvent::UpdateNotificationSettings { settings } => {
                 project_notifications::settings_events(client_id, Some(settings))
             }
+            FrontendEvent::MarkNotices { ids, action } => self.mark_notices(&ids, action),
             FrontendEvent::GetBoardAuthStatus => self.board_auth_status_events(client_id, None),
             FrontendEvent::BoardProviderSignIn { provider } => {
                 self.board_provider_sign_in_events(client_id, &provider)
@@ -12806,6 +12977,7 @@ impl AppRuntime {
                 | FrontendEvent::SchedulerProfilesSet { .. }
                 | FrontendEvent::GetSchedulerProfiles
                 | FrontendEvent::SetSchedulerMaxActiveAgents { .. }
+                | FrontendEvent::SetSchedulerDeliveryLimits { .. }
                 | FrontendEvent::ReorderSchedulerIssues { .. }
                 | FrontendEvent::SchedulerQueuePush { .. }
                 | FrontendEvent::SchedulerQueueRemove { .. }
@@ -12855,7 +13027,7 @@ impl AppRuntime {
             }
             // Issue #7639: the Home conversation belongs to the Hub connection.
             FrontendEvent::LoadHomeConversation { .. }
-            | FrontendEvent::LoadHomeSessions { .. }
+            | FrontendEvent::LoadToday { .. }
             | FrontendEvent::HomeMessageMove { .. }
             | FrontendEvent::HomeMessageCancel { .. } => Vec::new(),
             FrontendEvent::LoadDecisionCounts { request_id } => {
@@ -13783,7 +13955,7 @@ impl AppRuntime {
                 branch_name,
                 linked_issue_number,
             } if id == gwt::repository_screen::REPOSITORY_SCREEN_ID => self
-                .open_active_work_launch_wizard(
+                .open_branches_screen_launch_wizard(
                     context,
                     &client_id,
                     &branch_name,
@@ -13890,6 +14062,12 @@ impl AppRuntime {
             FrontendEvent::SetAutoApplyUpdates { enabled } => {
                 self.set_global_auto_apply_updates_events(&client_id, enabled)
             }
+            FrontendEvent::SetUpdateHours { hours } => {
+                self.set_update_hours_events(&client_id, hours)
+            }
+            FrontendEvent::SetProjectMark { mark } => {
+                self.set_project_mark_events(context, &client_id, mark.as_deref())
+            }
             FrontendEvent::GetRepositoryLabels { refresh } => {
                 self.repository_labels_events(context, &client_id, refresh)
             }
@@ -13932,6 +14110,27 @@ impl AppRuntime {
                 usage_threshold_percent,
                 request_id,
             ),
+            FrontendEvent::SetSchedulerDeliveryLimits { change } => match change.check() {
+                Ok(()) => self.enqueue_scheduler_lane_control(
+                    context,
+                    client_id,
+                    SchedulerLaneControl::DeliveryLimits(change),
+                ),
+                Err(message) => self
+                    .scheduler_project_notification(
+                        Some(&context.project_root),
+                        BackendEvent::SchedulerToast {
+                            host_notice: false,
+                            notification_transition: None,
+                            notification_transition_id: None,
+                            level: "error".to_string(),
+                            message,
+                            issue_number: None,
+                        },
+                    )
+                    .into_iter()
+                    .collect(),
+            },
             FrontendEvent::SetSchedulerMaxActiveAgents { max_active_agents } => self
                 .enqueue_scheduler_lane_control(
                     context,
@@ -13958,15 +14157,18 @@ impl AppRuntime {
                     },
                 )
             }
-            FrontendEvent::SchedulerQueuePush { issue_numbers } => self
-                .enqueue_scheduler_lane_control(
-                    context,
-                    client_id,
-                    SchedulerLaneControl::QueuePush {
-                        issue_numbers,
-                        now: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
-                    },
-                ),
+            FrontendEvent::SchedulerQueuePush {
+                issue_numbers,
+                force,
+            } => self.enqueue_scheduler_lane_control(
+                context,
+                client_id,
+                SchedulerLaneControl::QueuePush {
+                    issue_numbers,
+                    force,
+                    now: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+                },
+            ),
             FrontendEvent::SchedulerQueueRemove { issue_numbers } => self
                 .enqueue_scheduler_lane_control(
                     context,
@@ -14155,6 +14357,11 @@ impl AppRuntime {
             | FrontendEvent::SetAgentExecutionEnvironments { .. }) => {
                 self.execution_environment_events(&client_id, Some(context), event)
             }
+            FrontendEvent::AddTask {
+                request_id,
+                task,
+                queue,
+            } => self.add_task_events(client_id, context, request_id, task, queue),
             FrontendEvent::LoadFinishedWork { request_id } => {
                 self.finished_work_events(client_id, context, request_id)
             }
@@ -14255,6 +14462,7 @@ impl AppRuntime {
             FrontendEvent::UpdateNotificationSettings { settings } => {
                 project_notifications::settings_events(client_id, Some(settings))
             }
+            FrontendEvent::MarkNotices { ids, action } => self.mark_notices(&ids, action),
             FrontendEvent::GetBoardAuthStatus => self.board_auth_status_events(client_id, None),
             FrontendEvent::BoardProviderSignIn { provider } => {
                 self.board_provider_sign_in_events(client_id, &provider)
@@ -14339,6 +14547,7 @@ impl AppRuntime {
             },
         )];
         events.push(self.side_list_reply(client_id));
+        events.push(self.notice_list_reply(client_id));
         if let Some(state) = &self.pending_update {
             events.push(OutboundEvent::reply(
                 client_id,
@@ -14773,7 +14982,7 @@ impl AppRuntime {
                 })
             })
             .collect();
-        TraySnapshot::new(open, recent)
+        TraySnapshot::new(open, recent, self.waiting_decisions.now)
     }
 
     /// A reopened project has a new ProjectContext generation even when its key is unchanged.
@@ -15688,6 +15897,7 @@ impl AppRuntime {
         self.invalidate_launch_delivery_ack(window_id);
         self.pending_launch_completions.remove(window_id);
         self.window_pty_statuses.remove(window_id);
+        self.notices.forget_window(window_id);
         self.window_output_bytes.remove(window_id);
         self.pending_runtime_outputs.remove(window_id);
         self.remote_terminal_previews.remove(window_id);

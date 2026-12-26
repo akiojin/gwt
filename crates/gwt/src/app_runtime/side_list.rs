@@ -2,16 +2,21 @@
 //! (project-per-browser-tab FR-043, FR-044).
 
 use gwt::{
-    protocol::ProjectOwnerHealthState, MonitorInboxState, SideProjectView, SideTaskState,
-    SideTaskView,
+    overall_pm::home::PmState, protocol::ProjectOwnerHealthState, MonitorInboxState, SideNextView,
+    SidePmState, SideProjectView, SideTaskState, SideTaskView,
 };
 
 use super::*;
+
+/// How many tasks in line each project sends: the list of projects shows the
+/// first ones of all projects together.
+const NEXT: usize = 3;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct SideList {
     projects: Vec<SideProjectView>,
     tasks: Vec<SideTaskView>,
+    pm: Option<SidePmState>,
 }
 
 fn state_of(status: WindowProcessStatus) -> SideTaskState {
@@ -42,6 +47,7 @@ impl SideList {
             projects: self.projects.clone(),
             tasks: self.tasks.clone(),
             removed: Vec::new(),
+            pm: self.pm,
         }
     }
 
@@ -82,11 +88,81 @@ impl SideList {
                 .filter(|task| !has.contains(&task.id))
                 .map(|task| task.id.clone())
                 .collect(),
+            pm: self.pm,
         })
     }
 }
 
+/// A mark as it is saved: up to two letters, or one emoji, which can be several
+/// code points long.
+fn cleaned_mark(mark: &str) -> Result<String, &'static str> {
+    let mark = mark.trim().to_uppercase();
+    let letters = mark.chars().filter(|c| c.is_alphanumeric()).count();
+    let refused = mark.is_empty()
+        || letters > 2
+        || mark.chars().count() > 12
+        || mark.chars().any(|c| c.is_control() || c.is_whitespace());
+    if refused {
+        return Err("A mark is up to two letters, or one emoji.");
+    }
+    Ok(mark)
+}
+
 impl AppRuntime {
+    /// The marks people chose. Read once; this process is the only writer.
+    fn project_marks(&self) -> &BTreeMap<String, String> {
+        self.project_marks.get_or_init(|| {
+            gwt_config::Settings::load_from_path(&gwt_core::paths::gwt_config_path())
+                .map(|settings| settings.project_marks)
+                .unwrap_or_default()
+        })
+    }
+
+    pub(super) fn set_project_mark_events(
+        &mut self,
+        context: &ProjectContext,
+        client_id: &str,
+        mark: Option<&str>,
+    ) -> Vec<OutboundEvent> {
+        let error = self
+            .save_project_mark(context.project_key.as_str(), mark)
+            .err();
+        let saved = error.is_none();
+        let mut events = vec![OutboundEvent::reply(
+            client_id,
+            BackendEvent::ProjectMark { error },
+        )];
+        if saved {
+            events.extend(self.side_list_change());
+        }
+        events
+    }
+
+    fn save_project_mark(&mut self, key: &str, mark: Option<&str>) -> Result<(), String> {
+        let mark = mark.map(cleaned_mark).transpose()?;
+        if let Some(mark) = &mark {
+            let taken = self
+                .side_list()
+                .projects
+                .into_iter()
+                .find(|other| other.project_key != key && other.mark.as_ref() == Some(mark));
+            if let Some(other) = taken {
+                return Err(format!("{} already has this mark.", other.title));
+            }
+        }
+        let marks =
+            gwt_config::Settings::update_at_path(&gwt_core::paths::gwt_config_path(), |settings| {
+                match mark {
+                    Some(mark) => settings.project_marks.insert(key.to_string(), mark),
+                    None => settings.project_marks.remove(key),
+                };
+                Ok(settings.project_marks.clone())
+            })
+            .map_err(|error| error.to_string())?;
+        self.project_marks = marks.into();
+        Ok(())
+    }
+
     /// The change since the last one, for every page: each has a Hub connection
     /// of its own. Runs with the aggregates' paced refresh, so it adds no timer.
     pub(super) fn side_list_change(&mut self) -> Option<OutboundEvent> {
@@ -110,7 +186,19 @@ impl AppRuntime {
     }
 
     fn side_list(&self) -> SideList {
-        let mut list = SideList::default();
+        let mut list = SideList {
+            pm: self.overall_pm_now().map(|(state, window)| {
+                let limit = window.is_some_and(|window| self.window_quota_wait(&window).is_some());
+                match state {
+                    _ if limit => SidePmState::Limit,
+                    PmState::Running => SidePmState::Running,
+                    PmState::Starting => SidePmState::Starting,
+                    PmState::Stopped => SidePmState::Stopped,
+                }
+            }),
+            ..SideList::default()
+        };
+        let marks = self.project_marks();
         for tab in self.listed_tabs() {
             let Some(key) = self.project_key_for_tab(&tab.id) else {
                 continue;
@@ -191,20 +279,68 @@ impl AppRuntime {
                     window_id: None,
                 });
             }
+            let next = self.next_in_line(tab, inbox, &list.tasks[first..]);
             let tasks = &list.tasks[first..];
             list.projects.push(SideProjectView {
                 project_key: key.to_string(),
                 title: tab.title.clone(),
+                mark: marks.get(key.as_str()).cloned(),
                 running: tasks
                     .iter()
                     .filter(|task| task.state == SideTaskState::Running)
                     .count(),
-                error: pm_error || tasks.iter().any(|task| task.state == SideTaskState::Error),
+                error: tasks.iter().any(|task| task.state == SideTaskState::Error),
+                pm_error,
                 disconnected: state
                     .and_then(|state| state.project_owner_health.as_ref())
                     .is_some_and(|health| health.state == ProjectOwnerHealthState::Wedged),
+                next,
             });
         }
         list
+    }
+
+    /// The first tasks in this project's line, while it starts tasks by
+    /// itself. Reads no file: a state that is not known yet has none.
+    fn next_in_line(
+        &self,
+        tab: &ProjectTabRuntime,
+        inbox: &[gwt::SchedulerInboxItem],
+        shown: &[SideTaskView],
+    ) -> Vec<SideNextView> {
+        let starts_tasks = self.project_state_for_tab(&tab.id).is_some_and(|state| {
+            let status = state.scheduler_status_cache.borrow();
+            status.as_ref().is_some_and(|status| status.enabled)
+        });
+        // Finding the places asks the disk where the project is, so only a
+        // project with tasks in line does it.
+        let waits = |item: &&gwt::SchedulerInboxItem| {
+            item.state == MonitorInboxState::Queued
+                && !shown
+                    .iter()
+                    .any(|task| task.issue_number == Some(item.issue.number))
+        };
+        if !starts_tasks || !inbox.iter().any(|item| waits(&item)) {
+            return Vec::new();
+        }
+        let positions = self
+            .knowledge_monitor_snapshot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .queue_positions(&tab.project_root);
+        let mut next: Vec<_> = inbox
+            .iter()
+            .filter(waits)
+            .filter_map(|item| {
+                Some(SideNextView {
+                    issue_number: item.issue.number,
+                    title: item.issue.title.clone(),
+                    position: *positions.get(&item.issue.number)?,
+                })
+            })
+            .collect();
+        next.sort_by_key(|item| item.position);
+        next.truncate(NEXT);
+        next
     }
 }

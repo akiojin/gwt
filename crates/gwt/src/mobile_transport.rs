@@ -1,7 +1,7 @@
 //! Command decoding, event scoping, and outbound framing for the mobile transport.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     io::{self, Write},
     net::{IpAddr, SocketAddr},
     sync::{Arc, RwLock},
@@ -20,7 +20,7 @@ use str0m::{
 };
 use tokio::{
     net::UdpSocket,
-    sync::{mpsc, watch},
+    sync::{mpsc, watch, Semaphore},
 };
 use uuid::Uuid;
 
@@ -760,7 +760,7 @@ pub enum MobileInbound {
     SnapshotResync,
     /// Queue for the Host input path. Its sequence is consumed only by the
     /// final dispatch, which repeats every authorization check.
-    TerminalInput(Arc<MobileInputRequest>),
+    TerminalInput(MobileInputRequest),
     /// Check against the challenge this session sent last.
     AuthProof {
         challenge_id: String,
@@ -813,14 +813,14 @@ pub fn admit_command(
                     data,
                     sequence,
                 } => allows_pane(&window).then(|| {
-                    MobileInbound::TerminalInput(Arc::new(MobileInputRequest::new(
+                    MobileInbound::TerminalInput(MobileInputRequest::new(
                         connection.clone(),
                         client_id.to_owned(),
                         project.clone(),
                         sequence,
                         window,
                         data,
-                    )))
+                    ))
                 }),
             }))
         })?
@@ -835,6 +835,14 @@ const AUTHORIZATION_RECHECK: Duration = Duration::from_secs(1);
 const RESYNC_INTERVAL: Duration = Duration::from_secs(2);
 /// Shortest time between two renewal challenges: as long as one is valid.
 const RENEWAL_INTERVAL: Duration = Duration::from_secs(60);
+
+/// Key presses of one session the PC works on at once. The rest wait here, in
+/// order, so that the PC's own controls never stand behind them.
+const INPUTS_AT_ONCE: usize = 16;
+/// Longest text one session may have waiting: far more than a person pastes.
+const MAX_WAITING_INPUT_BYTES: usize = 1024 * 1024;
+/// What a waiting key press counts for besides its text.
+const INPUT_OVERHEAD_BYTES: usize = 256;
 
 /// Larger than any datagram str0m sends or accepts.
 pub(crate) const DATAGRAM_BYTES: usize = 2048;
@@ -862,6 +870,8 @@ pub enum MobileSessionEnd {
     Authorization(AuthorizationError),
     /// The UDP socket failed.
     Transport,
+    /// The phone sent more than its terminals take.
+    TooMuchInput,
 }
 
 /// A mobile client that needs its whole screen: the runtime replies with the
@@ -1385,7 +1395,11 @@ fn send_renewal(
         })
         .ok_or(MobileSessionEnd::PeerClosed)?;
     match peer.try_send_text(&frame) {
-        Ok(sent) => Ok(sent.then_some(challenge.id)),
+        Ok(true) => Ok(Some(challenge.id)),
+        Ok(false) => {
+            connection.drop_challenge(&challenge.id);
+            Ok(None)
+        }
         Err(_) => Err(MobileSessionEnd::PeerClosed),
     }
 }
@@ -1412,6 +1426,9 @@ async fn run_session(
     let mut resync = true;
     let mut resynced_at = None;
     let mut renewal: Option<(String, Instant)> = None;
+    let places = Arc::new(Semaphore::new(INPUTS_AT_ONCE));
+    let mut waiting: VecDeque<MobileInputRequest> = VecDeque::new();
+    let mut waiting_bytes = 0;
     loop {
         if *stop.borrow_and_update() {
             return MobileSessionEnd::Stopped;
@@ -1481,7 +1498,13 @@ async fn run_session(
                         &mut now,
                         &allows_pane,
                     ) {
-                        Ok(MobileInbound::TerminalInput(request)) => submit_input(request),
+                        Ok(MobileInbound::TerminalInput(request)) => {
+                            waiting_bytes += request.data().len() + INPUT_OVERHEAD_BYTES;
+                            if waiting_bytes > MAX_WAITING_INPUT_BYTES {
+                                return MobileSessionEnd::TooMuchInput;
+                            }
+                            waiting.push_back(request);
+                        }
                         Ok(MobileInbound::SnapshotResync) => resync = true,
                         Ok(MobileInbound::AuthProof {
                             challenge_id,
@@ -1512,6 +1535,12 @@ async fn run_session(
         let deadline = deadline.min(Instant::now() + AUTHORIZATION_RECHECK);
 
         tokio::select! {
+            Ok(place) = places.clone().acquire_owned(), if !waiting.is_empty() => {
+                if let Some(request) = waiting.pop_front() {
+                    waiting_bytes -= request.data().len() + INPUT_OVERHEAD_BYTES;
+                    submit_input(Arc::new(request.with_place(place)));
+                }
+            }
             changed = stop.changed() => {
                 if changed.is_err() {
                     return MobileSessionEnd::Stopped;

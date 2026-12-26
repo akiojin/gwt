@@ -298,6 +298,8 @@ area、Linux は StatusNotifierItem 対応 DE のシステムトレイ) にア�
 
 - **Open in browser**: 既定ブラウザで埋込サーバー (`http://127.0.0.1:<port>/`)
   を開きます。同じ URL は他のブラウザでも開けます。
+- **Needs you**: 開いているすべてのプロジェクトの、答え待ちの判断を開きます。件数は、
+  このメニューとトレイアイコン（macOS ではアイコンの右）に出ます。
 - **Copy URL**: 起動中の tray プロセスの URL を OS clipboard にコピーします。
 - **Projects**: 開いているプロジェクト、Recent の順に表示し、選んだプロジェクトの
   URL を開きます。実行中・エラー件数を表示し、開いているプロジェクトに
@@ -2575,10 +2577,19 @@ test で検証されます。
 
 | 組合せ | 動作 |
 | --- | --- |
-| `⌘G` | Issues サーフェスを focus |
-| `⌘L` | Logs サーフェスを focus |
-| `⌘?` | Hotkey Overlay (cheat sheet) を toggle |
-| `Esc` | 開いている Overlay / Drawer / Dropdown を閉じる |
+| `⌘1` / `⌘2` / `⌘3` / `⌘4` | ホーム、**Needs you**、**Tasks**、並べた端末 |
+| `⌘K` | 検索 |
+| `⌘,` | 設定 |
+| `⌘L` | ログ |
+| `⌘B` | 案内の並びを隠す・出す |
+| `⌘G` | ホームを開いて PM に話す |
+| `⌘O` | プロジェクトを開く |
+| `⇧⌘→` / `⇧⌘←` | 次・前の動いている Agent |
+| `⌘/` または `⌘?` | この一覧 |
+| `Esc` | 開いている窓やメニューを閉じる |
+
+Windows と Linux では `⌘` の代わりに `Ctrl` を使います。端末の中では、`Ctrl` の組み合わせは端末に
+届きます。よくある疑問の答えは **Settings → General → How to use gwt** で読めます。
 
 プロジェクトのレールには **Themes**、**Issues**、**Agent history**、**Settings**、
 **Logs**、**Index**、**Env vars** が並びます。選択した画面は固定ペインに表示します。Status Strip は

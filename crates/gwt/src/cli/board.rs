@@ -668,6 +668,7 @@ pub(super) fn auto_file_declared_block<E: CliEnv>(
         gwt_core::board_escalation::render_declared_block_body(
             &block.reason,
             block.missing_verification.as_deref(),
+            block.waits_for,
         ),
     );
 }
@@ -786,6 +787,7 @@ fn annotate_escalations(
                 "resolved": !escalation.is_open(),
                 "resolved_at": escalation.resolved_at,
                 "resolved_by_entry_id": escalation.resolved_by_entry_id,
+                "stuck": gwt_core::stuck_reason::StuckReason::from_blocked_body(&escalation.body),
             }),
             None => serde_json::json!({ "indexed": false, "resolved": null }),
         };
@@ -1586,7 +1588,7 @@ mod tests {
         s("事象: execution.reopen が immutable で拒否された\n\
            原因: Completed ECR はこの window では reopen できない\n\
            依頼: fresh launch を手配してほしい\n\
-           再開条件: #2338 に紐づいた新しい pane が起動されること")
+           再開条件: #2338 に紐づいた新しい pane が起動されること\n待ちの種類: 環境")
     }
 
     #[test]

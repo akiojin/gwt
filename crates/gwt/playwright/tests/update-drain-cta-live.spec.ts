@@ -9,6 +9,7 @@
  */
 import { test, expect } from "@playwright/test";
 import { gotoLiveGwt } from "./_helpers/live-gwt";
+import { tellNotices } from "./_helpers/notices";
 
 const BASE = process.env.GWT_PLAYWRIGHT_BASE_URL ?? "http://127.0.0.1:0/";
 
@@ -76,10 +77,8 @@ test.describe("Update drain CTA", () => {
     await inject({ kind: "update_state", state: "available", current: "9.105.0", latest: "9.106.0" });
     await inject({ kind: "update_ready", version: "9.106.0", asset_path: "staged-test-payload" });
     await inject({ kind: "update_auto_apply", version: "9.106.0", phase: "elevation_required" });
-    await inject({
-      kind: "issue_monitor_toast", level: "warn", issue_number: 0,
-      message: "Update v9.106.0: Administrator privileges required; the update stays staged. Use the update button to apply manually.",
-    });
+    await tellNotices(page, { id: "elevation", project_key: null, level: "warn",
+      message: "Update v9.106.0: Administrator privileges required; the update stays staged. Use the update button to apply manually." });
 
     const cta = page.locator("#update-cta");
     await expect(cta).toHaveAttribute("data-status", "ready");

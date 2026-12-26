@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { createSideList } from "../side-list.js";
+import { cleanMark, createSideList } from "../side-list.js";
 
 const A = "aaaaaaaaaaaaaaaa", B = "bbbbbbbbbbbbbbbb";
 const project = (project_key, title, more = {}) => ({ project_key, title, running: 0, error: false, disconnected: false, ...more });
@@ -20,7 +20,7 @@ test("the first list replaces everything, and a change touches only its own rows
 
   side.receive(whole([project(A, "gwt", { running: 1 }), project(B, "bt")], [task(`${A}:1`, "running", { issue_number: 1, title: "First" }), task("w", "idle")]));
   const [first, second] = side.store.read().projects;
-  assert.deepEqual([first.name, first.initial, first.mark, first.note, first.current], ["gwt", "G", "running", "1 task running", true]);
+  assert.deepEqual([first.name, first.icon, first.mark, first.note, first.current], ["gwt", "G", "running", "1 task running", true]);
   assert.equal(first.url, `/p/${A}?view=chat`, "choosing a project opens the chat with its PM");
   assert.equal(second.mark, "", "a quiet project has no mark");
 
@@ -38,6 +38,24 @@ test("tasks are ordered by who waits, and the rest is folded", () => {
   assert.deepEqual(ids(tasks), ["waiting", "error", "run-8", "run-7", "run-6", "run-5", "run-4", "run-3"]);
   assert.deepEqual(ids(more), ["run-2", "run-1", "run-0", "stopped", "idle"]);
   assert.deepEqual(tasks.slice(0, 3).map(row => row.stateLabel), ["Needs you", "Error", "Running"]);
+});
+
+test("the next tasks of all projects are the first in line, but not of one that cannot be reached", () => {
+  const side = createSideList();
+  const next = (issue_number, position) => ({ issue_number, title: `Task ${issue_number}`, position });
+  side.receive(whole([project(A, "gwt", { next: [next(4, 2), next(5, 3)] }), project(B, "bt", { next: [next(9, 1), next(8, 4)] })], []));
+  assert.deepEqual(side.store.read().next.map(row => [row.title, row.project, row.position, row.url]), [
+    ["#9 Task 9", "bt", 1, `/p/${B}?issue=9`], ["#4 Task 4", "gwt", 2, `/p/${A}?issue=4`], ["#5 Task 5", "gwt", 3, `/p/${A}?issue=5`],
+  ]);
+  side.receive(change([project(B, "bt", { disconnected: true, next: [next(9, 1)] })], []));
+  assert.deepEqual(side.store.read().next.map(row => row.issue), [4, 5]);
+});
+
+test("a project whose PM failed says so before a task's error", () => {
+  const side = createSideList();
+  side.receive(whole([project(A, "gwt", { pm_error: true, error: true }), project(B, "bt", { error: true })], []));
+  assert.deepEqual(side.store.read().projects.map(row => [row.mark, row.note]),
+    [["error", "The PM stopped with an error"], ["error", "A task has an error"]]);
 });
 
 test("a task's row names it and its address opens it", () => {
@@ -58,4 +76,30 @@ test("a project shows its waiting decisions, but not an unknown count or one it 
   assert.equal(side.store.read().projects[1].note, "Not connected");
   side.setWaiting({ [A]: null });
   assert.equal(side.store.read().projects[0].needs, 0, "unknown is not a number");
+});
+
+// project-per-browser-tab FR-045.
+test("a project's mark is its first letter until another project shares it", () => {
+  const icons = (...projects) => {
+    const side = createSideList();
+    side.receive(whole(projects.map(([title, mark], index) => project(String(index).repeat(16), title, mark && { mark })), []));
+    return side.store.read().projects.map(row => row.icon);
+  };
+  assert.deepEqual(icons(["gwt"], ["bt"]), ["G", "B"]);
+  assert.deepEqual(icons(["game-server"], ["gwt"], ["gameTools"], ["bt"]), ["GS", "GW", "GT", "B"]);
+  assert.deepEqual(icons(["app"], ["api"], ["application"], ["apple"]), ["AP", "A2", "A3", "A4"]);
+  assert.deepEqual(icons(["設計"], ["設備"]), ["設計", "設備"]);
+  assert.deepEqual(icons(["gwt", "BT"], ["bt"], ["blog", "📚"]), ["BT", "B2", "📚"], "a chosen mark stays and the others make way");
+});
+
+test("a mark that is typed is cut to two letters or one emoji", () => {
+  assert.deepEqual(["", "  ", "a", "gwt", " g w ", "🗓️🎮", "a🎮", "👩‍💻x"].map(cleanMark), ["", "", "A", "GW", "GW", "🗓️", "A🎮", "👩‍💻"]);
+});
+
+test("the mark of a project stands beside its tasks, and says whether a person chose it", () => {
+  const side = createSideList();
+  side.receive(whole([project(A, "gwt", { mark: "GX" }), project(B, "bt")], [task("t", "running")]));
+  const { projects, tasks } = side.store.read();
+  assert.deepEqual(projects.map(row => [row.icon, row.wideIcon, row.ownIcon]), [["GX", true, true], ["B", false, false]]);
+  assert.deepEqual([tasks[0].icon, tasks[0].wideIcon], ["GX", true]);
 });

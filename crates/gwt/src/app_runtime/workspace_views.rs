@@ -2882,6 +2882,21 @@ fn active_work_agent_priority_rank(agent: &gwt::ActiveWorkAgentView) -> u8 {
     }
 }
 
+/// What a blocked agent said it waits for. Its focus is the body of its last
+/// post, so any later kind of post no longer tells.
+fn blocked_agent_stuck_reason(
+    agent: &gwt_core::workspace_projection::WorkspaceAgentSummary,
+) -> Option<gwt_core::stuck_reason::StuckReason> {
+    use gwt_core::{coordination::BoardEntryKind, workspace_projection::WorkspaceStatusCategory};
+    (agent.status_category == WorkspaceStatusCategory::Blocked
+        && agent.last_board_entry_kind == Some(BoardEntryKind::Blocked))
+    .then(|| {
+        gwt_core::stuck_reason::StuckReason::from_blocked_body(
+            agent.current_focus.as_deref().unwrap_or_default(),
+        )
+    })
+}
+
 fn active_work_agent_view_from_summary(
     agent: &gwt_core::workspace_projection::WorkspaceAgentSummary,
 ) -> gwt::ActiveWorkAgentView {
@@ -2890,6 +2905,7 @@ fn active_work_agent_view_from_summary(
         gwt_core::workspace_projection::WorkspaceAgentAffiliationStatus::Assigned => "assigned",
     };
     gwt::ActiveWorkAgentView {
+        stuck: blocked_agent_stuck_reason(agent),
         session_id: agent.session_id.clone(),
         window_id: agent.window_id.clone(),
         agent_id: agent.agent_id.clone(),
@@ -3692,6 +3708,7 @@ fn paused_work_agent_view_from_history(
     agent: &gwt::WorkspaceHistoryAgentView,
 ) -> gwt::ActiveWorkAgentView {
     gwt::ActiveWorkAgentView {
+        stuck: None,
         session_id: agent.session_id.clone(),
         window_id: None,
         agent_id: agent.agent_id.clone().unwrap_or_default(),
@@ -4098,6 +4115,7 @@ fn bounded_active_work_agent_snapshot(
     cached: &gwt::ActiveWorkAgentView,
 ) -> gwt::ActiveWorkAgentView {
     gwt::ActiveWorkAgentView {
+        stuck: cached.stuck.clone(),
         session_id: cached.session_id.clone(),
         window_id: cached.window_id.clone(),
         agent_id: cached.agent_id.clone(),
@@ -8071,6 +8089,23 @@ mod bounded_cache_merge_tests {
         let places = roster.members.iter().filter(|member| member.place);
         assert_eq!((roster.enabled_count(), places.count()), (3, 2));
         assert_eq!(read().members.len(), 1);
+        // Fewer: the ones that never held work go, the registered one stays.
+        gwt::agent_names::ensure_places(20).unwrap();
+        let before = std::fs::read(&machine).unwrap();
+        gwt::agent_names::ensure_places(2).unwrap();
+        let roster = gwt::agent_names::read_project_roster(&root, &sessions).unwrap();
+        let places = roster.members.iter().filter(|member| member.place);
+        assert_eq!((roster.enabled_count(), places.count()), (2, 1));
+        assert_eq!(roster.members[0].name, "Updated member");
+        // The file from before puts every place back.
+        std::fs::write(&machine, before).unwrap();
+        let roster = gwt::agent_names::read_project_roster(&root, &sessions).unwrap();
+        assert_eq!(roster.enabled_count(), 20);
+        gwt::agent_names::ensure_places(1).unwrap();
+        gwt::agent_names::ensure_places(1).unwrap();
+        let roster = gwt::agent_names::read_project_roster(&root, &sessions).unwrap();
+        assert_eq!(roster.enabled_count(), 1);
+        assert_eq!(roster.members[0].name, "Updated member");
     }
 
     #[test]

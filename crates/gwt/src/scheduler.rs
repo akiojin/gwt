@@ -90,12 +90,16 @@ pub(crate) mod closed_history;
 mod retention;
 use closed_history::HistoryIndex;
 pub use closed_history::SharedHistory;
+mod delivery_limits;
+pub mod queue_places;
 mod start_wait;
+mod stuck;
 mod tiers;
 pub use bundle::{
     append_scheduler_delivery_notes, scheduler_launch_delivery_notes,
     scheduler_pending_launch_bundle, SchedulerLaunchDeliveryNotes,
 };
+pub use delivery_limits::{DeliveryLimits, DeliveryLimitsChange, DeliveryLimitsView};
 mod start_gate;
 pub use start_gate::{
     ask_about_outside_issue, hold_until_first_order, propose_first_order, read_start_gate,
@@ -112,6 +116,7 @@ pub use work_settings::{
 mod environments;
 mod project_crew;
 mod quota;
+pub(crate) use environments::EnvironmentLookups;
 pub use environments::{
     normalize_project_execution_environments, ProjectEnvironmentChoice, ProjectExecutionEnvironment,
 };
@@ -299,6 +304,23 @@ pub struct AutonomousTuning {
     /// Elapsing never kills an agent; the drain keeps waiting.
     #[serde(default = "default_update_drain_notify_after_secs")]
     pub update_drain_notify_after_secs: u64,
+    /// agent-seat-and-conversation FR-006: how full a conversation is, in
+    /// percent, when its agent writes down what the next one has to know. A
+    /// first value; measure before changing it. Above 100 it is never asked.
+    #[serde(default = "default_conversation_notes_pct")]
+    pub conversation_notes_pct: u8,
+    /// How full it is when the work goes on in a new conversation, once the
+    /// agent ends its turn. Above 100 it never does.
+    #[serde(default = "default_conversation_renewal_pct")]
+    pub conversation_renewal_pct: u8,
+}
+
+fn default_conversation_notes_pct() -> u8 {
+    70
+}
+
+fn default_conversation_renewal_pct() -> u8 {
+    85
 }
 
 fn default_update_drain_notify_after_secs() -> u64 {
@@ -317,6 +339,8 @@ impl Default for AutonomousTuning {
             retry_backoff_cap_secs: 1800,
             review_model: None,
             update_drain_notify_after_secs: default_update_drain_notify_after_secs(),
+            conversation_notes_pct: default_conversation_notes_pct(),
+            conversation_renewal_pct: default_conversation_renewal_pct(),
         }
     }
 }
@@ -1739,13 +1763,22 @@ fn dedupe_launch_profile_pool(pool: Vec<SchedulerLaunchProfile>) -> Vec<Schedule
         .collect()
 }
 
-/// What the rows of one read-only pass share, each read at most once.
+/// What the rows of one read-only pass share, each read at most once. The
+/// state must not change while one of these lives.
 #[derive(Default)]
 pub(crate) struct SharedPrefs {
     /// [`SchedulerState::prefs`].
     prefs: std::cell::OnceCell<SchedulerPrefs>,
     /// When GitHub answers this machine again, while it refuses.
     github_refused_until: std::cell::OnceCell<Option<gwt_core::timestamp::UtcTimestamp>>,
+    /// Why each Issue cannot start by the schedule. The planner asks for every
+    /// queued Issue, and so does each row that explains itself (Issue #8121).
+    exclusions: std::cell::RefCell<BTreeMap<u64, Option<String>>>,
+    /// The launch candidates of each Issue.
+    launch_profiles: std::cell::RefCell<BTreeMap<u64, std::rc::Rc<Vec<SchedulerLaunchProfile>>>>,
+    environments: EnvironmentLookups,
+    /// Whether the slots leave no room for another claim.
+    no_room_for_claims: std::cell::OnceCell<bool>,
 }
 
 impl SharedPrefs {
@@ -1758,6 +1791,8 @@ impl SharedPrefs {
 thread_local! {
     /// How many times this thread built [`SchedulerState::prefs`].
     static PREFS_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many times this thread worked out why the schedule holds an Issue.
+    static SCHEDULE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// How many times this thread cleared what is current about one closed or
     /// completed Issue. Each one reads the whole queue and inbox.
     static HISTORY_CLEARS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -1841,7 +1876,16 @@ impl SchedulerPrefs {
         &self,
         issue_number: u64,
     ) -> Vec<SchedulerLaunchProfile> {
-        self.registered_launch_profiles_with_tool_filter(issue_number, |_| true)
+        self.registered_launch_profiles_in(&EnvironmentLookups::default(), issue_number)
+    }
+
+    /// The same inside a pass that asks for many Issues.
+    fn registered_launch_profiles_in(
+        &self,
+        lookups: &EnvironmentLookups,
+        issue_number: u64,
+    ) -> Vec<SchedulerLaunchProfile> {
+        self.registered_launch_profiles(lookups, issue_number, None::<fn(&str) -> bool>)
     }
 
     pub fn registered_launch_profiles_with_tool_filter(
@@ -1849,16 +1893,25 @@ impl SchedulerPrefs {
         issue_number: u64,
         usable: impl Fn(&str) -> bool,
     ) -> Vec<SchedulerLaunchProfile> {
+        self.registered_launch_profiles(&EnvironmentLookups::default(), issue_number, Some(usable))
+    }
+
+    fn registered_launch_profiles(
+        &self,
+        lookups: &EnvironmentLookups,
+        issue_number: u64,
+        usable: Option<impl Fn(&str) -> bool>,
+    ) -> Vec<SchedulerLaunchProfile> {
         let pool = self.launch_profile_pool();
         let host = crate::process::current_hostname();
         let saved = self.saved_switch_resume(issue_number);
         // Saved work resumes its own conversation on the tool it ran on.
-        let store = crate::execution_environments::load();
+        let store = lookups.store();
         let work = saved
             .is_none()
-            .then(|| self.work_to_start(store.as_ref().ok(), issue_number, None));
+            .then(|| lookups.work_to_start(self, issue_number));
         let allowed = |tool: &str| {
-            usable(tool)
+            usable.as_ref().is_none_or(|usable| usable(tool))
                 && saved.is_none_or(|intent| intent.source_agent_id.as_deref() == Some(tool))
         };
         let delivery_member = self
@@ -1876,36 +1929,35 @@ impl SchedulerPrefs {
             .or(delivery_member)
             .or_else(|| reservation.map(|entry| entry.agent_member_id.as_str()));
         if let Some(roster) = &self.agent_roster {
-            let Ok(store) = store else {
+            let Some(store) = store else {
                 return Vec::new();
             };
-            let project_order = self.environment_tools().is_some();
+            let project_order = self.environment_tools_in(Some(store)).is_some();
             if project_order {
-                return roster
-                    .members
-                    .iter()
-                    .filter(|member| {
-                        self.registered_member_can_take(member, scheduled, issue_number)
-                    })
-                    .filter_map(|member| {
-                        self.member_candidate_with_store(
-                            &store,
-                            &pool,
-                            member,
-                            work.clone(),
-                            &allowed,
-                        )
-                    })
-                    .collect();
+                let members = roster.members.iter().filter(|member| {
+                    self.registered_member_can_take(member, scheduled, issue_number)
+                });
+                let environment_tool = |fast| match (&work, &usable) {
+                    (Some(work), None) => lookups.environment_tool(self, store, work, fast),
+                    _ => self.agent_environment_tool(store, work.clone(), fast, &allowed),
+                };
+                return self.member_candidates_with_store(
+                    store,
+                    &pool,
+                    members,
+                    work.clone(),
+                    environment_tool,
+                );
             }
         }
+        let level_is_missing = environments::levels_missing(work);
         if let Some(intent) = saved {
             return self
                 .agent_roster
                 .iter()
                 .flat_map(|roster| &roster.members)
                 .filter(|member| self.registered_member_can_take(member, scheduled, issue_number))
-                .filter_map(|member| self.legacy_member_candidate(&pool, member, work.clone()))
+                .filter_map(|member| self.legacy_member_candidate(&pool, member, &level_is_missing))
                 .filter(|profile| {
                     intent.source_agent_id.as_deref() == Some(profile.agent_id.as_str())
                         && allowed(&profile.agent_id)
@@ -1926,7 +1978,7 @@ impl SchedulerPrefs {
             .iter()
             .flat_map(|roster| &roster.members)
             .filter(|member| self.registered_member_can_take(member, scheduled, issue_number))
-            .filter_map(|member| self.legacy_member_candidate(&pool, member, work.clone()))
+            .filter_map(|member| self.legacy_member_candidate(&pool, member, &level_is_missing))
             .filter(|profile| {
                 scheduled.is_some()
                     || queued
@@ -3735,6 +3787,10 @@ pub struct SchedulerInboxItem {
     pub start_waits: Vec<IssueStartWait>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dependency: Option<SchedulerDependencyStatus>,
+    /// What a stuck task waits for: its kind and its reason
+    /// (work-item-model-unification FR-015). Projected, never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stuck: Option<gwt_core::stuck_reason::StuckReason>,
 }
 
 /// SPEC-3431 FR-033: the exact identity a PM-requested stop must match.
@@ -4654,8 +4710,15 @@ pub struct SchedulerStatusView {
     pub terminal_queue: Vec<SchedulerTerminalQueueEntry>,
     #[serde(default)]
     pub unqueued_open_count: usize,
+    /// FR-166: the Issues other machines have in their queues.
     #[serde(default)]
     pub other_terminal_queue_count: usize,
+    /// How long a merge may take and how often gwt corrects a pull request.
+    /// Missing on older publishers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_limits: Option<DeliveryLimitsView>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub queued_elsewhere: Vec<queue_places::QueuedElsewhere>,
     pub active_count: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drain: Option<ProjectDrain>,
@@ -5774,6 +5837,10 @@ pub fn provider_unauthenticated_message(agent_id: &str) -> String {
 /// would dwarf the rest of the snapshot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SchedulerInboxSummary {
+    /// What a stuck task waits for: its kind and its reason
+    /// (work-item-model-unification FR-015). Projected, never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stuck: Option<gwt_core::stuck_reason::StuckReason>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dependency: Option<SchedulerDependencyStatus>,
     pub issue_number: u64,
@@ -6077,6 +6144,9 @@ pub struct SchedulerState {
     /// Machine observations are refreshed separately and never stored in prefs.
     #[serde(skip)]
     agent_capacity: AgentCapacity,
+    /// Issues other machines have, as the last scan knew it.
+    #[serde(skip)]
+    queued_elsewhere: Vec<queue_places::QueuedElsewhere>,
     /// Live worktree Sessions (including uncertain inventory); never persisted.
     #[serde(skip)]
     process_held_issues: BTreeSet<u64>,
@@ -7032,6 +7102,8 @@ pub enum DeliveringExit {
     ClosedUnmerged,
     /// GitHub will not merge the PR as it stands (conflicting / behind).
     Unmergeable(&'static str),
+    /// A reviewer asked for changes on GitHub.
+    ChangesRequested,
     /// The PR stayed unmerged past `merge_watch_timeout_secs`.
     MergeWatchTimeout,
 }
@@ -7043,7 +7115,9 @@ impl DeliveringExit {
         if readback.closed_unmerged() {
             return Some(Self::ClosedUnmerged);
         }
-        crate::scheduler_gate::unmergeable_reason(readback.mergeability).map(Self::Unmergeable)
+        crate::scheduler_gate::unmergeable_reason(readback.mergeability)
+            .map(Self::Unmergeable)
+            .or_else(|| readback.changes_requested.then_some(Self::ChangesRequested))
     }
 
     /// The exit for one Delivering scan of an unmerged PR. A known cause from
@@ -9794,6 +9868,7 @@ impl SchedulerState {
             max_active_agents_mode: SchedulerMaxActiveMode::Manual,
             max_active_last_change: None,
             agent_capacity: AgentCapacity::default(),
+            queued_elsewhere: Vec::new(),
             gui_connected: false,
             gui_window_open: false,
             inbox: Vec::new(),
@@ -10288,6 +10363,27 @@ impl SchedulerState {
     /// clones every ledger, so rows of the same pass share the first one.
     fn shared_prefs<'a>(&self, shared: &'a SharedPrefs) -> &'a SchedulerPrefs {
         shared.prefs.get_or_init(|| self.prefs())
+    }
+
+    /// [`SchedulerPrefs::registered_launch_profiles_for_issue`], once per
+    /// Issue and pass.
+    fn shared_launch_profiles(
+        &self,
+        shared: &SharedPrefs,
+        issue_number: u64,
+    ) -> std::rc::Rc<Vec<SchedulerLaunchProfile>> {
+        if let Some(profiles) = shared.launch_profiles.borrow().get(&issue_number) {
+            return std::rc::Rc::clone(profiles);
+        }
+        let profiles = std::rc::Rc::new(
+            self.shared_prefs(shared)
+                .registered_launch_profiles_in(&shared.environments, issue_number),
+        );
+        shared
+            .launch_profiles
+            .borrow_mut()
+            .insert(issue_number, std::rc::Rc::clone(&profiles));
+        profiles
     }
 
     /// Finalize a numerical cap change inside its existing prefs transaction.
@@ -11642,9 +11738,7 @@ impl SchedulerState {
             }
         }
         if !self.launch_profiles.is_empty() {
-            let pool = self
-                .shared_prefs(prefs)
-                .registered_launch_profiles_for_issue(issue_number);
+            let pool = self.shared_launch_profiles(prefs, issue_number);
             if select_launch_profile(&pool, &self.provider_quota_holds, None, now)
                 .selected
                 .is_none()
@@ -12218,6 +12312,27 @@ impl SchedulerState {
     pub fn clear_gate_hold(&mut self, issue_number: u64) {
         if let Some(record) = self.autonomous_records.get_mut(&issue_number) {
             record.gate_hold = None;
+        }
+    }
+
+    /// pr-management FR-006: while GitHub has not said whether a delivered PR
+    /// can merge, the record says so instead of passing for ready. It is
+    /// GitHub's to finish: no notice, no count towards a human.
+    pub fn note_merge_check(
+        &mut self,
+        issue_number: u64,
+        mergeability: gwt_git::pr_status::PrMergeability,
+        now: &str,
+    ) {
+        let record = self.autonomous_record_mut(issue_number);
+        if mergeability != gwt_git::pr_status::PrMergeability::Unknown {
+            record.gate_hold = None;
+        } else if record.gate_hold.is_none() {
+            record.gate_hold = Some(AutonomousGateHold {
+                reason: "checking: GitHub has not said whether the PR can merge".to_string(),
+                since: now.to_string(),
+                scans: 0,
+            });
         }
     }
 
@@ -13203,8 +13318,8 @@ impl SchedulerState {
             .and_then(|policy| Some((policy, policy.worker_count?)))
         {
             let mut left = count.saturating_sub(working_elsewhere);
-            if policy.lowers_when_busy() && capacity.measurement_complete && capacity.is_fresh() {
-                left = left.min(capacity.recommended_worker_limit);
+            if policy.lowers_when_busy() {
+                left = left.min(capacity.measured_worker_limit().unwrap_or(left));
             }
             if self.places_for_others > 0 {
                 // What works already keeps its place.
@@ -14557,6 +14672,7 @@ impl SchedulerState {
         }
         self.queue.retain(|queued| *queued != issue.number);
         self.upsert_inbox(SchedulerInboxItem {
+            stuck: None,
             start_waits: Vec::new(),
             dependency: None,
             launch_plan: Some(scheduler_launch_plan(&issue)),
@@ -16878,6 +16994,7 @@ impl SchedulerState {
                     .error_message
                     .or_else(|| self.pending_session_start_diagnosis_at(item.issue.number, now));
                 item.start_waits = self.start_waits_in(&prefs, item.issue.number, now);
+                item.stuck = item.stuck_reason();
                 item
             })
             .collect()
@@ -17530,8 +17647,10 @@ impl SchedulerState {
             .terminal_queues
             .iter()
             .filter(|(terminal, _)| *terminal != &host)
-            .map(|(_, queue)| queue.entries.len())
-            .sum();
+            .flat_map(|(_, queue)| queue.entries.iter().map(|entry| entry.number))
+            .chain(self.queued_elsewhere.iter().map(|held| held.issue_number))
+            .collect::<BTreeSet<_>>()
+            .len();
         SchedulerStatusView {
             verification_capacity: None,
             agent_roster_capacity: self
@@ -17574,6 +17693,8 @@ impl SchedulerState {
             terminal_queue: self.urgent_queue_projection(&host).entries,
             unqueued_open_count,
             other_terminal_queue_count,
+            delivery_limits: Some(self.delivery_limits()),
+            queued_elsewhere: self.queued_elsewhere.clone(),
             active_count: self.active_count(),
             drain: self.project_drain(),
             task_stops: self.task_stop_views(),
@@ -17950,6 +18071,7 @@ impl SchedulerState {
                     let (recoverable_merged, completion_reason) = self.completion_anomaly(item);
                     let runtime = self.runtime_consistency_at(item.issue.number, now);
                     SchedulerInboxSummary {
+                        stuck: item.stuck_reason(),
                         start_waits: self.start_wait_summaries(&prefs, item.issue.number, now),
                         dependency: item.dependency.clone(),
                         issue_number: item.issue.number,
@@ -18333,12 +18455,15 @@ impl SchedulerState {
     /// `NeedsHuman` is on a human's desk rather than the fleet's. Counting
     /// either would raise a blackout for a fleet that is behaving correctly.
     fn runnable_backlog_len(&self, now: &str) -> usize {
+        let prefs = SharedPrefs::new();
         let queued = self
             .queue
             .iter()
             .filter(|issue_number| !self.open_pr_launch_held(**issue_number))
             .filter(|issue_number| self.scan_dependency_exclusion(**issue_number).is_none())
-            .filter(|issue_number| self.retry_ready_for_saved_profile(**issue_number, now))
+            .filter(|issue_number| {
+                self.retry_ready_for_saved_profile_in(&prefs, **issue_number, now)
+            })
             .filter(|issue_number| self.assignment_wait(**issue_number).is_none())
             .count();
         let held = self
@@ -20362,9 +20487,10 @@ impl SchedulerState {
         // any new agent output. Leave unrelated PM requests intact.
         if let Some(record) = self.autonomous_records.get_mut(&issue_number) {
             if record.pr_number == Some(pr_number)
-                && record.steering.as_ref().is_some_and(|request| {
-                    request.reason == crate::scheduler_gate::FAILED_CHECK_STEERING
-                })
+                && record
+                    .steering
+                    .as_ref()
+                    .is_some_and(|request| crate::scheduler_gate::is_gate_steering(&request.reason))
             {
                 record.steering = None;
             }
@@ -21684,13 +21810,15 @@ impl SchedulerState {
     }
 
     /// Issue #4726 AC-2..AC-4: take a `Delivering` record off the merge-watch.
-    /// Every exit releases the launch slot:
+    /// Every exit but a reviewer's releases the launch slot:
     ///
     /// - closed unmerged ⇒ `NeedsHuman` — a person stopped the work, and a
     ///   relaunch would silently undo that;
     /// - conflicting / behind ⇒ disarm the auto-merge and requeue a bounded
     ///   attempt that updates the branch (the disarm keeps the armed merge
     ///   from landing whatever the relaunched agent pushes before re-review);
+    /// - returned by a reviewer ⇒ disarm, and back to `Reviewing`, whose gate
+    ///   stays closed and asks the PM until the reviewer agrees;
     /// - merge-watch timeout ⇒ the same disarm + requeue, plus a steering
     ///   request so the PM sees that a delivery stalled for an unknown reason.
     pub fn exit_delivering(
@@ -21714,6 +21842,7 @@ impl SchedulerState {
             DeliveringExit::Unmergeable(reason) => {
                 format!("PR #{pr_number}: {reason}; auto-merge disarmed, relaunching to update the branch")
             }
+            DeliveringExit::ChangesRequested => String::new(),
             DeliveringExit::MergeWatchTimeout => format!(
                 "merge-watch timeout: PR #{pr_number} stayed unmerged past merge_watch_timeout_secs ({}s); auto-merge disarmed, relaunching",
                 self.autonomous_tuning.merge_watch_timeout_secs
@@ -21726,6 +21855,12 @@ impl SchedulerState {
             issue_number,
             pr_number,
         );
+        if exit == DeliveringExit::ChangesRequested {
+            // The PR and its review stand; only the merge waits. The slot is
+            // the reviewing one, as for every PR the gate holds.
+            self.set_autonomous_phase(issue_number, AutonomousPhase::Reviewing);
+            return;
+        }
         self.record_classified_autonomous_failure(
             issue_number,
             reason.clone(),
@@ -21766,7 +21901,7 @@ impl SchedulerState {
         ci_rollup_json: &str,
         current_head_sha: &str,
         current_issue_body: &str,
-        mergeability: gwt_git::pr_status::PrMergeability,
+        merge: &gwt_git::pr_status::PrMergeReadback,
     ) -> Option<crate::scheduler_gate::AutonomousGateInputs> {
         use crate::scheduler_gate::{classify_acceptance_criteria, classify_ci_rollup};
         use crate::scheduler_review::ReviewGateOutcome;
@@ -21800,7 +21935,8 @@ impl SchedulerState {
             acceptance_unchanged,
             reviewed_sha,
             head_sha: current_head_sha.to_string(),
-            mergeability,
+            mergeability: merge.mergeability,
+            changes_requested: merge.changes_requested,
         })
     }
 
@@ -21828,6 +21964,7 @@ impl SchedulerState {
             MonitorInboxState::Queued
         };
         let item = SchedulerInboxItem {
+            stuck: None,
             start_waits: Vec::new(),
             dependency: None,
             launch_plan: Some(scheduler_launch_plan(&issue)),
@@ -22118,6 +22255,7 @@ impl SchedulerState {
                     .and_then(|item| item.exclusion_reason.clone())
             });
         let item = SchedulerInboxItem {
+            stuck: None,
             start_waits: Vec::new(),
             dependency: None,
             launch_plan: Some(scheduler_launch_plan(&issue)),
@@ -22377,6 +22515,7 @@ impl SchedulerState {
             None => format!("blocked by claim owned by {owner} until {expires_at}"),
         });
         self.upsert_inbox(SchedulerInboxItem {
+            stuck: None,
             start_waits: Vec::new(),
             dependency: None,
             launch_plan: Some(scheduler_launch_plan(&issue)),
@@ -23170,10 +23309,29 @@ impl SchedulerState {
     /// SPEC #3590 AC-3: pending claims the Project policy withholds. The
     /// effect executor never submits them, so they are not live launches.
     fn policy_withheld_claim_count(&self) -> usize {
-        self.pending_claim_issue_numbers()
-            .into_iter()
-            .filter(|issue_number| self.claim_project_policy_hold(*issue_number).is_some())
-            .count()
+        // Every claim is checked against the policy of one repository.
+        gwt_core::repo_hash::with_repo_identity_memo(|_| {
+            if self.no_claim_is_withheld() {
+                return 0;
+            }
+            self.pending_claim_issue_numbers()
+                .into_iter()
+                .filter(|issue_number| self.claim_project_policy_hold(*issue_number).is_some())
+                .count()
+        })
+    }
+
+    /// Issue #8121: whether one look at the Project answers for every pending
+    /// claim. An open Project admits them all; otherwise each claim is asked
+    /// by its own lineage.
+    pub(crate) fn no_claim_is_withheld(&self) -> bool {
+        let Some(root) = self.wait_project_root.as_deref() else {
+            return true;
+        };
+        !self.pending_effects.iter().any(|effect| {
+            effect.state == SchedulerEffectState::Prepared
+                && matches!(effect.payload, SchedulerEffectPayload::AcquireClaim { .. })
+        }) || crate::project_execution_policy::actual_open(root) == Ok(true)
     }
 
     /// Pending claims that reserve a `max_active` slot: every pending claim
@@ -23379,18 +23537,22 @@ impl SchedulerState {
         self.claim_candidate_refresh_plan_in(&SharedPrefs::new(), active_cap)
     }
 
+    fn slots_left_for_claims(&self, active_cap: usize) -> usize {
+        let max_active = self.effective_max_active_agents().min(active_cap);
+        if !self.config.enabled || max_active == 0 {
+            return 0;
+        }
+        max_active
+            .saturating_sub(self.occupied_slot_count())
+            .saturating_sub(self.slot_reserving_claim_count())
+    }
+
     fn claim_candidate_refresh_plan_in(
         &self,
         prefs: &SharedPrefs,
         active_cap: usize,
     ) -> (usize, Vec<u64>) {
-        let max_active = self.effective_max_active_agents().min(active_cap);
-        if !self.config.enabled || max_active == 0 {
-            return (0, Vec::new());
-        }
-        let available = max_active
-            .saturating_sub(self.occupied_slot_count())
-            .saturating_sub(self.slot_reserving_claim_count());
+        let available = self.slots_left_for_claims(active_cap);
         if available == 0 {
             return (0, Vec::new());
         }
@@ -31866,12 +32028,25 @@ mod tests {
                     ..busy.clone()
                 },
                 AgentCapacity::default(),
+                // One part is not known; the processors leave room for one
+                // worker beside the Project Manager.
+                AgentCapacity {
+                    measurement_complete: false,
+                    recommended_worker_limit: 0,
+                    constraints: vec![crate::agent_capacity::CapacityConstraint {
+                        resource: "cpu".into(),
+                        capacity: Some(2),
+                        binding: true,
+                        reason: String::new(),
+                    }],
+                    ..busy.clone()
+                },
                 busy,
             ]
             .map(|capacity| project_a.effective_max_active_agents_under(&capacity))
         };
-        assert_eq!(numbered(true), [0, 3, 2, 3, 1]);
-        assert_eq!(numbered(false), [0, 3, 2, 3, 3]);
+        assert_eq!(numbered(true), [0, 3, 2, 3, 1, 1]);
+        assert_eq!(numbered(false), [0, 3, 2, 3, 3, 3]);
     }
 
     #[test]
@@ -33114,6 +33289,10 @@ mod tests {
                 needs_human_count: Some(0),
                 released: Vec::new(),
                 inbox: vec![SchedulerInboxSummary {
+                    stuck: Some(gwt_core::stuck_reason::StuckReason::new(
+                        gwt_core::stuck_reason::StuckKind::Conflict,
+                        "Another gwt works on this task: other-agent.",
+                    )),
                     start_waits: [
                         (
                             IssueStartWaitCode::ClaimedElsewhere,
@@ -39207,6 +39386,54 @@ mod tests {
         );
     }
 
+    /// Issue #8121: with nothing else in the way, each queued row asked the
+    /// planner about the whole queue just to learn that a slot is free, so
+    /// every publication cost the square of the queue.
+    #[test]
+    fn a_publication_asks_the_schedule_once_for_each_queued_row() {
+        let now = "2026-11-14T04:00:00Z";
+        let numbers: Vec<u64> = (41..61).collect();
+        let mut monitor = test_monitor_with_prefs(
+            SchedulerConfig {
+                enabled: true,
+                max_active: 8,
+                ..SchedulerConfig::default()
+            },
+            SchedulerPrefs {
+                enabled: true,
+                max_active_agents: 8,
+                max_active_agents_mode: SchedulerMaxActiveMode::Manual,
+                launch_profile: Some(test_launch_profile("codex")),
+                ..SchedulerPrefs::default()
+            },
+        );
+        monitor.set_gui_connected(true);
+        let issues = numbers.iter().copied().map(issue).collect::<Vec<_>>();
+        scan_queued_candidates(&mut monitor, &issues, now);
+        monitor.terminal_queue_push(&numbers, "pm", now);
+        let reads = |publish: &dyn Fn() -> Vec<Vec<IssueStartWait>>| {
+            let before = SCHEDULE_READS.get();
+            let waits = publish();
+            assert_eq!(waits.len(), numbers.len());
+            assert!(waits.iter().all(Vec::is_empty), "nothing holds them");
+            SCHEDULE_READS.get() - before
+        };
+        let inbox = reads(&|| {
+            let rows = monitor.inbox_view_at(now).into_iter();
+            rows.map(|row| row.start_waits).collect()
+        });
+        let status = reads(&|| {
+            let rows = monitor.agent_status_projection_at(now).inbox.into_iter();
+            rows.map(|row| row.start_waits).collect()
+        });
+        assert_eq!(inbox, numbers.len());
+        assert!(
+            status <= 4 * numbers.len(),
+            "{status} for {}",
+            numbers.len()
+        );
+    }
+
     /// Four rows held by one byte-identical host fault took four operations to
     /// diagnose, and only `pane.read` named the cause. One read answers it now.
     #[test]
@@ -40220,7 +40447,7 @@ mod tests {
                     r#"[{"name":"ci","status":"COMPLETED","conclusion":"SUCCESS"}]"#,
                     head,
                     body,
-                    gwt_git::pr_status::PrMergeability::Mergeable,
+                    &mergeable_pr(),
                 )
                 .unwrap();
             let GateAction::Remediate(reason) = route_autonomous_gate(&inputs) else {
@@ -40349,7 +40576,7 @@ mod tests {
                     r#"[{"name":"ci","status":"COMPLETED","conclusion":"FAILURE"}]"#,
                     "reviewed-head",
                     current_body,
-                    gwt_git::pr_status::PrMergeability::Mergeable,
+                    &mergeable_pr(),
                 )
                 .unwrap();
             let action = crate::scheduler_gate::route_autonomous_gate(&inputs);
@@ -49109,6 +49336,40 @@ mod tests {
         assert_eq!(monitor.next_launch_request(now).unwrap().issue_number, 42);
     }
 
+    /// Issue #8121: every status counts the claims the policy withholds. An
+    /// open Project admits them all, so one look answers for the whole queue.
+    #[test]
+    fn an_open_project_is_looked_at_once_for_all_its_waiting_claims() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        crate::project_execution_policy::open_for_test(temp.path());
+        let mut monitor = test_monitor(SchedulerConfig {
+            enabled: true,
+            max_active: 8,
+            ..SchedulerConfig::default()
+        });
+        monitor.set_wait_project_root(temp.path());
+        monitor.set_gui_connected(true);
+        let looks = || crate::project_execution_policy::LOOKS.get();
+        let before = looks();
+        assert_eq!(monitor.policy_withheld_claim_count(), 0);
+        assert_eq!(looks(), before, "nothing waits, so nothing is asked");
+        let issues: Vec<_> = (41..47).map(issue).collect();
+        scan_queued_candidates(&mut monitor, &issues, "2026-11-29T05:14:00Z");
+        assert_eq!(
+            monitor.prepare_claim_effects_with_probe(
+                "host/session",
+                "2026-11-29T05:14:01Z",
+                6,
+                |_| false,
+            ),
+            6
+        );
+        let before = looks();
+        assert_eq!(monitor.policy_withheld_claim_count(), 0);
+        assert_eq!(looks() - before, 1);
+    }
+
     /// Issue #7665 AC-5 / AC-6: no Project view is registered and the saved
     /// Continue choice does not list this Issue, so its claim is withheld.
     /// The row must say so instead of a bare `claim_pending`.
@@ -57001,6 +57262,14 @@ mod tests {
         }
     }
 
+    fn mergeable_pr() -> gwt_git::pr_status::PrMergeReadback {
+        gwt_git::pr_status::PrMergeReadback {
+            state: "OPEN".to_string(),
+            mergeability: gwt_git::pr_status::PrMergeability::Mergeable,
+            changes_requested: false,
+        }
+    }
+
     fn delivering_monitor() -> SchedulerState {
         let mut monitor = launched_monitor(7, "tab-1::agent-7");
         monitor.set_autonomous_mode(true);
@@ -57036,6 +57305,7 @@ mod tests {
         let readback = |state: &str, mergeability| PrMergeReadback {
             state: state.to_string(),
             mergeability,
+            changes_requested: false,
         };
         assert_eq!(
             DeliveringExit::from_readback(&readback("CLOSED", PrMergeability::Unknown)),
@@ -57054,6 +57324,67 @@ mod tests {
                 "{mergeability:?} keeps watching the merge"
             );
         }
+        let returned = PrMergeReadback {
+            changes_requested: true,
+            ..readback("OPEN", PrMergeability::Mergeable)
+        };
+        assert_eq!(
+            DeliveringExit::from_readback(&returned),
+            Some(DeliveringExit::ChangesRequested)
+        );
+    }
+
+    /// pr-management AC-008: a reviewer returned a PR that already waited for
+    /// GitHub to merge it. The merge is called off and the PR goes back to the
+    /// gate with its review; no attempt is spent.
+    #[test]
+    fn a_delivered_pr_returned_by_a_reviewer_goes_back_to_the_gate() {
+        let mut monitor = delivering_monitor();
+        let before = monitor.autonomous_record(7).cloned().unwrap();
+        monitor.exit_delivering(
+            7,
+            99,
+            DeliveringExit::ChangesRequested,
+            "2026-07-02T01:00:00Z",
+        );
+        let after = monitor.autonomous_record(7).cloned().unwrap();
+        assert_eq!(after.phase, AutonomousPhase::Reviewing);
+        assert_eq!(after.attempts, before.attempts);
+        assert_eq!(after.pr_number, before.pr_number);
+        assert_eq!(after.reviewed_sha, before.reviewed_sha);
+        assert_eq!(after.review_passed, before.review_passed);
+        assert!(monitor.pending_effects().iter().any(|effect| matches!(
+            effect.payload,
+            SchedulerEffectPayload::DisarmAutoMerge {
+                issue_number: 7,
+                pr_number: 99,
+                ..
+            }
+        )));
+    }
+
+    /// pr-management AC-009: "ready" is not said of a PR GitHub is still
+    /// looking at, and nobody is called for it.
+    #[test]
+    fn a_delivered_pr_says_that_github_is_still_checking_it() {
+        use gwt_git::pr_status::PrMergeability;
+        let mut monitor = delivering_monitor();
+        let hold = |monitor: &SchedulerState| {
+            monitor
+                .autonomous_record(7)
+                .and_then(|record| record.gate_hold.clone())
+        };
+        for now in ["2026-07-02T01:00:00Z", "2026-07-02T01:05:00Z"] {
+            monitor.note_merge_check(7, PrMergeability::Unknown, now);
+        }
+        let noted = hold(&monitor).unwrap();
+        assert!(noted.reason.starts_with("checking: "), "{}", noted.reason);
+        assert_eq!(
+            (noted.since.as_str(), noted.scans),
+            ("2026-07-02T01:00:00Z", 0)
+        );
+        monitor.note_merge_check(7, PrMergeability::Mergeable, "2026-07-02T01:10:00Z");
+        assert_eq!(hold(&monitor), None);
     }
 
     #[test]
@@ -57183,6 +57514,7 @@ mod tests {
         let conflicting = PrMergeReadback {
             state: "OPEN".to_string(),
             mergeability: PrMergeability::Conflicting,
+            changes_requested: false,
         };
         assert!(
             matches!(
@@ -57997,14 +58329,7 @@ mod tests {
 
         // All conditions hold at the reviewed SHA ⇒ gate Pass.
         let inputs = monitor
-            .autonomous_gate_inputs(
-                7,
-                bp.clone(),
-                rollup,
-                "abc123",
-                body,
-                gwt_git::pr_status::PrMergeability::Mergeable,
-            )
+            .autonomous_gate_inputs(7, bp.clone(), rollup, "abc123", body, &mergeable_pr())
             .expect("gate ready");
         assert_eq!(evaluate_autonomous_gate(&inputs), GateDecision::Pass);
 
@@ -58016,7 +58341,7 @@ mod tests {
                 rollup,
                 "abc123",
                 "## Acceptance Criteria\n- [ ] AC-2: new\n",
-                gwt_git::pr_status::PrMergeability::Mergeable,
+                &mergeable_pr(),
             )
             .expect("gate ready");
         assert!(matches!(
@@ -58026,14 +58351,7 @@ mod tests {
 
         // HEAD advanced past reviewed SHA ⇒ TOCTOU ⇒ gate Fail.
         let advanced = monitor
-            .autonomous_gate_inputs(
-                7,
-                bp,
-                rollup,
-                "def456",
-                body,
-                gwt_git::pr_status::PrMergeability::Mergeable,
-            )
+            .autonomous_gate_inputs(7, bp, rollup, "def456", body, &mergeable_pr())
             .expect("gate ready");
         assert!(matches!(
             evaluate_autonomous_gate(&advanced),
@@ -58121,14 +58439,7 @@ mod tests {
         };
         assert!(
             monitor
-                .autonomous_gate_inputs(
-                    7,
-                    bp,
-                    "[]",
-                    "abc123",
-                    "body",
-                    gwt_git::pr_status::PrMergeability::Mergeable
-                )
+                .autonomous_gate_inputs(7, bp, "[]", "abc123", "body", &mergeable_pr())
                 .is_none(),
             "gate not ready while review is in flight",
         );

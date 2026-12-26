@@ -485,7 +485,7 @@ fn escalate_pm_account_dialog(
     }
     let entry = BoardEntry::new(
         AuthorKind::Agent, "Claude Code", BoardEntryKind::Blocked,
-        "Symptom: PM is waiting for Claude account confirmation.\nCause: The conversation belongs to another account.\nRequest: Sign in with the original account or start a fresh PM conversation.\nResume condition: Claude accepts input without the account dialog.",
+        "Symptom: PM is waiting for Claude account confirmation.\nCause: The conversation belongs to another account.\nRequest: Sign in with the original account or start a fresh PM conversation.\nResume condition: Claude accepts input without the account dialog.\nWaiting for: decision",
         None, None, vec![], vec![],
     ).with_origin_session_id(session);
     let entry_id = entry.id.clone();

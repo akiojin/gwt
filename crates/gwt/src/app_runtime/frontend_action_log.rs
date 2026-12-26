@@ -711,6 +711,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::UpdateNotificationSettings { .. } => {
             FrontendUserActionLog::new("update_notification_settings", "settings")
         }
+        FrontendEvent::MarkNotices { .. } => FrontendUserActionLog::new("mark_notices", "home"),
         FrontendEvent::GetUpdateSettings => {
             FrontendUserActionLog::new("get_update_settings", "update")
         }
@@ -899,6 +900,19 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
             FrontendUserActionLog::new("set_issue_monitor_autonomous_mode", "issue_monitor")
                 .mode(if *enabled { "on" } else { "off" })
         }
+        FrontendEvent::SetUpdateHours { hours } => {
+            FrontendUserActionLog::new("set_update_hours", "update").mode(match hours {
+                gwt::update_settings::UpdateHours::Any => "any",
+                gwt::update_settings::UpdateHours::Night => "night",
+            })
+        }
+        FrontendEvent::SetProjectMark { mark } => {
+            FrontendUserActionLog::new("set_project_mark", "project").mode(if mark.is_some() {
+                "own"
+            } else {
+                "automatic"
+            })
+        }
         FrontendEvent::SetAutoApplyUpdates { enabled } => {
             FrontendUserActionLog::new("set_auto_apply_updates", "update").mode(if *enabled {
                 "on"
@@ -916,6 +930,9 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
                     max_active_agents.map_or_else(|| "auto".to_string(), |value| value.to_string()),
                 )
         }
+        FrontendEvent::SetSchedulerDeliveryLimits { .. } => {
+            FrontendUserActionLog::new("set_issue_monitor_delivery_limits", "issue_monitor")
+        }
         FrontendEvent::GetRepositoryLabels { refresh } => {
             FrontendUserActionLog::new("get_repository_labels", "issue_monitor").mode(if *refresh {
                 "refresh"
@@ -927,7 +944,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
             FrontendUserActionLog::new("reorder_issue_monitor_issues", "issue_monitor")
                 .target(issue_numbers.len().to_string())
         }
-        FrontendEvent::SchedulerQueuePush { issue_numbers } => {
+        FrontendEvent::SchedulerQueuePush { issue_numbers, .. } => {
             FrontendUserActionLog::new("issue_monitor_queue_push", "issue_monitor")
                 .target(issue_numbers.len().to_string())
         }
@@ -944,6 +961,11 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         }
         FrontendEvent::ListScheduler => {
             FrontendUserActionLog::new("list_issue_monitor", "issue_monitor")
+        }
+        FrontendEvent::AddTask { task, queue, .. } => {
+            FrontendUserActionLog::new("add_task", "issue_monitor")
+                .mode(if *queue { "queue" } else { "register" })
+                .count(task.title.len())
         }
         FrontendEvent::QuickRegisterIssue { title, launch, .. } => {
             FrontendUserActionLog::new("quick_register_issue", "issue_monitor")
@@ -1009,7 +1031,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         | FrontendEvent::TerminalInput { .. }
         | FrontendEvent::LoadPmConversation { .. }
         | FrontendEvent::LoadHomeConversation { .. }
-        | FrontendEvent::LoadHomeSessions { .. }
+        | FrontendEvent::LoadToday { .. }
         | FrontendEvent::LoadSessionHistory { .. }
         | FrontendEvent::LoadSessionWork { .. }
         | FrontendEvent::LoadTaskNotes { .. }

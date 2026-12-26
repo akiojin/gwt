@@ -19,6 +19,7 @@ pub mod permission_mode;
 pub mod prepare;
 pub mod presets;
 pub mod runtime_gc;
+pub mod runtime_sidecars;
 pub mod runtime_takeover;
 pub mod session;
 mod session_bridge;
@@ -55,7 +56,9 @@ pub use codex_shared_state::{
 };
 pub use custom::CustomCodingAgent;
 pub use detect::{AgentDetector, DetectedAgent};
-pub use environment::{CodexAuthRoot, CodexAuthRootOrigin, LaunchEnvironment};
+pub use environment::{
+    ambient_conversation_id, CodexAuthRoot, CodexAuthRootOrigin, LaunchEnvironment,
+};
 pub use launch::{
     canonical_launch_args, codex_reasoning_effort, normalize_launch_args, validate_native_tuning,
     AgentLaunchBuilder, CodexSpeed, ExecutionLaunchIntent, LaunchConfig,

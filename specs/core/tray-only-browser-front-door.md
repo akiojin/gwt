@@ -2,7 +2,7 @@
 id: tray-only-browser-front-door
 title: Tray-only Browser Front Door — WebView 廃止・タスクトレイ常駐・autostart
 area: core
-version: 5
+version: 6
 revision: 1
 status: current
 depends_on:
@@ -121,6 +121,11 @@ macOS 13+ で autostart を ON にした状態で System Settings >「ログイ�
 ### #7007 設計項目からの統合（2026-12-05、バッチ B17）
 
 - **FR-017**: gwt のシステムトレイ（常駐アイコン）に、判断待ち（Decide）の件数を表示しなければならない（#7007 項目94）
+  - 件数は、開いているすべてのプロジェクトと、入にしている全体の PM の判断キューの合計とし、ホームの件数と一致させる（specs/pm/decision-queue.md の FR-009）。ページを1つも開いていなくても数える。
+  - macOS はアイコンの右に数字を並べる。Windows と Linux はアイコンの右上に数字の印を重ねる（10件からは `9+`）。右下のエラーの印とは重ねない。0件の時は何も足さない。
+  - 読めないキューがある時は、数えられた分に `+` を付ける。
+  - トレイのメニューの `Open in browser` の次に `Needs you` を置き、件数をかっこで添える。押すと、すべてのプロジェクトの答え待ちの画面を開く。アイコンの説明文にも件数を出す。
+  - キューは、中身か報告の記録が変わった時だけ読む。答えた時はすぐ、ほかのプロセスが足した時は15秒ごとの確認で反映する。
 - **FR-018**: single-instance lock の持ち主は、guard ファイルのロックを持つプロセスで決める。通常の guard ファイルは終了時も消さない（消すと、入れ替わりで先にロックを取った次の gwt の guard を消すことがある）。プロセスごとの guard（`GWT_FORCE_NEW_INSTANCE`）だけは終了時に消す。動いているかを確かめるだけの一瞬のロックを、起動中の別の gwt と見なさない。
 - **FR-019（ログアウトの合図でも正常に終わる）**: macOS と Linux では、gwt は SIGHUP（ログアウト、起動した terminal を閉じたとき）でも、SIGINT・SIGTERM と同じ手順で正常に終わる。どの合図で終わったかをログに残す。`nohup` のように SIGHUP を無視する設定で起動されたときは、その設定を変えない。
 
@@ -133,7 +138,7 @@ macOS 13+ で autostart を ON にした状態で System Settings >「ログイ�
 
 - **AC-001**: **macOS Finder 起動**: Given `/Applications/GWT.app` をユーザーが Finder からダブルクリック、When `gwt` プロセスが起動、Then menubar に tray icon が出現し、Dock にアイコンは出ず、Cmd-Tab にも GWT は登場しない (`LSUIElement=true`)。Tray menu には `Open in browser` / `About GWT` / `Quit` のみが並び、browser は自動では開かない（原典 Acceptance Scenarios 1）。
 - **AC-002**: **terminal `gwt`**: Given terminal で `gwt` (引数なし) を実行、When 既に同一ユーザーで tray-resident process が動いている、Then 新規プロセスは tray を二重に作らず単純に exit し、stderr に既存 server の URL を出力する。動いていない場合は tray を起動して foreground に張り付き、Ctrl-C / SIGTERM で graceful shutdown する。いずれの経路でも browser は自動では開かない（原典 Acceptance Scenarios 2）。
-- **AC-003**: **Open click**: Given tray icon の `Open` メニュー項目をクリック、When ハンドラが走る、Then 既定ブラウザ (macOS: `open` / Windows: `cmd /C start "" <url>` / Linux: `xdg-open`) が起動し `http://127.0.0.1:<port>/` を開く。同じ URL を 2 回以上開いた場合でも tray-resident process は影響を受けず動作継続する（原典 Acceptance Scenarios 3）。
+- **AC-003**: **Open click**: Given tray icon の `Open` メニュー項目をクリック、When ハンドラが走る、Then 既定ブラウザ (macOS: `open` / Windows: `cmd /C start "" <url>` / Linux: `xdg-open`) が起動し `http://127.0.0.1:<port>/` を開く。同じ URL を 2 回以上開いた場合でも tray-resident process は影響を受けず動作継続する（原典 Acceptance Scenarios 3）。（2026-12-26 追記：「前に見ていた画面」を選んである時は、ホームの代わりに settings-and-profiles FR-043 の URL を開く。）
 - **AC-004**: **About click**: Given tray icon の `About GWT` メニュー項目をクリック、When ハンドラが走る、Then 既定ブラウザで `http://127.0.0.1:<port>/#about` を開き、browser UI は既存 Version / Release Notes surface を About context として表示する。macOS / Windows / Linux の全 OS で同じ WebSocket / browser surface を使い、OS native About ダイアログには依存しない（原典 Acceptance Scenarios 4）。
 - **AC-005**: **autostart opt-in**: Given browser UI の Settings > System で `Launch GWT at login` を ON にする、When 設定が保存される、Then macOS 13+ は SMAppService.mainApp で login item を register (System Settings「ログイン項目と機能拡張」>「ログイン時に開く」にアプリ名「GWT」が表示される)、macOS 12 以下は `~/Library/LaunchAgents/GWT.plist`、Windows は `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\GWT`、Linux は `~/.config/autostart/GWT.desktop` を install する。次回 OS ログイン時に `gwt` が自動起動し、tray icon のみ出現、browser は自動では開かない（原典 Acceptance Scenarios 5）。
 - **AC-006**: **autostart opt-out**: Given Settings > System で `Launch GWT at login` を OFF にする、When 設定が保存される、Then macOS 13+ は SMAppService.mainApp を unregister、macOS 12 以下および Windows / Linux は上記 install されたファイル / レジストリ値を uninstall し、次回ログイン時に gwt は起動しない（原典 Acceptance Scenarios 6。原典で番号 6 が 2 件あるうちの 1 件目）。
@@ -162,7 +167,7 @@ macOS 13+ で autostart を ON にした状態で System Settings >「ログイ�
 
 ### #7007 設計項目からの統合（2026-12-05、バッチ B17）
 
-- **AC-029**: システムトレイの常駐アイコンに判断待ち（Decide）の件数が表示され、判断待ちの増減に追随して件数が変わる。（検証方法：表示確認）（#7007 項目94）
+- **AC-029**: システムトレイの常駐アイコンに判断待ち（Decide）の件数が表示され、判断待ちの増減に追随して件数が変わる。（検証方法：表示確認。件数の合計と印の描き方は自動テスト）（#7007 項目94）
 
 ### Issue #8132 — macOS メニューバーアイコン
 
@@ -213,3 +218,5 @@ FR-013 補足: `--no-tray` は tray icon の生成を試みない一時インス
 - v3 r1（2026-12-25、#8153）：入れ替わりの時の guard ファイルの扱い（FR-018・AC-031）を定めた。
 - v4 r1（2026-12-25）：意味変更。ログアウトの合図でも正常に終わり、終わった理由をログに残すこと（FR-019・AC-032）を定めた。
 - v5 r1（2026-12-25、#8132）：意味変更。macOS のメニューバーの画像を、枠を細い線で残した 18pt の専用画像に定めた（FR-8132-2・AC-8132-3）。
+- v5 r2（2026-12-26）：AC-003 に、「前に見ていた画面」を選んである時は settings-and-profiles FR-043 の URL を開くことを足した。
+- v6 r1（2026-12-26、#7007）：意味変更。答え待ちの件数の数え方、アイコンとメニューでの出し方、読み直す時を FR-017 に定めた。

@@ -319,6 +319,8 @@ the tray menu:
 - **Open in browser** — launches the OS default browser at
   `http://127.0.0.1:<port>/`. The same URL can be opened in any other
   browser too.
+- **Needs you** — opens the decisions that wait for you in every open project.
+  Their number is in the menu and on the tray icon (beside it on macOS).
 - **Copy URL** — copies the running tray process URL to the OS clipboard.
 - **Projects** — opens a project URL from the open projects followed by Recent,
   with running and error counts. The tray icon shows an error badge while an
@@ -2834,10 +2836,19 @@ falls back to system colors so accessibility is preserved.
 
 | Combo | Action |
 | --- | --- |
-| `⌘G` | Focus the Issues surface |
-| `⌘L` | Focus the Logs surface |
-| `⌘?` | Toggle the Hotkey Overlay (cheat sheet) |
-| `Esc` | Close any open overlay / drawer / dropdown |
+| `⌘1` / `⌘2` / `⌘3` / `⌘4` | Home, **Needs you**, **Tasks**, the terminals side by side |
+| `⌘K` | Search |
+| `⌘,` | Settings |
+| `⌘L` | Logs |
+| `⌘B` | Hide or show the navigation |
+| `⌘G` | Open Home and talk to the PM |
+| `⌘O` | Open a project |
+| `⇧⌘→` / `⇧⌘←` | Next or previous running agent |
+| `⌘/` or `⌘?` | The list of these shortcuts |
+| `Esc` | Close the open dialog or menu |
+
+Use `Ctrl` in place of `⌘` on Windows and Linux. Inside a terminal, `Ctrl` combinations go to the
+terminal. **Settings → General → How to use gwt** answers the questions people ask most.
 
 The project rail lists **Themes**, **Issues**, **Agent history**, **Settings**,
 **Logs**, **Index**, and **Env vars**. The selected surface fills a fixed pane.

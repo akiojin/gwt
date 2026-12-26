@@ -96,20 +96,28 @@ JSON
 
 When two or more members implement in one worktree, the PM gives each area one
 primary member and each shared file, generated file and dependency lock one
-owner. Every member can read them; only the registered PM writes them. The two
-lists replace the saved ones, so repeat what stays, and clear an item from its
-current owner before giving it to another:
+owner. `paths` are the folders and files of an area, relative to the worktree
+root; inside a folder, the longest recorded path decides. Every member can read
+them; only the registered PM writes them. The lists replace the saved ones, so
+repeat what stays, and clear an item from its current owner before giving it to
+another. Without `paths` the saved ones stay:
 
 ```bash
 "$GWT_BIN" <<'JSON'
 {"schema_version":1,"operation":"scheduler.assignment.read","params":{}}
 JSON
 "$GWT_BIN" <<'JSON'
-{"schema_version":1,"operation":"scheduler.assignment.set_scope","params":{"reservation_id":"<reservation-id>","areas":["GUI"],"shared":[{"kind":"generated","path":"web/dist/app.js"},{"kind":"dependency_lock","path":"Cargo.lock"},{"kind":"file","path":"src/lib.rs"}]}}
+{"schema_version":1,"operation":"scheduler.assignment.set_scope","params":{"reservation_id":"<reservation-id>","areas":["GUI"],"paths":["web"],"shared":[{"kind":"generated","path":"web/dist/app.js"},{"kind":"dependency_lock","path":"Cargo.lock"},{"kind":"file","path":"src/lib.rs"}]}}
 JSON
 ```
 
 A refused write leaves the record as it was and stops nobody.
+
+A `git commit` that takes a path led by another member in the same worktree is
+stopped before it runs, and the refusal names each file and its member. Commit
+only your own files by naming them (`git commit -m "<message>" -- <files>`). If
+that member or the PM agreed that your commit takes a path, name it:
+`git -c gwt.includePath=<path> commit ...`.
 
 A gwt restart restores each assigned member under the same reservation, with its
 scope. While `assignment.read` shows `waiting_for_restore: true`, nothing runs and

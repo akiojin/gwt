@@ -1248,6 +1248,7 @@ fn app_runtime_scheduler_queue_push_does_not_use_the_gui_hot_path_budget() {
             "client-1".to_string(),
             FrontendEvent::SchedulerQueuePush {
                 issue_numbers: vec![43],
+                force: false,
             },
         )
         .is_empty());
@@ -1299,6 +1300,7 @@ fn app_runtime_scheduler_queue_push_unknown_outcome_is_not_sent_again() {
             "client-1".to_string(),
             FrontendEvent::SchedulerQueuePush {
                 issue_numbers: vec![43],
+                force: false,
             },
         )
         .is_empty());
@@ -1386,6 +1388,7 @@ fn app_runtime_scheduler_queue_push_adds_only_to_the_local_terminal_queue() {
         "client-1".to_string(),
         FrontendEvent::SchedulerQueuePush {
             issue_numbers: vec![43],
+            force: false,
         },
     );
 
@@ -1585,7 +1588,7 @@ fn app_runtime_scheduler_queue_result_reports_daemon_and_local_commit_outcomes()
             .iter()
             .all(|event| event.target == DispatchTarget::Client("client-1".into())));
         assert!(events.iter().any(|event| matches!(&event.event,
-            BackendEvent::SchedulerQueueResult { operation, issue_numbers, error }
+            BackendEvent::SchedulerQueueResult { operation, issue_numbers, error, .. }
                 if operation == "move" && issue_numbers == &[42] && error.as_deref() == expected_error)));
         assert!(events.iter().all(|event| !matches!(
             event.event,
@@ -1593,12 +1596,54 @@ fn app_runtime_scheduler_queue_result_reports_daemon_and_local_commit_outcomes()
         )));
     }
 
+    // FR-256: an Issue another machine has is refused by name, and the rest is
+    // still reported as added.
+    let mut prepared = completion(
+        &mut runtime,
+        FrontendEvent::SchedulerQueuePush {
+            issue_numbers: vec![42, 43],
+            force: false,
+        },
+    );
+    prepared.result = Ok(None);
+    prepared.held = vec![gwt::scheduler::queue_places::QueuedElsewhere {
+        issue_number: 43,
+        machine: "studio".into(),
+        until: "2026-12-26T15:00:00Z".into(),
+        working: false,
+    }];
+    let replies: Vec<_> = runtime
+        .scheduler_lane_control_prepared_events(*prepared)
+        .into_iter()
+        .filter_map(|event| match event.event {
+            BackendEvent::SchedulerQueueResult {
+                issue_numbers,
+                error,
+                held,
+                ..
+            } => Some((issue_numbers, error, held.len())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        replies,
+        [
+            (vec![42], None, 0),
+            (
+                vec![43],
+                Some("not added. Issue #43 is in the queue of studio.".to_string()),
+                1
+            ),
+        ]
+    );
+
     // No daemon is running, so the worker reaches the local fallback itself.
     runtime.scheduler_fallback_commit_timeout = Duration::ZERO;
     let prepared = completion(
         &mut runtime,
         FrontendEvent::SchedulerQueuePush {
             issue_numbers: vec![42],
+            force: false,
         },
     );
     let events = runtime.scheduler_lane_control_prepared_events(*prepared);
@@ -1615,6 +1660,51 @@ fn app_runtime_scheduler_queue_result_reports_daemon_and_local_commit_outcomes()
     assert!(error.contains(gwt_core::operation_deadline::DEADLINE_EXPIRED_MARKER));
     assert!(events.iter().any(|event| matches!(&event.event,
         BackendEvent::SchedulerToast { message, .. } if message == error)));
+}
+
+/// issue-monitor-autonomous-mode FR-177.
+#[test]
+fn a_person_changes_the_merge_wait_and_a_value_out_of_range_is_refused() {
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).expect("create repo");
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
+    let tab = sample_project_tab("tab-1", "Repo", repo, ProjectKind::Git, &[]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let (proxy, recorded) = AppEventProxy::stub();
+    runtime.proxy = proxy;
+    let set = |minutes| FrontendEvent::SetSchedulerDeliveryLimits {
+        change: gwt::scheduler::DeliveryLimitsChange {
+            merge_wait_minutes: Some(minutes),
+            fix_rounds: None,
+        },
+    };
+
+    let refused = runtime.handle_frontend_event("client-1".into(), set(1));
+    assert!(refused.iter().any(|event| matches!(&event.event,
+        BackendEvent::SchedulerToast { level, message, .. }
+            if level == "error" && message.contains("5 minutes to 7 days"))));
+    assert!(tasks.lock().unwrap().is_empty());
+
+    assert!(runtime
+        .handle_frontend_event("client-1".into(), set(180))
+        .is_empty());
+    let worker = tasks.lock().unwrap().pop().expect("lane worker");
+    worker();
+    let Some(UserEvent::SchedulerLaneControlPrepared(prepared)) = recorded.lock().unwrap().pop()
+    else {
+        panic!("the change must complete");
+    };
+    let events = runtime.scheduler_lane_control_prepared_events(*prepared);
+    assert!(events.iter().any(|event| matches!(&event.event,
+        BackendEvent::SchedulerStatus { status }
+            if status.delivery_limits.is_some_and(|view| view.limits.merge_wait_minutes == 180))));
+    let saved = gwt::load_scheduler_prefs(&prefs_path).expect("saved settings");
+    assert_eq!(saved.autonomous_tuning.merge_watch_timeout_secs, 180 * 60);
+    assert_eq!(saved.autonomous_tuning.deliver_fix_loop_cap, 5);
 }
 
 #[test]
@@ -4321,6 +4411,116 @@ fn update_auto_apply_keeps_project_planners_and_releases_all_matching_drains() {
             "cancel must release every matching project"
         );
     }
+}
+
+/// installer-and-update FR-RC6: outside its hours an automatic update holds
+/// nothing, and the hours that begin next raise the hold again.
+#[test]
+fn an_automatic_update_waits_for_the_next_update_hours() {
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let _tz = gwt_core::test_support::ScopedEnvOverride::set("TZ", "UTC0");
+    let at = |text| gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(text).unwrap();
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    init_repo_with_initial_commit(&repo);
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
+    let since = at("2026-09-07T05:58:00Z");
+    gwt::save_scheduler_prefs(
+        &prefs_path,
+        &gwt::SchedulerPrefs {
+            enabled: true,
+            autonomous_mode: true,
+            update_drain: Some(gwt::SchedulerUpdateDrain {
+                version: "99.0.0".into(),
+                since: since.to_rfc3339(),
+                reason: gwt::SchedulerUpdateDrainReason::Auto,
+                automatic: Some(true),
+                blocking: Vec::new(),
+            }),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let payload = temp.path().join("gwt");
+    fs::write(&payload, "payload").unwrap();
+    gwt_core::update::persist_pending_update_manifest(&gwt_core::update::PendingUpdateManifest {
+        version: "99.0.0".into(),
+        asset_url: "https://example.invalid/gwt.tar.gz".into(),
+        payload: gwt_core::update::PreparedPayload::PortableBinary { path: payload },
+        downloaded_at: since.to_rfc3339(),
+        origin: gwt_core::update::PendingUpdateOrigin::Automatic,
+        auto_apply_deferred: false,
+        target_exe: None,
+    })
+    .unwrap();
+    gwt::update_settings::set(Some(true)).unwrap();
+    let tab = sample_project_tab("tab-0", "Repo", repo.clone(), ProjectKind::Git, &[]);
+    let (mut runtime, sent) = sample_runtime_with_events(temp.path(), vec![tab], Some("tab-0"));
+    runtime.set_update_hours_events("client", gwt::update_settings::UpdateHours::Night);
+    let held = || {
+        gwt::load_scheduler_prefs(&prefs_path)
+            .unwrap()
+            .update_drain
+            .is_some()
+    };
+    let withdrawn = |events: &[OutboundEvent]| {
+        events.iter().any(|event| {
+            matches!(
+                event.event,
+                BackendEvent::UpdateAutoApply {
+                    phase: gwt::protocol::UpdateAutoApplyPhase::Cancelled,
+                    ..
+                }
+            )
+        })
+    };
+
+    runtime.update_drain_tick_events_and_drain_at(at("2026-09-07T05:59:15Z"));
+    runtime.update_drain_tick_events_and_drain_at(at("2026-09-07T05:59:30Z"));
+    assert!(held(), "the update is still inside its hours");
+    let ended = runtime.update_drain_tick_events_and_drain_at(at("2026-09-07T06:00:00Z"));
+    assert!(withdrawn(&ended), "the announced apply is withdrawn");
+    assert!(!held(), "tasks start again during the day");
+    runtime.update_drain_tick_events_and_drain_at(at("2026-09-07T12:00:00Z"));
+    assert!(!held());
+
+    runtime.update_drain_tick_events_and_drain_at(at("2026-09-07T23:00:00Z"));
+    assert!(held(), "the staged update waits for its tasks again");
+    let context = runtime.project_context("tab-0").unwrap();
+    assert!(!runtime
+        .project_state(&context)
+        .unwrap()
+        .update_auto_apply
+        .is_cancelled("99.0.0"));
+
+    // A release found during the day is announced only once, so the hours
+    // that begin start its download.
+    gwt_core::update::clear_pending_update_manifest().unwrap();
+    let downloads = || {
+        sent.lock()
+            .unwrap()
+            .iter()
+            .filter(|event| {
+                matches!(
+                    recorded_project_payload(event),
+                    UserEvent::ApplyUpdateStart { .. }
+                )
+            })
+            .count()
+    };
+    runtime.pending_update = Some(gwt_core::update::UpdateState::Available {
+        current: "9.0.0".into(),
+        latest: "99.1.0".into(),
+        release_url: "https://example.invalid/release".into(),
+        asset_url: Some("https://example.invalid/gwt.tar.gz".into()),
+        checked_at: since,
+    });
+    runtime.start_automatic_update_download_at(at("2026-09-08T12:00:00Z"));
+    runtime.update_drain_tick_events_and_drain_at(at("2026-09-08T12:00:15Z"));
+    assert_eq!(downloads(), 0);
+    runtime.update_drain_tick_events_and_drain_at(at("2026-09-08T23:00:00Z"));
+    assert_eq!(downloads(), 1);
 }
 
 #[test]

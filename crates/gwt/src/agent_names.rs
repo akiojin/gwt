@@ -448,6 +448,18 @@ impl AgentMember {
                 .is_some_and(|assignment| assignment.role == AgentAssignmentRole::Pm)
     }
 
+    /// A place gwt made that never held any work.
+    pub(crate) fn is_blank_place(&self) -> bool {
+        self.place
+            && !self.holds_pm_role()
+            && self.assignment.is_none()
+            && self.origin_session_id.is_none()
+            && self.last_issue_number.is_none()
+            && self.last_spec_number.is_none()
+            && self.last_owner_project_key.is_none()
+            && self.only_projects.is_empty()
+    }
+
     /// An agent its project leaves out takes nothing new; work it already has
     /// is finished.
     pub fn implementation_eligible(&self) -> bool {
@@ -563,18 +575,20 @@ impl AgentRoster {
     }
 
     pub fn implementation_enabled_count(&self) -> usize {
+        self.workers().count()
+    }
+
+    /// Everybody this project may give work to, its Project Manager aside.
+    pub(crate) fn workers(&self) -> impl Iterator<Item = &AgentMember> {
         // A review is already counted in occupied slots. Keep its member in
         // the workforce cap while excluding it from implementation selection.
-        self.members
-            .iter()
-            .filter(|member| {
-                !member.holds_pm_role() && (!member.left_out || member.assignment.is_some())
-            })
-            .count()
+        self.members.iter().filter(|member| {
+            !member.holds_pm_role() && (!member.left_out || member.assignment.is_some())
+        })
     }
 
     /// Agents a project could use, with the ones it leaves out itself.
-    fn workforce(&self) -> usize {
+    pub(crate) fn workforce(&self) -> usize {
         self.members
             .iter()
             .filter(|member| {
@@ -998,7 +1012,8 @@ pub(crate) fn resize_shared_roster(
 }
 
 /// Have as many places as may work at once, in every project (work-slots
-/// FR-004 and FR-027). Nothing is written while there are enough.
+/// FR-004 and FR-027), and take back the ones that are too many and never held
+/// work. Nothing is written while the number is right.
 pub fn ensure_places(count: usize) -> io::Result<()> {
     let count = count.min(MAX_AGENT_ROSTER_SIZE);
     let registered = crate::agent_registry::SessionMemberSnapshot::load()?
@@ -1008,8 +1023,11 @@ pub fn ensure_places(count: usize) -> io::Result<()> {
         .count();
     // Without a registry every project still has its own list, and nobody to
     // share the places with.
-    if registered == 0 || registered >= count {
+    if registered == 0 || registered == count {
         return Ok(());
+    }
+    if registered > count {
+        return crate::agent_registry::remove_unused_places(count).map(|_| ());
     }
     for entry in std::fs::read_dir(gwt_core::paths::gwt_projects_dir())? {
         let path = entry?.path().join("project-state/issue-monitor.json");
@@ -1683,18 +1701,8 @@ fn missing_session_is_absent(sessions: &Path, id: &str) -> std::io::Result<bool>
     {
         return Ok(false);
     }
-    let namespaces = match std::fs::read_dir(sessions.join("runtime")) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
-        Err(error) => return Err(error),
-    };
-    for namespace in namespaces {
-        let namespace = namespace?;
-        let sidecar = namespace.path().join(format!("{id}.json"));
-        if namespace.file_type()?.is_dir()
-            && !path_is_absent(&sidecar)?
-            && !runtime_sidecar_proves_exit(&sidecar)
-        {
+    for sidecar in gwt_agent::runtime_sidecars::runtime_sidecars(sessions, id)? {
+        if !path_is_absent(&sidecar.path)? && !runtime_sidecar_proves_exit(&sidecar.path) {
             return Ok(false);
         }
     }
@@ -4287,7 +4295,7 @@ mod tests {
         let mut scoped = observed_dead.clone();
         scoped[0].scope = Some(crate::assignment_scope::AssignmentScope {
             areas: vec!["GUI".into()],
-            shared: Vec::new(),
+            ..Default::default()
         });
         assert!(unpinned_dead_assignments(&prefs, &scoped).is_empty());
         prefs

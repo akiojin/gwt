@@ -332,6 +332,7 @@ fn resolve_launch_worktree_request_locked(
     let mut remote_base_ref = origin_remote_ref(&effective_base_branch);
     let remote_branch_ref = origin_remote_ref(branch_name);
     let has_local_branch = local_branch_exists(main_repo_path, branch_name)?;
+    let mut was_on_github = false;
 
     if start_work_branch && (fresh_start_work_launch || !has_local_branch) {
         effective_base_branch = manager
@@ -340,6 +341,12 @@ fn resolve_launch_worktree_request_locked(
         remote_base_ref = origin_remote_ref(&effective_base_branch);
         *base_branch = Some(effective_base_branch.clone());
     } else if !has_local_branch {
+        was_on_github = base_branch.is_none()
+            && manager
+                .remote_branch_exists(&remote_branch_ref)
+                .map_err(|err| {
+                    format!("failed to verify remote branch {remote_branch_ref}: {err}")
+                })?;
         manager
             .fetch_origin()
             .map_err(|err| format!("failed to fetch origin: {err}"))?;
@@ -361,6 +368,11 @@ fn resolve_launch_worktree_request_locked(
         has_remote_branch = manager
             .remote_branch_exists(&remote_branch_ref)
             .map_err(|err| format!("failed to verify remote branch {remote_branch_ref}: {err}"))?;
+    }
+    // repository-browser-window FR-097: the branch to carry on with was on
+    // GitHub until this fetch. It is not made anew under its name.
+    if was_on_github && !has_remote_branch {
+        return Err(crate::repository_screen::branch_is_gone(branch_name));
     }
 
     let preferred_worktree_path =
@@ -592,19 +604,15 @@ fn live_session_holding_worktree(sessions_dir: &Path, worktree: &Path) -> Option
 }
 
 fn session_runtime_host_is_alive(sessions_dir: &Path, session_id: &str) -> bool {
-    let Ok(namespaces) = std::fs::read_dir(sessions_dir.join("runtime")) else {
+    let Ok(sidecars) = gwt_agent::runtime_sidecars::runtime_sidecars(sessions_dir, session_id)
+    else {
         return false;
     };
-    for namespace in namespaces.flatten() {
-        let Some(host_pid) = namespace
-            .file_name()
-            .to_str()
-            .and_then(|value| value.parse::<u32>().ok())
-        else {
+    for sidecar in sidecars {
+        let Some(host_pid) = sidecar.host_pid else {
             continue;
         };
-        let sidecar = namespace.path().join(format!("{session_id}.json"));
-        let Ok(runtime) = gwt_agent::SessionRuntimeState::load(&sidecar) else {
+        let Ok(runtime) = gwt_agent::SessionRuntimeState::load(&sidecar.path) else {
             continue;
         };
         let alive = match runtime.child_pid.zip(runtime.child_started_at) {
@@ -1832,6 +1840,48 @@ mod tests {
                 "{agent_id:?}"
             );
         }
+    }
+
+    /// repository-browser-window FR-097, AC-051: a list can be older than
+    /// GitHub, and the branch it offers can be gone when it is started.
+    #[test]
+    fn a_chosen_branch_that_is_gone_is_not_made_anew() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let repo = init_launch_test_repo(temp.path());
+        let git = |args: &[&str]| {
+            gwt_core::process::hidden_command("git")
+                .args(args)
+                .current_dir(&repo)
+                .status()
+                .expect("run git")
+                .success()
+        };
+        // As an earlier fetch left it; `origin` does not have it anymore.
+        assert!(git(&[
+            "update-ref",
+            "refs/remotes/origin/topic/gone",
+            "origin/develop"
+        ]));
+        let mut working_dir = None;
+
+        let refused = resolve_launch_worktree_request(
+            &repo,
+            Some("topic/gone"),
+            &mut None,
+            &mut working_dir,
+            &mut HashMap::new(),
+        )
+        .expect_err("the branch is gone");
+
+        assert!(refused.contains("no longer on GitHub"));
+        assert_eq!(working_dir, None);
+        assert!(!git(&[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "refs/heads/topic/gone"
+        ]));
     }
 
     /// Issue #7670: creating the remote work branch took 106 seconds on a
