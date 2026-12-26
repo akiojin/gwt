@@ -2067,6 +2067,7 @@ fn run_monitor_stop_after_save<E: CliEnv>(
             project_deadline_ms: None,
             by: Some(monitor_stop_actor()),
             next: crate::scheduler::TaskStopNext::Hold,
+            renews: false,
         },
     )
     .map_err(|error| io_as_api_error(io::Error::other(error)))?;
@@ -4461,6 +4462,7 @@ pub fn stop_task_launch(
                 project_deadline_ms: None,
                 by: Some(TaskStopActor::Person),
                 next,
+                renews: false,
             },
         )
         .map(|_| true);
@@ -7139,6 +7141,7 @@ fn run_monitor_review_merged_evidence<E: CliEnv>(
             crate::LinkedIssueKind::Issue
         },
         slice: None,
+        design: None,
     };
     let body = crate::session_launch::stamp_github_body(
         &crate::scheduler::merged_evidence_authorization_text(
@@ -7188,6 +7191,7 @@ fn run_monitor_review_verdict<E: CliEnv>(
     evidence_review_token: Option<&str>,
     out: &mut String,
 ) -> i32 {
+    let mut design_checked_pr = None;
     let readiness = (|| -> Result<bool, String> {
         let root = scheduler_project_root(env, None).map_err(|error| error.to_string())?;
         let prefs = crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(&root))
@@ -7224,6 +7228,12 @@ fn run_monitor_review_verdict<E: CliEnv>(
             reviewed_sha,
             evidence_review_token.is_some(),
         )?;
+        design_checked_pr = record
+            .review_criteria
+            .iter()
+            .flatten()
+            .any(|id| id == crate::design_catalog::REVIEW_CRITERION)
+            .then_some(pr_number);
         Ok(true)
     })();
     if matches!(readiness, Ok(false)) {
@@ -7256,6 +7266,9 @@ fn run_monitor_review_verdict<E: CliEnv>(
             out.push_str(&format!(
                 "review verdict published for Issue #{issue_number} at {reviewed_sha}\n"
             ));
+            if let Some(pr_number) = design_checked_pr {
+                write_design_check(env, pr_number, reviewed_sha, verdict_raw, out);
+            }
             0
         }
         Err(error) => {
@@ -7264,6 +7277,28 @@ fn run_monitor_review_verdict<E: CliEnv>(
             ));
             1
         }
+    }
+}
+
+/// design-phase-agent AC-017: keep the design check readable on the pull
+/// request. The published verdict stands without it.
+fn write_design_check<E: CliEnv>(
+    env: &mut E,
+    pr_number: u64,
+    reviewed_sha: &str,
+    verdict_raw: &str,
+    out: &mut String,
+) {
+    let Some(body) =
+        crate::design_catalog::review_comment(verdict_raw, reviewed_sha, env.repo_path())
+    else {
+        return;
+    };
+    let body = crate::session_launch::stamp_github_body(&body, env.github_writer().as_ref());
+    if let Err(error) = env.comment_on_pr(pr_number, &body) {
+        out.push_str(&format!(
+            "the design check was not written on PR #{pr_number}: {error}\n"
+        ));
     }
 }
 
@@ -9830,6 +9865,22 @@ mod tests {
 
     fn s(value: &str) -> String {
         value.to_string()
+    }
+
+    #[test]
+    fn a_design_check_is_written_on_the_pull_request_it_judged() {
+        let tmp = TempDir::new().unwrap();
+        let mut env = crate::cli::TestEnv::new(tmp.path().to_path_buf());
+        let mut out = String::new();
+        let verdict = r#"{"schema":"gwt-autonomous-review/v1","overall":"pass","criteria":[{"id":"design-catalog","verdict":"pass","evidence":"UI-1 holds"}]}"#;
+        write_design_check(&mut env, 99, "abc123", "not a verdict", &mut out);
+        assert!(env.pr_comments.is_empty());
+        write_design_check(&mut env, 99, "abc123", verdict, &mut out);
+        let [(99, body)] = env.pr_comments.as_slice() else {
+            panic!("{:?}", env.pr_comments);
+        };
+        assert!(body.contains("Design check passed") && body.contains("UI-1 holds"));
+        assert_eq!(out, "");
     }
 
     #[cfg(unix)]

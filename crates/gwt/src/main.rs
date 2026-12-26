@@ -41,6 +41,7 @@ mod embedded_server;
 mod embedded_web;
 use gwt::launch_runtime;
 mod project_index_bootstrap;
+mod project_lane_watch;
 mod repo_browser;
 mod runtime_health_poller;
 mod runtime_support;
@@ -4546,6 +4547,7 @@ mod tests {
             merged_evidence: None,
             linked_issue_kind: gwt::LinkedIssueKind::Issue,
             slice: None,
+            design: None,
         };
         let review_payload = gwt::runtime_daemon_events::scheduler_payload(
             "review_dispatch",
@@ -5903,6 +5905,7 @@ mod tests {
                 windows: Vec::new(),
                 work_items: Vec::new(),
                 launches: Vec::new(),
+                not_resumed: Vec::new(),
             },
             execution: None,
             running_agent_count: 1,
@@ -6173,6 +6176,7 @@ mod tests {
 
             inflight_launches: HashMap::new(),
             window_launches: HashMap::new(),
+            not_resumed: HashMap::new(),
             initial_launch_workers: HashMap::new(),
             project_open_started: None,
             pending_startup_pm_tabs: Vec::new(),

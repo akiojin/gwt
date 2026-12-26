@@ -55,6 +55,7 @@ pub const HOST_OPERATIONS: &[(&str, bool)] = &[
     ("agent.custom.delete", true),
     ("agent.tool.auto_update.set", true),
     ("agent.tool.maintain", true),
+    ("container.change", true),
     ("pane.restart", true),
     ("pm.loop_interval.set", true),
     ("pm.theme.delete", true),

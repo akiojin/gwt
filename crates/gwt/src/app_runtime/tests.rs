@@ -2123,6 +2123,7 @@ fn sample_runtime_with_events(
         pending_workspace_resume_contexts: HashMap::new(),
         inflight_launches: HashMap::new(),
         window_launches: HashMap::new(),
+        not_resumed: HashMap::new(),
         initial_launch_workers: HashMap::new(),
         project_open_started: None,
         pending_startup_pm_tabs: Vec::new(),
@@ -3849,6 +3850,7 @@ fn scheduler_final_spawn_preserves_live_wait_and_exempts_review() {
                 merged_evidence: None,
                 linked_issue_kind: gwt::LinkedIssueKind::Issue,
                 slice: None,
+                design: None,
             }));
         }
         if case == "review" || case == "restored_review" {
@@ -13282,6 +13284,8 @@ mod pm_registration_work_tests;
 mod pm_wake_tests;
 #[cfg(test)]
 mod profiling_tests;
+#[cfg(test)]
+mod project_containers_tests;
 #[cfg(test)]
 mod project_memory_tests;
 #[cfg(test)]

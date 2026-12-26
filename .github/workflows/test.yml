@@ -152,8 +152,10 @@ jobs:
             [ -n "$files" ] || files=$(gh api "repos/$REPO/pulls/$PR_NUMBER/files" --paginate --jq '.[] | .filename, (.previous_filename // empty)')
           fi
           # Documentation is Markdown anywhere plus docs/. Markdown the binaries
-          # embed is code: CHANGELOG.md (include_str! in gwt-core) and
-          # .claude/ + .codex/ (include_dir! in gwt-skills).
+          # embed is code: CHANGELOG.md (include_str! in gwt-core),
+          # .claude/ + .codex/ (include_dir! in gwt-skills) and the starter
+          # design catalogs (include_str! in gwt). A gwt test reads the design
+          # catalog of this repository.
           docs_only=true
           flake_targets=""
           add_target() {
@@ -166,6 +168,7 @@ jobs:
             [ -z "$file" ] && continue
             case "$file" in
               CHANGELOG.md|.claude/*|.codex/*) docs_only=false ;;
+              crates/gwt/src/design_catalog/*|docs/design-catalog.md) docs_only=false ;;
               docs/*|*.md) ;;
               *) docs_only=false ;;
             esac

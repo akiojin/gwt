@@ -1277,6 +1277,7 @@ fn scheduler_has_launch_profile(project_root: &Path) -> bool {
         .is_some_and(|prefs| !prefs.launch_profile_pool().is_empty())
 }
 mod pm_overview;
+mod project_containers;
 mod project_memory;
 mod project_notifications;
 mod project_route;
@@ -2504,6 +2505,8 @@ pub struct AppRuntime {
     pub(crate) inflight_launches: HashMap<String, (String, std::time::Instant)>,
     /// How far each queued launch has come, kept until its agent runs.
     pub(crate) window_launches: HashMap<String, gwt::launch_stage::WindowLaunchView>,
+    /// Agents gwt did not bring back, by Session, until they are started again.
+    pub(crate) not_resumed: HashMap<String, gwt::session_history::SessionNotResumedView>,
     /// Initial launch threads owned by the current window generation. A normal
     /// return leaves `None` until its queued completion reaches the GUI.
     pub(crate) initial_launch_workers: HashMap<String, Option<std::thread::JoinHandle<()>>>,
@@ -5687,6 +5690,7 @@ impl AppRuntime {
             pending_workspace_resume_contexts: HashMap::new(),
             inflight_launches: HashMap::new(),
             window_launches: HashMap::new(),
+            not_resumed: HashMap::new(),
             initial_launch_workers: HashMap::new(),
             project_open_started: None,
             pending_startup_pm_tabs: Vec::new(),
@@ -14378,6 +14382,12 @@ impl AppRuntime {
                 request_id,
                 request,
             } => self.own_machines_events(client_id, context, request_id, request),
+            FrontendEvent::LoadContainers { request_id } => {
+                self.container_events(client_id, context, request_id, None)
+            }
+            FrontendEvent::ChangeContainer { request_id, change } => {
+                self.container_events(client_id, context, request_id, Some(change))
+            }
             FrontendEvent::LoadSpecs { request_id, spec } => {
                 self.project_spec_events(client_id, context, request_id, spec)
             }
@@ -15498,7 +15508,30 @@ impl AppRuntime {
                 .collect(),
             work_items: Vec::new(),
             launches: self.window_launch_views(tab),
+            not_resumed: self.not_resumed_views(tab),
         }
+    }
+
+    /// Agents of this tab that did not come back. A window that runs again, or
+    /// that a new start already claimed, has left this list.
+    fn not_resumed_views(
+        &self,
+        tab: &ProjectTabRuntime,
+    ) -> Vec<gwt::session_history::SessionNotResumedView> {
+        if self.not_resumed.is_empty() {
+            return Vec::new();
+        }
+        tab.workspace
+            .persisted()
+            .windows
+            .iter()
+            .filter(|window| {
+                !self
+                    .runtimes
+                    .contains_key(&combined_window_id(&tab.id, &window.id))
+            })
+            .filter_map(|window| self.not_resumed.get(window.session_id.as_deref()?).cloned())
+            .collect()
     }
 
     /// Launches of this tab that have no running agent, with the reason when
@@ -18364,7 +18397,9 @@ impl AppRuntime {
                             "session restore launch failed"
                         );
                     }
-                    self.record_restore_window_outcome(&window_id, Err(refusal_reason));
+                    notification.extend(
+                        self.record_restore_window_outcome(&window_id, Err(refusal_reason)),
+                    );
                     self.restore_launch_windows.remove(&window_id);
                     // A policy refusal is not a failed process launch. Retain its
                     // diagnostic window without manufacturing an Error transition.

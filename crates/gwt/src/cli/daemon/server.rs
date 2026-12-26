@@ -15984,6 +15984,7 @@ exit 0
             merged_evidence: None,
             linked_issue_kind: crate::LinkedIssueKind::Issue,
             slice: None,
+            design: None,
         });
         monitor.set_autonomous_mode(true);
         monitor.escalate_to_needs_human(

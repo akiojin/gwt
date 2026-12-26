@@ -876,6 +876,16 @@ pub enum FrontendEvent {
         #[serde(default)]
         spec: Option<String>,
     },
+    /// docker-devcontainer-ui FR-030: read the containers of this project.
+    LoadContainers {
+        request_id: u64,
+    },
+    /// docker-devcontainer-ui FR-031: start, stop, restart or make one again.
+    ChangeContainer {
+        request_id: u64,
+        #[serde(flatten)]
+        change: crate::containers::ContainerChange,
+    },
     /// SPEC lessons-semantic-search FR-036: read what this project's agents
     /// learned, after the `change` the person made to it, if any.
     ProjectMemory {
@@ -2107,6 +2117,9 @@ pub struct WorkspaceView {
     /// Windows whose agent is still being started, or never started.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub launches: Vec<crate::launch_stage::WindowLaunchView>,
+    /// Stopped windows whose agent gwt did not bring back, and why.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_resumed: Vec<crate::session_history::SessionNotResumedView>,
 }
 
 /// Select the owning project's log or process-wide diagnostics.
@@ -2977,6 +2990,54 @@ pub struct LocalAgentActivityAgentView {
     pub review_dispatch: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_name: Option<String>,
+    /// What its newest check is doing. Absent when it never ran one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verification: Option<AgentVerificationView>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentVerificationState {
+    /// It waits for its turn.
+    Waiting,
+    Running,
+    /// Its turn did not come within the limit, so it has to be run again.
+    Deferred,
+    /// It was cancelled, or whatever ran it is gone.
+    Interrupted,
+    Passed,
+    Failed,
+    /// The code changed while it ran, so its result says nothing.
+    Outdated,
+}
+
+/// Why a check waits. These fixed reasons are all that is shared: who holds the
+/// slot stays in the local tool output (FR-7348).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentVerificationWaitReason {
+    /// Another check runs in the same worktree.
+    WorktreeClaim,
+    /// Another check or a clean-up uses the same build folder.
+    CargoTarget,
+    /// Every check slot of this computer is taken.
+    HostAdmission,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AgentVerificationView {
+    pub state: AgentVerificationState,
+    /// When it entered this state, RFC 3339.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_reason: Option<AgentVerificationWaitReason>,
+    /// When the wait began. The page counts from it, so nothing is sent while
+    /// the wait goes on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_since: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_seconds: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -4084,6 +4145,13 @@ pub enum BackendEvent {
         #[serde(flatten)]
         reply: Box<crate::repository_screen::RepositoryReply>,
     },
+    /// Client-scoped reply to [`FrontendEvent::LoadContainers`] and
+    /// [`FrontendEvent::ChangeContainer`].
+    Containers {
+        request_id: u64,
+        #[serde(flatten)]
+        reply: Box<crate::containers::ContainersReply>,
+    },
     /// SPEC specs-screen: client-scoped replies to [`FrontendEvent::LoadSpecs`].
     /// The list, one spec in full, or why it could not be read.
     Specs {
@@ -5188,6 +5256,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
     BackendEventPolicy::new(
+        "containers",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
         "specs_error",
         BackendEventDeliveryClass::Error,
         BackendEventBackpressurePolicy::FailOpenError,
@@ -6022,6 +6095,7 @@ impl BackendEvent {
             BackendEvent::FinishedWork { .. } => "finished_work",
             BackendEvent::ThemeError { .. } => "theme_error",
             BackendEvent::Repository { .. } => "repository",
+            BackendEvent::Containers { .. } => "containers",
             BackendEvent::Specs { .. } => "specs",
             BackendEvent::SpecDetail { .. } => "spec_detail",
             BackendEvent::SpecsError { .. } => "specs_error",
