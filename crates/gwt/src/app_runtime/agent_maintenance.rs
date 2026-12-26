@@ -34,7 +34,7 @@ enum MaintenanceScope {
 
 /// Catalog command of the tool an agent identifier runs. Custom and
 /// unidentified agents yield `None`, which callers treat as "any tool".
-fn catalog_tool(agent: Option<&str>) -> Option<&'static str> {
+pub(super) fn catalog_tool(agent: Option<&str>) -> Option<&'static str> {
     match gwt_agent::resolve_agent_id(agent?)? {
         gwt_agent::AgentId::Custom(_) => None,
         id => gwt_agent::builtin_agent_descriptor_for_command(id.command())
@@ -137,6 +137,10 @@ impl AppRuntime {
                 *auto_update = enabled;
             }
             *maintenance_pending = self.agent_maintenance.busy;
+        }
+        // Tools installed outside gwt show up here first.
+        if let BackendEvent::SupportedAgentList { agents, .. } = &event {
+            self.start_pms_whose_tool_is_installed(agents);
         }
         vec![OutboundEvent::reply(client_id, event)]
     }
@@ -460,6 +464,9 @@ impl AppRuntime {
                     *auto_update = enabled;
                 }
                 *maintenance_pending = false;
+            }
+            if let BackendEvent::SupportedAgentList { agents, .. } = &catalog {
+                self.start_pms_whose_tool_is_installed(agents);
             }
             events.push(OutboundEvent::broadcast(catalog));
         }

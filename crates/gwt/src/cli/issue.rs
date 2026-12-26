@@ -984,6 +984,7 @@ fn attach_named_monitor_launches(project_root: &Path, output: &mut serde_json::V
     let Some(rows) = output["inbox"].as_array_mut() else {
         return;
     };
+    let discussions = crate::discussion_call::recorded(project_root);
     let mut details = Vec::new();
     for row in rows {
         let Some(number) = row["issue_number"]
@@ -992,8 +993,8 @@ fn attach_named_monitor_launches(project_root: &Path, output: &mut serde_json::V
         else {
             continue;
         };
-        let window_id = row["launched_window_id"].as_str();
-        let Some(session_id) = monitor_target_session(project_root, number, window_id)
+        let window_id = row["launched_window_id"].as_str().map(str::to_string);
+        let Some(session_id) = monitor_target_session(project_root, number, window_id.as_deref())
             .ok()
             .flatten()
         else {
@@ -1004,6 +1005,17 @@ fn attach_named_monitor_launches(project_root: &Path, output: &mut serde_json::V
         ) else {
             continue;
         };
+        if session.linked_issue_number != Some(number) || session.review_dispatch {
+            continue;
+        }
+        // agent-seat-and-conversation FR-042: its implementation is interrupted.
+        let waiting = discussions
+            .as_ref()
+            .map(|store| crate::discussion_call::waiting_for(store, &session))
+            .unwrap_or_default();
+        if !waiting.is_empty() {
+            row["interrupted_for"] = serde_json::json!(waiting);
+        }
         let Some(name) = session
             .agent_name
             .as_deref()
@@ -1011,9 +1023,6 @@ fn attach_named_monitor_launches(project_root: &Path, output: &mut serde_json::V
         else {
             continue;
         };
-        if session.linked_issue_number != Some(number) || session.review_dispatch {
-            continue;
-        }
         details.push(serde_json::json!({
             "issue_number": number, "kind": "issue", "window_id": window_id,
             "session_id": session_id, "agent_name": name, "provider": session.display_name,
@@ -16908,7 +16917,25 @@ mod tests {
             {"issue_number":42,"state":"launched","launched_window_id":"tab::current"},
             {"issue_number":43,"state":"launched","launched_window_id":"tab::absent"}
         ]});
+        let mut ask = gwt_core::coordination::BoardEntry::new(
+            gwt_core::coordination::AuthorKind::Agent,
+            "codex",
+            gwt_core::coordination::BoardEntryKind::Question,
+            "Which folder?",
+            None,
+            None,
+            vec![],
+            vec![],
+        );
+        ask.discussion = Some(gwt_core::coordination::BoardDiscussionAct::AskQuestion);
+        ask.mentions = vec!["branch:work/issue-42".parse().unwrap()];
+        let thread = ask.id.clone();
+        gwt_core::coordination::post_entry(&repo, ask).unwrap();
         attach_named_monitor_launches(&repo, &mut output);
+        assert_eq!(
+            output["inbox"][0]["interrupted_for"][0]["thread_id"],
+            thread
+        );
         assert_eq!(output["inbox"][0]["agent_name"], "ミオ");
         assert!(output["inbox"][1]["agent_name"].is_null());
         assert_eq!(output["active_launch_details"][0]["agent_name"], "ミオ");
