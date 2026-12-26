@@ -4,7 +4,7 @@
 //! The PM registers tasks from the conversation on its own path
 //! (`issue.create`). This one is for a person who already knows the task.
 
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use gwt_github::{client::IssueSnapshot, Cache, IssueClient};
 use serde::{Deserialize, Serialize};
@@ -41,6 +41,13 @@ pub struct AddedTask {
     pub created: bool,
 }
 
+/// Two pages, or two tries, that ask for the same task at the same time get
+/// one: held from looking for it on GitHub until it is made.
+pub(crate) fn one_at_a_time() -> MutexGuard<'static, ()> {
+    static ADDING: Mutex<()> = Mutex::new(());
+    ADDING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 pub fn add_task(
     client: &dyn IssueClient,
     cache: &Cache,
@@ -72,9 +79,7 @@ pub fn add_task(
         // was stopped meanwhile.
         check_theme(client, theme)?;
     }
-    // Two pages that ask for the same task at the same time get one.
-    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-    let adding = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    let adding = one_at_a_time();
     // A task whose answer was lost is the one that is meant by the same words,
     // unless another theme has it: there it is a task of its own.
     let registered = match (find_registered_issue(client, title, &body)?, task.theme) {

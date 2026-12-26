@@ -126,6 +126,8 @@ pub fn snapshot_rows() -> Vec<CodexModelRow> {
 
 #[derive(Deserialize)]
 struct CacheFile {
+    #[serde(default)]
+    fetched_at: Option<serde_json::Value>,
     models: Vec<CacheModel>,
 }
 
@@ -229,14 +231,25 @@ pub fn rows_from_cache_file(path: &Path) -> Option<Vec<CodexModelRow>> {
     parse_models_cache(&std::fs::read_to_string(path).ok()?)
 }
 
+/// How long the list of an account still says what it runs.
+const LISTED_MODELS_DAYS: i64 = 7;
+
 /// Every model Codex lists for the account signed in to `home`, hidden ones
-/// included, or `None` before Codex has written the list there.
-pub(crate) fn listed_models(home: Option<&Path>) -> Option<Vec<String>> {
+/// included, or `None` before Codex has written the list there and once that
+/// list is more than [`LISTED_MODELS_DAYS`] old.
+pub(crate) fn listed_models(home: Option<&Path>, now: UtcTimestamp) -> Option<Vec<String>> {
     let path = match home {
         Some(home) => home.join("models_cache.json"),
         None => models_cache_path()?,
     };
     let cache: CacheFile = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+    let fetched_at = cache
+        .fetched_at
+        .as_ref()
+        .and_then(|at| UtcTimestamp::parse_rfc3339(at.as_str()?));
+    if fetched_at.is_some_and(|at| now - at > Duration::days(LISTED_MODELS_DAYS)) {
+        return None;
+    }
     Some(cache.models.into_iter().map(|model| model.slug).collect())
 }
 
