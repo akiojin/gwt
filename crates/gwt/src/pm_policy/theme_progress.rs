@@ -426,7 +426,9 @@ mod tests {
         let state = plan(serde_json::json!({
             "schema_version": 1,
             "goals": [{"id": "g", "theme": 7}, {"id": "without"}],
-            "roadmap_items": [{"id": "l", "milestone_id": "m", "theme": 7, "issues": [50, 8]}],
+            "roadmap_items": [{
+                "id": "l", "goal_id": "g", "milestone_id": "m", "theme": 7, "issues": [50, 8]
+            }],
             "milestones": [{"id": "m", "target_date": "2027-01-10"}],
         }));
         let mut issues = vec![
