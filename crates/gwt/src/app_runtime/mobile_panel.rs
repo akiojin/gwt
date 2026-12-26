@@ -1,7 +1,9 @@
 //! Mobile connection controls and projections of the PC runtime (Issue #6476).
 use super::{combined_window_id, AppRuntime, OutboundEvent, WorktreeFormProjection};
 use gwt::mobile_host::{
+    consent,
     github::Endpoints,
+    handshake::{PairingDesk, WaitingPhone},
     link::LinkSetup,
     panel::{configured_app, PanelAction, PanelContext, PanelView, APP_VARIABLE},
 };
@@ -55,17 +57,33 @@ impl AppRuntime {
         action: PanelAction,
         launcher: &MobileSessionLauncher,
     ) -> Result<PanelView, String> {
+        let (tasks, proxy) = (self.blocking_tasks.clone(), self.proxy.clone());
+        let window = move |phone: WaitingPhone, desk: PairingDesk| {
+            let proxy = proxy.clone();
+            tasks.spawn(move || {
+                let answer = consent::ask(&phone, &desk);
+                proxy.send(crate::UserEvent::MobilePhoneAnswer(
+                    phone.request_id,
+                    answer,
+                ));
+            });
+        };
         let home = gwt_config::home::user_home().ok_or("The home folder is unknown.")?;
         let context = PanelContext {
             launcher,
             home: &home,
             app: configured_app(gwt_core::env::var(APP_VARIABLE).ok().as_deref()),
             setup: &setup,
-            now: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |elapsed| elapsed.as_secs()),
+            window: &window,
         };
         self.mobile_host.panel(action, &context)
+    }
+
+    pub(crate) fn mobile_phone_answer(&mut self, request_id: &str, answer: Result<bool, String>) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs());
+        self.mobile_host.answer_phone(request_id, answer, now);
     }
 
     /// Reply with the Project's tab and queue a snapshot of each of its panes

@@ -52,6 +52,17 @@ pub enum GitHubError {
     NotApproved,
 }
 
+impl GitHubError {
+    /// GitHub as a whole does not answer this PC now, so that the next call
+    /// would fare no better.
+    pub(super) fn ends_the_round(self) -> bool {
+        matches!(
+            self,
+            Self::Unreachable | Self::Unauthorized | Self::Limited(_)
+        )
+    }
+}
+
 /// gwt's public GitHub App. None of these values is a secret.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MobileApp {
@@ -203,6 +214,14 @@ impl GitHub {
             etag: None,
             meter,
         })
+    }
+
+    /// For the one call that needs no sign-in: [`Self::revoke_token`].
+    pub fn signed_out(
+        endpoints: Endpoints,
+        meter: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<Self, GitHubError> {
+        Self::new(endpoints, Zeroizing::default(), meter)
     }
 
     fn api(&self, method: Method, path: &str, token: Option<&str>) -> RequestBuilder {

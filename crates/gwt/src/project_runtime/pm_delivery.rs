@@ -1765,19 +1765,23 @@ pub(crate) fn deliver_board_notification(
     writers: super::agent_dispatch::PtyWriterRegistry,
     ordinary_revision: u64,
 ) -> Result<Option<String>, String> {
-    use gwt_core::coordination::{BoardEntryKind, BoardMentionTargetKind};
+    use gwt_core::coordination::{AuthorKind, BoardMentionTargetKind};
     use std::time::{Duration, Instant};
     let saved = crate::board_provider::load_snapshot(root).map_err(|error| error.to_string())?;
-    if !saved.board.entries.iter().any(|entry| {
+    let Some(entry) = saved.board.entries.iter().find(|entry| {
         entry.id == notification.entry_id
-            && entry.kind == BoardEntryKind::Decision
+            && crate::board_provider::wakes_mentioned_sessions(entry)
             && entry.mentions.iter().any(|mention| {
                 mention.target_kind == BoardMentionTargetKind::Session
                     && mention.target == notification.session_id
             })
-    }) {
-        return Err("Board decision does not mention this Session".into());
-    }
+    }) else {
+        return Err("Board post does not mention this Session".into());
+    };
+    let what = match entry.author_kind {
+        AuthorKind::User => "The user's Board message",
+        _ => "Board decision",
+    };
     let receipt_path = pm_registry::pm_delivery_receipts_path_for_repo_path(root);
     let deadline = Instant::now() + Duration::from_secs(2);
     let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(deadline);
@@ -1788,7 +1792,7 @@ pub(crate) fn deliver_board_notification(
         .take(12)
         .collect::<String>();
     let body = format!(
-        "[gwt Board notification — not an owner message] Board decision {short_id} mentions this session; run board.show before continuing."
+        "[gwt Board notification — not an owner message] {what} {short_id} mentions this session; run board.show before continuing."
     );
     // Hash the complete Board source label too. The shared exact
     // UserPromptSubmit ACK already accepts this protected marker.

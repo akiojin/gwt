@@ -16,7 +16,7 @@ const GONE = {
 function optionOf(text, index, item) {
   const effect = item.effects[index];
   const at = effect ? -1 : text.indexOf(" — ");
-  return { label: at > 0 ? text.slice(0, at) : text, effect: effect || (at > 0 ? text.slice(at + 3) : ""),
+  return { value: text, label: at > 0 ? text.slice(0, at) : text, effect: effect || (at > 0 ? text.slice(at + 3) : ""),
     recommended: text === item.recommendation };
 }
 
@@ -24,7 +24,7 @@ const facts = rows => rows.filter(([, value]) => value).map(([label, value]) => 
 const recommendation = item => item.recommendation
   && [item.recommendation, item.reason].filter(Boolean).join(". ");
 
-function cardOf({ id, issue, item, project, projectKey, status, error }) {
+export function cardOf({ id, issue, item, project, projectKey, status, error }) {
   const changed = item.target.startsWith("pm-operation:");
   const happened = item.result && item.result !== item.question ? item.result : null;
   const lead = item.detailText || (changed ? happened : (item.recommendation && item.reason) || happened) || "";
