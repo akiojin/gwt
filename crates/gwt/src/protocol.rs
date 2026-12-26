@@ -798,6 +798,9 @@ pub enum FrontendEvent {
         /// Read this project alone, for its own page (FR-031).
         #[serde(default)]
         project_key: Option<String>,
+        /// Which earlier answers that page shows.
+        #[serde(default)]
+        answers: gwt_core::decision_queue::AnswerSearch,
     },
     /// The owner sends a message of the overall PM's chat to other projects.
     HomeMessageMove {
@@ -1760,6 +1763,12 @@ pub enum FrontendEvent {
     SchedulerQueueRemove {
         issue_numbers: Vec<u64>,
     },
+    /// The person says that `terminal` was this computer's earlier name, or is
+    /// gone: its queued Issues move into this computer's queue.
+    #[serde(rename = "issue_monitor_queue_adopt")]
+    SchedulerQueueAdopt {
+        terminal: String,
+    },
     #[serde(rename = "issue_monitor_queue_move")]
     SchedulerQueueMove {
         issue_number: u64,
@@ -2532,6 +2541,9 @@ pub struct HomeProjectConversationView {
     /// Why the PM does not answer, when it is not the quota.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pm_hold: Option<crate::pm_hold::PmHold>,
+    /// What the PM says it is on. Only a project's own page reads it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pm_present: Option<crate::pm_current::PmPresent>,
     /// When the PM went on without its earlier conversation, and why.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub new_conversations: Vec<crate::pm_registry::PmNewConversation>,
@@ -2550,6 +2562,8 @@ pub struct HomeProjectConversationView {
     /// The latest answers. Only a project's own page reads the two lists.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub answered: Vec<gwt_core::decision_queue::AnsweredDecision>,
+    pub answered_count: usize,
+    pub unrecorded_count: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub conversation: Option<crate::pm_conversation::HomeConversationPage>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2583,6 +2597,7 @@ impl HomeProjectConversationView {
             pm_interrupted: false,
             pm_limit: None,
             pm_hold: None,
+            pm_present: None,
             new_conversations: Vec::new(),
             held: Vec::new(),
             waiting_count: queue.waiting_count,
@@ -2590,6 +2605,8 @@ impl HomeProjectConversationView {
             checks: Vec::new(),
             withdrawn: queue.withdrawn,
             answered: queue.answered,
+            answered_count: queue.answered_count,
+            unrecorded_count: queue.unrecorded_count,
             conversation: None,
             error,
         }
@@ -7913,6 +7930,7 @@ mod tests {
                 items: vec![item],
                 withdrawn: Vec::new(),
                 answered: Vec::new(),
+                ..Default::default()
             }),
         );
         let event = BackendEvent::HomeConversation {

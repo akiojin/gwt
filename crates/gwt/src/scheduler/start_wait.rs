@@ -25,6 +25,8 @@ pub enum IssueStartWaitCode {
     AlreadyWorking,
     /// Another host or user holds the claim.
     ClaimedElsewhere,
+    /// It is queued under another computer name, as after a rename.
+    QueuedUnderOtherName,
     /// An Issue this one depends on is still open.
     Dependency,
     /// The agent of another Issue works on this one too.
@@ -234,6 +236,19 @@ impl SchedulerState {
         let Some(item) = self.inbox_item(number) else {
             return Vec::new();
         };
+        if !self.active_launches.contains(&number) && item.issue.state == SchedulerIssueState::Open
+        {
+            if let Some(name) = self.other_queue_name(number) {
+                // Nothing here starts it, so no other gate matters to it.
+                return vec![IssueStartWait::new(
+                    Code::QueuedUnderOtherName,
+                    format!(
+                        "Queued under another computer name, “{name}”, so it does not start here."
+                    ),
+                )
+                .detail(Some(name))];
+            }
+        }
         if !self.terminal_queue_contains(number)
             || item.issue.state != SchedulerIssueState::Open
             || self.active_launches.contains(&number)
@@ -562,6 +577,36 @@ mod tests {
             .into_iter()
             .map(|wait| wait.code)
             .collect()
+    }
+
+    /// issue-auto-improve-monitor FR-167: after a rename the queue stands under
+    /// the old name. Each Issue says so, and nothing moves by itself.
+    #[test]
+    fn a_queue_under_an_earlier_computer_name_is_named_until_it_is_moved() {
+        let mut monitor = monitor(&[41, 42]);
+        for number in [41, 42, 43] {
+            monitor.record_candidate(issue(number, READY));
+        }
+        assert!(monitor.queued_under_other_names().is_empty());
+        let host = crate::process::current_hostname();
+        let queue = monitor.terminal_queues.remove(&host).unwrap();
+        monitor.terminal_queues.insert("old-mac".into(), queue);
+        assert_eq!(
+            monitor.status_view().queued_under_other_names,
+            [QueuedUnderOtherName {
+                name: "old-mac".into(),
+                issue_numbers: vec![41, 42],
+            }]
+        );
+        let waits = monitor.start_waits_at(41, NOW);
+        assert_eq!(waits.len(), 1);
+        assert_eq!(waits[0].code, IssueStartWaitCode::QueuedUnderOtherName);
+        assert!(waits[0].message.contains("“old-mac”"));
+        assert!(monitor.start_waits_at(43, NOW).is_empty());
+
+        assert_eq!(monitor.adopt_terminal_queue("old-mac", NOW), 2);
+        assert!(monitor.queued_under_other_names().is_empty());
+        assert!(!codes(&monitor, 41).contains(&IssueStartWaitCode::QueuedUnderOtherName));
     }
 
     const READY: &str = "## Acceptance Criteria\n- [ ] AC-1: works\n";

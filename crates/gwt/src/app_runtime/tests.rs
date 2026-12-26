@@ -2846,6 +2846,7 @@ fn scheduler_autonomous_record(
         attempts,
         non_agent_attempts: 0,
         acceptance_snapshot: None,
+        criteria_change: None,
         review_criteria: None,
         retry_not_before: None,
         retry_hold_reason: None,
@@ -12021,6 +12022,7 @@ fn pm_wake_inbox_item(number: u64, state: gwt::MonitorInboxState) -> gwt::Schedu
     gwt::SchedulerInboxItem {
         stuck: None,
         own_checks: 0,
+        criteria_change: None,
         start_waits: Vec::new(),
         dependency: None,
         issue: gwt::SchedulerIssue {

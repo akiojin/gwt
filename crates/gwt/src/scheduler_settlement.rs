@@ -65,6 +65,10 @@ pub struct CertifiedCriterion {
     /// The owner's own word on a criterion only the owner judges (FR-013).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_approval: Option<OwnerApproval>,
+    /// Who measured a criterion that a measurement proves (FR-012). Records
+    /// from before this was asked for do not say, and still count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measured_by: Option<String>,
     /// The delivery whose required CI and independent review both passed
     /// (FR-011). gwtd reads both itself; the PM cannot state them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -310,6 +314,7 @@ pub fn already_judged(
                         && old.text == new.text
                         && old.met == new.met
                         && old.evidence == new.evidence
+                        && (old.measured_by == new.measured_by || old.measured_by.is_none())
                         && old.handed_to == new.handed_to
                 })
             })
@@ -635,6 +640,9 @@ pub fn render_certification_comment(criteria: &[CertifiedCriterion]) -> String {
         // The Issue can be public, so the owner's words are not copied there.
         if criterion.owner_approval.is_some() {
             body.push_str("\n  - 認定者: オーナー");
+        }
+        if let Some(who) = &criterion.measured_by {
+            body.push_str(&format!("\n  - 測定者: {who}"));
         }
         if let Some(delivery) = &criterion.delivery {
             body.push_str(&format!(
@@ -1262,6 +1270,7 @@ mod tests {
                     met: true,
                     evidence: "PR #7".into(),
                     owner_approval: None,
+                    measured_by: None,
                     delivery: Some(ProvenDelivery {
                         pr_number: 7,
                         reviewed_sha: "aaa".into(),
@@ -1301,6 +1310,7 @@ mod tests {
                             met: true,
                             evidence: "PR #7".into(),
                             owner_approval: owner_approval.clone(),
+                            measured_by: None,
                             delivery: Some(ProvenDelivery {
                                 pr_number: 7,
                                 reviewed_sha: "aaa".into(),

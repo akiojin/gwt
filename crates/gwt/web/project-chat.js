@@ -46,7 +46,7 @@ export function createProjectChat({ document, window, projectKey, send, onOpenTh
     openDecision(decision) { home.show({ decision }); onOpenNeeds(); },
     ask: ({ number, spec, theme, title, request = "" }) => home.ask(`About ${spec ? `the spec ${spec}` : theme ? `theme #${theme}` : `issue #${number}`} “${String(title || "").trim()}”:\n${request}`),
     // What was typed where the PM no longer reads. It waits as a draft.
-    write: text => home.ask(text),
+    continueDraft: text => home.ask(text),
     // What a person just did on another screen. Whether it went shows in the
     // chat; while another message is on its way it waits there as a draft.
     tell: home.tell,

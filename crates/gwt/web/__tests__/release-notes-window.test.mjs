@@ -514,10 +514,10 @@ test("View release notes leaves the staged release and shows the screen", () => 
 
 test("what a user can notice comes first, and the builders' part is folded", () => {
   const { document, load } = makeFixture();
-  const sections = ["Documentation", "Bug Fixes", "Testing", "Features"].map(heading => ({ heading, items: [`${heading} text`] }));
+  const sections = ["Documentation", "UX", "Bug Fixes", "Testing", "Features", "Security"].map(heading => ({ heading, items: [`${heading} text`] }));
   load({ entries: [{ version: "1.0.0", sections }] });
   const detail = document.querySelector(".gwt-updates__detail"), headings = root => [...root.querySelectorAll("h3")].map(node => node.textContent);
-  assert.deepEqual(headings(detail), ["Features", "Bug Fixes", "Documentation", "Testing"]);
+  assert.deepEqual(headings(detail), ["Security", "Features", "Bug Fixes", "UX", "Documentation", "Testing"]);
   const folded = detail.querySelector("details");
   assert.deepEqual(headings(folded), ["Documentation", "Testing"]);
   assert.equal(folded.hasAttribute("open"), false);

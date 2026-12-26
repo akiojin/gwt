@@ -342,7 +342,7 @@ impl AgentIssueSchedule {
     }
 
     /// The other host whose queue holds the Issue and its decision.
-    fn scheduled_elsewhere<'a>(
+    pub(super) fn scheduled_elsewhere<'a>(
         &'a self,
         queues: &BTreeMap<String, SchedulerTerminalQueue>,
         host: &str,
@@ -1557,7 +1557,7 @@ impl SchedulerState {
             self.agent_issue_schedule
                 .scheduled_elsewhere(&self.terminal_queues, &host, number)
         {
-            return Some(format!("scheduled_on_other_host: expected host={foreign}, current host={host}; read issue.monitor.queue.list for that terminal; use issue.monitor.queue.adopt with terminal to recover a retired host, then read issue.monitor.schedule.read"));
+            return Some(format!("scheduled_on_other_host: expected host={foreign}, current host={host}; if {foreign} is an earlier name of this computer or a computer that is gone, move its queue here with scheduler.queue.adopt (terminal: {foreign})"));
         }
         if let Some(intent) = self.saved_switch_resume(number) {
             let member_id = &intent.request.member_id;
