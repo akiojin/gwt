@@ -15,7 +15,7 @@ import { ProjectScripts } from "../surfaces/ProjectScripts.jsx";
 import { SearchWindow } from "../surfaces/SearchWindow.jsx";
 import { ProfileWindow } from "../surfaces/ProfileWindow.jsx";
 import { RouteNotFound } from "../surfaces/RouteNotFound.jsx";
-import { AttachmentProgress, TerminalContextMenu, TerminalTextPreview } from "../surfaces/TerminalParts.jsx";
+import { AttachmentProgress, TerminalContextMenu } from "../surfaces/TerminalParts.jsx";
 export { bindControlExplanations, setControlExplanation } from "../hosts/controlExplanations.js";
 export { createFocusTrap } from "../hosts/createFocusTrap.js";
 export { renderUiContent } from "../hosts/renderUiContent.js";
