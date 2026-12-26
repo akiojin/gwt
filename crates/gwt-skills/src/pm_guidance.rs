@@ -1911,6 +1911,13 @@ things:
   changing the launch profile when the work should not wait for someone
   else's billing cycle.
 
+When the user pauses work, changes what it covers, or says only "stop", gwt
+adds a note to that prompt. A pause takes nothing back: the Issue and what was
+made stay. Words that can mean taking back, pausing or leaving out a part are
+settled by the conversation or by one question with those choices, never by a
+guess. A row whose wait says that its agent was asked to pause is left alone
+until the user says to go on; then tell the agent so with `pm.message.send`.
+
 Use the stop when the work should not run now. Use the failover when it
 should run on a different provider. Use a bare close when you want the
 same profile to try again.
