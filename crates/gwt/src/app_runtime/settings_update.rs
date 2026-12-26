@@ -953,7 +953,7 @@ impl AppRuntime {
         }
         let mut unreadable = false;
         let autonomous = self.project_contexts().iter().any(|context| {
-            match gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(
+            match gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(
                 &context.project_root,
             )) {
                 Ok(prefs) => prefs.autonomous_mode,
@@ -997,7 +997,7 @@ impl AppRuntime {
                             .and_then(|root| self.project_state_for_root(root))
                             .and_then(|state| {
                                 state
-                                    .issue_monitor_status_cache
+                                    .scheduler_status_cache
                                     .borrow()
                                     .as_ref()
                                     .and_then(|status| status.update_drain.clone())
@@ -1047,7 +1047,7 @@ impl AppRuntime {
                                 &prefs.config_token(),
                             )
                             .unwrap_or_else(|error| {
-                                self.issue_monitor_control_error_events(
+                                self.scheduler_control_error_events(
                                     Some(&context.project_root),
                                     None,
                                     error,
@@ -1059,12 +1059,12 @@ impl AppRuntime {
                     }
                 }
             }
-            if let Ok(prefs) = gwt::load_issue_monitor_prefs(
-                &gwt::issue_monitor_prefs_path_for_repo_path(&context.project_root),
-            ) {
+            if let Ok(prefs) = gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(
+                &context.project_root,
+            )) {
                 let monitor =
-                    gwt::IssueMonitorState::with_prefs(gwt::IssueMonitorConfig::default(), prefs);
-                events.extend(self.issue_monitor_snapshot_events_without_wake(
+                    gwt::SchedulerState::with_prefs(gwt::SchedulerConfig::default(), prefs);
+                events.extend(self.scheduler_snapshot_events_without_wake(
                     None,
                     Some(&context.project_root),
                     monitor,
@@ -1325,18 +1325,18 @@ impl AppRuntime {
                 // Host activity still matters when no project is open.
                 let mut monitors = Vec::new();
                 for context in contexts {
-                    let prefs = gwt::load_issue_monitor_prefs(
-                        &gwt::issue_monitor_prefs_path_for_repo_path(&context.project_root),
+                    let prefs = gwt::load_scheduler_prefs(
+                        &gwt::scheduler_prefs_path_for_repo_path(&context.project_root),
                     )
                     .map_err(|error| error.to_string())?;
-                    monitors.push(gwt::IssueMonitorState::with_prefs(
-                        gwt::IssueMonitorConfig::default(),
+                    monitors.push(gwt::SchedulerState::with_prefs(
+                        gwt::SchedulerConfig::default(),
                         prefs,
                     ));
                 }
                 if monitors.is_empty() {
-                    monitors.push(gwt::IssueMonitorState::with_prefs(
-                        gwt::IssueMonitorConfig::default(),
+                    monitors.push(gwt::SchedulerState::with_prefs(
+                        gwt::SchedulerConfig::default(),
                         Default::default(),
                     ));
                 }
@@ -1407,8 +1407,8 @@ impl AppRuntime {
             let projects = contexts
                 .into_iter()
                 .map(|context| {
-                    let prefs = gwt::load_issue_monitor_prefs(
-                        &gwt::issue_monitor_prefs_path_for_repo_path(&context.project_root),
+                    let prefs = gwt::load_scheduler_prefs(
+                        &gwt::scheduler_prefs_path_for_repo_path(&context.project_root),
                     )
                     .map_err(|error| error.to_string())?;
                     Ok((context, prefs))

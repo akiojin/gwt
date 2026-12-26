@@ -1,7 +1,7 @@
 //! Issue #8950: replayed and nominated `issue.monitor.launch_now`.
 
 use super::*;
-use crate::issue_monitor::{claim_alongside_launch, IssueMonitorState};
+use crate::scheduler::{claim_alongside_launch, SchedulerState};
 use gwt_core::test_support::ScopedGwtHome;
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -75,9 +75,9 @@ impl Project {
                 .collect();
             prefs.set_launch_profile_pool(profiles);
             prefs.enabled = true;
-            prefs.max_active_agents_mode = crate::issue_monitor::IssueMonitorMaxActiveMode::Manual;
+            prefs.max_active_agents_mode = crate::scheduler::SchedulerMaxActiveMode::Manual;
             prefs.max_active_agents = 4;
-            let mut monitor = IssueMonitorState::with_prefs(Default::default(), prefs.clone());
+            let mut monitor = SchedulerState::with_prefs(Default::default(), prefs.clone());
             monitor.terminal_queue_push(&[QUEUED, NEXT], "operator", "2026-12-23T00:00:00Z");
             *prefs = monitor.prefs();
         });
@@ -85,8 +85,8 @@ impl Project {
         project
     }
 
-    fn edit(&self, change: impl FnOnce(&mut crate::IssueMonitorPrefs)) {
-        crate::try_mutate_issue_monitor_prefs(&self.prefs_path(), |prefs| {
+    fn edit(&self, change: impl FnOnce(&mut crate::SchedulerPrefs)) {
+        crate::try_mutate_scheduler_prefs(&self.prefs_path(), |prefs| {
             change(prefs);
             Ok(())
         })
@@ -94,15 +94,15 @@ impl Project {
     }
 
     fn prefs_path(&self) -> PathBuf {
-        crate::issue_monitor_prefs_path_for_repo_path(&self.root)
+        crate::scheduler_prefs_path_for_repo_path(&self.root)
     }
 
-    fn prefs(&self) -> crate::IssueMonitorPrefs {
-        crate::load_issue_monitor_prefs(&self.prefs_path()).unwrap()
+    fn prefs(&self) -> crate::SchedulerPrefs {
+        crate::load_scheduler_prefs(&self.prefs_path()).unwrap()
     }
 
-    fn monitor(&self) -> IssueMonitorState {
-        let mut monitor = IssueMonitorState::with_prefs(Default::default(), self.prefs());
+    fn monitor(&self) -> SchedulerState {
+        let mut monitor = SchedulerState::with_prefs(Default::default(), self.prefs());
         monitor.set_source_repository(Some(("example", "repo")));
         monitor.set_gui_connected(true);
         monitor
@@ -111,7 +111,7 @@ impl Project {
     /// What the runtime census reports as physically running.
     fn observe_running(&self, issues: &[u64]) {
         self.edit(|prefs| {
-            let mut monitor = IssueMonitorState::with_prefs(Default::default(), prefs.clone());
+            let mut monitor = SchedulerState::with_prefs(Default::default(), prefs.clone());
             let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
             monitor.record_monitor_runtime_counts(
                 1,
@@ -143,7 +143,7 @@ impl Project {
             .iter()
             .filter(|request| {
                 request.launch_session_strategy
-                    == crate::IssueMonitorLaunchSessionStrategy::ExplicitAlongside
+                    == crate::SchedulerLaunchSessionStrategy::ExplicitAlongside
             })
             .count()
     }
@@ -475,14 +475,14 @@ fn queue_and_manual_launch_respect_a_nominated_launch() {
     // The first Session ended and the Issue is back in the queue.
     project.observe_running(&[]);
     project.edit(|prefs| {
-        let mut monitor = IssueMonitorState::with_prefs(Default::default(), prefs.clone());
+        let mut monitor = SchedulerState::with_prefs(Default::default(), prefs.clone());
         monitor.terminal_queue_push(&[RUNNING], "operator", "2026-12-23T00:00:00Z");
         *prefs = monitor.prefs();
     });
     let next = |project: &Project| {
         let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
         let mut monitor = project.monitor();
-        crate::scan_issue_monitor_candidates(
+        crate::scan_scheduler_candidates(
             &mut monitor,
             &[serde_json::from_value(json!({
                 "number": RUNNING, "title": "Issue 42", "state": "open",

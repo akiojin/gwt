@@ -2547,13 +2547,13 @@ No viable candidates found in PATH \
         LaunchFeedbackContext {
             client_id: "client-1".to_string(),
             title: "Launch failed".to_string(),
-            issue_monitor_issue_number: None,
-            issue_monitor_delivery_id: None,
-            issue_monitor_project_root: None,
-            issue_monitor_session_mode: None,
-            issue_monitor_autonomous_handoff: None,
-            issue_monitor_autonomous_submit_started: false,
-            issue_monitor_review_dispatch: false,
+            scheduler_issue_number: None,
+            scheduler_delivery_id: None,
+            scheduler_project_root: None,
+            scheduler_session_mode: None,
+            scheduler_autonomous_handoff: None,
+            scheduler_autonomous_submit_started: false,
+            scheduler_review_dispatch: false,
             pending_review_dispatch: None,
         },
     );
@@ -2645,13 +2645,13 @@ No viable candidates found in PATH \
         LaunchFeedbackContext {
             client_id: "client-1".to_string(),
             title: "Launch failed".to_string(),
-            issue_monitor_issue_number: None,
-            issue_monitor_delivery_id: None,
-            issue_monitor_project_root: None,
-            issue_monitor_session_mode: None,
-            issue_monitor_autonomous_handoff: None,
-            issue_monitor_autonomous_submit_started: false,
-            issue_monitor_review_dispatch: false,
+            scheduler_issue_number: None,
+            scheduler_delivery_id: None,
+            scheduler_project_root: None,
+            scheduler_session_mode: None,
+            scheduler_autonomous_handoff: None,
+            scheduler_autonomous_submit_started: false,
+            scheduler_review_dispatch: false,
             pending_review_dispatch: None,
         },
     );
@@ -2680,7 +2680,7 @@ No viable candidates found in PATH \
 }
 
 #[test]
-fn app_runtime_issue_monitor_launch_error_emits_monitor_failure_events() {
+fn app_runtime_scheduler_launch_error_emits_monitor_failure_events() {
     let _env_lock = env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2716,7 +2716,7 @@ fn app_runtime_issue_monitor_launch_error_emits_monitor_failure_events() {
     let id = combined_window_id("tab-1", "agent");
     runtime
         .pending_launch_feedback_contexts
-        .insert(id.clone(), issue_monitor_feedback(42));
+        .insert(id.clone(), scheduler_feedback(42));
     let events = runtime.apply_owner_terminal_launch_projection(
         &runtime.test_context(),
         &id,
@@ -2725,19 +2725,19 @@ fn app_runtime_issue_monitor_launch_error_emits_monitor_failure_events() {
         WindowProcessStatus::Error,
         Some(detail.clone()),
     );
-    assert!(events.iter().any(|event| matches!(&event.event, BackendEvent::IssueMonitorLaunchFailed { issue_number: 42, message } if message == &detail)));
-    assert!(events.iter().any(|event| matches!(&event.event, BackendEvent::IssueMonitorToast { level, message, issue_number: Some(42), .. } if level == "error" && message == &detail)));
+    assert!(events.iter().any(|event| matches!(&event.event, BackendEvent::SchedulerLaunchFailed { issue_number: 42, message } if message == &detail)));
+    assert!(events.iter().any(|event| matches!(&event.event, BackendEvent::SchedulerToast { level, message, issue_number: Some(42), .. } if level == "error" && message == &detail)));
     assert!(
         !events.iter().any(|event| matches!(
             event.event,
-            BackendEvent::IssueMonitorStatus { .. } | BackendEvent::IssueMonitorInbox { .. }
+            BackendEvent::SchedulerStatus { .. } | BackendEvent::SchedulerInbox { .. }
         )),
         "GUI failure projection cannot publish a competing Monitor snapshot"
     );
 }
 
 #[test]
-fn app_runtime_issue_monitor_git_auth_launch_failure_is_actionable() {
+fn app_runtime_scheduler_git_auth_launch_failure_is_actionable() {
     let _env_lock = env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -2771,7 +2771,7 @@ fn app_runtime_issue_monitor_git_auth_launch_failure_is_actionable() {
     let id = combined_window_id("tab-1", "agent");
     runtime
         .pending_launch_feedback_contexts
-        .insert(id.clone(), issue_monitor_feedback(42));
+        .insert(id.clone(), scheduler_feedback(42));
     let events = runtime.apply_owner_terminal_launch_projection(
         &runtime.test_context(),
         &id,
@@ -2783,7 +2783,7 @@ fn app_runtime_issue_monitor_git_auth_launch_failure_is_actionable() {
     let message = events
         .iter()
         .find_map(|event| match &event.event {
-            BackendEvent::IssueMonitorLaunchFailed {
+            BackendEvent::SchedulerLaunchFailed {
                 issue_number: 42,
                 message,
             } => Some(message.as_str()),
@@ -2798,7 +2798,7 @@ fn app_runtime_issue_monitor_git_auth_launch_failure_is_actionable() {
 }
 
 #[test]
-fn app_runtime_issue_monitor_launch_complete_marks_issue_launched_and_keeps_active_capacity() {
+fn app_runtime_scheduler_launch_complete_marks_issue_launched_and_keeps_active_capacity() {
     let temp = tempdir().unwrap();
     let _home = ScopedGwtHome::set(temp.path());
     let (root, owner, delivery_id) =
@@ -2819,11 +2819,10 @@ fn app_runtime_issue_monitor_launch_complete_marks_issue_launched_and_keeps_acti
     let item = monitor.inbox_item(42).unwrap();
     assert_eq!(item.state, gwt::MonitorInboxState::Launched);
     assert_eq!(item.launched_window_id.as_deref(), Some(pane.id.as_str()));
-    let prefs =
-        gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(&root)).unwrap();
+    let prefs = gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&root)).unwrap();
     assert_eq!(
         prefs.launched_issues,
-        vec![gwt::IssueMonitorLaunchedIssue {
+        vec![gwt::SchedulerLaunchedIssue {
             issue_number: 42,
             window_id: pane.id.clone()
         }]
@@ -2882,7 +2881,7 @@ fn app_runtime_close_finalizer_completes_while_a_live_pty_reader_is_attached() {
 }
 
 #[test]
-fn app_runtime_closing_issue_monitor_window_returns_issue_to_pending() {
+fn app_runtime_closing_scheduler_window_returns_issue_to_pending() {
     let temp = tempdir().unwrap();
     let _home = ScopedGwtHome::set(temp.path());
     let (root, owner, delivery_id) =
@@ -2894,7 +2893,7 @@ fn app_runtime_closing_issue_monitor_window_returns_issue_to_pending() {
     // logical requeue does not drop the stale physical count, so active_count
     // stays 1 until a later census observes the reap. Establish that census
     // first, then require close's ACK to free the slot without another wait.
-    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&root);
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&root);
     let host_pid = std::process::id();
     let host_started_at = gwt::process::host_process_start_time(host_pid).unwrap();
     let host_key = format!("{host_pid}:{host_started_at}");
@@ -2903,7 +2902,7 @@ fn app_runtime_closing_issue_monitor_window_returns_issue_to_pending() {
         // test-hygiene: allow-wall-clock-deadline Observe the live host census before close; elapsed time is not the slot-release proof.
         tokio::time::timeout(Duration::from_secs(30), async {
             loop {
-                let prefs = gwt::load_issue_monitor_prefs(&prefs_path).unwrap();
+                let prefs = gwt::load_scheduler_prefs(&prefs_path).unwrap();
                 if prefs
                     .monitor_runtime_counts
                     .get(&host_key)
@@ -2942,7 +2941,7 @@ fn app_runtime_closing_issue_monitor_window_returns_issue_to_pending() {
         monitor.inbox_item(42)
     );
     assert!(
-        gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(&root))
+        gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&root))
             .unwrap()
             .launched_issues
             .is_empty(),
@@ -2960,8 +2959,8 @@ fn owner_monitor_runtime_failure(
 ) -> (
     String,
     Vec<OutboundEvent>,
-    gwt::IssueMonitorPrefs,
-    gwt::IssueMonitorStatusView,
+    gwt::SchedulerPrefs,
+    gwt::SchedulerStatusView,
 ) {
     use gwt::project_runtime::events::OwnerCommand;
     use gwt_core::daemon::{ClientFrame, DaemonFrame};
@@ -3039,7 +3038,7 @@ fn owner_monitor_runtime_failure(
             .unwrap();
         subscriber
             .send_frame(&ClientFrame::SubscribeMaterializer {
-                channels: vec![gwt::runtime_daemon_events::ISSUE_MONITOR_CHANNEL.into()],
+                channels: vec![gwt::runtime_daemon_events::SCHEDULER_CHANNEL.into()],
             })
             .await
             .unwrap();
@@ -3051,7 +3050,7 @@ fn owner_monitor_runtime_failure(
         subscriber
     });
     let child_was_live = pane.pty.try_wait().unwrap().is_none();
-    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&root);
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&root);
     let host_pid = std::process::id();
     let host_started_at = gwt::process::host_process_start_time(host_pid).unwrap();
     let host_key = format!("{host_pid}:{host_started_at}");
@@ -3059,7 +3058,7 @@ fn owner_monitor_runtime_failure(
         // test-hygiene: allow-wall-clock-deadline Observe the exact live pane census before failure; elapsed time is not evidence of physical occupancy.
         tokio::time::timeout(Duration::from_secs(30), async {
             loop {
-                let prefs = gwt::load_issue_monitor_prefs(&prefs_path).unwrap();
+                let prefs = gwt::load_scheduler_prefs(&prefs_path).unwrap();
                 if prefs
                     .monitor_runtime_counts
                     .get(&host_key)
@@ -3132,34 +3131,33 @@ fn owner_monitor_runtime_failure(
                     frame = subscriber.read_frame::<DaemonFrame>() => Some(frame.unwrap()),
                 };
                 if let Some(DaemonFrame::Event { payload, .. }) = frame {
-                match crate::issue_monitor_daemon_user_event(payload, &root) {
-                    Some(UserEvent::IssueMonitorDaemonStatus { project_root, status })
+                match crate::scheduler_daemon_user_event(payload, &root) {
+                    Some(UserEvent::SchedulerDaemonStatus { project_root, status })
                         if status.last_error.as_deref() == Some(expected_last_error.as_str()) =>
-                        events.extend(runtime.issue_monitor_daemon_status_events(&project_root, status)),
-                    Some(UserEvent::IssueMonitorDaemonInbox { project_root, items })
+                        events.extend(runtime.scheduler_daemon_status_events(&project_root, status)),
+                    Some(UserEvent::SchedulerDaemonInbox { project_root, items })
                         if items.iter().any(|item| item.issue.number == 42 && item.state == gwt::MonitorInboxState::AgentFailed) =>
-                        events.extend(runtime.issue_monitor_daemon_inbox_events(&project_root, items)),
+                        events.extend(runtime.scheduler_daemon_inbox_events(&project_root, items)),
                     Some(UserEvent::Dispatch(outbound)) => events.extend(outbound),
                     _ => {}
                 }
                 }
                 let status = events.iter().any(|event| matches!(&event.event,
-                    BackendEvent::IssueMonitorStatus { status }
+                    BackendEvent::SchedulerStatus { status }
                         if status.last_error.as_deref() == Some(expected_last_error.as_str())));
                 let inbox = events.iter().any(|event| matches!(&event.event,
-                    BackendEvent::IssueMonitorInbox { items }
+                    BackendEvent::SchedulerInbox { items }
                         if items.iter().any(|item| item.issue.number == 42 && item.state == gwt::MonitorInboxState::AgentFailed)));
                 let toast = events.iter().any(|event| matches!(&event.event,
-                    BackendEvent::IssueMonitorToast { level, message, issue_number, .. }
+                    BackendEvent::SchedulerToast { level, message, issue_number, .. }
                         if level == "error" && message == expected_detail && *issue_number == Some(42)));
                 if status && inbox && (from_hook || toast) { break; }
             }
         }).await
     });
-    let prefs =
-        gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(&root)).unwrap();
+    let prefs = gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&root)).unwrap();
     let failure_occupancy = events.iter().rev().find_map(|event| match &event.event {
-        BackendEvent::IssueMonitorStatus { status } => {
+        BackendEvent::SchedulerStatus { status } => {
             Some((status.state.clone(), status.active_count))
         }
         _ => None,
@@ -3216,7 +3214,7 @@ fn owner_monitor_runtime_failure(
         // test-hygiene: allow-wall-clock-deadline Join actual tree exit and the exact empty host census before asserting idle; hook failure alone cannot release physical capacity.
         tokio::time::timeout(Duration::from_secs(30), async {
             loop {
-                let prefs = gwt::load_issue_monitor_prefs(&prefs_path).unwrap();
+                let prefs = gwt::load_scheduler_prefs(&prefs_path).unwrap();
                 if pane.pty.tree_exit_confirmed()
                     && prefs
                         .monitor_runtime_counts
@@ -3262,7 +3260,7 @@ fn owner_monitor_runtime_failure(
 }
 
 #[test]
-fn app_runtime_runtime_error_marks_issue_monitor_launched_issue_failed() {
+fn app_runtime_runtime_error_marks_scheduler_launched_issue_failed() {
     let _env_lock = env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -3274,7 +3272,7 @@ fn app_runtime_runtime_error_marks_issue_monitor_launched_issue_failed() {
     let status = events
         .iter()
         .find_map(|event| match &event.event {
-            BackendEvent::IssueMonitorStatus { status } => Some(status),
+            BackendEvent::SchedulerStatus { status } => Some(status),
             _ => None,
         })
         .expect("Issues status");
@@ -3289,7 +3287,7 @@ fn app_runtime_runtime_error_marks_issue_monitor_launched_issue_failed() {
     let inbox = events
         .iter()
         .find_map(|event| match &event.event {
-            BackendEvent::IssueMonitorInbox { items } => Some(items),
+            BackendEvent::SchedulerInbox { items } => Some(items),
             _ => None,
         })
         .expect("Issues inbox");
@@ -3306,7 +3304,7 @@ fn app_runtime_runtime_error_marks_issue_monitor_launched_issue_failed() {
     assert!(events.iter().any(|event| {
         matches!(
             &event.event,
-            BackendEvent::IssueMonitorToast {
+            BackendEvent::SchedulerToast {
                 level,
                 message,
                 issue_number,
@@ -3320,7 +3318,7 @@ fn app_runtime_runtime_error_marks_issue_monitor_launched_issue_failed() {
     assert!(prefs.launched_issues.is_empty());
     assert_eq!(
         prefs.failed_issues,
-        vec![gwt::IssueMonitorFailedIssue {
+        vec![gwt::SchedulerFailedIssue {
             issue_number: 42,
             message: OWNER_MONITOR_EXIT_DETAIL.to_string(),
             // #3165 error-window lifecycle: the failed agent window id is
@@ -3331,7 +3329,7 @@ fn app_runtime_runtime_error_marks_issue_monitor_launched_issue_failed() {
 }
 
 #[test]
-fn app_runtime_hook_error_marks_issue_monitor_launched_issue_failed_with_hook_message() {
+fn app_runtime_hook_error_marks_scheduler_launched_issue_failed_with_hook_message() {
     let _env_lock = env_test_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -3343,7 +3341,7 @@ fn app_runtime_hook_error_marks_issue_monitor_launched_issue_failed_with_hook_me
     let status = events
         .iter()
         .find_map(|event| match &event.event {
-            BackendEvent::IssueMonitorStatus { status } => Some(status),
+            BackendEvent::SchedulerStatus { status } => Some(status),
             _ => None,
         })
         .expect("Issues status");
@@ -3361,7 +3359,7 @@ fn app_runtime_hook_error_marks_issue_monitor_launched_issue_failed_with_hook_me
     let inbox = events
         .iter()
         .find_map(|event| match &event.event {
-            BackendEvent::IssueMonitorInbox { items } => Some(items),
+            BackendEvent::SchedulerInbox { items } => Some(items),
             _ => None,
         })
         .expect("Issues inbox");
@@ -3377,7 +3375,7 @@ fn app_runtime_hook_error_marks_issue_monitor_launched_issue_failed_with_hook_me
     assert!(prefs.launched_issues.is_empty());
     assert_eq!(
         prefs.failed_issues,
-        vec![gwt::IssueMonitorFailedIssue {
+        vec![gwt::SchedulerFailedIssue {
             issue_number: 42,
             message: "Stop-block hit an error".into(),
             window_id: Some(window_id),
@@ -4062,17 +4060,17 @@ fn runtime_hook_agent_failure_completion_preserves_replaced_session_and_pane() {
         .session_id = "session-successor".to_string();
     runtime
         .pending_launch_feedback_contexts
-        .insert(window_id.clone(), issue_monitor_feedback(43));
+        .insert(window_id.clone(), scheduler_feedback(43));
     let monitor = test_monitor_with_prefs(
-        gwt::IssueMonitorConfig::default(),
-        gwt::IssueMonitorPrefs {
+        gwt::SchedulerConfig::default(),
+        gwt::SchedulerPrefs {
             autonomous_mode: true,
-            autonomous_records: vec![issue_monitor_autonomous_record(
+            autonomous_records: vec![scheduler_autonomous_record(
                 42,
                 gwt::AutonomousPhase::Implementing,
                 1,
             )],
-            ..gwt::IssueMonitorPrefs::default()
+            ..gwt::SchedulerPrefs::default()
         },
     );
 
@@ -4080,7 +4078,7 @@ fn runtime_hook_agent_failure_completion_preserves_replaced_session_and_pane() {
         identity,
         message: "predecessor failed".to_string(),
         issue_number_hint: Some(42),
-        result: super::super::PreparedIssueMonitorAgentFailure::Committed {
+        result: super::super::PreparedSchedulerAgentFailure::Committed {
             monitor: Some(Box::new(monitor)),
             issue_number: Some(42),
             emit_local_snapshot: false,
@@ -4101,7 +4099,7 @@ fn runtime_hook_agent_failure_completion_preserves_replaced_session_and_pane() {
         "session-successor"
     );
     assert_eq!(
-        runtime.pending_launch_feedback_contexts[&window_id].issue_monitor_issue_number,
+        runtime.pending_launch_feedback_contexts[&window_id].scheduler_issue_number,
         Some(43)
     );
     assert!(runtime.runtime_hook_agent_failures_in_flight.is_empty());
@@ -4127,7 +4125,7 @@ fn runtime_hook_agent_failure_completion_preserves_replaced_session_and_pane() {
         .is_empty());
     assert!(runtime.window_lookup.contains_key(&window_id));
     assert_eq!(
-        runtime.pending_launch_feedback_contexts[&window_id].issue_monitor_issue_number,
+        runtime.pending_launch_feedback_contexts[&window_id].scheduler_issue_number,
         Some(43)
     );
     assert!(runtime.runtime_hook_agent_failures_in_flight.is_empty());
@@ -4169,22 +4167,22 @@ fn runtime_hook_agent_failure_completion_survives_sibling_tab_close() {
     runtime.close_project_tab_events("tab-a");
     assert!(runtime.window_lookup.contains_key(&window_id));
     let monitor = test_monitor_with_prefs(
-        gwt::IssueMonitorConfig::default(),
-        gwt::IssueMonitorPrefs {
+        gwt::SchedulerConfig::default(),
+        gwt::SchedulerPrefs {
             autonomous_mode: true,
-            autonomous_records: vec![issue_monitor_autonomous_record(
+            autonomous_records: vec![scheduler_autonomous_record(
                 42,
                 gwt::AutonomousPhase::Implementing,
                 1,
             )],
-            ..gwt::IssueMonitorPrefs::default()
+            ..gwt::SchedulerPrefs::default()
         },
     );
     let prepared = super::super::PreparedRuntimeHookAgentFailure {
         identity,
         message: "owning pane failed".to_string(),
         issue_number_hint: Some(42),
-        result: super::super::PreparedIssueMonitorAgentFailure::Committed {
+        result: super::super::PreparedSchedulerAgentFailure::Committed {
             monitor: Some(Box::new(monitor)),
             issue_number: Some(42),
             emit_local_snapshot: false,
@@ -4197,7 +4195,7 @@ fn runtime_hook_agent_failure_completion_survives_sibling_tab_close() {
     assert!(
         events.iter().any(|event| matches!(
             &event.event,
-            BackendEvent::IssueMonitorToast { level, message, issue_number, .. }
+            BackendEvent::SchedulerToast { level, message, issue_number, .. }
                 if level == "error" && message == "owning pane failed" && *issue_number == Some(42)
         )),
         "the owning pane's current failure must finish after a sibling closes: {events:?}"
@@ -4208,19 +4206,19 @@ fn runtime_hook_agent_failure_completion_survives_sibling_tab_close() {
 
 #[test]
 fn runtime_hook_agent_failure_payload_preserves_captured_source_and_typed_failure() {
-    let source = gwt::runtime_daemon_events::IssueMonitorAgentFailureSource::Bound {
+    let source = gwt::runtime_daemon_events::SchedulerAgentFailureSource::Bound {
         issue_number: 42,
-        identity: gwt::IssueMonitorLaunchIdentity {
+        identity: gwt::SchedulerLaunchIdentity {
             active: true,
             claim_id: Some("claim-old".to_string()),
             delivery_id: Some("delivery-old".to_string()),
             window_id: Some("tab-1::agent-42".to_string()),
         },
     };
-    let failure = gwt::IssueMonitorFailure::ResumeWriterConflict {
+    let failure = gwt::SchedulerFailure::ResumeWriterConflict {
         holder_window_id: Some("tab-1::holder".to_string()),
     };
-    let payload = AppRuntime::issue_monitor_agent_failed_from_launch_payload(
+    let payload = AppRuntime::scheduler_agent_failed_from_launch_payload(
         "tab-1::agent-42",
         "predecessor failed",
         &source,
@@ -4263,7 +4261,7 @@ fn runtime_hook_agent_failure_enqueue_error_does_not_commit_local_fallback() {
             owner_monitor_fixture(temp.path(), 42, true, &["pane-contract-fixture"]);
         let pane = owner_monitor_launch(&root, &owner, 42, "agent", delivery);
         owner_fixture_block_on(owner.wait_monitor_idle()).unwrap();
-        let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&root);
+        let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&root);
         let host_pid = std::process::id();
         let host_started_at = gwt::process::host_process_start_time(host_pid).unwrap();
         let host_key = format!("{host_pid}:{host_started_at}");
@@ -4272,7 +4270,7 @@ fn runtime_hook_agent_failure_enqueue_error_does_not_commit_local_fallback() {
             tokio::time::timeout(Duration::from_secs(30), async {
                 loop {
                     let bytes = fs::read(&prefs_path).unwrap();
-                    let prefs: gwt::IssueMonitorPrefs = serde_json::from_slice(&bytes).unwrap();
+                    let prefs: gwt::SchedulerPrefs = serde_json::from_slice(&bytes).unwrap();
                     if prefs
                         .monitor_runtime_counts
                         .get(&host_key)
@@ -4324,7 +4322,7 @@ fn runtime_hook_agent_failure_enqueue_error_does_not_commit_local_fallback() {
         hook.gwt_session_id = Some(pane.session.as_ref().unwrap().id.clone());
         hook.project_root = Some(root.display().to_string());
         hook.message = Some("Stop-block hit an error".into());
-        super::super::reset_local_issue_monitor_fallback_commit_count();
+        super::super::reset_local_scheduler_fallback_commit_count();
         let accepted = owner_fixture_block_on(pane.runtime_hook(&hook));
         let warning = owner_fixture_block_on(async {
             // test-hygiene: allow-wall-clock-deadline Bounds the actual owner failure-publication warning after its owned endpoint is unavailable; the warning establishes completion.
@@ -4372,7 +4370,7 @@ fn runtime_hook_agent_failure_enqueue_error_does_not_commit_local_fallback() {
         after, before,
         "a transport failure must not commit a local Monitor fallback"
     );
-    assert_eq!(super::super::local_issue_monitor_fallback_commit_count(), 0);
+    assert_eq!(super::super::local_scheduler_fallback_commit_count(), 0);
 }
 
 #[test]
@@ -4383,23 +4381,23 @@ fn runtime_hook_agent_failure_local_fallback_preserves_successor_launch() {
     fs::create_dir_all(&repo).expect("create repo");
     init_repo_without_origin(&repo);
     let window_id = combined_window_id("tab-1", "agent-1");
-    let mut prefs = gwt::IssueMonitorPrefs {
-        launched_issues: vec![gwt::IssueMonitorLaunchedIssue {
+    let mut prefs = gwt::SchedulerPrefs {
+        launched_issues: vec![gwt::SchedulerLaunchedIssue {
             issue_number: 42,
             window_id: window_id.clone(),
         }],
         launched_claims: std::collections::BTreeMap::from([(42, "claim-old".to_string())]),
-        ..gwt::IssueMonitorPrefs::default()
+        ..gwt::SchedulerPrefs::default()
     };
-    let source = test_monitor_with_prefs(gwt::IssueMonitorConfig::default(), prefs.clone())
-        .launch_identity(42);
+    let source =
+        test_monitor_with_prefs(gwt::SchedulerConfig::default(), prefs.clone()).launch_identity(42);
     // The same Issue and window now belong to a different launch. A GUI-only
     // completion check would be too late to protect this durable state.
     prefs
         .launched_claims
         .insert(42, "claim-successor".to_string());
-    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
-    gwt::save_issue_monitor_prefs(&prefs_path, &prefs).expect("save successor");
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
+    gwt::save_scheduler_prefs(&prefs_path, &prefs).expect("save successor");
     let tab = sample_project_tab_with_window_at(
         "tab-1",
         "agent-1",
@@ -4416,16 +4414,16 @@ fn runtime_hook_agent_failure_local_fallback_preserves_successor_launch() {
         launch: Some((42, source)),
     };
 
-    let result = AppRuntime::prepare_issue_monitor_agent_failure(
+    let result = AppRuntime::prepare_scheduler_agent_failure(
         &repo,
         Some("tab-1"),
         &window_id,
         "predecessor failed",
         Some(42),
         None,
-        super::super::TEST_ISSUE_MONITOR_FALLBACK_COMMIT_TIMEOUT,
+        super::super::TEST_SCHEDULER_FALLBACK_COMMIT_TIMEOUT,
         Err(
-            gwt::runtime_daemon_events::IssueMonitorControlPublishError::TransportUnavailable(
+            gwt::runtime_daemon_events::SchedulerControlPublishError::TransportUnavailable(
                 "daemon unavailable".to_string(),
             ),
         ),
@@ -4434,16 +4432,16 @@ fn runtime_hook_agent_failure_local_fallback_preserves_successor_launch() {
 
     assert!(matches!(
         result,
-        super::super::PreparedIssueMonitorAgentFailure::Rejected
+        super::super::PreparedSchedulerAgentFailure::Rejected
     ));
-    let actual = gwt::load_issue_monitor_prefs(&prefs_path).expect("load successor");
+    let actual = gwt::load_scheduler_prefs(&prefs_path).expect("load successor");
     assert_eq!(actual.launched_issues, prefs.launched_issues);
     assert_eq!(actual.launched_claims, prefs.launched_claims);
     assert!(actual.failed_issues.is_empty());
 
     // Retirement during the scan must also be refused, after the initial
     // generation and launch checks succeeded.
-    let monitor = test_monitor_with_prefs(gwt::IssueMonitorConfig::default(), actual.clone());
+    let monitor = test_monitor_with_prefs(gwt::SchedulerConfig::default(), actual.clone());
     source.launch = Some((42, monitor.launch_identity(42)));
     let generations = source.generations.clone();
     let replacement_window = window_id.clone();
@@ -4456,16 +4454,16 @@ fn runtime_hook_agent_failure_local_fallback_preserves_successor_launch() {
             })))
             .is_none());
     });
-    let result = AppRuntime::prepare_issue_monitor_agent_failure(
+    let result = AppRuntime::prepare_scheduler_agent_failure(
         &repo,
         Some("tab-1"),
         &window_id,
         "retired during scan",
         Some(42),
         None,
-        super::super::TEST_ISSUE_MONITOR_FALLBACK_COMMIT_TIMEOUT,
+        super::super::TEST_SCHEDULER_FALLBACK_COMMIT_TIMEOUT,
         Err(
-            gwt::runtime_daemon_events::IssueMonitorControlPublishError::TransportUnavailable(
+            gwt::runtime_daemon_events::SchedulerControlPublishError::TransportUnavailable(
                 "daemon unavailable".to_string(),
             ),
         ),
@@ -4473,9 +4471,9 @@ fn runtime_hook_agent_failure_local_fallback_preserves_successor_launch() {
     );
     assert!(matches!(
         result,
-        super::super::PreparedIssueMonitorAgentFailure::Rejected
+        super::super::PreparedSchedulerAgentFailure::Rejected
     ));
-    let after_scan = gwt::load_issue_monitor_prefs(&prefs_path).expect("load after retired scan");
+    let after_scan = gwt::load_scheduler_prefs(&prefs_path).expect("load after retired scan");
     assert_eq!(after_scan.launched_issues, prefs.launched_issues);
     assert_eq!(after_scan.launched_claims, prefs.launched_claims);
     assert!(after_scan.failed_issues.is_empty());

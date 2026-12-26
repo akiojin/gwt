@@ -228,7 +228,7 @@ try {
   const testEnv = { ...env, HOME: originalHome || originalProfile || homedir(), USERPROFILE: originalProfile || homedir(), NODE_PATH: join(deps, "node_modules"), GWT_PLAYWRIGHT_BASE_URL: url, GWT_PLAYWRIGHT_CHECK_HOME: checkHome, GWT_PLAYWRIGHT_PROJECT_ROOT: project };
   // Preserve canonical reporter evidence only for the test child, not the app.
   if (process.env.GWT_HEADED_E2E_REPORT) testEnv.GWT_HEADED_E2E_REPORT = process.env.GWT_HEADED_E2E_REPORT;
-  const arguments_ = [playwright, "test", "--config", join(root, "crates/gwt/playwright/playwright.config.ts"), "issue-monitor-closed-live.spec.ts", "--workers=1", "--output", join(checkHome, "playwright"), ...playwrightArgs];
+  const arguments_ = [playwright, "test", "--config", join(root, "crates/gwt/playwright/playwright.config.ts"), "scheduler-closed-live.spec.ts", "--workers=1", "--output", join(checkHome, "playwright"), ...playwrightArgs];
   await finish(start(process.execPath, arguments_, testEnv, project, "", true), 600_000);
 } catch (error) {
   console.error(error);

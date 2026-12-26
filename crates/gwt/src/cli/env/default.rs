@@ -469,7 +469,7 @@ impl CliEnv for DefaultCliEnv {
         let (owner, repo) = self
             .github_repository()
             .map_err(|error| error.to_string())?;
-        crate::issue_monitor_review::merged_required_ci_passed(
+        crate::scheduler_review::merged_required_ci_passed(
             &self.repo_path,
             &format!("{owner}/{repo}"),
             number,

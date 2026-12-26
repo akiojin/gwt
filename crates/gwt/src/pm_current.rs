@@ -50,7 +50,7 @@ pub struct PmReviewAttention {
 }
 
 fn facts_from_monitor(
-    status: &crate::IssueMonitorAgentStatus,
+    status: &crate::SchedulerAgentStatus,
     windows: Vec<PmIssueFact>,
     title: impl Fn(u64) -> Option<String>,
 ) -> PmMonitorFacts {
@@ -70,7 +70,7 @@ fn facts_from_monitor(
     }
 }
 
-fn fingerprint_from_prefs(prefs: &crate::IssueMonitorPrefs) -> String {
+fn fingerprint_from_prefs(prefs: &crate::SchedulerPrefs) -> String {
     // Only decisions and lifecycle changes matter here. Polling, heartbeat and
     // activity clocks must never manufacture a new PM reporting obligation.
     let semantic = serde_json::json!({
@@ -185,7 +185,7 @@ pub fn monitor_fingerprint(repo: &Path) -> Option<String> {
     if !path.exists() {
         return None;
     }
-    let prefs = crate::load_issue_monitor_prefs(&path).ok()?;
+    let prefs = crate::load_scheduler_prefs(&path).ok()?;
     // issue.monitor.status folds Board handoffs into needs_human. Those can
     // change independently of the preferences; activity timestamps cannot.
     let escalations = gwt_core::coordination::load_escalation_store(repo).ok()?;
@@ -787,7 +787,7 @@ mod tests {
 
     #[test]
     fn monitor_projection_keeps_live_windows_queue_and_needs_human_separate() {
-        let mut status = crate::IssueMonitorState::new(Default::default()).agent_status();
+        let mut status = crate::SchedulerState::new(Default::default()).agent_status();
         status.queue = vec![5342, 5341];
         status.needs_human = vec![20, 21];
         status.refresh_needs_human_count(true);
@@ -810,7 +810,7 @@ mod tests {
 
     #[test]
     fn semantic_monitor_fingerprint_ignores_scan_time_and_tracks_lifecycle_changes() {
-        let mut prefs = crate::IssueMonitorPrefs {
+        let mut prefs = crate::SchedulerPrefs {
             priority_order: vec![5349, 5342],
             ..Default::default()
         };

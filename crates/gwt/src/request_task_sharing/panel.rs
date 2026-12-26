@@ -60,7 +60,7 @@ pub struct Reply {
 /// files, so callers run it off the event loop.
 pub fn answer(root: &Path, request: &Request) -> Reply {
     let repository = gwt_core::repo_hash::repository_local_origin(root)
-        .and_then(|origin| crate::issue_monitor_worker::parse_github_remote_url(&origin));
+        .and_then(|origin| crate::scheduler_worker::parse_github_remote_url(&origin));
     let client = |(owner, repo): &(String, String)| {
         gwt_github::client::http::HttpIssueClient::from_runtime_environment(owner, repo)
             .map_err(|error| error.to_string())

@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parent.parent
 class ChangedSurfaceTest(unittest.TestCase):
     def test_a_rust_change_affects_neither(self):
         self.assertEqual(
-            surfaces(["crates/gwt/src/issue_monitor.rs", "crates/gwt-core/src/index.rs", "docs/a.md"]),
+            surfaces(["crates/gwt/src/scheduler.rs", "crates/gwt-core/src/index.rs", "docs/a.md"]),
             {"python": False, "webview": False},
         )
 

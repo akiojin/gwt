@@ -347,7 +347,7 @@ fn change<T>(change: impl FnOnce(&mut Vec<ModelServer>) -> Result<T>) -> Result<
     if saved != before {
         saved.schema_version = SCHEMA_VERSION;
         let bytes = serde_json::to_vec_pretty(&saved).map_err(io::Error::other)?;
-        crate::issue_monitor::durable_atomic_write(&path, &bytes)?;
+        crate::scheduler::durable_atomic_write(&path, &bytes)?;
     }
     Ok(result)
 }

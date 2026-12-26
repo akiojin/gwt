@@ -128,7 +128,7 @@ impl PmReportsReader {
                     project_dir(repo).join("project-state/request-tasks/state.json"),
                     project_dir(repo).join("project-state/request-tasks/state.initialized"),
                 ],
-                crate::issue_monitor_prefs_path_for_repo_path(repo),
+                crate::scheduler_prefs_path_for_repo_path(repo),
             ));
             self.trees = Some(TreeWatch::new([
                 gwt_core::paths::gwt_sessions_dir(),
@@ -156,7 +156,7 @@ impl PmReportsReader {
         // fields this view uses; scan/heartbeat clocks do not invalidate it.
         // Issue #8121: the load below builds the Current card from this same
         // answer instead of asking the daemon a second time.
-        let monitor_status = crate::daemon_publisher::read_issue_monitor_status(repo);
+        let monitor_status = crate::daemon_publisher::read_scheduler_status(repo);
         let published = monitor_status.as_ref().ok().cloned();
         match monitor_status {
             Ok(status) => inputs.push(SourceStamp::Monitor(status.map(|status| serde_json::json!({
@@ -1194,7 +1194,7 @@ mod tests {
         let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
         let repo = temp.path().join("repo");
         fs::create_dir_all(&repo).unwrap();
-        let reads = crate::daemon_publisher::issue_monitor_status_reads_for_test;
+        let reads = crate::daemon_publisher::scheduler_status_reads_for_test;
 
         let before = reads();
         let polled = PmReportsReader::default().poll(&repo, None, None);

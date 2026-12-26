@@ -58,10 +58,10 @@ fn resume_writer_conflict_outer_offset(line: &str) -> Option<usize> {
 /// and applies to any session mode, so it is tested first; the late-resume
 /// writer race can only happen while resuming. Screen-only onboarding prompts
 /// are classified separately from this exit-detail path.
-pub fn classify_issue_monitor_failure(
+pub fn classify_scheduler_failure(
     detail: &str,
     session_mode: gwt_agent::SessionMode,
-) -> Option<gwt::IssueMonitorFailure> {
+) -> Option<gwt::SchedulerFailure> {
     if let Some(failure) = classify_provider_usage_limit(detail) {
         return Some(failure);
     }
@@ -75,7 +75,7 @@ pub fn classify_issue_monitor_failure(
 /// The host's local offset anchors the observation: both providers print a
 /// local wall clock with no offset, so the machine running the agent is the
 /// only anchor available.
-pub fn classify_provider_usage_limit(detail: &str) -> Option<gwt::IssueMonitorFailure> {
+pub fn classify_provider_usage_limit(detail: &str) -> Option<gwt::SchedulerFailure> {
     let notice = gwt_core::usage::detect_provider_limit_notice(detail, UtcTimestamp::now())?;
     Some(provider_usage_limit_failure(&notice, None, None))
 }
@@ -87,9 +87,9 @@ pub fn classify_provider_usage_limit(detail: &str) -> Option<gwt::IssueMonitorFa
 pub fn provider_usage_limit_failure(
     notice: &gwt_core::usage::ProviderLimitNotice,
     pane_agent_id: Option<&str>,
-    evidence: Option<gwt::IssueMonitorProviderQuotaHoldEvidence>,
-) -> gwt::IssueMonitorFailure {
-    gwt::IssueMonitorFailure::ProviderUsageLimit {
+    evidence: Option<gwt::SchedulerProviderQuotaHoldEvidence>,
+) -> gwt::SchedulerFailure {
+    gwt::SchedulerFailure::ProviderUsageLimit {
         provider: provider_label(notice, pane_agent_id),
         resets_at: notice.resets_at.map(UtcTimestamp::to_rfc3339_seconds),
         evidence: evidence.map(Box::new),
@@ -101,10 +101,10 @@ pub fn provider_usage_limit_failure(
 /// limit and when it said access returns. Any other failure records nothing.
 pub fn account_limit_for(
     session: &gwt_agent::Session,
-    failure: &crate::IssueMonitorFailure,
+    failure: &crate::SchedulerFailure,
     detected_at: UtcTimestamp,
 ) -> Option<gwt_core::usage::account_limits::AccountLimit> {
-    let crate::IssueMonitorFailure::ProviderUsageLimit { resets_at, .. } = failure else {
+    let crate::SchedulerFailure::ProviderUsageLimit { resets_at, .. } = failure else {
         return None;
     };
     // A model server uses up no plan of the tool's maker.
@@ -128,7 +128,7 @@ pub fn account_limit_for(
 /// Record [`account_limit_for`] in the host's account limit file.
 pub fn record_account_limit(
     session: &gwt_agent::Session,
-    failure: &crate::IssueMonitorFailure,
+    failure: &crate::SchedulerFailure,
     detected_at: UtcTimestamp,
 ) {
     let Some(limit) = account_limit_for(session, failure, detected_at) else {
@@ -163,7 +163,7 @@ pub fn provider_label(
 fn classify_resume_writer_conflict(
     detail: &str,
     session_mode: gwt_agent::SessionMode,
-) -> Option<gwt::IssueMonitorFailure> {
+) -> Option<gwt::SchedulerFailure> {
     if session_mode != gwt_agent::SessionMode::Resume {
         return None;
     }
@@ -185,7 +185,7 @@ fn classify_resume_writer_conflict(
         if marker_is_inside_double_quotes(line, code_offset) {
             return None;
         }
-        Some(gwt::IssueMonitorFailure::ResumeWriterConflict {
+        Some(gwt::SchedulerFailure::ResumeWriterConflict {
             holder_window_id: None,
         })
     })
@@ -316,14 +316,14 @@ impl OrdinaryAgentErrorDetail {
     }
 }
 
-pub fn issue_monitor_launch_failed_payload(
+pub fn scheduler_launch_failed_payload(
     issue_number: u64,
     message: &str,
     delivery_id: Option<&str>,
     materializer_id: Option<&str>,
     session_mode: gwt_agent::SessionMode,
 ) -> serde_json::Value {
-    issue_monitor_launch_failed_payload_with_retryability(
+    scheduler_launch_failed_payload_with_retryability(
         issue_number,
         message,
         delivery_id,
@@ -333,7 +333,7 @@ pub fn issue_monitor_launch_failed_payload(
     )
 }
 
-pub fn issue_monitor_launch_failed_payload_with_retryability(
+pub fn scheduler_launch_failed_payload_with_retryability(
     issue_number: u64,
     message: &str,
     delivery_id: Option<&str>,
@@ -355,7 +355,7 @@ pub fn issue_monitor_launch_failed_payload_with_retryability(
         launch_failed["retryable"] = serde_json::json!(false);
     }
     if let Some(failure) = retryable
-        .then(|| classify_issue_monitor_failure(message, session_mode))
+        .then(|| classify_scheduler_failure(message, session_mode))
         .flatten()
     {
         launch_failed["failure"] =
@@ -364,14 +364,14 @@ pub fn issue_monitor_launch_failed_payload_with_retryability(
     serde_json::json!({ "launch_failed": launch_failed })
 }
 
-pub fn issue_monitor_agent_failed_payload(
+pub fn scheduler_agent_failed_payload(
     window_id: &str,
     message: &str,
     issue_number_hint: Option<u64>,
     session_mode: gwt_agent::SessionMode,
 ) -> serde_json::Value {
-    let failure = classify_issue_monitor_failure(message, session_mode);
-    issue_monitor_agent_failed_payload_with_failure(
+    let failure = classify_scheduler_failure(message, session_mode);
+    scheduler_agent_failed_payload_with_failure(
         window_id,
         message,
         issue_number_hint,
@@ -379,25 +379,24 @@ pub fn issue_monitor_agent_failed_payload(
     )
 }
 
-pub fn issue_monitor_agent_failed_from_launch_payload(
+pub fn scheduler_agent_failed_from_launch_payload(
     window_id: &str,
     message: &str,
-    source: &gwt::runtime_daemon_events::IssueMonitorAgentFailureSource,
-    failure: Option<&gwt::IssueMonitorFailure>,
+    source: &gwt::runtime_daemon_events::SchedulerAgentFailureSource,
+    failure: Option<&gwt::SchedulerFailure>,
 ) -> serde_json::Value {
-    let mut legacy =
-        issue_monitor_agent_failed_payload_with_failure(window_id, message, None, failure);
+    let mut legacy = scheduler_agent_failed_payload_with_failure(window_id, message, None, failure);
     let mut agent_failed = legacy["agent_failed"].take();
     agent_failed["source"] =
         serde_json::to_value(source).expect("captured agent failure source serializes");
     serde_json::json!({ "agent_failed_from_launch": agent_failed })
 }
 
-pub fn issue_monitor_agent_failed_payload_with_failure(
+pub fn scheduler_agent_failed_payload_with_failure(
     window_id: &str,
     message: &str,
     issue_number_hint: Option<u64>,
-    failure: Option<&gwt::IssueMonitorFailure>,
+    failure: Option<&gwt::SchedulerFailure>,
 ) -> serde_json::Value {
     let mut agent_failed = serde_json::json!({
         "window_id": window_id,
@@ -432,7 +431,7 @@ pub struct RuntimePolicyState {
     pub approval: Option<ApprovalPromptState>,
     pub approval_settle_at: Option<std::time::Instant>,
     pub quota_candidate_since: Option<gwt_core::timestamp::UtcTimestamp>,
-    pub quota_hold: Option<crate::IssueMonitorFailure>,
+    pub quota_hold: Option<crate::SchedulerFailure>,
     pub released_quota_notice: Option<gwt_core::usage::ProviderLimitNotice>,
     pub api_error: Option<gwt_core::usage::ProviderApiError>,
     pub recoverable_error: bool,
@@ -487,7 +486,7 @@ pub struct ExitPolicyOutcome {
     pub detail: Option<String>,
     pub auto_close: bool,
     pub keep_recovery: bool,
-    pub quota_hold: Option<crate::IssueMonitorFailure>,
+    pub quota_hold: Option<crate::SchedulerFailure>,
     pub clear_hook: bool,
     pub(crate) ordinary_error_detail: Option<OrdinaryAgentErrorDetail>,
 }
@@ -567,7 +566,7 @@ pub fn classify_exit(
             None
         };
     state.quota_hold = quota_match.as_ref().map(|(notice, screen)| {
-        let evidence = crate::IssueMonitorProviderQuotaHoldEvidence::screen_notice(
+        let evidence = crate::SchedulerProviderQuotaHoldEvidence::screen_notice(
             &input.now.to_rfc3339_millis(),
             input.window_id,
             screen,
@@ -651,7 +650,7 @@ pub struct ScreenPolicyOutcome {
     pub recover_account_dialog: bool,
     pub detail: Option<String>,
     pub clear_detail: bool,
-    pub failure: Option<crate::IssueMonitorFailure>,
+    pub failure: Option<crate::SchedulerFailure>,
     pub permission_prompt: Option<u64>,
     pub approval_reentered: bool,
 }
@@ -774,7 +773,7 @@ pub fn observe_screen_policy(
     if input.screen.is_some_and(|screen| {
         crate::window_state::directory_trust_prompt_fingerprint(provider, screen).is_some()
     }) {
-        outcome.failure = Some(crate::IssueMonitorFailure::CodexDirectoryTrustPrompt);
+        outcome.failure = Some(crate::SchedulerFailure::CodexDirectoryTrustPrompt);
     }
     if state.quota_hold.is_none() {
         let notice = input
@@ -791,13 +790,13 @@ pub fn observe_screen_policy(
                 state.released_quota_notice = None;
                 let first_seen = *state.quota_candidate_since.get_or_insert(input.now);
                 let corroborated = input.agent_id.is_some_and(|agent_id| {
-                    crate::issue_monitor::provider_limit_reached_for_agent(agent_id, input.accounts)
+                    crate::scheduler::provider_limit_reached_for_agent(agent_id, input.accounts)
                 });
                 if corroborated
                     || input.now.signed_duration_since(first_seen).whole_seconds() >= 120
                 {
                     state.quota_candidate_since = None;
-                    let evidence = crate::IssueMonitorProviderQuotaHoldEvidence::screen_notice(
+                    let evidence = crate::SchedulerProviderQuotaHoldEvidence::screen_notice(
                         &input.now.to_rfc3339_millis(),
                         input.window_id,
                         input.screen.unwrap_or_default(),
@@ -823,7 +822,7 @@ pub fn observe_screen_policy(
     if let Some(agent_id) = auth_agent {
         state.quota_hold = None;
         state.quota_candidate_since = None;
-        outcome.failure = Some(crate::IssueMonitorFailure::ProviderAuthenticationRequired {
+        outcome.failure = Some(crate::SchedulerFailure::ProviderAuthenticationRequired {
             provider: agent_id.into(),
         });
     } else if state.quota_hold.is_some() {
@@ -833,7 +832,7 @@ pub fn observe_screen_policy(
     let detected = auth_agent
         .map(|agent_id| gwt_core::usage::ProviderApiError {
             http_status: None,
-            summary: crate::issue_monitor::provider_reauthentication_required_message(agent_id),
+            summary: crate::scheduler::provider_reauthentication_required_message(agent_id),
             transient: false,
         })
         .or_else(|| {
@@ -861,7 +860,7 @@ pub fn release_policy_quota(
     accounts: &[gwt_core::usage::ProviderUsage],
     now: gwt_core::timestamp::UtcTimestamp,
 ) -> bool {
-    let Some(crate::IssueMonitorFailure::ProviderUsageLimit {
+    let Some(crate::SchedulerFailure::ProviderUsageLimit {
         provider,
         evidence: Some(evidence),
         ..
@@ -872,7 +871,7 @@ pub fn release_policy_quota(
     let contradicted = accounts
         .iter()
         .find(|account| {
-            Some(account.provider) == crate::issue_monitor::usage_provider_for_agent(provider)
+            Some(account.provider) == crate::scheduler::usage_provider_for_agent(provider)
         })
         .is_some_and(|account| evidence.contradicted_by(account, now));
     if !contradicted {
@@ -1023,7 +1022,7 @@ mod tests {
     fn a_usage_limit_is_kept_under_the_session_account() {
         let detected_at =
             gwt_core::timestamp::UtcTimestamp::parse_rfc3339("2026-11-24T02:00:00Z").unwrap();
-        let limit = crate::IssueMonitorFailure::ProviderUsageLimit {
+        let limit = crate::SchedulerFailure::ProviderUsageLimit {
             provider: "claude".into(),
             resets_at: Some("2026-11-24T06:00:00Z".into()),
             evidence: None,
@@ -1054,7 +1053,7 @@ mod tests {
         session.execution_account = Some(gwt_agent::ExecutionAccount::model_server("local"));
         assert!(super::account_limit_for(&session, &limit, detected_at).is_none());
 
-        let other = crate::IssueMonitorFailure::CodexDirectoryTrustPrompt;
+        let other = crate::SchedulerFailure::CodexDirectoryTrustPrompt;
         assert!(super::account_limit_for(&session, &other, detected_at).is_none());
     }
 
@@ -1194,7 +1193,7 @@ mod tests {
         assert!(held.keep_recovery);
         assert!(matches!(
             held.quota_hold,
-            Some(crate::IssueMonitorFailure::ProviderUsageLimit { .. })
+            Some(crate::SchedulerFailure::ProviderUsageLimit { .. })
         ));
     }
 
@@ -1270,8 +1269,8 @@ mod tests {
             (code -32600)";
 
         assert_eq!(
-            super::classify_issue_monitor_failure(detail, gwt_agent::SessionMode::Resume),
-            Some(gwt::IssueMonitorFailure::ResumeWriterConflict {
+            super::classify_scheduler_failure(detail, gwt_agent::SessionMode::Resume),
+            Some(gwt::SchedulerFailure::ResumeWriterConflict {
                 holder_window_id: None,
             }),
             "a late provider race is typed immediately even when the external holder is unknown"
@@ -1281,18 +1280,18 @@ mod tests {
             "Agent exited — last output: Error: Failed to resume session from ~/.codex/sessions/rollout.jsonl: thread/resume failed during TUI bootstrap: thread 019 already has an active writer (code -32600)",
         ] {
             assert_eq!(
-                super::classify_issue_monitor_failure(
+                super::classify_scheduler_failure(
                     prefixed_detail,
                     gwt_agent::SessionMode::Resume,
                 ),
-                Some(gwt::IssueMonitorFailure::ResumeWriterConflict {
+                Some(gwt::SchedulerFailure::ResumeWriterConflict {
                     holder_window_id: None,
                 }),
                 "the provider's observed Error: prefix must preserve typed recovery"
             );
         }
         assert_eq!(
-            super::classify_issue_monitor_failure(
+            super::classify_scheduler_failure(
                 "thread/resume failed during TUI bootstrap: provider temporarily unavailable",
                 gwt_agent::SessionMode::Resume,
             ),
@@ -1327,7 +1326,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                super::classify_issue_monitor_failure(
+                super::classify_scheduler_failure(
                     unrelated_detail,
                     gwt_agent::SessionMode::Resume,
                 ),
@@ -1344,7 +1343,7 @@ mod tests {
             (code -32600)";
 
         assert_eq!(
-            super::issue_monitor_agent_failed_payload(
+            super::scheduler_agent_failed_payload(
                 "tab-1::agent-42",
                 detail,
                 Some(42),
@@ -1360,10 +1359,10 @@ mod tests {
                     },
                 }
             }),
-            "the payload helper used by issue_monitor_agent_failed_events must bridge the classifier into the daemon envelope"
+            "the payload helper used by scheduler_agent_failed_events must bridge the classifier into the daemon envelope"
         );
         assert_eq!(
-            super::issue_monitor_agent_failed_payload(
+            super::scheduler_agent_failed_payload(
                 "tab-1::agent-42",
                 "provider temporarily unavailable",
                 Some(42),
@@ -1387,7 +1386,7 @@ mod tests {
             (code -32600)";
 
         assert_eq!(
-            super::issue_monitor_launch_failed_payload(
+            super::scheduler_launch_failed_payload(
                 42,
                 detail,
                 Some("launch:effect-42"),
@@ -1413,25 +1412,25 @@ mod tests {
         let detail = "Failed to resume session from ~/.codex/sessions/rollout.jsonl: \
             thread/resume failed during TUI bootstrap: thread 019 already has an active writer \
             (code -32600)";
-        let classify: fn(&str, gwt_agent::SessionMode) -> Option<gwt::IssueMonitorFailure> =
-            super::classify_issue_monitor_failure;
+        let classify: fn(&str, gwt_agent::SessionMode) -> Option<gwt::SchedulerFailure> =
+            super::classify_scheduler_failure;
         let agent_payload: fn(
             &str,
             &str,
             Option<u64>,
             gwt_agent::SessionMode,
-        ) -> serde_json::Value = super::issue_monitor_agent_failed_payload;
+        ) -> serde_json::Value = super::scheduler_agent_failed_payload;
         let launch_payload: fn(
             u64,
             &str,
             Option<&str>,
             Option<&str>,
             gwt_agent::SessionMode,
-        ) -> serde_json::Value = super::issue_monitor_launch_failed_payload;
+        ) -> serde_json::Value = super::scheduler_launch_failed_payload;
 
         assert_eq!(
             classify(detail, gwt_agent::SessionMode::Resume),
-            Some(gwt::IssueMonitorFailure::ResumeWriterConflict {
+            Some(gwt::SchedulerFailure::ResumeWriterConflict {
                 holder_window_id: None,
             }),
             "the exact provider diagnostic is typed only for an actual Resume launch"
@@ -1439,7 +1438,7 @@ mod tests {
         let composed = format!("Process exited with status 1 — last output: {detail}");
         assert_eq!(
             classify(&composed, gwt_agent::SessionMode::Resume),
-            Some(gwt::IssueMonitorFailure::ResumeWriterConflict {
+            Some(gwt::SchedulerFailure::ResumeWriterConflict {
                 holder_window_id: None,
             }),
             "the runtime-composed error detail retains the anchored provider diagnostic",
