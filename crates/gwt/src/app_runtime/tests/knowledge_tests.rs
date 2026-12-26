@@ -1781,30 +1781,28 @@ fn app_runtime_routes_restored_opened_and_queued_logs_by_project_scope() {
         serde_json::json!({"kind": "export_logs", "id": logs_a_id, "request_id": 5, "project_key": context_b.project_key.as_str()}),
     );
     assert!(answered.is_empty(), "the file is made off the event loop");
-    let exported = (0..200)
-        .find_map(|_| {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-            recorded_events
-                .lock()
-                .unwrap()
-                .iter()
-                .find_map(|event| match event {
-                    UserEvent::Dispatch(events) => {
-                        events.iter().find_map(|event| match &event.event {
-                            BackendEvent::LogsExport {
-                                request_id: 5,
-                                text,
-                                records,
-                                error: None,
-                                ..
-                            } => Some((text.clone(), *records)),
-                            _ => None,
-                        })
-                    }
+    let mut exported = None;
+    gwt_core::test_support::wait_until("the file of the other project's log", || {
+        exported = recorded_events
+            .lock()
+            .unwrap()
+            .iter()
+            .find_map(|event| match event {
+                UserEvent::Dispatch(events) => events.iter().find_map(|event| match &event.event {
+                    BackendEvent::LogsExport {
+                        request_id: 5,
+                        text,
+                        records,
+                        error: None,
+                        ..
+                    } => Some((text.clone(), *records)),
                     _ => None,
-                })
-        })
-        .expect("the file comes back to the page that asked");
+                }),
+                _ => None,
+            });
+        exported.is_some()
+    });
+    let exported = exported.unwrap();
     assert_eq!(exported.1, 1);
     assert!(exported.0.contains("snapshot-project-b") && !exported.0.contains("snapshot-global"));
 
