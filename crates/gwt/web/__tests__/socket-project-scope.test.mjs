@@ -72,6 +72,7 @@ function fixture({ routeProjectKey = null } = {}) {
     },
     projectHooks: { connected() {} },
     projectMemory: { connected() {} },
+    messageStorageConnected() {},
     applyPmWindowReceiveEvent: createPmWindowModel().applyPmWindowReceiveEvent,
     appState: { tabs: [], active_tab_id: null }, hubCatalog: null,
     routeProjectKey, routeProjectMissing: false, routeWebSocketUrl, projectUrlPath,

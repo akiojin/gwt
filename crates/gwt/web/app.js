@@ -1195,6 +1195,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         if (connected) projectsFolder.connected();
         if (connected) projectHooks.connected();
         if (connected) projectMemory.connected();
+        if (connected) messageStorageConnected();
         if (connected) requestDecisionCounts();
         if (connected) taskScreen?.connected();
         // SPEC #3170 AS-17.2: disconnect invalidates every silent semantic
@@ -3795,7 +3796,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       windowCatalogModel.subscribe(model => model.catalog, () =>
         requestAnimationFrame(refreshVisibleKnowledgeWindows));
 
-      const { receive: applyProjectMessagesConfig, mount: mountMessageStorage } = createMessageStorage({ send, projectRoot: () => activeProjectTab()?.project_root || "" });
+      const { receive: applyProjectMessagesConfig, mount: mountMessageStorage, connected: messageStorageConnected } = createMessageStorage({ send,
+        projectRoot: () => activeProjectTab()?.project_root || "" });
       const {
         logStateMap,
         ensureLogState,

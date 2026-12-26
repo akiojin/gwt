@@ -156,3 +156,22 @@ test("FR-036: a repository that became public gets nothing until the person agre
   assert.deepEqual(sent.at(-1), { kind: "retry_board_sharing", project_root: "/repo", allow_public: "octo/app" });
   assert.equal(host.querySelector('[data-action="share-public"]').disabled, true);
 });
+
+test("the buttons come back after a lost connection, with the place read again", async () => {
+  const { sent, storage, host } = fixture();
+  storage.connected();
+  assert.deepEqual(sent, [], "nothing was on its way");
+  storage.mount(host);
+  storage.receive(config({ sharing: SHARED }));
+  await settle();
+  storage.connected();
+  assert.equal(sent.length, 1);
+  flip(host.querySelector('[role="switch"]'));
+  await settle();
+  assert.equal(host.querySelector('[role="switch"]').disabled, true);
+  storage.connected();
+  await settle();
+  assert.equal(host.querySelector('[role="switch"]').disabled, false);
+  assert.deepEqual(sent.at(-1), { kind: "get_project_board_config", project_root: "/repo" });
+  assert.equal(sent.filter(message => message.kind === "update_board_discussions").length, 1, "a change is not sent twice");
+});
