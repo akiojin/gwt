@@ -93,26 +93,41 @@ pub(crate) struct TakenOverSeat {
     pub monitor: Option<MonitorLaunch>,
 }
 
-/// The agent port that running agents of this project still use.
+/// The ports that running agents still report to.
+#[derive(Default)]
+pub(crate) struct AgentPortsInUse {
+    pub own: Option<u16>,
+    /// Between two owners of another project nobody holds its port, so one
+    /// that starts meanwhile has to leave it alone.
+    pub other_projects: std::collections::HashSet<u16>,
+}
+
 #[cfg(unix)]
-pub(crate) fn agent_port_in_use(project_key: &str) -> Option<u16> {
-    // One owner started every seat of a project on the same port, unless a
-    // successor could not get it. Prefer the port of the newest seat.
-    crate::seat_host::seats_of_project(project_key)
-        .into_iter()
-        .max_by_key(|(_, record)| record.started_at_ms)
-        .and_then(|(_, record)| {
-            record
-                .labels
-                .get(crate::seat_host::AGENT_PORT_LABEL)?
-                .parse()
-                .ok()
-        })
+pub(crate) fn agent_ports_in_use(project_key: &str) -> AgentPortsInUse {
+    use crate::seat_host::{all_seats, AGENT_PORT_LABEL, PROJECT_LABEL};
+    let port = |record: &gwt_terminal::seat_host::SeatRecord| {
+        record.labels.get(AGENT_PORT_LABEL)?.parse::<u16>().ok()
+    };
+    let (own, other): (Vec<_>, Vec<_>) = all_seats().into_iter().partition(|(_, record)| {
+        record.labels.get(PROJECT_LABEL).map(String::as_str) == Some(project_key)
+    });
+    AgentPortsInUse {
+        // One owner started every seat of a project on the same port, unless a
+        // successor could not get it. Prefer the port of the newest seat.
+        own: own
+            .iter()
+            .max_by_key(|(_, record)| record.started_at_ms)
+            .and_then(|(_, record)| port(record)),
+        other_projects: other
+            .iter()
+            .filter_map(|(_, record)| port(record))
+            .collect(),
+    }
 }
 
 #[cfg(not(unix))]
-pub(crate) fn agent_port_in_use(_project_key: &str) -> Option<u16> {
-    None
+pub(crate) fn agent_ports_in_use(_project_key: &str) -> AgentPortsInUse {
+    AgentPortsInUse::default()
 }
 
 #[cfg(not(unix))]
