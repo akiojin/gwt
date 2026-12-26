@@ -2098,7 +2098,7 @@ fn an_unconfirmed_close_is_told_once_and_a_finished_window_closes_quietly() {
     let project = temp.path().join("project");
     fs::create_dir_all(&project).expect("project");
     init_repo(&project);
-    let mut close = |status| {
+    let close = |status| {
         let mut tab = sample_project_tab_with_window_at(
             "tab-project",
             "agent-1",
