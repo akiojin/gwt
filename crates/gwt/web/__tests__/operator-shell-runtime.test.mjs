@@ -59,6 +59,31 @@ test("Issues strip reads shared attention summaries on model-only updates", asyn
   unsubscribe(); bridge();
 });
 
+test("the strip counts the tasks that wait for the PM and says for how long (launch-resolver FR-006)", async () => {
+  const { subscribeOperatorSummary } = await importOperatorShell();
+  const { createProjectPageMetadata } = await import("../project-page-metadata.js");
+  const { document } = operatorPage();
+  const operator = operatorSummary(createProjectPageMetadata);
+  const unsubscribe = subscribeOperatorSummary(document, operator.summary);
+  const cell = document.getElementById("op-strip-issue-monitor");
+  const waits = () => document.getElementById("op-strip-decision-waits")?.textContent ?? null;
+  const since = new Date(Date.now() - (2 * 60 + 5) * 60_000).toISOString();
+  const show = (decision_waits, kind) => operator.applyMonitor({ status: { enabled: true, state: "idle", decision_waits } },
+    { kind, state: "pm", label: "PM", detail: "" });
+  show(undefined, "running");
+  assert.equal(waits(), null, "nothing waits, so nothing is said");
+  show({ count: 3, since }, "running");
+  assert.equal(waits(), "3 wait for the PM · 2 h");
+  assert.match(cell.title, /3 tasks wait for the Project Manager's decision, the first one since [^|]+\./);
+  assert.doesNotMatch(cell.title, /not running/);
+  assert.doesNotMatch(cell.className, /--alert/);
+  show({ count: 1, since }, "stopped");
+  assert.equal(waits(), "1 waits for the PM · 2 h");
+  assert.match(cell.getAttribute("aria-label"), /1 task waits for the Project Manager's decision since .+\. The Project Manager is not running, so it does not start\./);
+  assert.match(cell.className, /--alert/);
+  unsubscribe();
+});
+
 test("the BLOCK tooltip in the strip reads the derived stuck summary", async () => {
   const { subscribeOperatorSummary, applyTelemetryCounts } = await importOperatorShell();
   const { createActiveWorkProjectionModel } = await import("../issue-other-surface.js");
@@ -895,11 +920,11 @@ test("Issue #3884 AC-3: RUNNING cell breaks out inline-terminal agents", async (
 
   applyTelemetryCounts(document, { running: 6, running_inline: 5 });
   assert.equal(document.getElementById("op-strip-running")?.textContent, "6");
-  assert.equal(inline()?.textContent, "5 in Issues");
+  assert.equal(inline()?.textContent, "5 in Tasks");
   assert.equal(inline()?.hidden, false);
   assert.match(
     runningCell()?.title || "",
-    /5 of 6 running agents are inline terminals in the Issue window/,
+    /5 of 6 running agents are shown inside Tasks/,
     "hover explains where the agents are",
   );
 

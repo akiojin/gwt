@@ -1499,8 +1499,26 @@ pub(super) fn reap_defunct_active_generations(
     protected_unknown_session_ids: &HashSet<String>,
     failure_log: GenerationReaperFailureLog,
 ) -> StartupGenerationReaperSummary {
+    reap_inspected_generations(
+        sessions_dir,
+        || gwt::cli::execution_state::inspect_startup_active_generation_ledgers(worktrees),
+        protected_exact_sessions,
+        protected_unknown_session_ids,
+        failure_log,
+    )
+}
+
+/// [`reap_defunct_active_generations`] for a caller with its own way to look
+/// at the owners.
+pub(super) fn reap_inspected_generations(
+    sessions_dir: &Path,
+    inspect: impl FnOnce() -> gwt::cli::execution_state::StartupActiveGenerationScan,
+    protected_exact_sessions: &[gwt_agent::SessionExecutionIdentity],
+    protected_unknown_session_ids: &HashSet<String>,
+    failure_log: GenerationReaperFailureLog,
+) -> StartupGenerationReaperSummary {
     let started_at = std::time::Instant::now();
-    let scan = gwt::cli::execution_state::inspect_startup_active_generation_ledgers(worktrees);
+    let scan = inspect();
     let mut summary = StartupGenerationReaperSummary {
         failures: scan.failures.len(),
         ..StartupGenerationReaperSummary::default()
@@ -2748,6 +2766,16 @@ impl AppRuntime {
         let Some(settlement) =
             gwt_core::update::settle_update_resume_marker(env!("CARGO_PKG_VERSION"), now)
         else {
+            if let Some(marker) = gwt_core::update::update_awaiting_os_restart() {
+                // The apply is over for gwt, so its projects go on meanwhile.
+                self.update_drain_released_projects =
+                    self.release_update_drain_holds(&marker.projects);
+                self.pending_update_resume_notice = Some((
+                    "warn".to_string(),
+                    gwt_core::update::os_restart_notice(&marker.to_version),
+                ));
+                return;
+            }
             if let Some(result) = gwt_core::update::take_cli_update_resume_notice() {
                 let level = match result.outcome {
                     gwt_core::update::UpdateApplyOutcome::Success => "info",

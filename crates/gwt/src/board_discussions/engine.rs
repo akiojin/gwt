@@ -23,7 +23,7 @@ use super::{
     outbox::{Outbox, OutboxItem, OutboxState},
     state::{Ledger, Shared, Store, SyncState, ThreadPosition, Topic},
     wire::{self, TopicKey},
-    Failure, Reason,
+    Failure, Reason, PUBLIC,
 };
 
 /// Bounds of one round. With one probe a round they cap a busy project at
@@ -105,6 +105,7 @@ pub struct Engine<'a, R: Remote> {
     pub outbox: &'a Outbox,
     pub remote: &'a R,
     pub category: &'a str,
+    pub was_private_elsewhere: &'a dyn Fn() -> bool,
     pub issue_title: &'a dyn Fn(u64) -> Option<String>,
 }
 
@@ -151,7 +152,16 @@ impl<R: Remote> Engine<'_, R> {
         for page in 1.. {
             let probe = self.remote.probe(state.discovery_cursor.as_deref())?;
             let repository = probe.repository;
+            let was_private = match state.visibility.as_deref() {
+                Some(before) => before != PUBLIC,
+                None => (self.was_private_elsewhere)(),
+            };
+            state.became_public =
+                repository.visibility == PUBLIC && (state.became_public || was_private);
             state.visibility = Some(repository.visibility);
+            if state.became_public {
+                return Err(Failure::of(Reason::BecamePublic));
+            }
             if !repository.discussions_enabled {
                 return Err(Failure::of(Reason::DiscussionsDisabled));
             }

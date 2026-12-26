@@ -367,6 +367,8 @@ fn a_task_reads_what_was_put_on_record_about_it() {
             options: vec!["Issue".into(), "Logs".into()],
             option_effects: Vec::new(),
             recommendation: Some("Issue".into()),
+            against: Some("None found".into()),
+            unknowns: Some("None".into()),
             reason: Some("It is read first.".into()),
             session_id: Some("asker".into()),
             from_pm: false,

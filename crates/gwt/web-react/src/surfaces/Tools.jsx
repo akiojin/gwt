@@ -41,6 +41,38 @@ function versionNote({ version, latest, latestError, upToDate, updateAvailable }
   return latestError || "Whether a newer one exists is not known.";
 }
 
+// The file says PreToolUse where Codex says pre_tool_use.
+const eventName = event => event.replace(/(?:^|_)([a-z])/g, (_, letter) => letter.toUpperCase());
+
+const Places = ({ items }) => (
+  <ul className="exec-env__places">
+    {items.map(({ path, event, group, hook }) => (
+      <li key={`${path}:${event}:${group}:${hook}`}><b>{eventName(event)}</b>{` · entry ${group}, hook ${hook} · `}<code>{path}</code></li>
+    ))}
+  </ul>
+);
+
+// Hooks in the open project that gwt found and does not touch.
+function LeftAlone({ name, left: { unverified, disabled } }) {
+  return (
+    <section className="exec-env__detail" aria-label="Hooks gwt leaves alone" data-hooks-left="">
+      <h2>Hooks gwt leaves alone in this project</h2>
+      {unverified.length ? (
+        <>
+          <p className="exec-env__hint">These mention gwt but are not in a form gwt writes, so gwt does not change or remove them. If you do not use one, remove it in the file.</p>
+          <Places items={unverified} />
+        </>
+      ) : null}
+      {disabled.length ? (
+        <>
+          <p className="exec-env__hint">{`You turned these gwt hooks off in ${name}. They stay off, so gwt may miss part of what ${name} does.`}</p>
+          <Places items={disabled} />
+        </>
+      ) : null}
+    </section>
+  );
+}
+
 export function Tool({ model, tool, headingRef, actions }) {
   const { onNavigate, onTool, onAutoUpdate } = actions;
   const update = tool?.actions.find(action => action.kind === "update");
@@ -77,6 +109,7 @@ export function Tool({ model, tool, headingRef, actions }) {
             ) : <p className="exec-env__hint">None yet.</p>}
             {tool.canAdd ? <div className="exec-env__actions"><button type="button" onClick={() => onTool("addAccount", tool.id)}>Add account</button></div> : null}
           </section>
+          {tool.left ? <LeftAlone name={tool.name} left={tool.left} /> : null}
           <AutoUpdate model={model} onAutoUpdate={onAutoUpdate} />
         </>
       ) : null}
