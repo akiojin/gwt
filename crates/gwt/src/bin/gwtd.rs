@@ -542,6 +542,7 @@ fn format_scheduler_help() -> String {
         "  scheduler.launch_now | scheduler.stop",
         "  scheduler.failover | scheduler.requeue",
         "  scheduler.questions | scheduler.question.answer",
+        "  scheduler.timing",
         "  scheduler.wait | scheduler.wait.invalidate",
         "  scheduler.quota_hold.list | scheduler.quota_hold.clear",
         "  scheduler.reconcile | scheduler.release_idle",
@@ -1881,6 +1882,7 @@ mod tests {
             // SPEC #3914 FR-011: the launch candidate pool.
             "scheduler.profiles",
             "scheduler.profiles.set",
+            "scheduler.timing",
             "scheduler.launch_now",
             "scheduler.stop",
             "scheduler.failover",
