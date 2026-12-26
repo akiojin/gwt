@@ -24,6 +24,8 @@ export function createProjectShellSurface({
   migrationDialog,
   scheduleFrame,
   isModalOpen = () => false,
+  onAddProject,
+  onLeaveProject,
 }) {
       // The screen without a project, and the one for a folder gwt cannot work in.
       const entryModel = createUiStateStore({ shown: false, error: "", recent: [], choosing: false, setup: null });
@@ -241,10 +243,13 @@ export function createProjectShellSurface({
             }));
             send({ kind: "start_migration", tab_id: tabId });
           },
+          // SPEC-1934 FR-064: the folder stays as it is, and so does the
+          // question: nothing is sent, and this page is left behind.
+          onLeave: () => onLeaveProject(),
           // SPEC-1934 US-7 / FR-032: only the error stage exposes a dismissal
           // affordance ("Close"), and it must not flip migration_pending —
           // the tab keeps its pending status so the next Open Project shows
-          // the Accept-only modal again.
+          // the modal again.
           onClose: () => {
             migrationModel.update(current => ({
               ...current, open: false, stage: "confirm", message: "", recovery: "",
@@ -354,7 +359,7 @@ export function createProjectShellSurface({
       // the event so the caller stops walking the remaining branches.
       function handleMigrationModalEscape(event) {
         if (migrationModel.read().open) {
-          // SPEC-1934 US-7 / FR-032: the confirmation modal is Accept-only.
+          // SPEC-1934 US-7 / FR-032: the confirmation modal is never skipped.
           // Esc no longer routes to skip — at the confirm stage it is
           // swallowed (so the user can't bypass migration), at the error
           // stage it dismisses the failure UI without flipping
@@ -379,9 +384,8 @@ export function createProjectShellSurface({
         );
       }
 
-      // SPEC-2013 US-10 / FR-025: Cmd+O (mac) / Ctrl+O (Windows/Linux) opens the
-      // native folder dialog directly, recovering the one-press Open Folder the
-      // retired split button's primary half used to give.
+      // SPEC-2013 US-10 / FR-025: Cmd+O (mac) / Ctrl+O (Windows/Linux) goes to
+      // the screen that adds a project, as "Open a project" in the navigation does.
       function handleOpenFolderHotkey(event) {
         if (
           !shouldTriggerOpenFolderHotkey(event, {
@@ -391,16 +395,14 @@ export function createProjectShellSurface({
           return false;
         }
         event.preventDefault();
-        sendOpenProjectDialog();
+        onAddProject();
         return true;
       }
 
       // Project picker and onboarding entry points share the existing dialogs.
       //
       // SPEC-2013 Phase 8: the standalone Open Project split-button was retired.
-      // Open Folder / Clone now live inside the consolidated `Projects ▾`
-      // switcher (onOpenFolder / onCloneFromGithub above) and Open Folder is
-      // also reachable via the Cmd+O / Ctrl+O hotkey (handleOpenFolderHotkey).
+      // Projects are added on the Hub's own screen (HUB_OPEN_URL_PATH).
       let entryIsland = null;
       function installProjectShellChrome() {
         placeIslandContainer(openPathDialog.element, document.body);

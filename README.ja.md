@@ -304,8 +304,8 @@ area、Linux は StatusNotifierItem 対応 DE のシステムトレイ) にア�
 - **Projects**: 開いているプロジェクト、Recent の順に表示し、選んだプロジェクトの
   URL を開きます。実行中・エラー件数を表示し、開いているプロジェクトに
   エージェントのエラーがある間はトレイアイコンにエラーバッジが付きます。
-- **Open Project…**: Hub を開き、フォルダ選択を直接開始します。
-- **Clone from GitHub…**: Clone Project ダイアログを開いた状態で Hub を表示します。
+- **Open Project…**: **Open a project** を開き、フォルダ選択を直接開始します。
+- **Clone from GitHub…**: GitHub を選んだ状態で **Open a project** を開きます。
 - **Quit**: tray アイコン、埋込サーバー、GUI 管理のプロジェクト daemon と PTY 子プロセスを
   停止します。背景で継続中の作業も対象です。他の GUI が接続中の daemon や、独立起動した
   daemon は動作を維持します。
@@ -338,8 +338,8 @@ folder、Clone from a URL を案内します。
 台帳へ加わります。プロジェクトを開く手順は任意です。各ステップは **Settings →
 System → Review first-run setup** からいつでも開き直せます。
 
-ヘッダーの **Projects** でプロジェクト一覧を開きます。Open Folder、Clone from
-GitHub、Recent projects、開いているプロジェクトの一覧を表示し、名前で検索できます。
+ヘッダーの **Projects** でプロジェクト一覧を開きます。開いているプロジェクト、
+閉じたプロジェクト、**Open a project…** を表示し、名前で検索できます。
 `http://127.0.0.1:<port>/?view=projects` で直接開けます。各プロジェクトは
 固有の URL `http://127.0.0.1:<port>/p/<project-hash>` を持ち、プロジェクトへの
 リンクは新しいブラウザタブで開くため、1 つのブラウザタブには 1 つのプロジェクトが
@@ -367,7 +367,7 @@ GitHub、Recent projects、開いているプロジェクトの一覧を表示�
 
 - **Home**（`/`） — 上で説明した Project Manager との会話です。プロジェクトの内容は
   表示しません。
-- **Projects** — Open Folder…、Clone from GitHub…、検索欄、**Open**・**Recent**・
+- **Projects** — **Open a project…**、検索欄、**Open**・**Recent**・
   **Projects awaiting shutdown** の一覧があります。プロジェクトは新しいブラウザタブで
   開きます。
 - **プロジェクトのページ**（`/p/<project-hash>`） — レールで **Themes**、
@@ -2297,18 +2297,17 @@ Agent session の隔離と再現性のため、gwt は各プロジェクトを�
 └── .gwt/project.toml       # gwt が管理するプロジェクトメタデータ
 ```
 
-Hub またはシステムトレイの `Clone from GitHub…` から clone を開始できます。
-clone modal では GitHub HTTPS / SSH URL を直接入力するか、`gh search repos`
-による repository 検索から候補を選択し、保存先の親フォルダを指定します。新しい
+システムトレイの `Clone from GitHub…`、または **Open a project** の GitHub か URL
+から始めます。`gh search repos` による検索から選ぶか、GitHub HTTPS / SSH URL を
+貼り付けます。gwt は先に中を見て、分かったこと、置く場所、始まることを示し、
+**Start** を押すまで何も変えません。新しい
 プロジェクトは `<parent>/<project>/` に作成され、`<project>.git/` bare リポジトリ
 と initial worktree が配置されます。remote に `develop` が存在する場合は
 `develop` worktree を作成し、存在しない場合は remote default branch を使います。
 
-Clone を実行するとブラウザタブを確保し、成功後にそのタブでプロジェクトの URL を
-開きます。Hub はそのまま残ります。ポップアップがブロックされた場合や確保した
-タブを閉じた場合は、Hub の完了リンクから開けます。失敗時は確保したタブを閉じて
-理由を表示します。同じリポジトリが Open または Recent に登録済みなら clone を
-拒否し、**Open existing project** から既存の URL を開けます。
+取り込みが終わると、同じタブでそのプロジェクトへ進みます。失敗した時は理由を
+表示し、選んだ内容は残ります。同じリポジトリが Open または Recent に登録済みなら
+取り込みを断り、**Open it** から既存の URL を開けます。
 
 既存の Normal Git リポジトリ（プロジェクト直下に `.git/` がある通常レイアウト）
 は検出され、要望に応じて Nested Bare + Worktree 構成へマイグレーションできます。
@@ -2319,11 +2318,12 @@ bare リポジトリを作り直し、各 worktree を新レイアウトに再�
 [GitHub Issue #1934 (SPEC-1934)](https://github.com/akiojin/gwt/issues/1934)
 で管理しています。
 
-既存の Normal Git プロジェクトを移行するには、gwt のプロジェクトピッカーまたは
-`Reopen Recent` から開きます。gwt がレイアウトを検出すると、Migrate 確認
-モーダルが表示されます。
+既存の Normal Git プロジェクトを移行するには、**Open a project** またはプロジェクトの
+一覧から開きます。gwt がレイアウトを検出し、変える前に確認します。**Not now** を
+選ぶとフォルダーはそのままで一覧へ戻ります。次に開いた時にもう一度確認し、変える
+までそのプロジェクトで Agent は始まりません。
 
-**Migrate** を選ぶと即座にマイグレーションを実行します。進捗はフェーズ単位で
+**Change the layout** を選ぶと即座にマイグレーションを実行します。進捗はフェーズ単位で
 ストリーミング (Validate -> Backup -> Bareify -> Worktrees -> Submodules ->
 Tracking -> Cleanup -> Done) され、成功時はアプリを再起動せずに新しいブランチ
 worktree にプロジェクトタブが切り替わります。

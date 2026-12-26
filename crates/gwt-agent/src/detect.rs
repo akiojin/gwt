@@ -487,8 +487,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_slow_answer_does_not_hide_the_copilot() {
-        let mut slow = std::process::Command::new("/bin/sleep");
-        slow.arg("30");
+        let mut slow = gwt_core::process::resolved_command(
+            gwt_core::process::ProcessPlanRequest::new("/bin/sleep").arg("30"),
+        )
+        .expect("resolve sleep");
         let version = AgentDetector::probe_version_bounded(&mut slow, Duration::ZERO, true);
         assert_eq!(version, Ok(None));
     }

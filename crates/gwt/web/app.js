@@ -4199,6 +4199,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         cloneProjectDialog,
         migrationModal,
         migrationDialog,
+        onAddProject: () => window.location.assign(HUB_OPEN_URL_PATH),
+        onLeaveProject: () => window.location.assign(HUB_PROJECTS_URL_PATH),
         isModalOpen: () =>
           wizardModal.matches(".open") ||
           branchCleanupModal?.matches(".open") ||

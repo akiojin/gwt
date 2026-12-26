@@ -96,7 +96,7 @@ test.describe("Agents approved baseline", () => {
     await expect(page.locator("#op-strip-running")).toHaveText("3");
     await page.evaluate(() => (window as any).__agentsFixture.census(["pm-window", "agent-one"]));
     await expect(state("m-one")).toHaveText("Working on #4777");
-    await expect(state("m-two")).toHaveText("Waiting");
+    await expect(state("m-two")).toHaveText("Not working");
     await expect(page.locator("#op-strip-running")).toHaveText("3");
     await expect(page.locator("#op-strip-waiting")).toHaveText("1");
     await page.screenshot({ path: info.outputPath("issue-6362-shared-census.png") });
@@ -105,7 +105,7 @@ test.describe("Agents approved baseline", () => {
     await page.evaluate(() => (window as any).__agentsFixture.census(["pm-window"]));
     await expect(page.locator("#op-strip-running")).toHaveText("3");
     await openRail(page, "agents");
-    await expect(state("m-one")).toHaveText("Waiting");
+    await expect(state("m-one")).toHaveText("Not working");
 
     // An assigned idle child is still Busy while its runtime is counted as IDLE.
     await page.evaluate(() => {
@@ -113,7 +113,7 @@ test.describe("Agents approved baseline", () => {
       (window as any).__agentsFixture.status("agent-one", "idle");
     });
     await expect(state("m-one")).toHaveText("Working on #4777");
-    await expect(state("m-two")).toHaveText("Waiting");
+    await expect(state("m-two")).toHaveText("Not working");
     await expect(page.locator("#op-strip-running")).toHaveText("2");
     await expect(page.locator("#op-strip-idle")).toHaveText("1");
     await page.evaluate(() => (window as any).__agentsFixture.workspaceStatus("waiting"));
@@ -122,14 +122,14 @@ test.describe("Agents approved baseline", () => {
     await expect(page.locator("#op-strip-running")).toHaveText("3");
     await openRail(page, "agents");
     await expect(state("m-one")).toHaveText("Working on #4777");
-    await expect(state("m-two")).toHaveText("Waiting");
+    await expect(state("m-two")).toHaveText("Not working");
 
     // A Issues reservation retains its slot without inventing a live member.
     await page.evaluate(() => {
       (window as any).__agentsFixture.census([]);
       (window as any).__agentsFixture.monitorActive(1);
     });
-    await expect(state("m-one")).toHaveText("Waiting");
+    await expect(state("m-one")).toHaveText("Not working");
     await expect(page.locator("#op-strip-running")).toHaveText("3");
     await expect(page.locator("#op-strip-issue-monitor-value")).toHaveText("Running · 0 queued · 1 of 3 active");
   });
@@ -312,7 +312,7 @@ test.describe("Agents approved baseline", () => {
       const frames = new Set<() => void>();
       const options = { scheduleFrame(fn: () => void) { frames.add(fn); return () => frames.delete(fn); } };
       const author = { session_id: "previous", name: "Author", post_count: 1 };
-      const member = { member_id: "one", name: "One" };
+      const member = { member_id: "one", name: "One", last_issue_number: 4777 };
       const rosterModel = createUiStateStore({ revision: 1, members: [member], past_contributors: [author] }, options);
       const activityModel = createUiStateStore({ agents: [], count: 0 }, options);
       const windowCatalogModel = createUiStateStore({ catalog: { appState: {} } }, options);
@@ -396,8 +396,8 @@ test.describe("Agents approved baseline", () => {
       expect.stringContaining("Later retained"), expect.stringContaining("Earlier retained"),
     ]);
     const added = roster(page).locator('.roster-row[data-member-id="m-added"]');
-    await expect(added.locator(".roster-state")).toHaveText("Waiting");
-    await expect(added.locator(".roster-purpose")).toHaveText("Waiting for the next issue");
+    await expect(added.locator(".roster-state")).toHaveText("Not working");
+    await expect(added.locator(".roster-purpose")).toHaveText("No task now");
     const changes = async () => (await sent(page)).filter(message => message.kind === "agent_roster" && message.action.kind !== "read");
     expect(await changes()).toEqual([]);
     await page.evaluate(() => (window as any).__agentsFixture.census(null));
@@ -426,7 +426,7 @@ test.describe("Agents approved baseline", () => {
     await page.reload();
     await openRail(page, "agents");
     await expect(added).toBeVisible();
-    await expect(added.locator(".roster-state")).toHaveText("Waiting");
+    await expect(added.locator(".roster-state")).toHaveText("Not working");
     expect(await page.evaluate(() => (window as any).__agentsFixture.members.find(member => member.agent_member_id === "m-added"))).toEqual(registeredRecord);
     await expect(added).toHaveAttribute("aria-selected", "true");
     await expect(added.locator("h3")).toHaveText("Dahlia");
@@ -454,7 +454,7 @@ test.describe("Agents approved baseline", () => {
     await page.evaluate(() => (window as any).__agentsFixture.census(["agent-two", "pm-window"]));
     await openRail(page, "agents");
     await expect(busy).toHaveAttribute("aria-selected", "true");
-    await expect(busy.locator(".roster-state")).toHaveText("Waiting");
+    await expect(busy.locator(".roster-state")).toHaveText("Not working");
     await expect(roster(page).locator(".roster-row")).toHaveCount(4);
     await expect(roster(page).locator(".roster-history")).toContainText("Later slice");
     await expect(roster(page).locator(".roster-now, .roster-detail .roster-open")).toHaveCount(0);
@@ -742,7 +742,7 @@ async function installAgentsBackend(page: Page) {
         { session_id: "s-later", issue_number: 4600, title: "Later slice", result: null, started_at: "2026-10-22T00:00:00Z", ended_at: "2026-10-22T02:00:00Z" },
       ] },
       { agent_member_id: "m-two", agent_id: "claude", name: "Birch", created_at: "2026-10-20T00:00:00Z", last_issue_number: 4001, last_spec_number: null, assignment: assignment("s-two", 4001), provider: "Claude", model: "Fixture model", issue_count: null, landed_count: null, active_seconds: null, tokens: null, history: [] },
-      { agent_member_id: "m-idle", agent_id: "codex", name: "Cedar", created_at: "2026-10-20T00:00:00Z", last_issue_number: null, last_spec_number: null, assignment: null, provider: null, model: null, issue_count: null, landed_count: null, active_seconds: null, tokens: null, history: [] },
+      { agent_member_id: "m-idle", agent_id: "codex", name: "Cedar", created_at: "2026-10-20T00:00:00Z", last_issue_number: 4100, last_spec_number: null, assignment: null, provider: null, model: null, issue_count: null, landed_count: null, active_seconds: null, tokens: null, history: [] },
     ];
     for (const member of members) {
       member.saved_implementation_core ||= { agent_id: member.agent_id, model: member.saved_manual_profile?.model || null, reasoning: null, version: null, fast_mode: false };
