@@ -810,6 +810,9 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::HomeDeferDecision { decision_id, .. } => {
             FrontendUserActionLog::new("home_defer_decision", "pm").target(decision_id)
         }
+        FrontendEvent::HomeReopenDecision { decision_id, .. } => {
+            FrontendUserActionLog::new("home_reopen_decision", "pm").target(decision_id)
+        }
         FrontendEvent::ReopenPmRequestTask { id, .. } => {
             FrontendUserActionLog::new("reopen_pm_request_task", "pm").window(id)
         }
@@ -834,6 +837,11 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::DeferDecision {
             id, decision_id, ..
         } => FrontendUserActionLog::new("defer_decision", "pm")
+            .window(id)
+            .target(decision_id),
+        FrontendEvent::ReopenDecision {
+            id, decision_id, ..
+        } => FrontendUserActionLog::new("reopen_decision", "pm")
             .window(id)
             .target(decision_id),
         FrontendEvent::SetIssueMonitorEnabled { enabled } => {
