@@ -988,7 +988,7 @@ fn automatic_updates_enabled_at_bootstrap() -> bool {
         && gwt::persistence::load_session_state(&gwt_core::paths::gwt_session_state_path())
             .is_ok_and(|session| {
                 session.tabs.iter().any(|tab| {
-                    gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(
+                    gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(
                         &tab.project_root,
                     ))
                     .is_ok_and(|prefs| prefs.autonomous_mode)
@@ -1646,10 +1646,10 @@ mod poll_state_tests {
         let project = home.path().join("project");
         std::fs::create_dir_all(&project).unwrap();
         gwt::update_settings::set(Some(true)).unwrap();
-        let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&project);
-        gwt::save_issue_monitor_prefs(
+        let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&project);
+        gwt::save_scheduler_prefs(
             &prefs_path,
-            &gwt::IssueMonitorPrefs {
+            &gwt::SchedulerPrefs {
                 autonomous_mode: true,
                 ..Default::default()
             },
@@ -1672,7 +1672,7 @@ mod poll_state_tests {
         gwt::update_settings::set(Some(false)).unwrap();
         assert!(!super::automatic_updates_enabled_at_bootstrap());
         gwt::update_settings::set(Some(true)).unwrap();
-        gwt::save_issue_monitor_prefs(&prefs_path, &gwt::IssueMonitorPrefs::default()).unwrap();
+        gwt::save_scheduler_prefs(&prefs_path, &gwt::SchedulerPrefs::default()).unwrap();
         assert!(!super::automatic_updates_enabled_at_bootstrap());
         std::fs::write(&session_path, "{invalid").unwrap();
         assert!(!super::automatic_updates_enabled_at_bootstrap());
@@ -1949,7 +1949,7 @@ mod poll_state_tests {
             .to_string(),
         )
         .unwrap();
-        let prefs = gwt::issue_monitor_prefs_path_for_repo_path(&project);
+        let prefs = gwt::scheduler_prefs_path_for_repo_path(&project);
         std::fs::create_dir_all(prefs.parent().unwrap()).unwrap();
         let holder = std::fs::File::create_new(prefs.with_extension("authority.lock")).unwrap();
         fs2::FileExt::try_lock_exclusive(&holder).unwrap();

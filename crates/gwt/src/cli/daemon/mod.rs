@@ -915,7 +915,7 @@ mod tests {
             uptime_seconds: 12,
             broadcast_channels: 2,
             connections: 1,
-            issue_monitor: None,
+            scheduler: None,
         };
         let formatted = format_probe_result(&Ok(status));
         assert_eq!(formatted, "ok uptime=12s channels=2 connections=1");

@@ -8,8 +8,8 @@
 //! binary repoint `HOME` at their own `TempDir`, so any test that resolves a
 //! gwt-home-derived path *without* pinning the home first can have its fixture
 //! land inside a parallel test's tempdir — and vanish when that tempdir is
-//! dropped. `load_issue_monitor_prefs_unlocked` answers a missing file with
-//! `IssueMonitorPrefs::default()`, so the victim reloads silently empty and
+//! dropped. `load_scheduler_prefs_unlocked` answers a missing file with
+//! `SchedulerPrefs::default()`, so the victim reloads silently empty and
 //! panics on the first index access.
 //!
 //! Issues #3411, #3414 and #3601 were three single-test fixes for that exact
@@ -78,7 +78,7 @@ const HOME_IMPLICIT_PATH_HELPERS: &[&str] = &[
     "gwt_sessions_dir",
     "gwt_updates_dir",
     "gwt_workspace_projection_path_for_repo_path",
-    "issue_monitor_prefs_path_for_repo_path",
+    "scheduler_prefs_path_for_repo_path",
     "pm_prefs_path_for_repo_path",
     "workspace_state_path",
 ];
@@ -87,7 +87,7 @@ const HOME_IMPLICIT_PATH_HELPERS: &[&str] = &[
 /// list fails loudly instead of silently disabling a rule.
 const HOME_IMPLICIT_PATH_HELPER_SOURCES: &[&str] = &[
     "crates/gwt-core/src/paths.rs",
-    "crates/gwt/src/issue_monitor.rs",
+    "crates/gwt/src/scheduler.rs",
     "crates/gwt/src/persistence.rs",
     "crates/gwt/src/pm_registry.rs",
 ];
@@ -98,13 +98,13 @@ const HOME_IMPLICIT_PATH_HELPER_SOURCES: &[&str] = &[
 const SHARED_FIXTURE_SOURCE: &str = "crates/gwt/src/app_runtime/tests.rs";
 
 /// Test entry points that enqueue Issues scheduled scan worker.
-/// `run_scheduled_issue_monitor_scan_with_budgets` re-resolves the prefs path
+/// `run_scheduled_scheduler_scan_with_budgets` re-resolves the prefs path
 /// from `project_root` **on the worker thread**, where a `ScopedGwtHome`
 /// thread-local pin installed by the test body is not visible. These tests
 /// must serialize the process-global `HOME` instead.
 const SCAN_WORKER_TRIGGERS: &[&str] = &[
-    "authenticated_issue_monitor_scan_now_events",
-    "issue_monitor_scheduled_tick_events_at",
+    "authenticated_scheduler_scan_now_events",
+    "scheduler_scheduled_tick_events_at",
     "wait_for_scheduled_scan_completion",
 ];
 

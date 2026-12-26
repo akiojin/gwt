@@ -24,8 +24,10 @@ pub enum KnownOperation {
     PaneRead,
     IssueView,
     IssueSpecEdit,
-    IssueMonitorStatus,
-    IssueMonitorLaunch,
+    #[serde(rename = "issue_monitor_status")]
+    SchedulerStatus,
+    #[serde(rename = "issue_monitor_launch")]
+    SchedulerLaunch,
     PrCreate,
     PrReady,
     PrChecks,
@@ -53,8 +55,8 @@ impl KnownOperation {
             "pane.read" => Self::PaneRead,
             "issue.view" => Self::IssueView,
             "issue.spec.edit" => Self::IssueSpecEdit,
-            "scheduler.status" => Self::IssueMonitorStatus,
-            "scheduler.launch_now" => Self::IssueMonitorLaunch,
+            "scheduler.status" => Self::SchedulerStatus,
+            "scheduler.launch_now" => Self::SchedulerLaunch,
             "pr.create" => Self::PrCreate,
             "pr.ready" => Self::PrReady,
             "pr.checks" => Self::PrChecks,

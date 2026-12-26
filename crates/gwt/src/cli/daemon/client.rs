@@ -440,10 +440,10 @@ mod tests {
                     "expected at least one tracked connection, got {}",
                     status.connections
                 );
-                let issue_monitor = status
-                    .issue_monitor
+                let scheduler = status
+                    .scheduler
                     .expect("live daemon exposes Issues projection");
-                assert_eq!(issue_monitor["queue"], serde_json::json!([]));
+                assert_eq!(scheduler["queue"], serde_json::json!([]));
             }
             other => panic!("expected Status frame, got: {other:?}"),
         }

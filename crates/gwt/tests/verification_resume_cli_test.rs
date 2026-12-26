@@ -415,10 +415,10 @@ fn seed_active_owner(repo: &Path, session: &str) {
         repo,
         &json!({"prompt": "Fix the bug and verify it"}).to_string(),
     );
-    let mut monitor = gwt::IssueMonitorState::new(gwt::IssueMonitorConfig::default());
+    let mut monitor = gwt::SchedulerState::new(gwt::SchedulerConfig::default());
     monitor.complete_active_launch(5630, format!("tab::{session}"));
-    gwt::save_issue_monitor_prefs(
-        &gwt::issue_monitor_prefs_path_for_repo_path(repo),
+    gwt::save_scheduler_prefs(
+        &gwt::scheduler_prefs_path_for_repo_path(repo),
         &monitor.prefs(),
     )
     .unwrap();

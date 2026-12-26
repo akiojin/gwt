@@ -188,7 +188,7 @@ fn remove_claude_api_keys(home: &Path) -> io::Result<()> {
             {
                 let permissions = fs::metadata(&path)?.permissions();
                 let body = serde_json::to_vec_pretty(&profile).map_err(io::Error::other)?;
-                crate::issue_monitor::durable_atomic_write(&path, &body)?;
+                crate::scheduler::durable_atomic_write(&path, &body)?;
                 fs::set_permissions(&path, permissions)?;
             }
         }
