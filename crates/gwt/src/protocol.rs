@@ -863,6 +863,15 @@ pub enum FrontendEvent {
         number: u64,
         request_id: u64,
     },
+    /// SPEC gui/theme-management FR-019 to FR-024: change what a theme is for
+    /// or done when, stop it, start it again, or say that a finished one is
+    /// not finished. Answered as [`FrontendEvent::LoadThemes`] is.
+    ChangeTheme {
+        number: u64,
+        request_id: u64,
+        #[serde(flatten)]
+        change: crate::themes::ThemeChange,
+    },
     /// Read explicitly posted reports for the registered PM window.
     LoadPmReports {
         id: String,
@@ -3849,7 +3858,8 @@ pub enum BackendEvent {
         request_id: Option<u64>,
     },
     /// Issue #7643: client-scoped reply to [`FrontendEvent::LoadThemes`] and
-    /// to a [`FrontendEvent::DeleteTheme`] that went through.
+    /// to a [`FrontendEvent::DeleteTheme`] or
+    /// [`FrontendEvent::ChangeTheme`] that went through.
     Themes {
         request_id: u64,
         view: Box<crate::themes::ThemesView>,

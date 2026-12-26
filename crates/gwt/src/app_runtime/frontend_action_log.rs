@@ -615,6 +615,16 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::DeleteTheme { number, .. } => {
             FrontendUserActionLog::new("delete_theme", "themes").target(number.to_string())
         }
+        FrontendEvent::ChangeTheme { number, change, .. } => FrontendUserActionLog::new(
+            match change {
+                gwt::themes::ThemeChange::Describe { .. } => "describe_theme",
+                gwt::themes::ThemeChange::Stop => "stop_theme",
+                gwt::themes::ThemeChange::Restart => "restart_theme",
+                gwt::themes::ThemeChange::Unfinished { .. } => "unfinished_theme",
+            },
+            "themes",
+        )
+        .target(number.to_string()),
         FrontendEvent::SetProjectExecutionEnvironments { .. } => FrontendUserActionLog::new(
             "set_project_execution_environments",
             "execution_environments",

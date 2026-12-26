@@ -130,6 +130,48 @@ fn themes_screen_reads_themes_and_what_was_completed_today() {
     assert_eq!(themes[0]["issues"][1]["state"], "closed");
 }
 
+// SPEC gui/theme-management FR-019 to FR-022: a change answers with the themes
+// as they are then, and a refusal with its reason.
+#[test]
+fn a_theme_is_described_stopped_and_started_again_from_the_screen() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut fixture = themes_fixture(temp.path(), true);
+    fixture.client.seed(sample_issue_snapshot(
+        7,
+        "Theme 7",
+        &["gwt-theme"],
+        "What the theme is for.",
+        "2026-04-20T00:00:00Z",
+    ));
+    let mut change = |change: serde_json::Value| {
+        let mut event = serde_json::json!({"kind": "change_theme", "number": 7, "request_id": 5});
+        for (key, value) in change.as_object().unwrap() {
+            event[key] = value.clone();
+        }
+        themes_reply(&mut fixture, event)
+    };
+
+    let reply = change(serde_json::json!({"change": "describe",
+        "words": {"purpose": "New words.", "done_when": ["It works"]},
+        "previous": {"purpose": "What the theme is for.", "done_when": []}}));
+    assert_eq!(reply["request_id"], 5);
+    assert_eq!(reply["view"]["themes"][0]["purpose"], "New words.");
+    assert_eq!(reply["view"]["themes"][0]["done_when"][0], "It works");
+
+    let reply = change(serde_json::json!({"change": "stop"}));
+    assert_eq!(reply["view"]["themes"], serde_json::json!([]));
+    assert_eq!(reply["view"]["ended"][0]["state"]["kind"], "stopped");
+
+    let reply = change(serde_json::json!({"change": "unfinished", "why": "Not yet"}));
+    assert_eq!(reply["kind"], "theme_error");
+    assert_eq!(reply["message"], "Theme #7 is not finished.");
+
+    let reply = change(serde_json::json!({"change": "restart"}));
+    assert_eq!(reply["view"]["themes"][0]["number"], 7);
+    assert_eq!(reply["view"]["ended"], serde_json::json!([]));
+}
+
 // issue-window-sole-work-surface FR-065: the records are read when asked, off
 // the event loop, and the titles come from the project's Issue cache.
 #[test]

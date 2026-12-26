@@ -674,6 +674,48 @@ pub fn certify_completion<C: IssueClient + ?Sized>(
     Ok(CertifiedCompletion(()))
 }
 
+/// Check that a theme may be completed (SPEC gui/theme-management FR-023): no
+/// issue under it is open, and each of its conditions was found met. A theme
+/// is no unit of work, so it has no delivery to certify.
+pub fn certify_theme(
+    theme: &gwt_github::client::ThemeIssue,
+    conditions: &[String],
+    met: &[crate::themes::MetCondition],
+) -> Result<CertifiedCompletion, String> {
+    let number = theme.number.0;
+    let open = theme
+        .sub_issues_total
+        .saturating_sub(theme.sub_issues_completed);
+    if open > 0 {
+        return Err(format!(
+            "Theme #{number} still has {open} open issue(s). Finish them, or move them out of the theme, first."
+        ));
+    }
+    if conditions.is_empty() && theme.sub_issues_total == 0 {
+        return Err(format!(
+            "Theme #{number} has no condition and no issue under it, so nothing shows that it is finished."
+        ));
+    }
+    let missing: Vec<&str> = conditions
+        .iter()
+        .filter(|condition| !met.iter().any(|met| met.condition == **condition))
+        .map(String::as_str)
+        .collect();
+    if !missing.is_empty() {
+        return Err(format!(
+            "Theme #{number} is not finished: no evidence was given for {}. Repeat each condition word for word.",
+            missing.join(" / ")
+        ));
+    }
+    if let Some(unknown) = met.iter().find(|met| !conditions.contains(&met.condition)) {
+        return Err(format!(
+            "\"{}\" is not a condition of theme #{number}. Read them from pm.theme.list.",
+            unknown.condition
+        ));
+    }
+    Ok(CertifiedCompletion(()))
+}
+
 /// Issue #5043: a completed close while `work/issue-<N>` still holds source
 /// that origin/develop lacks would strand that source. The check is advisory:
 /// an equivalent change may have landed through another PR, so a confirmed
