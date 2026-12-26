@@ -234,7 +234,7 @@ fn a_task_is_added_under_its_theme_and_then_queued() {
 
     let (_, follow_ups) =
         add(serde_json::json!({"kind": "add_task", "request_id": 5, "title": "Later"}));
-    assert_eq!(follow_ups, ["ListIssueMonitor"]);
+    assert_eq!(follow_ups, ["ListScheduler"]);
 
     let (reply, follow_ups) =
         add(serde_json::json!({"kind": "add_task", "request_id": 6, "title": " ", "queue": true}));
@@ -258,8 +258,8 @@ fn finished_work_is_read_from_the_records_with_its_titles() {
             "2026-04-20T00:00:00Z",
         ))
         .unwrap();
-    let records = gwt::issue_monitor_prefs_path_for_repo_path(&fixture.repo)
-        .with_file_name("work-results.jsonl");
+    let records =
+        gwt::scheduler_prefs_path_for_repo_path(&fixture.repo).with_file_name("work-results.jsonl");
     std::fs::create_dir_all(records.parent().unwrap()).unwrap();
     std::fs::write(
         &records,

@@ -460,13 +460,13 @@ pub fn run_weekly_check(
     state.last_checked_at = Some(now);
     let encoded = serde_json::to_vec_pretty(&state)
         .map_err(|error| gwt_core::GwtError::Config(error.to_string()))?;
-    crate::issue_monitor::durable_atomic_write(&state_path, &encoded)?;
+    crate::scheduler::durable_atomic_write(&state_path, &encoded)?;
     Ok(outcome)
 }
 
 /// Models of the saved Codex launch profiles in an Issues prefs file.
 pub fn saved_codex_profile_models(prefs_path: &Path) -> Vec<String> {
-    let Ok(prefs) = crate::load_issue_monitor_prefs(prefs_path) else {
+    let Ok(prefs) = crate::load_scheduler_prefs(prefs_path) else {
         return Vec::new();
     };
     prefs

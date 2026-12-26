@@ -10,7 +10,7 @@ use gwt_core::operation_deadline::NamedFileLock;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use crate::issue_monitor_review_check::key_fingerprint;
+use crate::scheduler_review_check::key_fingerprint;
 
 use super::{
     app_permissions,

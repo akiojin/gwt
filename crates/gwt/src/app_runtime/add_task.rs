@@ -40,11 +40,11 @@ impl AppRuntime {
             // The same requests the screen sends for a task that exists, so
             // the queue is written on its one path.
             let event = if queue {
-                FrontendEvent::IssueMonitorQueuePush {
+                FrontendEvent::SchedulerQueuePush {
                     issue_numbers: vec![number],
                 }
             } else {
-                FrontendEvent::ListIssueMonitor
+                FrontendEvent::ListScheduler
             };
             proxy.send(UserEvent::Frontend {
                 client_id: client,
@@ -68,7 +68,7 @@ fn add(
     client_factory: &RuntimeIssueClientFactory,
     task: &gwt::task_registration::NewTask,
 ) -> Result<gwt::task_registration::AddedTask, String> {
-    let (owner, repo) = gwt::issue_monitor_worker::github_remote_owner_and_repo(project_root)
+    let (owner, repo) = gwt::scheduler_worker::github_remote_owner_and_repo(project_root)
         .map_err(|error| {
             format!("Tasks are GitHub Issues, and this project has no GitHub repository to add them to: {error}")
         })?;

@@ -161,7 +161,7 @@ pub(crate) fn save_failed(
     key: &str,
     old: &str,
     new: &str,
-    prefs: &crate::IssueMonitorPrefs,
+    prefs: &crate::SchedulerPrefs,
     stage: &'static str,
     error: &std::io::Error,
 ) {
@@ -197,9 +197,8 @@ pub(crate) fn save_failed(
         }
     }
     for effect in &prefs.pending_effects {
-        if let crate::issue_monitor::IssueMonitorEffectPayload::AcquireClaim {
-            issue_number, ..
-        } = &effect.payload
+        if let crate::scheduler::SchedulerEffectPayload::AcquireClaim { issue_number, .. } =
+            &effect.payload
         {
             record(&format!("launch:{}", effect.effect_id), *issue_number);
             any = true;
@@ -294,23 +293,21 @@ mod tests {
             .with_writer(log.reopen().unwrap())
             .finish();
         let _scope = tracing::subscriber::set_default(subscriber);
-        let mut prefs = crate::IssueMonitorPrefs::default();
-        use crate::issue_monitor::{IssueMonitorEffectPayload, PendingIssueMonitorEffect};
-        prefs
-            .pending_effects
-            .push(PendingIssueMonitorEffect::prepared(
-                "claim:42:abc",
-                1,
-                IssueMonitorEffectPayload::AcquireClaim {
-                    issue_number: 42,
-                    claim_id: "private-claim".into(),
-                    owner: "private-owner".into(),
-                    heartbeat_at: String::new(),
-                    expires_at: String::new(),
-                    launched_work_id: None,
-                    bundle: Vec::new(),
-                },
-            ));
+        let mut prefs = crate::SchedulerPrefs::default();
+        use crate::scheduler::{PendingSchedulerEffect, SchedulerEffectPayload};
+        prefs.pending_effects.push(PendingSchedulerEffect::prepared(
+            "claim:42:abc",
+            1,
+            SchedulerEffectPayload::AcquireClaim {
+                issue_number: 42,
+                claim_id: "private-claim".into(),
+                owner: "private-owner".into(),
+                heartbeat_at: String::new(),
+                expires_at: String::new(),
+                launched_work_id: None,
+                bundle: Vec::new(),
+            },
+        ));
         save_failed(
             "trace-project",
             "old",

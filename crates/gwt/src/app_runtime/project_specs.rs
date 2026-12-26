@@ -47,7 +47,7 @@ fn specs_reply(project_root: &Path, request_id: u64, spec: Option<&str>) -> Back
             view: Box::new(view),
         }),
         Some(id) => {
-            let github = gwt::issue_monitor_worker::github_remote_owner_and_repo(project_root).ok();
+            let github = gwt::scheduler_worker::github_remote_owner_and_repo(project_root).ok();
             let progress = |path: &str, criteria: &gwt::project_specs::SpecCriteria| {
                 let root =
                     gwt::issue_cache::issue_cache_root_for_repo_path_or_detached(project_root);

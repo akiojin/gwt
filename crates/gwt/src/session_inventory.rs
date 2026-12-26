@@ -2637,8 +2637,7 @@ mod tests {
         }
         let mut review = Session::load(&sessions.join("review.toml")).unwrap();
         review.launch_route = gwt_agent::LaunchRoute::Manual;
-        review.launch_args =
-            vec![crate::issue_monitor::ISSUE_MONITOR_LAUNCH_PROVENANCE.to_string()];
+        review.launch_args = vec![crate::scheduler::SCHEDULER_LAUNCH_PROVENANCE.to_string()];
         review.save(&sessions).unwrap();
         let inventory = machine_fixture(
             &sessions,
