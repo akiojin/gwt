@@ -3574,7 +3574,7 @@ pub struct SchedulerIssue {
 }
 
 impl SchedulerIssue {
-    fn is_spec(&self) -> bool {
+    pub(crate) fn is_spec(&self) -> bool {
         // A failed targeted read may omit the body. Retain the existing
         // readiness evidence until a refreshed body can classify the owner.
         match self.body.as_deref() {
@@ -19339,7 +19339,7 @@ impl SchedulerState {
                 ),
                 Some(MergedIssueSettlementAction::AwaitVerification { unmet }) => (
                     MonitorInboxState::AwaitingVerification,
-                    "Implementation delivered; only release or other-host verification remains. Update acceptance after verification or explicitly return to queue.",
+                    "Implementation delivered; only checks after the merge remain: on a release, on another host, or by the owner. Update acceptance after verification or explicitly return to queue.",
                     Some(unmet),
                 ),
                 _ => continue,

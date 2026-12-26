@@ -2569,6 +2569,8 @@ enum UserEvent {
     ),
     MobileInput(Arc<gwt::mobile_connection::MobileInputRequest>),
     MobileResync(gwt::mobile_transport::MobileResync),
+    /// The person answered this PC's own window for one waiting phone.
+    MobilePhoneAnswer(String, Result<bool, String>),
     MobilePanel(
         gwt::mobile_host::panel::PanelAction,
         tokio::sync::mpsc::Sender<Result<gwt::mobile_host::panel::PanelView, String>>,
@@ -11391,6 +11393,10 @@ fn main() -> std::io::Result<()> {
         };
         std::process::exit(exit_code.clamp(0, 255));
     }
+    // Issue #6476: the window that lets a phone in, started by the running gwt.
+    if argv.get(1).map(String::as_str) == Some(gwt::mobile_host::consent::WINDOW_ARG) {
+        std::process::exit(gwt::mobile_host::consent::run_window());
+    }
 
     // Issue #8121: the app re-reads the Works on every update and writes some
     // itself, so it shares one decoded history and appends its updates.
@@ -12463,6 +12469,9 @@ fn main() -> std::io::Result<()> {
             }
             Event::UserEvent(UserEvent::MobilePanel(action, reply)) => {
                 let _ = reply.try_send(app.mobile_panel(action, &server.mobile_sessions()));
+            }
+            Event::UserEvent(UserEvent::MobilePhoneAnswer(request_id, answer)) => {
+                app.mobile_phone_answer(&request_id, answer);
             }
             Event::UserEvent(UserEvent::MobileResync(request)) => {
                 let events = app.mobile_resync_events(&request);

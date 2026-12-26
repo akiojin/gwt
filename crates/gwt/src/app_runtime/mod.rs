@@ -169,6 +169,7 @@ fn user_event_priority(event: &UserEvent) -> AppEventPriority {
         | UserEvent::MobileInput(_)
         | UserEvent::MobileResync(_)
         | UserEvent::MobilePanel(..)
+        | UserEvent::MobilePhoneAnswer(..)
         | UserEvent::AgentFrontend { .. }
         | UserEvent::PmConversationLoaded { .. }
         | UserEvent::MenuEvent(_)
@@ -1257,6 +1258,7 @@ mod home_conversation;
 mod home_sessions;
 mod launch_errors;
 mod loaders;
+mod merged_checks;
 mod migration;
 mod native_project_picker;
 pub(crate) mod overall_pm;
@@ -1272,6 +1274,8 @@ fn scheduler_has_launch_profile(project_root: &Path) -> bool {
         .ok()
         .is_some_and(|prefs| !prefs.launch_profile_pool().is_empty())
 }
+mod pm_overview;
+mod project_memory;
 mod project_notifications;
 mod project_route;
 mod project_specs;
@@ -12243,6 +12247,10 @@ impl AppRuntime {
             | FrontendEvent::LoadSessionHistory { .. }
             | FrontendEvent::LoadSessionWork { .. }
             | FrontendEvent::LoadTaskNotes { .. }
+            | FrontendEvent::ReplyToTaskNote { .. }
+            | FrontendEvent::LoadMergedChecks { .. }
+            | FrontendEvent::ReportMergedCheck { .. }
+            | FrontendEvent::StageSessionFiles { .. }
             | FrontendEvent::StopTask { .. }
             | FrontendEvent::AddFollowUpTask { .. }
             | FrontendEvent::ContinueSession { .. }
@@ -12893,6 +12901,13 @@ impl AppRuntime {
             FrontendEvent::LoadDecisionCounts { request_id } => {
                 self.decision_counts_events(client_id, request_id)
             }
+            FrontendEvent::LoadPmOverview { request_id } => {
+                self.pm_overview_events(client_id, request_id)
+            }
+            FrontendEvent::StandingInstructions {
+                request_id,
+                request,
+            } => self.standing_instructions_events(context, client_id, request_id, request),
             // Issue #7731: so does the first-run setup.
             FrontendEvent::GetFirstRunSetup { .. }
             | FrontendEvent::SaveFirstRunSetup { .. }
@@ -13723,6 +13738,52 @@ impl AppRuntime {
                 request_id,
                 issue_number,
             } => self.load_task_notes_events(context, client_id, request_id, issue_number),
+            FrontendEvent::ReplyToTaskNote {
+                request_id,
+                issue_number,
+                note_id,
+                text,
+            } => self.reply_to_task_note_events(
+                context,
+                client_id,
+                request_id,
+                issue_number,
+                note_id,
+                text,
+            ),
+            FrontendEvent::LoadMergedChecks {
+                request_id,
+                issue_number,
+            } => self.merged_checks_events(context, client_id, request_id, issue_number),
+            FrontendEvent::ReportMergedCheck {
+                request_id,
+                issue_number,
+                criterion_id,
+                text,
+                works,
+                note,
+            } => match self.merged_check_report(
+                context,
+                issue_number,
+                &criterion_id,
+                &text,
+                works,
+                &note,
+            ) {
+                Ok(words) => self.home_pm_send_events(
+                    client_id,
+                    context.project_key.as_str(),
+                    &words,
+                    request_id,
+                    Vec::new(),
+                ),
+                Err(error) => home_conversation::home_send_refusal(&client_id, request_id, &error),
+            },
+            FrontendEvent::StageSessionFiles {
+                request_id,
+                session_id,
+                files,
+            } => self.stage_session_files_events(context, client_id, request_id, session_id, files),
             FrontendEvent::AddFollowUpTask {
                 request_id,
                 issue_number,
@@ -14158,6 +14219,12 @@ impl AppRuntime {
             FrontendEvent::LoadSpecs { request_id, spec } => {
                 self.project_spec_events(client_id, context, request_id, spec)
             }
+            FrontendEvent::ProjectMemory {
+                request_id,
+                query,
+                limit,
+                change,
+            } => self.project_memory_events(client_id, context, request_id, query, limit, change),
             FrontendEvent::LoadLandedMetric { request_id } => {
                 self.landed_metric_events(context, request_id)
             }
