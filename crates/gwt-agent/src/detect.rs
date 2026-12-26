@@ -209,23 +209,29 @@ impl AgentDetector {
             error.to_string()
         })?;
         let resolved_path = PathBuf::from(cmd.get_program());
-        let version = Self::probe_version_bounded(&mut cmd, VERSION_PROBE_TIMEOUT)?;
-        // `gh` is there without its `copilot`: only an answer shows the tool.
-        if version.is_none() && !prefix_args.is_empty() {
-            return Err(format!(
-                "{command} {} did not answer",
-                prefix_args.join(" ")
-            ));
-        }
+        let version =
+            Self::probe_version_bounded(&mut cmd, VERSION_PROBE_TIMEOUT, !prefix_args.is_empty())?;
         Ok((version, resolved_path))
+    }
+
+    /// What a probe that ended with an error says about the tool.
+    fn refused(subcommand: bool) -> Result<Option<String>, String> {
+        if subcommand {
+            Err("the program has no such command".into())
+        } else {
+            Ok(None)
+        }
     }
 
     /// Run the version probe with a hard deadline. Returns `Ok(None)` when
     /// the probe fails, prints nothing, or exceeds the deadline (the child is
-    /// killed); `Err` only when the process could not be spawned at all.
+    /// killed); `Err` when the process could not be spawned at all, or when
+    /// the probe asked for a `subcommand` and the program refused it: `gh` is
+    /// there without Copilot.
     fn probe_version_bounded(
         cmd: &mut std::process::Command,
         timeout: Duration,
+        subcommand: bool,
     ) -> Result<Option<String>, String> {
         // Mapping and environment fixtures observe child exit and stdout EOF;
         // their verdict must not depend on the production deadline (#5044).
@@ -237,7 +243,7 @@ impl AgentDetector {
                 .output()
                 .map_err(|error| error.to_string())?;
             if !output.status.success() {
-                return Ok(None);
+                return Self::refused(subcommand);
             }
             let raw = String::from_utf8_lossy(&output.stdout).trim().to_string();
             return Ok((!raw.is_empty()).then_some(raw));
@@ -284,7 +290,7 @@ impl AgentDetector {
             return Ok(None);
         };
         if !status.success() {
-            return Ok(None);
+            return Self::refused(subcommand);
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
         let Ok(stdout) = stdout_rx.recv_timeout(remaining.max(Duration::from_millis(250))) else {
@@ -462,19 +468,22 @@ mod tests {
         assert_eq!(detected.path, executable);
     }
 
+    /// agent-distribution-routes-and-setup FR-012: `gh` alone is not Copilot.
     #[cfg(unix)]
     #[test]
-    fn gh_without_its_copilot_is_not_the_copilot() {
+    fn gh_without_copilot_is_not_the_tool() {
         let _completed_probe = ScopedCompletedVersionProbe::new();
-        let temp = tempfile::tempdir().expect("tempdir");
-        let detect = |script: &str| {
-            gwt_core::test_support::write_executable_script(&temp.path().join("gh"), script)
-                .expect("write gh fixture");
+        let detect = |copilot: &str| {
+            let temp = tempfile::tempdir().unwrap();
+            let script = format!("#!/bin/sh\n[ \"$1\" = copilot ] || exit 0\n{copilot}\n");
+            let gh = temp.path().join("gh");
+            gwt_core::test_support::write_executable_script(&gh, &script).unwrap();
             AgentDetector::detect_by_command_in_env("gh", &[("PATH", temp.path().as_os_str())])
         };
-        assert!(detect("#!/bin/sh\nexit 1\n").is_none());
-        let found = detect("#!/bin/sh\necho \"$1 1.2.3\"\n").expect("the extension answers");
-        assert_eq!(found.version.as_deref(), Some("copilot 1.2.3"));
+        assert!(detect("exit 1").is_none());
+        let found = detect("printf '1.2.3\\n'").unwrap();
+        assert_eq!(found.agent_id, AgentId::Copilot);
+        assert_eq!(found.version.as_deref(), Some("1.2.3"));
     }
 
     #[cfg(not(windows))]

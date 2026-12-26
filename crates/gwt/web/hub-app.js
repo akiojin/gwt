@@ -142,7 +142,7 @@ function initialCloneState() {
   };
 }
 
-function createHubApp({ document: doc, window: win, setVersion, setConnection, setPm = () => {}, setActiveSurface = () => {}, setNotice = () => {}, setDevice = () => {}, setWaiting = () => {}, setNotifications = () => {}, receiveSideList = () => {}, side, setUpdate = () => {} }) {
+function createHubApp({ document: doc, window: win, setVersion, setConnection, setPm = () => {}, setActiveSurface = () => {}, setNotice = () => {}, setDevice = () => {}, setWaiting = () => {}, setNotifications = () => {}, setNoProjects = () => {}, receiveSideList = () => {}, side, setUpdate = () => {} }) {
   let projectNotes = new Map();
   let catalog = { app_version: "", projects: [], recent_projects: [] };
   let cloneState = initialCloneState();
@@ -484,6 +484,9 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
       orphan_daemons: Array.isArray(hub?.orphan_daemons) ? hub.orphan_daemons : [],
     };
     setVersion(catalog.app_version ? `v${catalog.app_version}` : "");
+    const noProjects = !catalog.projects.some(project => project?.project_key);
+    setNoProjects(noProjects);
+    if (!noProjects) said.update(state => state.needs ? { ...state, needs: "" } : state);
     render();
     allNotices.refresh();
     home.receiveCatalog({ open: catalog.projects.length, recent: catalog.recent_projects.length });
@@ -829,7 +832,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     const project = open.find(entry => entry.project_key === last) || open[0];
     if (!project) {
       showView("projects");
-      said.update(state => ({ ...state, needs: NEEDS_PROJECT[target] ?? NEEDS_PROJECT.screen }));
+      if (catalogResults.read()) said.update(state => ({ ...state, needs: NEEDS_PROJECT[target] ?? NEEDS_PROJECT.screen }));
       return;
     }
     win.location.assign(`${projectUrlPath(project.project_key)}?view=${target}`);
@@ -881,7 +884,7 @@ export function mountHubApp({ window: win, document: doc }) {
   const page = chrome.mountPage({ theme: createThemeToggleModel(createThemeManager(createBrowserEnv(doc, win))) });
   app = createHubApp({ window: win, document: doc, setVersion: chrome.setVersion, setConnection: chrome.setConnection,
     setPm: chrome.setPm, setActiveSurface: chrome.setActiveSurface, setNotice: chrome.setNotice, setDevice: chrome.setDevice,
-    setWaiting: chrome.setWaiting, setNotifications: chrome.setNotifications, receiveSideList: chrome.receive, side: chrome.side, setUpdate: chrome.setUpdate });
+    setWaiting: chrome.setWaiting, setNotifications: chrome.setNotifications, setNoProjects: chrome.setNoProjects, receiveSideList: chrome.receive, side: chrome.side, setUpdate: chrome.setUpdate });
   const shortcuts = createDetachedIslandContainer(doc);
   replacePage(doc, "route-body", [page.header, page.side, app.root, app.cloneModal, app.closeModal, page.footer, page.tabs, shortcuts]);
   installShortcuts({ document: doc, container: shortcuts, hub: true,
