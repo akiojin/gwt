@@ -32,7 +32,8 @@ pub use branch::{
 pub use commit::CommitEntry;
 pub use diff::{FileEntry, FileStatus};
 pub use integration_base::{
-    integration_base_branch, integration_base_ref, known_integration_base_branch,
+    integration_base_branch, integration_base_from_refs, integration_base_ref,
+    known_integration_base_branch, INTEGRATION_BASE_REFS,
 };
 pub use issue::{Issue, IssueCache};
 pub use merge_conflict::{
