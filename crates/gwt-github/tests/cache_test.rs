@@ -1082,3 +1082,84 @@ fn removing_an_issue_drops_it_from_every_read() {
         .collect();
     assert_eq!(numbers, vec![14]);
 }
+
+/// SPEC semantic-search-infrastructure FR-448: a closed Issue leaves a note.
+#[test]
+fn a_released_closed_issue_leaves_only_its_note() {
+    let tmp = TempDir::new().unwrap();
+    let cache = Cache::new(tmp.path().to_path_buf());
+    let number = IssueNumber(14);
+    let mut open = snapshot_in_state(14, IssueState::Open);
+    open.comments = vec![CommentSnapshot {
+        id: CommentId(5),
+        body: "a long talk".into(),
+        updated_at: open.updated_at.clone(),
+        origin: None,
+    }];
+    cache.write_snapshot(&open).unwrap();
+
+    let note = IssueSnapshot {
+        body: "Blocked-by: #3".into(),
+        ..snapshot_in_state(14, IssueState::Closed)
+    };
+    let generation = cache.current_generation(number).unwrap();
+    assert!(cache
+        .release_closed_if_generation(&note, None)
+        .unwrap()
+        .is_none());
+    assert!(cache.load_entry(number).is_some(), "another writer won");
+    let revision = cache.revision().unwrap();
+    assert!(cache
+        .release_closed_if_generation(&note, generation.as_ref())
+        .unwrap()
+        .is_some());
+
+    assert!(cache.load_entry(number).is_none());
+    assert!(cache.list_entries().unwrap().is_empty());
+    let meta = cache.load_meta(number).unwrap();
+    assert_eq!((meta.state.as_str(), meta.released), ("closed", true));
+    let summary = cache.load_summary(number).unwrap();
+    assert!(summary.released);
+    assert_eq!(summary.body, "Blocked-by: #3");
+    assert_eq!(*cache.list_summaries().unwrap()[0], summary);
+    let mut files = fs::read_dir(tmp.path().join("14"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect::<Vec<_>>();
+    files.sort();
+    assert_eq!(files, ["body.md", "meta.json"]);
+    assert_eq!(cache.close_intake_records().len(), 1);
+    assert_ne!(cache.revision().unwrap(), revision);
+
+    // Reading the Issue from GitHub again brings all of it back.
+    cache.write_snapshot(&open).unwrap();
+    let back = cache.load_entry(number).unwrap().snapshot;
+    assert_eq!((back.body, back.comments.len()), (open.body, 1));
+    assert!(!cache.load_summary(number).unwrap().released);
+}
+
+#[test]
+fn a_note_of_an_issue_first_seen_closed_reaches_list_readers() {
+    let tmp = TempDir::new().unwrap();
+    let cache = Cache::new(tmp.path().to_path_buf());
+    let before = cache.revision().unwrap();
+    cache
+        .release_closed_if_generation(&snapshot_in_state(15, IssueState::Closed), None)
+        .unwrap()
+        .unwrap();
+    assert_ne!(cache.revision().unwrap(), before);
+    assert!(cache.close_intake_records().is_empty());
+}
+
+#[test]
+fn an_open_issue_is_never_released() {
+    let tmp = TempDir::new().unwrap();
+    let cache = Cache::new(tmp.path().to_path_buf());
+    let open = snapshot_in_state(16, IssueState::Open);
+    cache.write_snapshot(&open).unwrap();
+    let generation = cache.current_generation(open.number).unwrap();
+    assert!(cache
+        .release_closed_if_generation(&open, generation.as_ref())
+        .is_err());
+    assert!(cache.load_entry(open.number).is_some());
+}
