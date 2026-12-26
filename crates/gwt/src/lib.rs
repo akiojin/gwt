@@ -292,12 +292,12 @@ pub use protocol::{
     ManagedHookHealthView, ManagedHookPendingDiscussionView, ManagedHookPendingGoalView,
     ManagedHookSlowHandlerView, PmAgentOption, ProfileEntryView, ProfileEnvEntryView,
     ProfileSnapshotView, ProjectAutonomyView, ProjectTabView, RecentProjectView,
-    RunningAgentSummary, SideProjectView, SideTaskState, SideTaskView, TaskDisagreement, UnopenedProject, UnopenedProjectReason,
-    UiTraceEntry, UiTracePayload, WorkAgentView, WorkEventView, WorkItemView,
-    WorkspaceExecutionContainerView, WorkspaceExecutionDiagnosisView, WorkspaceHistoryAgentView,
-    WorkspaceHistoryEventView, WorkspaceHistorySessionView, WorkspaceHistoryView,
-    WorkspaceJournalEntryView, WorkspaceResumeSource, WorkspaceStateNoticeKind,
-    WorkspaceStateNoticeView, WorkspaceView,
+    RunningAgentSummary, SideProjectView, SideTaskState, SideTaskView, TaskDisagreement,
+    UiTraceEntry, UiTracePayload, UnopenedProject, UnopenedProjectReason, WorkAgentView,
+    WorkEventView, WorkItemView, WorkspaceExecutionContainerView, WorkspaceExecutionDiagnosisView,
+    WorkspaceHistoryAgentView, WorkspaceHistoryEventView, WorkspaceHistorySessionView,
+    WorkspaceHistoryView, WorkspaceJournalEntryView, WorkspaceResumeSource,
+    WorkspaceStateNoticeKind, WorkspaceStateNoticeView, WorkspaceView,
 };
 pub use scheduler::{
     acknowledge_autonomous_handoff_user_prompt_submit_from_prefs, append_scheduler_delivery_notes,
