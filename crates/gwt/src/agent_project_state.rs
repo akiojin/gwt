@@ -3006,7 +3006,7 @@ where
         }
     }
     if is_done {
-        if let Err(error) = crate::issue_monitor::record_work_done_landing(&target) {
+        if let Err(error) = crate::scheduler::record_work_done_landing(&target) {
             tracing::warn!(?error, "Work done persisted; its result could not be saved");
         }
     }
@@ -9096,18 +9096,16 @@ mod tests {
                 })),
                 ..blocked.clone()
             };
-            let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(repo);
+            let prefs_path = crate::scheduler_prefs_path_for_repo_path(repo);
             let set_monitor_launch_row = |present| {
-                let mut prefs = crate::IssueMonitorPrefs::default();
+                let mut prefs = crate::SchedulerPrefs::default();
                 if present {
-                    prefs
-                        .launched_issues
-                        .push(crate::IssueMonitorLaunchedIssue {
-                            issue_number: binding.owner_number,
-                            window_id: "tab-1::identity-gate".to_string(),
-                        });
+                    prefs.launched_issues.push(crate::SchedulerLaunchedIssue {
+                        issue_number: binding.owner_number,
+                        window_id: "tab-1::identity-gate".to_string(),
+                    });
                 }
-                crate::save_issue_monitor_prefs(&prefs_path, &prefs).expect("save Monitor rows");
+                crate::save_scheduler_prefs(&prefs_path, &prefs).expect("save Monitor rows");
             };
             for present in [false, true] {
                 set_monitor_launch_row(present);
@@ -9255,24 +9253,23 @@ mod tests {
                 );
             }
 
-            let observations =
-                crate::issue_monitor_worker::read_execution_observations(repo, &[2359]);
+            let observations = crate::scheduler_worker::read_execution_observations(repo, &[2359]);
             assert_eq!(
                 serde_json::to_value(observations[&2359].settlement).unwrap(),
                 serde_json::json!("recovery_exhausted"),
             );
-            let mut monitor = crate::IssueMonitorState::with_prefs(
-                crate::IssueMonitorConfig::default(),
-                crate::IssueMonitorPrefs {
+            let mut monitor = crate::SchedulerState::with_prefs(
+                crate::SchedulerConfig::default(),
+                crate::SchedulerPrefs {
                     enabled: true,
-                    launched_issues: vec![crate::IssueMonitorLaunchedIssue {
+                    launched_issues: vec![crate::SchedulerLaunchedIssue {
                         issue_number: 2359,
                         window_id: "tab-1::exhausted".to_string(),
                     }],
-                    ..crate::IssueMonitorPrefs::default()
+                    ..crate::SchedulerPrefs::default()
                 },
             );
-            monitor.record_window_snapshot(crate::IssueMonitorWindowSnapshot {
+            monitor.record_window_snapshot(crate::SchedulerWindowSnapshot {
                 project_tab_id: "tab-1".to_string(),
                 observed_at: "2027-01-01T00:00:00Z".to_string(),
                 windows: Vec::new(),

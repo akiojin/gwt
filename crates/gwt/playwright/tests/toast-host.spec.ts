@@ -367,7 +367,7 @@ test("Issue #6932 Issues notifications group repeated failures and continued/sta
   await gotoLiveGwt(page, base!);
   await expect(page.locator("#app-version")).toHaveText("vplaywright");
   expect(await (await page.request.get(new URL("/app.js", base!).href)).text())
-    .toContain("issueMonitorNotificationModel.update(() => ({ ...event }))");
+    .toContain("schedulerNotificationModel.update(() => ({ ...event }))");
   const bell = page.locator("#op-notifications-button");
   const badge = bell.locator(".app-head__count");
   const drawer = page.locator("#notification-center");

@@ -1,7 +1,7 @@
 //! Stopping one task as its screen asks (SPEC issue-monitor-autonomous-mode
 //! FR-175): after the agent saved its work or now, and held or back in front.
 
-use gwt::issue_monitor::{TaskStopHow, TaskStopNext};
+use gwt::scheduler::{TaskStopHow, TaskStopNext};
 
 use super::*;
 
@@ -32,7 +32,7 @@ impl AppRuntime {
         next: TaskStopNext,
         reason: Option<String>,
     ) -> Vec<OutboundEvent> {
-        self.invalidate_issue_monitor_list(&context.project_root);
+        self.invalidate_scheduler_list(&context.project_root);
         let by_hand = !self.running_task_windows(context, issue_number).is_empty();
         let proxy = self.proxy.for_project(context.clone());
         let mut completion = TaskStopCompletion {
@@ -49,7 +49,7 @@ impl AppRuntime {
             let reason = reason.as_deref();
             completion.result = match how {
                 TaskStopHow::Keep => {
-                    gwt::issue_monitor::keep_task_running(&root, issue_number).map(|()| true)
+                    gwt::scheduler::keep_task_running(&root, issue_number).map(|()| true)
                 }
                 TaskStopHow::AfterSave | TaskStopHow::Now => {
                     match gwt::cli::stop_task_launch(&root, issue_number, how, next, reason) {
@@ -59,7 +59,7 @@ impl AppRuntime {
                         }
                         // Settled before its windows end, so their end does not
                         // bring the task back by itself.
-                        Ok(false) => gwt::issue_monitor::settle_task_stopped_by_hand(
+                        Ok(false) => gwt::scheduler::settle_task_stopped_by_hand(
                             &root,
                             issue_number,
                             next,

@@ -15,7 +15,7 @@ const args = process.argv.slice(2);
 const before = args.includes("--before");
 const live = args.includes("--live");
 const suiteFiles = live ? {
-  tiers: "issue-monitor-auto-tiers-live.spec.ts", capacity: "issue-monitor-capacity-live.spec.ts",
+  tiers: "scheduler-auto-tiers-live.spec.ts", capacity: "scheduler-capacity-live.spec.ts",
 } : { queue: "issue-queue-kanban.spec.ts", preview: "issue-preview.spec.ts", kanban: "kanban.spec.ts", rail: "surface-rail.spec.ts" };
 const playwrightArgs = [];
 let requestedSuites;

@@ -65,7 +65,7 @@ pub(super) fn theme_request(
     client_factory: &RuntimeIssueClientFactory,
     request: &ThemeRequest,
 ) -> Result<gwt::themes::ThemesView, gwt::themes::ThemeRefusal> {
-    let (owner, repo) = gwt::issue_monitor_worker::github_remote_owner_and_repo(project_root)
+    let (owner, repo) = gwt::scheduler_worker::github_remote_owner_and_repo(project_root)
         .map_err(|error| {
             gwt::themes::ThemeRefusal(format!(
                 "Themes are GitHub Issues, and this project has no GitHub repository to read them from: {error}"
@@ -88,7 +88,7 @@ pub(super) fn theme_request(
             project_root,
             *number,
             change,
-            gwt::issue_monitor::AgentAssignmentDecider::User,
+            gwt::scheduler::AgentAssignmentDecider::User,
         ),
     }
 }

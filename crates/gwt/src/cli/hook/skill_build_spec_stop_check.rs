@@ -190,13 +190,13 @@ mod tests {
         )
         .unwrap();
         save(dir.path(), SKILL_NAME, &active_state("sess-1", "verify")).unwrap();
-        let mut monitor = crate::IssueMonitorState::new(crate::IssueMonitorConfig::default());
+        let mut monitor = crate::SchedulerState::new(crate::SchedulerConfig::default());
         monitor.complete_active_launch(1935, "tab::sess-1");
         let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
         monitor.declare_autonomous_wait(1935, "verification deferred", "capacity returns", &now);
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(dir.path());
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(dir.path());
         let mut prefs = monitor.prefs();
-        crate::save_issue_monitor_prefs(&prefs_path, &prefs).unwrap();
+        crate::save_scheduler_prefs(&prefs_path, &prefs).unwrap();
         assert_eq!(
             handle_with_input(dir.path(), "{}", Some("sess-1")),
             HookOutput::Silent
@@ -246,14 +246,14 @@ mod tests {
             .unwrap();
         wait.since =
             (gwt_core::timestamp::UtcTimestamp::now() - time::Duration::hours(3)).to_rfc3339();
-        crate::save_issue_monitor_prefs(&prefs_path, &prefs).unwrap();
+        crate::save_scheduler_prefs(&prefs_path, &prefs).unwrap();
         assert_block_with(
             handle_with_input(dir.path(), "{}", Some("sess-1")),
             &["still active"],
         );
 
         monitor.invalidate_autonomous_wait(1935, "pm", "capacity returned", &now);
-        crate::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).unwrap();
+        crate::save_scheduler_prefs(&prefs_path, &monitor.prefs()).unwrap();
         assert_block_with(
             handle_with_input(dir.path(), "{}", Some("sess-1")),
             &["still active"],

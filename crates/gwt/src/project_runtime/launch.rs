@@ -81,8 +81,8 @@ pub struct AgentLaunchInput {
     pub profile_config_path: PathBuf,
     pub agent_capability_issuer: Option<AgentCapabilityIssuer>,
     pub prepared_manual_launch_claim: Option<gwt_agent::SessionActiveLaunchHandshake>,
-    pub issue_monitor_trust_candidate: Option<IssueMonitorTrustCandidate>,
-    pub issue_monitor_launch: bool,
+    pub scheduler_trust_candidate: Option<SchedulerTrustCandidate>,
+    pub scheduler_launch: bool,
     pub pm_restore_prior: Option<(
         gwt_agent::Session,
         Option<crate::agent_names::AgentMemberAssignment>,
@@ -261,8 +261,8 @@ pub fn prepare_agent_launch(
         profile_config_path,
         agent_capability_issuer,
         prepared_manual_launch_claim,
-        issue_monitor_trust_candidate,
-        issue_monitor_launch,
+        scheduler_trust_candidate,
+        scheduler_launch,
         pm_restore_prior,
     } = input;
     // SPEC-2014 FR-139..142 — while a Docker launch prepares (preflight,
@@ -310,7 +310,7 @@ pub fn prepare_agent_launch(
         emit(AgentLaunchEvent::Stage(LaunchStage::Worktree));
         let worktree_hold =
             resolve_and_hold_launch_worktree(Path::new(&project_root), &mut config)?;
-        let managed_codex_worktree = if issue_monitor_trust_candidate.is_some()
+        let managed_codex_worktree = if scheduler_trust_candidate.is_some()
             && config.agent_id == gwt_agent::AgentId::Codex
         {
             let main_worktree_root =
@@ -319,8 +319,8 @@ pub fn prepare_agent_launch(
             let worktrees = gwt_git::WorktreeManager::new(&main_worktree_root)
                 .list()
                 .map_err(|error| error.to_string())?;
-            validate_issue_monitor_managed_codex_worktree(
-                issue_monitor_trust_candidate.as_ref(),
+            validate_scheduler_managed_codex_worktree(
+                scheduler_trust_candidate.as_ref(),
                 Path::new(&project_root),
                 &config,
                 &worktrees,
@@ -550,7 +550,7 @@ pub fn prepare_agent_launch(
         // The scan and durable claim can predate a close. Make this read on
         // the launch worker before creating Session or execution authority,
         // with the exact delivery already available for transient retry.
-        if issue_monitor_launch
+        if scheduler_launch
             && config.launch_route == gwt_agent::LaunchRoute::Autonomous
             && !config
                 .env_vars
@@ -955,7 +955,7 @@ pub fn prepare_agent_launch(
             // Monitor's shared admission census must not mistake a
             // prepared no-child runtime for an unknown live worker. Its
             // physical spawn publishes exact identity under admission.
-            (!issue_monitor_launch).then_some(runtime_path.as_path()),
+            (!scheduler_launch).then_some(runtime_path.as_path()),
             &mut session,
             None,
         );
@@ -1192,14 +1192,13 @@ pub fn resolve_agent_resource_launch(
     } else {
         gwt_config::Settings::default()
     };
-    let max_active =
-        gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(repo_path))
-            .map_or(1, |prefs| {
-                let mut monitor =
-                    gwt::IssueMonitorState::with_prefs(gwt::IssueMonitorConfig::default(), prefs);
-                monitor.refresh_agent_capacity(repo_path);
-                monitor.effective_max_active_agents()
-            });
+    let max_active = gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(repo_path))
+        .map_or(1, |prefs| {
+            let mut monitor =
+                gwt::SchedulerState::with_prefs(gwt::SchedulerConfig::default(), prefs);
+            monitor.refresh_agent_capacity(repo_path);
+            monitor.effective_max_active_agents()
+        });
     let logical_cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
     let resolved = gwt::agent_resource_policy::resolve_agent_resource_policy(
         &settings.agent.resource,
@@ -1457,11 +1456,11 @@ mod delivered_owner_launch_tests {
 }
 
 /// Provenance carried only by Issues launches. Possessing this value is
-/// not sufficient to trust a path: [`validate_issue_monitor_managed_codex_worktree`]
+/// not sufficient to trust a path: [`validate_scheduler_managed_codex_worktree`]
 /// still reconciles it with the resolved launch and Git's authoritative
 /// worktree inventory.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct IssueMonitorTrustCandidate {
+pub struct SchedulerTrustCandidate {
     pub issue_number: u64,
     pub project_root: PathBuf,
     pub session_mode: gwt_agent::SessionMode,
@@ -1480,24 +1479,24 @@ impl ManagedCodexWorktree {
     }
 }
 
-pub fn issue_monitor_trust_candidate_from_feedback(
+pub fn scheduler_trust_candidate_from_feedback(
     agent_id: &gwt_agent::AgentId,
     context: Option<&LaunchFeedbackContext>,
-) -> Result<Option<IssueMonitorTrustCandidate>, String> {
+) -> Result<Option<SchedulerTrustCandidate>, String> {
     if agent_id != &gwt_agent::AgentId::Codex {
         return Ok(None);
     }
     let Some((context, issue_number)) = context.and_then(|context| {
         context
-            .issue_monitor_issue_number
+            .scheduler_issue_number
             .map(|issue_number| (context, issue_number))
     }) else {
         return Ok(None);
     };
-    let project_root = context.issue_monitor_project_root.clone().ok_or_else(|| {
+    let project_root = context.scheduler_project_root.clone().ok_or_else(|| {
         format!("Issues launch for Issue #{issue_number} has no project root provenance")
     })?;
-    let session_mode = context.issue_monitor_session_mode.ok_or_else(|| {
+    let session_mode = context.scheduler_session_mode.ok_or_else(|| {
         format!("Issues launch for Issue #{issue_number} has no session mode provenance")
     })?;
     if !matches!(
@@ -1512,11 +1511,11 @@ pub fn issue_monitor_trust_candidate_from_feedback(
             "Issues launch requires Normal or Resume session mode. The agent was not launched. Choose one of those modes and launch again.".into()
         );
     }
-    Ok(Some(IssueMonitorTrustCandidate {
+    Ok(Some(SchedulerTrustCandidate {
         issue_number,
         project_root,
         session_mode,
-        review_dispatch: context.issue_monitor_review_dispatch,
+        review_dispatch: context.scheduler_review_dispatch,
     }))
 }
 
@@ -1866,8 +1865,8 @@ fn configure_grok_repository_trust(
     Ok(Some(root))
 }
 
-pub fn validate_issue_monitor_managed_codex_worktree(
-    candidate: Option<&IssueMonitorTrustCandidate>,
+pub fn validate_scheduler_managed_codex_worktree(
+    candidate: Option<&SchedulerTrustCandidate>,
     actual_project_root: &Path,
     config: &gwt_agent::LaunchConfig,
     worktrees: &[gwt_git::WorktreeInfo],
@@ -2159,7 +2158,7 @@ pub(crate) fn record_named_launch_assignment(
         .project_state_root
         .as_deref()
         .unwrap_or(&session.worktree_path);
-    let (owner, repo) = crate::issue_monitor_worker::github_remote_owner_and_repo(project_root)
+    let (owner, repo) = crate::scheduler_worker::github_remote_owner_and_repo(project_root)
         .map_err(|error| error.to_string())?;
     let client = factory(&owner, &repo).map_err(|error| error.to_string())?;
     crate::session_launch::record_named_issue_assignment(

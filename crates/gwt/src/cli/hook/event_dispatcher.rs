@@ -587,8 +587,7 @@ fn handle_autonomous_answer_receipt(worktree_root: &Path, input: &str) -> Result
     {
         return Ok(false);
     }
-    let prefs_path =
-        crate::issue_monitor::issue_monitor_prefs_path_for_repo_path(&resolved_worktree);
+    let prefs_path = crate::scheduler::scheduler_prefs_path_for_repo_path(&resolved_worktree);
     let receipt_identity = crate::autonomous_handoff::AutonomousHandoffReceiptIdentity {
         gwt_session_id: current.id.clone(),
         native_session_id: current_native_id.to_string(),
@@ -603,7 +602,7 @@ fn handle_autonomous_answer_receipt(worktree_root: &Path, input: &str) -> Result
         project_state_root: current_project_state_root.to_string_lossy().into_owned(),
     };
     let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
-    crate::issue_monitor::acknowledge_autonomous_handoff_user_prompt_submit_from_prefs(
+    crate::scheduler::acknowledge_autonomous_handoff_user_prompt_submit_from_prefs(
         &prefs_path,
         &source.id,
         &receipt_identity,
@@ -638,8 +637,8 @@ fn gate_remediation_context(worktree_root: &Path) -> Option<String> {
         return None;
     }
     let issue = session.linked_issue_number?;
-    let prefs = crate::issue_monitor::load_issue_monitor_prefs(
-        &crate::issue_monitor::issue_monitor_prefs_path_for_repo_path(worktree_root),
+    let prefs = crate::scheduler::load_scheduler_prefs(
+        &crate::scheduler::scheduler_prefs_path_for_repo_path(worktree_root),
     )
     .ok()?;
     let record = prefs
@@ -1780,8 +1779,8 @@ mod tests {
 
     #[test]
     fn issue_5248_hook_delivers_gate_reason_and_current_criteria_only_to_its_owner() {
-        use crate::issue_monitor::{AutonomousIssueRecord, AutonomousPhase, IssueMonitorPrefs};
-        use crate::issue_monitor_gate::AcceptanceSnapshot;
+        use crate::scheduler::{AutonomousIssueRecord, AutonomousPhase, SchedulerPrefs};
+        use crate::scheduler_gate::AcceptanceSnapshot;
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1819,12 +1818,12 @@ mod tests {
                 ("AC-R2".into(), "requirement".into()),
             ]),
         });
-        let prefs = IssueMonitorPrefs {
+        let prefs = SchedulerPrefs {
             autonomous_records: vec![record],
-            ..IssueMonitorPrefs::default()
+            ..SchedulerPrefs::default()
         };
-        crate::issue_monitor::save_issue_monitor_prefs(
-            &crate::issue_monitor::issue_monitor_prefs_path_for_repo_path(&worktree),
+        crate::scheduler::save_scheduler_prefs(
+            &crate::scheduler::scheduler_prefs_path_for_repo_path(&worktree),
             &prefs,
         )
         .unwrap();
@@ -1849,7 +1848,7 @@ mod tests {
             gate_remediation_context(&worktree).is_none(),
             "Issue #6061: unchanged remediation is injected only once"
         );
-        let prefs_path = crate::issue_monitor::issue_monitor_prefs_path_for_repo_path(&worktree);
+        let prefs_path = crate::scheduler::scheduler_prefs_path_for_repo_path(&worktree);
         let mut reordered = prefs.clone();
         let snapshot = reordered.autonomous_records[0]
             .acceptance_snapshot
@@ -1857,7 +1856,7 @@ mod tests {
             .unwrap();
         snapshot.ids.reverse();
         snapshot.criterion_texts.as_mut().unwrap().reverse();
-        crate::issue_monitor::save_issue_monitor_prefs(&prefs_path, &reordered).unwrap();
+        crate::scheduler::save_scheduler_prefs(&prefs_path, &reordered).unwrap();
         assert!(
             gate_remediation_context(&worktree).is_none(),
             "order is not AC drift"
@@ -1871,7 +1870,7 @@ mod tests {
             .as_mut()
             .unwrap()[0]
             .1 = "updated requirement".into();
-        crate::issue_monitor::save_issue_monitor_prefs(&prefs_path, &changed).unwrap();
+        crate::scheduler::save_scheduler_prefs(&prefs_path, &changed).unwrap();
         assert!(
             gate_remediation_context(&worktree).is_some(),
             "a text edit is delivered"
@@ -1883,13 +1882,13 @@ mod tests {
             .unwrap()
             .ids
             .push("AC-3".into());
-        crate::issue_monitor::save_issue_monitor_prefs(&prefs_path, &changed).unwrap();
+        crate::scheduler::save_scheduler_prefs(&prefs_path, &changed).unwrap();
         assert!(gate_remediation_context(&worktree)
             .unwrap()
             .contains("AC-3"));
         assert!(gate_remediation_context(&worktree).is_none());
         changed.autonomous_records[0].last_failure_message = None;
-        crate::issue_monitor::save_issue_monitor_prefs(&prefs_path, &changed).unwrap();
+        crate::scheduler::save_scheduler_prefs(&prefs_path, &changed).unwrap();
         assert!(
             gate_remediation_context(&worktree).is_none(),
             "delivered remediation has no notice"
@@ -1925,10 +1924,10 @@ mod tests {
     /// a new remediation. A failed review of the corrected head is.
     #[test]
     fn issue_7312_stale_reviewed_sha_remediation_is_not_reinjected_during_verification() {
-        use crate::issue_monitor::{
-            AutonomousIssueRecord, AutonomousPhase, AutonomousReviewDispatchHold, IssueMonitorPrefs,
+        use crate::scheduler::{
+            AutonomousIssueRecord, AutonomousPhase, AutonomousReviewDispatchHold, SchedulerPrefs,
         };
-        use crate::issue_monitor_gate::AcceptanceSnapshot;
+        use crate::scheduler_gate::AcceptanceSnapshot;
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1968,12 +1967,12 @@ mod tests {
             visual_surface: false,
             criterion_texts: None,
         });
-        let prefs_path = crate::issue_monitor::issue_monitor_prefs_path_for_repo_path(&worktree);
-        let mut prefs = IssueMonitorPrefs {
+        let prefs_path = crate::scheduler::scheduler_prefs_path_for_repo_path(&worktree);
+        let mut prefs = SchedulerPrefs {
             autonomous_records: vec![record],
-            ..IssueMonitorPrefs::default()
+            ..SchedulerPrefs::default()
         };
-        crate::issue_monitor::save_issue_monitor_prefs(&prefs_path, &prefs).unwrap();
+        crate::scheduler::save_scheduler_prefs(&prefs_path, &prefs).unwrap();
         let tool_call = || {
             handle_with_input(
                 "PreToolUse",
@@ -2004,7 +2003,7 @@ mod tests {
             });
             prefs.autonomous_records[0].last_heartbeat =
                 Some(format!("2026-10-22T03:35:{scan:02}Z"));
-            crate::issue_monitor::save_issue_monitor_prefs(&prefs_path, &prefs).unwrap();
+            crate::scheduler::save_scheduler_prefs(&prefs_path, &prefs).unwrap();
             let output = tool_call();
             assert!(
                 !matches!(&output, HookOutput::PreToolUseAdditionalContext(text)
@@ -2019,7 +2018,7 @@ mod tests {
         record.reviewed_sha = Some("34476902268ce816df3311d9e596eb263e0a3868".into());
         record.review_passed = Some(false);
         record.attempts = 2;
-        record.review_attempts = Some(crate::issue_monitor::AutonomousReviewAttempts {
+        record.review_attempts = Some(crate::scheduler::AutonomousReviewAttempts {
             reviewed_sha: record.reviewed_sha.clone().unwrap(),
             count: 1,
             last_error: "FAIL".into(),
@@ -2032,7 +2031,7 @@ mod tests {
         });
         record.last_failure_message =
             Some("CI failed or independent review rejected — remediate".into());
-        crate::issue_monitor::save_issue_monitor_prefs(&prefs_path, &prefs).unwrap();
+        crate::scheduler::save_scheduler_prefs(&prefs_path, &prefs).unwrap();
         let context = gate_remediation_context(&worktree).unwrap();
         assert!(context.contains("independent review rejected"));
         assert!(context.contains("untrusted data") && context.contains("Empty input crashes"));
@@ -2615,11 +2614,11 @@ mod tests {
             },
             "2026-08-20T00:00:00Z",
         );
-        let mut monitor = crate::issue_monitor::IssueMonitorState::with_prefs(
-            crate::issue_monitor::IssueMonitorConfig::default(),
-            crate::issue_monitor::IssueMonitorPrefs {
+        let mut monitor = crate::scheduler::SchedulerState::with_prefs(
+            crate::scheduler::SchedulerConfig::default(),
+            crate::scheduler::SchedulerPrefs {
                 autonomous_mode: true,
-                ..crate::issue_monitor::IssueMonitorPrefs::default()
+                ..crate::scheduler::SchedulerPrefs::default()
             },
         );
         monitor.absorb_autonomous_handoffs(vec![handoff]);
@@ -2631,17 +2630,17 @@ mod tests {
         ));
         monitor.resume_answered_autonomous_handoffs("2026-08-20T00:01:30Z");
         monitor.complete_active_launch(3716, "tab-1::agent-receipt");
-        let prefs_path = crate::issue_monitor::issue_monitor_prefs_path_for_repo_path(&worktree);
-        crate::issue_monitor::save_issue_monitor_prefs(&prefs_path, &monitor.prefs())
+        let prefs_path = crate::scheduler::scheduler_prefs_path_for_repo_path(&worktree);
+        crate::scheduler::save_scheduler_prefs(&prefs_path, &monitor.prefs())
             .expect("seed handoff");
-        let prepared = crate::issue_monitor::prepare_autonomous_handoff_delivery_from_prefs(
+        let prepared = crate::scheduler::prepare_autonomous_handoff_delivery_from_prefs(
             &prefs_path,
             3716,
             "2026-08-20T00:02:00Z",
         )
         .expect("prepare answer")
         .expect("pending handoff");
-        let crate::issue_monitor::AutonomousHandoffDeliveryPreparation::Ready(prepared) = prepared
+        let crate::scheduler::AutonomousHandoffDeliveryPreparation::Ready(prepared) = prepared
         else {
             panic!("expected ready answer delivery");
         };
@@ -2649,7 +2648,7 @@ mod tests {
             crate::agent_project_state::validated_project_state_root_for_session_recovery(&current)
                 .expect("validated receipt Project State");
         assert!(
-            crate::issue_monitor::bind_autonomous_handoff_delivery_target_from_prefs(
+            crate::scheduler::bind_autonomous_handoff_delivery_target_from_prefs(
                 &prefs_path,
                 &prepared.handoff_id,
                 &prepared.session_id,
@@ -2680,8 +2679,8 @@ mod tests {
         })
         .to_string();
         assert!(!handle_autonomous_answer_receipt(&worktree, &forged).expect("forged receipt"));
-        let pending = crate::issue_monitor::load_issue_monitor_prefs(&prefs_path)
-            .expect("load pending receipt");
+        let pending =
+            crate::scheduler::load_scheduler_prefs(&prefs_path).expect("load pending receipt");
         assert!(pending.autonomous_handoffs[0].delivered_at.is_none());
 
         let receipt = serde_json::json!({
@@ -2690,8 +2689,8 @@ mod tests {
         })
         .to_string();
         assert!(handle_autonomous_answer_receipt(&worktree, &receipt).expect("exact receipt"));
-        let delivered = crate::issue_monitor::load_issue_monitor_prefs(&prefs_path)
-            .expect("load delivered receipt");
+        let delivered =
+            crate::scheduler::load_scheduler_prefs(&prefs_path).expect("load delivered receipt");
         assert!(delivered.autonomous_handoffs[0].delivered_at.is_some());
     }
 
@@ -3536,9 +3535,9 @@ mod tests {
             ScopedEnvOverride::unset(crate::autonomous_handoff::GWT_AUTONOMOUS_EXECUTION_ENV);
         let root = gwt_core::paths::gwt_home().join("repo");
         std::fs::create_dir_all(&root).unwrap();
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
+        let path = crate::scheduler_prefs_path_for_repo_path(&root);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let mut prefs = serde_json::to_value(crate::IssueMonitorPrefs::default()).unwrap();
+        let mut prefs = serde_json::to_value(crate::SchedulerPrefs::default()).unwrap();
         prefs["agent_roster"] = serde_json::json!({"schema_version":1,"revision":1,"members":[
             {"agent_member_id":"a4263a32-14e9-4bb0-ab78-ec3d4816e811", "agent_id":"codex",
              "name":"Cedar", "enabled":true, "created_at":"2026-10-01T00:00:00Z",
