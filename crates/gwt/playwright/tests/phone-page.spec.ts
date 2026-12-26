@@ -5,7 +5,14 @@ import { expect, type Page, test } from "@playwright/test";
 const ORIGIN = "https://phone.test";
 // The runner copies the tests to a folder that holds none of the phone's page.
 const CRATE = path.join(process.env.GWT_PLAYWRIGHT_CHECKOUT_ROOT ?? path.resolve(__dirname, "../../../.."), "crates/gwt");
-const TYPES: Record<string, string> = { ".css": "text/css", ".js": "text/javascript", ".html": "text/html" };
+// Where `web-mobile/build.mjs` takes the files that are not the page's own.
+const SHARED: Record<string, string> = {
+  "vendor/tokens.css": "web/styles/tokens.css",
+  "vendor/xterm.css": "web/vendor/xterm/xterm.css",
+  "vendor/xterm.mjs": "web/vendor/xterm/xterm.mjs",
+  "terminal-output-buffer.js": "web/terminal-output-buffer.js",
+};
+const TYPES: Record<string, string> = { ".mjs": "text/javascript", ".css": "text/css", ".js": "text/javascript", ".html": "text/html" };
 
 const VIEW = {
   pm: { state: "limit", until: "2026-12-26T10:30:00Z" },
@@ -43,7 +50,7 @@ const VIEW = {
 async function serve(page: Page, script = "") {
   await page.route(`${ORIGIN}/**`, async route => {
     const name = new URL(route.request().url()).pathname.slice(1) || "index.html";
-    const file = path.join(CRATE, name === "vendor/tokens.css" ? "web/styles/tokens.css" : `web-mobile/${name}`);
+    const file = path.join(CRATE, SHARED[name] ?? `web-mobile/${name}`);
     const body = await readFile(file, "utf8").catch(() => null);
     if (body === null) return route.fulfill({ status: 404 });
     return route.fulfill({
@@ -86,6 +93,51 @@ test("the first screen uses a phone whose clock is on the right", async ({ page 
   const { x, width } = await box("Connect");
   expect(Math.abs(x - (874 - x - width))).toBeLessThanOrEqual(1);
   await shoot("paste-874");
+});
+
+/// The page with a computer it knows and that lets it in at once.
+async function serveKnown(page: Page) {
+  await serve(page, '<script type="module" src="page.js"></script>');
+  const script = (body: string) => ({ contentType: "text/javascript", body });
+  await page.route(`${ORIGIN}/store.js`, route => route.fulfill(script(`
+    const nothing = async () => {};
+    export const [loadAsked, forgetAsked, saveAsked, saveComputer, forgetComputer] = Array(5).fill(nothing);
+    export const loadComputer = async () => ({ hostId: "computer", expiresAt: 4e9 });
+  `)));
+  await page.route(`${ORIGIN}/link.js`, async route => {
+    const real = await readFile(path.join(CRATE, "web-mobile/link.js"), "utf8");
+    return route.fulfill(script(`${real.replace("export async function connect(", "async function unused(")}
+      export async function connect() {
+        const frames = [
+          { kind: "workspace_state", workspace: { tabs: [{ title: "example", workspace: { windows: [{ id: "w1", title: "Shell", z_index: 1 }] } }] } },
+          { type: "pane_grid", id: "w1", cols: 40, rows: 10 },
+          { kind: "terminal_snapshot", id: "w1", data_base64: btoa("ready for you") },
+        ];
+        const channel = { readyState: "open", send() {}, close() {} };
+        const peer = Object.assign(new EventTarget(), { connectionState: "connected", close() {} });
+        const follow = follower => frames.forEach(frame => follower.frame(JSON.stringify(frame)));
+        return { connection: new Connection(peer, channel, { follow }, async () => {}) };
+      }`));
+  });
+}
+
+test("a phone that is let in shows the terminal", async ({ page }) => {
+  await serveKnown(page);
+  await page.goto(`${ORIGIN}/`);
+  await expect(page.locator(".xterm-rows")).toContainText("ready for you");
+});
+
+test("a page that cannot open does not blame the computer", async ({ page }, info) => {
+  await serveKnown(page);
+  await page.route(`${ORIGIN}/terminal.js`, route => route.fulfill({ status: 404 }));
+  await page.setViewportSize({ width: 390, height: 780 });
+  await page.goto(`${ORIGIN}/`);
+  await expect(page.getByRole("heading", { name: "gwt could not open on this phone" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Open again" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Scan a code" })).toHaveCount(0);
+  const shot = info.outputPath("phone-page-failed-390.png");
+  await page.screenshot({ path: shot });
+  await info.attach("phone-page-failed-390", { path: shot, contentType: "image/png" });
 });
 
 // mobile-remote-access FR-034, AC-032: what a connected phone shows of its

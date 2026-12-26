@@ -13,6 +13,8 @@ const SHARED = {
   "vendor/jsQR.js": path.join(here, "vendor/jsQR.js"),
   "vendor/jsQR-LICENSE.txt": path.join(here, "vendor/jsQR-LICENSE.txt"),
   "vendor/xterm.mjs": path.join(here, "../web/vendor/xterm/xterm.mjs"),
+  // xterm asks for it two folders up, which from `vendor` is still the top.
+  "terminal-output-buffer.js": path.join(here, "../web/terminal-output-buffer.js"),
   "vendor/xterm.css": path.join(here, "../web/vendor/xterm/xterm.css"),
   "vendor/tokens.css": path.join(here, "../web/styles/tokens.css"),
   "icon.png": path.join(root, "assets/icons/icon.png"),

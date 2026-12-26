@@ -403,6 +403,9 @@ export async function connect(computer, options = {}) {
         issue: mailbox.issue,
         connectionId,
         offer,
+      }).catch(error => {
+        // A key or a signature that cannot even be read is no better than a wrong one.
+        throw error instanceof LinkFailure ? error : new LinkFailure("invalid");
       }),
     );
     onStage("answered");

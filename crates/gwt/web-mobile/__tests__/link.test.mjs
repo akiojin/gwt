@@ -231,6 +231,8 @@ test("trusts no answer but the paired computer's", async () => {
     { pinned: "00".repeat(32) },
     { answer: { sdp: sdpWith(OWN_PRINT) } },
     { answer: { type: "offer" } },
+    { answer: { host_key: "?" } },
+    { answer: { sig: undefined } },
   ]) {
     const { start, seen } = await computer(change);
     await assert.rejects(start(), failsAs("invalid"));
@@ -286,10 +288,11 @@ test("the page is plain files of one folder that may only talk to GitHub", async
     assert.match(policy, /script-src 'self';/);
     const files = await readdir(target, { recursive: true });
     const references = [...html.matchAll(/(?:src|href)="([^"]+)"/g)].map(found => found[1]);
-    for (const name of files.filter(name => name.endsWith(".js"))) {
+    for (const name of files.filter(name => /\.m?js$/.test(name))) {
       const source = await readFile(path.join(target, name), "utf8");
       for (const [, reference] of source.matchAll(/(?:from |import\(|import )"(\.[^"]+)"/g)) {
-        references.push(path.join(path.dirname(name), reference));
+        // As a browser does it: nothing lies above the top folder.
+        references.push(new URL(reference, `https://page.test/${name}`).pathname.slice(1));
       }
     }
     for (const reference of references) assert.ok(files.includes(path.normalize(reference)), reference);

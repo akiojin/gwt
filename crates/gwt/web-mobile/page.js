@@ -360,7 +360,19 @@ function rest() {
   });
 }
 
+/// Show the project of an open connection. What fails here is this page's own
+/// fault: connecting again would not help, and nothing is wrong with the pairing.
 async function enter(computer, connection) {
+  try {
+    await present(computer, connection);
+  } catch {
+    connection.onEnd = () => {};
+    connection.close();
+    explain(new LinkFailure("page"));
+  }
+}
+
+async function present(computer, connection) {
   const [{ TerminalScreen }, { Asks, ProjectScreen, keptWords }] = await Promise.all([
     import("./terminal.js"),
     import("./project.js"),
@@ -447,6 +459,11 @@ const FAILURES = {
     tips: ["Show a new code on your computer and scan it", "Update gwt on your computer"],
     scan: true,
   },
+  page: {
+    title: "gwt could not open on this phone",
+    text: "This is a problem with this page, not with your computer.",
+    tips: ["Open gwt again in a few minutes"],
+  },
   ended: {
     title: "This phone’s access has ended",
     text: "It was turned off on your computer, or 90 days have passed. To use it again, scan a new code.",
@@ -456,7 +473,8 @@ const FAILURES = {
 
 function explain(error, pairing = false) {
   stop();
-  const known = FAILURES[error?.kind] ?? FAILURES.invalid;
+  // Only a check that failed may say that the computer cannot be trusted.
+  const known = FAILURES[error?.kind] ?? FAILURES.page;
   // GitHub refusing a code just read means that the code is no longer good.
   const failure = pairing && error?.kind === "ended" ? FAILURES.expired : known;
   if (failure === FAILURES.ended) forgetComputer().catch(() => {});
@@ -465,8 +483,9 @@ function explain(error, pairing = false) {
     tone: "warn",
     mark: "!",
     ...shown,
-    actions:
-      rescan || pairing
+    actions: failure === FAILURES.page
+      ? [["Open again", () => location.reload()]]
+      : rescan || pairing
         ? [["Scan a code", askToScan]]
         : [
             ["Try again", () => resume()],
