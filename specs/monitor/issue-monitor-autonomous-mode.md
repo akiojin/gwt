@@ -2,7 +2,7 @@
 id: issue-monitor-autonomous-mode
 title: Issue Monitor Autonomous Mode（強自動ゲートによる無人解決）
 area: monitor
-version: 24
+version: 26
 revision: 1
 status: current
 depends_on: []
@@ -213,7 +213,7 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 
 ### K. 可観測性 / 監査
 
-- FR-031: (autonomous merge 監査記録): monitor は各 autonomous マージ判断について MUST 監査記録を永続化しなければならない。記録は MUST ゲート結果（(a)(b)(c) の合否）、独立レビューエージェントの agent / model identity と verdict、reviewed / merged SHA、attempt count、timestamp を含み、inbox / monitor state から参照可能としなければならない。
+- FR-031: (autonomous merge 監査記録): monitor は各 autonomous マージ判断について MUST 監査記録を永続化しなければならない。記録は MUST ゲート結果（(a)(b)(c) の合否）、独立レビューエージェントの agent / model identity と verdict、reviewed / merged SHA、attempt count、timestamp を含み、inbox / monitor state から参照可能としなければならない。（2026-12-27、#3200：記録は、プロジェクトの Issues の設定の隣の `work-results.jsonl` に足す。独立レビューの開始（道具、モデル）、ゲートが全部開いた時（必須の検査の名前、レビューした SHA、試行の回数）、取り込み（取り込まれた先頭の SHA）の 3 行で、取り込んだ後も消えない。`scheduler.merges` で読む。記録できなくても、取り込みは止めない。）
 - FR-032: (能動通知): 無人モードでは人間が常時監視しないため、monitor は MUST `needs-human` エスカレーション時、および各 autonomous マージ完了時に能動通知（Board post / OS 通知 / 設定可能チャネルのいずれか）を発行しなければならない。ゲート FAIL 時は FR-013/FR-015/FR-019/FR-020/FR-023 に従い fail したゲートと理由を MUST inbox（`MonitorInboxState`）に surface しなければならない。
 - FR-034: autonomous mode は eligible issue の主要ライフサイクルイベント（launch / Merged / Released / needs-human エスカレーション / gate fail / stuck 回収 / transient retry）を自律通知として発行しなければならない。無人実行中でもユーザーが完了・要対応を視認できること。既存 `IssueMonitorToast` イベントを拡張する。（2026-07-13 改訂: 表示先は SPEC #3206 v2 の通知センター履歴 + 未読バッジ + Issue Monitor カード内 inline toast とし、右上 floating side-toast surface は廃止する）
 - FR-035: 通知履歴（通知センタードロワー）は通知が蓄積した場合にスクロール可能でなければならず、古い通知が視覚的に切り捨てられて読めなくなってはならない。件数 cap 超過は古いものから落とし dropped 数を保持する。Operator Design System token と共有 primitive を使用し、frontend contract test で scroll/overflow 挙動を固定する。（2026-07-13 改訂: 対象 surface は SPEC #3206 v2 の通知センタードロワー）
@@ -268,7 +268,7 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 - FR-062: Current-state semantics: Autonomous control は現在状態であることが文言から明確な英語ラベルを表示し、toggle button の `aria-pressed` を canonical status の真偽値に一致させる。Start / Stop control も `aria-pressed` で現在の enabled state を公開する。
 - FR-063: Server-authoritative rendering: Issue Monitor status snapshot を唯一の確定状態とする。click handler は確定状態を反転せず、要求対象を pending としてのみ保持する。
 - FR-064: Pending and duplicate suppression: control frame が transport へ書き込まれた後は、次の canonical status snapshot が届くまで対象 control を pending / disabled として表示し、同一状態に対する重複操作を抑止する。pending 表示は現在の確定状態を上書きしない。
-- FR-065: Fail-closed transport behavior: WebSocket が未接続、close race、または同期送信例外の場合、safety-critical toggle frame を reconnect queue に残さない。確定表示を変更せず、送信できなかったことを既存 error surface に表示する。
+- FR-065: Fail-closed transport behavior: WebSocket が未接続、close race、または同期送信例外の場合、safety-critical toggle frame を reconnect queue に残さない。確定表示を変更せず、送信できなかったことを既存 error surface に表示する。同じ扱いにするのは、作業を始める・止める・並べる・外す操作と、作業が自分で始まるようにする切り替えの全部（プロジェクトの開始と停止、「Work without asking」、待ち列の出し入れと順番、続きの開始、担当や窓の停止、PM の開始と見回りの設定、片付け）で、正本は `crates/gwt/web/connection-overlay.js` の一覧（2026-12-27、#8153）。
 - FR-066: Canonical settlement: backend が成功後の新状態または拒否後の旧状態を status snapshot として返した時点で pending を解消し、その snapshot をそのまま描画する。後続の外部 status 更新も常にローカル要求より優先する。
 
 ### Phase 11 addendum: deterministic daemon readiness and scan ownership（#3558）
@@ -498,7 +498,7 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 - AC-043:（原典 SC-018）Gap #4 / 失敗リカバリ。transient failure が bounded backoff 付きで N 回まで auto-retry され（attempt counter に加算）、永続死しないこと、backoff が規定 bounded 方式で増加し上限到達時に SC-017 のエスカレーションへ合流すること、Deliver Fix ループ反復が attempt counter で bounded であることを検証する。
 - AC-044:（原典 SC-019）Gap #5 / stuck/idle 検出と slot 回収。truly stuck（idle / waiting-for-input timeout / heartbeat 喪失）で slot が回収され issue が pending へ戻る（または resume）一方、pipeline-in-flight な idle（open PR / CI 実行中 / auto-merge armed）は回収されないこと、回収が idempotent で 2 重 launch を生まず、回収後に max-active-agents cap が次 Issue を起動できることを検証する。独立レビュー agent の stuck も検知・回収対象であることを含む。
 - AC-045:（原典 SC-020）Gap #6 / 完了品質判定。Merged 遷移が強い自動ゲート通過 + reviewed SHA 一致 + PR merge 完了の後にのみ発生し、ゲート未通過 PR が Merged 扱いにならないことを検証する。
-- AC-046:（原典 SC-021）監査記録。各 autonomous マージについて、ゲート結果・reviewer agent/model id・verdict・reviewed/merged SHA・attempt count・timestamp を含む監査記録が永続化され参照可能であることを検証する。
+- AC-046:（原典 SC-021）監査記録。各 autonomous マージについて、ゲート結果・reviewer agent/model id・verdict・reviewed/merged SHA・attempt count・timestamp を含む監査記録が永続化され参照可能であることを検証する。（検証方法：`a_merge_without_a_person_keeps_what_it_stood_on`）
 - AC-047:（原典 SC-022）能動通知。needs-human エスカレーション時と autonomous マージ完了時に能動通知が発行されることを検証する。
 - AC-048:（原典 SC-023）merge-watch timeout。`merged_at` が timeout 内に確定しない（required human approval / conflict / 必須 check 不在）場合、needs-human が surface され slot が解放されることを検証する。
 - AC-049:（原典 SC-024）設定パラメータ既定値。N / backoff / stuck timeout / heartbeat interval / merge-watch timeout / Fix ループ上限が `IssueMonitorPrefs` で設定可能・既定値あり・永続化・後方互換ロードされることを検証する。
@@ -536,7 +536,7 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 - AC-077:（原典シナリオ 48）scheduled と non-Unix compatibility path が同じ二相 contract を守る。Given 同じ candidate、profile、capacity、probe outcome、deadline fixture がある／When scheduled fallback と non-Unix local scan をそれぞれ実行する／Then probe frontier、deadline failure、identity rebase、commit budget の判断が一致し、どちらも partial proposal や全件 probe を行わない
 - AC-078:（原典シナリオ 49）accessible current state。Autonomous mode が OFF / ON の各 canonical snapshot を受け取ると、visible label が現在状態を明示し、`aria-pressed` がそれぞれ false / true、visual state も同じ値を示す。
 - AC-079:（原典シナリオ 50）pending before confirmation。OFF 状態で ON 要求が transport に書き込まれると、表示上の確定状態は OFF のまま対象 button が pending / disabled になり、ON の canonical snapshot を受け取った後だけ ON 表示へ確定する。
-- AC-080:（原典シナリオ 51）transport failure rollback。OFF 状態で ON 要求を送信できない場合、frame は reconnect queue へ残らず、button は OFF / non-pending に戻り、error surface が失敗を通知する。
+- AC-080:（原典シナリオ 51）transport failure rollback。OFF 状態で ON 要求を送信できない場合、frame は reconnect queue へ残らず、button は OFF / non-pending に戻り、error surface が失敗を通知する。つながり直した後も、その要求は送られない。待ち列、続きの開始、窓の停止、片付けも同じ（検証方法：`socket-project-scope.test.mjs`、`hub-app.test.mjs`、`launch-pending-controller.test.mjs`）。
 - AC-081:（原典シナリオ 52）server state wins。pending 中に backend が拒否または別 writer の更新を表す snapshot を返すと、pending を解消し、その snapshot の enabled / autonomous state が表示を上書きする。Start / Stop control も同じ契約に従う。
 - AC-082:（原典シナリオ 53）watchdog kill 後の stale scan owner。Given a scan process was killed after publishing its owner but before cleanup, when a later sequential scan starts, then the stale owner is reclaimed without reporting overlap; a concurrently live owner still reports overlap.
 - AC-083:（原典シナリオ 54）socket-ready より遅い Issue Monitor projection。Given the daemon socket accepts a client while the Issue Monitor worker is still Starting, when the client requests status, then the request waits for startup resolution and returns the projection published before Ready; RecoveryBlocked or Closed remains fail-closed.
@@ -735,3 +735,5 @@ Issue Monitor（#3165）に、明示 opt-in した eligible Issue だけを対�
 - v23 r2（2026-12-26、#7007）FR-177 に、画面の場所を書いた。
 - v23 r3（2026-12-26、#7007）FR-084 に、画面での 2 つの名前を書いた。動きは変えていない。
 - v24 r1（2026-12-26、#3200）意味変更。始める前に保護を確かめるブランチを、作業を取り込む先のブランチと明記した（FR-003 (iv)、AC-004）。
+- v25 r1（2026-12-27、#8153）意味変更。切れている時に押した操作を、つながり直した後に送らない範囲を、作業を始める・止める・並べる・外す操作の全部に広げた（FR-065、AC-080）。
+- v26 r1（2026-12-27、#3200）意味変更。人のいない取り込みの記録を、どこに残し、どう読むかを定め、実装した（FR-031、AC-046）。

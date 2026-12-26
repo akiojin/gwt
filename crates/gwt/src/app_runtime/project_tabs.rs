@@ -1511,6 +1511,7 @@ impl AppRuntime {
                 true,
                 None,
                 None,
+                super::ClosedWindow::default(),
             );
             self.forget_window_scoped_state(window_id);
         }

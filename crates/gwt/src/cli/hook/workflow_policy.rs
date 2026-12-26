@@ -186,6 +186,10 @@ pub(super) fn evaluate_input(
     if output != HookOutput::Silent {
         return Ok(output);
     }
+    let design = super::design_source_guard::evaluate(event, root);
+    if design != HookOutput::Silent {
+        return Ok(design);
+    }
     if let Some(banned) = super::direct_bans::evaluate(input, root) {
         return Ok(banned);
     }
@@ -193,7 +197,7 @@ pub(super) fn evaluate_input(
     Ok(super::commit_area_guard::handle(event, root))
 }
 
-fn load_session_from_env() -> Option<Session> {
+pub(super) fn load_session_from_env() -> Option<Session> {
     let session_id = gwt_core::env::var(GWT_SESSION_ID_ENV).ok()?;
     let session_path = gwt_sessions_dir().join(format!("{session_id}.toml"));
     Session::load_and_migrate(&session_path).ok()

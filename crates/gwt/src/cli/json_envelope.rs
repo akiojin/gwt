@@ -1699,6 +1699,10 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 update_drain,
             })
         }
+        "scheduler.merges" => CliCommand::Issue(IssueCommand::MonitorMergeRecords {
+            project_root: optional_path(params, "project_root")?,
+            issue_number: optional_u64(params, "number")?,
+        }),
         "scheduler.timing" => CliCommand::Issue(IssueCommand::MonitorTiming {
             project_root: optional_path(params, "project_root")?,
         }),
@@ -3360,6 +3364,7 @@ fn issue_spec_edit(params: &Map<String, Value>) -> Result<CliCommand, CliParseEr
             section,
             body: required_json_or_string(params, "body")?,
             replace,
+            expected_sha256: optional_string(params, "expected_sha256")?,
         }));
     }
     if replace {
@@ -3371,6 +3376,7 @@ fn issue_spec_edit(params: &Map<String, Value>) -> Result<CliCommand, CliParseEr
         number,
         section,
         body: required_string(params, "body")?,
+        expected_sha256: optional_string(params, "expected_sha256")?,
     }))
 }
 
@@ -8244,6 +8250,13 @@ mod tests {
             CliCommand::Issue(IssueCommand::MonitorQuestions { project_root: None })
         );
         assert_eq!(
+            ok("scheduler.merges", json!({"number": 42})),
+            CliCommand::Issue(IssueCommand::MonitorMergeRecords {
+                project_root: None,
+                issue_number: Some(42),
+            })
+        );
+        assert_eq!(
             ok("scheduler.timing", json!({})),
             CliCommand::Issue(IssueCommand::MonitorTiming { project_root: None })
         );
@@ -9241,8 +9254,28 @@ mod tests {
                 "issue.spec.edit",
                 json!({"number": 1, "section": "spec", "body": "text"})
             ),
-            CliCommand::Issue(IssueCommand::SpecEditSectionBody { .. })
+            CliCommand::Issue(IssueCommand::SpecEditSectionBody {
+                expected_sha256: None,
+                ..
+            })
         ));
+        for body in [json!("text"), json!({"k": "v"})] {
+            let command = ok(
+                "issue.spec.edit",
+                json!({"number": 1, "section": "spec", "structured": body.is_object(), "body": body,
+                    "expected_sha256": "abc"}),
+            );
+            assert!(
+                matches!(
+                    &command,
+                    CliCommand::Issue(
+                        IssueCommand::SpecEditSectionBody { expected_sha256: Some(sha256), .. }
+                            | IssueCommand::SpecEditSectionJsonBody { expected_sha256: Some(sha256), .. }
+                    ) if sha256 == "abc"
+                ),
+                "{command:?}"
+            );
+        }
         assert!(matches!(
             ok(
                 "issue.spec.edit",

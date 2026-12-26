@@ -138,7 +138,7 @@ pub(super) fn run_with_data<E: CliEnv>(
             | IssueCommand::SpecLint { .. }
             | IssueCommand::SpecInspectionComplete { .. }
     ) {
-        return super::issue_spec::run(env, cmd, out);
+        return super::issue_spec::run_with_data(env, cmd, out, data);
     }
     guard_scheduling_authority(env, &cmd)?;
 
@@ -625,6 +625,20 @@ pub(super) fn run_with_data<E: CliEnv>(
         )?,
         IssueCommand::MonitorProfiles { project_root } => {
             run_monitor_profiles(env, project_root.as_deref(), out)?
+        }
+        IssueCommand::MonitorMergeRecords {
+            project_root,
+            issue_number,
+        } => {
+            let project_root = scheduler_project_root(env, project_root.as_deref())?;
+            let records = crate::work_results::merges::merge_records(&project_root, issue_number)
+                .map_err(io_as_api_error)?;
+            out.push_str(
+                &serde_json::to_string(&serde_json::json!({ "merges": records }))
+                    .map_err(super::serde_as_api_error)?,
+            );
+            out.push('\n');
+            0
         }
         IssueCommand::MonitorTiming { project_root } => {
             let project_root = scheduler_project_root(env, project_root.as_deref())?;
@@ -24422,7 +24436,7 @@ command = "my-agent-cli"
         // A SPEC Issue goes under its theme too, and is never doubled.
         let spec = || IssueCommand::SpecCreateBody {
             title: "SPEC: Search".into(),
-            body: "# Search\n".into(),
+            body: crate::cli::issue_spec::complete_spec("SPEC: Search"),
             labels: Vec::new(),
             theme_check: serde_json::from_value(in_theme()).unwrap(),
         };

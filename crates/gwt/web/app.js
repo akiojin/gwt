@@ -63,7 +63,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         isStrongContinueWorkSuccess,
         launchTimeoutNotice,
       } from "/launch-pending-controller.js";
-      import { createConnectionOverlay } from "/connection-overlay.js";
+      import { createConnectionOverlay, NOT_SENT, whileDisconnected } from "/connection-overlay.js";
       import { createChatNotices, noticeMark } from "/chat-notices.js";
       // Issue #3365 — render-key exception safety + degradation visibility.
       import { formatObservedTime, formatClockTime } from "/time-format.js";
@@ -987,17 +987,26 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         if (["add_pool_account", "sign_in_pool_account", "save_copilot_account", "move_pool_account", "use_pool_account", "delete_pool_account",
               "resume_next_pool_account", "pool_account_login_input", "close_pool_account_login"].includes(message.kind) ||
             ["confirm_close_project", "cancel_close_project", "preview_close_project", "project_memory", "project_view_ready", "restart_wedged_owner", "cancel_pm_request_task", "reopen_pm_request_task", "answer_decision", "defer_decision", "delete_theme", "change_theme", "add_task", "edit_issue_subtask", "github_apps", "continue_session", "load_session_history", "load_session_work", "load_task_notes", "stop_task", "add_follow_up_task", "reopen_decision", "reply_to_task_note", "stage_session_files", "load_merged_checks", "report_merged_check"].includes(message.kind) ||
-            message.kind === "repair_pm_registration" || message.kind === "bug_report" || message.kind === "developer_mode" || message.kind === "team" || message.kind === "own_machines" || (message.kind === "set_project_autonomy" && message.force_stop) ||
+            message.kind === "repair_pm_registration" || message.kind === "bug_report" || message.kind === "developer_mode" || message.kind === "team" || message.kind === "own_machines" ||
             (message.kind === "agent_switch" && message.action.kind !== "read") ||
             (message.kind === "agent_roster" && message.action.kind !== "read") || message.kind === "set_pm_launch_profile" || message.kind === "set_agent_execution_environments" ||
             (message.kind === "get_hook_doctor" && message.repair === true) || message.kind === "update_user_hooks") {
           if (!socket || socket.readyState !== WebSocket.OPEN || socketProjectKey !== activeProjectKey()) return "unavailable";
           try { socket.send(JSON.stringify(message)); return "sent"; } catch (_err) { return "unavailable"; }
         }
+        const offline = whileDisconnected(message);
         if (socket && socket.readyState === WebSocket.OPEN
           && socketProjectKey === activeProjectKey()) {
-          socket.send(JSON.stringify(message));
-          return "sent";
+          try {
+            socket.send(JSON.stringify(message));
+            return "sent";
+          } catch (error) {
+            if (offline === "wait") throw error;
+          }
+        }
+        if (offline !== "wait") {
+          if (offline === "refuse-aloud") reportNotSent();
+          return "unavailable";
         }
         // Keystrokes depend on the program's current prompt. Never replay
         // them after reconnecting into a potentially different prompt (#4941).
@@ -3992,6 +4001,10 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         const id = "force-stop-not-sent";
         if (message) alertsToasts.push({ id, level: "error", title: "Force stop", message, dismissible: true, timeoutMs: 0 });
         else alertsToasts.dismiss(id);
+      }
+
+      function reportNotSent() {
+        alertsToasts.push({ id: "not-sent", level: "warn", title: "Not sent", message: NOT_SENT });
       }
 
       function sendProjectAutonomy(running, force_stop, automatic) {

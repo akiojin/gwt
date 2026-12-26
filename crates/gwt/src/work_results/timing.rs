@@ -91,6 +91,12 @@ fn task_times(lines: &[Line]) -> Vec<TaskTimes> {
     }
     let mut tasks: BTreeMap<u64, Seen> = BTreeMap::new();
     for (index, line) in lines.iter().enumerate() {
+        if matches!(
+            line.event,
+            Event::ReviewStarted { .. } | Event::GatesPassed { .. } | Event::Merged { .. }
+        ) {
+            continue;
+        }
         let task = tasks.entry(line.issue_number).or_insert_with(|| Seen {
             times: TaskTimes {
                 issue_number: line.issue_number,
@@ -134,6 +140,7 @@ fn task_times(lines: &[Line]) -> Vec<TaskTimes> {
             Event::Landed => {
                 times.landed_at.get_or_insert_with(|| line.at.clone());
             }
+            Event::ReviewStarted { .. } | Event::GatesPassed { .. } | Event::Merged { .. } => {}
         }
     }
     let mut tasks: Vec<Seen> = tasks.into_values().collect();
