@@ -12549,16 +12549,16 @@ impl AppRuntime {
             FrontendEvent::CloneProjectStart {
                 url,
                 parent_path,
-                environments,
-            } => self.clone_project_start_events(&client_id, &url, &parent_path, environments),
+                accounts,
+            } => self.clone_project_start_events(&client_id, &url, &parent_path, accounts),
             FrontendEvent::ReopenRecentProject {
                 path,
                 request_id,
-                environments,
+                accounts,
             } => self.open_project_path_with_request_events(
                 PathBuf::from(path),
                 request_id,
-                environments,
+                accounts,
             ),
             FrontendEvent::CheckForUpdates => self.check_for_updates_events(),
             FrontendEvent::ApplyUpdate => self.apply_pending_update_events(&client_id),
@@ -12641,11 +12641,8 @@ impl AppRuntime {
             | FrontendEvent::AddExecutionEnvironment { .. }
             | FrontendEvent::UpdateExecutionEnvironment { .. }
             | FrontendEvent::DeleteExecutionEnvironment { .. }
-            | FrontendEvent::SetProjectExecutionEnvironments { .. }
+            | FrontendEvent::SetProjectAccounts { .. }
             | FrontendEvent::SetProjectEnvironmentDocker { .. }
-            | FrontendEvent::SetProjectSignIn { .. }
-            | FrontendEvent::UseComputerEnvironments
-            | FrontendEvent::SetProjectTakesLater { .. }
             | FrontendEvent::SetPmExecutionEnvironments { .. }
             | FrontendEvent::SetAgentExecutionEnvironments { .. }) => {
                 self.execution_environment_events(&client_id, None, event)
@@ -13262,16 +13259,16 @@ impl AppRuntime {
             FrontendEvent::CloneProjectStart {
                 url,
                 parent_path,
-                environments,
-            } => self.clone_project_start_events(&client_id, &url, &parent_path, environments),
+                accounts,
+            } => self.clone_project_start_events(&client_id, &url, &parent_path, accounts),
             FrontendEvent::ReopenRecentProject {
                 path,
                 request_id,
-                environments,
+                accounts,
             } => self.open_project_path_with_request_events(
                 PathBuf::from(path),
                 request_id,
-                environments,
+                accounts,
             ),
             FrontendEvent::PreviewCloseProject { .. }
             | FrontendEvent::ConfirmCloseProject { .. }
@@ -14211,11 +14208,8 @@ impl AppRuntime {
             | FrontendEvent::AddExecutionEnvironment { .. }
             | FrontendEvent::UpdateExecutionEnvironment { .. }
             | FrontendEvent::DeleteExecutionEnvironment { .. }
-            | FrontendEvent::SetProjectExecutionEnvironments { .. }
+            | FrontendEvent::SetProjectAccounts { .. }
             | FrontendEvent::SetProjectEnvironmentDocker { .. }
-            | FrontendEvent::SetProjectSignIn { .. }
-            | FrontendEvent::UseComputerEnvironments
-            | FrontendEvent::SetProjectTakesLater { .. }
             | FrontendEvent::SetPmExecutionEnvironments { .. }
             | FrontendEvent::SetAgentExecutionEnvironments { .. }) => {
                 self.execution_environment_events(&client_id, Some(context), event)
