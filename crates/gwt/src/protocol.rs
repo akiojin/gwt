@@ -3415,7 +3415,11 @@ pub struct AgentPastContributorView {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentWorkFactsView {
     pub branch: Option<String>,
-    pub ahead_of_develop: Option<usize>,
+    /// Commits the branch has that `base_branch` does not.
+    pub ahead_of_base: Option<usize>,
+    /// The branch this project's work starts from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_branch: Option<String>,
     pub model: Option<String>,
     pub provider: String,
     pub last_action: Option<String>,
