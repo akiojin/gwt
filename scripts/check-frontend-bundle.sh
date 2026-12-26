@@ -48,7 +48,6 @@ node_check crates/gwt/web/project-themes.js
 node_check crates/gwt/web/repository-screen.js
 node_check crates/gwt/web/branch-cleanup-modal.js
 node_check crates/gwt/web/migration-modal.js
-node_check crates/gwt/web/project-clone-modal.js
 node_check crates/gwt/web/agent-kanban-surface.js
 node_check crates/gwt/web/agent-activity-model.js
 node_check crates/gwt/web/issue-other-surface.js
