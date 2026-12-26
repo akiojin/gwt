@@ -178,6 +178,14 @@ test("a session says what it used and what keeps its work open", () => {
   assert.equal(standIn({ substituted_for: "astra" }), "Tool default (instead of astra)");
 });
 
+// FR-005: broken hooks are told where the task is, not only among its facts.
+test("an agent that gwt cannot follow says so while it runs", () => {
+  const works = [{ managed_hook_health: { status: "degraded", issues: ["The hook file is missing."] }, works: [{ agents: [{ session_id: "s-a" }] }] }];
+  assert.deepEqual(taskOf(7, { ...sources({ windows: [window("a")] }), works }).sessions[0].unwatched, { issues: ["The hook file is missing."] });
+  works[0].managed_hook_health.status = "needs_attention";
+  assert.equal(taskOf(7, { ...sources({ windows: [window("a")] }), works }).sessions[0].unwatched, null);
+});
+
 test("an agent says why its check waits, since when, and how the last one ended", () => {
   const said = verification => {
     const [session] = taskOf(7, sources({ windows: [window("a")], agents: [{ window_id: "a", session_id: "s-a", issue_number: 7, verification }] })).sessions;

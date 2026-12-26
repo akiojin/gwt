@@ -195,6 +195,10 @@ function feedOf(task, shown, sessions) {
     const order = timeOf(note.at) ?? 0;
     if (order >= from) items.push({ kind: "note", key: `note:${note.id}`, note, order });
   }
+  for (const given of task.answers || []) {
+    const order = timeOf(given.at) ?? 0;
+    if (order >= from) items.push({ kind: "answer", key: `answer:${given.id}`, given, order });
+  }
   items = items.map((item, index) => [item, index]).sort((left, right) => left[0].order - right[0].order || left[1] - right[1]).map(([item]) => item);
   return items;
 }

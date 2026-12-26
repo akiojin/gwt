@@ -205,7 +205,9 @@ button.task-talk__line:hover { background: var(--color-surface-elevated); }
 .task-talk__quiet { color: var(--color-text-muted); }
 .task-talk__reply + .task-talk__reply { margin-top: var(--space-3); }
 
-.task-talk__launch { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.task-talk__launch > p { display: flex; flex-wrap: wrap; gap: var(--space-2); margin: 0; }
+.task-talk__stages { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-4); margin: var(--space-2) 0 0; padding: 0; color: var(--color-text-muted); font-size: var(--type-xs); list-style: none; }
+.task-talk__stages > [data-stage-state="now"] { color: var(--color-text-strong); font-weight: 600; }
 .task-talk__failure,
 .task-talk__waits,
 .task-talk__question {

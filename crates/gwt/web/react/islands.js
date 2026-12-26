@@ -17626,6 +17626,11 @@ function Step({ step }) {
     step.output ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("pre", { tabIndex: 0, "aria-label": "What came back", children: step.output }) : null
   ] }) });
 }
+const workedOn = ({ commands, changed_files: changed, read_files: read }) => [
+  commands && plural(commands, "command"),
+  changed && `${plural(changed, "file")} changed`,
+  read && `${plural(read, "file")} read`
+].filter(Boolean).join(" · ");
 function Work({ item, several, actions }) {
   const { row, details, live, agent, sessionId } = item;
   const label = /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
@@ -17636,6 +17641,7 @@ function Work({ item, several, actions }) {
       " · ",
       plural(row.steps, "step")
     ] }),
+    workedOn(row) ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { "data-worked-on": "", children: workedOn(row) }) : null,
     row.latest ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { className: "task-talk__title", title: row.latest.title || row.latest.tool, children: row.latest.title || row.latest.tool }) : null,
     row.failed ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "task-talk__state", children: [
       row.failed,
@@ -17725,6 +17731,20 @@ function Note({ note, actions }) {
 const said = (text) => String(text ?? "").replace(/\s+/g, " ").trim();
 const Item = (0, import_react.memo)(function Item2({ item, several, actions }) {
   if (item.kind === "work") return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Work, { item, several, actions });
+  if (item.kind === "answer") {
+    const { given } = item;
+    return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-talk__answered", "data-given": given.id, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { children: [
+        given.question,
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("small", { children: [
+          given.by === "user" ? "Your answer" : given.by === "pm" ? "The Project Manager answered" : "Answered",
+          ": ",
+          String(given.answer).replace(/^\d+\. /, "")
+        ] })
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Time, { iso: given.at })
+    ] });
+  }
   if (item.kind === "note") return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Note, { note: item.note, actions });
   if (item.kind === "brief") {
     return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
@@ -17754,15 +17774,24 @@ const Item = (0, import_react.memo)(function Item2({ item, several, actions }) {
 });
 function Launch({ session }) {
   const { launch } = session;
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "task-talk__launch", role: "status", "data-launch-stage": launch.stage, children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("b", { children: [
-      session.name,
-      " is starting"
+  const docker = launch.stage?.startsWith("docker_");
+  const stages = Object.keys(LAUNCH_STAGES).filter((stage) => docker || !stage.startsWith("docker_"));
+  const at = stages.indexOf(launch.stage);
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "task-talk__launch", role: "status", "data-launch-stage": launch.stage, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("b", { children: [
+        session.name,
+        " is starting"
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+        LAUNCH_STAGES[launch.stage] ?? "Starting",
+        "…"
+      ] })
     ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
-      LAUNCH_STAGES[launch.stage] ?? "Starting",
-      "…"
-    ] })
+    at < 0 ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ol", { className: "task-talk__stages", "aria-label": "The steps of the start", children: stages.map((stage, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { "data-stage-state": index < at ? "done" : index === at ? "now" : "next", "aria-current": index === at ? "step" : void 0, children: [
+      index < at ? "✓ " : "",
+      LAUNCH_STAGES[stage]
+    ] }, stage)) })
   ] });
 }
 function Unheard({ session, actions, askToStop }) {
@@ -17815,6 +17844,23 @@ const NEXT = [
   ["hold", "Keep it stopped", "It starts again only when you or the Project Manager put it back into the queue."],
   ["queue_front", "Put it at the front of the queue", "It goes on as soon as a place is free."]
 ];
+function Unwatched({ session, number, actions, askToStop }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "task-talk__waits", role: "status", "aria-label": `gwt cannot follow ${session.name}`, "data-unwatched": "", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h2", { children: [
+      "gwt cannot follow ",
+      session.name
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { children: [
+      "The hooks that tell gwt what it does are not working, so its progress and its questions may not show here.",
+      number ? " Stop it and put the task in front of the queue: gwt sets them up again when it starts." : " Stop it and start it again: gwt sets them up when it starts."
+    ] }),
+    session.unwatched.issues.map((issue) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: issue }, issue)),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button is-compact", "data-action": "unwatched-terminal", onClick: () => actions.showTerminal(session.id), children: "See its terminal" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button is-compact", "data-action": "unwatched-stop", onClick: () => askToStop(session.id, "queue_front"), children: "Stop and start again…" })
+    ] })
+  ] });
+}
 function Choices({ legend, name, options, value, onChange }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("fieldset", { children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("legend", { children: legend }),
@@ -17827,9 +17873,9 @@ function Choices({ legend, name, options, value, onChange }) {
     ] }, id))
   ] });
 }
-function Stop({ session, number, actions, onClose }) {
+function Stop({ session, number, first = "hold", actions, onClose }) {
   const [how, setHow] = (0, import_react.useState)("after_save");
-  const [next, setNext] = (0, import_react.useState)("hold");
+  const [next, setNext] = (0, import_react.useState)(first);
   const [reason, setReason] = (0, import_react.useState)("");
   const confirm = (event) => {
     event.preventDefault();
@@ -18052,6 +18098,7 @@ function Conversation({ view, actions, askToStop }) {
         view.sessions.map((session) => session.launch && !session.launch.failure ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Launch, { session }, session.id) : null),
         view.typing.map((agent) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Typing, { agent }, agent.id)),
         view.sessions.map((session) => session.unheard ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Unheard, { session, actions, askToStop }, session.id) : null),
+        view.sessions.map((session) => session.unwatched && !session.unheard ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Unwatched, { session, number: view.number, actions, askToStop }, session.id) : null),
         view.waits?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "task-talk__waits", role: "status", "aria-label": "Why it has not started", children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: "In the queue" }),
           view.waits.map((wait) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: wait }, wait))
@@ -18104,6 +18151,7 @@ function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal, onBack
   const view = (0, import_useStoreSelector.useStoreSelector)(store, selectView);
   const [facts, setFacts] = (0, import_react.useState)(false);
   const [stopping, setStopping] = (0, import_react.useState)(null);
+  const [afterStop, setAfterStop] = (0, import_react.useState)(void 0);
   const root = (0, import_react.useRef)(null);
   (0, import_react.useEffect)(() => {
     if (view?.writing) (0, import_focus.focusAtEnd)(root.current?.querySelector(".task-talk__composer textarea"));
@@ -18133,7 +18181,10 @@ function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal, onBack
           className: "text-button",
           "data-action": "stop",
           "aria-expanded": stopping === selected.id,
-          onClick: () => setStopping(selected.id),
+          onClick: () => {
+            setStopping(selected.id);
+            setAfterStop(void 0);
+          },
           children: "Stop…"
         }
       ) : null
@@ -18141,7 +18192,7 @@ function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal, onBack
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Glance, { view, actions }),
     view.followUp ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Progress, { session: selected }),
     view.stop && (view.stop.line || view.stop.busy || view.stop.error) ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(StopState, { stop: view.stop, actions }) : null,
-    selected?.running && stopping === selected.id ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Stop, { session: selected, number: view.number, actions, onClose: () => setStopping(null) }, selected.id) : null,
+    selected?.running && stopping === selected.id ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Stop, { first: afterStop, session: selected, number: view.number, actions, onClose: () => setStopping(null) }, selected.id) : null,
     view.sessions.length > 1 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "task-talk__agents", role: "group", "aria-label": "Agents on this task", children: view.sessions.map((session) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", "data-session": session.id, "aria-pressed": session.id === selected.id, onClick: () => actions.select(session.id), children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: session.name }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Status, { session })
@@ -18150,9 +18201,10 @@ function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal, onBack
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Stalled, { notes: view.notes }),
     selected?.reason ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-talk__quiet", "data-reason": "", children: selected.reason }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-talk__body", children: [
-      view.tab === "terminal" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Terminal, { view, actions, openTerminal }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Conversation, { view, actions, askToStop: (id) => {
+      view.tab === "terminal" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Terminal, { view, actions, openTerminal }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Conversation, { view, actions, askToStop: (id, next) => {
         actions.select(id);
         setStopping(id);
+        setAfterStop(next);
       } }, view.key),
       facts && selected?.facts?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("aside", { className: "task-talk__facts", "aria-label": "Session details", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SessionFacts.SessionFacts, { facts: selected.facts, open: selected.open }) }) : null
     ] }),

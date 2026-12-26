@@ -106,6 +106,11 @@ const RECOVERIES = {
   "execution.repair": "gwt repairs the record of this work", "execution.rebind": "gwt repairs the record of this work",
   "verify.plan": "The agent runs the checks again", "verify.run": "The agent runs the checks again", relaunch: "Start the task again",
 };
+// gwt's own watch over an agent does not work: it goes on unseen.
+function unwatchedOf(sessionId, works) {
+  const hooks = workOf(sessionId, works).row?.managed_hook_health;
+  return hooks?.status === "degraded" ? { issues: (hooks.issues || []).map(text).filter(Boolean) } : null;
+}
 function openOf(sessionId, works, automatic, check) {
   const { row, child } = workOf(sessionId, works);
   const diagnosis = child?.execution_diagnosis || {}, hooks = row?.managed_hook_health;
@@ -190,6 +195,7 @@ export function taskOf(number, { projectKey, title = "", loneWindow = null, cata
       id: sessionId, windowId: window.id, ...toolOf(window.agent_id, review, toolName), running, state: running && launch ? "starting" : status, stateLabel: running && launch ? "Starting" : AGENT_STATES[status] ?? "Unknown",
       reason: (!running && notResumed(left.get(sessionId))) || text((status === "waiting" ? catalog.waitingDetails : catalog.haltDetails)?.[window.id]),
       unheard: running ? unheardView(catalog.startDetails?.[window.id]) : null,
+      unwatched: running && !launch ? unwatchedOf(sessionId, works) : null,
       launch: launch && { stage: launch.stage, failure: launch.failure ?? null },
       facts: factsOf({ measured: telemetry?.by_window?.[window.id], record, member, branch: window.branch, sessionId, check: check.fact }),
       open: openOf(sessionId, works, review ? null : automatic, check.open), progress: progressOf(sessionId, works),

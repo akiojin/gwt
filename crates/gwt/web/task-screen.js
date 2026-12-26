@@ -34,7 +34,7 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
   // and again after the project's messages changed, one read at a time.
   // An agent that runs answers whoever called it first, then goes on.
   const pausedOf = (session, paused) => session.running && paused.find(item => item.session_id === session.id) || null;
-  const nothing = number => ({ number, list: [], paused: [], question: null, said: null });
+  const nothing = number => ({ number, list: [], paused: [], answers: [], question: null, said: null });
   let notes = nothing(null), answered = null, reading = null, changed = false, reads = 0;
   // The row of the queue whose checks were read, while the task waits for them.
   let checked = null;
@@ -65,7 +65,7 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
     // A read that failed takes nothing away from what stands there.
     const before = notes.number === number ? notes : nothing(number), asked = event.question, entries = event.entries || [];
     const question = asked ? { ...questionFrom(asked), ...(before.question?.id === asked.id && answering(before.question)) } : event.error ? before.question : null;
-    notes = { number, list: event.error && !entries.length ? before.list : notesOf(number, entries, event), paused: event.paused || (event.error ? before.paused : []), question: question?.id === answered ? null : question, said: question && question.id !== answered ? null : before.said };
+    notes = { number, list: event.error && !entries.length ? before.list : notesOf(number, entries, event), paused: event.paused || (event.error ? before.paused : []), answers: event.answers || (event.error ? before.answers : []), question: question?.id === answered ? null : question, said: question && question.id !== answered ? null : before.said };
     draw();
     if (changed) readNotes();
     return true;
@@ -140,7 +140,9 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
     // What an agent without an issue said stays when its window is closed.
     if (loneWindow && !found.sessions.length && !found.failure) return;
     drawn = number ?? loneWindow;
-    const task = { ...found, checks: followChecks(number, rowOf(number)), ...(notes.number === number ? { notes: notes.list, sessions: found.sessions.map(session => ({ ...session, paused: pausedOf(session, notes.paused) })), question: notes.question, answered: notes.said } : {}),
+    const task = { ...found, checks: followChecks(number, rowOf(number)), ...(notes.number === number ? { notes: notes.list,
+      // The one just given stands at the end, where it can be taken back.
+      answers: notes.answers.filter(({ id }) => id !== notes.said?.id), sessions: found.sessions.map(session => ({ ...session, paused: pausedOf(session, notes.paused) })), question: notes.question, answered: notes.said } : {}),
       // The question stands in the conversation itself; answering it is what helps.
       ...(found.failure?.held && notes.number === number && notes.question ? { failure: null } : {}), ...(number ? { stop: stopFor(found) } : {}) };
     talk.show(task);

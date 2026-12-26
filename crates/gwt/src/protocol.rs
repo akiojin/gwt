@@ -2477,6 +2477,16 @@ pub struct TodayCount {
     pub unread_projects: usize,
 }
 
+/// An answered question of one task, for its conversation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TaskAnswer {
+    pub id: String,
+    pub question: String,
+    pub answer: String,
+    pub by: gwt_core::decision_queue::AnsweredBy,
+    pub at: gwt_core::timestamp::UtcTimestamp,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PmCondition {
@@ -4928,6 +4938,9 @@ pub enum BackendEvent {
         /// What waits for the user's answer about this task.
         #[serde(skip_serializing_if = "Option::is_none")]
         question: Option<Box<gwt_core::decision_queue::DecisionItem>>,
+        /// What was asked about this task before and how it was answered.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        answers: Vec<TaskAnswer>,
         /// The ones of `entries` that opened a disagreement nobody has ended.
         #[serde(skip_serializing_if = "Vec::is_empty")]
         disagreements: Vec<TaskDisagreement>,
