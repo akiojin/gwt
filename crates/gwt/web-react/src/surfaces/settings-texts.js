@@ -82,6 +82,15 @@ export function shellChoices({ terminalShell: saved, terminalShells }) {
   };
 }
 
+// The projects that use a set of environment variables. gwt has no name for a
+// project that is not in its list any more, so those are only counted.
+export function assignedText({ assigned_projects: names = [], assigned_project_count: count = 0 }) {
+  const shown = names.slice(0, names.length > 4 ? 3 : 4), others = Math.max(count, names.length) - shown.length;
+  if (!shown.length) return others ? `Assigned to ${others} ${others === 1 ? "project" : "projects"}` : "Not assigned to a project";
+  if (others) return `Assigned to ${shown.join(", ")} and ${others} more`;
+  return `Assigned to ${shown.join(", ")}`;
+}
+
 // What keeps an update from being applied now.
 export function updateBlocker(blocker) {
   switch (blocker.kind) {

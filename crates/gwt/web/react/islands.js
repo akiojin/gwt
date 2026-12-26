@@ -11844,6 +11844,7 @@ var import_react = require("react");
 var import_focus = require("src/hosts/focus.js");
 var import_secret_input = require("src/hosts/secret-input.js");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
+var import_settings_texts = require("src/surfaces/settings-texts.js");
 const HIDDEN_VALUE = "••••••••";
 const plural = (count, one) => `${count} ${count === 1 ? one : `${one}s`}`;
 const nameOf = (entry) => entry.key.trim();
@@ -11886,7 +11887,7 @@ function SetRow({ profile, selected, waiting, actions }) {
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "profile-row-meta", children: [
             plural(variables.length, "variable"),
             `${notPassed.length} not passed`,
-            `Assigned to ${plural(profile.assigned_project_count || 0, "project")}`
+            (0, import_settings_texts.assignedText)(profile)
           ].join(" · ") })
         ]
       }
@@ -17812,6 +17813,25 @@ function versionNote({ version, latest, latestError, upToDate, updateAvailable }
   if (version && upToDate) return "Up to date";
   return latestError || "Whether a newer one exists is not known.";
 }
+const eventName = (event) => event.replace(/(?:^|_)([a-z])/g, (_, letter) => letter.toUpperCase());
+const Places = ({ items }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "exec-env__places", children: items.map(({ path, event, group, hook }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { children: [
+  /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: eventName(event) }),
+  ` · entry ${group}, hook ${hook} · `,
+  /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { children: path })
+] }, `${path}:${event}:${group}:${hook}`)) });
+function LeftAlone({ name, left: { unverified, disabled } }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "exec-env__detail", "aria-label": "Hooks gwt leaves alone", "data-hooks-left": "", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: "Hooks gwt leaves alone in this project" }),
+    unverified.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: "These mention gwt but are not in a form gwt writes, so gwt does not change or remove them. If you do not use one, remove it in the file." }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Places, { items: unverified })
+    ] }) : null,
+    disabled.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: `You turned these gwt hooks off in ${name}. They stay off, so gwt may miss part of what ${name} does.` }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Places, { items: disabled })
+    ] }) : null
+  ] });
+}
 function Tool({ model, tool, headingRef, actions }) {
   const { onNavigate, onTool, onAutoUpdate } = actions;
   const update = tool?.actions.find((action) => action.kind === "update");
@@ -17847,6 +17867,7 @@ function Tool({ model, tool, headingRef, actions }) {
         ] }, item.id)) }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: "None yet." }),
         tool.canAdd ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "exec-env__actions", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", onClick: () => onTool("addAccount", tool.id), children: "Add account" }) }) : null
       ] }),
+      tool.left ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(LeftAlone, { name: tool.name, left: tool.left }) : null,
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(AutoUpdate, { model, onAutoUpdate })
     ] }) : null
   ] });
@@ -18321,6 +18342,7 @@ const withoutMarks = (text) => text.replace(/^#+\s+/gm, "").replace(/^(\s*)[-*]\
 define("src/surfaces/settings-texts.js", (module, require) => {
 var settings_texts_exports = {};
 __export(settings_texts_exports, {
+  assignedText: () => assignedText,
   lastUpdateText: () => lastUpdateText,
   projectCapacityNote: () => projectCapacityNote,
   retentionChoices: () => retentionChoices,
@@ -18398,6 +18420,12 @@ function shellChoices({ terminalShell: saved, terminalShells }) {
       ...missing ? [[saved, `${shellName(saved)} (not found)`]] : []
     ]
   };
+}
+function assignedText({ assigned_projects: names = [], assigned_project_count: count = 0 }) {
+  const shown = names.slice(0, names.length > 4 ? 3 : 4), others = Math.max(count, names.length) - shown.length;
+  if (!shown.length) return others ? `Assigned to ${others} ${others === 1 ? "project" : "projects"}` : "Not assigned to a project";
+  if (others) return `Assigned to ${shown.join(", ")} and ${others} more`;
+  return `Assigned to ${shown.join(", ")}`;
 }
 function updateBlocker(blocker) {
   switch (blocker.kind) {

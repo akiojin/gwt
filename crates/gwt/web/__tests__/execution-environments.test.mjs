@@ -434,11 +434,11 @@ test("installing says what it does first, and offers no command that would fail"
 test("what is left to do after an install, and what gwt could not repair, are said on the tool's row", () => {
   const maintenanceByAgent = { codex: { pending: false, success: true, message: "Installed Codex.\nAdd it to your terminal's PATH." } };
   const problems = { claude: "gwt cannot follow this tool in this project.", codex: "Later.", opencode: "Not installed, so nothing to follow." };
-  const rows = toolRows({ ...catalog, maintenanceByAgent }, used, canAdd, {}, problems);
+  const rows = toolRows({ ...catalog, maintenanceByAgent }, used, canAdd, {}, { problems });
   assert.match(tool(rows, "codex").help, /terminal's PATH/);
   assert.equal(tool(rows, "claude").error, problems.claude);
   assert.equal(tool(rows, "opencode").error, "");
-  const failed = toolRows({ ...catalog, maintenanceByAgent: { claude: { pending: false, success: false, message: "In use." } } }, used, canAdd, {}, problems);
+  const failed = toolRows({ ...catalog, maintenanceByAgent: { claude: { pending: false, success: false, message: "In use." } } }, used, canAdd, {}, { problems });
   assert.equal(tool(failed, "claude").error, "In use.", "the answer to what was just pressed comes first");
 });
 

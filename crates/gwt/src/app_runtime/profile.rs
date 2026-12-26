@@ -50,6 +50,25 @@ impl AppRuntime {
             profile_dispatch::project_environment_set(root, change),
         )]
     }
+
+    /// The name of every open or recent project, by project key.
+    fn listed_project_names(&self) -> std::collections::BTreeMap<String, String> {
+        let recent = self.recent_projects.iter().filter_map(|project| {
+            let key = self
+                .recent_project_key(&project.path)
+                .map(ToString::to_string);
+            Some((
+                key.or_else(|| project.project_key.clone())?,
+                project.title.clone(),
+            ))
+        });
+        let open = self.tabs.iter().filter_map(|tab| {
+            let key = self.project_key_for_tab(&tab.id)?;
+            Some((key.to_string(), tab.title.clone()))
+        });
+        recent.chain(open).collect()
+    }
+
     pub(crate) fn load_profile_events(&mut self, client_id: &str, id: &str) -> Vec<OutboundEvent> {
         if let Err(message) = self.resolve_profile_window_context(id) {
             return vec![OutboundEvent::reply(
@@ -74,7 +93,11 @@ impl AppRuntime {
                 )];
             }
         };
-        match profile_dispatch::load_snapshot_at(&config_path, selected_profile.as_deref()) {
+        match profile_dispatch::load_snapshot_at(
+            &config_path,
+            selected_profile.as_deref(),
+            &self.listed_project_names(),
+        ) {
             Ok(snapshot) => {
                 self.profile_selections
                     .insert(id.to_string(), snapshot.selected_profile.clone());
@@ -395,7 +418,11 @@ impl AppRuntime {
                     )];
                 }
             };
-            match profile_dispatch::load_snapshot_at(&config_path, selected_profile.as_deref()) {
+            match profile_dispatch::load_snapshot_at(
+                &config_path,
+                selected_profile.as_deref(),
+                &self.listed_project_names(),
+            ) {
                 Ok(snapshot) => {
                     self.profile_selections
                         .insert(window_id.clone(), snapshot.selected_profile.clone());
