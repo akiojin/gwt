@@ -2180,6 +2180,7 @@ mod tests {
             conflict: None,
             unresolved_review_threads: None,
             coderabbit_review_complete: None,
+            held_as_draft: None,
             ready_to_promote_blocker: None,
             owner_issue_source: Some("head_branch".to_string()),
             number: 7,
