@@ -438,10 +438,8 @@ test('a terminal on its task\'s screen owns browser and native file drops and th
 
 // pm-conversation-home FR-054 (AC-054).
 test('a conversation keeps what is dropped on it, and a terminal shown in one stays the terminal\'s', async () => {
-  await attachmentLifecycleFixture(async ({ flush, sent, uploads }) => {
+  await attachmentLifecycleFixture(async ({ flush, sent, uploads, notices }) => {
     const { document, window } = globalThis;
-    const alerts = [];
-    window.alert = message => alerts.push(message);
     const chat = document.createElement('section');
     chat.setAttribute('data-takes-files', '');
     chat.innerHTML = '<p>Said before</p><div class="task-talk__terminal"><div class="terminal-root" data-window-id="agent"></div><footer></footer></div>';
@@ -461,12 +459,12 @@ test('a conversation keeps what is dropped on it, and a terminal shown in one st
     chat.addEventListener('drop', () => { reached += 1; });
     assert.equal(drop(chat.querySelector('p'), 'dragover').dataTransfer.dropEffect, 'copy');
     assert.equal(drop(chat.querySelector('p'), 'drop').defaultPrevented, false, 'the conversation takes it itself');
-    assert.deepEqual([reached, uploads, sent, alerts], [1, [], [], []]);
+    assert.deepEqual([reached, uploads, sent, notices], [1, [], [], []]);
     drop(chat.querySelector('footer'), 'drop');
     await flush();
     assert.deepEqual(uploads, ['input.txt'], 'the terminal beside the words takes its own');
     drop(document.body, 'drop');
-    assert.match(alerts[0], /on a conversation, or on the terminal/);
+    assert.match(notices.at(-1).message, /on a conversation, or on the terminal/);
   });
 });
 
