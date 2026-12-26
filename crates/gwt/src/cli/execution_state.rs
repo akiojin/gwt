@@ -19666,8 +19666,12 @@ fn run_impl<E: CliEnv>(
         Some(session_id) => session_id,
         None if recovery_operation.is_some() => {
             out.push_str(&format!(
-                "execution: {} refused — execution recovery scope is invalid: ambient GWT_SESSION_ID is unavailable\n",
-                recovery_operation.expect("protected recovery operation")
+                "execution: {} refused — {}\n",
+                recovery_operation.expect("protected recovery operation"),
+                crate::cli::session_identity::missing(
+                    "execution recovery",
+                    gwt_agent::GWT_SESSION_ID_ENV,
+                )
             ));
             *refusal = Some(
                 human_required_refusal(
@@ -19691,8 +19695,10 @@ fn run_impl<E: CliEnv>(
                 .with_owner(record_owner_number(&worktree)),
             );
             return Err(SpecOpsError::from(ApiError::Unexpected(
-                "execution settlement requires GWT_SESSION_ID to bind to the owning session"
-                    .to_string(),
+                crate::cli::session_identity::missing(
+                    "execution settlement",
+                    gwt_agent::GWT_SESSION_ID_ENV,
+                ),
             )));
         }
     };

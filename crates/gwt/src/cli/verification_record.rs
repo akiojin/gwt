@@ -7642,9 +7642,10 @@ pub(super) fn run_with_response<E: CliEnv>(
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
         .ok_or_else(|| {
-            SpecOpsError::from(ApiError::Unexpected(
-                "verify.* requires GWT_SESSION_ID to bind the record to the session".to_string(),
-            ))
+            SpecOpsError::from(ApiError::Unexpected(crate::cli::session_identity::missing(
+                "verify.*",
+                gwt_agent::GWT_SESSION_ID_ENV,
+            )))
         })?;
     let worktree = gwt_core::paths::resolve_current_worktree_root(env.repo_path());
     if let VerifyCommand::Status { attempt_id } = &command {

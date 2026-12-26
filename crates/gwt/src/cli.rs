@@ -71,6 +71,7 @@ pub(crate) mod register;
 mod release;
 mod reliability;
 pub(crate) mod search;
+mod session_identity;
 mod skill_state_runtime;
 pub(crate) mod spec_artifact_lint;
 #[cfg(test)]
