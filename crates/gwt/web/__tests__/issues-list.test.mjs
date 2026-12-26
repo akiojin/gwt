@@ -495,6 +495,49 @@ test("AC-050: the description is edited as GitHub holds it, and a refused save k
   assert.equal(page.sent.filter(message => message.kind === "edit_issue").length, 2);
 });
 
+// The task is read again, and holds what GitHub has by now.
+const reread = (page, detail) => {
+  const request = page.sent.filter(message => message.kind === "select_knowledge_bridge_entry").at(-1);
+  assert.ok(request, "the task is read again");
+  page.surface.applyKnowledgeReceiveEvent({ kind: "knowledge_detail", id: "win-1", knowledge_kind: "issue", request_id: request.request_id,
+    detail: { number: 6, title: "Issue 6", state: "open", labels: [], related_works: [], sections: [], ...detail } });
+};
+
+for (const forced of [false, true]) {
+  test(`a task opened as the connection is replaced does not stay on Loading detail (${forced ? "page repaired" : "reconnected"})`, async t => {
+    const page = await mount();
+    t.after(page.close);
+    page.show([issue(6), issue(7)]);
+    const { surface } = page;
+    const selects = () => page.sent.filter(message => message.kind === "select_knowledge_bridge_entry");
+    const connection = online => {
+      surface.handleKnowledgeTransportChange(online, online && forced);
+      if (online && forced) surface.resyncKnowledge(["win-1"]);
+    };
+    const loading = () => /Loading detail/.test(page.body.querySelector(".knowledge-detail-pane").textContent);
+    connection(true);
+    surface.requestKnowledgeDetail("win-1", "issue", 6);
+    connection(false);
+    connection(false);
+    connection(true);
+    assert.deepEqual(selects().map(message => message.number), [6, 6], "the read that was lost is asked for once more");
+    assert.equal(loading(), true);
+    reread(page, {});
+    assert.equal(loading(), false);
+
+    // Opened while offline: the page sends that request itself once it is back.
+    connection(false);
+    surface.requestKnowledgeDetail("win-1", "issue", 7);
+    connection(true);
+    assert.deepEqual(selects().map(message => message.number), [6, 6, 7]);
+    reread(page, { number: 7, title: "Issue 7" });
+    assert.equal(loading(), false);
+    connection(false);
+    connection(true);
+    assert.equal(selects().length, 3, "a task that was read is not read again");
+  });
+}
+
 test("a task opened before the Tasks screen was ever shown is read and shown", async t => {
   const targets = new Map([["issue", { knowledgeKind: "issue", number: 900 }]]);
   const page = await mount({ surface: { pendingIndexOpenTargetsByPreset: targets } });

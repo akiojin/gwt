@@ -1442,6 +1442,8 @@ export function createKnowledgeKanbanSurface({
             detailRequestId: 0,
             detailRequestSelectionGeneration: 0,
             detailRequestNumber: null,
+            // The detail's answer went to a connection that is gone.
+            detailInterrupted: false,
             searchRequestId: 0,
             inFlightSearchRequestId: 0,
             searchInFlight: false,
@@ -1724,12 +1726,15 @@ export function createKnowledgeKanbanSurface({
           state.searchInFlight = false;
           state.inFlightSearchRequestId = 0;
           state.searching = false;
-          state.detailRequestId = 0;
+          // A task opened while offline was asked for on this connection.
+          const detailLost = state.detailInterrupted;
+          if (detailLost || !state.detailLoading) state.detailRequestId = 0;
           state.revisionPending = false;
           state.ownedLoadRequestIds.clear();
           state.loading = false;
-          // The full read includes selected detail; keep query and selection.
+          // Keep query and selection.
           requestKnowledgeBridge(windowId, state.kind, refresh);
+          if (detailLost) dispatchKnowledgeDetailRequest(windowId, state.kind, state.selectedNumber);
         }
       }
 
@@ -2027,6 +2032,10 @@ export function createKnowledgeKanbanSurface({
             state.loadInterrupted = true;
             clearKnowledgeLoadRecoveryTimer(state);
           }
+          if (disconnected && state.detailLoading) state.detailInterrupted = true;
+          if (online && !recoverSnapshots && state.detailInterrupted && workspaceWindowById(windowId)) {
+            dispatchKnowledgeDetailRequest(windowId, state.kind, state.selectedNumber);
+          }
           // Forced recovery already replaces every read through resyncKnowledge.
           if (online && !recoverSnapshots && state.loadInterrupted && workspaceWindowById(windowId)) {
             state.loadInterrupted = false;
@@ -2308,6 +2317,7 @@ export function createKnowledgeKanbanSurface({
           renderKnowledgeDetailOnly(windowId, state);
           return false;
         }
+        state.detailInterrupted = false;
         return true;
       }
 
