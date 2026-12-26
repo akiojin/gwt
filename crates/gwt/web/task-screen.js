@@ -168,6 +168,11 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
       place.update(state => ({ ...state, number, loneWindow,
         title: title || (number === state.number && loneWindow === state.loneWindow ? state.title : "") }));
     },
+    // The task in view, as `open` takes it.
+    shown() {
+      const { number, loneWindow, title } = place.read();
+      return { issue: number, lone: loneWindow, title };
+    },
     // `host` is where the screen stands, or null once another one takes its
     // place. A screen that left holds no terminal; what was written is kept.
     setHost(host) {

@@ -730,8 +730,8 @@ test("Index health receiver resolves only shared model updates", () => {
   const file = 'crates/gwt/web/project-index-search-surface.js';
   const source = readFileSync(new URL('../project-index-search-surface.js', import.meta.url), 'utf8');
   assert.deepEqual(scanModule(source, file, { rootName: 'setIndexStatus' }), []);
-  const bypass = source.replace('function setIndexStatus(projectRoot, status) {',
-    'function setIndexStatus(projectRoot, status) { renderProjectIndexWindows();');
+  const bypass = source.replace('function setIndexStatus(projectRoot, status, missingTools = null) {',
+    'function setIndexStatus(projectRoot, status, missingTools = null) { renderProjectIndexWindows();');
   assert.notEqual(bypass, source);
   assert.ok(scanModule(bypass, file, { rootName: 'setIndexStatus' })
     .some(finding => finding.kind.startsWith('dom-')));
