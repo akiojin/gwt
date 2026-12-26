@@ -833,7 +833,7 @@ test.describe("Issue Bridge load recovery", () => {
     ).toContainText("Issue Bridge detail body");
     await expect(
       page.locator(".surface-knowledge .knowledge-detail-pane"),
-    ).toContainText("Launch agent");
+    ).toContainText("Start an agent");
   });
 
   test("Issue auto refresh reads only changed visible cache revisions (#5394)", async ({
