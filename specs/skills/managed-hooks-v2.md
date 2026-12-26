@@ -305,7 +305,11 @@ managed-hooks システムの v2 として、linked owner に束縛された Exe
 - FR-151: gwt must add User Directive Records and Directive Epochs, and bind Action Obligations, Action Bundles, Recovery Action Plans, Execution Control Records, Verification Evidence, PR Lifecycle Evidence, and accepted completion evidence to the active epoch
 - FR-152: UserPromptSubmit / Intake classifiers must recognize cancel, withdraw, pause, replace, ignore-previous, scope-shrink, scope-expand, split-follow-up, and priority-change directives.
 - FR-153: Action Obligation settlement must support `cancelled`, `superseded`, `scope_update_required`, and `needs-human-conflict` states with `superseded_by`, `cancelled_by`, source, reason, timestamp, and scope delta.
-  - 今の形（2026-12-26 に明記）：利用者が頼みを取り下げた時（「やっぱりやめて」「さっきのは取り消して」「never mind」など、ほかの意味に取れない言葉が文の頭にある時だけ）、その席に残っている頼みを `cancelled`、続けて別のことを頼んだ時は `superseded` として記録し、残りの仕事に数えない。一部だけの取り下げ、質問、担当の質問への答えかもしれない「やめて」だけの返事では、何も変えない。止めておく（pause）、範囲を変える、の見分けと、FR-156 の実行の記録の状態は、まだ無い。
+  - 今の形（2026-12-26 に明記）：利用者が頼みを取り下げた時（「やっぱりやめて」「さっきのは取り消して」「never mind」など、ほかの意味に取れない言葉が文の頭にある時だけ）、その席に残っている頼みを `cancelled`、続けて別のことを頼んだ時は `superseded` として記録し、残りの仕事に数えない。一部だけの取り下げ、質問、担当の質問への答えかもしれない「やめて」だけの返事では、頼みは残る。
+    - 止めておく（「いったん止めて」「pause」など）：頼みは残したまま、止めた時刻を記録する。その間は、頼みが残っていても手番を終えてよい。担当には、新しいことを始めず、今ある物を戻さず、スケジューラーが始めたタスクなら `scheduler.wait` を宣言して終えるよう伝える。続けるよう言われるか、新しい作業を頼まれると解ける。gwt が自分で送る文では解けない。`scheduler.wait` の守りは3時間までで、その後の扱いは普通の止まりと同じ。
+    - 範囲を変える（「範囲を画面だけに絞って」など、作業の範囲か受け入れ基準を名指しした時だけ）：Issue の作業では、Issue へ書くことを残りの仕事に数える（`scope_update_required` に当たる）。`issue.comment` か `issue.spec.edit` で片付く。「英語版はやらなくていい」のように、進め方の注文かもしれない言葉では、伝えるだけで数えない。
+    - 取り下げ、止めておく、一部を外す、のどれにも取れる言葉（「止めて」「やめて」「stop」だけ）：何も変えず、会話から決まらなければ、その3つを選択肢にして1度だけ聞き返すよう伝える。PM には、どのタスクのことかも聞くよう伝える。
+    - まだ無い物：頼みの新旧の番号（Directive Epoch）、優先の変更と分けることの見分け、FR-156 の実行の記録の状態。止めている間の PR や完了の操作は、残っている頼みの検査だけが止める。
 - FR-154: Source Precedence Gate must define conflict handling between explicit user directives, safety gates, Intake artifacts, Issue Monitor, autonomous monitor, and agent prose. Ambiguous contradictions fail closed as `needs-human`
 - FR-155: Action Bundles and Recovery Action Plans must carry Directive Leases bound to directive epoch, owner revision, gate decision id, phase slice, expiry, and required readback. Stale or expired leases cannot settle obligations.
 - FR-156: Execution Control Records must support `paused_by_user`, `cancelled_by_user`, `scope_update_required`, and `directive_conflict` states. PreToolUse, verification acceptance, completion, PR Ready, Deliver, merge, and autonomous monitor gates must respect them.
@@ -964,4 +968,5 @@ Edge Cases（原典）: lane file が破損／未知 lane id の場合は execut
 - v7 r2（2026-12-26、#8149）：受け入れ基準が途中で変わったことの検出と知らせを作り、FR-058〜FR-066 の節に今の形を書いた。頼みの取り下げ（FR-152・FR-153 の一部）も作り、今の形を書いた。
 - v8 r1（2026-12-26、#8149）：意味変更。廃止した自己改善の仕組みへ送る文と、返事の文を読む検査に、置き換えと廃止を明記した。文面は変えていない。
 - v9 r1（2026-12-26、#8149）：意味変更。`git push` の決まりを、送り先だけで決まる形に定めた（FR-122a・AC-122-1）。確認の失敗と、文だけで決まる拒否の関係を定めた（FR-122b・AC-122-2）。
+- v9 r2（2026-12-26、#8149）：FR-153 の今の形に、止めておく、範囲を変える、どれにも取れる言葉の扱いを書いた（FR-152 の残り）。
 - v10 r1（2026-12-26、#9153）：意味変更。変わった基準を担当へ渡した時刻と、担当が読んだ時刻を分けて出すこと、写しを新しくする時を、FR-058〜FR-066 の「今の形」に書いた。
