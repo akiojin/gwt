@@ -79,7 +79,13 @@ fn an_issue_launch_offers_the_tools_and_takes_a_free_place() {
     init_repo(&repo);
     let mut runtime = sample_runtime(
         temp.path(),
-        vec![sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[])],
+        vec![sample_project_tab(
+            "tab-1",
+            "Repo",
+            repo.clone(),
+            ProjectKind::Git,
+            &[],
+        )],
         Some("tab-1"),
     );
     let sessions = runtime.sessions_dir.clone();
@@ -91,19 +97,16 @@ fn an_issue_launch_offers_the_tools_and_takes_a_free_place() {
         .clone();
     // The fixture machine has Codex only.
     configure_owner_fixture_tools(&repo, &["codex"]);
-    gwt::try_mutate_issue_monitor_prefs(
-        &gwt::issue_monitor_prefs_path_for_repo_path(&repo),
-        |prefs| {
-            prefs.execution_environments = ["claude", "codex"]
-                .map(|tool| gwt::ProjectExecutionEnvironment {
-                    environment_id: tool.into(),
-                    tool: tool.into(),
-                    ..Default::default()
-                })
-                .into();
-            Ok(())
-        },
-    )
+    gwt::try_mutate_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(&repo), |prefs| {
+        prefs.execution_environments = ["claude", "codex"]
+            .map(|tool| gwt::ProjectExecutionEnvironment {
+                environment_id: tool.into(),
+                tool: tool.into(),
+                ..Default::default()
+            })
+            .into();
+        Ok(())
+    })
     .unwrap();
     let context = runtime.project_context("tab-1").unwrap();
     let view = |runtime: &AppRuntime| match runtime.launch_wizard_state_outbound(&context).event {
@@ -122,7 +125,9 @@ fn an_issue_launch_offers_the_tools_and_takes_a_free_place() {
     runtime
         .open_launch_wizard_for_branch("tab-1", &repo, "feature/demo", Some(42), None)
         .unwrap();
-    let plan = view(&runtime).issue_plan.expect("an Issue launch is planned");
+    let plan = view(&runtime)
+        .issue_plan
+        .expect("an Issue launch is planned");
     assert_eq!(plan.issue_number, 42);
     assert_eq!(plan.stage, None, "the start method is chosen first");
     assert_eq!(
@@ -218,7 +223,13 @@ fn an_environments_saved_options_reach_an_assigned_issue_launch_only() {
     init_repo(&repo);
     let mut runtime = sample_runtime(
         temp.path(),
-        vec![sample_project_tab("tab-1", "Repo", repo.clone(), ProjectKind::Git, &[])],
+        vec![sample_project_tab(
+            "tab-1",
+            "Repo",
+            repo.clone(),
+            ProjectKind::Git,
+            &[],
+        )],
         Some("tab-1"),
     );
     // Reading the roster registers the project's first agent.

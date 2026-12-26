@@ -149,9 +149,9 @@ mod tests {
             let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
             let root = home.path().join("repo");
             std::fs::create_dir_all(&root).unwrap();
-            let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
+            let path = crate::scheduler_prefs_path_for_repo_path(&root);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            let mut prefs = serde_json::to_value(crate::IssueMonitorPrefs::default()).unwrap();
+            let mut prefs = serde_json::to_value(crate::SchedulerPrefs::default()).unwrap();
             let member = |id: u8, name: &str, traits: serde_json::Value| {
                 serde_json::json!({
                     "agent_member_id": format!("00000000-0000-4000-8000-00000000000{id}"),

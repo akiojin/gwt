@@ -52,7 +52,7 @@ const BACKEND_RESPONSE_TIMEOUT: Duration = Duration::from_secs(15);
 const PANE_CLOSE_RESULT_DEADLINE: Duration = BACKEND_RESPONSE_TIMEOUT;
 const PM_MESSAGE_RESULT_DEADLINE: Duration = Duration::from_secs(7);
 const PM_MESSAGE_SEND_DEADLINE: Duration = Duration::from_secs(18);
-const ISSUE_MONITOR_SCAN_RESULT_DEADLINE: Duration = Duration::from_secs(5);
+const SCHEDULER_SCAN_RESULT_DEADLINE: Duration = Duration::from_secs(5);
 const PM_TARGET_REFUSAL: &str =
     "pm.message.send refused: target is not an authorized live agent pane";
 
@@ -98,7 +98,7 @@ impl From<PaneRequestError> for SpecOpsError {
 /// Monitor scan. The request intentionally carries no project path; the
 /// agent WebSocket principal is the sole scope authority.
 #[cfg_attr(unix, allow(dead_code))]
-pub(super) fn request_issue_monitor_scan_now(
+pub(super) fn request_scheduler_scan_now(
     project_root: &Path,
     launch_now: Option<u64>,
 ) -> Result<(), String> {
@@ -114,14 +114,14 @@ pub(super) fn request_issue_monitor_scan_now(
             "gui_command_unavailable".to_string()
         })?;
     let expected_project_scope = gwt_core::paths::project_scope_hash(project_root);
-    runtime.block_on(request_issue_monitor_scan_now_async(
+    runtime.block_on(request_scheduler_scan_now_async(
         &ws_url,
         expected_project_scope.as_str(),
         launch_now,
     ))
 }
 
-async fn request_issue_monitor_scan_now_async(
+async fn request_scheduler_scan_now_async(
     ws_url: &str,
     expected_project_scope: &str,
     launch_now: Option<u64>,
@@ -134,7 +134,7 @@ async fn request_issue_monitor_scan_now_async(
         .await
         .map(|(socket, _)| socket)
         .map_err(|error| {
-            let code = issue_monitor_scan_connect_error(&error);
+            let code = scheduler_scan_connect_error(&error);
             tracing::warn!(%error, code, "Issues GUI command connection failed");
             code.to_string()
         })?;
@@ -151,10 +151,10 @@ async fn request_issue_monitor_scan_now_async(
             tracing::warn!(%error, "Issues GUI scan request failed");
             "scan_delivery_unknown".to_string()
         })?;
-    tokio::time::timeout(ISSUE_MONITOR_SCAN_RESULT_DEADLINE, async {
+    tokio::time::timeout(SCHEDULER_SCAN_RESULT_DEADLINE, async {
         loop {
-            let value = next_issue_monitor_scan_json(&mut socket).await?;
-            let Some(reply) = parse_issue_monitor_scan_result(&value).map_err(|error| {
+            let value = next_scheduler_scan_json(&mut socket).await?;
+            let Some(reply) = parse_scheduler_scan_result(&value).map_err(|error| {
                 tracing::warn!(%error, "Issues GUI scan response was invalid");
                 "scan_delivery_unknown".to_string()
             })?
@@ -174,7 +174,7 @@ async fn request_issue_monitor_scan_now_async(
     .map_err(|_| "scan_delivery_unknown".to_string())?
 }
 
-fn issue_monitor_scan_connect_error(error: &WebSocketError) -> &'static str {
+fn scheduler_scan_connect_error(error: &WebSocketError) -> &'static str {
     match error {
         WebSocketError::Http(response) if matches!(response.status().as_u16(), 401 | 403 | 409) => {
             "gui_capability_rejected"
@@ -186,7 +186,7 @@ fn issue_monitor_scan_connect_error(error: &WebSocketError) -> &'static str {
     }
 }
 
-async fn next_issue_monitor_scan_json(socket: &mut PaneWebSocket) -> Result<Value, String> {
+async fn next_scheduler_scan_json(socket: &mut PaneWebSocket) -> Result<Value, String> {
     let message = socket
         .next()
         .await
@@ -346,8 +346,8 @@ fn read_pane_health(project_root: &Path, requested_id: Option<&str>) -> Result<S
         }
     }
     let snapshot = ProcessSnapshot::capture();
-    let directory_trust_windows: HashSet<_> = crate::load_issue_monitor_prefs(
-        &crate::issue_monitor::issue_monitor_prefs_path_for_repo_path(project_root),
+    let directory_trust_windows: HashSet<_> = crate::load_scheduler_prefs(
+        &crate::scheduler::scheduler_prefs_path_for_repo_path(project_root),
     )
     .ok()
     .into_iter()
@@ -1802,7 +1802,7 @@ struct PmMessageSendReply {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-struct IssueMonitorScanReply {
+struct SchedulerScanReply {
     accepted: bool,
     reason: Option<String>,
 }
@@ -1902,7 +1902,7 @@ fn parse_pm_message_send_result(
     Ok(Some(PmMessageSendReply { status, reason }))
 }
 
-fn parse_issue_monitor_scan_result(value: &Value) -> Result<Option<IssueMonitorScanReply>, String> {
+fn parse_scheduler_scan_result(value: &Value) -> Result<Option<SchedulerScanReply>, String> {
     if value.get("kind").and_then(Value::as_str) != Some("issue_monitor_scan_request_result") {
         return Ok(None);
     }
@@ -1914,7 +1914,7 @@ fn parse_issue_monitor_scan_result(value: &Value) -> Result<Option<IssueMonitorS
         .get("reason")
         .and_then(Value::as_str)
         .map(str::to_string);
-    Ok(Some(IssueMonitorScanReply { accepted, reason }))
+    Ok(Some(SchedulerScanReply { accepted, reason }))
 }
 
 /// The injected text must end with a submit key so the runtime actually
@@ -2629,13 +2629,13 @@ mod tests {
         runtime.save(&runtime_path).unwrap();
         workspace.windows[0].status = WindowState::Running;
         crate::persistence::save_workspace_state(&workspace_path, &workspace).unwrap();
-        let mut prefs = crate::IssueMonitorPrefs::default();
-        prefs.failed_issues.push(crate::IssueMonitorFailedIssue {
+        let mut prefs = crate::SchedulerPrefs::default();
+        prefs.failed_issues.push(crate::SchedulerFailedIssue {
             issue_number: 3834,
             window_id: Some("agent-health".into()),
             message: "Codex requires directory trust confirmation for the managed worktree".into(),
         });
-        let prefs_path = crate::issue_monitor::issue_monitor_prefs_path_for_repo_path(&project);
+        let prefs_path = crate::scheduler::scheduler_prefs_path_for_repo_path(&project);
         std::fs::create_dir_all(prefs_path.parent().unwrap()).unwrap();
         std::fs::write(&prefs_path, serde_json::to_vec(&prefs).unwrap()).unwrap();
         let result = run(&mut env);
@@ -2883,15 +2883,15 @@ mod tests {
     }
 
     #[test]
-    fn parse_issue_monitor_scan_result_distinguishes_acceptance_from_unavailable() {
+    fn parse_scheduler_scan_result_distinguishes_acceptance_from_unavailable() {
         let accepted = serde_json::json!({
             "kind": "issue_monitor_scan_request_result",
             "accepted": true,
             "reason": null,
         });
         assert_eq!(
-            parse_issue_monitor_scan_result(&accepted).unwrap(),
-            Some(IssueMonitorScanReply {
+            parse_scheduler_scan_result(&accepted).unwrap(),
+            Some(SchedulerScanReply {
                 accepted: true,
                 reason: None,
             })
@@ -2903,21 +2903,20 @@ mod tests {
             "reason": "monitor_disabled",
         });
         assert_eq!(
-            parse_issue_monitor_scan_result(&unavailable).unwrap(),
-            Some(IssueMonitorScanReply {
+            parse_scheduler_scan_result(&unavailable).unwrap(),
+            Some(SchedulerScanReply {
                 accepted: false,
                 reason: Some("monitor_disabled".to_string()),
             })
         );
         assert_eq!(
-            parse_issue_monitor_scan_result(&serde_json::json!({"kind": "workspace_state"}))
-                .unwrap(),
+            parse_scheduler_scan_result(&serde_json::json!({"kind": "workspace_state"})).unwrap(),
             None
         );
     }
 
     #[test]
-    fn issue_monitor_scan_connect_error_preserves_capability_and_authority_diagnostics() {
+    fn scheduler_scan_connect_error_preserves_capability_and_authority_diagnostics() {
         let http_error = |status| {
             WebSocketError::Http(Box::new(
                 tokio_tungstenite::tungstenite::http::Response::builder()
@@ -2927,19 +2926,19 @@ mod tests {
             ))
         };
         assert_eq!(
-            issue_monitor_scan_connect_error(&http_error(401)),
+            scheduler_scan_connect_error(&http_error(401)),
             "gui_capability_rejected"
         );
         assert_eq!(
-            issue_monitor_scan_connect_error(&http_error(409)),
+            scheduler_scan_connect_error(&http_error(409)),
             "gui_capability_rejected"
         );
         assert_eq!(
-            issue_monitor_scan_connect_error(&http_error(503)),
+            scheduler_scan_connect_error(&http_error(503)),
             "gui_execution_authority_unavailable"
         );
         assert_eq!(
-            issue_monitor_scan_connect_error(&WebSocketError::ConnectionClosed),
+            scheduler_scan_connect_error(&WebSocketError::ConnectionClosed),
             "gui_command_unavailable"
         );
     }
@@ -4338,7 +4337,7 @@ mod tests {
     }
 
     #[test]
-    fn issue_monitor_scan_client_sends_pathless_request_and_honors_ack() {
+    fn scheduler_scan_client_sends_pathless_request_and_honors_ack() {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -4391,11 +4390,11 @@ mod tests {
             let ws_url = format!("ws://{address}/internal/pane-ws");
 
             assert_eq!(
-                request_issue_monitor_scan_now_async(&ws_url, "scope-123", None).await,
+                request_scheduler_scan_now_async(&ws_url, "scope-123", None).await,
                 Ok(())
             );
             assert_eq!(
-                request_issue_monitor_scan_now_async(&ws_url, "scope-123", None).await,
+                request_scheduler_scan_now_async(&ws_url, "scope-123", None).await,
                 Err("scan_already_in_flight".to_string())
             );
             server.await.expect("scan client mock task");
@@ -4403,7 +4402,7 @@ mod tests {
     }
 
     #[test]
-    fn issue_monitor_scan_client_marks_post_send_response_loss_as_unknown() {
+    fn scheduler_scan_client_marks_post_send_response_loss_as_unknown() {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -4444,11 +4443,11 @@ mod tests {
             let ws_url = format!("ws://{address}/internal/pane-ws");
 
             assert_eq!(
-                request_issue_monitor_scan_now_async(&ws_url, "scope-123", None).await,
+                request_scheduler_scan_now_async(&ws_url, "scope-123", None).await,
                 Err("scan_delivery_unknown".to_string())
             );
             assert_eq!(
-                request_issue_monitor_scan_now_async(&ws_url, "scope-123", None).await,
+                request_scheduler_scan_now_async(&ws_url, "scope-123", None).await,
                 Err("gui_capability_rejected".to_string())
             );
             server.await.expect("scan client mock task");

@@ -1277,9 +1277,9 @@ fn status() -> Result<LeaseStatusSnapshot, SpecOpsError> {
 
 /// Observe the same pool and legacy holders as `verify.lease.status`, without
 /// entering admission. An unreadable pool remains unknown rather than empty.
-pub fn capacity_snapshot() -> Option<crate::issue_monitor::VerificationCapacity> {
+pub fn capacity_snapshot() -> Option<crate::scheduler::VerificationCapacity> {
     let snapshot = status().ok()?;
-    Some(crate::issue_monitor::VerificationCapacity {
+    Some(crate::scheduler::VerificationCapacity {
         capacity: snapshot.capacity?,
         running: snapshot.running,
         available: snapshot.available,

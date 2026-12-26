@@ -338,10 +338,9 @@ fn project_manager_choice(
     running: Option<&ProjectManagerRuns>,
 ) -> Option<(ProjectManagerPlace, Vec<ProjectManagerPlace>)> {
     let store = crate::execution_environments::load().ok()?;
-    let prefs = crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(
-        project_root,
-    ))
-    .unwrap_or_default();
+    let prefs =
+        crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(project_root))
+            .unwrap_or_default();
     let store = store.used_by(&prefs);
     let mut places = project_manager_places(&store, saved, &prefs.provider_quota_holds);
     loop {
@@ -523,9 +522,9 @@ impl PmSettings {
     /// The saved PM profile and its CAS revision remain project-specific.
     pub fn launch_profile_with_agent_defaults(&self, project_root: &Path) -> PmLaunchProfile {
         let mut profile = self.launch_profile_or_default().normalized();
-        if let Ok(prefs) = crate::load_issue_monitor_prefs(
-            &crate::issue_monitor_prefs_path_for_repo_path(project_root),
-        ) {
+        if let Ok(prefs) =
+            crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(project_root))
+        {
             if let Some(defaults) = prefs.launch_profile_pool().into_iter().find(|candidate| {
                 gwt_agent::resolve_agent_id(&candidate.agent_id)
                     == gwt_agent::resolve_agent_id(&profile.agent_id)
@@ -559,7 +558,7 @@ impl PmSettings {
 
 impl PmLaunchProfile {
     /// Apply configured agent defaults without replacing explicit PM choices.
-    pub fn with_agent_defaults(mut self, defaults: &crate::IssueMonitorLaunchProfile) -> Self {
+    pub fn with_agent_defaults(mut self, defaults: &crate::SchedulerLaunchProfile) -> Self {
         if gwt_agent::resolve_agent_id(&self.agent_id)
             != gwt_agent::resolve_agent_id(&defaults.agent_id)
         {
@@ -594,11 +593,11 @@ impl PmLaunchProfile {
             // Session records it.
             RankedModel::ToolChooses | RankedModel::Unavailable { .. } => None,
         };
-        let mut candidate = crate::IssueMonitorLaunchProfile {
+        let mut candidate = crate::SchedulerLaunchProfile {
             model: self.model.clone(),
             codex_speed: self.codex_speed.unwrap_or_default(),
             fast_mode: self.fast_mode.unwrap_or(false),
-            ..crate::IssueMonitorLaunchProfile::for_tool(tool)
+            ..crate::SchedulerLaunchProfile::for_tool(tool)
         };
         crate::launch_wizard::apply_reasoning(
             &mut candidate,
@@ -1518,7 +1517,7 @@ pub fn acknowledge_grok_pm_delivery_prompt(
 /// `app_runtime::launch` — so its presence is coextensive with "this pane is
 /// the resident PM, and therefore owns no Execution Control Record". Issue
 /// #4442 reads it as that marker, exactly as
-/// [`crate::issue_monitor_review::GWT_REVIEW_DISPATCH_ENV`] marks a review
+/// [`crate::scheduler_review::GWT_REVIEW_DISPATCH_ENV`] marks a review
 /// dispatch window, which is why no launch-path change was needed there.
 pub const GWT_PM_SCRATCH_DIR_ENV: &str = "GWT_PM_SCRATCH_DIR";
 
@@ -7635,7 +7634,7 @@ mod tests {
 
     #[test]
     fn pm_profile_inherits_same_agent_defaults_but_preserves_explicit_off() {
-        let defaults: crate::IssueMonitorLaunchProfile = serde_json::from_value(serde_json::json!({
+        let defaults: crate::SchedulerLaunchProfile = serde_json::from_value(serde_json::json!({
             "agent_id": "codex", "model": "gpt-6-astra", "reasoning": "high", "codex_speed": "ultrafast"
         })).unwrap();
         let profile = PmLaunchProfile {
@@ -9854,13 +9853,13 @@ mod tests {
     }
 
     #[test]
-    fn pm_registration_never_touches_issue_monitor_slot_accounting() {
+    fn pm_registration_never_touches_scheduler_slot_accounting() {
         // SPEC-3431 T-060 (FR-014): registering a PM must leave the Issue
         // Monitor's implementation-slot ledger untouched. The stores are
         // structurally separate files; this test pins that separation so a
         // future coupling has to break it consciously.
         let (_dir, path) = temp_prefs_path();
-        let monitor = crate::IssueMonitorState::new(crate::IssueMonitorConfig::default());
+        let monitor = crate::SchedulerState::new(crate::SchedulerConfig::default());
         let before = monitor.active_count();
 
         try_register_pm(&path, registration("session-a"), |_| true).expect("register");

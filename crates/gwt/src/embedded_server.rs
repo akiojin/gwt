@@ -2270,7 +2270,7 @@ mod tests {
                     client_id,
                     grant,
                     request:
-                        AgentFrontendRequest::IssueMonitorScanNow {
+                        AgentFrontendRequest::SchedulerScanNow {
                             expected_project_scope: routed_scope,
                             launch_now: None,
                         },
@@ -2285,7 +2285,7 @@ mod tests {
 
             clients.dispatch(vec![OutboundEvent::reply(
                 client_id,
-                BackendEvent::IssueMonitorScanRequestResult {
+                BackendEvent::SchedulerScanRequestResult {
                     accepted: true,
                     reason: None,
                 },

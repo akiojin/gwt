@@ -106,7 +106,7 @@ function failureShown({ body, opened }) {
 test("AC-23: the switch, the search and the filters stand above the tasks and nothing else does", async (t) => {
   const { body, surface } = await makeFixture();
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));
-  surface.applyIssueMonitorStatus(STATUS);
+  surface.applySchedulerStatus(STATUS);
   const screen = body.querySelector(".tasks-screen");
   assert.ok(screen.children[0].matches(".task-run") && screen.children[1].matches(".task-bar"));
   for (const gone of [
@@ -121,7 +121,7 @@ test("AC-23: labelled settings holds the settings copy and the held fallback in 
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));
   const gear = body.querySelector('[data-action="monitor-settings"]');
 
-  surface.applyIssueMonitorStatus({
+  surface.applySchedulerStatus({
     ...STATUS,
     effective_launch_profile: {
       agent_id: "claude",
@@ -132,7 +132,7 @@ test("AC-23: labelled settings holds the settings copy and the held fallback in 
   assert.match(gear.title, /^Agent settings Saved: codex \/ gpt-5 \/ high/);
   assert.match(gear.title, /Launching with claude \/ opus \/ high \(codex held until 2026-09-21T08:41:00Z\)/);
 
-  surface.applyIssueMonitorStatus(STATUS);
+  surface.applySchedulerStatus(STATUS);
   assert.equal(gear.title, "Agent settings Saved: codex / gpt-5 / high");
 });
 
@@ -163,7 +163,7 @@ test("Issue #5321: only a current failure is offered; waiting and stopped histor
     [{ state: "active", last_error: "old issue failure" }, ""],
     [{ state: "error", last_error: "scan failed" }, monitorDiagnostic({ message: "scan failed" }).key],
   ]) {
-    surface.applyIssueMonitorStatus({ ...STATUS, agent_blackout: null, last_error: null, quota_hold: null, ...status });
+    surface.applySchedulerStatus({ ...STATUS, agent_blackout: null, last_error: null, quota_hold: null, ...status });
     assert.equal(failureShown(page), key);
   }
   assert.ok(reported.some(item => item.details === "old error"), "history remains in notifications");
@@ -242,7 +242,7 @@ test("AC-24: a monitor error offers its center item without adding a row", async
   const root = body.querySelector(".tasks-screen");
   const childCount = root.childElementCount;
 
-  surface.applyIssueMonitorStatus({
+  surface.applySchedulerStatus({
     ...STATUS,
     state: "error",
     last_error: "issue #3785: scan failed\nstack line",
@@ -263,7 +263,7 @@ test("AC-24: a fleet outage is announced through the button and the center, not 
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));
   const outage = "No implementation agent has been running for 1800s while 9 issue(s) were runnable";
 
-  surface.applyIssueMonitorStatus({ ...STATUS, agent_blackout: outage });
+  surface.applySchedulerStatus({ ...STATUS, agent_blackout: outage });
   assert.equal(failureShown(page), "issue-monitor:agent_blackout");
   assert.deepEqual(reported.at(-1), {
     key: "issue-monitor:agent_blackout",
@@ -272,7 +272,7 @@ test("AC-24: a fleet outage is announced through the button and the center, not 
     details: outage,
   });
 
-  surface.applyIssueMonitorStatus(STATUS);
+  surface.applySchedulerStatus(STATUS);
   assert.equal(failureShown(page), "");
   assert.ok(resolved.includes("issue-monitor:agent_blackout"));
 });
@@ -624,7 +624,7 @@ test("queue detail provenance follows authoritative terminal queue", async (t) =
   state.selectedNumber = 11;
   state.previewHidden = false;
   state.detail = { number: 11, title: "Issue 11", labels: [], sections: [] };
-  surface.applyIssueMonitorStatus({ ...STATUS, terminal_queue: [{ number: 11, queued_by: "auto-refill" }] });
+  surface.applySchedulerStatus({ ...STATUS, terminal_queue: [{ number: 11, queued_by: "auto-refill" }] });
   surface.renderKnowledgeBridge("win-1");
   assert.equal(body.querySelector(".issue-detail-provenance")?.textContent, "Queued by: Earlier version");
 });
@@ -653,7 +653,7 @@ test("T-7a: current Issue controls explain themselves on focus and hover without
   state.selectedNumber = 11;
   state.previewHidden = false;
   state.detail = { number: 11, title: "Issue 11", labels: [], sections: [] };
-  surface.applyIssueMonitorStatus(STATUS);
+  surface.applySchedulerStatus(STATUS);
   surface.renderKnowledgeBridge("win-1");
   const root = body.querySelector(".issue-bridge-root");
   const event = (target, type, extra = {}) => {
@@ -681,7 +681,7 @@ test("T-7a: current Issue controls explain themselves on focus and hover without
   assert.equal(popup.hidden, false, "scrolling the anchor into view keeps its explanation readable");
   event(heading, "mouseout", { relatedTarget: popup });
   assert.equal(popup.hidden, false, "the explanation stays visible while reading it");
-  surface.applyIssueMonitorStatus(STATUS);
+  surface.applySchedulerStatus(STATUS);
   assert.equal(popup.hidden, false, "a monitor redraw keeps a hovered explanation readable");
   surface.renderKnowledgeBridge("win-1");
   heading = state11();
@@ -692,7 +692,7 @@ test("T-7a: current Issue controls explain themselves on focus and hover without
   assert.equal(popup.style.top, "129px");
   event(popup, "mouseenter");
   at(168);
-  surface.applyIssueMonitorStatus({ ...STATUS, queue_len: 9 });
+  surface.applySchedulerStatus({ ...STATUS, queue_len: 9 });
   assert.equal(popup.style.top, "129px", "an explanation stays under the pointer that reads it");
   event(popup, "mouseleave");
   event(heading, "mouseover");
@@ -799,7 +799,7 @@ test("T-7b.2a: a task's page shows only reported minimums and agent failures wit
   const { body, surface, state } = await makeFixture();
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));
   state.entries = [entry(11, "queued"), entry(12, "queued"), entry(13, "queued")];
-  surface.applyIssueMonitorStatus({ ...STATUS, tier_facts: [
+  surface.applySchedulerStatus({ ...STATUS, tier_facts: [
     { issue_number: 11, recorded_launch_tier: 0, history_floor: 2, minimum_tier_override: 0,
       agent_failures: 2, next_minimum_tier: 2 },
     { issue_number: 12, history_floor: 2, minimum_tier_override: 1, agent_failures: 9, next_minimum_tier: 2 },
@@ -816,7 +816,7 @@ test("T-7b.2a: a task's page shows only reported minimums and agent failures wit
   assert.match(failures.getAttribute("aria-description"), /Failures do not increase reasoning effort/);
   assert.equal(chips(12).length, 0, "override and counters alone do not prove launch-attempt history");
   assert.deepEqual(chips(13).map(node => node.textContent), ["1 agent failure"], "no invented next tier or Fixed from history floor");
-  surface.applyIssueMonitorStatus({ ...STATUS });
+  surface.applySchedulerStatus({ ...STATUS });
   assert.ok(!body.querySelector(".issue-detail-tier"), "omitted facts clear stale chips");
 });
 
@@ -832,7 +832,7 @@ test("Issue #4499: next tier and per-Issue raise use confirmed selection and CAS
   ] };
   const facts = { issue_number: 11, tier_count: 3, next_minimum_tier: 0,
     next_launch: { tier: 1, agent_id: "claude", model: "sonnet", reasoning: "medium" } };
-  const report = value => surface.applyIssueMonitorStatus({ ...STATUS, tier_config_token: "observed-config", tier_facts: [value] });
+  const report = value => surface.applySchedulerStatus({ ...STATUS, tier_config_token: "observed-config", tier_facts: [value] });
   report(facts);
   const preview = () => body.querySelector(".issue-detail-tier");
   assert.match(preview()?.textContent || "", /claude.*sonnet.*medium/);
@@ -870,7 +870,7 @@ test("Issue #4499: running profile is separate from next-tier overrides in both 
   t.after(() => { surface.clearKnowledgeBridgeState("win-1"); windowCatalogModel.dispose(); agentActivityModel.dispose(); });
   state.entries = [entry(11, "launched")]; state.selectedNumber = 11; state.previewHidden = false;
   state.detail = { number: 11, title: "Issue 11", labels: [], sections: [] };
-  surface.applyIssueMonitorStatus({ ...STATUS, tier_config_token: "config", tier_facts: [{ issue_number: 11, tier_count: 3,
+  surface.applySchedulerStatus({ ...STATUS, tier_config_token: "config", tier_facts: [{ issue_number: 11, tier_count: 3,
     next_launch: { tier: 1, agent_id: "claude", model: "sonnet", reasoning: "medium" },
     confirmed_launch: { tier: 0, window_id: agent.id, delivery_id: "delivery-11",
       profile: { agent_id: "codex", model: "gpt-6-luna", reasoning: "low" } },
@@ -899,32 +899,32 @@ test("Issues list bursts render once while controls and notifications stay synch
   state.entries = [entry(11, "queued")];
   surface.renderKnowledgeBridge("win-1");
   const row = body.querySelector(".knowledge-row");
-  const before = surface.issueMonitorModel.read();
+  const before = surface.schedulerModel.read();
   renders = 0;
   for (let i = 0; i < 50; i++) {
-    surface.applyIssueMonitorStatus({ ...STATUS, enabled: false, queue_len: i,
+    surface.applySchedulerStatus({ ...STATUS, enabled: false, queue_len: i,
       last_error: i === 0 ? "Transient error" : "", tier_facts: [{ issue_number: 11,
         recorded_launch_tier: 0, minimum_tier_override: i,
       }],
     });
-    surface.applyIssueMonitorInbox([{ issue: { number: 11 }, state: i % 2 ? "launched" : "queued" }]);
+    surface.applySchedulerInbox([{ issue: { number: 11 }, state: i % 2 ? "launched" : "queued" }]);
   }
-  assert.equal(surface.issueMonitorModel.read().status.queue_len, 49);
-  assert.equal(surface.issueMonitorModel.read().inboxByIssue[11].state, "launched");
+  assert.equal(surface.schedulerModel.read().status.queue_len, 49);
+  assert.equal(surface.schedulerModel.read().inboxByIssue[11].state, "launched");
   assert.equal(before.status.queue_len, 0, "previous snapshots remain immutable");
   assert.ok(reported.some(error => error.details === "Transient error"), "transient errors are not coalesced away");
   assert.ok(resolved.includes(monitorDiagnostic({ message: "Transient error" }).key), "error recovery stays synchronous");
-  assert.equal(surface.issueMonitorModel.read().counts.queue, 49, "the shared counts stay current");
+  assert.equal(surface.schedulerModel.read().counts.queue, 49, "the shared counts stay current");
   assert.equal(renders, 0, "Issues receipts wait for the shared frame before rendering the list");
   assert.equal(body.querySelector(".knowledge-row"), row);
   assert.equal(frames.size, 1);
   for (const run of [...frames]) { frames.delete(run); run(); }
   assert.equal(renders, 1, "status and inbox use the same latest render");
   assert.ok(body.querySelector('[data-group="backlog"][data-issue-number="11"]'));
-  surface.applyIssueMonitorStatus({ ...STATUS, queue_len: 50 });
+  surface.applySchedulerStatus({ ...STATUS, queue_len: 50 });
   body.querySelector(".knowledge-row-select").click();
   assert.equal(state.selectedNumber, 11, "selection stays synchronous with a pending frame");
-  surface.applyIssueMonitorQueueResult({ operation: "move", issue_numbers: [11] });
+  surface.applySchedulerQueueResult({ operation: "move", issue_numbers: [11] });
   assert.match(body.textContent, /queue order updated/, "queue replies do not wait for a frame");
   surface.clearKnowledgeBridgeState("win-1");
   assert.equal(frames.size, 0, "closing cancels the pending view");
@@ -947,7 +947,7 @@ test("Issue catalog bursts render the latest snapshot once and cancel on close",
   } });
   t.after(() => { surface.clearKnowledgeBridgeState("win-1"); model.dispose(); });
   state.entries = [entry(11, "launched")];
-  surface.applyIssueMonitorStatus({ ...STATUS, tier_facts: [{ issue_number: 11,
+  surface.applySchedulerStatus({ ...STATUS, tier_facts: [{ issue_number: 11,
     confirmed_launch: { tier: 0, window_id: "agent-11", delivery_id: "delivery-11" },
   }] });
   const previous = model.read();
@@ -985,7 +985,7 @@ test("T-7b.2b.2: Running tier follows exact confirmation and raw catalog runtime
   state.entries = [entry(11, "launched")];
   selectDetail(state, 11);
   const facts = { issue_number: 11, confirmed_launch: { tier: 0, window_id: agent.id, delivery_id: "delivery-11" } };
-  const report = value => surface.applyIssueMonitorStatus({ ...STATUS, tier_facts: [value] });
+  const report = value => surface.applySchedulerStatus({ ...STATUS, tier_facts: [value] });
   const running = () => body.querySelector(".issue-detail-tier")?.textContent.match(/Running tier \d/)?.[0] ?? null;
   report(facts);
   assert.equal(running(), "Running tier 0", "confirmation itself proves a launch, without recorded history");
@@ -1017,7 +1017,7 @@ test("T-7b.2b.2: Running tier follows exact confirmation and raw catalog runtime
     appState: { tabs: [{ workspace: { windows: [] } }] },
   } }));
   assert.equal(running(), null, "removed windows cannot remain Running");
-  surface.applyIssueMonitorStatus(STATUS);
+  surface.applySchedulerStatus(STATUS);
   assert.equal(running(), null);
   surface.clearKnowledgeBridgeState("win-1");
   windowCatalogModel.update(model => ({ catalog: { ...model.catalog, runtimeStates: {} } }));

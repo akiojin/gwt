@@ -1,5 +1,5 @@
 use super::*;
-use gwt::issue_monitor::{TaskStopActor, TaskStopState};
+use gwt::scheduler::{TaskStopActor, TaskStopState};
 
 /// SPEC issue-monitor-autonomous-mode FR-175, AC-184: the agents a person
 /// started end with their task, and the task says who stopped it and why.
@@ -83,9 +83,9 @@ fn stopping_a_task_ends_the_agents_a_person_started_on_it() {
     let (error, status) = stop(42, "now");
     assert_eq!(error, None);
     assert_eq!(status, Some(WindowProcessStatus::Stopped));
-    let path = gwt::issue_monitor_prefs_path_for_repo_path(&repo);
-    let prefs = gwt::load_issue_monitor_prefs(&path).unwrap();
-    let monitor = gwt::IssueMonitorState::with_prefs(Default::default(), prefs);
+    let path = gwt::scheduler_prefs_path_for_repo_path(&repo);
+    let prefs = gwt::load_scheduler_prefs(&path).unwrap();
+    let monitor = gwt::SchedulerState::with_prefs(Default::default(), prefs);
     let [record] = monitor.task_stop_views().try_into().unwrap();
     assert_eq!(
         (record.issue_number, record.state),

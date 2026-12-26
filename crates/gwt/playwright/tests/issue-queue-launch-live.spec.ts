@@ -530,7 +530,7 @@ test.describe("Issue queue real backend launch", () => {
         const source = await readFile(provider, "utf8");
         const lineHandler = "readline.createInterface({input:process.stdin}).on('line', line => {";
         if (macOsSwitch) {
-          env.RUST_LOG = "info,gwt::issue_monitor::switch_checkpoint::macos=debug";
+          env.RUST_LOG = "info,gwt::scheduler::switch_checkpoint::macos=debug";
           // The real TUI reads raw input. Darwin's canonical PTY buffer drops the full checkpoint prompt.
           await writeFile(provider, source.replace(lineHandler, "process.stdin.setRawMode(true);\n" + lineHandler));
           return;

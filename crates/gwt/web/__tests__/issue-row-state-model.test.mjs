@@ -154,7 +154,7 @@ test("AC34 Running holds local agents once and separates recorded and foreign wo
   t.after(() => fixture.surface.clearKnowledgeBridgeState("win-1"));
   applyEntries(fixture.surface, fixture.load, [4777, 5016, 3431].map(number => knowledgeEntry(number))
     .concat(knowledgeEntry(99, { related_work_refs: [{ id: "old" }] }), knowledgeEntry(100)));
-  fixture.surface.applyIssueMonitorInbox([{ issue: { number: 100 }, state: "blocked_by_claim", blocked_by_owner: "other-host" }]);
+  fixture.surface.applySchedulerInbox([{ issue: { number: 100 }, state: "blocked_by_claim", blocked_by_owner: "other-host" }]);
   assert.equal(fixture.body.querySelector('[data-count="running"]').textContent, "3");
   assert.equal(fixture.body.querySelectorAll('.knowledge-row[data-group="active"]').length, 3);
   assert.match(fixture.body.querySelector('[data-issue-number="99"]').textContent, /Recorded work/);
@@ -203,16 +203,16 @@ test("Issue #6141 the Running count follows the displayed cards and errors expla
   const runtimeStates = {};
   const fixture = await makeFixture({ workspaceWindows: [agentWindow("live", 6141)], runtimeStates });
   t.after(() => fixture.surface.clearKnowledgeBridgeState("win-1"));
-  fixture.surface.applyIssueMonitorStatus({ active_count: 7, max_active_agents: 8 });
+  fixture.surface.applySchedulerStatus({ active_count: 7, max_active_agents: 8 });
   applyEntries(fixture.surface, fixture.load, [knowledgeEntry(6141, { state: "closed" })]);
   assert.equal(fixture.body.querySelector('[data-count="running"]').textContent, "1");
   runtimeStates.live = "error";
   fixture.setLiveAgents([]);
-  fixture.surface.applyIssueMonitorInbox([{ issue: { number: 6141, state: "closed" },
+  fixture.surface.applySchedulerInbox([{ issue: { number: 6141, state: "closed" },
     state: "agent_failed", error_message: "Agent exited with code 42" }]);
   fixture.surface.renderAllKnowledgeBridgeWindows();
   assert.equal(fixture.body.querySelector(".knowledge-row"), null, "a closed issue leaves the list with its last agent");
-  fixture.surface.applyIssueMonitorInbox([{ issue: { number: 6141, state: "open" },
+  fixture.surface.applySchedulerInbox([{ issue: { number: 6141, state: "open" },
     state: "agent_failed", error_message: "Agent exited with code 42" }]);
   fixture.surface.renderAllKnowledgeBridgeWindows();
   assert.match(fixture.body.querySelector('.knowledge-row [data-key="reason"]').textContent, /Agent exited with code 42/);

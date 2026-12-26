@@ -33,17 +33,13 @@ impl AppRuntime {
         let Some(state) = self.project_state(context) else {
             return Vec::new();
         };
-        let items: Option<Vec<_>> = state
-            .issue_monitor_inbox_cache
-            .borrow()
-            .as_ref()
-            .map(|all| {
-                all.iter()
-                    .filter(|item| issue_number.is_none_or(|number| item.issue.number == number))
-                    .filter(|item| gwt::merged_checks::awaits_checks(item))
-                    .cloned()
-                    .collect()
-            });
+        let items: Option<Vec<_>> = state.scheduler_inbox_cache.borrow().as_ref().map(|all| {
+            all.iter()
+                .filter(|item| issue_number.is_none_or(|number| item.issue.number == number))
+                .filter(|item| gwt::merged_checks::awaits_checks(item))
+                .cloned()
+                .collect()
+        });
         // Nothing read yet is not nothing to check.
         let Some(items) = items else {
             return vec![reply(Err("the tasks are not known yet".into()))];
@@ -77,7 +73,7 @@ impl AppRuntime {
         note: &str,
     ) -> Result<String, String> {
         let state = self.project_state(context);
-        let inbox = state.map(|state| state.issue_monitor_inbox_cache.borrow());
+        let inbox = state.map(|state| state.scheduler_inbox_cache.borrow());
         let items = inbox.as_ref().and_then(|inbox| inbox.as_deref());
         gwt::merged_checks::report(
             items.unwrap_or_default(),

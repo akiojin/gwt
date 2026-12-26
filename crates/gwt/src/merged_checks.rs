@@ -9,9 +9,9 @@ use std::{io, path::Path};
 use serde::Serialize;
 
 use crate::{
-    issue_monitor::{IssueMonitorInboxItem, IssueMonitorIssueState, MonitorInboxState},
-    issue_monitor_gate::{classify_acceptance_criteria, criterion_checker, CriterionChecker},
-    issue_monitor_settlement::{load_certification, outstanding_criteria},
+    scheduler::{MonitorInboxState, SchedulerInboxItem, SchedulerIssueState},
+    scheduler_gate::{classify_acceptance_criteria, criterion_checker, CriterionChecker},
+    scheduler_settlement::{load_certification, outstanding_criteria},
 };
 
 /// One delivered task that is held open until its checks are done.
@@ -40,8 +40,8 @@ pub struct MergedCheckView {
 }
 
 /// Whether this row is delivered and only waits to be checked.
-pub fn awaits_checks(item: &IssueMonitorInboxItem) -> bool {
-    item.issue.state == IssueMonitorIssueState::Open
+pub fn awaits_checks(item: &SchedulerInboxItem) -> bool {
+    item.issue.state == SchedulerIssueState::Open
         && matches!(
             item.state,
             MonitorInboxState::AwaitingMeasurement | MonitorInboxState::AwaitingVerification
@@ -52,15 +52,14 @@ pub fn awaits_checks(item: &IssueMonitorInboxItem) -> bool {
 /// they are certified: they say what was built, not what is left to look at.
 pub fn merged_checks(
     project_root: &Path,
-    items: &[IssueMonitorInboxItem],
+    items: &[SchedulerInboxItem],
 ) -> io::Result<Vec<MergedTaskView>> {
     let waiting: Vec<_> = items.iter().filter(|item| awaits_checks(item)).collect();
     if waiting.is_empty() {
         return Ok(Vec::new());
     }
-    let prefs = crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(
-        project_root,
-    ))?;
+    let prefs =
+        crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(project_root))?;
     waiting
         .into_iter()
         .map(|item| {
@@ -132,7 +131,7 @@ pub fn merged_checks(
 }
 
 fn words(text: &str) -> String {
-    crate::issue_monitor_gate::criterion_words(text)
+    crate::scheduler_gate::criterion_words(text)
 }
 
 /// The longest note a report carries to the Project Manager.
@@ -145,7 +144,7 @@ const MAX_NOTE_BYTES: usize = 16 * 1024;
 /// The criterion is named, never quoted: the message goes out as the user's
 /// own words, and an Issue can be written by anyone.
 pub fn report(
-    items: &[IssueMonitorInboxItem],
+    items: &[SchedulerInboxItem],
     issue_number: u64,
     criterion_id: &str,
     text: &str,
@@ -181,11 +180,9 @@ pub fn report(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::issue_monitor_settlement::{
-        save_certification, CertifiedCriterion, IssueCertification,
-    };
+    use crate::scheduler_settlement::{save_certification, CertifiedCriterion, IssueCertification};
 
-    fn item(number: u64, state: MonitorInboxState, body: &str) -> IssueMonitorInboxItem {
+    fn item(number: u64, state: MonitorInboxState, body: &str) -> SchedulerInboxItem {
         serde_json::from_value(serde_json::json!({
             "issue": {"number": number, "title": format!("Task {number}"), "labels": [],
                 "state": "open", "body": body},
@@ -214,24 +211,22 @@ mod tests {
                 unmet: vec!["AC-2".into()],
             },
             settled_at: "2026-12-26T00:00:00Z".into(),
-            verification_declaration: Some(
-                crate::issue_monitor::IssueMonitorVerificationDeclaration {
-                    criteria: vec![crate::issue_monitor::IssueMonitorVerificationCriterion {
-                        id: "AC-3".into(),
-                        text: "[host-verification] opens on Windows".into(),
-                        verifier: "the Windows machine".into(),
-                    }],
-                    declared_at: "2026-12-26T00:00:00Z".into(),
-                },
-            ),
+            verification_declaration: Some(crate::scheduler::SchedulerVerificationDeclaration {
+                criteria: vec![crate::scheduler::SchedulerVerificationCriterion {
+                    id: "AC-3".into(),
+                    text: "[host-verification] opens on Windows".into(),
+                    verifier: "the Windows machine".into(),
+                }],
+                declared_at: "2026-12-26T00:00:00Z".into(),
+            }),
         }]
         .into();
-        let prefs = crate::IssueMonitorPrefs {
+        let prefs = crate::SchedulerPrefs {
             merged_issue_settlements,
             ..Default::default()
         };
-        crate::save_issue_monitor_prefs(
-            &crate::issue_monitor_prefs_path_for_repo_path(repo.path()),
+        crate::save_scheduler_prefs(
+            &crate::scheduler_prefs_path_for_repo_path(repo.path()),
             &prefs,
         )
         .unwrap();
@@ -241,7 +236,7 @@ mod tests {
             met,
             evidence: evidence.into(),
             owner_approval: None,
-            delivery: Some(crate::issue_monitor_settlement::ProvenDelivery {
+            delivery: Some(crate::scheduler_settlement::ProvenDelivery {
                 pr_number: 31,
                 reviewed_sha: "aaa".into(),
             }),

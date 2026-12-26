@@ -292,7 +292,7 @@ fn embedded_web_terminal_copy_shortcut_module_is_registered() {
 }
 
 #[test]
-fn embedded_web_issue_monitor_is_integrated_into_the_issue_surface() {
+fn embedded_web_scheduler_is_integrated_into_the_issue_surface() {
     let paths: Vec<&str> = root_js_module_assets()
         .iter()
         .map(|asset| asset.path)
@@ -304,7 +304,7 @@ fn embedded_web_issue_monitor_is_integrated_into_the_issue_surface() {
 
     let html = app_js();
     assert!(
-        !html.contains("createIssueMonitorSurface"),
+        !html.contains("createSchedulerSurface"),
         "app.js must not import or instantiate the retired monitor presenter"
     );
     assert!(
@@ -321,13 +321,13 @@ fn embedded_web_issue_monitor_is_integrated_into_the_issue_surface() {
     );
     let surface_js = root_js_module_source("/knowledge-kanban-surface.js");
     assert!(
-        surface_js.contains("applyIssueMonitorStatus")
-            && surface_js.contains("scheduleIssueMonitorProjectionRefresh")
+        surface_js.contains("applySchedulerStatus")
+            && surface_js.contains("scheduleSchedulerProjectionRefresh")
             && surface_js.contains("monitorStateView"),
         "the canonical Issue surface must own monitor status, invalidation, and row rendering"
     );
     assert!(
-        html.contains("applyKnowledgeIssueMonitorStatus(event.status || {})"),
+        html.contains("applyKnowledgeSchedulerStatus(event.status || {})"),
         "status events must update the canonical Issue surface"
     );
     assert!(
@@ -1574,7 +1574,7 @@ fn embedded_web_window_role_badges_identify_every_window_surface() {
             "expected presetRoleLabel to cover {label}",
         );
     }
-    // SPEC-3671 FR-014 / 受け入れシナリオ 9: `issue` / `issue_monitor` / `spec`
+    // SPEC-3671 FR-014 / 受け入れシナリオ 9: `issue` / `scheduler` / `spec`
     // used to collapse into a single "Issue" badge, so an open window could not
     // say which face it was. Each face now carries its own label.
     assert!(

@@ -304,8 +304,8 @@ fn keeps_the_worktree_a_launch_is_being_prepared_in() {
             profile_config_path: gwt_core::paths::gwt_config_path(),
             agent_capability_issuer: None,
             prepared_manual_launch_claim: None,
-            issue_monitor_trust_candidate: None,
-            issue_monitor_launch: false,
+            scheduler_trust_candidate: None,
+            scheduler_launch: false,
             pm_restore_prior: None,
         },
         move |event| {
