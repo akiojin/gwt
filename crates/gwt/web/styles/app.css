@@ -4663,7 +4663,7 @@ summary.profile-group-title:focus-visible {
     line-height: 44px;
   }
 
-  .modal-shell :is(.icon-button, .text-button) {
+  .modal-shell :is(.icon-button, .text-button, .wizard-button) {
     min-width: 44px;
   }
 }
@@ -5660,9 +5660,10 @@ summary.profile-group-title:focus-visible {
   padding: 0 var(--space-2);
   font-size: var(--type-xs);
 }
+/* A screen that asks for 44px targets on a phone always wins over these. */
 @media (max-width: 600px) {
-  .wizard-button, .update-modal__btn, .gwt-updates__button { min-height: 40px; }
-  .wizard-button.is-compact { min-height: 34px; }
+  :where(.wizard-button, .update-modal__btn, .gwt-updates__button) { min-height: 40px; }
+  :where(.wizard-button.is-compact) { min-height: 34px; }
 }
 
 .wizard-button.primary {
@@ -7584,6 +7585,7 @@ button.gwt-home__quote:hover { color: var(--color-text); }
    them the files' button, who reads it, and the round button that sends. */
 .gwt-home__box {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-1);
   padding: var(--space-2);
   border: 1px solid var(--color-border-strong);
