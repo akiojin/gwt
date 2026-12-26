@@ -667,7 +667,7 @@ pub(super) fn run<E: CliEnv>(
             let now = gwt_core::timestamp::UtcTimestamp::now();
             let waiting = monitor.as_ref().map(|monitor| {
                 use crate::pm_policy::waits;
-                let times = waits::WaitTimes::load(env.repo_path()).unwrap_or_else(|error| {
+                let times = waits::WaitTimes::load(&project_state).unwrap_or_else(|error| {
                     tracing::warn!(%error, "the beginnings of the waits could not be read");
                     waits::WaitTimes::default()
                 });

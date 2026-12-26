@@ -36,12 +36,13 @@ struct Begun {
 }
 
 impl WaitTimes {
-    fn path(project_root: &Path) -> PathBuf {
-        crate::scheduler_prefs_path_for_repo_path(project_root).with_file_name("start-waits.json")
+    /// `project_state` is the folder of the project's records.
+    fn path(project_state: &Path) -> PathBuf {
+        project_state.join("start-waits.json")
     }
 
-    pub fn load(project_root: &Path) -> io::Result<Self> {
-        match std::fs::read(Self::path(project_root)) {
+    pub fn load(project_state: &Path) -> io::Result<Self> {
+        match std::fs::read(Self::path(project_state)) {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
             Err(error) => Err(error),
@@ -83,7 +84,8 @@ impl WaitTimes {
 /// never the scan.
 pub(crate) fn note(project_root: &Path, monitor: &SchedulerState, now: UtcTimestamp) {
     let now = now.to_rfc3339_seconds();
-    let noted = WaitTimes::load(project_root)
+    let project_state = crate::scheduler_prefs_path_for_repo_path(project_root).with_file_name("");
+    let noted = WaitTimes::load(&project_state)
         .or_else(|error| {
             // Nothing reads an unreadable file again, so the times begin anew.
             tracing::warn!(%error, "the beginnings of the waits could not be read");
@@ -94,9 +96,11 @@ pub(crate) fn note(project_root: &Path, monitor: &SchedulerState, now: UtcTimest
             if next == saved {
                 return Ok(());
             }
-            let path = WaitTimes::path(project_root);
-            std::fs::create_dir_all(path.parent().unwrap_or(project_root))?;
-            gwt_core::atomic_file::write_atomic(&path, &serde_json::to_vec(&next)?)
+            std::fs::create_dir_all(&project_state)?;
+            gwt_core::atomic_file::write_atomic(
+                &WaitTimes::path(&project_state),
+                &serde_json::to_vec(&next)?,
+            )
         });
     if let Err(error) = noted {
         tracing::warn!(%error, "the beginnings of the waits could not be noted");
