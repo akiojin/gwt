@@ -2982,7 +2982,7 @@ pub struct TaskDisagreement {
 }
 
 /// An agent whose implementation is interrupted until it answered
-/// (agent-seat-and-conversation FR-040).
+/// (agent-seat-and-conversation FR-042).
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct PausedAgent {
     pub session_id: String,
