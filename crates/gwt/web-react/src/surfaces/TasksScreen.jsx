@@ -1,4 +1,5 @@
 import { memo, useEffect, useRef, useState } from "react";
+import { QueueAnyway } from "../components/IssueActions.jsx";
 import { TaskMark } from "../components/TaskMark.jsx";
 import { focusElement } from "../hosts/focus.js";
 import { FinishedTasks, WorkResults } from "./FinishedWork.jsx";
@@ -30,8 +31,6 @@ const COPY = {
   selected: count => `${count} selected`,
   waiting: rest => `${rest} more waiting`,
   fewer: "Show fewer",
-  queueAnyway: "Add here anyway",
-  queueAnywayHelp: "and take the place in the queue from the other computer.",
   adopt: "Move them to this computer",
   adoptHelp: "Do this when it is this computer's earlier name, or that computer is gone.",
   more: rest => `Show more (${rest} left)`,
@@ -268,7 +267,7 @@ function List({ view, selected, actions }) {
         </span>
       </div>
       <p className="issue-queue-feedback" role="status">{view.feedback}</p>
-      {view.held ? <p className="task-note"><button type="button" className="task-link" data-action="queue-anyway" onClick={() => act.change(view.held)}>{COPY.queueAnyway}</button>{" "}{COPY.queueAnywayHelp}</p> : null}
+      {view.held ? <QueueAnyway onAdd={() => act.change(view.held)} /> : null}
       {view.otherNames.map(note => <p key={note.name} className="task-note" data-other-name={note.name}>{note.text}{" "}
         <button type="button" className="task-link" data-action="queue-adopt" onClick={() => act.change(note.change)}>{COPY.adopt}</button>{" "}{COPY.adoptHelp}</p>)}
       {view.selection ? <SelectionBar selection={view.selection} actions={act} /> : null}

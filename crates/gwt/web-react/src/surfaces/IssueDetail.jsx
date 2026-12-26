@@ -1,5 +1,5 @@
 import { memo, useRef } from "react";
-import { IssueAction, IssueMenu } from "../components/IssueActions.jsx";
+import { IssueAction, IssueMenu, QueueAnyway } from "../components/IssueActions.jsx";
 import { IssueNotice, RenderGuard } from "../components/IssueNotice.jsx";
 import { explainedProps } from "../components/explained.js";
 import { MarkdownTree } from "../hosts/MarkdownTree.jsx";
@@ -135,6 +135,9 @@ function Header({ view, actions }) {
       </div>}
     </>}
     <ActionBand view={view} onRun={actions.run} />
+    {/* It stands empty before, so that what is written into it is read out. */}
+    <p className="issue-queue-feedback" role="status">{view.queueAnswer?.text}</p>
+    {view.queueAnswer?.held && <QueueAnyway onAdd={() => actions.changeQueue(view.queueAnswer.held)} />}
     <div className="issue-detail-home">
       {home.answer && <CompactButton action="answer-on-home" primary onClick={actions.answerOnHome}>Answer on Home</CompactButton>}
       <CompactButton action="ask-pm" onClick={actions.askPm}>Ask the PM about this</CompactButton>

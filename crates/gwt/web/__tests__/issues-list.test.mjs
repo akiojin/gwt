@@ -339,6 +339,29 @@ test("a task that is not ready says what to do about it, and leads there (schedu
   assert.equal(place().querySelector('[data-action="open-branch-settings"]').getAttribute("href"), link);
 });
 
+test("what came of a queue change is said on the task where it was pressed, with the way on (FR-074)", async t => {
+  const page = await mount();
+  t.after(page.close);
+  const entries = [issue(1), issue(2)];
+  page.show(entries);
+  let pane = page.openDetail(entries[0]);
+  const said = () => pane.querySelector(".issue-queue-feedback").textContent;
+  const pushed = () => page.sent.filter(message => message.kind === "issue_monitor_queue_push");
+  assert.equal(said(), "");
+  pane.querySelector('[data-action="queue-push"]').click();
+  assert.match(said(), /waiting/);
+  page.surface.applySchedulerQueueResult({ operation: "push", issue_numbers: [1], error: "not added.",
+    held: [{ issue_number: 1, machine: "studio", working: false }] });
+  assert.equal(said(), "Not added. Issue #1 is in the queue of studio.");
+  pane.querySelector('[data-action="queue-anyway"]').click();
+  assert.deepEqual(pushed().at(-1), { kind: "issue_monitor_queue_push", issue_numbers: [1], force: true });
+  page.surface.applySchedulerQueueResult({ operation: "push", issue_numbers: [1] });
+  assert.equal(said(), "Task #1: added to the queue.");
+  assert.equal(pane.querySelector('[data-action="queue-anyway"]'), null);
+  pane = page.openDetail(entries[1]);
+  assert.equal(said(), "", "another task does not say it");
+});
+
 test("a project without issues says how work starts and leads to Home", async t => {
   let home = 0;
   const page = await mount({ surface: { openHome: () => { home += 1; } } });

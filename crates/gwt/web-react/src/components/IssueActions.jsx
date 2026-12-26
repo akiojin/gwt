@@ -23,3 +23,7 @@ export function IssueMenu({ number, actions, onRun }) {
     </div>
   </details>;
 }
+
+// The queue of another computer keeps a task until a person takes it.
+export const QueueAnyway = ({ onAdd }) => <p className="task-note">
+  <button type="button" className="task-link" data-action="queue-anyway" onClick={onAdd}>Add here anyway</button> and take the place in the queue from the other computer.</p>;

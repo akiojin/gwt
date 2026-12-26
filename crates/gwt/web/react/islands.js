@@ -813,7 +813,8 @@ define("src/components/IssueActions.jsx", (module, require) => {
 var IssueActions_exports = {};
 __export(IssueActions_exports, {
   IssueAction: () => IssueAction,
-  IssueMenu: () => IssueMenu
+  IssueMenu: () => IssueMenu,
+  QueueAnyway: () => QueueAnyway
 });
 module.exports = __toCommonJS(IssueActions_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
@@ -847,6 +848,10 @@ function IssueMenu({ number, actions, onRun }) {
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "knowledge-row-menu-list", role: "menu", children: actions.map((action) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(IssueAction, { action, onRun, menuItem: true }, action.id)) })
   ] });
 }
+const QueueAnyway = ({ onAdd }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "task-note", children: [
+  /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "task-link", "data-action": "queue-anyway", onClick: onAdd, children: "Add here anyway" }),
+  " and take the place in the queue from the other computer."
+] });
 });
 
 define("src/components/IssueNotice.jsx", (module, require) => {
@@ -8669,6 +8674,8 @@ function Header({ view, actions }) {
       ] })
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ActionBand, { view, onRun: actions.run }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "issue-queue-feedback", role: "status", children: view.queueAnswer?.text }),
+    view.queueAnswer?.held && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_IssueActions.QueueAnyway, { onAdd: () => actions.changeQueue(view.queueAnswer.held) }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "issue-detail-home", children: [
       home.answer && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CompactButton, { action: "answer-on-home", primary: true, onClick: actions.answerOnHome, children: "Answer on Home" }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CompactButton, { action: "ask-pm", onClick: actions.askPm, children: "Ask the PM about this" }),
@@ -18291,6 +18298,7 @@ __export(TasksScreen_exports, {
 module.exports = __toCommonJS(TasksScreen_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
 var import_react = require("react");
+var import_IssueActions = require("src/components/IssueActions.jsx");
 var import_TaskMark = require("src/components/TaskMark.jsx");
 var import_focus = require("src/hosts/focus.js");
 var import_FinishedWork = require("src/surfaces/FinishedWork.jsx");
@@ -18317,8 +18325,6 @@ const COPY = {
   selected: (count) => `${count} selected`,
   waiting: (rest) => `${rest} more waiting`,
   fewer: "Show fewer",
-  queueAnyway: "Add here anyway",
-  queueAnywayHelp: "and take the place in the queue from the other computer.",
   adopt: "Move them to this computer",
   adoptHelp: "Do this when it is this computer's earlier name, or that computer is gone.",
   more: (rest) => `Show more (${rest} left)`
@@ -18628,11 +18634,7 @@ function List({ view, selected, actions }) {
       ] })
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "issue-queue-feedback", role: "status", children: view.feedback }),
-    view.held ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "task-note", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "task-link", "data-action": "queue-anyway", onClick: () => act.change(view.held), children: COPY.queueAnyway }),
-      " ",
-      COPY.queueAnywayHelp
-    ] }) : null,
+    view.held ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_IssueActions.QueueAnyway, { onAdd: () => act.change(view.held) }) : null,
     view.otherNames.map((note) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "task-note", "data-other-name": note.name, children: [
       note.text,
       " ",

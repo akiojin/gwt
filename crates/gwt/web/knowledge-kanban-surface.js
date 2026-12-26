@@ -1381,11 +1381,17 @@ export function createKnowledgeKanbanSurface({
           state.queueFeedback = held.length ? `Not added. ${held.map(heldElsewhereText).join(" ")}`
             : event.operation === "adopt" ? event.error || action
               : event.error ? `${issues}: ${event.error}` : `${issues}: ${action}.`;
+          // An adopted queue names no task; it was asked for on the one in view.
+          state.queueFeedbackFor = event.issue_numbers?.length ? event.issue_numbers : [state.selectedNumber];
           // The offer stands as long as its explanation does.
           state.queueHeld = { feedback: state.queueFeedback, numbers: held.filter(other => !other.working).map(other => other.issue_number) };
           issueWindowViewModel.update(() => ({windowId}));
         }
       }
+
+      // Tasks that wait in another computer's queue can still be added here.
+      const heldOffer = state => state.queueHeld?.numbers.length && state.queueHeld.feedback === state.queueFeedback
+        ? { kind: "issue_monitor_queue_push", issue_numbers: state.queueHeld.numbers, force: true } : null;
 
       function scheduleSchedulerProjectionRefresh() {
         knowledgeEventRefreshModel.update(model => ({ kind: "monitor", revision: model.revision + 1 }));
@@ -2657,6 +2663,12 @@ export function createKnowledgeKanbanSurface({
         }
       }
 
+      // The same from a task's own screen, which says there what came of it.
+      function changeQueueOfTask(windowId, state, number, message) {
+        state.queueFeedbackFor = [number];
+        sendIssueQueueChange(windowId, state, message);
+      }
+
       // FR-048: what can be done with the selected rows. Every selected issue
       // goes in one message, and nothing moves until the server confirms it.
 
@@ -2823,6 +2835,7 @@ export function createKnowledgeKanbanSurface({
       }
 
       function closeIssuePreview(windowId, state) {
+        state.queueFeedbackFor = null;
         state.previewHidden = true;
         renderKnowledgeBridge(windowId);
         const element = windowMap.get(windowId);
@@ -3086,6 +3099,7 @@ export function createKnowledgeKanbanSurface({
           number,
           ...issueDetailHeaderView(context, detail, at),
           stop: issueStopView(state, number, "issue"),
+          queueAnswer: state.queueFeedback && state.queueFeedbackFor?.includes(number) ? { text: state.queueFeedback, held: heldOffer(state) } : null,
           place: open ? issuePlaceView(windowId, context) : null,
           startNote: detail.state?.toLowerCase() === "open" && ["queued", "backlog"].includes(issueListGroupForEntry(entry, windowId))
             ? { ...startNotes.view(number), draft: issueDraft(state, "start-note", number) } : null,
@@ -3115,6 +3129,7 @@ export function createKnowledgeKanbanSurface({
           renderFailed: message => issueRenderFailed(windowId, message),
           run: action => runIssueRowAction(action, drawing.context),
           stop: options => issueTalk.stop(number(), options),
+          changeQueue: message => changeQueueOfTask(windowId, state(), number(), message),
           closeStop: () => askToStop(windowId, state(), null),
           openAgent(id) {
             const target = issueProjectWindows(windowId).find(item => item.id === id);
@@ -3298,14 +3313,14 @@ export function createKnowledgeKanbanSurface({
         const index = queued.findIndex((entry) => entry.number === issueNumber);
         const targetIndex = index + direction;
         if (index < 0 || targetIndex < 0 || targetIndex >= queued.length) return;
-        send({ kind: "issue_monitor_queue_move", issue_number: issueNumber, position: targetIndex });
+        changeQueueOfTask(windowId, state, issueNumber, { kind: "issue_monitor_queue_move", issue_number: issueNumber, position: targetIndex });
       }
 
       function moveQueuedKnowledgeEntryToTop(windowId, state, issueNumber) {
         const queued = canonicalQueuedKnowledgeEntries(state);
         const index = queued.findIndex((entry) => entry.number === issueNumber);
         if (index <= 0) return;
-        send({ kind: "issue_monitor_queue_move", issue_number: issueNumber, position: 0 });
+        changeQueueOfTask(windowId, state, issueNumber, { kind: "issue_monitor_queue_move", issue_number: issueNumber, position: 0 });
       }
 
       // SPEC #3885 T-004 (FR-006): every Issue action the row can offer, keyed by
@@ -3380,16 +3395,10 @@ export function createKnowledgeKanbanSurface({
             });
             return;
           case "queue-push":
-            send({
-              kind: "issue_monitor_queue_push",
-              issue_numbers: [entry.number],
-            });
+            changeQueueOfTask(windowId, state, entry.number, { kind: "issue_monitor_queue_push", issue_numbers: [entry.number] });
             return;
           case "queue-remove":
-            send({
-              kind: "issue_monitor_queue_remove",
-              issue_numbers: [entry.number],
-            });
+            changeQueueOfTask(windowId, state, entry.number, { kind: "issue_monitor_queue_remove", issue_numbers: [entry.number] });
             return;
           case "move-up":
             moveQueuedKnowledgeEntry(windowId, state, entry.number, -1);
@@ -3578,8 +3587,7 @@ export function createKnowledgeKanbanSurface({
           finished: state.issueListFilter === "finished" ? finishedView(finishedWork.store.read(), { query: state.query }) : null, query: state.query, autonomy: projectAutonomy(),
           run: issueRunView(queue.length, tasks.filter(task => task.group === "active" && !task.idle).length),
           selection: selectionView({ tasks, picked: state.queueSelection, queue }), feedback: state.queueFeedback || "",
-          held: state.queueHeld?.numbers.length && state.queueHeld.feedback === state.queueFeedback
-            ? { kind: "issue_monitor_queue_push", issue_numbers: state.queueHeld.numbers, force: true } : null,
+          held: heldOffer(state),
           otherNames: statusObserved ? otherNameNotes(status.queued_under_other_names) : [],
           failure: state.error ? "The tasks could not be read · Details" : "",
           progress: state.loading && state.loadSlow && knowledgeEntriesAreEmpty(state) ? knowledgeLoadingText(state) : "",
@@ -3624,7 +3632,7 @@ export function createKnowledgeKanbanSurface({
           show: change((id, count) => { state.tasksShown[id] = count; }),
           pick: change(number => { if (!state.queueSelection.delete(number)) state.queueSelection.add(number); }),
           clearPicked: change(() => state.queueSelection.clear()),
-          change: message => { if (sendIssueQueueChange(windowId, state, message)) state.queueSelection.clear(); issueWindowViewModel.update(() => ({ windowId })); },
+          change: message => { state.queueFeedbackFor = null; if (sendIssueQueueChange(windowId, state, message)) state.queueSelection.clear(); issueWindowViewModel.update(() => ({ windowId })); },
           leaveEmpty: kind => {
             if (kind === "none" || kind === "closed") { openHome(); return; }
             if (kind === "search") {
