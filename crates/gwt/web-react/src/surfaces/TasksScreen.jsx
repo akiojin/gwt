@@ -174,7 +174,7 @@ function Section({ section, selected, actions }) {
           <>
             <span className="task-tally"><span className="task-tally__bar"><i style={{ width: `${section.progress.percent}%` }} /></span>
               {`${section.progress.done} / ${section.progress.total}`}</span>
-            <button type="button" className="wizard-button is-compact" data-open-theme={section.number} onClick={() => actions.openTheme(section.number)}>{COPY.theme}</button>
+            <button type="button" className="text-button" data-open-theme={section.number} onClick={() => actions.openTheme(section.number)}>{COPY.theme}</button>
           </>
         ) : <span className="task-tally">{`${section.count} ${section.count === 1 ? "task" : "tasks"}`}</span>}
       </div>

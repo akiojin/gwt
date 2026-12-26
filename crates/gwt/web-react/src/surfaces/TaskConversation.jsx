@@ -529,7 +529,7 @@ export function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal,
           {view.number && actions.openIssue ? <button type="button" data-action="open-issue" aria-pressed={false} title={`Description, progress and comments of #${view.number}`} onClick={actions.openIssue}>Issue</button> : null}
         </div> : null}
         {selected?.facts?.length ? <button type="button" className="text-button" data-action="facts" aria-expanded={facts} onClick={() => setFacts(!facts)}>Session</button> : null}
-        {selected?.running && selected.windowId && !["saving", "not_saved"].includes(view.stop?.state) ? <button type="button" className="text-button" data-action="stop" aria-expanded={stopping === selected.id}
+        {selected?.running && selected.windowId && !["saving", "not_saved"].includes(view.stop?.state) ? <button type="button" className="wizard-button is-compact" data-action="stop" aria-expanded={stopping === selected.id}
           onClick={() => { setStopping(selected.id); setAfterStop(undefined); }}>Stop…</button> : null}
       </header>
       <Glance view={view} actions={actions} />

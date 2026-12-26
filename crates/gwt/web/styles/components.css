@@ -1004,19 +1004,19 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 .need-card__lead { line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .need-pill {
-  padding: 0 var(--space-2);
+  padding: 0 6px;
   border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-xs);
   color: var(--color-text-muted);
   font-size: var(--type-xs);
 }
 
 .need-options { display: flex; flex-wrap: wrap; gap: var(--space-2); max-width: 100%; }
-.need-options .wizard-button { max-width: 100%; height: auto; min-height: 32px; white-space: normal; overflow-wrap: anywhere; }
-.need-options small { color: var(--color-text-muted); font-size: var(--type-xs); font-weight: 400; }
+.need-options .wizard-button { max-width: 100%; height: auto; min-height: 32px; white-space: normal; overflow-wrap: anywhere; line-height: 1.5; }
+.need-options small { color: var(--color-text-faint); font-size: var(--type-xs); font-weight: 400; }
 .need-options span > small { margin-left: var(--space-2); }
 .need-options[data-explained] { display: grid; justify-self: stretch; }
-.need-options[data-explained] .wizard-button { display: grid; gap: var(--space-0-5); padding: var(--space-2) var(--space-3); text-align: left; }
+.need-options[data-explained] .wizard-button { display: grid; gap: var(--space-0-5); padding: 9px var(--space-3); text-align: left; }
 
 .need-own { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); justify-self: stretch; }
 
@@ -1168,9 +1168,9 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 
 .task-chip {
   min-height: 28px;
-  padding: 0 var(--space-3);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-pill);
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--color-text-muted);
   font: inherit;
@@ -1179,9 +1179,9 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   cursor: pointer;
 }
 
-.task-chip span { margin-left: var(--space-1); font-variant-numeric: tabular-nums; }
-.task-chip:hover { color: var(--color-text); }
-.task-chip[aria-pressed="true"] { border-color: var(--color-accent); background: var(--color-accent-soft); color: var(--color-accent); }
+.task-chip span { margin-left: 6px; font-variant-numeric: tabular-nums; color: var(--color-text-faint); font-family: var(--font-mono); font-weight: 500; }
+.task-chip:hover { color: var(--color-text); background: var(--color-neutral-soft); }
+.task-chip[aria-pressed="true"] { border-color: var(--color-border-strong); background: color-mix(in oklab, var(--color-text) 7%, transparent); color: var(--color-text-strong); }
 
 .task-bar__actions { display: flex; align-items: center; gap: var(--space-2); margin-left: auto; }
 .task-views { position: relative; }
@@ -1341,9 +1341,9 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 
 .task-pill {
   margin-left: var(--space-2);
-  padding: 0 var(--space-2);
+  padding: 0 6px;
   border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-xs);
   color: var(--color-text-muted);
   font-size: var(--type-xs);
   font-weight: 400;
@@ -1834,7 +1834,7 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   gap: var(--space-1);
   padding: var(--space-1) var(--space-2);
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--color-text-muted);
   font: inherit;
@@ -1847,7 +1847,7 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   flex: none;
   padding: var(--space-1) var(--space-2);
   border: 1px solid var(--color-border);
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-sm);
   background: transparent;
   font: inherit;
   cursor: pointer;
@@ -4298,7 +4298,7 @@ button.workspace-board-ref:focus-visible {
 
 /* SPEC-3038 FR-011 / US-5 — keep solid fill for the primary action. */
 :root[data-theme] .wizard-button {
-  background: transparent;
+  background: var(--color-surface);
   color: var(--color-text);
   border-color: var(--color-border-strong);
 }
@@ -4762,7 +4762,7 @@ button.workspace-board-ref:focus-visible {
 
 .workspace-card-link-chip {
   padding: 2px var(--space-2);
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-xs);
   font-family: var(--font-mono);
   font-size: var(--type-xs);
   letter-spacing: var(--tracking-mono);
@@ -4840,7 +4840,7 @@ button.workspace-board-ref:focus-visible {
 .knowledge-related-session-state {
   flex: 0 0 auto;
   padding: 1px var(--space-2);
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-xs);
   font-size: var(--type-xs);
   color: var(--color-text-muted);
   background: color-mix(in oklab, var(--color-text-muted) 12%, transparent);

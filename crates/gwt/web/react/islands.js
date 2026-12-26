@@ -18568,7 +18568,7 @@ function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal, onBack
         "button",
         {
           type: "button",
-          className: "text-button",
+          className: "wizard-button is-compact",
           "data-action": "stop",
           "aria-expanded": stopping === selected.id,
           onClick: () => {
@@ -18830,7 +18830,7 @@ function Section({ section, selected, actions }) {
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "task-tally__bar", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("i", { style: { width: `${section.progress.percent}%` } }) }),
           `${section.progress.done} / ${section.progress.total}`
         ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button is-compact", "data-open-theme": section.number, onClick: () => actions.openTheme(section.number), children: COPY.theme })
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-open-theme": section.number, onClick: () => actions.openTheme(section.number), children: COPY.theme })
       ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "task-tally", children: `${section.count} ${section.count === 1 ? "task" : "tasks"}` })
     ] }),
     section.folded ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-rows", role: "list", "aria-label": section.title, children: [
