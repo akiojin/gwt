@@ -360,7 +360,6 @@ pub(super) struct LogicalWorks {
 }
 
 struct CachedLogicalWorks {
-    works_path: PathBuf,
     works: FileIdentity,
     detachments: Option<FileIdentity>,
     state: LogicalWorks,
@@ -371,19 +370,38 @@ struct CachedLogicalWorks {
 
 /// The projections of the projects this host has open. Kept short: one
 /// decoded history is hundreds of megabytes.
-static LOGICAL_WORKS: Mutex<Vec<CachedLogicalWorks>> = Mutex::new(Vec::new());
+///
+/// Files are read under the lock of one entry, never under the one all projects
+/// share.
+static LOGICAL_WORKS: Mutex<Vec<KnownWorks>> = Mutex::new(Vec::new());
+
+type KnownWorks = (PathBuf, Arc<Mutex<CachedLogicalWorks>>);
+
 // Tests run in one process on many threads, each with a store of its own, and
 // must not evict one another's Works.
 const MAX_CACHED_LOGICAL_WORKS: usize = if cfg!(test) { 64 } else { 2 };
 
-fn cache() -> std::sync::MutexGuard<'static, Vec<CachedLogicalWorks>> {
+fn cache() -> std::sync::MutexGuard<'static, Vec<KnownWorks>> {
     LOGICAL_WORKS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn forget(works_path: &Path) {
-    cache().retain(|cached| cached.works_path != works_path);
+    cache().retain(|(path, _)| path != works_path);
+}
+
+fn known(works_path: &Path) -> Option<Arc<Mutex<CachedLogicalWorks>>> {
+    cache()
+        .iter()
+        .find(|(path, _)| path == works_path)
+        .map(|(_, cached)| Arc::clone(cached))
+}
+
+fn lock(cached: &Mutex<CachedLogicalWorks>) -> std::sync::MutexGuard<'_, CachedLogicalWorks> {
+    cached
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// What a reader captured while it held the Work lock.
@@ -459,19 +477,13 @@ pub(super) fn snapshot(works_path: &Path) -> Result<Option<LogicalWorksSnapshot>
         return Ok(None);
     };
     let detachments_identity = file_identity(&container_detachments_path(works_path))?;
-    {
-        let mut cache = cache();
-        if let Some(index) = cache.iter().position(|cached| {
-            cached.works_path == works_path
-                && cached.works == works
-                && cached.detachments == detachments_identity
-        }) {
-            if advance(works_path, &mut cache[index])? {
-                return Ok(Some(LogicalWorksSnapshot::Cached(
-                    cache[index].state.clone(),
-                )));
+    if let Some(entry) = known(works_path) {
+        let mut cached = lock(&entry);
+        if cached.works == works && cached.detachments == detachments_identity {
+            if advance(works_path, &mut cached)? {
+                return Ok(Some(LogicalWorksSnapshot::Cached(cached.state.clone())));
             }
-            cache.remove(index);
+            cache().retain(|(_, known)| !Arc::ptr_eq(known, &entry));
         }
     }
     let Some(bytes) = read_workspace_work_items_bytes(works_path)? else {
@@ -540,17 +552,17 @@ pub(super) fn resolve(works_path: &Path, snapshot: LogicalWorksSnapshot) -> Resu
         records,
     };
     let mut cache = cache();
-    cache.retain(|cached| cached.works_path != works_path);
+    cache.retain(|(path, _)| path != works_path);
     if cache.len() >= MAX_CACHED_LOGICAL_WORKS {
         cache.remove(0);
     }
-    cache.push(CachedLogicalWorks {
-        works_path: works_path.to_path_buf(),
+    let cached = CachedLogicalWorks {
         works,
         detachments: detachments_identity,
         state: state.clone(),
         proof: None,
-    });
+    };
+    cache.push((works_path.to_path_buf(), Arc::new(Mutex::new(cached))));
     Ok(state)
 }
 
@@ -563,21 +575,14 @@ fn base_proof(works_path: &Path, base_hash: &str) -> Result<Option<Arc<Projected
     let Some(identity) = file_identity(&proofs_path)? else {
         return Ok(None);
     };
-    let cached = |cache: &mut Vec<CachedLogicalWorks>| {
-        cache.iter_mut().position(|cached| {
-            cached.works_path == works_path && cached.state.base_hash == base_hash
-        })
-    };
-    {
-        let mut cache = cache();
-        if let Some(index) = cached(&mut cache) {
-            if let Some((_, events)) = cache[index]
-                .proof
-                .as_ref()
-                .filter(|(known, _)| *known == identity)
-            {
-                return Ok(Some(Arc::clone(events)));
-            }
+    if let Some(entry) = known(works_path) {
+        let cached = lock(&entry);
+        if let Some((_, events)) = cached
+            .proof
+            .as_ref()
+            .filter(|(known, _)| cached.state.base_hash == base_hash && *known == identity)
+        {
+            return Ok(Some(Arc::clone(events)));
         }
     }
     let Some(proofs) = read_intake_snapshot_file(&proofs_path)? else {
@@ -590,9 +595,11 @@ fn base_proof(works_path: &Path, base_hash: &str) -> Result<Option<Arc<Projected
     drop(proofs);
     let events = Arc::new(snapshot.events);
     if file_identity(&proofs_path)?.as_ref() == Some(&identity) {
-        let mut cache = cache();
-        if let Some(index) = cached(&mut cache) {
-            cache[index].proof = Some((identity, Arc::clone(&events)));
+        if let Some(entry) = known(works_path) {
+            let mut cached = lock(&entry);
+            if cached.state.base_hash == base_hash {
+                cached.proof = Some((identity, Arc::clone(&events)));
+            }
         }
     }
     Ok(Some(events))
@@ -638,10 +645,10 @@ pub(super) fn logical_fingerprint(works_path: &Path) -> Result<Option<String>> {
         let Some(works) = file_identity(works_path)? else {
             return Ok(None);
         };
-        Ok(cache()
-            .iter()
-            .find(|cached| cached.works_path == works_path && cached.works == works)
-            .map(|cached| cached.state.base_hash.clone()))
+        Ok(known(works_path).and_then(|entry| {
+            let cached = lock(&entry);
+            (cached.works == works).then(|| cached.state.base_hash.clone())
+        }))
     };
     if lines.is_empty() {
         return Ok(cached_base()?.map(|base| format!("sha256:{base}")));
