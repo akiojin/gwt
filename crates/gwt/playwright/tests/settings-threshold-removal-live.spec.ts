@@ -27,7 +27,7 @@ test("Settings offers no usage threshold and ignores the legacy value", async ({
     await expect(settings).toHaveCount(1);
     const panel = settings.locator('[data-settings-panel="issues"]');
     await expect(panel).toBeVisible();
-    await expect(panel.locator("[data-settings-environments]")).toContainText("Available execution environments");
+    await expect(panel.locator("[data-settings-environments]")).toContainText("Accounts this project uses");
     await expect(panel).not.toContainText(/usage threshold/i);
     // An older frontend may still send the retired field. It cannot block a save.
     const legacyModel = `legacy-threshold-ignored-${info.project.name}`;

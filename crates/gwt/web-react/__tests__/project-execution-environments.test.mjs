@@ -6,49 +6,45 @@ import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import "../__tests__/jsx-loader.mjs";
 import { ProjectExecutionEnvironments } from "../src/surfaces/ProjectExecutionEnvironments.jsx";
+import { accountChoice } from "../../web/project-execution-environments.js";
 import { createUiStateStore } from "../../web/ui-state-store.js";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
-// settings-and-profiles FR-034: a project chooses which of this machine's
-// execution environments it uses; the order is the machine's.
-const environment = (id, tool, toolName, name) => ({ id, name, via_tool: tool, via_tool_name: toolName });
-const ENVIRONMENTS = [
-  environment("claude", "claude", "Claude Code", "Claude Code 1"),
-  environment("codex", "codex", "Codex", "Codex 1"),
-  environment("claude:hermes", "hermes", "Hermes Agent", "Claude Code 1 (via Hermes Agent)"),
-  environment("codex:hermes", "hermes", "Hermes Agent", "Codex 1 (via Hermes Agent)"),
-];
+// tools-and-accounts FR-031: a project uses this computer's accounts as they
+// are, or only the ones chosen for it.
+const environment = (id, tool, toolName, name, extra = {}) => ({ id, name, kind: "set", account_id: id, via_tool: tool, via_tool_name: toolName, tool_installed: true, ...extra });
+const account = (id, tool, tool_name, service_name, email, sign_in = "signed_in") => ({ id, tool, tool_name, service_name, name: `${tool_name} 1`, email, sign_in });
+const COMPUTER = {
+  environments: [environment("claude", "claude", "Claude Code", "Claude Code 1"), environment("codex", "codex", "Codex", "Codex 1")],
+  accounts: [
+    account("claude", "claude", "Claude Code", "Claude", "me@example.test"),
+    account("claude-2", "claude", "Claude Code", "Claude", "work@example.test"),
+    account("codex", "codex", "Codex", "ChatGPT", "work@example.test", "signed_out"),
+  ],
+  account_order: ["codex", "claude-2", "claude", "local-1"],
+  model_servers: [{ id: "local-1", name: "localhost:11434", address: "http://localhost:11434", tools: [] }],
+  pm: { saved: true, entries: ["codex", "claude"].map(environment_id => ({ environment_id })) },
+};
 const entry = id => {
-  const found = ENVIRONMENTS.find(item => item.id === id);
+  const found = COMPUTER.environments.find(item => item.id === id);
   return { environment_id: id, tool: found.via_tool, tool_name: found.via_tool_name, name: found.name };
 };
-const view = (ids, saved = true) => ({
-  environments: ENVIRONMENTS,
-  pm: { saved: true, entries: ["codex", "claude", "claude:hermes"].map(entry) },
-  project: { project_root: "/projects/alpha", saved, entries: ids.map(entry) },
-});
+// What the settings show for `ids`, or for the same accounts as this computer.
+const chosen = (ids, before, view = COMPUTER) => ({ loaded: true, choice: accountChoice(view, ids, before) });
 
-async function mount(current, error = null, Component = ProjectExecutionEnvironments) {
+async function mount(model) {
   const { document, window } = parseHTML("<!doctype html><html><body></body></html>");
   globalThis.document = document;
   globalThis.window = window;
-  const store = createUiStateStore({ view: current, error }, { scheduleFrame: callback => { callback(); return () => {}; } });
-  const saved = [];
-  const docker = [];
-  const signIns = [];
-  const later = [];
-  let same = 0;
-  let managed = 0;
+  const store = createUiStateStore(model, { scheduleFrame: callback => { callback(); return () => {}; } });
+  const calls = { chosen: [], docker: [], managed: 0 };
   const root = createRoot(document.body);
-  await act(async () => root.render(React.createElement(Component, {
-    store, onSave: ids => saved.push(ids), onSaveDocker: (id, change) => docker.push([id, change]),
-    onLater: on => later.push(on), onSameAsComputer: () => { same += 1; },
-    onSignIn: (id, on) => signIns.push([id, on]), onManage: () => { managed += 1; },
+  await act(async () => root.render(React.createElement(ProjectExecutionEnvironments, {
+    store, onChoose: ids => calls.chosen.push(ids), onSaveDocker: (id, change) => calls.docker.push([id, change]),
+    onManage: () => { calls.managed += 1; },
   })));
-  const button = label => [...document.querySelectorAll("button")].find(item =>
-    item.textContent.trim() === label || item.getAttribute("aria-label") === label);
-  const click = async element => { await act(async () => { element.click(); }); };
+  const press = async element => { await act(async () => { element.click(); }); };
   const change = async (label, value) => {
     const select = document.querySelector(`select[aria-label="${label}"]`);
     await act(async () => {
@@ -56,134 +52,79 @@ async function mount(current, error = null, Component = ProjectExecutionEnvironm
       select.dispatchEvent(new window.Event("change", { bubbles: true }));
     });
   };
-  return { document, store, saved, docker, signIns, later, button, click, change, managed: () => managed, same: () => same };
+  const box = id => document.querySelector(`label[data-account="${id}"] input`);
+  const mode = title => [...document.querySelectorAll('input[type="radio"]')].find(item => item.parentElement.textContent.startsWith(title));
+  const update = async next => { await act(async () => store.update(() => next)); };
+  return { document, ...calls, calls, press, change, box, mode, update };
 }
 
-const names = document => [...document.querySelectorAll(".project-environments__name")].map(node => node.textContent);
-const switches = document => [...document.querySelectorAll('input[role="switch"]')];
-const toggle = async (document, name) => {
-  const row = [...document.querySelectorAll("[data-environment-id]")].find(item => item.querySelector("label").textContent === name);
-  await act(async () => { row.querySelector("input").click(); });
+const summary = document => document.querySelector(".account-choice__summary").textContent;
+const boxes = document => [...document.querySelectorAll(".account-choice__list label")].map(row => [row.dataset.account, row.querySelector("input").checked]);
+
+test("the same accounts as this computer are named in its order, and choosing starts with them", async () => {
+  const { document, chosen: saved, press, mode } = await mount(chosen(null));
+  assert.equal(summary(document), "Same as this computer · 2 accounts", "one is not signed in");
+  assert.deepEqual([...document.querySelectorAll(".account-choice__used li")].map(item => item.textContent),
+    ["OpenAI ChatGPT work@example.test", "Anthropic Claude work@example.test", "Anthropic Claude me@example.test"]);
+  assert.equal(document.querySelectorAll('input[type="checkbox"]').length, 0);
+  assert.equal(mode("Same as this computer").checked, true);
+  await press(mode("Choose for this project"));
+  assert.deepEqual(saved, [["codex", "claude-2", "claude"]]);
+});
+
+test("a chosen account is checked, a later one is not, and the last one stays", async () => {
+  const { document, chosen: saved, press, box, mode, update } = await mount(chosen(["claude-2", "claude"]));
+  assert.equal(summary(document), "2 chosen");
+  assert.deepEqual(boxes(document), [["codex", false], ["claude-2", true], ["claude", true]]);
+  await press(box("claude"));
+  await press(box("codex"));
+  assert.deepEqual(saved, [["claude-2"], ["codex", "claude-2", "claude"]]);
+  await update(chosen(["claude-2"]));
+  assert.equal(box("claude-2").disabled, true);
+  assert.equal(box("claude").disabled, false);
+  assert.match(document.body.textContent, /At least one stays checked\. A change applies to the next task/);
+  await press(mode("Same as this computer"));
+  assert.equal(saved.at(-1), null);
+  // Going back to choosing brings the earlier choice back.
+  await update(chosen(null, ["claude-2", "gone"]));
+  await press(mode("Choose for this project"));
+  assert.deepEqual(saved.at(-1), ["claude-2"]);
+});
+
+test("a choice that cannot run says so, and one that is gone asks for another", async () => {
+  const { document, update } = await mount(chosen(["codex", "claude"]));
+  assert.equal(summary(document), "2 chosen · 1 cannot be used now");
+  assert.equal(document.querySelector('[role="alert"]'), null);
+  assert.match(document.querySelector('label[data-account="codex"]').textContent, /Sign-in needed/);
+  await update(chosen(["codex"]));
+  assert.match(document.querySelector('[role="alert"]').textContent, /None of the chosen accounts can be used now/);
+  await update(chosen([]));
+  assert.match(document.querySelector('[role="alert"]').textContent, /The chosen accounts are gone/);
+  await update(chosen(["claude"], null, { ...COMPUTER, accounts_off: ["claude"] }));
+  assert.match(document.querySelector('label[data-account="claude"]').textContent, /Turned off on this computer/);
+  assert.ok(document.querySelector('[role="alert"]'));
+});
+
+test("a choice from before that also takes later accounts is named until the next change", async () => {
+  const { document, update } = await mount({ ...chosen(["claude"]), later: true });
+  assert.match(document.querySelector("[data-later]").textContent, /accounts you add later are used here too/);
+  await update(chosen(["claude"]));
+  assert.equal(document.querySelector("[data-later]"), null);
+});
+
+const dockerView = (services, change = () => {}) => {
+  const entries = ["claude", "codex"].map(entry);
+  change(entries);
+  return { ...chosen(null), docker: { entries, services } };
 };
-
-test("every environment is listed in this computer's order, and a switch saves the choice in that order", async () => {
-  const { document, saved } = await mount(view(["codex", "claude:hermes"]));
-  assert.deepEqual(names(document), ["Codex 1", "Claude Code 1", "Claude Code 1 (via Hermes Agent)", "Codex 1 (via Hermes Agent)"]);
-  assert.deepEqual(switches(document).map(input => input.checked), [true, false, true, false]);
-  assert.equal(document.querySelector('button[aria-label^="Move"]'), null, "a project has no order of its own");
-  await toggle(document, "Claude Code 1");
-  await toggle(document, "Codex 1");
-  assert.deepEqual(saved, [["codex", "claude", "claude:hermes"], ["claude:hermes"]]);
-});
-
-test("the choice follows what is saved", async () => {
-  const { document, store } = await mount(view(["claude"]));
-  await act(async () => { store.update(() => ({ view: view(["codex"]), error: null })); });
-  assert.deepEqual(switches(document).map(input => input.checked), [true, false, false, false]);
-});
-
-test("the last one stays on with the reason shown", async () => {
-  const { document } = await mount(view(["claude"]));
-  const last = switches(document)[1];
-  assert.equal(last.hasAttribute("disabled"), true);
-  assert.match(document.getElementById(last.getAttribute("aria-describedby")).textContent, /At least one stays on/);
-});
-
-test("a project uses two environments of one tool", async () => {
-  const { document, saved } = await mount(view(["codex", "claude:hermes"]));
-  assert.doesNotMatch(document.querySelector('[data-environment-id="codex:hermes"]').textContent, /turns off/);
-  await toggle(document, "Codex 1 (via Hermes Agent)");
-  assert.deepEqual(saved, [["codex", "claude:hermes", "codex:hermes"]]);
-});
-
-test("a saved order that differs from this computer's is named until the next change", async () => {
-  const own = await mount(view(["claude", "codex"]));
-  assert.match(own.document.querySelector("[data-own-order]").textContent, /its own saved order: Claude Code 1, Codex 1/);
-  assert.equal((await mount(view(["codex", "claude"]))).document.querySelector("[data-own-order]"), null);
-});
-
-test("a choice that was never saved says so, and a tool without an environment keeps its row", async () => {
-  const unsaved = view(["claude"], false);
-  unsaved.project.entries.push({ environment_id: "my-agent", tool: "my-agent", tool_name: "my-agent" });
-  const { document, saved } = await mount(unsaved);
-  assert.match(document.body.textContent, /Nothing is chosen for this project yet/);
-  assert.equal(names(document).at(-1), "my-agent (not registered as an execution environment)");
-  await toggle(document, "Codex 1");
-  assert.deepEqual(saved, [["codex", "claude", "my-agent"]], "turning one on never drops a tool the project uses");
-  assert.doesNotMatch((await mount(view(["claude"]))).document.body.textContent, /Nothing is chosen/);
-});
-
-test("a tool with two sign-ins names them in the order they are tried, and a missing tool says so", async () => {
-  const current = view(["claude"]);
-  current.accounts = [{ id: "claude", name: "Claude 1", tool: "claude" }, { id: "claude-2", name: "Claude 2", tool: "claude" }];
-  current.environments = ENVIRONMENTS.map(item => ({ ...item, tool_installed: item.id !== "codex",
-    ...(item.id === "claude" && { kind: "set", account_id: "claude" }) }));
-  const { document } = await mount(current);
-  assert.match(document.querySelector('[data-environment-id="codex"]').textContent, /Codex is not installed on this computer/);
-  assert.match(document.querySelector('[data-environment-id="claude"]').textContent, /tried in this order.*Claude 1.*Claude 2/);
-  current.project = view(["codex"]).project;
-  const off = (await mount(current)).document.querySelector('[data-environment-id="claude"]');
-  assert.match(off.textContent, /Sign-ins, tried in this order: Claude 1, Claude 2/);
-  assert.equal(off.querySelector("[data-sign-in]"), null, "an environment that is off has nothing to choose");
-});
-
-// runtime-environment-model FR-015
-test("a project goes back to this computer's environments after the person confirms it", async () => {
-  const { document, store, same, later, click, button } = await mount(view(["codex"]));
-  assert.match(document.body.textContent, /keeps its own choice\. An environment added to this computer later stays off here/);
-  await click(button("Same as this computer"));
-  assert.match(document.querySelector('[role="alertdialog"]').textContent, /Use every execution environment and sign-in/);
-  assert.equal(same(), 0);
-  await click(button("Use them all"));
-  assert.equal(same(), 1);
-  const all = view(ENVIRONMENTS.map(item => item.id));
-  Object.assign(all.project, { follows: true, takes_later: true });
-  await act(async () => { store.update(() => ({ view: all, error: null })); });
-  assert.match(document.querySelector("[data-later]").textContent, /add or sign in to later is used here too/);
-  assert.equal(button("Same as this computer"), undefined, "nothing to go back from");
-  // It can also keep what it uses now and take nothing new.
-  await click(document.querySelector("[data-later] input"));
-  assert.deepEqual(later, [false]);
-  const closed = { ...all, project: { ...all.project, takes_later: false } };
-  await act(async () => { store.update(() => ({ view: closed, error: null })); });
-  assert.match(document.querySelector("[data-later]").textContent, /stays off here until you turn it on/);
-  assert.ok(button("Same as this computer"));
-});
-
-// runtime-environment-model FR-020
-test("a sign-in is left out of the project only after the person confirms it, and one stays on", async () => {
-  const current = view(["claude"]);
-  current.accounts = [{ id: "claude", name: "Claude 1", tool: "claude" }, { id: "claude-2", name: "Claude 2", tool: "claude" }];
-  current.environments = ENVIRONMENTS.map(item => (item.id === "claude" ? { ...item, kind: "set", account_id: "claude" } : item));
-  const { document, store, signIns, click, button } = await mount(current);
-  const signIn = id => document.querySelector(`[data-sign-in="${id}"] input`);
-  await click(signIn("claude-2"));
-  assert.match(document.querySelector('[role="alertdialog"]').textContent, /Stop using Claude 2 in this project\?.*stays on this computer/);
-  await click(button("Cancel"));
-  assert.equal(document.querySelector('[role="alertdialog"]'), null);
-  assert.deepEqual(signIns, []);
-  await click(signIn("claude-2"));
-  await click(button("Stop using it"));
-  assert.deepEqual(signIns, [["claude-2", false]]);
-  await act(async () => { store.update(() => ({ view: { ...current, project: { ...current.project, sign_ins_off: ["claude-2"] } }, error: null })); });
-  assert.equal(signIn("claude-2").checked, false);
-  assert.equal(signIn("claude").hasAttribute("disabled"), true, "the last one stays on");
-  await click(signIn("claude-2"));
-  assert.deepEqual(signIns.at(-1), ["claude-2", true], "using it again asks nothing");
-});
-
-// Issue #4777 AC-DK1 and AC-DK4: the Docker service differs by project, so it
-// is chosen on the project's own list.
+const options = select => [...select.querySelectorAll("option")].map(option => [option.getAttribute("value"), option.textContent]);
 const DOCKER_HELP = "Docker service and lifecycle apply only when Issues starts an agent in Docker in this project. "
   + "Launch Agent keeps its own choices. Choose a service to set its lifecycle. "
   + "Not set keeps what this project saved earlier, or the default service.";
-const options = select => [...select.querySelectorAll("option")].map(option => [option.getAttribute("value"), option.textContent]);
 
 test("a project with a Docker setup sets the service and lifecycle of each environment", async () => {
-  const current = view(["claude", "codex"]);
-  current.project.docker_services = ["web", "db"];
-  Object.assign(current.project.entries[1], { docker_service: "db", docker_lifecycle_intent: "Recreate" });
-  const { document, docker, saved, change } = await mount(current);
+  const { document, docker, chosen: saved, change } = await mount(dockerView(["web", "db"],
+    entries => Object.assign(entries[1], { docker_service: "db", docker_lifecycle_intent: "Recreate" })));
   const field = label => document.querySelector(`select[aria-label="${label}"]`);
   const own = ["", "Not set"];
   assert.deepEqual(options(field("Docker service for Claude Code 1")), [own, ["web", "web"], ["db", "db"]]);
@@ -210,27 +151,26 @@ test("a project with a Docker setup sets the service and lifecycle of each envir
 });
 
 test("Docker fields are hidden without a Docker setup, and a service that is gone is named", async () => {
-  const plain = await mount(view(["claude"]));
+  const plain = await mount(chosen(null));
   assert.equal(plain.document.querySelector('select[aria-label^="Docker"]'), null);
   assert.equal(plain.document.querySelector("[data-docker-help]"), null);
-
-  const gone = view(["claude", "codex"]);
-  Object.assign(gone.project.entries[0], { docker_service: "old" });
-  const { document } = await mount(gone);
+  const { document } = await mount(dockerView([], entries => Object.assign(entries[0], { docker_service: "old" })));
   assert.deepEqual(options(document.querySelector('select[aria-label="Docker service for Claude Code 1"]'))[1],
     ["old", "old (not in this project's Docker setup)"]);
   assert.ok(document.querySelector("[data-docker-help]"));
 });
 
-test("loading, no project and a refused save are each told apart", async () => {
-  assert.match((await mount(null)).document.body.textContent, /Loading execution environments…/);
-  assert.match((await mount({ environments: [] })).document.body.textContent, /Open a project to choose its execution environments\./);
-  const refused = await mount(view(["claude"]), "Two environments on the list start sessions with the same tool.");
-  assert.match(refused.document.querySelector('[role="alert"]').textContent, /same tool/);
+test("loading, no project, no account and a refused save are each told apart", async () => {
+  const text = async model => (await mount(model)).document.body.textContent;
+  assert.match(await text({}), /Loading accounts…/);
+  assert.match(await text({ loaded: true }), /Open a project to choose its accounts\./);
+  assert.match(await text(chosen(null, null, { accounts: [], environments: [] })), /There are no accounts yet/);
+  const refused = await mount({ ...chosen(["claude"]), error: "An account on the list no longer exists." });
+  assert.match(refused.document.querySelector('[role="alert"]').textContent, /no longer exists/);
 });
 
-test("the list leads to the screen where environments are managed", async () => {
-  const { button, click, managed } = await mount(view(["claude"]));
-  await click(button("Manage execution environments"));
-  assert.equal(managed(), 1);
+test("the choice leads to the screen where accounts are added", async () => {
+  const { document, calls, press } = await mount(chosen(null));
+  await press(document.querySelector('[data-action="environment-manage"]'));
+  assert.equal(calls.managed, 1);
 });

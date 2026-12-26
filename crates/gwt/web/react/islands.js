@@ -504,6 +504,60 @@ function createUiStateStore(initialState, { scheduleFrame = defaultScheduleFrame
 }
 });
 
+define("src/components/AccountChoice.jsx", (module, require) => {
+var AccountChoice_exports = {};
+__export(AccountChoice_exports, {
+  AccountChoice: () => AccountChoice
+});
+module.exports = __toCommonJS(AccountChoice_exports);
+var import_jsx_runtime = require("react/jsx-runtime");
+var import_react = require("react");
+const MODES = [
+  { same: true, title: "Same as this computer", text: "Accounts you add to this computer are used here too." },
+  { same: false, title: "Choose for this project", text: "Only the checked ones are used. One you add later is not used until you check it." }
+];
+function AccountChoice({ choice, disabled = false, onChoose }) {
+  const name = (0, import_react.useId)();
+  const used = choice.rows.filter((row) => row.on);
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "account-choice", "data-account-choice": choice.same ? "same" : "chosen", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "account-choice__modes", role: "radiogroup", "aria-label": "Accounts this project uses", children: MODES.map((mode) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: "account-choice__mode", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+        "input",
+        {
+          type: "radio",
+          name,
+          checked: mode.same === choice.same,
+          disabled,
+          onChange: () => onChoose(mode.same ? null : choice.start)
+        }
+      ),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: mode.title }),
+        " ",
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: mode.text })
+      ] })
+    ] }, mode.title)) }),
+    choice.warning ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "account-choice__warning", role: "alert", children: choice.warning }) : null,
+    choice.same ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "account-choice__used", "aria-label": "Accounts in use", children: used.map((row) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { "data-account": row.id, title: row.reason || void 0, "data-waiting": row.usable ? void 0 : "", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: row.product }),
+      " ",
+      row.name
+    ] }, row.id)) }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "account-choice__list", "aria-label": "Accounts of this computer", children: choice.rows.map((row) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { "data-account": row.id, title: row.last ? "At least one stays checked" : void 0, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { type: "checkbox", className: "settings-checkbox", checked: row.on, disabled: disabled || row.last, onChange: () => onChoose(row.turned) }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "account-choice__row", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: row.product }),
+          " ",
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: row.name })
+        ] }),
+        " ",
+        row.reason ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "account-choice__reason", children: row.reason }) : null
+      ] })
+    ] }) }, row.id)) })
+  ] });
+}
+});
+
 define("src/components/IssueActions.jsx", (module, require) => {
 var IssueActions_exports = {};
 __export(IssueActions_exports, {
@@ -3089,13 +3143,14 @@ function DeletionImpact({ impact }) {
     ] })
   ] });
 }
-function DeleteRow({ row, onDelete, onDismiss }) {
+function DeleteRow({ row, onlyIn = [], onDelete, onDismiss }) {
   const projects = row.environment.projects || [];
   const listed = projects.length > 0 && !(row.account && row.name !== row.environment.name);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(AccountDialog, { title: `Delete ${row.title}?`, initialFocus: "[data-account-cancel]", onDismiss, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "modal-body", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: row.account ? "gwt stops using this sign-in. Environments that use the same plan are deleted too." : `The sign-in inside ${row.toolName} stays.` }),
       listed ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: `Taken off the list of ${projects.map((project) => project.title).join(", ")}.` }) : null,
+      onlyIn.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { "data-only-in": true, children: `${onlyIn.map((project) => project.title).join(", ")} ${onlyIn.length > 1 ? "use" : "uses"} only this account. The Project Manager and the tasks there stop until you choose another.` }) : null,
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(DeletionImpact, { impact: row.deleteImpact })
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "modal-footer", children: [
@@ -5174,7 +5229,6 @@ var import_AccountColumn = require("src/surfaces/AccountColumn.jsx");
 var import_Tools = require("src/surfaces/Tools.jsx");
 var import_LocalModel = require("src/surfaces/LocalModel.jsx");
 var import_ExecutionEnvironmentForms = require("src/surfaces/ExecutionEnvironmentForms.jsx");
-var import_ProjectExecutionEnvironments = require("src/surfaces/ProjectExecutionEnvironments.jsx");
 var import_AccountPool = require("src/surfaces/AccountPool.jsx");
 const selectModel = (state) => state;
 function ProviderUsage({ rows }) {
@@ -5224,7 +5278,7 @@ function LastLimit({ usage }) {
   ] });
 }
 function Accounts({ model, headingRef, actions }) {
-  const { onNavigate, onSignIn, onMove, onUse, onResumeNextPoolAccount, project } = actions;
+  const { onNavigate, onSignIn, onMove, onUse, onResumeNextPoolAccount } = actions;
   const column = model.column || [];
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-env__top", children: [
@@ -5240,7 +5294,6 @@ function Accounts({ model, headingRef, actions }) {
       model.loaded ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: "The Project Manager and the tasks need at least one to work." }) : null
     ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AccountColumn.AccountColumn, { column, saving: model.saving, onOpen: (id) => onNavigate("detail", id), onSignIn, onMove, onUse }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AccountPool.AccountSessions, { sessions: model.activeSessions || [], rows: actions.rows, saving: model.saving, onResume: onResumeNextPoolAccount }),
-    model.definitions?.project ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("section", { className: "exec-env__priority", "aria-label": "What this project uses", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_ProjectExecutionEnvironments.ProjectPriorityList, { view: model.definitions, ...project }) }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ProviderUsage, { rows: model.providerUsage })
   ] });
 }
@@ -5313,7 +5366,7 @@ function Detail({ model, row, headingRef, actions }) {
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: "Sign-in" }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dd", { children: [account.signIn.label, account.signInIdentity || usage?.accountLabel, usage?.plan].filter(Boolean).join(" · ") })
         ] }) : null,
-        environment.projects.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
+        !place && environment.projects.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: "Used by" }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dd", { "data-used-by": true, children: environment.projects.map((project) => project.title).join(", ") })
         ] }) : null
@@ -5346,6 +5399,7 @@ function Detail({ model, row, headingRef, actions }) {
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: "Applies to every Claude sign-in. gwt reads the saved sign-in and asks Anthropic, at most once every 3 minutes. While this is off, gwt neither reads the sign-in nor connects, and learns of a limit only when a session reaches it." })
       ] }) : usage?.provider === "codex" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: "Read from the session files Codex keeps on this computer." }) : null
     ] }) : null,
+    place ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(AccountProjects, { id: place.id, projects: model.projectAccounts || [] }) : null,
     account ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_ExecutionEnvironmentForms.SharedTools, { account: place, choices: row.shares, sharing, saving: model.saving, onOpen: (id) => onNavigate("detail", id), onAdd }) : null,
     environment.readOnlyReason ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_ExecutionEnvironmentForms.ToolSettings, { environment }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("details", { className: "exec-env__detail", children: [
@@ -5371,6 +5425,20 @@ function Detail({ model, row, headingRef, actions }) {
     ] })
   ] });
 }
+const onlyIn = (projects = [], id) => projects.filter((project) => !project.same && project.accounts.length === 1 && project.accounts[0] === id);
+function AccountProjects({ id, projects }) {
+  if (!projects.length) return null;
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "exec-env__detail", "aria-label": "Projects", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: "Projects" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "gwt-env__choices gwt-account__tools", children: projects.map((project) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { "data-project": project.id, children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: project.title }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: project.same ? "Same as this computer, so it is used" : project.accounts.includes(id) ? "Chosen, so it is used" : "Not chosen, so it is not used" })
+      ] }),
+      project.url ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { className: "wizard-button", href: project.url, target: "_blank", rel: "noopener", "aria-label": `Change the accounts of ${project.title}`, children: "Change" }) : null
+    ] }, project.id)) })
+  ] });
+}
 const nothing = () => {
 };
 function ExecutionEnvironments({
@@ -5389,11 +5457,6 @@ function ExecutionEnvironments({
   onMove = nothing,
   onRename = nothing,
   onUseForPm = nothing,
-  onSetProjectEnvironments = nothing,
-  onSetProjectDocker = nothing,
-  onSetProjectSignIn = nothing,
-  onSetProjectLater = nothing,
-  onUseComputerEnvironments = nothing,
   onAddPoolAccount = nothing,
   onSignInPoolAccount = nothing,
   onSaveCopilotAccount = nothing,
@@ -5457,8 +5520,7 @@ function ExecutionEnvironments({
       onUse,
       onResumeNextPoolAccount,
       onSignIn: (id) => signIn(rows.find((item) => item.id === id)),
-      rows,
-      project: { onSave: onSetProjectEnvironments, onSaveDocker: onSetProjectDocker, onSignIn: onSetProjectSignIn, onLater: onSetProjectLater, onSameAsComputer: onUseComputerEnvironments }
+      rows
     } }),
     login ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AccountPool.AccountLogin, { login, row: rows.find((item) => item.id === login.accountId), error: model.error, onMount: onMountLoginTerminal, onClose: onCloseLogin }) : target && dialog.kind === "copilot" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
       import_AccountPool.CopilotSignIn,
@@ -5471,7 +5533,7 @@ function ExecutionEnvironments({
           onSaveCopilotAccount(id, user, token);
         }
       }
-    ) : target ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AccountPool.DeleteRow, { row: target, onDismiss: closeDialog, onDelete: () => {
+    ) : target ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AccountPool.DeleteRow, { row: target, onlyIn: onlyIn(model.projectAccounts, target.id), onDismiss: closeDialog, onDelete: () => {
       closeDialog();
       if (target.account) onDeletePoolAccount(target.id);
       else onDelete(target.id);
@@ -6177,13 +6239,14 @@ function PmFace({ avatar }) {
 function Lines({ lines }) {
   return lines.map((line, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: line }, index));
 }
-function Notice({ notice }) {
+function Notice({ notice, onAction }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "chat-notice", "data-chat-notice": notice.id, "data-tone": notice.tone, role: "status", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TaskMark.TaskMark, { state: notice.tone === "error" ? "error" : "queued" }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: notice.title }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: notice.text }),
-      notice.steps.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { children: notice.steps.map((step) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: step }, step)) }) : null
+      notice.steps.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { children: notice.steps.map((step) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: step }, step)) }) : null,
+      notice.action ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", "data-notice-action": notice.action.id, onClick: () => onAction(notice.action.id), children: notice.action.label }) : null
     ] })
   ] });
 }
@@ -6601,7 +6664,7 @@ function HomeConversation({ store, actions, drafts }) {
         },
         topic.id
       )),
-      view.notes.map((notice) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Notice, { notice }, notice.id))
+      view.notes.map((notice) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Notice, { notice, onAction: actions.noticeAction }, notice.id))
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", { className: "gwt-home__composer", "aria-label": COPY.draft, onSubmit: submit, children: [
       composer.replyTo ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-home__replychip", "data-home-replychip": true, children: [
@@ -10246,6 +10309,7 @@ __export(OpenProject_exports, {
 module.exports = __toCommonJS(OpenProject_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
 var import_react = require("react");
+var import_AccountChoice = require("src/components/AccountChoice.jsx");
 var import_focus = require("src/hosts/focus.js");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
 const selectModel = (state) => state;
@@ -10274,29 +10338,6 @@ function Pick({ view, actions, titleRef }) {
     ] }) }, result.id)) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { className: "gwt-initial__row", children: view.none }) }) : null
   ] });
 }
-function Environments({ view, opening, actions }) {
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("fieldset", { className: "gwt-open__environments", "data-open-environments": true, disabled: opening, children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("legend", { children: view.title }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-initial__lead", children: view.lead }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("ul", { className: "gwt-initial__list", children: [
-      view.rows.map((row) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: "gwt-initial__row", "data-open-environment": row.id, children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "gwt-initial__text", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: row.name }),
-          row.detail ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: row.detail }) : null
-        ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { type: "checkbox", role: "switch", className: "settings-checkbox settings-switch", checked: row.on, onChange: () => actions.useEnvironment(row.id, !row.on) })
-      ] }) }, row.id)),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: "gwt-initial__row", "data-open-later": true, children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "gwt-initial__text", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: view.later }),
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: view.laterHint })
-        ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { type: "checkbox", role: "switch", className: "settings-checkbox settings-switch", checked: view.laterOn, onChange: () => actions.useLater(!view.laterOn) })
-      ] }) })
-    ] }),
-    view.warning ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-initial__notice gwt-initial__error", role: "alert", children: view.warning }) : null
-  ] });
-}
 function Confirm({ view, actions, titleRef }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { tabIndex: -1, ref: titleRef, children: view.title }),
@@ -10308,9 +10349,9 @@ function Confirm({ view, actions, titleRef }) {
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: row.label }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { "data-mono": row.mono || void 0, children: row.value })
       ] }),
-      row.action ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", "aria-label": `${row.action}: ${row.label}`, disabled: view.opening || view.choosing, onClick: actions.choose, children: row.action }) : null
+      row.action ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", "aria-label": `${row.action}: ${row.label}`, "aria-expanded": row.choice ? row.open : void 0, disabled: view.opening || view.choosing, onClick: row.choice ? actions.showAccounts : actions.choose, children: row.action }) : null,
+      row.open ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AccountChoice.AccountChoice, { choice: row.choice, disabled: view.opening, onChoose: actions.useAccounts }) : null
     ] }, row.id)) }) : null,
-    view.environments ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Environments, { view: view.environments, opening: view.opening, actions }) : null,
     view.facts.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("details", { className: "gwt-open__facts", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("summary", { children: view.factsTitle }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dl", { children: view.facts.map((fact) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
@@ -11794,100 +11835,17 @@ function ProjectEntry({ store, onChooseFolder, onClone, onOpen }) {
 define("src/surfaces/ProjectExecutionEnvironments.jsx", (module, require) => {
 var ProjectExecutionEnvironments_exports = {};
 __export(ProjectExecutionEnvironments_exports, {
-  ProjectExecutionEnvironments: () => ProjectExecutionEnvironments,
-  ProjectPriorityList: () => ProjectPriorityList
+  ProjectExecutionEnvironments: () => ProjectExecutionEnvironments
 });
 module.exports = __toCommonJS(ProjectExecutionEnvironments_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
-var import_react = require("react");
+var import_AccountChoice = require("src/components/AccountChoice.jsx");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
 const selectModel = (state) => state;
-const PROJECT = Object.freeze({
-  title: "Available execution environments",
-  lead: "Choose the ones this project may use. They are tried in this computer's order.",
-  unavailable: "Open a project to choose its execution environments.",
-  unsaved: "Nothing is chosen for this project yet. The ones switched on are what its agents start with today.",
-  ownOrder: (names) => `This project still tries them in its own saved order: ${names.join(", ")}. The next change here puts them in this computer's order.`,
-  last: "At least one stays on. A project with none cannot start a session.",
-  notInstalled: (tool) => `${tool} is not installed on this computer.`,
-  manage: "Manage execution environments",
-  later: "Also use the ones added to this computer later",
-  laterOn: "What you add or sign in to later is used here too.",
-  laterOff: "What you add or sign in to later stays off here until you turn it on.",
-  ownList: "This project keeps its own choice. An environment added to this computer later stays off here.",
-  same: "Same as this computer",
-  sameAsk: "Use every execution environment and sign-in of this computer in this project, also ones added later?",
-  sameYes: "Use them all",
-  signIns: "Sign-ins this project uses, tried in this order",
-  lastSignIn: "At least one sign-in stays on. To use none, turn the whole environment off.",
-  leaveSignIn: (name) => `Stop using ${name} in this project? Work that is running now goes on. The sign-in stays on this computer.`,
-  leave: "Stop using it",
-  cancel: "Cancel",
-  dockerHelp: "Docker service and lifecycle apply only when Issues starts an agent in Docker in this project. Launch Agent keeps its own choices. Choose a service to set its lifecycle. Not set keeps what this project saved earlier, or the default service."
-});
+const TITLE = "Accounts this project uses";
+const DOCKER = "Docker service and lifecycle apply only when Issues starts an agent in Docker in this project. Launch Agent keeps its own choices. Choose a service to set its lifecycle. Not set keeps what this project saved earlier, or the default service.";
 function entryName(entry) {
-  return entry.name || `${entry.tool_name} (not registered as an execution environment)`;
-}
-function connection(view, environment) {
-  const accounts = view.accounts || [];
-  const account = accounts.find((item) => item.id === environment.account_id);
-  if (environment.kind === "set") {
-    const names = accounts.filter((item) => item.tool === account?.tool).map((item) => item.name);
-    if (names.length > 1) {
-      const order = `Sign-ins, tried in this order: ${names.join(", ")}`;
-      return environment.name === environment.via_tool_name ? order : `${environment.via_tool_name} · ${order}`;
-    }
-    return environment.via_tool_name;
-  }
-  const service = account?.service_name || environment.account_name;
-  return service ? `${service} plan, set up in ${environment.via_tool_name}` : environment.via_tool_name;
-}
-function projectSignIns(view, environment) {
-  if (environment.kind !== "set" || !view.project) return [];
-  const off = view.project.sign_ins_off || [];
-  const accounts = view.accounts || [];
-  const tool = accounts.find((account) => account.id === environment.account_id)?.tool;
-  const signIns = accounts.filter((account) => account.tool === tool).map(({ id, name }) => ({ id, name, on: !off.includes(id) }));
-  const used = signIns.filter((signIn) => signIn.on).length;
-  return signIns.length > 1 ? signIns.map((signIn) => ({ ...signIn, last: signIn.on && used === 1 })) : [];
-}
-function projectEnvironmentChoices(view) {
-  const entries = view?.project?.entries || [];
-  const machine = (view?.pm?.entries || []).map((entry) => entry.environment_id);
-  const place = (id) => machine.includes(id) ? machine.indexOf(id) : machine.length;
-  const known = [...view?.environments || []].sort((left, right) => place(left.id) - place(right.id));
-  const rows = [
-    ...known.map((environment) => ({
-      id: environment.id,
-      name: environment.name,
-      tool: environment.via_tool,
-      toolName: environment.via_tool_name,
-      detail: connection(view, environment),
-      installed: environment.tool_installed !== false,
-      entry: entries.find((entry) => entry.environment_id === environment.id) || null,
-      signIns: projectSignIns(view, environment)
-    })),
-    ...entries.filter((entry) => !known.some((environment) => environment.id === entry.environment_id)).map((entry) => ({
-      id: entry.environment_id,
-      name: entryName(entry),
-      tool: entry.tool,
-      toolName: entry.tool_name,
-      detail: entry.tool_name,
-      installed: true,
-      entry,
-      signIns: []
-    }))
-  ];
-  const on = rows.filter((row) => row.entry);
-  return {
-    rows: rows.map((row) => ({
-      ...row,
-      on: Boolean(row.entry),
-      last: Boolean(row.entry) && on.length === 1,
-      turned: rows.filter((candidate) => candidate === row ? !row.entry : candidate.entry).map((candidate) => candidate.id)
-    })),
-    ownOrder: on.some((row, index) => entries[index].environment_id !== row.id) ? entries.map(entryName) : null
-  };
+  return entry.name || entry.tool_name;
 }
 const OWN_SETTING = ["", "Not set"];
 const DOCKER_LIFECYCLES = [
@@ -11925,156 +11883,42 @@ function DockerFields({ entry, name, services, onSaveDocker }) {
     }))
   ] });
 }
-function Ask({ question, yes, onYes, onCancel }) {
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "project-environments__ask", role: "alertdialog", "aria-label": question, children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "settings-help", children: question }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", autoFocus: true, onClick: onYes, children: yes }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", onClick: onCancel, children: PROJECT.cancel })
-  ] });
-}
-function SignIns({ signIns, onSignIn }) {
-  const id = (0, import_react.useId)();
-  const [leaving, setLeaving] = (0, import_react.useState)(null);
-  const asked = signIns.find((signIn) => signIn.id === leaving && signIn.on);
-  const choose = (accountId, on) => {
-    setLeaving(null);
-    onSignIn(accountId, on);
-  };
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "project-environments__sign-ins", role: "group", "aria-label": PROJECT.signIns, children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "settings-help", children: PROJECT.signIns }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { children: signIns.map((signIn) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { className: "settings-row", "data-sign-in": signIn.id, children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "settings-row-text", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("label", { className: "settings-row-title", htmlFor: `${id}-${signIn.id}`, children: signIn.name }),
-        signIn.last ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "settings-help", id: `${id}-${signIn.id}-reason`, children: PROJECT.lastSignIn }) : null,
-        asked === signIn ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
-          Ask,
-          {
-            question: PROJECT.leaveSignIn(signIn.name),
-            yes: PROJECT.leave,
-            onYes: () => choose(signIn.id, false),
-            onCancel: () => setLeaving(null)
-          }
-        ) : null
-      ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "settings-row-control", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
-        "input",
-        {
-          id: `${id}-${signIn.id}`,
-          type: "checkbox",
-          role: "switch",
-          className: "settings-checkbox settings-switch",
-          checked: signIn.on,
-          disabled: signIn.last,
-          "aria-describedby": signIn.last ? `${id}-${signIn.id}-reason` : void 0,
-          onChange: () => signIn.on ? setLeaving(signIn.id) : choose(signIn.id, true)
-        }
-      ) })
-    ] }, signIn.id)) })
-  ] });
-}
-function ProjectRow({ row, onSave, onSignIn, docker }) {
-  const id = (0, import_react.useId)();
-  const reason = row.last ? PROJECT.last : "";
-  const signIns = row.entry ? row.signIns : [];
-  const detail = signIns.length ? row.toolName : row.detail;
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { className: "project-environments__choice", "data-environment-id": row.id, children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "settings-row", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "settings-row-text", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("label", { className: "settings-row-title project-environments__name", htmlFor: id, children: row.name }),
-        detail === row.name ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "settings-help", children: detail }),
-        row.installed ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "settings-help settings-row-attention", children: PROJECT.notInstalled(row.toolName) }),
-        reason ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "settings-help", id: `${id}-reason`, children: reason }) : null
-      ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "settings-row-control", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
-        "input",
-        {
-          id,
-          type: "checkbox",
-          role: "switch",
-          className: "settings-checkbox settings-switch",
-          checked: row.on,
-          disabled: row.last,
-          "aria-describedby": reason ? `${id}-reason` : void 0,
-          onChange: () => onSave(row.turned)
-        }
-      ) })
+function ProjectExecutionEnvironments({ store, onChoose = () => {
+}, onSaveDocker = () => {
+}, onManage = () => {
+} }) {
+  const { loaded = false, choice = null, docker = null, later = false, error = null } = (0, import_useStoreSelector.useStoreSelector)(store, selectModel) || {};
+  const manage = /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "account-choice__link", "data-action": "environment-manage", onClick: onManage, children: "Tools and accounts" });
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "project-environments", "aria-label": TITLE, "data-project-accounts": true, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h3", { className: "settings-card-title", children: [
+      TITLE,
+      choice?.rows.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "account-choice__summary", children: choice.summary }) : null
     ] }),
-    signIns.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(SignIns, { signIns, onSignIn }) : null,
-    docker && row.entry ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(DockerFields, { entry: row.entry, name: row.name, ...docker }) : null
-  ] });
-}
-function ProjectChoices({ view, error, onSave, onSaveDocker, onSignIn, onLater, onSameAsComputer, onManage }) {
-  const laterId = (0, import_react.useId)();
-  const [asking, setAsking] = (0, import_react.useState)(false);
-  const entries = view?.project?.entries || [];
-  const services = view?.project?.docker_services || [];
-  const docker = services.length > 0 || entries.some((entry) => entry.docker_service) ? { services, onSaveDocker } : null;
-  const { rows, ownOrder } = projectEnvironmentChoices(view);
-  const { follows = false, takes_later: later = false } = view?.project || {};
-  const changed = !follows || !later || rows.some((row) => !row.on) || (view.project.sign_ins_off || []).length > 0;
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "project-environments", "aria-label": PROJECT.title, "data-environment-list": "project", children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { className: "settings-card-title", children: PROJECT.title }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "settings-help", children: entries.length ? PROJECT.lead : view ? PROJECT.unavailable : "Loading execution environments…" }),
-    entries.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "settings-card project-environments__choices", "aria-label": PROJECT.title, children: rows.map((row) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ProjectRow, { row, onSave, onSignIn, docker }, row.id)) }),
-      follows || later ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "settings-row", "data-later": "", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "settings-row-text", children: [
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("label", { className: "settings-row-title", htmlFor: laterId, children: PROJECT.later }),
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "settings-help", id: `${laterId}-help`, children: later ? PROJECT.laterOn : PROJECT.laterOff })
-        ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "settings-row-control", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
-          "input",
-          {
-            id: laterId,
-            type: "checkbox",
-            role: "switch",
-            className: "settings-checkbox settings-switch",
-            checked: later,
-            "aria-describedby": `${laterId}-help`,
-            onChange: () => onLater(!later)
-          }
-        ) })
-      ] }) : null,
-      view.project.saved ? follows || later ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "settings-help", children: PROJECT.ownList }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "settings-help", children: PROJECT.unsaved }),
-      view.project.saved && ownOrder ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "settings-help", "data-own-order": "", children: PROJECT.ownOrder(ownOrder) }) : null,
-      docker ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "settings-help", "data-docker-help": "", children: PROJECT.dockerHelp }) : null,
-      asking ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
-        Ask,
-        {
-          question: PROJECT.sameAsk,
-          yes: PROJECT.sameYes,
-          onCancel: () => setAsking(false),
-          onYes: () => {
-            setAsking(false);
-            onSameAsComputer();
-          }
-        }
-      ) : null,
-      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "project-environments__actions", children: [
-        changed && !asking ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", onClick: () => setAsking(true), children: PROJECT.same }) : null,
-        onManage ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", "data-action": "environment-manage", onClick: onManage, children: PROJECT.manage }) : null
+    !choice ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "settings-help", children: loaded ? "Open a project to choose its accounts." : "Loading accounts…" }) : !choice.rows.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "settings-help", children: [
+      "There are no accounts yet. The Project Manager and the tasks need one. Add it in ",
+      manage,
+      "."
+    ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AccountChoice.AccountChoice, { choice, onChoose }),
+      later ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "settings-help", "data-later": true, children: "This project was set up earlier so that accounts you add later are used here too. That ends with your next change here." }) : null,
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "settings-help", children: [
+        choice.rows.some((row) => row.last) ? "At least one stays checked. " : "",
+        choice.same ? "" : "A change applies to the next task that starts. ",
+        "The order of use is this computer's. Add others in ",
+        manage,
+        "."
       ] })
+    ] }),
+    docker ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { className: "settings-card-title", children: "Docker" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "settings-card project-environments__choices", "aria-label": "Docker", children: docker.entries.map((entry) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { className: "project-environments__choice", "data-environment-id": entry.environment_id, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "settings-row", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "settings-row-text", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "settings-row-title project-environments__name", children: entryName(entry) }) }) }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(DockerFields, { entry, name: entryName(entry), services: docker.services, onSaveDocker })
+      ] }, entry.environment_id)) }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "settings-help", "data-docker-help": "", children: DOCKER })
     ] }) : null,
     error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "settings-status", "data-kind": "error", role: "alert", children: error }) : null
   ] });
-}
-function ProjectExecutionEnvironments({ store, onSave = () => {
-}, onSaveDocker = () => {
-}, onSignIn = () => {
-}, onLater = () => {
-}, onSameAsComputer = () => {
-}, onManage = () => {
-} }) {
-  const { view = null, error = null } = (0, import_useStoreSelector.useStoreSelector)(store, selectModel) || {};
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ProjectChoices, { view, error, onSave, onSaveDocker, onSignIn, onLater, onSameAsComputer, onManage });
-}
-function ProjectPriorityList({ view, onSave = () => {
-}, onSaveDocker = () => {
-}, onSignIn = () => {
-}, onLater = () => {
-}, onSameAsComputer = () => {
-} }) {
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ProjectChoices, { view, error: null, onSave, onSaveDocker, onSignIn, onLater, onSameAsComputer, onManage: null });
 }
 });
 
