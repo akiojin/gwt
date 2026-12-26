@@ -863,6 +863,33 @@ impl WorkItemsProjection {
         WorkEventApplyOutcome::Applied
     }
 
+    /// Apply an event that can be older than what the Work already went through.
+    /// It joins the history then, and what the Work says now stays.
+    pub(crate) fn apply_past_event(&mut self, event: WorkEvent) {
+        let id = event.work_item_id.clone();
+        let current = self
+            .work_items
+            .iter()
+            .find(|item| item.id == id && item.updated_at > event.updated_at)
+            .cloned();
+        self.apply_event(event);
+        let item = self.work_items.iter_mut().find(|item| item.id == id);
+        if let (Some(current), Some(item)) = (current, item) {
+            item.title = current.title;
+            item.intent = current.intent.or(item.intent.take());
+            item.summary = current.summary.or(item.summary.take());
+            item.progress_summary = current.progress_summary.or(item.progress_summary.take());
+            item.owner = current.owner.or(item.owner.take());
+            item.status_category = current.status_category;
+            item.completed_at = current.completed_at;
+            item.discarded = current.discarded;
+            item.discarded_at = current.discarded_at;
+            item.updated_at = current.updated_at;
+            self.work_items
+                .sort_by_key(|item| std::cmp::Reverse(item.updated_at));
+        }
+    }
+
     pub(crate) fn finalize_event_batch(&mut self) {
         for item in &mut self.work_items {
             item.events.sort_by_key(|event| event.updated_at);

@@ -458,6 +458,7 @@ fn survey_worktrees(repo_path: &Path, base: &str) -> Result<WorktreeSurvey, Spec
         })
         .collect();
     let root_paths: Vec<PathBuf> = roots.iter().map(|(root, _)| root.clone()).collect();
+    let kept = crate::worktree::protected_by_settings();
     let system = process_table().map_err(unexpected)?;
     let processes = scan_processes(&system, &root_paths);
     let hosts = live_gwt_hosts(&system);
@@ -467,9 +468,9 @@ fn survey_worktrees(repo_path: &Path, base: &str) -> Result<WorktreeSurvey, Spec
         .enumerate()
         .map(|(index, (root, branch))| WorktreeProbe {
             root: root.clone(),
-            is_base_branch_workspace: branch
-                .as_deref()
-                .is_some_and(|branch| branch == base || gwt_git::is_protected_branch(branch)),
+            is_base_branch_workspace: branch.as_deref().is_some_and(|branch| {
+                branch == base || gwt_git::is_protected_branch(branch) || kept.contains(branch)
+            }),
             branch: branch.clone(),
             is_main: index == 0,
             has_build_artifacts: root.join(BUILD_ARTIFACT_DIR).is_dir(),
