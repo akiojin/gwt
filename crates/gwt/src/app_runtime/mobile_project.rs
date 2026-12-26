@@ -34,6 +34,7 @@ impl AppRuntime {
                     Some(project.clone().as_str()),
                     Default::default(),
                     None,
+                    Default::default(),
                     move |event| {
                         let BackendEvent::HomeConversation { projects, .. } = event else {
                             return;

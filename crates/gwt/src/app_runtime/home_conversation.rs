@@ -39,12 +39,19 @@ impl AppRuntime {
     ) -> Vec<OutboundEvent> {
         let proxy = self.proxy.clone();
         let reply_client = client_id.clone();
-        self.read_home_conversation(request_id, only, history, all_before, move |event| {
-            proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
-                &reply_client,
-                event,
-            )]));
-        })
+        self.read_home_conversation(
+            request_id,
+            only,
+            history,
+            all_before,
+            answers,
+            move |event| {
+                proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
+                    &reply_client,
+                    event,
+                )]));
+            },
+        )
         .map(|event| OutboundEvent::reply(&client_id, event))
         .into_iter()
         .collect()
@@ -58,6 +65,7 @@ impl AppRuntime {
         only: Option<&str>,
         history: std::collections::BTreeMap<String, String>,
         all_before: Option<String>,
+        answers: gwt_core::decision_queue::AnswerSearch,
         reply: impl FnOnce(BackendEvent) + Send + 'static,
     ) -> Option<BackendEvent> {
         let tabs = || {

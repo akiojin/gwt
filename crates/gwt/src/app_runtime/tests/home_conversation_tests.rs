@@ -418,6 +418,8 @@ fn a_phone_reads_and_answers_only_its_own_project() {
                 recommendation: Some("Keep".into()),
                 reason: None,
                 session_id: Some("waiting-agent".into()),
+                against: Some("Links to the old name break.".into()),
+                unknowns: Some("None".into()),
                 from_pm: false,
             },
         )
