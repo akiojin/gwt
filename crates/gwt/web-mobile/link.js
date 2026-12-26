@@ -14,6 +14,8 @@ const ANSWER_MS = 75_000;
 const DIRECT_MS = 25_000;
 const REPLY_MS = 20_000;
 const SILENCE_MS = 5_000;
+/// How long the PC lets a phone in; it ends the access itself.
+const DEVICE_MS = 90 * 24 * 60 * 60 * 1_000;
 const MAX_FRAME = 16 * 1024;
 const MAX_SNAPSHOT = 4 * 1024 * 1024;
 const INPUT_CHARS = 2_000;
@@ -22,6 +24,8 @@ const HEX32 = /^[0-9a-f]{64}$/;
 
 /// `kind` is what the screen explains to the person:
 /// offline, github, ended, computer, direct, expired, declined, invalid.
+/// `away` is for the page alone: the connection broke while the person was
+/// deciding, and they may still allow this phone.
 export class LinkFailure extends Error {
   constructor(kind, detail = kind) {
     super(detail);
@@ -237,6 +241,11 @@ class Frames {
     return frame;
   }
 
+  /// Nobody waits for the next frame any more.
+  forget() {
+    this.waiting?.reject(new LinkFailure("away"));
+  }
+
   follow(follower) {
     this.follower = follower;
     for (const frame of this.queue.splice(0)) follower.frame(frame);
@@ -339,8 +348,8 @@ function opened(peer, channel, signal) {
 
 /// Connect to the PC. `computer` is a stored one (`deviceId` and `key` set) or
 /// what `readPairingCode` returned with a new `key` and this phone's `name`.
-/// `onStage` is told `finding`, `answered`, `approve` (with the check code)
-/// and `approved`. Resolves to the connection and the device's identity.
+/// `onStage` is told `finding`, `answered`, `approve` (with the check code and
+/// what to come back with, see `returning`) and `approved`. Resolves to the connection and the device's identity.
 export async function connect(computer, options = {}) {
   const {
     onStage = () => {},
@@ -412,7 +421,7 @@ export async function connect(computer, options = {}) {
     };
     const device = deviceId
       ? { deviceId, expiresAt: computer.expiresAt }
-      : await pair({ frames, send, computer, known, onStage });
+      : await pair({ peer, frames, send, computer, known, onStage });
     // Once now, and again every few minutes for as long as the PC asks.
     const prove = async challenge => {
       expectFields(challenge.signing_payload, [
@@ -442,7 +451,9 @@ export async function connect(computer, options = {}) {
     signal?.removeEventListener("abort", abort);
     return { ...device, connection: new Connection(peer, channel, frames, prove) };
   } catch (error) {
-    peer.close();
+    // Closing says that the person gave up, which withdraws their question on
+    // the PC. A connection that broke has nothing left to close.
+    if (error?.kind !== "away") peer.close();
     throw error;
   }
 }
@@ -476,7 +487,31 @@ async function waitForAnswer(box, signal, verify) {
   throw new LinkFailure("computer");
 }
 
-async function pair({ frames, send, computer, known, onStage }) {
+/// Ends when the connection has been broken for a while, as after the phone
+/// stopped this page. The PC keeps the person's question open meanwhile.
+function broken(peer, signal) {
+  return new Promise((_, reject) => {
+    let silence;
+    const lost = () => reject(new LinkFailure("away"));
+    const look = () => {
+      clearTimeout(silence);
+      if (peer.connectionState === "failed") lost();
+      if (peer.connectionState === "disconnected") silence = setTimeout(lost, SILENCE_MS);
+    };
+    peer.addEventListener("connectionstatechange", look, { signal });
+    signal.addEventListener("abort", () => clearTimeout(silence), { once: true });
+    look();
+  });
+}
+
+/// The computer as this phone knows it once the person allows it: the PC names
+/// the device by the request this phone signed. Only this phone's own key opens
+/// that door, and only after the person's answer.
+export function returning({ secret: _spent, ...computer }, deviceId, now = Date.now()) {
+  return { ...computer, deviceId, expiresAt: Math.floor((now + DEVICE_MS) / 1_000) };
+}
+
+async function pair({ peer, frames, send, computer, known, onStage }) {
   const { key, name, project } = computer;
   send({ type: "pair_request", name, public_key: toBase64Url(key.publicKey), project });
   const challenge = await frames.next("pair_challenge", REPLY_MS);
@@ -504,13 +539,20 @@ async function pair({ frames, send, computer, known, onStage }) {
     request_id: challenge.request_id,
     signature: await signWith(key.privateKey, bytesOf(payload)),
   });
-  onStage("approve", await checkCode(payload));
+  onStage("approve", await checkCode(payload), { deviceId: challenge.request_id, until: expiresAt });
   let paired;
+  const watch = new AbortController();
   try {
-    paired = await frames.next("paired", Math.max(0, expiresAt * 1000 - Date.now()) + REPLY_MS);
+    paired = await Promise.race([
+      frames.next("paired", Math.max(0, expiresAt * 1000 - Date.now()) + REPLY_MS),
+      broken(peer, watch.signal),
+    ]);
   } catch (error) {
     // The PC only closes here when the person declined or the time ran out.
     throw error.kind === "computer" ? new LinkFailure("declined") : error;
+  } finally {
+    watch.abort();
+    frames.forget();
   }
   if (typeof paired.device_id !== "string" || !isTime(paired.expires_at)) {
     throw new LinkFailure("invalid");

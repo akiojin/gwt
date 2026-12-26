@@ -19,6 +19,30 @@ async function reader() {
   };
 }
 
+/// The first text `accepts` takes in a picture the person chose, or `null`.
+/// The picture is only read here; it is neither kept nor sent.
+export async function readPicture(file, accepts) {
+  const picture = await createImageBitmap(file);
+  try {
+    const read = await reader();
+    const canvas = document.createElement("canvas");
+    const context = canvas.getContext("2d", { willReadFrequently: true });
+    const longest = Math.max(picture.width, picture.height);
+    // A code that fills a small part needs the full size, a large one less.
+    for (const side of [Math.min(longest, 2_560), 1_600, LONGEST_SIDE]) {
+      if (side > longest) continue;
+      canvas.width = Math.max(1, Math.round((picture.width * side) / longest));
+      canvas.height = Math.max(1, Math.round((picture.height * side) / longest));
+      context.drawImage(picture, 0, 0, canvas.width, canvas.height);
+      const found = (await read(canvas, context)).find(accepts);
+      if (found) return found;
+    }
+    return null;
+  } finally {
+    picture.close();
+  }
+}
+
 /// Show the camera in `video` and resolve to the first text `accepts` takes.
 /// Rejects with the browser's own error when the camera cannot be used.
 export async function scan(video, accepts, signal) {
