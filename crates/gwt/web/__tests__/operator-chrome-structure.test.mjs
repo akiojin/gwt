@@ -498,7 +498,7 @@ test("Update CTA and alerts share one fixed bottom-right layout host", () => {
   );
   assert.match(updateCtaSource, /getElementById\(["']operator-notice-stack["']\)/);
   assert.match(appSource, /getElementById\(["']operator-notice-stack["']\)/);
-  assert.match(appSource, /alertsToasts\.mount\(/);
+  assert.match(noticeStackSource, /stack\.mount\(parent\)/);
 
   const hostBlock = inlineStyle.match(/\.operator-notice-stack\s*\{[^}]*\}/)?.[0];
   assert.ok(hostBlock, "expected operator notice stack CSS");
@@ -1909,8 +1909,8 @@ test("FR-040 (安心): the corner cards drop their motion when the person asks f
 
 test("FR-040 refinement: toasts stack newest-on-top, share a fixed width", () => {
   // Newest toast on top + collapse-on-close are owned by the shared region.
-  assert.match(appSource, /newestOnTop:\s*true/, "alerts stack puts the freshest on top");
-  assert.match(appSource, /animateDismiss:\s*true/, "alerts stack collapses on close");
+  assert.match(noticeStackSource, /newestOnTop:\s*true/, "alerts stack puts the freshest on top");
+  assert.match(noticeStackSource, /animateDismiss:\s*true/, "alerts stack collapses on close");
   // Fixed width (not content-sized) so toasts line up.
   assert.match(
     inlineStyle,
@@ -3112,3 +3112,5 @@ test("a failed attachment's message wraps instead of being cut off", () => {
   assert.match(rule, /white-space:\s*normal/);
   assert.match(rule, /overflow-wrap:\s*anywhere/);
 });
+// The corner cards of every page are made in one place.
+const noticeStackSource = readFileSync(resolve(here, "../toast-host.js"), "utf8").match(/export function createNoticeStack[\s\S]*?\n}\n/)[0];
