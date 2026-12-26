@@ -3735,8 +3735,8 @@ mod tests {
             assert!(hub_frontend_event_allowed(&request), "{request:?}");
         }
         assert!(!hub_frontend_event_allowed(
-            &FrontendEvent::SetProjectExecutionEnvironments {
-                environment_ids: vec!["claude".to_string()]
+            &FrontendEvent::SetProjectAccounts {
+                account_ids: Some(vec!["claude".to_string()])
             }
         ));
         assert!(hub_frontend_event_allowed(&FrontendEvent::GithubApps {
@@ -4532,7 +4532,7 @@ mod tests {
             &gwt::FrontendEvent::ReopenRecentProject {
                 path: "/tmp/repo".to_string(),
                 request_id: None,
-                environments: None,
+                accounts: None,
             }
         ));
 
@@ -8122,7 +8122,7 @@ mod tests {
                 gwt::FrontendEvent::ReopenRecentProject {
                     path: scratch.display().to_string(),
                     request_id: None,
-                    environments: None,
+                    accounts: None,
                 },
             )
             .is_empty());
