@@ -5908,6 +5908,24 @@ body.route-body {
   font-weight: 600;
 }
 
+/* The tokens of today, one bar for each hour. */
+.gwt-hub__hours {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 20px;
+}
+
+.gwt-hub__hours i {
+  width: 4px;
+  border-radius: 1px;
+  background: var(--color-border-strong);
+}
+
+.gwt-hub__hours i[data-used] {
+  background: var(--color-accent);
+}
+
 .gwt-hub__places {
   display: inline-flex;
   flex-wrap: wrap;
