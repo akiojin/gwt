@@ -1383,7 +1383,7 @@ jobs:
       group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}-test-windows-agent-launch-e2e
       cancel-in-progress: ${{ needs.source-sync.outputs.cancel_running == 'true' }}
     needs: source-sync
-    if: ${{ !cancelled() && github.base_ref != 'develop' && needs.source-sync.outputs.docs_only != 'true' && needs.source-sync.outputs.specs_only != 'true' }}
+    if: ${{ !cancelled() && needs.source-sync.outputs.docs_only != 'true' && needs.source-sync.outputs.specs_only != 'true' }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
