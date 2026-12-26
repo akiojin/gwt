@@ -1525,8 +1525,9 @@ body cannot hold `plan` / `tasks` sections.
   Issue, pass a new `reservation_id`.
   When several agents implement in one worktree, give each area one primary
   owner and each shared file, generated file and dependency lock one owner
-  with `scheduler.assignment.set_scope`. The agents read them with
-  `scheduler.assignment.read`. A gwt restart keeps them with the work's
+  with `scheduler.assignment.set_scope`. Give each area its folders and files
+  in `paths`: gwt then stops a commit that takes a path another agent leads.
+  The agents read them with `scheduler.assignment.read`. A gwt restart keeps them with the work's
   reservation. An Issue whose row there says `waiting_for_restore` keeps its
   conversation and does not start by itself: queue it again to start it over, or
   give the conversation up with `scheduler.assignment.release`.

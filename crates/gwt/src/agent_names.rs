@@ -4294,7 +4294,7 @@ mod tests {
         let mut scoped = observed_dead.clone();
         scoped[0].scope = Some(crate::assignment_scope::AssignmentScope {
             areas: vec!["GUI".into()],
-            shared: Vec::new(),
+            ..Default::default()
         });
         assert!(unpinned_dead_assignments(&prefs, &scoped).is_empty());
         prefs

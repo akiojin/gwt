@@ -1304,17 +1304,23 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             },
         }),
         "scheduler.assignment.set_scope" => {
-            // Both lists replace the saved ones, so leaving one out must not
-            // silently clear it.
+            // The lists replace the saved ones, so leaving one out must not
+            // silently clear it: two are required, and paths stay as they are.
             let list =
                 |key: &'static str| lookup(params, key).ok_or(CliParseError::MissingFlag(key));
-            let scope = serde_json::json!({"areas": list("areas")?, "shared": list("shared")?});
+            let paths = lookup(params, "paths");
+            let scope = serde_json::json!({
+                "areas": list("areas")?,
+                "paths": paths.cloned().unwrap_or_else(|| serde_json::json!([])),
+                "shared": list("shared")?,
+            });
             CliCommand::Issue(IssueCommand::MonitorAssignment {
                 project_root: optional_path(params, "project_root")?,
                 action: crate::assignment_scope::AssignmentScopeAction::Set {
                     reservation_id: required_string(params, "reservation_id")?,
                     scope: serde_json::from_value(scope)
                         .map_err(|error| CliParseError::InvalidJson(format!("scope: {error}")))?,
+                    keep_paths: paths.is_none(),
                 },
             })
         }
@@ -8142,6 +8148,16 @@ mod tests {
             incomplete.as_object_mut().unwrap().remove(key);
             let _ = err("scheduler.assignment.set_scope", incomplete);
         }
+        // Paths came later: a caller that names none keeps the saved ones.
+        let keeps = format!("{:?}", ok("scheduler.assignment.set_scope", scope.clone()));
+        assert!(keeps.contains("keep_paths: true"), "{keeps}");
+        let mut with_paths = scope;
+        with_paths["paths"] = json!(["web"]);
+        let sets = format!("{:?}", ok("scheduler.assignment.set_scope", with_paths));
+        assert!(
+            sets.contains("keep_paths: false") && sets.contains("\"web\""),
+            "{sets}"
+        );
 
         let read = ok("scheduler.switch.read", json!({}));
         assert!(format!("{read:?}").contains("MonitorSwitch"));
