@@ -266,6 +266,11 @@ fn belongs_to_another_install(owner: Option<&Path>) -> bool {
 }
 
 impl PendingUpdateManifest {
+    /// Whether another gwt of this computer downloaded it and applies it.
+    pub fn is_of_another_install(&self) -> bool {
+        belongs_to_another_install(self.target_exe.as_deref())
+    }
+
     pub fn target_for(&self, exe: &Path) -> PendingUpdateTarget {
         let resolve = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         match self.target_exe.as_deref() {
@@ -2552,7 +2557,9 @@ impl UpdateManager {
     fn is_normal_update_candidate(&self, version: &Version) -> bool {
         *version > self.current_version
             && !load_update_apply_result_in(&self.updates_dir).is_some_and(|result| {
-                result.outcome == UpdateApplyOutcome::Failure
+                // The file is one for every gwt of this computer (FR-8211-3).
+                !belongs_to_another_install(result.target_exe.as_deref())
+                    && result.outcome == UpdateApplyOutcome::Failure
                     && parse_tag_version(&result.to_version).as_ref() == Some(version)
             })
     }
@@ -2688,6 +2695,11 @@ fn log_swap<T>(target_exe: &Path, swap: impl FnOnce() -> Result<T, String>) -> R
 fn new_version_starts(new_exe: &Path, executor: &dyn ProcessExecutor) -> Result<(), String> {
     const ANSWER_LIMIT: Duration = Duration::from_secs(30);
 
+    // gwt answers `--version` since v9.185.0. An older one, which a person can
+    // still go back to, starts and then ends with this code because it does not
+    // know the option. Its gwtd always answered.
+    const UNKNOWN_OPTION: i32 = 2;
+
     for exe in [new_exe.to_path_buf(), companion_binary_path(new_exe)?] {
         let refused = |reason: String| {
             format!(
@@ -2703,7 +2715,8 @@ fn new_version_starts(new_exe: &Path, executor: &dyn ProcessExecutor) -> Result<
                     .hide_window(true),
             )
             .map_err(refused)?;
-        if !answer.success && !answer.timed_out {
+        let started = exe == new_exe && answer.code == Some(UNKNOWN_OPTION);
+        if !answer.success && !answer.timed_out && !started {
             return Err(refused(answer.status_display));
         }
     }
@@ -4587,6 +4600,18 @@ mod tests {
         })
         .unwrap();
 
+        let version = Version::parse("99.0.0").unwrap();
+        assert!(!mgr.is_normal_update_candidate(&version));
+        let result = load_update_apply_result().unwrap();
+        // What failed for another gwt of this computer says nothing here.
+        persist_update_apply_result(&UpdateApplyResult {
+            target_exe: Some(home.path().join("elsewhere").join("gwt")),
+            ..result.clone()
+        })
+        .unwrap();
+        assert!(mgr.is_normal_update_candidate(&version));
+        persist_update_apply_result(&result).unwrap();
+
         let state = mgr.check_manual_for_executable(None);
         assert!(matches!(state, UpdateState::Available { latest, .. } if latest == "99.0.0"));
         // The one-shot server is now closed. A later explicit check must
@@ -5938,6 +5963,13 @@ mod tests {
             assert_eq!(fs::read(target_exe.with_file_name("gwtd")).unwrap(), b"old");
             assert_eq!(reopened, 1, "the old gwt comes back");
         }
+
+        // One from before v9.185.0 does not know `--version`, but it starts.
+        let (result, _) = apply(Ok(ProcessOutput::failed(2)), ProcessOutput::succeeded());
+        result.expect("a person can go back to it");
+        assert_eq!(fs::read(&target_exe).unwrap(), b"new");
+        let refused = apply(Ok(ProcessOutput::failed(2)), ProcessOutput::failed(2)).0;
+        assert!(refused.unwrap_err().contains("does not start"));
 
         // Slow is not broken: a busy device must still get its update.
         let slow = ProcessOutput {

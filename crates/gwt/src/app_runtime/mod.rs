@@ -12542,7 +12542,14 @@ impl AppRuntime {
                 text,
                 request_id,
                 attachments,
-            } => self.home_pm_send_events(client_id, &project_key, &text, request_id, attachments),
+            } => self.home_pm_send_events(
+                client_id,
+                &project_key,
+                &text,
+                request_id,
+                attachments,
+                None,
+            ),
             FrontendEvent::HomeAnswerDecision {
                 project_key,
                 decision_id,
@@ -14052,6 +14059,7 @@ impl AppRuntime {
                     &words,
                     request_id,
                     Vec::new(),
+                    None,
                 ),
                 Err(error) => home_conversation::home_send_refusal(&client_id, request_id, &error),
             },

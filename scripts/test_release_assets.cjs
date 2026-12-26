@@ -62,6 +62,133 @@ run("windows installer definition includes the gwtd companion binary", () => {
   assert.match(wix, /gwtd\.exe/);
 });
 
+// Each rule names one promise of the installer and the text that keeps it.
+// The second half of every test takes the text away and expects the rule to
+// notice, so a rule that matches anything cannot stay green.
+function missingRules(rules, text) {
+  return rules.filter(([, pattern]) => !pattern.test(text)).map(([name]) => name);
+}
+
+function assertRulesNotice(rules, text) {
+  assert.deepEqual(missingRules(rules, text), []);
+  for (const [name, pattern] of rules) {
+    assert.ok(
+      missingRules(rules, text.replace(pattern, "")).includes(name),
+      `"${name}" must fail once its text is gone`
+    );
+  }
+}
+
+run("windows MSI keeps its install contract", () => {
+  // SPEC release/installer-and-update AC-010, AC-011, AC-067, AC-068, AC-073.
+  const wix = fs.readFileSync(path.join(__dirname, "..", "wix", "main.wxs"), "utf8");
+  assertRulesNotice(
+    [
+      ["installs for one user", /<Package\b[^>]*\bScope="perUser"/],
+      [
+        "installs into %LOCALAPPDATA%\\Programs\\GWT",
+        /<StandardDirectory Id="LocalAppDataFolder">\s*<Directory Id="GwtProgramsFolder" Name="Programs">\s*<Directory Id="INSTALLFOLDER" Name="GWT"\s*\/>/,
+      ],
+      [
+        "puts both programs there",
+        /<ComponentGroup Id="ProductComponents" Directory="INSTALLFOLDER">(?=[\s\S]*?Name="gwt\.exe")(?=[\s\S]*?Name="gwtd\.exe")[\s\S]*?<\/ComponentGroup>/,
+      ],
+      [
+        "adds the folder to the user's PATH, and takes only that part away again",
+        /<Environment\b(?=[^>]*\bName="PATH")(?=[^>]*\bValue="\[INSTALLFOLDER\]")(?=[^>]*\bPart="last")(?![^>]*\bSystem="yes")(?![^>]*\bPermanent="yes")[^>]*\/>/,
+      ],
+      [
+        "opens gwt from a Start menu shortcut with its icon",
+        /<Shortcut\b(?=[^>]*\bName="GWT")(?=[^>]*\bTarget="\[#GwtExecutable\]")(?=[^>]*\bIcon="GwtIcon\.exe")[^>]*>/,
+      ],
+      [
+        "removes the Start menu folder when it is uninstalled",
+        /<RemoveFolder\b(?=[^>]*\bDirectory="ApplicationProgramsFolder")(?=[^>]*\bOn="uninstall")[^>]*\/>/,
+      ],
+      [
+        "carries the GWT icon",
+        /<Icon Id="GwtIcon\.exe" SourceFile="assets\/icons\/icon\.ico"\s*\/>/,
+      ],
+      ["shows the icon in Windows Settings", /<Property Id="ARPPRODUCTICON" Value="GwtIcon\.exe"\s*\/>/],
+      [
+        "looks for an older installation for all users",
+        /<Property Id="GWT_LEGACY_PER_MACHINE_EXE">\s*<DirectorySearch\b[^>]*Path="\[ProgramFiles6432Folder\]GWT"[^>]*>\s*<FileSearch\b[^>]*Name="gwt\.exe"/,
+      ],
+      [
+        "stops there when a person runs it, and says what to do",
+        /<Launch\s+Condition="NOT GWT_LEGACY_PER_MACHINE_EXE OR GWT_ALLOW_LEGACY_MIGRATION = &quot;1&quot;"\s+Message="[^"]*Uninstall the existing GWT from Windows Settings[^"]*"/,
+      ],
+      [
+        "lets gwt's own update pass",
+        /<Property Id="GWT_ALLOW_LEGACY_MIGRATION" Secure="yes"\s*\/>/,
+      ],
+    ],
+    wix
+  );
+  assert.ok(fs.existsSync(path.join(__dirname, "..", "assets", "icons", "icon.ico")));
+});
+
+run("macOS app is signed before it is packed, and notarized before it is uploaded", () => {
+  // SPEC release/installer-and-update AC-066.
+  const workflow = fs
+    .readFileSync(path.join(__dirname, "..", ".github", "workflows", "release.yml"), "utf8")
+    .replace(/\r\n/g, "\n");
+  const job = workflow.slice(workflow.indexOf("\n  build-dmg:"));
+  const step = (name) => {
+    const start = job.indexOf(`      - name: ${name}\n`);
+    assert.ok(start >= 0, `build-dmg must have the step "${name}"`);
+    const end = job.indexOf("\n      - ", start + 1);
+    return { start, text: job.slice(start, end < 0 ? undefined : end) };
+  };
+  const sign = step("Sign app bundle");
+  const signs = (target) =>
+    new RegExp(
+      `codesign --force --options runtime --timestamp --sign "\\$GWT_CODESIGN_IDENTITY" \\\\\\s+${target}\\n`
+    );
+  // The app seals what is inside it, so its own signature comes last.
+  const inside = ["dist/GWT\\.app/Contents/MacOS/gwtd", "dist/GWT\\.app/Contents/MacOS/gwt"];
+  assertRulesNotice(
+    [
+      ["signs gwtd", signs(inside[0])],
+      ["signs gwt", signs(inside[1])],
+      ["signs the app", signs("dist/GWT\\.app")],
+      ["checks the signatures", /codesign --verify --deep --strict [^\n]*dist\/GWT\.app/],
+    ],
+    sign.text
+  );
+  for (const program of inside) {
+    assert.ok(
+      sign.text.search(signs(program)) < sign.text.search(signs("dist/GWT\\.app")),
+      "the programs are signed before the app"
+    );
+  }
+  const notarize = step("Sign and notarize DMG");
+  assertRulesNotice(
+    [
+      ["signs the DMG", /codesign --force --timestamp --sign "\$GWT_CODESIGN_IDENTITY" \\\s+dist\/\$\{\{ matrix\.dmg_name \}\}/],
+      ["submits it to Apple", /xcrun notarytool submit /],
+      ["waits for the answer", /xcrun notarytool wait /],
+      ["staples the ticket", /xcrun stapler staple /],
+      ["checks the ticket", /xcrun stapler validate /],
+      ["asks macOS whether the app would open", /spctl --assess --type execute [^\n]*dist\/GWT\.app/],
+      [
+        "asks macOS whether the DMG would open",
+        /spctl --assess --type open --context context:primary-signature [^\n]*\\\s+dist\/\$\{\{ matrix\.dmg_name \}\}/,
+      ],
+    ],
+    notarize.text
+  );
+  const order = [
+    step("Create app bundle"),
+    step("Prepare macOS signing keychain"),
+    sign,
+    step("Create DMG"),
+    notarize,
+    step("Upload artifact"),
+  ].map(({ start }) => start);
+  assert.deepEqual(order, [...order].sort((left, right) => left - right));
+});
+
 run("windows MSI packages the progress and result dialogs", () => {
   const wix = fs.readFileSync(path.join(__dirname, "..", "wix", "main.wxs"), "utf8");
   const release = fs.readFileSync(

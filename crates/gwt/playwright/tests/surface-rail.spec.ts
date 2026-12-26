@@ -170,9 +170,8 @@ test.describe("Surface rail", () => {
       const overflowing = await strip.locator(".op-status-strip__cell:visible").evaluateAll(cells =>
         cells.filter(cell => cell.scrollWidth > cell.clientWidth).map(cell => cell.className));
       expect(overflowing, `card contents fit at ${width}px`).toEqual([]);
-      // Running gives way in a narrow window: Tasks counts it too.
       const shown = strip.locator("#op-strip-running:visible, #op-strip-waiting:visible, #op-strip-error:visible");
-      await expect(shown, `counts at ${width}px`).toHaveCount(width > 600 ? 3 : 2);
+      await expect(shown, `counts at ${width}px`).toHaveCount(3);
       expect(await shown.evaluateAll(nodes => nodes.every(node =>
         node.scrollWidth <= node.clientWidth)), `counts fit at ${width}px`).toBe(true);
       expect(box.scroll, `strip fits at ${width}px`).toBeLessThanOrEqual(box.client);

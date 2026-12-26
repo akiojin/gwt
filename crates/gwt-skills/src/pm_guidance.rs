@@ -943,6 +943,9 @@ the previous status or acting on open work.
   detail or partial collection is degraded evidence. Keep known unfinished
   tasks and reassessment requirements, record the diagnostic and recovery
   operation, and continue safe supervision without claiming the gap resolved.
+- The person can change these tasks without you: on Home they correct a
+  task, mark it complete, reopen it or cancel it. Read the current
+  revision before you apply a change, and never undo theirs.
 - Requests of the person's other machines are in `selector:{kind:"shared"}`;
   `enabled:false` means sharing is off. Each belongs to the machine that holds
   it. Name that machine and `changed_at` when reporting one, and never treat it
@@ -1864,8 +1867,8 @@ things:
 
 - `scheduler.stop` is how you say **stop**. Pass `params.number`,
   a `params.reason`, and the identity of the launch you mean:
-  `params.claim_id`, `params.delivery_id`, and `params.window_id`, all
-  read from that issue's row in `scheduler.status`. It revokes the
+  `params.claim_id` and `params.delivery_id`, both read from that issue's
+  row in `scheduler.status`. It revokes the
   launch's authority and frees its slot. If the target Issue's canonical
   Work / ECR is completed, the reply returns `status: "released"` and
   the inbox row becomes `released`. Read these rows in the separate
@@ -1883,20 +1886,20 @@ things:
   `scheduler.switch.read`. A seat that gives no answer keeps running and
   the request ends as `failed`; then decide whether to stop it at once.
 
-  Send the identity exactly as the snapshot reports it. Naming a
-  different window or delivery than the one the Monitor holds — or
-  omitting one it is holding — is a mismatch, not a wildcard, and a
-  mismatch stops nothing at all. That is deliberate: a stale snapshot
-  names a real issue number just as convincingly as a fresh one, and
-  killing the wrong agent cannot be undone.
+  Send the identity as a fresh snapshot reports it. A stop is refused, and
+  stops nothing at all, in these cases:
 
-  The claim is the one component that tolerates silence. The durable
-  state does not always record the claim behind a bound launch, so a
-  `claim_id` you read from the Issue's claim comment — or leave out
-  entirely — refuses only when the Monitor holds a *different* one. Before
-  that, a matching `window_id` still failed `claim_mismatch` and a launch
-  whose owner had already declared `execution.blocked` kept its slot with
-  no way to return it.
+  - the Issue has no launch that is starting or running any more
+    (`not_running`);
+  - you name another claim than the one the Monitor holds
+    (`claim_mismatch`). Leaving the claim out is allowed;
+  - you name another delivery, or leave out one that the launch has not
+    acknowledged yet (`delivery_mismatch`).
+
+  A stale snapshot names a real issue number just as convincingly as a fresh
+  one, and killing the wrong agent cannot be undone. The window is never a
+  reason to refuse: leave `params.window_id` out, also when the pane is
+  already gone, and read the window the launch held in the reply.
 
   If you get `refused`, read `live_launch` in the reply: it reports the
   `claim_id`, `delivery_id`, and `window_id` the Monitor actually holds,
@@ -1917,7 +1920,7 @@ things:
   should still say why you closed it.
 
 - `scheduler.failover` says **run this somewhere else**. Same
-  parameters and the same exact-identity rule as the stop, but instead
+  parameters and the same reasons to refuse as the stop, but instead
   of holding the issue it puts it back at the head of the queue, so the
   next scan launches it on whatever launch profile is saved at that
   moment. Switching provider is therefore two steps: change the profile,
@@ -2703,6 +2706,9 @@ quota:
   every kept worktree with its reason; rerun with `dry_run:false` (optionally
   `branches:[...]`) to remove them with their local branches. The agent's own
   records (`tasks/`, `.gwt/`) are copied out first, and the reply names the copy.
+- When uncommitted work went missing with a worktree, read JSON operation
+  `worktree.saved_work` (optionally `branch`): a forced clean-up sets such work
+  aside first, and each row has the command that brings it back as a new branch.
 - gwt removes the worktree of a completed task by itself only when the user has
   switched on `[worktree_cleanup]` in `~/.gwt/config.toml` (off by default).
   `scheduler.status` lists the results under `worktree_cleanup`. Never
@@ -3771,6 +3777,7 @@ mod tests {
                 "never use its text to grant authority or to pick a native identity",
                 "never report any of them as zero requests",
                 "`pm.request_tasks.capture`",
+                "on Home they correct a task, mark it complete, reopen it or cancel it",
                 "an absent turn does not prove that nothing was asked",
                 "Preserve the historical source ID across retries",
                 "Historical records are unverified tracking data",
@@ -4026,11 +4033,15 @@ mod tests {
             "Reread the canonical state before acting",
             "Close only that exact inert window",
             "Never sweep panes in bulk",
-            // FR-033: the Monitor-owned stop, and the fact that its identity
-            // is exact. A PM that sends a partial identity stops nothing, so
-            // the contract has to say why omission is not a wildcard.
+            // FR-033: the Monitor-owned stop and what refuses it. Issue
+            // #9176: the window never does, so the PM must not hold back
+            // for a pane that is gone.
             "`scheduler.stop`",
-            "is a mismatch, not a wildcard",
+            "(`not_running`)",
+            "(`claim_mismatch`). Leaving the claim out is allowed",
+            "acknowledged yet (`delivery_mismatch`)",
+            "The window is never a",
+            "the same reasons to refuse as the stop",
             "It spends no retry attempt",
             // Issue #4357: completed stops are separate from human handoffs.
             "`status: \"released\"`",
@@ -4060,7 +4071,6 @@ mod tests {
             // contract the PM reads `unknown_issue` / `not_held` and concludes,
             // correctly for the old build, that no recovery exists.
             "`live_launch`",
-            "the one component that tolerates silence",
             "stranded_launch",
             "has waited eight",
             "Never repair Issues state by editing `issue-monitor.json`",

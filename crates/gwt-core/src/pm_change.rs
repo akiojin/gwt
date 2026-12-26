@@ -67,12 +67,6 @@ const WORDS: &[(&str, &str, &str, &str)] = &[
         MACHINE,
     ),
     (
-        "board.config.set",
-        "copy this project's messages to GitHub Discussions",
-        "started copying this project's messages to GitHub Discussions",
-        REPOSITORY,
-    ),
-    (
         "container.change",
         "start, stop or rebuild a container",
         "started, stopped or rebuilt a container",

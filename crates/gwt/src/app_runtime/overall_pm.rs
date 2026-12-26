@@ -92,6 +92,13 @@ pub(super) fn send_observation(proxy: &AppEventProxy) {
     }
 }
 
+/// What the owner said to a project's PM, and the phone it came from.
+pub(super) struct Said {
+    pub(super) text: String,
+    pub(super) attachments: Vec<gwt::FileAttachment>,
+    pub(super) from: Option<delivery::FromPhone>,
+}
+
 impl ProjectTabRuntime {
     /// Whether this is the overall PM's own place and not a project.
     pub(crate) fn is_overall_pm_home(&self) -> bool {
@@ -332,7 +339,7 @@ impl AppRuntime {
     /// A PM at a permission question must never get text: it could answer the
     /// question. Text the person is typing is left alone too.
     fn pm_takes_input(&self, window_id: &str, overdue: bool) -> bool {
-        if !self.runtimes.contains_key(window_id) || self.person_is_typing(window_id) {
+        if self.keyboard_is_taken(window_id) {
             return false;
         }
         match self.window_status(window_id) {
@@ -340,6 +347,20 @@ impl AppRuntime {
             Some(WindowProcessStatus::Running) => overdue,
             _ => false,
         }
+    }
+
+    /// Whether what gwt types into a window would not reach its agent as a
+    /// message: it asks a question, or a person is typing. An agent without
+    /// hooks stays `Starting` while it works, so that state says nothing here.
+    pub(super) fn keyboard_is_taken(&self, window_id: &str) -> bool {
+        self.person_is_typing(window_id)
+            || self.window_status(window_id) == Some(WindowProcessStatus::Waiting)
+            || self.runtimes.get(window_id).is_none_or(|runtime| {
+                gwt::window_state::choice_is_open(
+                    self.approval_prompt_provider(window_id),
+                    &runtime.screen,
+                )
+            })
     }
 
     pub(super) fn person_is_typing(&self, window_id: &str) -> bool {
@@ -483,10 +504,14 @@ impl AppRuntime {
         client_id: ClientId,
         key: String,
         worktree: PathBuf,
-        text: String,
         request_id: u64,
-        attachments: Vec<gwt::FileAttachment>,
+        said: Said,
     ) -> Vec<OutboundEvent> {
+        let Said {
+            text,
+            attachments,
+            from,
+        } = said;
         let uploads = self.attachment_uploads.clone();
         let proxy = self.proxy.clone();
         let reply_to = client_id.clone();
@@ -496,8 +521,9 @@ impl AppRuntime {
             } else {
                 stage_home_attachments(&worktree, &uploads, &text, &attachments)
             };
-            let held = words
-                .and_then(|text| delivery::hold(&key, &text).map_err(|error| error.to_string()));
+            let held = words.and_then(|text| {
+                delivery::hold(&key, &text, from.as_ref()).map_err(|error| error.to_string())
+            });
             proxy.send(UserEvent::Dispatch(match held {
                 Ok(held) => vec![OutboundEvent::reply(
                     &reply_to,

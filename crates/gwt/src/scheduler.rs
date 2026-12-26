@@ -9287,11 +9287,22 @@ pub fn load_scheduler_prefs_for_running_version(path: &Path) -> io::Result<Sched
         crate::machine_agent_settings::ensure_migrated()?;
     }
     fn applied(prefs: &SchedulerPrefs) -> bool {
+        let version = |text: &str| semver::Version::parse(text.trim().trim_start_matches('v')).ok();
         prefs.update_drain.as_ref().is_some_and(|drain| {
-            semver::Version::parse(drain.version.trim().trim_start_matches('v'))
-                .ok()
-                .zip(semver::Version::parse(env!("CARGO_PKG_VERSION")).ok())
-                .is_some_and(|(drained, running)| drained <= running)
+            version(&drain.version)
+                .zip(version(env!("CARGO_PKG_VERSION")))
+                .is_some_and(|(drained, running)| {
+                    // An older one that is still staged was chosen by the
+                    // person and is applied once the agents have finished.
+                    drained == running
+                        || (drained < running
+                            && !gwt_core::update::load_pending_update_manifest().is_some_and(
+                                |staged| {
+                                    !staged.is_of_another_install()
+                                        && version(&staged.version) == Some(drained)
+                                },
+                            ))
+                })
         })
     }
     let prefs = load_scheduler_prefs(path)?;
@@ -38498,6 +38509,41 @@ mod tests {
         assert!(legacy.update_drain.is_none());
 
         let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        // An older version that a person chose waits for the agents too, until
+        // it is applied or given up.
+        std::fs::write(temp.path().join("gwt"), "").unwrap();
+        let staged = gwt_core::update::PendingUpdateManifest {
+            version: "0.0.1".into(),
+            asset_url: String::new(),
+            payload: gwt_core::update::PreparedPayload::PortableBinary {
+                path: temp.path().join("gwt"),
+            },
+            downloaded_at: now.into(),
+            origin: Default::default(),
+            auto_apply_deferred: false,
+            target_exe: None,
+        };
+        gwt_core::update::persist_pending_update_manifest(&staged).unwrap();
+        monitor.set_update_drain(SchedulerUpdateDrainReason::Manual, "v0.0.1", now);
+        save_scheduler_prefs(&path, &monitor.prefs()).unwrap();
+        let waits = || {
+            load_scheduler_prefs_for_running_version(&path)
+                .unwrap()
+                .update_drain
+                .is_some()
+        };
+        assert!(waits());
+        gwt_core::update::persist_pending_update_manifest(
+            &gwt_core::update::PendingUpdateManifest {
+                version: "0.0.2".into(),
+                ..staged
+            },
+        )
+        .unwrap();
+        assert!(!waits(), "nothing is staged for it any more");
+        monitor.clear_update_drain();
+        save_scheduler_prefs(&path, &monitor.prefs()).unwrap();
+
         crate::update_settings::set(Some(true)).unwrap();
         let paused = SchedulerPrefs {
             autonomous_mode: true,
