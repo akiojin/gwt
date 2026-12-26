@@ -2072,27 +2072,45 @@ impl UnwatchedRosters {
 const PROJECT_AGGREGATE_REFRESH_INTERVAL: std::time::Duration =
     std::time::Duration::from_millis(50);
 
+/// The interval while agents only write to their terminals. What such output
+/// changes in these views (a pane that turned out to wait for a limit) can wait
+/// this long; an agent at work writes all the time, and the walk it caused
+/// twenty times a second found nothing new.
+const PROJECT_AGGREGATE_OUTPUT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+
 #[derive(Default)]
 struct ProjectAggregateRefreshPacer {
     refreshed: Option<std::time::Instant>,
     deferred: Option<std::time::Instant>,
+    /// Something other than terminal output came since the last refresh.
+    moved: bool,
 }
 
 impl ProjectAggregateRefreshPacer {
+    /// Take note of one event the loop is about to handle.
+    fn observe(&mut self, event: &Event<'_, UserEvent>) {
+        if let Event::UserEvent(event) = event {
+            self.moved |= !app_runtime::only_writes_to_a_terminal(event);
+        }
+    }
+
     /// `true` when the caller refreshes now. `false` defers the refresh to the
     /// end of the interval; [`Self::bound_wait`] makes the loop wake up for it.
     fn admit(&mut self, now: std::time::Instant) -> bool {
+        let interval = if self.moved {
+            PROJECT_AGGREGATE_REFRESH_INTERVAL
+        } else {
+            PROJECT_AGGREGATE_OUTPUT_INTERVAL
+        };
         match self.refreshed {
-            Some(refreshed)
-                if now.saturating_duration_since(refreshed)
-                    < PROJECT_AGGREGATE_REFRESH_INTERVAL =>
-            {
-                self.deferred = Some(refreshed + PROJECT_AGGREGATE_REFRESH_INTERVAL);
+            Some(refreshed) if now.saturating_duration_since(refreshed) < interval => {
+                self.deferred = Some(refreshed + interval);
                 false
             }
             _ => {
                 self.refreshed = Some(now);
                 self.deferred = None;
+                self.moved = false;
                 true
             }
         }
@@ -5687,6 +5705,7 @@ mod tests {
         assert_eq!(settled, ControlFlow::Wait, "nothing is owed yet");
 
         // A burst inside the interval is deferred to one wake-up at its end.
+        pacer.observe(&tao::event::Event::UserEvent(UserEvent::StartupReady));
         assert!(!pacer.admit(start + interval / 4));
         assert!(!pacer.admit(start + interval / 2));
 
@@ -5709,6 +5728,48 @@ mod tests {
         let mut idle = ControlFlow::Wait;
         pacer.bound_wait(&mut idle);
         assert_eq!(idle, ControlFlow::Wait);
+    }
+
+    /// Issue #8121: an agent at work writes to its terminal all the time. That
+    /// alone does not walk every stored window twenty times a second.
+    #[test]
+    fn terminal_output_alone_refreshes_the_aggregates_once_a_second() {
+        use tao::event::Event;
+        use tao::event_loop::ControlFlow;
+        let output = Event::UserEvent(UserEvent::ProjectCompletion {
+            context: refresh_test_context(PathBuf::from("repo"), 1),
+            event: Box::new(UserEvent::DaemonRuntimeOutput {
+                id: "p::agent".into(),
+                data: b"thinking".to_vec(),
+                preview_text: None,
+            }),
+        });
+        let start = std::time::Instant::now();
+        let step = crate::PROJECT_AGGREGATE_REFRESH_INTERVAL;
+        let mut pacer = crate::ProjectAggregateRefreshPacer::default();
+        let mut refreshes = 0;
+        for turn in 0..100 {
+            pacer.observe(&output);
+            refreshes += u32::from(pacer.admit(start + step * turn));
+        }
+        assert_eq!(refreshes, 5, "five seconds of output");
+
+        // What the output changed is still shown without another event.
+        let last = start + crate::PROJECT_AGGREGATE_OUTPUT_INTERVAL * 5;
+        assert!(pacer.admit(last));
+        pacer.observe(&output);
+        assert!(!pacer.admit(last + step));
+        let mut wake = ControlFlow::Wait;
+        pacer.bound_wait(&mut wake);
+        assert_eq!(
+            wake,
+            ControlFlow::WaitUntil(last + crate::PROJECT_AGGREGATE_OUTPUT_INTERVAL)
+        );
+
+        // Anything else is shown as fast as before, also after output.
+        pacer.observe(&Event::UserEvent(UserEvent::StartupReady));
+        pacer.observe(&output);
+        assert!(pacer.admit(last + step));
     }
 
     #[test]
@@ -12370,6 +12431,7 @@ fn main() -> std::io::Result<()> {
             }
             event => event,
         };
+        project_aggregate_refresh_pacer.observe(&event);
         dispatch_timer.label = event_loop_dispatch_label(&event);
         watchdog_guard.set_event(dispatch_timer.label.as_str());
         let event = match event {
@@ -12575,6 +12637,7 @@ fn main() -> std::io::Result<()> {
             }
             event => event,
         };
+        project_aggregate_refresh_pacer.observe(&event);
         dispatch_timer.label = event_loop_dispatch_label(&event);
         watchdog_guard.set_event(dispatch_timer.label.as_str());
         // Keep the tray icon handle alive for the lifetime of the
