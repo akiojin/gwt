@@ -142,6 +142,9 @@ async function openCamera() {
 
 function openPaste() {
   stop();
+  // Fetching the code means leaving for another app, and coming back must not
+  // start a connection over this screen.
+  attempt = new AbortController();
   const field = element("textarea", {
     rows: 5,
     ariaLabel: "Code from your computer",
