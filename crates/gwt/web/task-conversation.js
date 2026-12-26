@@ -2,6 +2,7 @@ import { conversationHistory } from "./home-conversation.js";
 import { createLaunchOperationId } from "./launch-pending-controller.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { createComposerFiles, withoutFiles } from "./composer-files.js";
+import { notResumed } from "./task-sessions.js";
 
 // The screen of one task: its conversation first, the raw terminal beside it.
 // The host names the task and its agents with `show`, passes every message
@@ -232,7 +233,8 @@ function taskConversationView(state) {
   return {
     key: task.key, number: task.number ?? null, title: task.title, tab, several,
     tabs: readable && selected ? ["conversation", "terminal"] : [],
-    sessions: task.sessions, selected,
+    // An agent without a window says why it did not go on in its record.
+    sessions: task.sessions, selected: selected && !selected.reason && !running ? { ...selected, reason: notResumed(own?.record?.not_resumed) || "" } : selected,
     unreadable: Boolean(selected && unsupported(own)),
     items, notes: task.notes || [],
     loading: reads.slice(0, task.sessions.length).some(unread), theme: task.theme ?? null, stop: task.stop ?? null, answered: task.answered ?? null,
