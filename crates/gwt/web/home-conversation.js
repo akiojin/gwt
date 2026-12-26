@@ -798,5 +798,10 @@ export function createHomeConversation({
     onAskPm();
   }
 
-  return { element: container, receive, receiveCatalog, show, ask, connected, connectionLost, dispose, actions };
+  // Sent at once, without opening the chat.
+  function tell(text) {
+    if (!sendToPm({ topicId: null, projectKey, project: "", answer: text, fromComposer: false, previousIds: [] })) ask(text);
+  }
+
+  return { element: container, receive, receiveCatalog, show, ask, tell, connected, connectionLost, dispose, actions };
 }
