@@ -71,7 +71,7 @@ pub struct WorkResultRow {
 }
 
 fn path(project_root: &Path) -> PathBuf {
-    crate::issue_monitor_prefs_path_for_repo_path(project_root).with_file_name("work-results.jsonl")
+    crate::scheduler_prefs_path_for_repo_path(project_root).with_file_name("work-results.jsonl")
 }
 
 fn append(project_root: &Path, issue_number: u64, event: Event) -> io::Result<()> {
@@ -230,9 +230,8 @@ pub fn summarize(project_root: &Path) -> io::Result<Vec<WorkResultRow>> {
     if lines.is_empty() {
         return Ok(Vec::new());
     }
-    let prefs = crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(
-        project_root,
-    ))?;
+    let prefs =
+        crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(project_root))?;
     let limit = prefs.autonomous_tuning.max_attempts;
     let gave_up: Vec<u64> = prefs
         .autonomous_records

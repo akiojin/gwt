@@ -163,7 +163,7 @@ test("FR-039 (安心): applyTelemetryCounts が waiting を WAITING cell に反�
 });
 
 test("Issues status strip cell stays visible and requests the canonical Issue entry", async () => {
-  const { renderIssueMonitorStatus } = await importOperatorShell();
+  const { renderSchedulerStatus } = await importOperatorShell();
   const { document, window } = operatorPage();
   const originalCustomEvent = globalThis.CustomEvent;
   globalThis.CustomEvent = window.CustomEvent;
@@ -181,7 +181,7 @@ test("Issues status strip cell stays visible and requests the canonical Issue en
       commands.push(event.detail?.id);
     });
 
-    renderIssueMonitorStatus(document, {
+    renderSchedulerStatus(document, {
       enabled: true,
       state: "launching",
       queue_len: 3,
@@ -196,7 +196,7 @@ test("Issues status strip cell stays visible and requests the canonical Issue en
       "Issue #8516: the full value stays in title when the strip ellipsizes it");
     assert.equal(cell.classList.contains("op-status-strip__cell--alert"), false);
 
-    renderIssueMonitorStatus(document, {
+    renderSchedulerStatus(document, {
       enabled: true,
       state: "error",
       queue_len: 3,
@@ -218,12 +218,12 @@ test("Issues status strip cell stays visible and requests the canonical Issue en
 });
 
 test("Issues status strip distinguishes and clears a quota hold", async () => {
-  const { renderIssueMonitorStatus } = await importOperatorShell();
+  const { renderSchedulerStatus } = await importOperatorShell();
   const { document } = operatorPage();
   const cell = document.getElementById("op-strip-issue-monitor");
   const value = document.getElementById("op-strip-issue-monitor-value");
 
-  renderIssueMonitorStatus(document, {
+  renderSchedulerStatus(document, {
     enabled: true,
     state: "idle",
     queue_len: 3,
@@ -239,7 +239,7 @@ test("Issues status strip distinguishes and clears a quota hold", async () => {
   const quotaHoldState = cell.dataset.state;
   const quotaHoldTitle = cell.getAttribute("title") ?? "";
 
-  renderIssueMonitorStatus(document, {
+  renderSchedulerStatus(document, {
     enabled: true,
     state: "idle",
     queue_len: 3,
@@ -258,7 +258,7 @@ test("Issues status strip distinguishes and clears a quota hold", async () => {
 });
 
 test("Issues status strip preserves higher-priority states around quota-hold metadata", async () => {
-  const { renderIssueMonitorStatus } = await importOperatorShell();
+  const { renderSchedulerStatus } = await importOperatorShell();
   const { document } = operatorPage();
   const cell = document.getElementById("op-strip-issue-monitor");
   const value = document.getElementById("op-strip-issue-monitor-value");
@@ -267,7 +267,7 @@ test("Issues status strip preserves higher-priority states around quota-hold met
     reset_at: "2026-09-04T09:30:00Z",
   };
 
-  renderIssueMonitorStatus(document, {
+  renderSchedulerStatus(document, {
     enabled: true,
     state: "error",
     queue_len: 3,
@@ -283,7 +283,7 @@ test("Issues status strip preserves higher-priority states around quota-hold met
   assert.match(cell.getAttribute("title") ?? "", /issue #3785: failed/);
   assert.doesNotMatch(cell.getAttribute("title") ?? "", /Provider|Reset/);
 
-  renderIssueMonitorStatus(document, {
+  renderSchedulerStatus(document, {
     enabled: false,
     state: "disabled",
     queue_len: 3,
@@ -298,7 +298,7 @@ test("Issues status strip preserves higher-priority states around quota-hold met
   assert.doesNotMatch(cell.getAttribute("title") ?? "", /Provider|Reset/);
 
   for (const state of ["active", "launching"]) {
-    renderIssueMonitorStatus(document, {
+    renderSchedulerStatus(document, {
       enabled: true,
       state,
       queue_len: 3,
@@ -313,7 +313,7 @@ test("Issues status strip preserves higher-priority states around quota-hold met
     assert.match(cell.getAttribute("title") ?? "", /Reset 2026-09-04T09:30:00Z/);
   }
 
-  renderIssueMonitorStatus(document, {
+  renderSchedulerStatus(document, {
     enabled: true,
     state: "active",
     queue_len: 3,

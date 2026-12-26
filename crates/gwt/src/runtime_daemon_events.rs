@@ -13,38 +13,38 @@ pub const RUNTIME_OUTPUT_CHANNEL: &str = "runtime_output";
 pub const RUNTIME_STATUS_CHANNEL: &str = "runtime_status";
 pub const RUNTIME_HOOK_CHANNEL: &str = "runtime_hook";
 pub const RUNTIME_APPROVAL_OVERLAY_CHANNEL: &str = "runtime_approval_overlay";
-pub const ISSUE_MONITOR_CHANNEL: &str = "issue_monitor";
-pub const ISSUE_MONITOR_CONTROL_CHANNEL: &str = "issue_monitor_control";
+pub const SCHEDULER_CHANNEL: &str = "issue_monitor";
+pub const SCHEDULER_CONTROL_CHANNEL: &str = "issue_monitor_control";
 // Wire identifiers must remain readable by older clients and daemons.
 // Display below applies the current feature name only at the presentation boundary.
-pub const ISSUE_MONITOR_CONTROL_RECOVERY_BLOCKED_ERROR: &str = concat!(
+pub const SCHEDULER_CONTROL_RECOVERY_BLOCKED_ERROR: &str = concat!(
     "issue",
     " monitor control rejected: authority recovery is blocked"
 );
-pub const ISSUE_MONITOR_CONTROL_CLOSED_ERROR: &str =
+pub const SCHEDULER_CONTROL_CLOSED_ERROR: &str =
     concat!("issue", " monitor control rejected: worker is closed");
-pub const ISSUE_MONITOR_CONTROL_REJECTED_ERROR: &str =
+pub const SCHEDULER_CONTROL_REJECTED_ERROR: &str =
     concat!("issue", " monitor control rejected before commit");
-pub const ISSUE_MONITOR_CONTROL_BUSY_ERROR: &str =
+pub const SCHEDULER_CONTROL_BUSY_ERROR: &str =
     concat!("issue", " monitor control rejected: admission is full");
-pub(crate) const ISSUE_MONITOR_WAIT_CAP_EXPIRED_ERROR: &str =
+pub(crate) const SCHEDULER_WAIT_CAP_EXPIRED_ERROR: &str =
     "Issues control rejected before commit: reason=wait_cap_expired; the original wait deadline has passed or cannot be read";
-pub const ISSUE_MONITOR_CONTROL_SCAN_ALREADY_IN_FLIGHT_ERROR: &str =
+pub const SCHEDULER_CONTROL_SCAN_ALREADY_IN_FLIGHT_ERROR: &str =
     concat!("issue", " monitor control rejected: scan_already_in_flight");
 /// Captured source for the private `agent_failed_from_launch` notification.
 /// Its discriminator makes an older daemon reject the fenced notification.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
-pub enum IssueMonitorAgentFailureSource {
+pub enum SchedulerAgentFailureSource {
     Unbound,
     Bound {
         issue_number: u64,
-        identity: crate::IssueMonitorLaunchIdentity,
+        identity: crate::SchedulerLaunchIdentity,
     },
 }
 
-impl IssueMonitorAgentFailureSource {
-    pub fn matches(&self, monitor: &crate::IssueMonitorState, window_id: &str) -> bool {
+impl SchedulerAgentFailureSource {
+    pub fn matches(&self, monitor: &crate::SchedulerState, window_id: &str) -> bool {
         match self {
             Self::Unbound => monitor.launched_window_issue(window_id).is_none(),
             Self::Bound {
@@ -60,7 +60,7 @@ impl IssueMonitorAgentFailureSource {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum IssueMonitorControlPublishError {
+pub enum SchedulerControlPublishError {
     TransportUnavailable(String),
     OutcomeUnknown(String),
     Busy(String),
@@ -68,20 +68,20 @@ pub enum IssueMonitorControlPublishError {
     Rejected(String),
 }
 
-impl IssueMonitorControlPublishError {
+impl SchedulerControlPublishError {
     pub fn allows_local_fallback(&self) -> bool {
         matches!(self, Self::TransportUnavailable(_))
     }
 }
 
-impl std::fmt::Display for IssueMonitorControlPublishError {
+impl std::fmt::Display for SchedulerControlPublishError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let message = match self {
             Self::TransportUnavailable(message)
             | Self::OutcomeUnknown(message)
             | Self::Busy(message)
             | Self::Rejected(message) => message.as_str(),
-            Self::RecoveryBlocked => ISSUE_MONITOR_CONTROL_RECOVERY_BLOCKED_ERROR,
+            Self::RecoveryBlocked => SCHEDULER_CONTROL_RECOVERY_BLOCKED_ERROR,
         };
         if let Some(suffix) = message
             .strip_prefix(concat!("issue", " monitor"))
@@ -113,7 +113,7 @@ pub enum RuntimeDaemonEvent {
         id: String,
         waiting: bool,
     },
-    IssueMonitor {
+    Scheduler {
         event: Value,
     },
 }
@@ -225,7 +225,7 @@ impl ProjectStoreIdentity {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct IssueMonitorPayload {
+struct SchedulerPayload {
     source_pid: u32,
     event: String,
     payload: Value,
@@ -281,8 +281,8 @@ pub fn runtime_approval_overlay_payload(id: &str, waiting: bool, source_pid: u32
     .expect("runtime approval overlay payload serializes")
 }
 
-pub fn issue_monitor_payload(event: &str, payload: Value, source_pid: u32) -> Value {
-    serde_json::to_value(IssueMonitorPayload {
+pub fn scheduler_payload(event: &str, payload: Value, source_pid: u32) -> Value {
+    serde_json::to_value(SchedulerPayload {
         source_pid,
         event: event.to_string(),
         payload,
@@ -291,13 +291,13 @@ pub fn issue_monitor_payload(event: &str, payload: Value, source_pid: u32) -> Va
     .expect("Issues payload serializes")
 }
 
-pub fn issue_monitor_payload_with_project_store(
+pub fn scheduler_payload_with_project_store(
     event: &str,
     payload: Value,
     source_pid: u32,
     project_store: &ProjectStoreIdentity,
 ) -> Value {
-    serde_json::to_value(IssueMonitorPayload {
+    serde_json::to_value(SchedulerPayload {
         source_pid,
         event: event.to_string(),
         payload,
@@ -356,9 +356,9 @@ pub fn decode_runtime_daemon_event(
                 waiting: payload.waiting,
             })
         }
-        ISSUE_MONITOR_CHANNEL | ISSUE_MONITOR_CONTROL_CHANNEL => {
-            let payload: IssueMonitorPayload = serde_json::from_value(payload).ok()?;
-            if channel == ISSUE_MONITOR_CONTROL_CHANNEL {
+        SCHEDULER_CHANNEL | SCHEDULER_CONTROL_CHANNEL => {
+            let payload: SchedulerPayload = serde_json::from_value(payload).ok()?;
+            if channel == SCHEDULER_CONTROL_CHANNEL {
                 // Authenticated commands can originate in the same owner process.
                 // Observer notifications retain their separate echo suppression.
                 if payload.event != "control" {
@@ -374,7 +374,7 @@ pub fn decode_runtime_daemon_event(
             if let Some(project_store) = payload.project_store {
                 event["project_store"] = serde_json::to_value(project_store).ok()?;
             }
-            Some(RuntimeDaemonEvent::IssueMonitor { event })
+            Some(RuntimeDaemonEvent::Scheduler { event })
         }
         _ => None,
     }
@@ -383,11 +383,11 @@ pub fn decode_runtime_daemon_event(
 #[cfg(test)]
 mod tests {
     use super::{
-        decode_runtime_daemon_event, issue_monitor_payload,
-        issue_monitor_payload_with_project_store, runtime_approval_overlay_payload,
-        runtime_hook_payload, runtime_output_payload, runtime_status_payload, ProjectStoreIdentity,
-        RuntimeDaemonEvent, ISSUE_MONITOR_CHANNEL, RUNTIME_APPROVAL_OVERLAY_CHANNEL,
-        RUNTIME_HOOK_CHANNEL, RUNTIME_OUTPUT_CHANNEL, RUNTIME_STATUS_CHANNEL,
+        decode_runtime_daemon_event, runtime_approval_overlay_payload, runtime_hook_payload,
+        runtime_output_payload, runtime_status_payload, scheduler_payload,
+        scheduler_payload_with_project_store, ProjectStoreIdentity, RuntimeDaemonEvent,
+        RUNTIME_APPROVAL_OVERLAY_CHANNEL, RUNTIME_HOOK_CHANNEL, RUNTIME_OUTPUT_CHANNEL,
+        RUNTIME_STATUS_CHANNEL, SCHEDULER_CHANNEL,
     };
     use crate::{RuntimeHookEvent, RuntimeHookEventKind, WindowProcessStatus};
 
@@ -396,34 +396,34 @@ mod tests {
         use super::*;
         for (wire, suffix) in [
             (
-                ISSUE_MONITOR_CONTROL_RECOVERY_BLOCKED_ERROR,
+                SCHEDULER_CONTROL_RECOVERY_BLOCKED_ERROR,
                 "control rejected: authority recovery is blocked",
             ),
             (
-                ISSUE_MONITOR_CONTROL_CLOSED_ERROR,
+                SCHEDULER_CONTROL_CLOSED_ERROR,
                 "control rejected: worker is closed",
             ),
             (
-                ISSUE_MONITOR_CONTROL_REJECTED_ERROR,
+                SCHEDULER_CONTROL_REJECTED_ERROR,
                 "control rejected before commit",
             ),
             (
-                ISSUE_MONITOR_CONTROL_BUSY_ERROR,
+                SCHEDULER_CONTROL_BUSY_ERROR,
                 "control rejected: admission is full",
             ),
             (
-                ISSUE_MONITOR_CONTROL_SCAN_ALREADY_IN_FLIGHT_ERROR,
+                SCHEDULER_CONTROL_SCAN_ALREADY_IN_FLIGHT_ERROR,
                 "control rejected: scan_already_in_flight",
             ),
         ] {
             assert_eq!(wire, format!("{} {suffix}", concat!("issue", " monitor")));
             assert_eq!(
-                IssueMonitorControlPublishError::Rejected(wire.into()).to_string(),
+                SchedulerControlPublishError::Rejected(wire.into()).to_string(),
                 format!("Issues {suffix}")
             );
         }
         assert_eq!(
-            IssueMonitorControlPublishError::RecoveryBlocked.to_string(),
+            SchedulerControlPublishError::RecoveryBlocked.to_string(),
             "Issues control rejected: authority recovery is blocked"
         );
     }
@@ -620,8 +620,8 @@ mod tests {
     }
 
     #[test]
-    fn issue_monitor_payload_round_trips_and_ignores_same_process() {
-        let payload = issue_monitor_payload(
+    fn scheduler_payload_round_trips_and_ignores_same_process() {
+        let payload = scheduler_payload(
             "status",
             serde_json::json!({"enabled": true, "queue_len": 2}),
             42,
@@ -629,19 +629,19 @@ mod tests {
         assert!(payload.get("project_store").is_none());
 
         assert_eq!(
-            decode_runtime_daemon_event(ISSUE_MONITOR_CHANNEL, payload.clone(), 99),
-            Some(RuntimeDaemonEvent::IssueMonitor {
+            decode_runtime_daemon_event(SCHEDULER_CHANNEL, payload.clone(), 99),
+            Some(RuntimeDaemonEvent::Scheduler {
                 event: serde_json::json!({"event": "status", "payload": {"enabled": true, "queue_len": 2}}),
             })
         );
         assert_eq!(
-            decode_runtime_daemon_event(ISSUE_MONITOR_CHANNEL, payload, 42),
+            decode_runtime_daemon_event(SCHEDULER_CHANNEL, payload, 42),
             None
         );
     }
 
     #[test]
-    fn issue_monitor_decoder_accepts_literal_legacy_payload_without_project_store() {
+    fn scheduler_decoder_accepts_literal_legacy_payload_without_project_store() {
         let payload = serde_json::json!({
             "source_pid": 42,
             "event": "status",
@@ -649,8 +649,8 @@ mod tests {
         });
 
         assert_eq!(
-            decode_runtime_daemon_event(ISSUE_MONITOR_CHANNEL, payload, 99),
-            Some(RuntimeDaemonEvent::IssueMonitor {
+            decode_runtime_daemon_event(SCHEDULER_CHANNEL, payload, 99),
+            Some(RuntimeDaemonEvent::Scheduler {
                 event: serde_json::json!({
                     "event": "status",
                     "payload": {"enabled": true, "queue_len": 2},
@@ -832,12 +832,12 @@ mod tests {
     }
 
     #[test]
-    fn issue_monitor_payload_with_project_store_serializes_actual_source_identity() {
+    fn scheduler_payload_with_project_store_serializes_actual_source_identity() {
         let store = deterministic_path_fallback_store();
         let project_store = ProjectStoreIdentity::from_operation_store(&store);
         let expected_project_store = expected_path_fallback_project_store(&store);
 
-        let payload = issue_monitor_payload_with_project_store(
+        let payload = scheduler_payload_with_project_store(
             "status",
             serde_json::json!({"enabled": true, "queue_len": 2}),
             42,
@@ -856,11 +856,11 @@ mod tests {
     }
 
     #[test]
-    fn issue_monitor_decoder_preserves_project_store_identity() {
+    fn scheduler_decoder_preserves_project_store_identity() {
         let store = deterministic_path_fallback_store();
         let project_store = ProjectStoreIdentity::from_operation_store(&store);
         let expected_project_store = expected_path_fallback_project_store(&store);
-        let payload = issue_monitor_payload_with_project_store(
+        let payload = scheduler_payload_with_project_store(
             "status",
             serde_json::json!({"enabled": true, "queue_len": 2}),
             42,
@@ -868,8 +868,8 @@ mod tests {
         );
 
         assert_eq!(
-            decode_runtime_daemon_event(ISSUE_MONITOR_CHANNEL, payload, 99),
-            Some(RuntimeDaemonEvent::IssueMonitor {
+            decode_runtime_daemon_event(SCHEDULER_CHANNEL, payload, 99),
+            Some(RuntimeDaemonEvent::Scheduler {
                 event: serde_json::json!({
                     "event": "status",
                     "payload": {"enabled": true, "queue_len": 2},

@@ -61,15 +61,6 @@ mod index_status_projection;
 pub mod index_worker;
 pub mod issue_cache;
 pub mod issue_edit;
-pub mod issue_monitor;
-pub mod issue_monitor_authz;
-pub mod issue_monitor_ci;
-pub mod issue_monitor_design_phase;
-pub mod issue_monitor_gate;
-pub mod issue_monitor_review;
-pub mod issue_monitor_review_check;
-pub mod issue_monitor_settlement;
-pub mod issue_monitor_worker;
 pub mod knowledge_bridge;
 pub mod launch_stage;
 mod launch_trace;
@@ -125,6 +116,15 @@ pub mod repository_screen;
 pub mod request_task_sharing;
 pub mod runtime_daemon_events;
 pub mod runtime_gc;
+pub mod scheduler;
+pub mod scheduler_authz;
+pub mod scheduler_ci;
+pub mod scheduler_design_phase;
+pub mod scheduler_gate;
+pub mod scheduler_review;
+pub mod scheduler_review_check;
+pub mod scheduler_settlement;
+pub mod scheduler_worker;
 pub mod seat_host;
 pub mod session_history;
 pub mod session_inventory;
@@ -229,69 +229,6 @@ pub use index_worker::{
     ProjectIndexScopes, ProjectIndexStatusState, ProjectIndexStatusView, RebuildProgress,
     RebuildTarget, ScopeHealthView, WorktreeMeta, WorktreeProbeInput, WorktreeProbeOutcome,
 };
-pub use issue_monitor::{
-    acknowledge_autonomous_handoff_user_prompt_submit_from_prefs,
-    append_issue_monitor_delivery_notes, append_issue_monitor_requeue_reason,
-    bind_autonomous_handoff_delivery_target_from_prefs, claim_alongside_launch,
-    clear_issue_monitor_authority_fence, clear_wait_on_record, decide_merged_issue_settlement,
-    declare_wait_on_record, establish_issue_monitor_authority_fence, fail_launch_reservation,
-    fail_waiting_alongside_launch, first_reasoning, hold_until_first_order,
-    invalidate_wait_on_record, is_auto_improve_candidate, is_legacy_git_launch_failure_for_project,
-    issue_monitor_authority_fence_path, issue_monitor_launch_delivery_notes,
-    issue_monitor_launch_plan, issue_monitor_launch_profile_pool_summary,
-    issue_monitor_launch_profile_summary, issue_monitor_launch_prompt,
-    issue_monitor_launch_prompt_for_base, issue_monitor_launch_prompt_with_requeue_reason,
-    issue_monitor_owner_branch_delivery, issue_monitor_prefs_path_for_repo_path,
-    load_issue_monitor_authority_fence, load_issue_monitor_prefs,
-    mark_autonomous_handoff_delivered_from_prefs,
-    mark_autonomous_handoff_delivery_ambiguous_from_prefs, merge_issue_monitor_profiles_set,
-    mutate_issue_monitor_prefs, mutate_issue_monitor_prefs_recovering,
-    normalize_project_execution_environments, pending_autonomous_handoff_resumption_from_prefs,
-    persist_issue_monitor_authority_fence, persist_legacy_issue_monitor_shutdown_revoke_fence,
-    prepare_autonomous_handoff_delivery_from_prefs,
-    preserve_answered_handoff_resume_strategy_from_prefs,
-    record_autonomous_handoff_delivery_failure_from_prefs, record_autonomous_question_handoff,
-    refuse_issue_restores, save_issue_monitor_prefs, scan_issue_monitor_candidates,
-    scan_issue_monitor_candidates_with_provenance, select_launch_profile,
-    take_autonomous_resume_prompt_from_prefs, take_start_answers,
-    try_acquire_issue_monitor_local_fallback_lease, try_mutate_issue_monitor_prefs,
-    try_mutate_issue_monitor_prefs_without_authority_fence, AutonomousHandoffDeliveryAttempt,
-    AutonomousHandoffDeliveryFailureOutcome, AutonomousHandoffDeliveryPreparation,
-    AutonomousHandoffResumption, AutonomousIssueRecord, AutonomousPendingQuestion, AutonomousPhase,
-    AutonomousReviewDispatch, AutonomousSteeringRequest, AutonomousWaitDeclaration,
-    AutonomousWaitInvalidation, AutonomousWaitOutcome, DeliveringExit, EligibilityDecision,
-    IssueMonitorAgentStatus, IssueMonitorAuthorityFence, IssueMonitorAuthorityFenceState,
-    IssueMonitorAuthorityLease, IssueMonitorCandidateSource, IssueMonitorClaimIdentity,
-    IssueMonitorConfig, IssueMonitorControlReceipt, IssueMonitorEffectAttemptKey,
-    IssueMonitorEffectPayload, IssueMonitorEffectState, IssueMonitorExecutionSettlement,
-    IssueMonitorFailedIssue, IssueMonitorFailoverOutcome, IssueMonitorFailure,
-    IssueMonitorFailureClass, IssueMonitorIdleKind, IssueMonitorIdlePaneClose,
-    IssueMonitorIdleReconciliation, IssueMonitorIdleReleaseRequest, IssueMonitorIdleWindow,
-    IssueMonitorInboxItem, IssueMonitorIssue, IssueMonitorIssueState,
-    IssueMonitorLaunchBindingReconciliation, IssueMonitorLaunchIdentity, IssueMonitorLaunchPlan,
-    IssueMonitorLaunchProfile, IssueMonitorLaunchProfileCandidate, IssueMonitorLaunchProfilePatch,
-    IssueMonitorLaunchProfileSource, IssueMonitorLaunchProfileSwitchError,
-    IssueMonitorLaunchRequest, IssueMonitorLaunchSessionStrategy, IssueMonitorLaunchedIssue,
-    IssueMonitorLaunchingIssue, IssueMonitorPrefs, IssueMonitorPrefsReset,
-    IssueMonitorProfilesSetChange, IssueMonitorProviderQuotaHold,
-    IssueMonitorProviderQuotaHoldClearOutcome, IssueMonitorProviderQuotaHoldEvidence,
-    IssueMonitorProviderQuotaHoldRelease, IssueMonitorProviderQuotaPollerWindow,
-    IssueMonitorProviderUsageLimitOutcome, IssueMonitorReadiness, IssueMonitorReleasedFailure,
-    IssueMonitorRequeueOutcome, IssueMonitorRestoreCandidate, IssueMonitorRestoreWait,
-    IssueMonitorResumeWriterConflictOutcome, IssueMonitorScanDriver, IssueMonitorScanDriverKind,
-    IssueMonitorScanSummary, IssueMonitorStallReason, IssueMonitorState, IssueMonitorStatusSource,
-    IssueMonitorStatusView, IssueMonitorStopMismatch, IssueMonitorStopOutcome,
-    IssueMonitorStopTarget, IssueMonitorTerminalWindowFacts, IssueMonitorUpdateDrain,
-    IssueMonitorUpdateDrainControl, IssueMonitorUpdateDrainReason, IssueMonitorWaitSummary,
-    IssueMonitorWindowObservation, IssueMonitorWindowSnapshot, IssueReadinessFailure,
-    IssueStartGate, IssueWorkSettings, IssueWorkSettingsChange, IssueWorkSettingsRecord,
-    LaunchProfileSelection, LaunchProfileSkip, MergedIssueDelivery, MergedIssueSettlement,
-    MergedIssueSettlementAction, MonitorInboxState, NeedsHumanKind, PendingIssueMonitorEffect,
-    ProjectCrew, ProjectCrewMember, ProjectEnvironmentChoice, ProjectExecutionEnvironment,
-    WorkSettingsAuthor, AUTONOMOUS_WAIT_MAX_SECS, IDLE_WINDOW_SNAPSHOT_MAX_AGE_SECS,
-    LEGACY_GIT_LAUNCH_FAILURE_MIGRATION_VERSION, STRANDED_LAUNCHED_ROW_GRACE_SECS,
-    UPDATE_DRAIN_RELEASE_OPERATION,
-};
 pub use knowledge_bridge::{
     load_knowledge_bridge, load_knowledge_bridge_detail, refresh_knowledge_bridge_cache,
     search_knowledge_bridge, search_knowledge_bridge_outcome, KnowledgeBridgeView,
@@ -305,15 +242,16 @@ pub use launch_wizard::{
     AgentSetupKind, DockerWizardContext, LaunchTargetKind, LaunchWizardAction,
     LaunchWizardAgentSetupView, LaunchWizardCompletion, LaunchWizardContext,
     LaunchWizardExecutionEnvironmentView, LaunchWizardHolderDecisionView, LaunchWizardHydration,
-    LaunchWizardIssueMonitorPoolImpactView, LaunchWizardIssueMonitorPoolSetView,
-    LaunchWizardIssueMonitorPoolView, LaunchWizardIssuePlanView, LaunchWizardLaunchPath,
-    LaunchWizardLaunchRequest, LaunchWizardLiveSessionView, LaunchWizardMode,
-    LaunchWizardOptionView, LaunchWizardPreviousProfile, LaunchWizardPreviousProfiles,
-    LaunchWizardProgressStepView, LaunchWizardQuickStartView, LaunchWizardSkippedEnvironmentView,
-    LaunchWizardStartMethodKind, LaunchWizardStartMethodView, LaunchWizardState, LaunchWizardStep,
-    LaunchWizardSummaryView, LaunchWizardToolCandidate, LaunchWizardToolView, LaunchWizardView,
-    LinkedIssueKind, LiveSessionEntry, QuickStartEntry, QuickStartLaunchMode,
-    ResumableAgentLifecycleStatus, ResumableAgentResumeKind, ResumableAgentView, ShellLaunchConfig,
+    LaunchWizardIssuePlanView, LaunchWizardLaunchPath, LaunchWizardLaunchRequest,
+    LaunchWizardLiveSessionView, LaunchWizardMode, LaunchWizardOptionView,
+    LaunchWizardPreviousProfile, LaunchWizardPreviousProfiles, LaunchWizardProgressStepView,
+    LaunchWizardQuickStartView, LaunchWizardSchedulerPoolImpactView,
+    LaunchWizardSchedulerPoolSetView, LaunchWizardSchedulerPoolView,
+    LaunchWizardSkippedEnvironmentView, LaunchWizardStartMethodKind, LaunchWizardStartMethodView,
+    LaunchWizardState, LaunchWizardStep, LaunchWizardSummaryView, LaunchWizardToolCandidate,
+    LaunchWizardToolView, LaunchWizardView, LinkedIssueKind, LiveSessionEntry, QuickStartEntry,
+    QuickStartLaunchMode, ResumableAgentLifecycleStatus, ResumableAgentResumeKind,
+    ResumableAgentView, ShellLaunchConfig,
 };
 pub use managed_assets::{
     managed_asset_lock_path, refresh_existing_managed_gwt_assets_for_worktree,
@@ -357,5 +295,64 @@ pub use protocol::{
     WorkspaceExecutionDiagnosisView, WorkspaceHistoryAgentView, WorkspaceHistoryEventView,
     WorkspaceHistorySessionView, WorkspaceHistoryView, WorkspaceJournalEntryView,
     WorkspaceResumeSource, WorkspaceStateNoticeKind, WorkspaceStateNoticeView, WorkspaceView,
+};
+pub use scheduler::{
+    acknowledge_autonomous_handoff_user_prompt_submit_from_prefs, append_scheduler_delivery_notes,
+    append_scheduler_requeue_reason, bind_autonomous_handoff_delivery_target_from_prefs,
+    claim_alongside_launch, clear_scheduler_authority_fence, clear_wait_on_record,
+    decide_merged_issue_settlement, declare_wait_on_record, establish_scheduler_authority_fence,
+    fail_launch_reservation, fail_waiting_alongside_launch, first_reasoning,
+    hold_until_first_order, invalidate_wait_on_record, is_auto_improve_candidate,
+    is_legacy_git_launch_failure_for_project, load_scheduler_authority_fence, load_scheduler_prefs,
+    mark_autonomous_handoff_delivered_from_prefs,
+    mark_autonomous_handoff_delivery_ambiguous_from_prefs, merge_scheduler_profiles_set,
+    mutate_scheduler_prefs, mutate_scheduler_prefs_recovering,
+    normalize_project_execution_environments, pending_autonomous_handoff_resumption_from_prefs,
+    persist_legacy_scheduler_shutdown_revoke_fence, persist_scheduler_authority_fence,
+    prepare_autonomous_handoff_delivery_from_prefs,
+    preserve_answered_handoff_resume_strategy_from_prefs,
+    record_autonomous_handoff_delivery_failure_from_prefs, record_autonomous_question_handoff,
+    refuse_issue_restores, save_scheduler_prefs, scan_scheduler_candidates,
+    scan_scheduler_candidates_with_provenance, scheduler_authority_fence_path,
+    scheduler_launch_delivery_notes, scheduler_launch_plan, scheduler_launch_profile_pool_summary,
+    scheduler_launch_profile_summary, scheduler_launch_prompt, scheduler_launch_prompt_for_base,
+    scheduler_launch_prompt_with_requeue_reason, scheduler_owner_branch_delivery,
+    scheduler_prefs_path_for_repo_path, select_launch_profile,
+    take_autonomous_resume_prompt_from_prefs, take_start_answers,
+    try_acquire_scheduler_local_fallback_lease, try_mutate_scheduler_prefs,
+    try_mutate_scheduler_prefs_without_authority_fence, AutonomousHandoffDeliveryAttempt,
+    AutonomousHandoffDeliveryFailureOutcome, AutonomousHandoffDeliveryPreparation,
+    AutonomousHandoffResumption, AutonomousIssueRecord, AutonomousPendingQuestion, AutonomousPhase,
+    AutonomousReviewDispatch, AutonomousSteeringRequest, AutonomousWaitDeclaration,
+    AutonomousWaitInvalidation, AutonomousWaitOutcome, DeliveringExit, EligibilityDecision,
+    IssueReadinessFailure, IssueStartGate, IssueWorkSettings, IssueWorkSettingsChange,
+    IssueWorkSettingsRecord, LaunchProfileSelection, LaunchProfileSkip, MergedIssueDelivery,
+    MergedIssueSettlement, MergedIssueSettlementAction, MonitorInboxState, NeedsHumanKind,
+    PendingSchedulerEffect, ProjectCrew, ProjectCrewMember, ProjectEnvironmentChoice,
+    ProjectExecutionEnvironment, SchedulerAgentStatus, SchedulerAuthorityFence,
+    SchedulerAuthorityFenceState, SchedulerAuthorityLease, SchedulerCandidateSource,
+    SchedulerClaimIdentity, SchedulerConfig, SchedulerControlReceipt, SchedulerEffectAttemptKey,
+    SchedulerEffectPayload, SchedulerEffectState, SchedulerExecutionSettlement,
+    SchedulerFailedIssue, SchedulerFailoverOutcome, SchedulerFailure, SchedulerFailureClass,
+    SchedulerIdleKind, SchedulerIdlePaneClose, SchedulerIdleReconciliation,
+    SchedulerIdleReleaseRequest, SchedulerIdleWindow, SchedulerInboxItem, SchedulerIssue,
+    SchedulerIssueState, SchedulerLaunchBindingReconciliation, SchedulerLaunchIdentity,
+    SchedulerLaunchPlan, SchedulerLaunchProfile, SchedulerLaunchProfileCandidate,
+    SchedulerLaunchProfilePatch, SchedulerLaunchProfileSource, SchedulerLaunchProfileSwitchError,
+    SchedulerLaunchRequest, SchedulerLaunchSessionStrategy, SchedulerLaunchedIssue,
+    SchedulerLaunchingIssue, SchedulerPrefs, SchedulerPrefsReset, SchedulerProfilesSetChange,
+    SchedulerProviderQuotaHold, SchedulerProviderQuotaHoldClearOutcome,
+    SchedulerProviderQuotaHoldEvidence, SchedulerProviderQuotaHoldRelease,
+    SchedulerProviderQuotaPollerWindow, SchedulerProviderUsageLimitOutcome, SchedulerReadiness,
+    SchedulerReleasedFailure, SchedulerRequeueOutcome, SchedulerRestoreCandidate,
+    SchedulerRestoreWait, SchedulerResumeWriterConflictOutcome, SchedulerScanDriver,
+    SchedulerScanDriverKind, SchedulerScanSummary, SchedulerStallReason, SchedulerState,
+    SchedulerStatusSource, SchedulerStatusView, SchedulerStopMismatch, SchedulerStopOutcome,
+    SchedulerStopTarget, SchedulerTerminalWindowFacts, SchedulerUpdateDrain,
+    SchedulerUpdateDrainControl, SchedulerUpdateDrainReason, SchedulerWaitSummary,
+    SchedulerWindowObservation, SchedulerWindowSnapshot, WorkSettingsAuthor,
+    AUTONOMOUS_WAIT_MAX_SECS, IDLE_WINDOW_SNAPSHOT_MAX_AGE_SECS,
+    LEGACY_GIT_LAUNCH_FAILURE_MIGRATION_VERSION, STRANDED_LAUNCHED_ROW_GRACE_SECS,
+    UPDATE_DRAIN_RELEASE_OPERATION,
 };
 pub use window_registry::WindowRegistry;

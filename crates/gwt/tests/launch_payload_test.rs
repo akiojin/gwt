@@ -11,21 +11,18 @@ fn review_dispatch_feedback_context_does_not_own_the_issue_launch_binding() {
     let mut context = LaunchFeedbackContext {
         client_id: "__issue_monitor__".to_string(),
         title: "Issues".to_string(),
-        issue_monitor_issue_number: Some(42),
-        issue_monitor_delivery_id: None,
-        issue_monitor_project_root: None,
-        issue_monitor_session_mode: None,
-        issue_monitor_autonomous_handoff: None,
-        issue_monitor_autonomous_submit_started: false,
-        issue_monitor_review_dispatch: false,
+        scheduler_issue_number: Some(42),
+        scheduler_delivery_id: None,
+        scheduler_project_root: None,
+        scheduler_session_mode: None,
+        scheduler_autonomous_handoff: None,
+        scheduler_autonomous_submit_started: false,
+        scheduler_review_dispatch: false,
         pending_review_dispatch: None,
     };
-    assert_eq!(
-        context.issue_monitor_launch_binding_issue_number(),
-        Some(42)
-    );
-    context.issue_monitor_review_dispatch = true;
-    assert_eq!(context.issue_monitor_launch_binding_issue_number(), None);
+    assert_eq!(context.scheduler_launch_binding_issue_number(), Some(42));
+    context.scheduler_review_dispatch = true;
+    assert_eq!(context.scheduler_launch_binding_issue_number(), None);
 }
 
 #[test]

@@ -610,7 +610,7 @@ pub fn sync_now(project_root: &Path) -> Result<View, SharingError> {
 pub fn maybe_spawn(
     project_root: &Path,
     config: &gwt_config::TaskSharingConfig,
-    monitor: &crate::IssueMonitorState,
+    monitor: &crate::SchedulerState,
 ) {
     static RUNNING: AtomicBool = AtomicBool::new(false);
     let Some(remote) = config.remote().map(str::to_string) else {
