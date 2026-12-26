@@ -182,6 +182,7 @@ pub(super) fn run_with_data<E: CliEnv>(
             let body =
                 crate::session_launch::stamp_github_body(&body, env.github_writer().as_ref());
             let snapshot = env.client().create_issue(&title, &body, &labels)?;
+            crate::work_results::record_created(env.repo_path(), snapshot.number.0);
             super::intake_outcome::auto_record_issue_operation(
                 env.repo_path(),
                 "issue.create",
@@ -213,7 +214,11 @@ pub(super) fn run_with_data<E: CliEnv>(
             let reused = registered.is_some();
             let snapshot = match registered {
                 Some(snapshot) => snapshot,
-                None => env.client().create_issue(&title, &body, &labels)?,
+                None => {
+                    let snapshot = env.client().create_issue(&title, &body, &labels)?;
+                    crate::work_results::record_created(env.repo_path(), snapshot.number.0);
+                    snapshot
+                }
             };
             let lineage_error = if caller_is_pm {
                 owner_check
@@ -620,6 +625,14 @@ pub(super) fn run_with_data<E: CliEnv>(
         )?,
         IssueCommand::MonitorProfiles { project_root } => {
             run_monitor_profiles(env, project_root.as_deref(), out)?
+        }
+        IssueCommand::MonitorTiming { project_root } => {
+            let project_root = scheduler_project_root(env, project_root.as_deref())?;
+            let timing =
+                crate::work_results::timing::task_timing(&project_root).map_err(io_as_api_error)?;
+            out.push_str(&serde_json::to_string(&timing).map_err(super::serde_as_api_error)?);
+            out.push('\n');
+            0
         }
         IssueCommand::MonitorProfilesSet {
             project_root,
@@ -8098,7 +8111,7 @@ fn run_issue_settle<E: CliEnv>(
         .map(|(_, criterion)| criterion.clone())
         .collect::<Vec<_>>();
     let comment = settlement::render_certification_comment(&recorded);
-    settlement::save_certification(
+    settlement::save_judgments(
         &project_root,
         &settlement::IssueCertification {
             issue_number: number,
@@ -8108,6 +8121,10 @@ fn run_issue_settle<E: CliEnv>(
             settled: false,
             completed: None,
         },
+        judged,
+        &lapsed_hand_overs,
+        &acceptance,
+        already_closed,
     )
     .map_err(io_as_api_error)?;
     if !current
@@ -8172,14 +8189,20 @@ fn run_issue_settle<E: CliEnv>(
         None
     };
     if outstanding.is_empty() && undelivered.is_none() {
-        return run_issue_set_state(
+        let code = run_issue_set_state(
             env,
             number,
             IssueState::Closed,
             Some(gwt_github::client::IssueCloseReason::Completed),
             None,
             out,
-        );
+        )?;
+        // Another request or a merge can have closed it since it was read.
+        // This certification is behind that close too (FR-019).
+        if code == 0 {
+            settlement::retire_certification(&project_root, number, true);
+        }
+        return Ok(code);
     }
     out.push_str(
         &serde_json::json!({

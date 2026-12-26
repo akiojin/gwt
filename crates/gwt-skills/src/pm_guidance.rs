@@ -3126,6 +3126,10 @@ The initial `cargo build -p gwt --bin gwtd` and ordinary Cargo runs are among th
   decision or `pm.message.send` is not the answer transport. The
   Monitor delivers the accepted answer once to the exact live or
   resumed agent session.
+- Before you say when something may be done, read `scheduler.timing`:
+  how long tasks took and waited here, from recorded times. Say how
+  many tasks a median stands on, and with only a few give that number
+  and no forecast. Never write its numbers into the plan.
 
 ## Blocked escalations from agents
 
@@ -4179,6 +4183,8 @@ mod tests {
             "A row carrying `steering`",
             "`scheduler.questions`",
             "`scheduler.question.answer`",
+            // FR-058: how long tasks take, from recorded times.
+            "`scheduler.timing`",
             // FR-015: the PM must be able to account for its own ordering.
             "explain the current order",
             // FR-016: PM ordering beats a GUI reorder (後勝ち).
