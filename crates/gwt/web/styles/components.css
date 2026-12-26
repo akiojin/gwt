@@ -1486,6 +1486,28 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   }
 }
 
+/* ⌘B gives the width of the navigation to the page. A narrow window has no
+   navigation to hide: there it is a sheet. */
+.app-head__item.app-head__show {
+  display: none;
+}
+
+@media (min-width: 861px) {
+  html[data-navigation="hidden"] {
+    --app-side-width: 0px;
+  }
+
+  html[data-navigation="hidden"] .workspace-tools {
+    display: none;
+  }
+
+  html[data-navigation="hidden"] .app-head__item.app-head__show {
+    display: inline-flex;
+    flex: none;
+    margin-right: var(--space-2);
+  }
+}
+
 /* Below 861px the navigation is a sheet over the page: the tabs at the bottom
    lead to the screens used most. Tasks opens the tasks alone, More the whole
    navigation. */
@@ -2729,7 +2751,7 @@ button.op-runtime-health-detail__process {
   position: fixed;
   inset: 0;
   background: var(--color-scrim);
-  z-index: 50;
+  z-index: var(--z-system-modal);
   opacity: 0;
   pointer-events: none;
   transition: opacity var(--motion-fast) var(--motion-curve);
@@ -2769,7 +2791,14 @@ button.op-runtime-health-detail__process {
 
 .op-hotkey-card__group {
   display: grid;
+  align-content: start;
   gap: var(--space-2);
+}
+
+@media (max-width: 640px) {
+  .op-hotkey-card {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .op-hotkey-card__group-title {
@@ -2789,14 +2818,20 @@ button.op-runtime-health-detail__process {
   font-size: var(--type-sm);
 }
 
+.op-hotkey-card__keys {
+  display: inline-flex;
+  flex: none;
+  gap: var(--space-1);
+}
+
 kbd.op-kbd {
   font-family: var(--font-mono);
   font-size: var(--type-xs);
-  background: var(--color-button-bg);
-  color: var(--color-button-fg);
+  background: var(--color-surface);
+  color: var(--color-text);
   padding: 2px var(--space-2);
   border-radius: var(--radius-sm);
-  border: 1px solid var(--color-button-border);
+  border: 1px solid var(--color-border-strong);
   letter-spacing: var(--tracking-mono);
   white-space: nowrap;
 }

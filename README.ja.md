@@ -2573,10 +2573,19 @@ test で検証されます。
 
 | 組合せ | 動作 |
 | --- | --- |
-| `⌘G` | Issues サーフェスを focus |
-| `⌘L` | Logs サーフェスを focus |
-| `⌘?` | Hotkey Overlay (cheat sheet) を toggle |
-| `Esc` | 開いている Overlay / Drawer / Dropdown を閉じる |
+| `⌘1` / `⌘2` / `⌘3` / `⌘4` | ホーム、**Needs you**、**Tasks**、並べた端末 |
+| `⌘K` | 検索 |
+| `⌘,` | 設定 |
+| `⌘L` | ログ |
+| `⌘B` | 案内の並びを隠す・出す |
+| `⌘G` | ホームを開いて PM に話す |
+| `⌘O` | プロジェクトを開く |
+| `⇧⌘→` / `⇧⌘←` | 次・前の動いている Agent |
+| `⌘/` または `⌘?` | この一覧 |
+| `Esc` | 開いている窓やメニューを閉じる |
+
+Windows と Linux では `⌘` の代わりに `Ctrl` を使います。端末の中では、`Ctrl` の組み合わせは端末に
+届きます。よくある疑問の答えは **Settings → General → How to use gwt** で読めます。
 
 プロジェクトのレールには **Themes**、**Issues**、**Agent history**、**Settings**、
 **Logs**、**Index**、**Env vars** が並びます。選択した画面は固定ペインに表示します。Status Strip は

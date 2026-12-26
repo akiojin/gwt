@@ -16,6 +16,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         HUB_PROJECTS_URL_PATH,
         HUB_OPEN_URL_PATH,
         HUB_URL_PATH,
+        HUB_TALK_URL_PATH,
         PROJECT_SCREENS,
         keepLastProject,
         parseFrontendRoute,
@@ -80,6 +81,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         projectNoticeName,
       } from "/agent-completion-notifications.js";
       import { createBugReport } from "/bug-report.js";
+      import { createGuide } from "/guide.js";
       import { createDeveloperMode } from "/developer-mode.js";
       import { createOwnComputers, createTeamSettings } from "/team-settings.js";
       import { createReleaseNotesWindow } from "/release-notes-window.js";
@@ -98,7 +100,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       import { createGithubApps } from "/github-apps.js";
       import { createToastStack } from "/toast-host.js";
       import { createProjectPageMetadata, projectAgentSummary } from "/project-page-metadata.js";
-      import { chooseFiles, focusTerminal, focusWithoutScroll, mountIsland, moveTerminal, placeIslandContainer, setPageIcon, writeTerminal } from "/react/islands.js";
+      import { chooseFiles, focusTerminal, focusWhenShown, focusWithoutScroll, mountIsland, moveTerminal, placeIslandContainer, setPageIcon, writeTerminal } from "/react/islands.js";
       import { createNotificationCenter } from "/notification-center.js";
       import { createNotificationStorage } from "/notification-storage.js";
       import { createNotificationSettings } from "/notification-settings.js";
@@ -1050,6 +1052,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           window.confirm(`Apply update to v${version} now?\n\ngwt will restart automatically.`),
         openReleaseNotes: (version) => releaseNotesWindow.open(version || null),
         onStagedChange: () => releaseNotesWindow.refreshStaged(),
+        findTask: windowId => appChrome.taskInWindow(windowId),
+        openTask: task => openWaitingTask(task),
       });
 
       const { handlePayload: applyReleaseNotesPayload, handleError: applyReleaseNotesError, ...releaseNotesWindow } = createReleaseNotesWindow({
@@ -1062,6 +1066,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         beginUpdateDownloading: (version) =>
           updateCtaController.beginDownloadingFor(version),
       });
+
+      const guide = createGuide({ document });
 
       const { applyBugReportEvent, ...bugReport } = createBugReport({ document, send });
 
@@ -3606,6 +3612,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         applyPmReviewAttention,
         scheduleIssueMonitorProjectionRefresh,
         handleKnowledgeTransportChange,
+        showTasksView,
         refreshVisibleKnowledgeWindows,
       } = createKnowledgeKanbanSurface({
         send,
@@ -3719,6 +3726,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         focusOrSpawnPreset,
         projectWindowContextById,
         openIssue: number => runIssueWindowHeaderAction("open-issue", { linked_issue_number: number }),
+        reportBug: () => bugReport.open(),
         copyText: text => writeClipboardText(text),
       });
 
@@ -5761,7 +5769,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           url.searchParams.delete("view");
           window.history?.replaceState?.(null, "", `${url.pathname}${url.search}${url.hash}`);
           if (target === "agents") openSurface("agents");
-          else if (target === "index") focusOrSpawnPreset("index");
+          else if (target === "index") openSearch();
+          else if (target === "logs") focusOrSpawnPreset("logs");
+          else if (target === "terminals") openTasksView("split");
           else if (target === "notifications") notificationCenter.open();
           else if (target === "bug") bugReport.open();
           else if (target !== "settings") openSurface(target);
@@ -5937,6 +5947,24 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
 
       // The Tasks menu returns to a shell that is still running, which no other
       // entry lists; closing that shell makes the next press start a new one.
+      // A task an update waits for: here in this page, or on its project's own.
+      function openWaitingTask({ windowId, issue, projectKey, url }) {
+        if (windowId && workspaceWindowById(windowId)) requestWindowFrame(windowId);
+        else if (url && projectKey !== routeProjectKey) window.location.assign(url);
+        else if (issue) openTask({ issue });
+        else if (url) window.location.assign(url);
+      }
+
+      function openTasksView(view) {
+        showTasksView(view);
+        openSurface("issues");
+      }
+
+      function openSearch() {
+        focusOrSpawnPreset("index");
+        focusWhenShown(document, ".index-search-input");
+      }
+
       function openShell() {
         const running = (activeWorkspace().windows || []).findLast(data => data.preset === "shell" && ["starting", "running"].includes(data.status));
         if (running) openExistingSurfaceWindow(running);
@@ -5975,8 +6003,32 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             // explicit arm prevents an "unknown" diagnostic without stopping
             // other command-bus observers.
             return;
-          case "open-git":
-            focusOrSpawnPreset("work");
+          case "open-home":
+            window.location.assign(HUB_URL_PATH);
+            return;
+          case "talk-to-pm":
+            window.location.assign(HUB_TALK_URL_PATH);
+            return;
+          case "open-needs":
+            openSurface("needs");
+            return;
+          case "open-tasks":
+            openTasksView("list");
+            return;
+          case "open-terminals":
+            openTasksView("split");
+            return;
+          case "open-search":
+            openSearch();
+            return;
+          case "open-settings":
+            openSurface("settings");
+            return;
+          case "toggle-navigation":
+            appChrome.toggleNavigation();
+            for (const windowId of windowMap.keys()) {
+              if (splitSurfaces.containsWindow(windowId) || taskTerminalId === windowId) scheduleTerminalFit(windowId, true);
+            }
             return;
           case "open-logs":
             focusOrSpawnPreset("logs");
@@ -6007,6 +6059,12 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             tm.setTheme(cycle[tm.getPreference()] ?? "auto");
             return;
           }
+          case "report-bug":
+            bugReport.open();
+            return;
+          case "open-guide":
+            guide.open();
+            return;
           case "open-help":
             __op.toggleHotkeys();
             return;

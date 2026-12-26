@@ -84,6 +84,10 @@ export function createSideList({ currentKey = null } = {}) {
       draw();
       return true;
     },
+    taskInWindow(windowId) {
+      const { tasks, more } = store.read();
+      return [...tasks, ...more].find(task => task.windowId === windowId) ?? null;
+    },
     // The waiting decisions by project key; a project that could not be read is null.
     setWaiting(counts) {
       if (JSON.stringify(counts) === JSON.stringify(waiting)) return;

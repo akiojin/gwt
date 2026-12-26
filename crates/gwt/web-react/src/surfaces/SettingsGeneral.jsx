@@ -152,6 +152,12 @@ export function SettingsGeneral({ id, active, project, theme, setupSteps, stores
       <SettingsRow title="Keyboard shortcuts" help="Every key you can use in gwt.">
         <SettingsButton data-action="open-shortcuts" onClick={actions.openShortcuts}>View shortcuts</SettingsButton>
       </SettingsRow>
+      <SettingsRow title="How to use gwt" help="Answers to what people ask most.">
+        <SettingsButton data-action="open-guide" onClick={actions.openGuide}>Read</SettingsButton>
+      </SettingsRow>
+      <SettingsRow title="Report a gwt bug" help="You see everything that is sent before it goes to the developers of gwt.">
+        <SettingsButton data-action="report-bug" onClick={actions.reportBug}>Report a bug</SettingsButton>
+      </SettingsRow>
       {/* Issue #7731: every step of the first-run setup stays reachable from here. */}
       <SettingsRow title="Review first-run setup" help="Open any step of the setup again. It shows this machine's current state." data-first-run-setup-review>
         <div className="settings-link-row">

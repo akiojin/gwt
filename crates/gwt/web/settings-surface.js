@@ -514,6 +514,8 @@ export function createSettingsSurface({
         send({ kind: "focus_window", id: windowData.id });
       },
       openShortcuts: () => command("open-help"),
+      openGuide: () => command("open-guide"),
+      reportBug: () => command("report-bug"),
       openTerminal: () => command("spawn-shell"),
       openLogs: () => focusOrSpawnPreset("logs"),
       manageTools: onOpenTools,

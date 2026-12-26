@@ -3,6 +3,7 @@ import { createPortal, flushSync } from "react-dom";
 import { useFocusTrap } from "../hosts/useFocusTrap.js";
 import { MarkdownTree } from "../hosts/MarkdownTree.jsx";
 import { revealBlock } from "../hosts/focus.js";
+import { TaskMark } from "../components/TaskMark.jsx";
 
 // The "gwt updates" screen (SPEC release-notes-window FR-026..FR-034): the
 // running version and its update on top, every release below. The host passes
@@ -39,7 +40,10 @@ const COPY = {
   countdown: seconds => `gwt updates automatically in ${seconds} s.`,
   skip: "Skip this time",
   skipping: "Cancelling…",
-  held: "New launches are held until then.",
+  waitingFor: (count, noun) => (count
+    ? `Waiting for ${count} ${noun}${count === 1 ? "" : "s"} to finish. gwt starts no new tasks until then, and updates by itself after that.`
+    : "Everything has finished. gwt updates shortly."),
+  waitingList: "What the update waits for",
   stopWaiting: "Stop waiting",
   noAssetWhy: "This release has no download for this machine.",
   releasePage: "Open the release page",
@@ -133,8 +137,30 @@ function Notice({ icon, tone, children }) {
   return <div className="gwt-updates__notice" data-tone={tone}><Icon name={icon} />{children}</div>;
 }
 
+// What an update waits for, one row each. A row with a task opens it.
+function WaitingFor({ rows, open }) {
+  return (
+    <ul className="gwt-updates__waiting" aria-label={COPY.waitingList}>
+      {rows.map(({ key, project, title, state, task }) => {
+        const line = <>
+          <TaskMark state="running" />
+          {project ? <span className="gwt-updates__waiting-project">{project}</span> : null}
+          <span className="gwt-updates__waiting-title">{title}</span>
+          {state ? <span className="gwt-updates__waiting-state">{state}</span> : null}
+        </>;
+        return (
+          <li key={key}>
+            {task ? <button type="button" className="gwt-updates__waiting-row" data-updates-waiting-task onClick={() => open(task)}>{line}<Icon name="right" /></button>
+              : <div className="gwt-updates__waiting-row">{line}</div>}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
 function Notices({ overview, actions }) {
-  const { phase, check, error, failure, noAsset, readyReason, waiting, remainingSeconds, cancelling, checking } = overview;
+  const { phase, check, error, failure, noAsset, readyReason, waitingFor = [], remainingSeconds, cancelling, checking } = overview;
   return (
     <>
       {phase === "scheduled" ? (
@@ -144,10 +170,13 @@ function Notices({ overview, actions }) {
         </Notice>
       ) : null}
       {phase === "draining" ? (
-        <Notice icon="clock">
-          <span>{waiting} {COPY.held}</span>
-          <button type="button" className="gwt-updates__button" data-updates-stop-waiting onClick={actions.stopWaiting}>{COPY.stopWaiting}</button>
-        </Notice>
+        <>
+          <Notice icon="clock">
+            <span data-updates-waiting>{COPY.waitingFor(waitingFor.length, waitingFor.every(row => row.state) ? "task" : "step")}</span>
+            <button type="button" className="gwt-updates__button" data-updates-stop-waiting onClick={actions.stopWaiting}>{COPY.stopWaiting}</button>
+          </Notice>
+          {waitingFor.length ? <WaitingFor rows={waitingFor} open={actions.openWaiting} /> : null}
+        </>
       ) : null}
       {check?.state === "failed" ? <Notice icon="alert" tone="error"><span role="alert">{check.reason}</span></Notice> : null}
       {error ? (

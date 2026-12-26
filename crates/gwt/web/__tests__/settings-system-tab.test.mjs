@@ -46,7 +46,7 @@ test("every machine setting has one place", () => {
   show(body);
   const titles = id => rowTitles(panel(body, id));
   assert.deepEqual(titles("general"), ["Theme", "Output Language", "Terminal shell", "Settings folder",
-    "Auto-apply updates", "Keyboard shortcuts", "Review first-run setup", "GitHub", "Git", "Agent tools"]);
+    "Auto-apply updates", "Keyboard shortcuts", "How to use gwt", "Report a gwt bug", "Review first-run setup", "GitHub", "Git", "Agent tools"]);
   assert.deepEqual(titles("pm"), []);
   assert.deepEqual(titles("work"), ["Tasks at once", "Do less while this computer is busy", "Speed", "Use speeds that cost extra", "Isolate agent process trees", "Resource preset", "Agent process priority",
     "CPU limit per agent (%, Windows)", "Build parallelism per agent (jobs)", "Trust gwt-managed Codex hooks"]);

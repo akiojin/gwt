@@ -318,28 +318,43 @@ export function AppTabs({ store, onChoose }) {
 
 const selectBrand = state => state.brand;
 const selectProject = state => state.project;
+const selectShowNavigation = state => state.showNavigation;
+
+// Brings back a navigation that was hidden to give the page its width.
+function ShowNavigation({ store, onToggleNavigation }) {
+  const copy = useStoreSelector(store, selectShowNavigation);
+  return copy ? (
+    <button type="button" className="app-head__item app-head__show" data-show-navigation title={copy.title} aria-label={copy.label} onClick={onToggleNavigation}>
+      <svg className="app-head__icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4 5h16v14H4z" /><path d="M9 5v14" /></svg>
+    </button>
+  ) : null;
+}
 
 // The project of a project page, with its state as a shape and a word, not
 // colour alone.
-export function AppHeaderContext({ store }) {
+export function AppHeaderContext({ store, onToggleNavigation }) {
   const project = useStoreSelector(store, selectProject);
+  const show = <ShowNavigation store={store} onToggleNavigation={onToggleNavigation} />;
   return project ? (
+    <>
+    {show}
     <span className="app-head__project">
       <span className="app-head__project-name" title={project.name}>{project.name}</span>
       {project.state ? (
         <span className="app-head__project-state" data-state={project.state}>{project.label}</span>
       ) : null}
     </span>
-  ) : null;
+    </>
+  ) : show;
 }
 
 // The whole header, for pages that do not ship its skeleton in their HTML.
-export function AppHeader({ store, onChoose }) {
+export function AppHeader({ store, onChoose, onToggleNavigation }) {
   const brand = useStoreSelector(store, selectBrand);
   return (
     <header className="app-head">
       <span className="app-head__brand">{brand}</span>
-      <AppHeaderContext store={store} />
+      <AppHeaderContext store={store} onToggleNavigation={onToggleNavigation} />
       <div className="app-head__row">
         <AppHeaderNav store={store} onChoose={onChoose} />
       </div>

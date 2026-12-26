@@ -748,7 +748,7 @@ test("the search leaves out a project that is still shutting down, and keeps tha
 
 test("a project page opened with ?view=agents or settings shows that screen and drops the query", () => {
   const appJs = readFileSync(new URL("../app.js", import.meta.url), "utf8");
-  assert.match(appJs, /target === "agents" \|\| target === "settings" \|\| PROJECT_SCREENS\.includes\(target\)[\s\S]{0,400}replaceState(?:\?\.)?\([\s\S]{0,200}openSurface\("agents"\)[\s\S]{0,300}openSurface\("settings"\)/);
+  assert.match(appJs, /target === "agents" \|\| target === "settings" \|\| PROJECT_SCREENS\.includes\(target\)[\s\S]{0,400}replaceState(?:\?\.)?\([\s\S]{0,200}openSurface\("agents"\)[\s\S]{0,500}openSurface\("settings"\)/);
 });
 
 // Mock v4: Home and the decisions list are one screen on two addresses, and
@@ -810,4 +810,16 @@ test("unnamed projects keep their links without displaying their keys", () => {
   sockets[0].deliver({ ...unnamed, kind: "project_opened" });
   assert.match(document.querySelector(".gwt-hub__notice").textContent, /Opened Untitled project/);
   assert.doesNotMatch(document.body.textContent, /0123456789abcdef|fedcba9876543210/);
+});
+
+test("the shortcuts of Home open its own views, and a project's screens on its page", () => {
+  const { app, document, sockets, assigned } = fixture();
+  sockets[0].open();
+  sockets[0].deliver(hubState([projectA]));
+  const view = () => document.querySelector("[data-hub]").dataset.hubView;
+  app.showView("projects");
+  app.runCommand("open-home");
+  assert.equal(view(), "home");
+  for (const command of ["open-tasks", "open-terminals", "open-search", "open-logs", "open-settings", "open-needs"]) app.runCommand(command);
+  assert.deepEqual(assigned, [...["issues", "terminals", "index", "logs", "settings"].map(screen => `/p/${projectA.project_key}?view=${screen}`), "/?view=decisions"]);
 });

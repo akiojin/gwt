@@ -23,6 +23,7 @@ function makeFixture({
   sendReceipt,
   current = null,
   latest = null,
+  ctaOptions = {},
 } = {}) {
   const { document } = parseHTML("<!doctype html><html><body><div id=\"area\"></div></body></html>");
   globalThis.window = document.defaultView;
@@ -44,6 +45,7 @@ function makeFixture({
     },
     openReleaseNotes: (version) => controller.open(version),
     onStagedChange: () => controller.refreshStaged(),
+    ...ctaOptions,
   });
   const downloadingCalls = [];
   controller = createReleaseNotesWindow({
@@ -63,7 +65,7 @@ function makeFixture({
   document.getElementById("area").appendChild(controller.element);
   const q = (selector) => document.querySelector(selector);
   return {
-    document, controller, cta, sent, entries, downloadingCalls, q,
+    document, controller, cta, sent, entries, downloadingCalls, q, qa: (selector) => [...document.querySelectorAll(selector)],
     shown: () => shown,
     advance: (ms) => { clock += ms; },
     kinds: (kind) => sent.filter((message) => message.kind === kind),
@@ -429,13 +431,30 @@ test("a scheduled update counts down with the CTA and is skipped once", (t) => {
   assert.equal(kinds("cancel_update_auto_apply").length, 1);
 });
 
-test("a waiting update names what it waits for and can stop waiting", () => {
-  const { load, available, cta, kinds, q } = makeFixture();
+test("a waiting update lists what it waits for, opens a task and can stop waiting", () => {
+  const opened = [];
+  const { load, available, cta, kinds, q, qa } = makeFixture({ ctaOptions: {
+    findTask: id => (id === "tab-2::agent-1" ? { windowId: id, issue: 42, title: "#42 Tidy the list", project: "Beta", projectKey: "beta", url: "/p/beta" } : null),
+    openTask: task => opened.push(task),
+  } });
   load({ current_version: "9.37.0" });
   available();
-  cta.handleIssueMonitorStatus({ update_drain: { version: "9.38.0", reason: "auto", since: "2026-12-25T00:00:00Z",
-    blocking: [{ kind: "active_pane", label: "Builder", state: "running" }] } });
-  assert.match(q(".gwt-updates__notice").textContent, /Waiting for: Builder \(running\)\. New launches are held until then\./);
+  const drain = blocking => cta.handleIssueMonitorStatus({ update_drain: { version: "9.38.0", reason: "auto", since: "2026-12-25T00:00:00Z", blocking } });
+  drain([
+    { kind: "active_pane", window_id: "tab-2::agent-1", label: "Beta: Tidy", state: "running" },
+    { kind: "active_pane", window_id: "tab-9::agent-1", label: "Gone: Builder", state: "starting" },
+    { kind: "pending_acquire_claim", issue_number: 7 },
+  ]);
+  assert.match(q("[data-updates-waiting]").textContent, /^Waiting for 3 tasks to finish\. gwt starts no new tasks/);
+  assert.deepEqual(qa(".gwt-updates__waiting-row").map(row => [row.tagName, row.textContent]),
+    [["BUTTON", "Beta#42 Tidy the listRunning"], ["DIV", "Gone: BuilderStarting"], ["BUTTON", "Task #7Starting"]]);
+  for (const row of qa("[data-updates-waiting-task]")) row.click();
+  assert.deepEqual(opened, [{ windowId: "tab-2::agent-1", issue: 42, projectKey: "beta", url: "/p/beta" }, { issue: 7 }]);
+  drain([{ kind: "held_verification_lease", lease_id: "lease-1" }]);
+  assert.match(q("[data-updates-waiting]").textContent, /^Waiting for 1 step to finish/);
+  assert.equal(qa("[data-updates-waiting-task]").length, 0);
+  drain([]);
+  assert.match(q("[data-updates-waiting]").textContent, /Everything has finished/);
   q("[data-updates-stop-waiting]").click();
   assert.equal(kinds("cancel_update_auto_apply").length, 1);
 });

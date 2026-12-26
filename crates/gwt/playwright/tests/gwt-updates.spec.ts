@@ -20,7 +20,7 @@ const ENTRIES = [
   { version: "9.60.0", date: "2026-12-14", sections: [section("Features", ["Add a list of themes"])] },
 ];
 
-async function openProject(page: any, theme: string) {
+async function openProject(page: any, theme: string, windows: object[] = []) {
   const errors: string[] = [];
   page.on("console", (message: any) => { if (message.type() === "error") errors.push(message.text()); });
   page.on("pageerror", (error: Error) => errors.push(error.message));
@@ -53,7 +53,7 @@ async function openProject(page: any, theme: string) {
     host.send({ kind: "workspace_state", workspace: {
       app_version: "9.61.0",
       tabs: [{ id: "tab-1", title: "Update Fixture", project_key: APP_PROJECT_KEY, project_root: "/fixture", kind: "git",
-        workspace: { viewport: { x: 0, y: 0, zoom: 1 }, windows: [] } }],
+        workspace: { viewport: { x: 0, y: 0, zoom: 1 }, windows } }],
       active_tab_id: "tab-1", recent_projects: [],
     } });
     host.send({ kind: "update_state", state: "available", current: "9.61.0", latest: "9.62.0",
@@ -120,6 +120,42 @@ test("an update waits for the next start, and a restart asks first", async ({ pa
   const path = info.outputPath("gwt-updates-confirm.png");
   await page.screenshot({ path });
   await info.attach("gwt-updates-confirm", { path, contentType: "image/png" });
+  expect(errors).toEqual([]);
+});
+
+// FR-035.
+test("an update names the tasks it waits for, and a press opens one", async ({ page }, info) => {
+  const theme = info.project.name.includes("light") ? "light" : "dark";
+  const agent = { id: "tab-1::agent-1", title: "Claude Code", preset: "agent", geometry: { x: 80, y: 80, width: 560, height: 340 }, geometry_revision: 0,
+    z_index: 1, status: "running", minimized: false, maximized: false, pre_maximize_geometry: null, persist: true, agent_id: "claude", agent_name: "Claude Code",
+    session_id: "session-1", tab_group_id: null, tab_group_active: false, placement: { kind: "canvas" }, linked_issue_number: 8231 };
+  const { errors, host, screen, kinds } = await openProject(page, theme, [agent]);
+  const pane = (window_id: string, label: string) => ({ kind: "active_pane", window_id, label, state: "running" });
+  const drain = (blocking: object[]) => host.send({ kind: "issue_monitor_status", status: { enabled: true, autonomous_mode: false, state: "update_drain",
+    update_drain: { version: "9.62.0", since: CHECKED_AT, reason: "auto", blocking } } });
+  host.send({ kind: "side_list", full: true, projects: [{ project_key: APP_PROJECT_KEY, title: "Update Fixture", project_root: "/fixture", running: 1 }],
+    tasks: [{ id: "t1", project_key: APP_PROJECT_KEY, title: "Split the output panel into tabs and keep the scroll position of each",
+      state: "running", issue_number: 8231, window_id: "tab-1::agent-1", started_at_ms: 1 }] });
+  drain([pane("tab-1::agent-1", "Update Fixture: agent-1"), pane("other::agent-4", "Another project: Import the price list")]);
+  const rows = screen.locator(".gwt-updates__waiting-row");
+  await expect(rows).toHaveCount(2);
+  await expect(screen.locator("[data-updates-waiting]")).toContainText("Waiting for 2 tasks to finish.");
+  await expect(rows.nth(1)).toContainText("Another project: Import the price list");
+  await expect(screen.locator("[data-updates-waiting-task]")).toHaveCount(1);
+  for (const [width, height] of [[1440, 1000], [1024, 900], [390, 844], [360, 800]]) {
+    await page.setViewportSize({ width, height });
+    expect(await screen.evaluate(node => node.scrollWidth - node.clientWidth), `nothing scrolls sideways at ${width}px`).toBeLessThanOrEqual(0);
+    const path = info.outputPath(`gwt-updates-waiting-${width}.png`);
+    await page.screenshot({ path });
+    await info.attach(`gwt-updates-waiting-${width}`, { path, contentType: "image/png" });
+  }
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  drain([pane("tab-1::agent-1", "Update Fixture: agent-1")]);
+  await expect(rows).toHaveCount(1);
+  await rows.first().click();
+  await expect(page.locator(".split-pane .task-talk")).toBeVisible();
+  await expect(screen).toBeHidden();
+  expect(kinds("apply_update_restart_now")).toEqual([]);
   expect(errors).toEqual([]);
 });
 

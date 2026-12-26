@@ -7497,6 +7497,14 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 .gwt-updates__button:disabled { border-color: var(--color-border); background: var(--color-surface-elevated); color: var(--color-text-disabled); cursor: default; }
 .gwt-updates__notice { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-3) var(--space-4); border-top: 1px solid var(--color-border); color: var(--color-text-muted); font-size: var(--type-xs); }
 .gwt-updates__notice > span { flex: 0 1 auto; min-width: 0; max-width: calc(100% - 14px - var(--space-2)); }
+.gwt-updates__waiting { margin: 0; padding: 0; list-style: none; }
+.gwt-updates__waiting-row { display: flex; align-items: center; gap: var(--space-2); box-sizing: border-box; width: 100%; min-height: 44px; padding: var(--space-2) var(--space-4); border: 0; border-top: 1px solid var(--color-border); background: transparent; color: inherit; font: inherit; text-align: left; }
+button.gwt-updates__waiting-row { cursor: pointer; }
+button.gwt-updates__waiting-row:hover { background: var(--color-surface-elevated); }
+button.gwt-updates__waiting-row:focus-visible { outline-offset: -2px; }
+.gwt-updates__waiting-project { flex: none; max-width: 40%; overflow: hidden; color: var(--color-text-muted); text-overflow: ellipsis; white-space: nowrap; }
+.gwt-updates__waiting-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gwt-updates__waiting-state { flex: none; color: var(--color-text-muted); font-size: var(--type-xs); }
 .gwt-updates__changes { display: flex; flex-direction: column; gap: var(--space-1); }
 .gwt-updates__error { color: var(--color-state-blocked); }
 .gwt-updates__releases { margin-top: var(--space-2); padding: 0; border: 1px solid var(--color-border); border-radius: var(--radius-lg); list-style: none; }
@@ -7522,6 +7530,20 @@ body:has(.split-pane__body .gwt-updates) :is(.update-cta-shell, .update-check-de
   .gwt-updates__release-date { margin-left: auto; }
   .gwt-updates__release-counts { order: 1; flex: 1 0 100%; padding-left: 26px; white-space: normal; }
 }
+
+/* "How to use gwt": one row for each question. */
+.modal-shell.gwt-guide { gap: 0; box-sizing: border-box; width: min(560px, calc(100vw - var(--space-6))); max-height: calc(100dvh - var(--space-10)); padding: 0; overflow: auto; border: 1px solid var(--color-border-strong); border-radius: var(--radius-lg); background: var(--color-surface); color: var(--color-text); font-family: var(--font-body); font-size: var(--type-sm); line-height: 1.6; }
+.gwt-guide__head { display: flex; align-items: center; justify-content: space-between; padding: var(--space-3) var(--space-4); border-bottom: 1px solid var(--color-border); }
+.gwt-guide__head h2 { margin: 0; font-size: var(--type-md); font-weight: 600; }
+.gwt-guide > * { flex: none; }
+.gwt-guide__topic + .gwt-guide__topic { border-top: 1px solid var(--color-border); }
+.gwt-guide__topic > summary { display: flex; align-items: center; justify-content: space-between; min-height: 44px; padding: var(--space-2) var(--space-4); font-weight: 500; cursor: pointer; list-style: none; }
+.gwt-guide__topic > summary::-webkit-details-marker { display: none; }
+.gwt-guide__topic > summary::after { content: "+"; color: var(--color-text-muted); }
+.gwt-guide__topic[open] > summary::after { content: "−"; }
+.gwt-guide__topic > summary:hover { background: var(--color-surface-elevated); }
+.gwt-guide__topic > summary:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: -2px; }
+.gwt-guide__topic > p { margin: 0; padding: 0 var(--space-4) var(--space-4); color: var(--color-text-muted); }
 
 /* ============================================================
    The "Report a bug" sheet (SPEC bug-report-sheet).

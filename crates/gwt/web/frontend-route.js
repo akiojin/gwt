@@ -41,9 +41,11 @@ export const HUB_URL_PATH = "/";
 export const HUB_DECISIONS_URL_PATH = "/?view=decisions";
 export const HUB_PROJECTS_URL_PATH = "/?view=projects";
 export const HUB_OPEN_URL_PATH = "/?view=open";
+// Home, ready to type to the Project Manager.
+export const HUB_TALK_URL_PATH = "/?view=home&focus=message";
 
 // The screens of a project that a link to its page can open (`?view=`).
-export const PROJECT_SCREENS = Object.freeze(["chat", "needs", "issues", "specs", "notifications", "index", "updates", "bug"]);
+export const PROJECT_SCREENS = Object.freeze(["chat", "needs", "issues", "specs", "notifications", "index", "logs", "terminals", "updates", "bug"]);
 
 // The project last looked at in this browser. It only decides where a
 // project's screen opens from Home, so a browser without storage loses nothing.
