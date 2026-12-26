@@ -23,7 +23,7 @@ function page({ windows = [agentWindow("w1")], launches = [], inbox = {}, answer
     sources: [model],
     send: message => { sent.push(message); return answer; },
     openTerminal: request => { terminals.push(request); return () => calls.push(`back ${request.id}`); },
-    onStop: (...args) => calls.push(["stop", ...args]), onOpen: () => calls.push("open"), onOpenIssue: number => calls.push(`issue ${number}`), onOpenTheme: number => calls.push(`theme ${number}`), onBack: () => calls.push("list"), onAskPm: text => calls.push(`pm ${text}`), onGo: to => calls.push(`go ${to}`),
+    onStop: (...args) => calls.push(["stop", ...args]), onOpen: () => calls.push("open"), onOpenIssue: number => calls.push(`issue ${number}`), onOpenTheme: number => calls.push(`theme ${number}`), onBack: () => calls.push("list"), onAskPm: text => calls.push(`pm ${text}`), onGo: to => calls.push(`go ${to}`), onReport: context => calls.push(context),
   });
   const host = document.createElement("section");
   document.body.appendChild(host);
@@ -524,5 +524,18 @@ test("a task that waits again is moved in the queue from its conversation (FR-06
   assert.deepEqual(at.asked("issue_monitor_queue_push"), [{ kind: "issue_monitor_queue_push", issue_numbers: [7] }]);
   result({ operation: "push", held: [{ issue_number: 7, machine: "studio", working: false }] });
   assert.match(place().querySelector('[role="alert"]').textContent, /Not added\. It is in the queue of studio\./);
+  at.close();
+});
+
+test("a task that could not start is reported as gwt's own problem, with its number and reason (FR-070)", () => {
+  const at = page({ windows: [], inbox: { 8: { state: "launch_failed", error_message: "The disk is full." } } });
+  at.screen.open(8);
+  at.screen.setHost(at.host);
+  at.click('[data-action="report-bug"]');
+  assert.deepEqual(at.calls.at(-1), { message: "Task #8 could not start: The disk is full." });
+  at.model.update(state => ({ ...state, inbox: { 8: { state: "agent_failed", error_message: "The tool ended with code 1." } } }));
+  at.flush();
+  at.click('[data-action="report-bug"]');
+  assert.equal(at.calls.at(-1).message, "Task #8 stopped part-way: The tool ended with code 1.");
   at.close();
 });

@@ -5782,6 +5782,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         onOpenIssue: issue => runIssueWindowHeaderAction("open-issue", { linked_issue_number: issue }),
         onOpenTheme: number => { openSurface("themes"); projectThemes.openTheme(number); },
         onOpenTask: issue => openTask({ issue }),
+        onReport: context => bugReport.open(context),
         onAskPm: projectChat && (text => projectChat.continueDraft(text)),
         onGo: to => ({ needs: () => openSurface("needs"), tasks: () => openTasks(), accounts: () => openExecutionEnvironments(),
           limit: () => openSettingsScreen("machine"), github: () => window.location.assign(firstRunSetupUrlPath("tools")) })[to](),
