@@ -245,7 +245,7 @@ button.task-talk__line:hover { background: var(--color-surface-elevated); }
 .task-talk__reasons p { flex: 1 1 16rem; min-width: 0; }
 .task-talk__reasons p .text-button { min-height: 0; font-size: inherit; }
 /* The task and its neighbours, by their turn. */
-.task-talk__near { display: grid; margin: var(--space-1) 0 0; padding: 0; list-style: none; }
+.task-talk__near { display: grid; grid-template-columns: minmax(0, 1fr); margin: var(--space-1) 0 0; padding: 0; list-style: none; }
 .task-talk__near button {
   display: flex;
   gap: var(--space-3);
