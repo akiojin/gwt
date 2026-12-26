@@ -2,7 +2,7 @@
 id: agent-management
 title: エージェント管理 — 検出・起動プロファイル・起動の再現・Resume／Continue の継続性
 area: core
-version: 2
+version: 3
 revision: 1
 status: current
 depends_on: []
@@ -2564,7 +2564,7 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 
 - **FR-085**: The composed state rule MUST be: (1) if the PTY status is `Stopped` or `Error`, that PTY status wins regardless of hook history; (2) if the PTY is alive, the window has an agent preset, and at least one hook event has been received for this window, the hook-derived state (`Running` / `Waiting`) wins; (3) if the PTY is alive, the window has an agent preset, and no hook event has been received, fall back to `Running`; (4) if the window is a non-agent preset (shell, etc.), always use the PTY-derived state and never emit `Waiting`.
 
-- **FR-086**: Auto-close on clean exit MUST remain the current behavior. An agent window whose PTY exits with code 0 AND has an active agent session entry MUST be scheduled for auto-close via the existing `should_auto_close_agent_window` helper. As a consequence, `Stopped` MUST NOT be emitted for agent windows to downstream consumers. `Error` (non-zero exit) MUST be emitted and the window MUST remain visible for the user to inspect.
+- **FR-086**: Auto-close on clean exit MUST remain the current behavior. An agent window whose PTY exits with code 0 AND has an active agent session entry MUST be scheduled for auto-close via the existing `should_auto_close_agent_window` helper. As a consequence, `Stopped` MUST NOT be emitted for agent windows to downstream consumers. `Error` (non-zero exit) MUST be emitted and the window MUST remain visible for the user to inspect.（一部置き換え、2026-12-27 に明記：自動で閉じるのは、応答を終えた後の正常終了だけにする。作業の途中で正常終了した担当は、Interrupted として窓を残す。正本は specs/core/agent-interruption-lifecycle.md の FR-075）
 
 - **FR-087**: The WindowState propagation path from hook receipt to UI broadcast MUST reuse the existing `daemon_runtime::emit_live_event` / `GWT_HOOK_FORWARD_URL_ENV` transport defined by SPEC-2022. The gwt backend MUST consume the forwarded `RuntimeHookEvent`, recompute the composed WindowState via FR-085, and broadcast the single resulting value through the existing WebSocket `BackendEvent` surface (new `WindowState` variant plus the existing `TerminalStatus` payload) so any UI consumer (Canvas workspace, Branches tab, Board) receives one coherent state value without implementing its own composition logic.
 
@@ -3826,3 +3826,4 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 - v1 r1（2026-12-07、#8149）：Issue #1921 から転記。原典はコメント格納型（`artifact:spec` 6 分割、2026-11-17）で、index マップが指す版を現行形とした。原典の節を保ったまま、項目を ID の種類で固定見出しへ機械的に振り分けた。現行との食い違い 6 件を差異注記として記録し、内容は原文どおりとした。
 - v1 r2（2026-12-10、#8149）：位置づけを明記した（オーナー裁定：本ファイルは移行元の記録、正本は新仕様）。条文は変えていない。
 - v2 r1（2026-12-26、#8149）：意味変更。FR-7496-2 に、起動ファイルへの PATH の追記の置き換えを明記した。文面は変えていない。
+- v3 r1（2026-12-27、#8149）：意味変更。FR-086 に、作業の途中で正常終了した担当は窓を残すことを明記した。
