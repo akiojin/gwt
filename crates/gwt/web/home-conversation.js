@@ -724,7 +724,7 @@ function homeView(state, route) {
 
 export function createHomeConversation({
   document, window: win, send, onPmChange = () => {}, onProjectsChange = () => {}, onAddProject = () => {},
-  onOpenProjects = () => {}, onOpenTasks = () => {}, onAskPm = () => {}, scheduleFrame, notices = null, onNoticeAction = () => {},
+  onOpenProjects = () => {}, onAskPm = () => {}, scheduleFrame, notices = null, onNoticeAction = () => {},
   onOpenTask = (key, issue) => win.location.assign(projectSessionUrlPath(key, { issue })), projectKey = null,
   // Reads one page of a saved Session of this project.
   sendToProject = () => "unavailable",
@@ -964,7 +964,6 @@ export function createHomeConversation({
     },
     addProject: source => onAddProject(source),
     openProjects: () => onOpenProjects(),
-    openTasks: () => onOpenTasks(),
   };
 
   // A receive only commits state; everything that follows from it is below.

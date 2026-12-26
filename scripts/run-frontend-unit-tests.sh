@@ -24,7 +24,7 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/needs-you.test.mjs \
   crates/gwt/web/__tests__/chat-notices.test.mjs \
   crates/gwt/web/__tests__/project-chat.test.mjs \
-  crates/gwt/web/__tests__/home-tasks-model.test.mjs \
+  crates/gwt/web/__tests__/project-requests.test.mjs \
   crates/gwt/web/__tests__/first-run-setup.test.mjs \
   crates/gwt/web/__tests__/initial-setup.test.mjs \
   crates/gwt/web/__tests__/registration-notice.test.mjs \

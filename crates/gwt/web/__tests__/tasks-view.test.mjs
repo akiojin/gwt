@@ -1,7 +1,7 @@
 // What the Tasks screen shows (issue-window-sole-work-surface FR-059 to FR-064).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { looseWork, notResumedView, runNote, selectionView, tasksView } from "../tasks-view.js";
+import { looseWork, notResumedView, runNote, selectionView, tasksView, askedView } from "../tasks-view.js";
 
 const task = (number, group = "backlog", extra = {}) => ({ number, title: `Task ${number}`, group, position: null, idle: false,
   movable: ["queued", "backlog"].includes(group), who: [], reason: "", notes: [], pills: [], ...extra });
@@ -126,4 +126,23 @@ test("before the tasks were read, nothing is counted and nothing is called empty
   const view = tasksView({ tasks: [], themes: [theme(70, [1])], unread: true, ready: false });
   assert.deepEqual(view.filters.map(({ label, count }) => [label, count]), [["All", "—"], ["Active", "—"], ["Queued", "—"], ["Finished", null]]);
   assert.deepEqual([view.list, view.sections, view.empty], [null, [], null]);
+});
+
+test("what the person asked the PM: open requests first, folded, with what holds them (FR-082)", () => {
+  const overview = { state: "ready", total: 60, pending_intake: 2, tasks: [
+    { key: "a", title: "Send the report", status: "completed" },
+    { key: "b", title: "Fix the login", status: "waiting", wait_reason: "Waits for the token", review_required: true, child_progress: { completed: 1, total: 2 } },
+    ...["c", "d", "e", "f"].map(key => ({ key, title: key, status: "pending" })),
+  ] };
+  const view = askedView({ overview });
+  assert.deepEqual([view.folded, view.tally, view.pending], [true, "5 open · 1 ended", 2]);
+  assert.deepEqual(view.rows[0], { key: "b", title: "Fix the login", state: "Waiting", notes: ["Waits for the token", "The PM checks it again", "1 of 2 parts done"] });
+  assert.deepEqual(view.more, { rest: 2, next: 54 });
+  assert.match(view.unlisted, /first 6 of 60/);
+  const found = askedView({ overview, query: "report" });
+  assert.deepEqual([found.folded, found.rows.map(row => row.key), found.unlisted], [false, ["a"], ""]);
+  assert.equal(askedView({ overview, query: "nothing like it" }), null);
+  assert.equal(askedView({ overview, filter: "active" }), null);
+  assert.equal(askedView({ overview: { state: "absent" } }), null);
+  assert.equal(askedView({ overview: null, problem: "Requests could not be read." }).problem, "Requests could not be read.");
 });

@@ -1,0 +1,220 @@
+import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { useStoreSelector } from "../store/useStoreSelector.js";
+import { focusElement } from "../hosts/focus.js";
+import { Action, Dialog } from "./ProjectThemes.jsx";
+import { localTimeLabel } from "./time-labels.js";
+
+// One thing the person asked the project's PM (issue-window-sole-work-surface
+// FR-083 and FR-084), opened from the Tasks screen. It has the form of a theme.
+const selectState = state => state;
+
+export const REQUEST_STATES = { pending: "Not started", in_progress: "In progress", waiting: "Waiting", completed: "Done", cancelled: "Cancelled" };
+const BADGES = { in_progress: "in_progress", completed: "completed" };
+const ACTIONS = {
+  capture: "Received", decompose: "Recorded", import_history: "Recorded from an earlier conversation", add_child: "A part was added", update: "Corrected",
+  progress: "Progress", complete: "Marked as done", reopen: "Opened again", reassess: "Checked again", cancel: "Cancelled",
+};
+const BY = { user: "You", pm: "PM", intake: "gwt" };
+
+const COPY = {
+  back: "Tasks",
+  kind: "What you asked the PM",
+  loading: "Reading the request…",
+  gone: "This request cannot be read now.",
+  retry: "Try again",
+  asked: "What you wrote",
+  about: "How the PM understood it",
+  doneWhen: "Done when",
+  edit: "Correct this",
+  notEditable: "This record is too long to be corrected here. Tell the PM what to change.",
+  now: "Now",
+  assignee: name => `With ${name}`,
+  part: title => (title ? `Part of “${title}”` : "Part of another request"),
+  parts: "Parts of this request",
+  checkAgain: "The PM checks this again before it can be marked as done.",
+  shown: "What shows that it is done",
+  history: count => `History (${count})`,
+  partial: (shown, total) => `Showing ${shown} of ${total}.`,
+  actions: "Change this request",
+  only: "These change the PM's record. No agent, task or pull request is stopped or changed.",
+  title: "Title",
+  purpose: "What it is for",
+  condition: index => `Condition ${index + 1}`,
+  addCondition: "Add a condition",
+  emptyCondition: "An empty condition is left out.",
+  why: "Why you correct it",
+  otherWords: "The PM changed these words while you were writing. Saving puts yours in their place.",
+  save: "Save",
+  saving: "Saving…",
+  cancel: "Cancel",
+  sending: "Recording…",
+};
+
+const CHANGES = {
+  complete: { title: "Mark as done", lead: "When the work is there but the PM has not closed the request.", button: "Mark as done…",
+    question: "Mark this request as done?", body: "The PM stops following it. You can open it again.", field: "What shows that it is done", confirm: "Mark as done" },
+  reopen: { title: "Open it again", lead: "When something is still missing. The PM follows it again.", button: "Open again…",
+    question: "What is still missing?", body: "The PM reads this and takes the request up again.", field: "What is missing", confirm: "Open again" },
+  cancel: { title: "Cancel this request", lead: "When you no longer want it. The record stays.", button: "Cancel request…", danger: true,
+    question: "Cancel this request?", body: "The PM stops following it. Work that already runs for it goes on until it is stopped by itself.", field: "Why", confirm: "Cancel request" },
+};
+
+const Texts = ({ items, total }) => (
+  <>
+    <ul className="project-themes__conditions">{items.map((item, index) => <li key={index}><span>{item.text}</span></li>)}</ul>
+    {total > items.length ? <p className="project-themes__hint">{COPY.partial(items.length, total)}</p> : null}
+  </>
+);
+
+const Failure = ({ children }) => (children ? <p className="project-themes__error" role="alert">{children}</p> : null);
+
+function Correct({ view, problem, actions }) {
+  const [base] = useState(view.data.editable_draft);
+  const [draft, setDraft] = useState(base);
+  const [reason, setReason] = useState("");
+  const first = useRef(null);
+  useEffect(() => { focusElement(first.current); }, []);
+  const words = ({ title, purpose, completion_conditions: conditions }) => JSON.stringify([title, purpose, conditions]);
+  const conditions = draft.completion_conditions.map(text => text.trim()).filter(Boolean);
+  const change = part => setDraft({ ...draft, ...part });
+  const save = event => {
+    event.preventDefault();
+    actions.confirmChange("update", { reason: reason.trim(), draft: { ...draft, completion_conditions: conditions } });
+  };
+  return (
+    <form className="project-themes__form" data-request-edit onSubmit={save}>
+      <label><span>{COPY.title}</span><input ref={first} value={draft.title} onInput={event => change({ title: event.currentTarget.value })} /></label>
+      <label><span>{COPY.purpose}</span><textarea rows={3} value={draft.purpose} onInput={event => change({ purpose: event.currentTarget.value })} /></label>
+      {draft.completion_conditions.map((text, index) => (
+        <label key={index}><span>{COPY.condition(index)}</span>
+          <textarea rows={2} value={text} onInput={event => { const { value } = event.currentTarget;
+            change({ completion_conditions: draft.completion_conditions.map((item, at) => (at === index ? value : item)) }); }} /></label>
+      ))}
+      <div className="project-themes__actions">
+        <button type="button" onClick={() => change({ completion_conditions: [...draft.completion_conditions, ""] })}>{COPY.addCondition}</button>
+        <span className="project-themes__hint">{COPY.emptyCondition}</span>
+      </div>
+      <label><span>{COPY.why}</span><textarea rows={2} value={reason} onInput={event => setReason(event.currentTarget.value)} /></label>
+      {view.data.editable_draft && words(view.data.editable_draft) !== words(base) ? <p className="project-themes__meta" role="status">{COPY.otherWords}</p> : null}
+      <Failure>{problem || view.sendError}</Failure>
+      <div className="project-themes__actions">
+        <button type="button" disabled={view.sending} onClick={actions.cancelChange}>{COPY.cancel}</button>
+        <button type="submit" className="project-themes__primary" disabled={view.sending || view.reading || !draft.title.trim() || !draft.purpose.trim() || !conditions.length || !reason.trim()}>
+          {view.sending ? COPY.saving : COPY.save}</button>
+      </div>
+    </form>
+  );
+}
+
+function ChangeDialog({ change, view, problem, actions }) {
+  const copy = CHANGES[change];
+  const [text, setText] = useState("");
+  return (
+    <Dialog id="project-request-change" title={copy.question} error={problem || view.sendError} busy={view.sending} disabled={view.reading || !text.trim()} danger={copy.danger}
+      focusFirst="textarea" data-request-dialog={change} confirm={view.sending ? COPY.sending : copy.confirm}
+      onCancel={actions.cancelChange} onConfirm={() => actions.confirmChange(change, { text: text.trim() })}>
+      <p>{copy.body}</p>
+      <label className="project-themes__field"><span>{copy.field}</span>
+        <textarea rows={3} value={text} onInput={event => setText(event.currentTarget.value)} /></label>
+    </Dialog>
+  );
+}
+
+function History({ entries, total }) {
+  return (
+    <details className="project-themes__group" data-request-history>
+      <summary>{COPY.history(total)}</summary>
+      <ul className="project-themes__list">
+        {entries.map(entry => (
+          <li key={entry.revision} className="project-themes__row">
+            <span className="project-themes__row-text">
+              <span className="project-themes__row-title">{`${ACTIONS[entry.action] ?? entry.action} · ${BY[entry.actor_kind] ?? entry.actor_kind}`}</span>
+              {entry.reason?.text ? <span className="project-themes__meta">{entry.reason.text}</span> : null}
+            </span>
+            <span className="project-themes__meta" title={entry.actor_id?.text || undefined}>{localTimeLabel(entry.at)}</span>
+          </li>
+        ))}
+      </ul>
+      {total > entries.length ? <p className="project-themes__hint">{COPY.partial(entries.length, total)}</p> : null}
+    </details>
+  );
+}
+
+function Body({ view, form, problem, actions }) {
+  const { data, row } = view;
+  const now = [row?.assignee && COPY.assignee(row.assignee), row?.wait_reason || row?.next_action, view.parent && COPY.part(view.parent.title)].filter(Boolean);
+  const possible = { complete: view.canComplete, reopen: view.canReopen, cancel: view.canCancel };
+  return (
+    <>
+      {view.error ? <Failure>{view.error}{" "}<button type="button" data-request-again onClick={actions.readAgain}>{COPY.retry}</button></Failure> : null}
+      {data.original?.text ? (
+        <section className="project-themes__group" data-request-original><h2>{COPY.asked}</h2><p className="project-themes__purpose">{data.original.text}</p></section>
+      ) : null}
+      <section className="project-themes__group">
+        <h2>{COPY.about}</h2>
+        {form === "update" && data.editable_draft ? <Correct view={view} problem={problem} actions={actions} /> : (
+          <>
+            <p className="project-themes__purpose">{data.purpose?.text}</p>
+            {data.completion_conditions?.length ? <><h2>{COPY.doneWhen}</h2><Texts items={data.completion_conditions} total={data.completion_condition_total} /></> : null}
+            <div className="project-themes__actions">
+              {data.editable_draft ? <button type="button" data-request-correct onClick={() => actions.startChange("update")}>{COPY.edit}</button>
+                : <span className="project-themes__hint">{COPY.notEditable}</span>}
+            </div>
+          </>
+        )}
+      </section>
+      {now.length || view.parts.length ? (
+        <section className="project-themes__group">
+          <h2>{COPY.now}</h2>
+          {now.map(text => <p key={text}>{text}</p>)}
+          {view.parts.length ? <ul className="project-themes__list" aria-label={COPY.parts} data-request-parts>
+            {view.parts.map(part => (
+              <li key={part.key}><button type="button" className="project-themes__row" data-request={part.key} onClick={() => actions.open(part.key)}>
+                <span className="project-themes__row-text"><span className="project-themes__row-title">{part.title}</span></span>
+                <span className="project-themes__badge" data-status={BADGES[part.status]}>{REQUEST_STATES[part.status]}</span>
+                <span className="project-themes__chevron" aria-hidden="true">›</span>
+              </button></li>
+            ))}
+          </ul> : null}
+        </section>
+      ) : null}
+      {data.evidence?.length ? <section className="project-themes__group"><h2>{COPY.shown}</h2><Texts items={data.evidence} total={data.evidence_total} /></section> : null}
+      <section className="project-themes__group">
+        <h2>{COPY.actions}</h2>
+        {data.review_required ? <p>{COPY.checkAgain}</p> : null}
+        {Object.keys(CHANGES).filter(change => possible[change]).map(change => (
+          <Action key={change} title={CHANGES[change].title} lead={CHANGES[change].lead}>
+            <button type="button" className={CHANGES[change].danger ? "project-themes__danger" : undefined} data-request-change={change}
+              disabled={view.sending || form !== null} onClick={() => actions.startChange(change)}>{CHANGES[change].button}</button>
+          </Action>
+        ))}
+        <p className="project-themes__hint">{COPY.only}</p>
+      </section>
+      {data.history?.length ? <History entries={data.history} total={data.history_total} /> : null}
+    </>
+  );
+}
+
+export function ProjectRequest({ store, actions }) {
+  const { key, view, form, problem } = useStoreSelector(store, selectState);
+  const heading = useRef(null), root = useRef(null);
+  // The question is drawn on the page body, which is known once this is mounted.
+  const [body, setBody] = useState(null);
+  useEffect(() => { if (root.current) setBody(root.current.ownerDocument.body); }, [key]);
+  useEffect(() => { if (key) focusElement(heading.current); }, [key]);
+  return (
+    <section className="project-themes" aria-label={COPY.kind} ref={root} data-request-page={key ?? "none"}>
+      <header className="project-themes__header">
+        <button type="button" className="project-themes__back" data-request-back onClick={actions.close}>{`← ${COPY.back}`}</button>
+        <h1 tabIndex={-1} ref={heading}>{view?.title || COPY.kind}</h1>
+        <p className="project-themes__lead">{[COPY.kind, REQUEST_STATES[view?.status]].filter(Boolean).join(" · ")}</p>
+      </header>
+      {view?.data ? <Body key={key} view={view} form={form} problem={problem} actions={actions} />
+        : !view ? <p className="project-themes__status">{COPY.gone}</p>
+        : view.error || !view.reading ? <Failure>{view.error || COPY.gone}{" "}<button type="button" data-request-again onClick={actions.readAgain}>{COPY.retry}</button></Failure>
+          : <p className="project-themes__status" role="status">{COPY.loading}</p>}
+      {body && view?.data && CHANGES[form] ? createPortal(<ChangeDialog change={form} view={view} problem={problem} actions={actions} />, body) : null}
+    </section>
+  );
+}

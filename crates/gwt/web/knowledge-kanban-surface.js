@@ -10,7 +10,7 @@ import { decisionWaitsView } from "./project-page-metadata.js";
 import { createStartNotes } from "./start-notes.js";
 import { createIssueTalk } from "./issue-talk.js";
 import { howItRuns } from "./task-sessions.js";
-import { TASK_GROUPS, looseWork, notResumedView, otherNameNotes, runNote, selectionView, startableTasks, taskState, tasksView } from "./tasks-view.js";
+import { TASK_GROUPS, looseWork, notResumedView, otherNameNotes, runNote, selectionView, startableTasks, taskState, tasksView, askedView } from "./tasks-view.js";
 import { monitorDiagnostic } from "./agent-completion-notifications.js";
 // The Issues window: its cached entries, search and detail requests, the
 // scheduler controls, and what the window shows. It is drawn by IssueWindow.jsx.
@@ -768,6 +768,9 @@ export function createKnowledgeKanbanSurface({
   startNoteModel,
   // The project's themes as `project-themes.js` derived them.
   issueThemes = () => ({ themes: [], truncated: false, completedToday: null }),
+  // What the person asked the PM: its record, as `project-requests.js` reads it.
+  requests = () => ({ overview: null, problem: null }),
+  openRequest = () => {},
   finishedWork = createFinishedWork({ send: () => {} }),
   todayTokens = () => null,
   // The one project stop/start: what `ProjectAutonomy` needs.
@@ -3542,7 +3545,8 @@ export function createKnowledgeKanbanSurface({
         const left = split || state.query.trim() || !["open", "active"].includes(state.issueListFilter) ? null : notResumedView({ tasks, windows, issueOf: windowIssue,
           left: windowCatalogModel?.read().catalog.appState.tabs.flatMap(tab => tab.workspace?.not_resumed || []),
           busy: isKnowledgeRelatedResumePending, shown: state.tasksShown.left });
-        return { ...list, loose, notResumed: left, empty: loose.agents.length || loose.terminals.length ? null : list.empty, split, results: state.viewMode === "results" ? resultsView(finishedWork.store.read(), { tokens: todayTokens(), verification: schedulerModel.read().status?.verification_capacity }) : null,
+        const asked = split || state.viewMode === "results" ? null : askedView({ ...requests(), filter: state.issueListFilter, query: state.query, folded: state.taskFolds.asked, shown: state.tasksShown.asked });
+        return { ...list, loose, asked, notResumed: left, empty: loose.agents.length || loose.terminals.length ? null : list.empty, split, results: state.viewMode === "results" ? resultsView(finishedWork.store.read(), { tokens: todayTokens(), verification: schedulerModel.read().status?.verification_capacity }) : null,
           finished: state.issueListFilter === "finished" ? finishedView(finishedWork.store.read(), { query: state.query }) : null, query: state.query, autonomy: projectAutonomy(),
           // A task keeps its place in line while its agent works; it no longer waits.
           run: issueRunView(queue.filter(number => !tasks.some(task => task.number === number && task.group === "active")).length, tasks.filter(task => task.group === "active" && !task.idle).length),
@@ -3597,6 +3601,7 @@ export function createKnowledgeKanbanSurface({
           loadFinished: finishedWork.load,
           setFilter: change(filter => { state.issueListFilter = filter; state.tasksShown = {}; if (filter === "finished") finishedWork.load(); }),
           setView: change(view => { state.viewMode = view; if (view === "results") finishedWork.load(); }),
+          openRequest,
           fold: change((id, folded) => { state.taskFolds[id] = folded; }),
           show: change((id, count) => { state.tasksShown[id] = count; }),
           pick: change(number => { if (!state.queueSelection.delete(number)) state.queueSelection.add(number); }),
