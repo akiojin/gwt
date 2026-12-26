@@ -81,7 +81,7 @@ const DESTINATIONS = Object.freeze([
   { id: "environments", surface: "environments", place: "machine" },
   { id: "settings", surface: "settings", place: "machine" },
   { id: "updates", surface: "updates", place: "machine" },
-  { id: "pm", kind: "pm", surface: "home", place: "pm" },
+  { id: "pm", kind: "pm", place: "pm" },
   { id: "bug", place: "bug" },
   // A phone's own tabs.
   { id: "tab-home", copy: "home", surface: "home", place: "tabs", opens: "pm" },
