@@ -22,7 +22,8 @@ export class TerminalScreen {
     this.connection = connection;
     this.panes = [];
     this.shown = null;
-    // What each pane shows: its last snapshot and the output after it.
+    // What each pane shows: its last snapshot and the output after it. `size`
+    // counts that output alone, as a new snapshot can be as long as the last.
     this.content = new Map();
     this.title = element("h1", { className: "session-title" }, "gwt");
     this.choose = element("select", { ariaLabel: "Terminal" });
@@ -69,7 +70,7 @@ export class TerminalScreen {
       if (event.id === this.shown) this.draw();
     } else if (event.kind === "terminal_snapshot") {
       pane.chunks = [fromBase64(event.data_base64)];
-      pane.size = pane.chunks[0].length;
+      pane.size = 0;
       if (event.id === this.shown) this.draw();
     } else if (event.kind === "terminal_output") {
       const bytes = fromBase64(event.data_base64);
