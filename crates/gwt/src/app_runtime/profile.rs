@@ -26,7 +26,7 @@
 
 use std::path::PathBuf;
 
-use gwt::{profile_dispatch, ProfileEnvEntryView};
+use gwt::{host_operations::NO_WINDOW, profile_dispatch, ProfileEnvEntryView};
 
 use super::{combined_window_id, AppRuntime, BackendEvent, OutboundEvent, WindowPreset};
 
@@ -61,6 +61,9 @@ impl AppRuntime {
             )];
         }
 
+        if id == NO_WINDOW {
+            return vec![self.environment_set_names_reply(client_id)];
+        }
         let selected_profile = self.profile_selections.get(id).cloned();
         let config_path = match self.profile_config_path() {
             Ok(path) => path,
@@ -159,9 +162,8 @@ impl AppRuntime {
             )];
         }
 
-        self.profile_selections
-            .insert(id.to_string(), selected_profile);
-        self.profile_snapshot_events(&tab_id, id, client_id)
+        self.select_shown_profile(id, selected_profile);
+        self.profile_snapshot_events(tab_id.as_deref(), id, client_id)
     }
 
     pub(crate) fn set_active_profile_events(
@@ -205,10 +207,9 @@ impl AppRuntime {
             )];
         }
 
-        self.profile_selections
-            .insert(id.to_string(), profile_name.to_string());
+        self.select_shown_profile(id, profile_name.to_string());
         self.launch_wizard_cache.refresh_agent_options();
-        self.profile_snapshot_events(&tab_id, id, client_id)
+        self.profile_snapshot_events(tab_id.as_deref(), id, client_id)
     }
 
     pub(super) fn save_profile_events(
@@ -262,7 +263,7 @@ impl AppRuntime {
         self.profile_selections
             .insert(id.to_string(), request.name.trim().to_string());
         self.launch_wizard_cache.refresh_agent_options();
-        self.profile_snapshot_events(&tab_id, id, client_id)
+        self.profile_snapshot_events(tab_id.as_deref(), id, client_id)
     }
 
     pub(crate) fn delete_profile_events(
@@ -307,13 +308,40 @@ impl AppRuntime {
         }
 
         self.launch_wizard_cache.refresh_agent_options();
-        self.profile_snapshot_events(&tab_id, id, client_id)
+        self.profile_snapshot_events(tab_id.as_deref(), id, client_id)
     }
 
+    /// The PM has no window whose selection could change.
+    fn select_shown_profile(&mut self, id: &str, name: String) {
+        if id != NO_WINDOW {
+            self.profile_selections.insert(id.to_string(), name);
+        }
+    }
+
+    /// What the PM is told of the sets: their names, never a variable.
+    fn environment_set_names_reply(&self, client_id: &str) -> OutboundEvent {
+        let id = NO_WINDOW.to_string();
+        let names = self.profile_config_path().and_then(|path| {
+            profile_dispatch::environment_set_names_at(&path).map_err(|error| error.to_string())
+        });
+        OutboundEvent::reply(
+            client_id,
+            match names {
+                Ok(snapshot) => BackendEvent::ProfileSnapshot { id, snapshot },
+                Err(message) => BackendEvent::ProfileError { id, message },
+            },
+        )
+    }
+
+    /// The project whose windows show the sets; `None` for the PM, which asks
+    /// without a window.
     pub(super) fn resolve_profile_window_context(
         &self,
         id: &str,
-    ) -> std::result::Result<String, String> {
+    ) -> std::result::Result<Option<String>, String> {
+        if id == NO_WINDOW {
+            return Ok(None);
+        }
         let Some(address) = self.window_lookup.get(id) else {
             return Err("Window not found".to_string());
         };
@@ -330,7 +358,7 @@ impl AppRuntime {
             return Err("Window is not a Profile surface".to_string());
         }
 
-        Ok(address.tab_id.clone())
+        Ok(Some(address.tab_id.clone()))
     }
 
     pub(super) fn profile_window_ids_for_tab(&self, tab_id: &str) -> Vec<String> {
@@ -369,56 +397,57 @@ impl AppRuntime {
         )
     }
 
+    /// Tell the windows that show the sets what they are now: those of one
+    /// project, or of every open project for a change the PM made.
     pub(super) fn profile_snapshot_events(
         &mut self,
-        tab_id: &str,
+        tab_id: Option<&str>,
         selected_window_id: &str,
         client_id: &str,
     ) -> Vec<OutboundEvent> {
-        let Some(context) = self.project_context(tab_id) else {
-            return Vec::new();
+        let tab_ids = match tab_id {
+            Some(tab_id) => vec![tab_id.to_string()],
+            None => self.tabs.iter().map(|tab| tab.id.clone()).collect(),
         };
-        let window_ids = self.profile_window_ids_for_tab(tab_id);
         let mut events = Vec::new();
-
-        for window_id in window_ids {
-            let selected_profile = self.profile_selections.get(&window_id).cloned();
-            let config_path = match self.profile_config_path() {
-                Ok(path) => path,
-                Err(message) => {
-                    return vec![OutboundEvent::reply(
-                        client_id,
-                        BackendEvent::ProfileError {
-                            id: selected_window_id.to_string(),
-                            message,
-                        },
-                    )];
-                }
+        for tab_id in tab_ids {
+            let Some(context) = self.project_context(&tab_id) else {
+                continue;
             };
-            match profile_dispatch::load_snapshot_at(&config_path, selected_profile.as_deref()) {
-                Ok(snapshot) => {
-                    self.profile_selections
-                        .insert(window_id.clone(), snapshot.selected_profile.clone());
-                    events.push(OutboundEvent::project(
-                        context.project_key.clone(),
-                        BackendEvent::ProfileSnapshot {
-                            id: window_id,
-                            snapshot,
-                        },
-                    ));
-                }
-                Err(error) => {
-                    return vec![OutboundEvent::reply(
-                        client_id,
-                        BackendEvent::ProfileError {
-                            id: selected_window_id.to_string(),
-                            message: error.to_string(),
-                        },
-                    )];
+            for window_id in self.profile_window_ids_for_tab(&tab_id) {
+                let selected_profile = self.profile_selections.get(&window_id).cloned();
+                let loaded = self.profile_config_path().and_then(|path| {
+                    profile_dispatch::load_snapshot_at(&path, selected_profile.as_deref())
+                        .map_err(|error| error.to_string())
+                });
+                match loaded {
+                    Ok(snapshot) => {
+                        self.profile_selections
+                            .insert(window_id.clone(), snapshot.selected_profile.clone());
+                        events.push(OutboundEvent::project(
+                            context.project_key.clone(),
+                            BackendEvent::ProfileSnapshot {
+                                id: window_id,
+                                snapshot,
+                            },
+                        ));
+                    }
+                    Err(message) => {
+                        return vec![OutboundEvent::reply(
+                            client_id,
+                            BackendEvent::ProfileError {
+                                id: selected_window_id.to_string(),
+                                message,
+                            },
+                        )];
+                    }
                 }
             }
         }
-
+        if selected_window_id == NO_WINDOW {
+            // First, so the PM is answered before the project's own windows.
+            events.insert(0, self.environment_set_names_reply(client_id));
+        }
         events
     }
 }

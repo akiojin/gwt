@@ -7070,6 +7070,8 @@ pub enum DeliveringExit {
     ClosedUnmerged,
     /// GitHub will not merge the PR as it stands (conflicting / behind).
     Unmergeable(&'static str),
+    /// A reviewer asked for changes on GitHub.
+    ChangesRequested,
     /// The PR stayed unmerged past `merge_watch_timeout_secs`.
     MergeWatchTimeout,
 }
@@ -7081,7 +7083,9 @@ impl DeliveringExit {
         if readback.closed_unmerged() {
             return Some(Self::ClosedUnmerged);
         }
-        crate::scheduler_gate::unmergeable_reason(readback.mergeability).map(Self::Unmergeable)
+        crate::scheduler_gate::unmergeable_reason(readback.mergeability)
+            .map(Self::Unmergeable)
+            .or_else(|| readback.changes_requested.then_some(Self::ChangesRequested))
     }
 
     /// The exit for one Delivering scan of an unmerged PR. A known cause from
@@ -12275,6 +12279,27 @@ impl SchedulerState {
     pub fn clear_gate_hold(&mut self, issue_number: u64) {
         if let Some(record) = self.autonomous_records.get_mut(&issue_number) {
             record.gate_hold = None;
+        }
+    }
+
+    /// pr-management FR-006: while GitHub has not said whether a delivered PR
+    /// can merge, the record says so instead of passing for ready. It is
+    /// GitHub's to finish: no notice, no count towards a human.
+    pub fn note_merge_check(
+        &mut self,
+        issue_number: u64,
+        mergeability: gwt_git::pr_status::PrMergeability,
+        now: &str,
+    ) {
+        let record = self.autonomous_record_mut(issue_number);
+        if mergeability != gwt_git::pr_status::PrMergeability::Unknown {
+            record.gate_hold = None;
+        } else if record.gate_hold.is_none() {
+            record.gate_hold = Some(AutonomousGateHold {
+                reason: "checking: GitHub has not said whether the PR can merge".to_string(),
+                since: now.to_string(),
+                scans: 0,
+            });
         }
     }
 
@@ -20425,9 +20450,10 @@ impl SchedulerState {
         // any new agent output. Leave unrelated PM requests intact.
         if let Some(record) = self.autonomous_records.get_mut(&issue_number) {
             if record.pr_number == Some(pr_number)
-                && record.steering.as_ref().is_some_and(|request| {
-                    request.reason == crate::scheduler_gate::FAILED_CHECK_STEERING
-                })
+                && record
+                    .steering
+                    .as_ref()
+                    .is_some_and(|request| crate::scheduler_gate::is_gate_steering(&request.reason))
             {
                 record.steering = None;
             }
@@ -21747,13 +21773,15 @@ impl SchedulerState {
     }
 
     /// Issue #4726 AC-2..AC-4: take a `Delivering` record off the merge-watch.
-    /// Every exit releases the launch slot:
+    /// Every exit but a reviewer's releases the launch slot:
     ///
     /// - closed unmerged ⇒ `NeedsHuman` — a person stopped the work, and a
     ///   relaunch would silently undo that;
     /// - conflicting / behind ⇒ disarm the auto-merge and requeue a bounded
     ///   attempt that updates the branch (the disarm keeps the armed merge
     ///   from landing whatever the relaunched agent pushes before re-review);
+    /// - returned by a reviewer ⇒ disarm, and back to `Reviewing`, whose gate
+    ///   stays closed and asks the PM until the reviewer agrees;
     /// - merge-watch timeout ⇒ the same disarm + requeue, plus a steering
     ///   request so the PM sees that a delivery stalled for an unknown reason.
     pub fn exit_delivering(
@@ -21777,6 +21805,7 @@ impl SchedulerState {
             DeliveringExit::Unmergeable(reason) => {
                 format!("PR #{pr_number}: {reason}; auto-merge disarmed, relaunching to update the branch")
             }
+            DeliveringExit::ChangesRequested => String::new(),
             DeliveringExit::MergeWatchTimeout => format!(
                 "merge-watch timeout: PR #{pr_number} stayed unmerged past merge_watch_timeout_secs ({}s); auto-merge disarmed, relaunching",
                 self.autonomous_tuning.merge_watch_timeout_secs
@@ -21789,6 +21818,12 @@ impl SchedulerState {
             issue_number,
             pr_number,
         );
+        if exit == DeliveringExit::ChangesRequested {
+            // The PR and its review stand; only the merge waits. The slot is
+            // the reviewing one, as for every PR the gate holds.
+            self.set_autonomous_phase(issue_number, AutonomousPhase::Reviewing);
+            return;
+        }
         self.record_classified_autonomous_failure(
             issue_number,
             reason.clone(),
@@ -21829,7 +21864,7 @@ impl SchedulerState {
         ci_rollup_json: &str,
         current_head_sha: &str,
         current_issue_body: &str,
-        mergeability: gwt_git::pr_status::PrMergeability,
+        merge: &gwt_git::pr_status::PrMergeReadback,
     ) -> Option<crate::scheduler_gate::AutonomousGateInputs> {
         use crate::scheduler_gate::{classify_acceptance_criteria, classify_ci_rollup};
         use crate::scheduler_review::ReviewGateOutcome;
@@ -21863,7 +21898,8 @@ impl SchedulerState {
             acceptance_unchanged,
             reviewed_sha,
             head_sha: current_head_sha.to_string(),
-            mergeability,
+            mergeability: merge.mergeability,
+            changes_requested: merge.changes_requested,
         })
     }
 
@@ -40374,7 +40410,7 @@ mod tests {
                     r#"[{"name":"ci","status":"COMPLETED","conclusion":"SUCCESS"}]"#,
                     head,
                     body,
-                    gwt_git::pr_status::PrMergeability::Mergeable,
+                    &mergeable_pr(),
                 )
                 .unwrap();
             let GateAction::Remediate(reason) = route_autonomous_gate(&inputs) else {
@@ -40503,7 +40539,7 @@ mod tests {
                     r#"[{"name":"ci","status":"COMPLETED","conclusion":"FAILURE"}]"#,
                     "reviewed-head",
                     current_body,
-                    gwt_git::pr_status::PrMergeability::Mergeable,
+                    &mergeable_pr(),
                 )
                 .unwrap();
             let action = crate::scheduler_gate::route_autonomous_gate(&inputs);
@@ -57189,6 +57225,14 @@ mod tests {
         }
     }
 
+    fn mergeable_pr() -> gwt_git::pr_status::PrMergeReadback {
+        gwt_git::pr_status::PrMergeReadback {
+            state: "OPEN".to_string(),
+            mergeability: gwt_git::pr_status::PrMergeability::Mergeable,
+            changes_requested: false,
+        }
+    }
+
     fn delivering_monitor() -> SchedulerState {
         let mut monitor = launched_monitor(7, "tab-1::agent-7");
         monitor.set_autonomous_mode(true);
@@ -57224,6 +57268,7 @@ mod tests {
         let readback = |state: &str, mergeability| PrMergeReadback {
             state: state.to_string(),
             mergeability,
+            changes_requested: false,
         };
         assert_eq!(
             DeliveringExit::from_readback(&readback("CLOSED", PrMergeability::Unknown)),
@@ -57242,6 +57287,67 @@ mod tests {
                 "{mergeability:?} keeps watching the merge"
             );
         }
+        let returned = PrMergeReadback {
+            changes_requested: true,
+            ..readback("OPEN", PrMergeability::Mergeable)
+        };
+        assert_eq!(
+            DeliveringExit::from_readback(&returned),
+            Some(DeliveringExit::ChangesRequested)
+        );
+    }
+
+    /// pr-management AC-008: a reviewer returned a PR that already waited for
+    /// GitHub to merge it. The merge is called off and the PR goes back to the
+    /// gate with its review; no attempt is spent.
+    #[test]
+    fn a_delivered_pr_returned_by_a_reviewer_goes_back_to_the_gate() {
+        let mut monitor = delivering_monitor();
+        let before = monitor.autonomous_record(7).cloned().unwrap();
+        monitor.exit_delivering(
+            7,
+            99,
+            DeliveringExit::ChangesRequested,
+            "2026-07-02T01:00:00Z",
+        );
+        let after = monitor.autonomous_record(7).cloned().unwrap();
+        assert_eq!(after.phase, AutonomousPhase::Reviewing);
+        assert_eq!(after.attempts, before.attempts);
+        assert_eq!(after.pr_number, before.pr_number);
+        assert_eq!(after.reviewed_sha, before.reviewed_sha);
+        assert_eq!(after.review_passed, before.review_passed);
+        assert!(monitor.pending_effects().iter().any(|effect| matches!(
+            effect.payload,
+            SchedulerEffectPayload::DisarmAutoMerge {
+                issue_number: 7,
+                pr_number: 99,
+                ..
+            }
+        )));
+    }
+
+    /// pr-management AC-009: "ready" is not said of a PR GitHub is still
+    /// looking at, and nobody is called for it.
+    #[test]
+    fn a_delivered_pr_says_that_github_is_still_checking_it() {
+        use gwt_git::pr_status::PrMergeability;
+        let mut monitor = delivering_monitor();
+        let hold = |monitor: &SchedulerState| {
+            monitor
+                .autonomous_record(7)
+                .and_then(|record| record.gate_hold.clone())
+        };
+        for now in ["2026-07-02T01:00:00Z", "2026-07-02T01:05:00Z"] {
+            monitor.note_merge_check(7, PrMergeability::Unknown, now);
+        }
+        let noted = hold(&monitor).unwrap();
+        assert!(noted.reason.starts_with("checking: "), "{}", noted.reason);
+        assert_eq!(
+            (noted.since.as_str(), noted.scans),
+            ("2026-07-02T01:00:00Z", 0)
+        );
+        monitor.note_merge_check(7, PrMergeability::Mergeable, "2026-07-02T01:10:00Z");
+        assert_eq!(hold(&monitor), None);
     }
 
     #[test]
@@ -57371,6 +57477,7 @@ mod tests {
         let conflicting = PrMergeReadback {
             state: "OPEN".to_string(),
             mergeability: PrMergeability::Conflicting,
+            changes_requested: false,
         };
         assert!(
             matches!(
@@ -58185,14 +58292,7 @@ mod tests {
 
         // All conditions hold at the reviewed SHA ⇒ gate Pass.
         let inputs = monitor
-            .autonomous_gate_inputs(
-                7,
-                bp.clone(),
-                rollup,
-                "abc123",
-                body,
-                gwt_git::pr_status::PrMergeability::Mergeable,
-            )
+            .autonomous_gate_inputs(7, bp.clone(), rollup, "abc123", body, &mergeable_pr())
             .expect("gate ready");
         assert_eq!(evaluate_autonomous_gate(&inputs), GateDecision::Pass);
 
@@ -58204,7 +58304,7 @@ mod tests {
                 rollup,
                 "abc123",
                 "## Acceptance Criteria\n- [ ] AC-2: new\n",
-                gwt_git::pr_status::PrMergeability::Mergeable,
+                &mergeable_pr(),
             )
             .expect("gate ready");
         assert!(matches!(
@@ -58214,14 +58314,7 @@ mod tests {
 
         // HEAD advanced past reviewed SHA ⇒ TOCTOU ⇒ gate Fail.
         let advanced = monitor
-            .autonomous_gate_inputs(
-                7,
-                bp,
-                rollup,
-                "def456",
-                body,
-                gwt_git::pr_status::PrMergeability::Mergeable,
-            )
+            .autonomous_gate_inputs(7, bp, rollup, "def456", body, &mergeable_pr())
             .expect("gate ready");
         assert!(matches!(
             evaluate_autonomous_gate(&advanced),
@@ -58309,14 +58402,7 @@ mod tests {
         };
         assert!(
             monitor
-                .autonomous_gate_inputs(
-                    7,
-                    bp,
-                    "[]",
-                    "abc123",
-                    "body",
-                    gwt_git::pr_status::PrMergeability::Mergeable
-                )
+                .autonomous_gate_inputs(7, bp, "[]", "abc123", "body", &mergeable_pr())
                 .is_none(),
             "gate not ready while review is in flight",
         );
