@@ -1710,6 +1710,7 @@ fn a_review_starts_on_another_tool_than_the_work_it_reviews() {
             &repo,
             gwt::AutonomousReviewDispatch {
                 issue_number,
+                bundle: Vec::new(),
                 pr_number: issue_number + 100,
                 reviewed_sha: reviewed_sha.clone(),
                 required_criteria: vec!["AC-1".to_string()],
