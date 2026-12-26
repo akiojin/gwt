@@ -5391,6 +5391,7 @@ summary.profile-group-title:focus-visible {
 
 .launch-advisory-item {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   gap: 8px;
   font-size: var(--type-xs);
@@ -5405,13 +5406,23 @@ summary.profile-group-title:focus-visible {
 
 .launch-advisory-item-title {
   color: var(--color-text-strong);
-  flex: 1 1 auto;
+  flex: 1 1 12rem;
   overflow-wrap: anywhere;
 }
 
 .launch-advisory-item-sub {
   color: var(--color-text-muted);
   flex: 0 0 auto;
+}
+
+.launch-advisory-item .text-button {
+  min-height: 24px;
+  padding: 0 4px;
+  text-decoration: underline;
+}
+
+@media (pointer: coarse) {
+  .launch-advisory-item .text-button { min-height: 44px; }
 }
 
 @media (max-width: 760px) {
