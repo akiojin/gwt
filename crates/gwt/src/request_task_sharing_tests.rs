@@ -291,7 +291,7 @@ fn nothing_happens_without_a_remote() {
     maybe_spawn(
         &project,
         &gwt_config::TaskSharingConfig::default(),
-        &crate::IssueMonitorState::new(crate::IssueMonitorConfig::default()),
+        &crate::SchedulerState::new(crate::SchedulerConfig::default()),
     );
     assert_eq!(view(&project).unwrap(), View::default());
     assert!(matches!(sync_now(&project), Err(SharingError::Off)));

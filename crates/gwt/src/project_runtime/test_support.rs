@@ -445,7 +445,7 @@ impl ProjectOwnerHarness {
         // Pin before spawning the actor so cleanup workers inherit the
         // fixture's explicit outcome or deadline-contract budget.
         let _control_budget = gwt_core::deadline_budget::ScopedDeadlineBudget::pin(
-            &crate::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET,
+            &crate::daemon_publisher::DURABLE_SCHEDULER_CONTROL_BUDGET,
             control_budget,
         );
         let _wake_budget = gwt_core::deadline_budget::ScopedDeadlineBudget::pin(
@@ -558,7 +558,7 @@ impl ProjectOwnerHarness {
 
     pub async fn agent_switch_source_exited(
         &self,
-        proof: crate::issue_monitor::IssueMonitorRuntimeStopRequest,
+        proof: crate::scheduler::SchedulerRuntimeStopRequest,
         pty: Arc<gwt_terminal::PtyHandle>,
     ) -> Result<(), String> {
         self.owner.test_agent_switch_source_exited(proof, pty)?;
@@ -613,9 +613,9 @@ impl ProjectOwnerHarness {
             let _home = home
                 .as_ref()
                 .map(gwt_core::test_support::ScopedGwtHome::set);
-            crate::daemon_publisher::publish_durable_issue_monitor_control(
+            crate::daemon_publisher::publish_durable_scheduler_control(
                 &root,
-                crate::runtime_daemon_events::issue_monitor_payload(
+                crate::runtime_daemon_events::scheduler_payload(
                     "control",
                     serde_json::json!({"scan_now":{}}),
                     std::process::id(),
@@ -629,7 +629,7 @@ impl ProjectOwnerHarness {
         Ok(())
     }
 
-    pub fn monitor_snapshot(&self) -> Result<Option<crate::IssueMonitorWindowSnapshot>, String> {
+    pub fn monitor_snapshot(&self) -> Result<Option<crate::SchedulerWindowSnapshot>, String> {
         match self.transport.as_ref() {
             Some(OwnerHarnessTransport::Daemon(daemon)) => {
                 Ok(daemon.monitor_snapshot.borrow().clone())
@@ -642,7 +642,7 @@ impl ProjectOwnerHarness {
     /// without coupling fixture ordering to the GUI client's latency budget.
     pub fn monitor_status(&self) -> Result<Option<serde_json::Value>, String> {
         match self.transport.as_ref() {
-            Some(OwnerHarnessTransport::Daemon(daemon)) => Ok(daemon.hub.issue_monitor_status()),
+            Some(OwnerHarnessTransport::Daemon(daemon)) => Ok(daemon.hub.scheduler_status()),
             _ => Err("the canonical Monitor daemon fixture is required".into()),
         }
     }
@@ -694,7 +694,7 @@ pub fn build_fixture_runtime(
 ) -> Result<tokio::runtime::Runtime, String> {
     build_fixture_runtime_with_budgets(
         builder,
-        crate::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET.resolve(),
+        crate::daemon_publisher::DURABLE_SCHEDULER_CONTROL_BUDGET.resolve(),
         fixture_wake_budget(),
     )
 }
@@ -736,7 +736,7 @@ fn build_fixture_runtime_with_budgets(
                 wake_budget,
             );
             let control = gwt_core::deadline_budget::ScopedDeadlineBudget::pin(
-                &crate::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET,
+                &crate::daemon_publisher::DURABLE_SCHEDULER_CONTROL_BUDGET,
                 control_budget,
             );
             let prefs = crate::cli::daemon::server::OwnerDaemonFixture::prefs_budget_pin();
@@ -1200,10 +1200,9 @@ pub fn close_bound_monitor_launch(
     id: &str,
     feedback: super::launch_payload::LaunchFeedbackContext,
 ) -> Result<(), String> {
-    let prefs =
-        crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(root))
-            .map_err(|error| error.to_string())?;
-    let monitor = crate::IssueMonitorState::with_prefs(Default::default(), prefs);
+    let prefs = crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(root))
+        .map_err(|error| error.to_string())?;
+    let monitor = crate::SchedulerState::with_prefs(Default::default(), prefs);
     let issue_number = monitor.launched_window_issue(id).ok_or("missing launch")?;
     super::monitor::MonitorLaunch {
         root: root.into(),
@@ -1215,7 +1214,7 @@ pub fn close_bound_monitor_launch(
         feedback,
         current: Arc::new(AtomicBool::new(true)),
         source: Some(
-            crate::runtime_daemon_events::IssueMonitorAgentFailureSource::Bound {
+            crate::runtime_daemon_events::SchedulerAgentFailureSource::Bound {
                 issue_number,
                 identity: monitor.launch_identity(issue_number),
             },

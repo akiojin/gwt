@@ -262,8 +262,8 @@ fn gui_connection_holds_presence_through_its_operation() {
     // worktrees discover the owner through its later-published authority.
     loop {
         if matches!(
-            gwt::load_issue_monitor_authority_fence(&prefs_path),
-            Ok(gwt::IssueMonitorAuthorityFenceState::Active(fence))
+            gwt::load_scheduler_authority_fence(&prefs_path),
+            Ok(gwt::SchedulerAuthorityFenceState::Active(fence))
                 if fence.pid == fixture.child.0.id()
         ) {
             break;
@@ -378,8 +378,8 @@ fn restored_sessions_wait_for_a_daemon_that_is_replacing_an_exited_owners_fence(
         .join(&fixture.scope.repo_hash)
         .join("project-state/issue-monitor.json");
     let own_fence = loop {
-        if let Ok(gwt::IssueMonitorAuthorityFenceState::Active(fence)) =
-            gwt::load_issue_monitor_authority_fence(&prefs_path)
+        if let Ok(gwt::SchedulerAuthorityFenceState::Active(fence)) =
+            gwt::load_scheduler_authority_fence(&prefs_path)
         {
             break fence;
         }
@@ -394,7 +394,7 @@ fn restored_sessions_wait_for_a_daemon_that_is_replacing_an_exited_owners_fence(
     let mut exited = own_fence.clone();
     exited.pid = i32::MAX as u32;
     exited.instance_id = "exited-owner".into();
-    gwt::persist_issue_monitor_authority_fence(&prefs_path, &exited).unwrap();
+    gwt::persist_scheduler_authority_fence(&prefs_path, &exited).unwrap();
 
     let home = fixture.home.clone();
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -431,7 +431,7 @@ fn restored_sessions_wait_for_a_daemon_that_is_replacing_an_exited_owners_fence(
         while supervisor.ensure_attempts() < SESSIONS {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        gwt::persist_issue_monitor_authority_fence(&prefs_path, &own_fence).unwrap();
+        gwt::persist_scheduler_authority_fence(&prefs_path, &own_fence).unwrap();
         let mut results = Vec::new();
         for restore in restores {
             results.push(restore.await.unwrap());

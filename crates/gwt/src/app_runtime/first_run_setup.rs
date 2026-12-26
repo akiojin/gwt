@@ -284,7 +284,7 @@ fn environments_chosen(source: &ProjectSource) -> bool {
             &gwt_core::repo_hash::compute_repo_hash(&format!("https://github.com/{repository}")),
         )
         .join("project-state/issue-monitor.json"),
-        ProjectSource::Folder(path) => gwt::issue_monitor_prefs_path_for_repo_path(path),
+        ProjectSource::Folder(path) => gwt::scheduler_prefs_path_for_repo_path(path),
     };
     super::execution_environments::environments_chosen(&path)
 }

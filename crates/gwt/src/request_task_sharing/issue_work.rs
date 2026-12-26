@@ -17,9 +17,7 @@ use gwt_core::{
 use serde::{Deserialize, Serialize};
 
 use super::{configured_remote, load, lock, save, SharingError, State};
-use crate::issue_monitor::{
-    AutonomousPhase, IssueClosureState, IssueMonitorState, MonitorInboxState,
-};
+use crate::scheduler::{AutonomousPhase, IssueClosureState, MonitorInboxState, SchedulerState};
 
 const ITEM_PREFIX: &str = "issue-work:";
 const KEEP_FINISHED_SECONDS: i64 = 14 * 24 * 60 * 60;
@@ -133,7 +131,7 @@ fn is_finished(record: &Record) -> bool {
 /// Read what this machine works on now, and how the work it still answers for
 /// went on. An Issue the scheduler does not know at this moment is left out,
 /// so its last state stays.
-pub(super) fn observe(monitor: &IssueMonitorState, known: &[Record]) -> Vec<LocalWork> {
+pub(super) fn observe(monitor: &SchedulerState, known: &[Record]) -> Vec<LocalWork> {
     let closed: BTreeSet<u64> = monitor
         .closure_facts()
         .filter(|record| record.state == IssueClosureState::Closed)
@@ -175,7 +173,7 @@ pub(super) fn observe(monitor: &IssueMonitorState, known: &[Record]) -> Vec<Loca
 /// The work of this machine by the claim that covers it, for the claim's own
 /// comment. Only plain facts: the title is on the Issue already.
 pub(super) fn by_claim(
-    monitor: &IssueMonitorState,
+    monitor: &SchedulerState,
 ) -> std::collections::BTreeMap<String, gwt_github::issue_auto_claim::ClaimWork> {
     observe(monitor, &[])
         .into_iter()
@@ -199,7 +197,7 @@ pub(super) fn tool_on(project_root: &Path, branch: &str) -> Option<String> {
     agent_on(project_root, branch).map(|(tool, _)| tool)
 }
 
-fn running_state(monitor: &IssueMonitorState, issue: u64) -> WorkState {
+fn running_state(monitor: &SchedulerState, issue: u64) -> WorkState {
     let phase = monitor
         .autonomous_record(issue)
         .map_or(AutonomousPhase::Idle, |record| record.phase);
@@ -559,10 +557,9 @@ pub fn act(
 /// The claim must be gone before the work is offered, or two machines would
 /// hold it at once. Stopping an agent ends its claim.
 pub(super) fn refuse_running(project_root: &Path, issue: u64) -> Result<(), SharingError> {
-    let prefs = crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(
-        project_root,
-    ))?;
-    let monitor = IssueMonitorState::with_prefs(crate::IssueMonitorConfig::default(), prefs);
+    let prefs =
+        crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(project_root))?;
+    let monitor = SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs);
     if monitor.live_claim_id(issue).is_some() || monitor.active_issue_numbers().contains(&issue) {
         return Err(SharingError::Invalid(
             "an agent works on this Issue here; stop it with issue.monitor.stop first".into(),

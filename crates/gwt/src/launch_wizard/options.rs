@@ -441,7 +441,7 @@ pub(crate) fn reasoning_step(
 
 /// Give the candidate the tool's own step for a common reasoning level.
 pub(crate) fn apply_reasoning(
-    profile: &mut crate::issue_monitor::IssueMonitorLaunchProfile,
+    profile: &mut crate::scheduler::SchedulerLaunchProfile,
     level: crate::agent_names::TraitReasoningLevel,
 ) {
     profile.reasoning = reasoning_step(&profile.agent_id, profile.model.as_deref(), level);
@@ -450,7 +450,7 @@ pub(crate) fn apply_reasoning(
 /// Give the candidate the agent's fixed speed. An unset one keeps the
 /// candidate's value.
 pub(crate) fn apply_agent_speed(
-    profile: &mut crate::issue_monitor::IssueMonitorLaunchProfile,
+    profile: &mut crate::scheduler::SchedulerLaunchProfile,
     speed: crate::agent_names::TraitSpeed,
 ) {
     use crate::agent_names::TraitSpeed;
@@ -1399,7 +1399,7 @@ mod tests {
     fn traits_candidate(
         agent_id: &str,
         model: Option<&str>,
-    ) -> crate::issue_monitor::IssueMonitorLaunchProfile {
+    ) -> crate::scheduler::SchedulerLaunchProfile {
         serde_json::from_value(serde_json::json!({
             "agent_id": agent_id, "model": model, "reasoning": "saved",
         }))
