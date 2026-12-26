@@ -45,6 +45,9 @@ impl Fixture {
             ("user.email", "t@example.com"),
             ("user.name", "t"),
             ("remote.origin.url", "https://github.com/owner/project.git"),
+            // A launch fetches the remote. No test may wait for GitHub, so the
+            // fetch ends at a closed port of this machine.
+            ("http.proxy", "http://127.0.0.1:9"),
         ] {
             git(&repo, &["config", key, value]);
         }
