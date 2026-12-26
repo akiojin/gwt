@@ -396,3 +396,157 @@ fn a_task_reads_what_was_put_on_record_about_it() {
         "{reply}"
     );
 }
+
+/// SPEC task-conversation-screen FR-027: the user answers what the agents wrote
+/// to each other, in the same thread, and the agents that wrote there are named.
+#[test]
+fn the_user_answers_a_thread_of_the_task_and_its_agents_are_named() {
+    let _env = env_test_lock()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let temp = tempdir().unwrap();
+    let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+    let mut at = fixture(temp.path());
+    let post = |body: &str, owner: Option<&str>, parent: Option<&str>, session: &str| {
+        let mut entry = BoardEntry::new(
+            AuthorKind::Agent,
+            "codex",
+            BoardEntryKind::Status,
+            body,
+            None,
+            parent.map(str::to_string),
+            vec![],
+            owner.map(str::to_string).into_iter().collect(),
+        );
+        entry.origin_session_id = Some(session.into());
+        entry.audience = vec!["work-of-the-thread".into()];
+        let id = entry.id.clone();
+        post_entry(&at.repo, entry).unwrap();
+        id
+    };
+    let asked = post("Which color?", Some("#7"), None, "asker");
+    let answered = post("Blue, I think.", None, Some(&asked), "helper");
+    post("And I agree.", None, Some(&asked), "asker");
+    let other = post("Another task", Some("#8"), None, "stranger");
+
+    let answer = |note: &str, text: &str| {
+        serde_json::json!({"kind": "reply_to_task_note", "request_id": 3,
+            "issue_number": 7, "note_id": note, "text": text})
+    };
+    let reply = at.reply(answer(&answered, "  Green, please.\n"), "task_note_reply");
+    assert!(reply.get("error").is_none(), "{reply}");
+    assert_eq!(reply["request_id"], 3);
+    assert_eq!(reply["issue_number"], 7);
+
+    let notes = at.reply(
+        serde_json::json!({"kind": "load_task_notes", "request_id": 4, "issue_number": 7}),
+        "task_notes",
+    );
+    let entries = notes["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 4, "{notes}");
+    let saved = gwt::board_provider::load_snapshot(&at.repo).unwrap();
+    let words = saved
+        .board
+        .entries
+        .iter()
+        .find(|entry| entry.author_kind == AuthorKind::User)
+        .unwrap();
+    assert_eq!(words.body, "Green, please.");
+    assert_eq!(words.parent_id.as_deref(), Some(answered.as_str()));
+    assert_eq!(words.audience, ["work-of-the-thread"]);
+    let named: Vec<_> = words.mentions.iter().map(|it| it.target.as_str()).collect();
+    assert_eq!(named, ["asker", "helper"]);
+
+    // The agents that rest are told, as they are of a decision.
+    let (refreshed, _) = super::super::board::run_board_projection_refresh(
+        at.runtime.board_projection_refresh_job(&at.repo),
+        Default::default(),
+    );
+    let told: Vec<_> = refreshed
+        .decision_notifications
+        .iter()
+        .map(|it| (it.entry_id.as_str(), it.session_id.as_str()))
+        .collect();
+    assert_eq!(told, [(&*words.id, "asker"), (&*words.id, "helper")]);
+
+    for (note, text) in [
+        (other.as_str(), "Not this task"),
+        ("gone", "Hello"),
+        (answered.as_str(), " \n"),
+    ] {
+        let refused = at.reply(answer(note, text), "task_note_reply");
+        assert!(!refused["error"].as_str().unwrap().is_empty(), "{refused}");
+    }
+    let long = at.reply(
+        answer(&answered, &"a".repeat(64 * 1024 + 1)),
+        "task_note_reply",
+    );
+    assert!(long["error"].as_str().unwrap().contains("too long"));
+    let saved = gwt::board_provider::load_snapshot(&at.repo).unwrap();
+    assert_eq!(saved.board.entries.len(), 5, "a refused answer is not kept");
+}
+
+/// SPEC task-conversation-screen FR-028: files go where the agent works, and
+/// the words that name them come back for the message.
+#[test]
+fn files_for_an_agent_are_put_in_its_work_folder() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut at = fixture(temp.path());
+    let work = at.repo.clone();
+    at.stopped_session("ended", &work);
+    let mut gone = at.stopped_session("gone", &work);
+    gone.worktree_path = temp.path().join("no-such-folder");
+    gone.save(&at.runtime.sessions_dir).unwrap();
+
+    let upload = |name: &str| {
+        let (upload_id, path) = at.runtime.attachment_uploads.allocate_path();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, b"the log").unwrap();
+        at.runtime
+            .attachment_uploads
+            .insert(
+                upload_id.clone(),
+                crate::attachment_upload::UploadedAttachment {
+                    path,
+                    filename: name.into(),
+                    mime_type: None,
+                    size: 7,
+                },
+            )
+            .unwrap();
+        serde_json::json!({"source": "uploaded", "upload_id": upload_id,
+            "filename": name, "size": 7})
+    };
+    let one = upload("build.log");
+    let two = [upload("a.png"), upload("b.png")];
+    let lost = upload("lost.txt");
+    let ask = |session: &str, files: serde_json::Value| {
+        serde_json::json!({"kind": "stage_session_files", "request_id": 9,
+            "session_id": session, "files": files})
+    };
+
+    let reply = at.reply(ask("ended", serde_json::json!([one])), "session_files");
+    assert_eq!(reply["request_id"], 9);
+    assert_eq!(reply["session_id"], "ended");
+    let prompt = reply["prompt"].as_str().unwrap();
+    let path = prompt.strip_prefix("File: ").unwrap().trim_matches('"');
+    assert!(path.ends_with("-build.log"), "{prompt}");
+    assert_eq!(fs::read(work.join(path)).unwrap(), b"the log");
+
+    let reply = at.reply(ask("ended", serde_json::json!(two)), "session_files");
+    assert!(reply["prompt"].as_str().unwrap().starts_with("Files: ["));
+
+    for (session, files, says) in [
+        ("gone", serde_json::json!([lost]), "work folder is gone"),
+        ("missing", serde_json::json!([]), "could not be read"),
+        ("ended", serde_json::json!([]), "Choose a file"),
+    ] {
+        let refused = at.reply(ask(session, files), "session_files");
+        assert!(refused.get("prompt").is_none(), "{refused}");
+        assert!(
+            refused["error"].as_str().unwrap().contains(says),
+            "{refused}"
+        );
+    }
+}
