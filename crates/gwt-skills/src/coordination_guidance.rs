@@ -550,17 +550,17 @@ gwtd binary:
 
 There is no standalone `gwt-search` executable.
 
-## Delivery: Ready PRs only, always auto-merge
+## Delivery: Ready PRs only
 
 **Draft PRs are prohibited (owner ruling, 2026-10-23).** Create
 every PR non-draft. Never open a Draft, and mark
-any Draft you inherit ready with `pr.ready`. "It is still in progress, so keep
+any Draft you inherit ready with `pr.ready`, unless a person made it a Draft to
+hold the merge. "It is still in progress, so keep
 it a Draft" is no longer a valid state.
 
-**Never enable auto-merge yourself**, at PR creation or afterwards. The
-repository's merge automation enables it. A PR under independent review is
-armed by gwt Issues only after a PASS verdict for its head is recorded; a PR
-armed earlier is merged by required CI before the verdict.
+**Never enable auto-merge yourself**, at PR creation or afterwards, and never
+disable it. Merging belongs to the repository: its CI, its protection rules and
+its own merge automation decide. Not being able to enable it is not a blocker.
 
 CI is therefore the only delivery gate. That makes PR scope the thing to get
 right: cut each PR so it is independently shippable, and when work remains,
@@ -1253,10 +1253,7 @@ Choose the reference for the current action; read only the relevant sections.
 const REFERENCE_SECTIONS: &[(&str, &str)] = &[
     ("board.md", "# gwt Coordination"),
     ("work.md", "## Work (current state)"),
-    (
-        "delivery.md",
-        "## Delivery: Ready PRs only, always auto-merge",
-    ),
+    ("delivery.md", "## Delivery: Ready PRs only"),
     ("history.md", "## Persisted Work files"),
 ];
 
@@ -1361,31 +1358,69 @@ mod tests {
         read_contract(skill_path(&dir.path().join(".claude/skills"))).unwrap()
     }
 
-    /// Issue #7697 AC-5: an agent told to enable auto-merge arms a PR before
-    /// its independent review verdict, and required CI then merges it.
+    /// issue-monitor-autonomous-mode FR-018: merging is the repository's. The
+    /// coordination contract and the PR skill must say the same thing, and
+    /// name no account: every project gets both.
     #[test]
-    fn issue_7697_generated_coordination_contract() {
+    fn coordination_contract_leaves_merging_to_the_repository() {
         let contract = render_contract();
         assert!(contract.contains("**Never enable auto-merge yourself**"));
-        assert!(contract
-            .contains("armed by gwt Issues only after a PASS verdict for its head is recorded"));
+        assert!(contract.contains("Merging belongs to the repository"));
+        assert!(!contract.contains("armed by gwt Issues"));
         assert!(!contract.contains("enable `auto-merge` on it"));
     }
 
     #[test]
-    fn delivery_flow_enables_auto_merge_at_creation() {
+    fn pr_skills_leave_merging_to_the_repository() {
         let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         for provider in [".claude", ".codex"] {
+            for (skill, files) in [
+                (
+                    "gwt-manage-pr",
+                    &[
+                        "create.md",
+                        "create-flow.md",
+                        "deliver.md",
+                        "deliver-flow.md",
+                        "pr-body-template.md",
+                        "ready-gate.md",
+                        "routing-preflight.md",
+                    ][..],
+                ),
+                ("gwt-execute", &["verification-delivery.md"][..]),
+            ] {
+                for file in files {
+                    let path = workspace_root
+                        .join(provider)
+                        .join("skills")
+                        .join(skill)
+                        .join("references")
+                        .join(file);
+                    let text = std::fs::read_to_string(&path).expect("PR reference");
+                    for retired in [
+                        "akiojin",
+                        "enable auto-merge at creation",
+                        "Convert to Draft",
+                        "Use Draft only to pause merging",
+                    ] {
+                        assert!(!text.contains(retired), "{}: {retired}", path.display());
+                    }
+                }
+            }
             let flow = std::fs::read_to_string(
                 workspace_root
                     .join(provider)
                     .join("skills/gwt-manage-pr/references/deliver-flow.md"),
             )
             .expect("deliver flow");
-            assert!(flow.contains("enable auto-merge at creation"));
-            assert!(!flow.contains("nor the agent enables auto-merge"));
-            assert!(!flow.contains("gwt Issues only after a PASS verdict for its head is recorded"));
-            assert!(!flow.contains("arms the merge"));
+            for required in [
+                "Merging belongs to the repository",
+                "never enable or disable\nauto-merge yourself",
+                "You cannot pause a merge",
+                "stop the project in gwt",
+            ] {
+                assert!(flow.contains(required), "deliver flow: {required}");
+            }
         }
     }
 

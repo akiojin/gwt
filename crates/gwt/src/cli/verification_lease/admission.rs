@@ -222,6 +222,25 @@ fn unexpected(message: String) -> SpecOpsError {
     SpecOpsError::from(ApiError::Unexpected(message))
 }
 
+/// Why a command holds the place it holds, with the limit that really applies.
+fn slot_reason(command: Option<&str>, target_resolved: bool) -> String {
+    let short = command.filter(|command| verification_lease::is_short_non_cargo_slot_gate(command));
+    if let Some(limit) = short.and_then(verification_lease::short_non_cargo_timeout) {
+        format!(
+            "known bounded Node test uses one shared slot; execution limited to {}s",
+            limit.as_secs()
+        )
+    } else if target_resolved {
+        "resolved build directory uses one shared slot (Cargo metadata or inline CARGO_TARGET_DIR)"
+            .to_string()
+    } else {
+        format!(
+            "no resolved build directory; exclusive command execution limited to {}s",
+            super::renewal::EXCLUSIVE_COMMAND_TIMEOUT.as_secs()
+        )
+    }
+}
+
 fn check_cancellation(attempt: Option<&HeavyAttempt<'_>>) -> Result<(), SpecOpsError> {
     let Some(attempt) = attempt else {
         return Ok(());
@@ -1048,14 +1067,8 @@ fn admit_inner<E: CliEnv>(
     lease.record_spawn_host(spawn_host);
     // Reuse the lease's exact runner context so status can distinguish a current
     // exclusive command from an older binary holding the compatibility lock.
-    let resource_reason = if short_slot_gate {
-        "known bounded Node test uses one shared slot; execution limited to 60s"
-    } else if target.is_some() {
-        "resolved build directory uses one shared slot (Cargo metadata or inline CARGO_TARGET_DIR)"
-    } else {
-        "no resolved build directory; exclusive command execution limited to 1200s"
-    };
-    lease.record_runner_context(&worktree, command.unwrap_or("unknown"), resource_reason);
+    let resource_reason = slot_reason(command, target.is_some());
+    lease.record_runner_context(&worktree, command.unwrap_or("unknown"), &resource_reason);
     if let Some(artifacts) = &artifacts {
         lease.record_artifact_lock(&artifacts.lock_path);
     }
@@ -1096,6 +1109,18 @@ fn admit_inner<E: CliEnv>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_reason_for_a_place_states_the_limit_that_applies() {
+        let _node = gwt_core::test_support::ScopedEnvOverride::unset("NODE_OPTIONS");
+        let node = "node --test scripts/coverage-summary.test.mjs";
+        let limit = verification_lease::short_non_cargo_timeout(node).unwrap();
+        assert!(
+            slot_reason(Some(node), false).ends_with(&format!("limited to {}s", limit.as_secs()))
+        );
+        assert!(!slot_reason(Some("cargo test"), true).contains("limited to"));
+        assert!(slot_reason(None, false).ends_with("limited to 1200s"));
+    }
 
     #[test]
     fn admission_wait_work_event_omits_host_diagnostics() {

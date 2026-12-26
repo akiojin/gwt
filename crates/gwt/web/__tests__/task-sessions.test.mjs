@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { notesOf, taskOf } from "../task-sessions.js";
+import { notesOf, taskOf, withTokens } from "../task-sessions.js";
 
 const window = (id, extra = {}) => ({ id, session_id: `s-${id}`, agent_id: "claude", agent_name: "Mika", preset: "agent", status: "running", linked_issue_number: 7, ...extra });
 function sources({ windows = [], launches = [], agents, members = [], inbox = {}, runtimeStates = {}, haltDetails = {}, telemetry = {}, not_resumed = [] } = {}) {
@@ -232,4 +232,20 @@ test("what was put on record about a task is one line each, with its replies and
     { unsent: [{ entry_id: "ask", state: "held" }, { entry_id: "one", state: "queued" }, { entry_id: "two", state: "failed", error: "too_long" }] });
   assert.deepEqual([note, ...note.replies].map(part => part.unsent),
     ["Goes to GitHub once it is settled", "Not on GitHub yet", "GitHub did not take it", undefined]);
+});
+
+test("what a whole task used names the conversations nobody can measure (agent-seat-and-conversation AC-010)", () => {
+  const task = { sessions: [{ id: "now", facts: [["Tokens", "today"]] }, { id: "ended", facts: [["Model", "m"]] }, { id: "gone", facts: [] }] };
+  const read = (tokens, extra = {}) => withTokens(task, { requestId: null, error: "", tokens, ...extra });
+  const known = { input: 61_000, cached: 710_000, output: 2600, conversations: 5, unknown: 2, restarts: 2, read_again: 55_000, agents: {
+    now: { input: 1, cached: 0, output: 1, unknown: false }, ended: { input: 1000, cached: 2000, output: 30, unknown: true }, gone: { input: 0, cached: 0, output: 0, unknown: true } } };
+  const all = read(known);
+  assert.deepEqual(all.tokens.facts, [["Tokens", "61K in · 710K cached · 2.6K out"], ["Not all counted", "2 of 5 conversations used more than gwt can read."],
+    ["Read again", "55K to begin 2 more conversations"]]);
+  assert.deepEqual(all.sessions.map(session => session.facts.at(-1)), [["Tokens", "today"], ["Tokens", "1K in · 2K cached · 30 out, and more that is unknown"], ["Tokens", "Unknown"]]);
+  const nothing = { input: 0, cached: 0, output: 0, conversations: 0, unknown: 0, restarts: 0, read_again: 0, agents: {} };
+  assert.deepEqual(read({ ...nothing, conversations: 1, unknown: 1 }).tokens.facts, [["Tokens", "Unknown"]], "never a zero");
+  assert.deepEqual(read(nothing).tokens.facts, [["Tokens", "None yet"]]);
+  assert.deepEqual(read(null, { requestId: 4 }).tokens, { reading: true, error: "", facts: [] });
+  assert.equal(withTokens(task, null), task);
 });

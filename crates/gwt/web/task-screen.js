@@ -2,7 +2,7 @@ import { createUiStateStore } from "./ui-state-store.js";
 import { createTaskConversation } from "./task-conversation.js";
 import { createTaskAnswers, waitsForChecks } from "./task-answers.js";
 import { uploadAttachmentFile } from "./attachment-upload.js";
-import { notesOf, questionFrom, taskOf } from "./task-sessions.js";
+import { notesOf, questionFrom, taskOf, withTokens } from "./task-sessions.js";
 import { createDetachedIslandContainer, mountIsland, placeIslandContainer, removeIslandContainer } from "./react/islands.js";
 
 // The screen of one task on a project's page (task-conversation-screen). It
@@ -27,7 +27,7 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
   const props = { store: talk.store, actions: { ...talk.actions, ...terminalActions,
     replyTo: (noteId, text) => answers.reply(place.read().number, noteId, text),
     reportCheck: (check, works, note) => answers.reportCheck(place.read().number, check, works, note),
-    openIssue: () => onOpenIssue(place.read().number), openTask: onOpenIssue, openTheme: onOpenTheme }, openTerminal, onBack };
+    readTokens, openIssue: () => onOpenIssue(place.read().number), openTask: onOpenIssue, openTheme: onOpenTheme }, openTerminal, onBack };
   let island = null, drawn = null, wanted = null, onTerminal = false;
   let drafted = null;
   // What was put on record about the task on the screen, read when it is shown
@@ -43,6 +43,22 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
     if (!waitsForChecks(row)) { checked = null; return null; }
     if (checked !== row) { checked = row; answers.readChecks(number); }
     return answers.checksOf(number);
+  }
+  // What the whole task used, read when its details are opened.
+  const unread = { number: null, requestId: null, tokens: null, error: "" };
+  let used = unread;
+  function readTokens() {
+    const { number } = place.read();
+    if (number === null || (used.number === number && used.requestId)) return;
+    const requestId = ++reads, went = send({ kind: "load_task_tokens", request_id: requestId, issue_number: number });
+    used = { ...(used.number === number ? used : unread), number, requestId: went === "unavailable" ? null : requestId, error: went === "unavailable" ? DISCONNECTED : "" };
+    draw();
+  }
+  function receiveTokens(event) {
+    if (!used.requestId || used.requestId !== event.request_id) return false;
+    used = { ...used, requestId: null, tokens: event.tokens ?? used.tokens, error: event.error || "" };
+    draw();
+    return true;
   }
   function readNotes() {
     const { number, shown } = place.read();
@@ -136,7 +152,7 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
   const draw = () => {
     const { number, loneWindow, title, shown } = place.read();
     if (!shown || (number ?? loneWindow) === null) return;
-    const found = taskFor(number, { title, loneWindow });
+    const found = withTokens(taskFor(number, { title, loneWindow }), number !== null && used.number === number ? used : null);
     // What an agent without an issue said stays when its window is closed.
     if (loneWindow && !found.sessions.length && !found.failure) return;
     drawn = number ?? loneWindow;
@@ -202,7 +218,7 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
     },
     // The page read what `read` gives anew, without a source of its own.
     redraw: draw,
-    receive: event => ["task_notes", "task_notes_changed"].includes(event?.kind) ? receiveNotes(event)
+    receive: event => event?.kind === "task_tokens" ? receiveTokens(event) : ["task_notes", "task_notes_changed"].includes(event?.kind) ? receiveNotes(event)
       : event?.kind === "stop_task_result" ? receiveStop(event)
       : event?.kind === "decision_result" ? receiveAnswer(event) : answers.receive(event) || talk.receive(event),
     // What was said while the connection was away is read again.
@@ -211,6 +227,7 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
       // while another screen stands here.
       reading = null;
       checked = null;
+      used = { ...used, requestId: null };
       answers.lost();
       talk.lost();
       // Whether an answer arrived before the connection went is read again.

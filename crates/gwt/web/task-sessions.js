@@ -26,6 +26,31 @@ const starting = value => value ? value.charAt(0).toUpperCase() + value.slice(1)
 
 const compact = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
 
+const tokensOf = ({ input, cached, output }) => [["in", input], ["cached", cached], ["out", output]]
+  .map(([label, value]) => `${compact.format(value)} ${label}`).join(" · ");
+
+// The task with what it used in all, as gwt read it from the conversations. A
+// conversation nobody can measure is named, never counted as nothing.
+export function withTokens(task, used) {
+  if (!used) return task;
+  const { tokens } = used, state = { reading: Boolean(used.requestId), error: used.error, facts: [] };
+  if (!tokens) return { ...task, tokens: state };
+  const measured = tokens.input + tokens.cached + tokens.output > 0;
+  state.facts = [["Tokens", measured ? tokensOf(tokens) : tokens.unknown > 0 ? "Unknown" : "None yet"],
+    ["Not all counted", tokens.unknown > 0 && measured ? `${tokens.unknown} of ${tokens.conversations} conversations used more than gwt can read.` : ""],
+    ["Read again", tokens.restarts > 0 ? `${compact.format(tokens.read_again)} to begin ${tokens.restarts} more ${tokens.restarts === 1 ? "conversation" : "conversations"}` : ""]]
+    .filter(([, value]) => value);
+  // An agent that ended has no measurement of its own any more.
+  const withOwn = session => {
+    const own = tokens.agents?.[session.id];
+    if (!own || !session.facts || session.facts.some(([label]) => label === "Tokens")) return session;
+    const sum = own.input + own.cached + own.output > 0 ? tokensOf(own) : "";
+    const value = own.unknown ? sum ? `${sum}, and more that is unknown` : "Unknown" : sum;
+    return value ? { ...session, facts: [...session.facts, ["Tokens", value]] } : session;
+  };
+  return { ...task, sessions: task.sessions.map(withOwn), tokens: state };
+}
+
 // When it last used tokens, from its measured minutes.
 function activeOf(minutes) {
   if (!minutes?.some(Number.isFinite)) return "";

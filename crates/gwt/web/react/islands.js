@@ -3488,7 +3488,7 @@ function CopilotTokenFields({ login }) {
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Fine-grained personal access token" }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { name: "token", type: "password", autoComplete: "off", spellCheck: false, maxLength: 267, required: true })
     ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: "Grant the token the Copilot Requests permission. gwt checks the GitHub login and saves the token in macOS Keychain." })
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: "Grant the token the Copilot Requests permission. gwt checks the GitHub login and saves the token in this computer's credential store." })
   ] });
 }
 function submitCopilot(form, callback) {
@@ -17723,6 +17723,14 @@ function Answered({ said: said2, actions }) {
     said2.error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-talk__error", role: "alert", children: said2.error }) : null
   ] });
 }
+function TaskTokens({ tokens }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "task-talk__used", "aria-label": "The whole task", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: "The whole task" }),
+    tokens.reading && !tokens.facts.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { role: "status", children: "Adding up the tokens…" }) : null,
+    tokens.facts.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SessionFacts.SessionFacts, { facts: tokens.facts }) : null,
+    tokens.error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-talk__error", role: "alert", children: tokens.error }) : null
+  ] });
+}
 const SHOWN_FACTS = ["Level", "Kind", "Reasoning", "Model", "Context left"];
 function Glance({ view, actions }) {
   const facts = SHOWN_FACTS.map((name) => view.selected?.facts?.find(([label]) => label === name)).filter(Boolean);
@@ -17917,6 +17925,9 @@ function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal, onBack
   (0, import_react.useEffect)(() => {
     if (view?.writing) (0, import_focus.focusAtEnd)(root.current?.querySelector(".task-talk__composer textarea"));
   }, [view?.key, view?.writing]);
+  (0, import_react.useEffect)(() => {
+    if (facts && view?.number) actions.readTokens?.();
+  }, [facts, view?.key]);
   if (!view) return null;
   const { selected } = view;
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "task-talk", ref: root, "data-task": view.key, "data-tab": view.tab, "aria-label": view.title, children: [
@@ -17963,7 +17974,10 @@ function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal, onBack
         actions.select(id);
         setStopping(id);
       } }, view.key),
-      facts && selected?.facts?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("aside", { className: "task-talk__facts", "aria-label": "Session details", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SessionFacts.SessionFacts, { facts: selected.facts, open: selected.open }) }) : null
+      facts && selected?.facts?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("aside", { className: "task-talk__facts", "aria-label": "Session details", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SessionFacts.SessionFacts, { facts: selected.facts, open: selected.open }),
+        view.number && view.tokens ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(TaskTokens, { tokens: view.tokens }) : null
+      ] }) : null
     ] }),
     view.followUp && view.tab === "conversation" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(FollowUp, { followUp: view.followUp, actions }) : null,
     view.composer && view.tab === "conversation" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Composer, { composer: view.composer, actions }) : null
