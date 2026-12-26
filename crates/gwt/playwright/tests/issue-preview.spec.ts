@@ -351,9 +351,6 @@ test.describe("Issue preview placement", () => {
     await expect(page.locator("#canvas, #fleet-minimap")).toHaveCount(0);
 
     await expect(page.locator("#op-strip-running")).toHaveText("3");
-    const inline = page.locator("#op-strip-running-inline");
-    await expect(inline).toBeVisible();
-    await expect(inline).toHaveText("3 in Tasks");
     await expect(page.locator(".op-status-strip__cell--running")).toHaveAttribute(
       "title",
       "3 of 3 running agents are shown inside Tasks",
@@ -364,7 +361,7 @@ test.describe("Issue preview placement", () => {
     await expect(agentTerminal(page, "tab-issue::agent-preview").locator(".xterm")).toBeVisible();
     await expect(page.locator("#canvas, #fleet-minimap")).toHaveCount(0);
     await expect(page.locator("#op-strip-running")).toHaveText("3");
-    await expect(inline).toHaveText("2 in Tasks");
+    await expect(page.locator(".op-status-strip__cell--running")).toHaveAttribute("title", "2 of 3 running agents are shown inside Tasks");
     await openIssue(page);
 
     // SPEC #3885 T-005 / FR-012: the task keeps the link to its agent with no

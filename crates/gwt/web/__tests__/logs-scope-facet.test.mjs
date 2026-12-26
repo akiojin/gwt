@@ -107,7 +107,7 @@ test("Logs process selector reflects the model and changes the visible entries",
   surface.mountLogsWindow({ id: "logs-1", preset: "logs" }, body);
   const selector = body.querySelector(".logs-process-kind-select");
   assert.deepEqual(Array.from(selector.options, option => [option.value, option.textContent]), [
-    ["", "All processes"], ["messages", "Messages between agents"], ...["gh", "git", "docker", "agent", "runner"].map(kind => [kind, kind]),
+    ["", "All processes"], ["messages", "Messages between agents"], ["gh", "GitHub"], ["git", "Git"], ["docker", "Docker"], ["agent", "Tasks and PM"], ["runner", "Search index"],
   ]);
   assert.equal(selector.value, "git");
   assert.equal(body.querySelector(".logs-entry-message").textContent, "git");
@@ -329,7 +329,7 @@ test("scope composes with severity, query, and process filters", async () => {
 test("Logs chrome is backed by Operator tokens", () => {
   const rule = appCssSource.match(/\n\.logs-search-input\s*\{([^}]*)\}/)?.[1];
   assert.ok(rule, "the Logs input chrome must remain defined");
-  assert.match(rule, /border-radius:\s*var\(--radius-md\)/);
+  assert.match(rule, /border-radius:\s*var\(--radius-sm\)/);
   assert.match(rule, /border:\s*1px solid var\(--color-border-strong\)/);
   assert.match(rule, /background:\s*var\(--color-surface\)/);
   assert.match(rule, /color:\s*var\(--color-text\)/);
