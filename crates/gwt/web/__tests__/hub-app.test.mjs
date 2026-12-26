@@ -732,7 +732,7 @@ test("Hub retries an observed draining project with an opaque single-use token w
   const css = readFileSync(new URL("../styles/app.css", import.meta.url), "utf8");
   const detailStyle = css.match(/\.gwt-hub__orphan-detail\s*\{([^}]+)\}/)?.[1];
   assert.match(detailStyle, /color:\s*var\(--color-text-muted\)/);
-  assert.match(detailStyle, /font-size:\s*var\(--type-sm\)/);
+  assert.match(detailStyle, /font-size:\s*var\(--type-base\)/);
   document.querySelector('[data-hub-action="refresh-orphans"]').click();
   assert.deepEqual(socket.sent.at(-1), { kind: "refresh_orphan_daemons" });
 });

@@ -47,6 +47,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       import { createExecutionEnvironments } from "/execution-environments.js";
       import { createProjectSpecs } from "/project-specs.js";
       import { createFinishedWork } from "/finished-work.js";
+      import { createProjectRequests } from "/project-requests.js";
       import { createProjectThemes } from "/project-themes.js";
       import { createRepositoryScreen, REPOSITORY_SCREEN_ID } from "/repository-screen.js";
       import { createAppChrome } from "/app-chrome.js";
@@ -371,6 +372,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       let splitSurfaces = null;
       let loadIssueThemes = () => {};
       let readIssueThemes;
+      let projectRequests = null;
       let updateThemeConnection = () => {};
       let updateRepositoryConnection = () => {};
       let projectSpecs = null;
@@ -2687,8 +2689,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           return "sent";
         },
         sendToProject: message => send(message),
-        onOpenThemes: () => openTasks(),
-        onOpenTask: (_key, issue, windowId = null) => openTask({ issue, windowId, terminal: Boolean(windowId) }),
+          onOpenTask: (_key, issue, windowId = null) => openTask({ issue, windowId, terminal: Boolean(windowId) }),
         onAskPm: () => openSurface("chat"),
         onOpenNeeds: () => openSurface("needs"),
         // What puts a PM right that does not answer (pm-conversation-home FR-042).
@@ -3684,6 +3685,11 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         finishedWork, startNoteModel,
         todayTokens: () => worksTelemetryModel.read().today_tokens,
         issueThemes: () => readIssueThemes?.() ?? { themes: [], truncated: false, completedToday: null },
+        requests: () => projectRequests?.view() ?? { overview: null, problem: null },
+        openRequest: key => {
+          openSurface("request");
+          projectRequests.open(key);
+        },
         projectAutonomy: projectAutonomyProps,
         openShell: () => openShell(),
         openWindow: id => openAgentWindow(id),
@@ -4278,7 +4284,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         return parts.join("");
       }
 
-      const { requestPmReports, readPmWindowState, bindPmWindowState, applyPmWindowReceiveEvent, removePmWindowState, subscribePmWindowState } = createPmWindowModel();
+      const { requestPmReports, readPmWindowState, bindPmWindowState, applyPmWindowReceiveEvent, removePmWindowState, subscribePmWindowState,
+        requestPmTaskDetail, requestPmTaskComplete, requestPmTaskUpdate, requestPmTaskCancel, requestPmTaskReopen,
+        markPmTaskDetailUnavailable, markPmTaskMutationUnavailable } = createPmWindowModel();
       subscribePmWindowState(state => state.resyncRequest, recovery => {
         if (!recovery) return;
         const request = requestPmReports(recovery.windowId);
@@ -5692,7 +5700,16 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       updateThemeConnection = connected => {
         projectThemes.updateConnection(connected);
         projectSpecs.updateConnection(connected);
+        projectRequests.updateConnection(connected);
       };
+      projectRequests = createProjectRequests({
+        document, window, send, getPmWindowId: () => pmWindowId,
+        pm: { readPmWindowState, subscribePmWindowState, requestPmTaskDetail, requestPmTaskComplete, requestPmTaskUpdate, requestPmTaskCancel,
+          requestPmTaskReopen, markPmTaskDetailUnavailable, markPmTaskMutationUnavailable },
+        onChange: () => renderAllKnowledgeBridgeWindows(),
+        onClose: () => openSurface("issues"),
+      });
+      const setRequestHost = hostedScreen(projectRequests.element, projectRequests.setShown);
       // Progress is GitHub's, read each time the screen opens.
       let themesShown = false;
       const setThemesHost = hostedScreen(projectThemes.element, shown => { themesShown = shown; if (shown) projectThemes.reload(); });
@@ -5788,6 +5805,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         onAgentsHost: setRosterHost,
         onEnvironmentsHost: setEnvironmentsHost,
         onThemesHost: setThemesHost,
+        onRequestHost: setRequestHost,
         onUpdatesHost: setUpdatesHost,
         onBranchesHost: setBranchesHost,
         onSpecsHost: setSpecsHost,

@@ -29,7 +29,6 @@ import { createHomeConversation } from "./home-conversation.js";
 import { createHubMachineScreens } from "./hub-machine-screens.js";
 import { createNoticeCards } from "./notice-list.js";
 import { createNoticeStack } from "./toast-host.js";
-import { createHomeTasks } from "./home-tasks.js";
 import { createFirstRunSetup, firstRunSetupUrlPath } from "./first-run-setup.js";
 import { createInitialSetup } from "./initial-setup.js";
 import { createGithubApps } from "./github-apps.js";
@@ -43,7 +42,7 @@ import { createExecutionEnvironments } from "./execution-environments.js";
 import { createProviderUsageSurface } from "./provider-usage-surface.js";
 
 // The view a `/?view=…` link opens; anything else is Home.
-const HUB_VIEWS = Object.freeze(["home", "tasks", "projects", "setup", "environments", "open", "notifications", "settings", "updates"]);
+const HUB_VIEWS = Object.freeze(["home", "projects", "setup", "environments", "open", "notifications", "settings", "updates"]);
 // Issue #8079: the Projects search appears once the list is this long.
 const SEARCH_MIN_PROJECTS = 8;
 // What was asked for with no project open: a project's page shows it.
@@ -189,7 +188,6 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     onProjectsChange: notes => { projectNotes = new Map(notes.map(note => [note.key, note])); render(); setWaiting(Object.fromEntries(notes.map(note => [note.key, note.waiting]))); },
     onAddProject: openFrom,
     onOpenProjects: () => showView("projects"),
-    onOpenTasks: () => showView("tasks"),
     onNoticeAction: id => {
       if (id === "pm-accounts") openSettings();
       else if (id === "github-sign-in" || id === "github-permission") githubSignIn.start(id === "github-permission");
@@ -207,21 +205,11 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     receiveEnvironments(event);
   });
   const homeView = home.element;
-  const tasks = createHomeTasks({ document: doc, window: win, projects: () => catalog.projects, onBack: () => showView("home") });
-  const tasksView = tasks.element;
   let view = "home", placed = null;
   // `/?view=decisions` is Home narrowed to what waits for the user.
   const decisionsRoute = new URL(win.location.href).searchParams.get("view") === "decisions";
   // Read before this page counts as the last place itself.
   let lastPlace = new URL(win.location.href).searchParams.get("view") === HUB_LAST_VIEW ? readLastPlace(win) : null;
-  const tasksRefresh = createUiStateStore(null);
-  let lastTasksHomeRequest = 0;
-  tasksRefresh.subscribe(value => value, requestId => {
-    if (view === 'tasks' && Number.isSafeInteger(requestId) && requestId > lastTasksHomeRequest) {
-      lastTasksHomeRequest = requestId;
-      tasks.refresh();
-    }
-  });
   const setup = createFirstRunSetup({
     document: doc, send,
     onAddProject: openFrom,
@@ -388,7 +376,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   placeIslandContainer(noticesView, root);
   placeIslandContainer(changeNotice, root);
   machine.mountNotificationOffer(noticesView);
-  const VIEWS = Object.entries({ home: homeView, tasks: tasksView, projects: projectsView, setup: setupView,
+  const VIEWS = Object.entries({ home: homeView, projects: projectsView, setup: setupView,
     environments: environmentsView, open: openView, notifications: allNotices.element,
     settings: machine.settings, updates: machine.updates });
 
@@ -416,8 +404,6 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     openProject.setShown(view === "open");
     if (view === "notifications" && before !== view) beforeNotices = before ?? "home";
     showBell();
-    if (view === "tasks") tasks.open();
-    else tasks.dispose();
     if (view === "open" && before !== view) send({ kind: "get_execution_environments" });
     if (before && before !== view) keepKeyboard();
     if (view !== "setup") initialSetup.leave();
@@ -559,7 +545,6 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     if (event?.kind === "side_list") { sideListEvents.update(() => ({ ...event })); return; }
     if (event?.kind === "notice_list") { noticeChanges.update(() => ({ ...event })); return; }
     if (event && picker.receive(event)) return;
-    if (event?.kind === 'home_conversation') tasksRefresh.update(() => event.request_id);
     if (event && home.receive(event)) return;
     if (event?.kind === "github_apps") { githubAppsReplies.update(() => ({ ...event })); return; }
     if (event?.kind === "first_run_setup") setupSnapshots.update(() => ({ ...event.view }));
