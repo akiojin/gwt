@@ -5437,6 +5437,9 @@ fn the_pm_is_no_work_and_no_running_agent() {
         let window_id = combined_window_id("tab-1", id);
         runtime.register_window("tab-1", id);
         runtime.set_window_status("tab-1", id, WindowProcessStatus::Running);
+        runtime
+            .window_hook_states
+            .insert(window_id.clone(), WindowProcessStatus::Running);
         let mut session = sample_active_agent_session("tab-1", &window_id);
         session.session_id = format!("{id}-session");
         session.worktree_path = worktree;
