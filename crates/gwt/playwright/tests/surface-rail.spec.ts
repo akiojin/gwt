@@ -207,6 +207,11 @@ test.describe("Surface rail", () => {
       await installSurfaceRailBackend(page, true, false, id);
       await page.goto(surfaceAppUrl);
       const surface = page.getByRole("region", { name: "Main pane", exact: true });
+      if (id === "pm-window") {
+        // A project opens on the talk with its PM; the terminal is one step away.
+        await expect(surface).toHaveAttribute("data-surface", "chat");
+        await openPmTerminal(page);
+      }
       const content = surface.locator(`[data-id="${id}"]`);
       const assertFixed = async () => {
         await expect(content).toBeVisible();

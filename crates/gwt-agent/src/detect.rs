@@ -210,6 +210,13 @@ impl AgentDetector {
         })?;
         let resolved_path = PathBuf::from(cmd.get_program());
         let version = Self::probe_version_bounded(&mut cmd, VERSION_PROBE_TIMEOUT)?;
+        // `gh` is there without its `copilot`: only an answer shows the tool.
+        if version.is_none() && !prefix_args.is_empty() {
+            return Err(format!(
+                "{command} {} did not answer",
+                prefix_args.join(" ")
+            ));
+        }
         Ok((version, resolved_path))
     }
 
@@ -453,6 +460,21 @@ mod tests {
         assert_eq!(detected.agent_id, AgentId::GrokBuild);
         assert_eq!(detected.version.as_deref(), Some("1.0.3"));
         assert_eq!(detected.path, executable);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gh_without_its_copilot_is_not_the_copilot() {
+        let _completed_probe = ScopedCompletedVersionProbe::new();
+        let temp = tempfile::tempdir().expect("tempdir");
+        let detect = |script: &str| {
+            gwt_core::test_support::write_executable_script(&temp.path().join("gh"), script)
+                .expect("write gh fixture");
+            AgentDetector::detect_by_command_in_env("gh", &[("PATH", temp.path().as_os_str())])
+        };
+        assert!(detect("#!/bin/sh\nexit 1\n").is_none());
+        let found = detect("#!/bin/sh\necho \"$1 1.2.3\"\n").expect("the extension answers");
+        assert_eq!(found.version.as_deref(), Some("copilot 1.2.3"));
     }
 
     #[cfg(not(windows))]

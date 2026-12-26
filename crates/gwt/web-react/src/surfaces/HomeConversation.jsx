@@ -51,6 +51,7 @@ const COPY = {
   sendReply: "Reply",
   project: "Send to project",
   chooseProject: "Choose a project…",
+  noProject: "Open a project first. Its Project Manager reads what you write here.",
   needProject: "Choose the project this is for, or name it with @Project name.",
   noPm: project => `No Project Manager is running for ${project}. Open the project to start one.`,
   guide: {
@@ -348,7 +349,7 @@ export function HomeConversation({ store, actions, drafts }) {
     : mentioned ?? projects.find(project => project.key === chosenProject) ?? (projects.length === 1 ? projects[0] : null);
   const needsProject = !composer.replyTo && !target && projects.length > 1 && draft.trim() !== "";
   // The answer to a decision goes to the project's queue, which needs no PM.
-  const pmHint = composer.replyTo || !target ? "" : target.hint || (target.pmAvailable ? "" : COPY.noPm(target.title));
+  const pmHint = composer.replyTo ? "" : !projects.length ? (draft.trim() && !view.overall ? COPY.noProject : "") : !target ? "" : target.hint || (target.pmAvailable ? "" : COPY.noPm(target.title));
   const reachable = Boolean(composer.replyTo) || Boolean(target?.pmAvailable && target.sendable);
   const canSend = Boolean(draft.trim()) && Boolean(target) && !view.busy && reachable && !uploading;
   const canAttach = !composer.replyTo && !view.busy && !uploading;

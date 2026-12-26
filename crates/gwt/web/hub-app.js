@@ -41,6 +41,13 @@ import { createProviderUsageSurface } from "./provider-usage-surface.js";
 const HUB_VIEWS = Object.freeze(["home", "tasks", "projects", "setup", "environments", "open", "notifications"]);
 // Issue #8079: the Projects search appears once the list is this long.
 const SEARCH_MIN_PROJECTS = 8;
+// What was asked for with no project open: a project's page shows it.
+const NEEDS_PROJECT = Object.freeze({
+  settings: "Open a project first. gwt settings are shown on a project's page.",
+  updates: "Open a project first. gwt updates are shown on a project's page.",
+  bug: "Open a project first. A report about gwt is written on a project's page.",
+  screen: "Open a project first. This screen belongs to a project.",
+});
 
 const HEALTH_LABELS = Object.freeze({ healthy: "Ready", wedged: "Wedged", degraded: "Unavailable" });
 // A project as the page names it. Its path never goes there.
@@ -161,7 +168,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   const root = createPageMain(doc, "gwt-hub-page");
   // While the connection is down this page can still be read. The chat says so
   // and the navigation marks it; the first setup has neither, so it says it itself.
-  const said = createUiStateStore({ offline: "", opened: null, error: "" });
+  const said = createUiStateStore({ offline: "", opened: null, error: "", needs: "" });
   const page = createUiStateStore({ shown: false, choosing: false, search: null,
     open: { rows: [], total: 0 }, closed: { rows: [], total: 0 }, orphans: [] });
   const notices = createChatNotices({ setTimeoutFn: (run, delay) => win.setTimeout(run, delay), clearTimeoutFn: timer => win.clearTimeout(timer) });
@@ -373,6 +380,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
 
   function showView(next) {
     const before = placed;
+    said.update(state => state.needs ? { ...state, needs: "" } : state);
     placed = view = HUB_VIEWS.includes(next) ? next : "home";
     markView();
     drawOffline();
@@ -497,7 +505,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   }
 
   function beginOpenRequest() {
-    said.update(state => ({ ...state, opened: null, error: "" }));
+    said.update(state => ({ ...state, opened: null, error: "", needs: "" }));
   }
 
   function closeCloneTab() {
@@ -819,7 +827,11 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     const open = catalog.projects.filter(entry => entry?.project_key);
     const last = readLastProject(win);
     const project = open.find(entry => entry.project_key === last) || open[0];
-    if (!project) { showView("projects"); return; }
+    if (!project) {
+      showView("projects");
+      said.update(state => ({ ...state, needs: NEEDS_PROJECT[target] ?? NEEDS_PROJECT.screen }));
+      return;
+    }
     win.location.assign(`${projectUrlPath(project.project_key)}?view=${target}`);
   }
   // The bell brings the notices up, and a second press goes back.

@@ -393,6 +393,8 @@ test("Monitor Queue and slots read one immutable model projection", async (t) =>
   assertCounts(0, 0, 0);
   surface.applySchedulerStatus({ queue_len: 4 });
   assertCounts(4, 0, 0);
+  surface.applySchedulerStatus({ queue_len: 0, active_count: 1, max_active_agents: 2, active_issue_number: 12, terminal_queue: [{ number: 12 }, { number: 13 }] });
+  assertCounts(1, 1, 2);
   assert.deepEqual(first, { queue: 3, active: 1, maxActive: 2 }, "older snapshots stay unchanged");
 });
 
