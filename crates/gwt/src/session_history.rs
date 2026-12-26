@@ -74,7 +74,7 @@ impl SessionNotResumedReason {
             Self::InterruptedRepeatedly => {
                 crate::project_runtime::installation::INTERRUPTED_REPEATEDLY_DETAIL
             }
-            Self::TooOld => "This agent had not worked for a long time when gwt was opened again.",
+            Self::TooOld => "This agent had not worked for a long time.",
             Self::NoConversation => {
                 "The tool recorded no conversation this agent could go back to."
             }
