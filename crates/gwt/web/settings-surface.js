@@ -17,6 +17,7 @@
 // - pmOverview, standingInstructions: how every PM is, and what they always
 //   follow (pm-overview.js). Read while their section is open.
 // - projectHooks: the person's scripts for this project (project-hooks.js).
+// - projectMemory: what its agents learned (project-memory.js).
 // - mountProjectsFolder(host): where new projects go. Returns the mounted island.
 // - getThemeManager(): the page's one theme preference, or nothing before it starts.
 import { createIslandContainer, mountIsland, placeIslandContainer, removeIslandContainer } from "./react/islands.js";
@@ -78,6 +79,7 @@ export function createSettingsSurface({
   mountPmSettings,
   mountProjectsFolder,
   projectHooks = null,
+  projectMemory = null,
   renderProjectEnvironments,
   mountEnvironmentSets,
   mountNotificationSettings,
@@ -515,6 +517,7 @@ export function createSettingsSurface({
         send(message);
       } }) }),
       scripts: projectHooks && (host => released(projectHooks.mount(host))),
+      memory: projectMemory && (host => released(projectMemory.mount(host))),
       team: teamSettings && (host => teamSettings.mount(host)),
       pmOverview: pmOverview && (host => pmOverview.mount(host)),
       standingEverywhere: standingInstructions && (host => standingInstructions.mount(host)),
@@ -570,6 +573,7 @@ export function createSettingsSurface({
     if (section === "issues" && project.root) {
       send({ kind: "get_project_environment_set" });
       projectHooks?.check();
+      projectMemory?.check();
     }
     body.dispatchEvent(new body.ownerDocument.defaultView.CustomEvent("settings:section-changed", { bubbles: true, detail: { windowId: id, section } }));
   }

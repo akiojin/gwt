@@ -13,6 +13,7 @@ import { ProviderUsage, UsageSettings } from "../surfaces/ProviderUsage.jsx";
 import { NotificationCenter } from "../surfaces/NotificationCenter.jsx";
 import { ToastStack } from "../surfaces/ToastStack.jsx";
 import { NotificationOffer, NotificationSettings } from "../surfaces/NotificationSettings.jsx";
+import { ProjectMemory } from "../surfaces/ProjectMemory.jsx";
 import { ProjectScripts } from "../surfaces/ProjectScripts.jsx";
 import { SearchWindow } from "../surfaces/SearchWindow.jsx";
 import { ProfileWindow } from "../surfaces/ProfileWindow.jsx";
@@ -91,6 +92,7 @@ const islands = Object.freeze({
   "notification-settings": NotificationSettings,
   "notification-offer": NotificationOffer,
   "pm-settings": PmSettingsPanel,
+  "project-memory": ProjectMemory,
   "project-scripts": ProjectScripts,
   "settings-window": SettingsWindow,
   "search-window": SearchWindow,

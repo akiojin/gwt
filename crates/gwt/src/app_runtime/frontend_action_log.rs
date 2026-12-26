@@ -241,6 +241,10 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::StopWindow { id } => {
             FrontendUserActionLog::new("stop_window", "window").window(id)
         }
+        FrontendEvent::AddFollowUpTask { issue_number, .. } => {
+            FrontendUserActionLog::new("add_follow_up_task", "issue")
+                .target(format!("#{issue_number}"))
+        }
         FrontendEvent::StopTask {
             issue_number, how, ..
         } => FrontendUserActionLog::new("stop_task", "issue")
@@ -723,6 +727,16 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
             FrontendUserActionLog::new("update_user_hooks", "settings").mode(match change {
                 gwt::user_hooks::UserHookChange::Register { .. } => "register",
                 gwt::user_hooks::UserHookChange::Remove { .. } => "remove",
+            })
+        }
+        // The text of a memory never enters the action log.
+        FrontendEvent::ProjectMemory { change, .. } => {
+            use gwt_core::project_memory::MemoryChange;
+            FrontendUserActionLog::new("project_memory", "settings").mode(match change {
+                None => "list",
+                Some(MemoryChange::Edit { .. }) => "edit",
+                Some(MemoryChange::Forget { .. }) => "forget",
+                Some(MemoryChange::Restore(_)) => "restore",
             })
         }
         FrontendEvent::GetBoardAuthStatus => {

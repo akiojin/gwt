@@ -86,6 +86,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `CloseFleetPane` | 対応 | `fleet.disposition` | fleet の正確なペインと session を指定して閉じる。 |
 | `RecoverRestoredWindow` | 対応 | `pane.recover` | 復元された対象を特定し、agent transport 上で復旧操作を行う。 |
 | `StopWindow` | 後回し | — | GUI にウィンドウと出力を残したまま実行だけ停止する。 |
+| `AddFollowUpTask` | 一部対応 | `issue.create` | 終わったタスクに書いた文から、同じテーマの下に続きの Issue を作り、順番の最後に入れる。`issue.create` は題名と本文を別に渡し、テーマは `theme_check` で決める。順番に入れるのは `scheduler.queue.push` である。 |
 | `StopTask` | 一部対応 | `scheduler.stop` | タスクの担当を、保存を待って、または今すぐ止める。`scheduler.stop` は `wait_for_save` と理由で同じ停止を頼める。順番の先頭へ戻すこと、手で始めた担当を止めること、保存を待つ停止の取り消しは GUI の経路だけである。 |
 | `RestartWindow` | 後回し | — | 現在のウィンドウと出力履歴を保って保存済みペインを再開する。 |
 | `TerminalInput` | 一部対応 | `pane.send` | 自分のペインに一行を送信できる。GUI の対話的な端末入力はキー入力や改行をそのまま扱う。 |
@@ -185,6 +186,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `LoadLandedMetric` | 対応 | `metrics.landed` | 画面には出さず、PM が `gwtd` から読む。当日にプロジェクトの実装先ブランチへマージされた PR 数を、既存の観測データから返す。 |
 | `DeleteTheme` | 対応 | `pm.theme.delete` | テーマの GitHub Issue を not planned で閉じる（Issue #7643）。利用者の確認が要る。 |
 | `LoadSpecs` | 一部対応 | `issue.spec.list`, `issue.spec.read` | 仕様の画面に出す、プロジェクトの仕様ファイルの一覧と、選んだ1件の本文を読む。エンベロープは Issue の側の仕様を読む。 |
+| `ProjectMemory` | 人だけ | — | 設定のプロジェクトの記憶に、覚えたことの一覧を読み、1件ずつ直す、忘れさせる、元に戻す。残すことを決めるのは人なので、直しと忘れるは人の画面操作に限る。担当は `memory.add` で足し、`search` で読む。 |
 | `GetExecutionEnvironments` | 読み取り | — | 実行環境の定義、アカウント、開いているプロジェクトの優先度リストを取得する。 |
 | `AddPoolAccount` | 人だけ | — | 追加アカウントを登録してブラウザ専用のサインインターミナルを開く（Issue #7842）。 |
 | `SignInPoolAccount` | 人だけ | — | 既存アカウントのサインインターミナルを開く（Issue #7842）。 |

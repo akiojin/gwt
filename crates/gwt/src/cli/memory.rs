@@ -124,7 +124,12 @@ pub fn run<E: CliEnv>(
 ) -> Result<i32, SpecOpsError> {
     match command {
         MemoryCommand::Add(add) => {
-            let path = append_memory_entry(env.repo_path(), &add).map_err(io_as_spec_error)?;
+            let path = append_memory_entry(
+                env.repo_path(),
+                &add,
+                super::hook::runtime_state::linked_issue_from_env(),
+            )
+            .map_err(io_as_spec_error)?;
             out.push_str(&format!("memory updated: {}\n", path.display()));
             Ok(0)
         }
@@ -150,10 +155,16 @@ pub fn migrate_legacy_memory_file(repo_root: &Path) -> std::io::Result<bool> {
 /// skip-permissions flag is a machine fault the next generation would repeat
 /// without a note, which is exactly what this file exists to prevent.
 pub(crate) fn capture(repo_root: &Path, add: &MemoryAddCommand) -> std::io::Result<PathBuf> {
-    append_memory_entry(repo_root, add)
+    append_memory_entry(repo_root, add, None)
 }
 
-fn append_memory_entry(repo_root: &Path, add: &MemoryAddCommand) -> std::io::Result<PathBuf> {
+/// `task` is the Issue the writing agent works on, so that the person can see
+/// where the entry came from.
+fn append_memory_entry(
+    repo_root: &Path,
+    add: &MemoryAddCommand,
+    task: Option<u64>,
+) -> std::io::Result<PathBuf> {
     let path = gwt_core::paths::gwt_work_notes_memory_path(repo_root);
     crate::work_notes::with_work_notes_lock(repo_root, || {
         crate::work_notes::migrate_memory_into_home(repo_root)?;
@@ -163,7 +174,7 @@ fn append_memory_entry(repo_root: &Path, add: &MemoryAddCommand) -> std::io::Res
             .date
             .clone()
             .unwrap_or_else(|| UtcTimestamp::now().local_datetime().date().to_string());
-        let entry = format_memory_entry(&date, add);
+        let entry = format_memory_entry(&date, add, task);
         let mut file = OpenOptions::new().append(true).open(&path)?;
         file.write_all(entry.as_bytes())
     })?;
@@ -177,9 +188,10 @@ fn ensure_memory_file(path: &Path) -> std::io::Result<()> {
     fs::write(path, DEFAULT_MEMORY_HEADER)
 }
 
-fn format_memory_entry(date: &str, add: &MemoryAddCommand) -> String {
+fn format_memory_entry(date: &str, add: &MemoryAddCommand, task: Option<u64>) -> String {
+    let task = task.map_or_else(String::new, |number| format!("Task: #{number}\n"));
     format!(
-        "\n## {date} — {title}\n\nType: {memory_type}\nContext: {context}\nLearning: {learning}\nFuture Action: {future_action}\n",
+        "\n## {date} — {title}\n\nType: {memory_type}\n{task}Context: {context}\nLearning: {learning}\nFuture Action: {future_action}\n",
         title = add.title,
         memory_type = add.memory_type,
         context = add.context,
@@ -190,4 +202,33 @@ fn format_memory_entry(date: &str, add: &MemoryAddCommand) -> String {
 
 fn io_as_spec_error(err: std::io::Error) -> SpecOpsError {
     SpecOpsError::LocalIo(err)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// SPEC lessons-semantic-search FR-040: the entry names the task it came
+    /// from, in the form the list reads.
+    #[test]
+    fn an_entry_names_the_task_that_wrote_it() {
+        let add = MemoryAddCommand {
+            date: None,
+            memory_type: "lesson".into(),
+            title: "Title".into(),
+            context: "C.".into(),
+            learning: "L.".into(),
+            future_action: "F.".into(),
+        };
+        let view = |task| {
+            let entry = format_memory_entry("2026-12-26", &add, task);
+            gwt_core::project_memory::view(&entry, "", 1)
+                .entries
+                .remove(0)
+        };
+        assert_eq!(view(None).task, None);
+        let entry = view(Some(8241));
+        assert_eq!((entry.task, entry.title.as_str()), (Some(8241), "Title"));
+        assert_eq!(entry.parts.len(), 3);
+    }
 }

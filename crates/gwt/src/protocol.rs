@@ -870,6 +870,16 @@ pub enum FrontendEvent {
         #[serde(default)]
         spec: Option<String>,
     },
+    /// SPEC lessons-semantic-search FR-036: read what this project's agents
+    /// learned, after the `change` the person made to it, if any.
+    ProjectMemory {
+        request_id: u64,
+        #[serde(default)]
+        query: String,
+        limit: usize,
+        #[serde(default)]
+        change: Option<gwt_core::project_memory::MemoryChange>,
+    },
     /// Read the current project's bounded landed-PR observation.
     LoadLandedMetric {
         request_id: String,
@@ -1282,6 +1292,13 @@ pub enum FrontendEvent {
     LoadTaskNotes {
         request_id: u64,
         issue_number: u64,
+    },
+    /// Go on from a finished task: `text` becomes a new Issue under the same
+    /// theme, last in the queue.
+    AddFollowUpTask {
+        request_id: u64,
+        issue_number: u64,
+        text: String,
     },
     /// Stop the agents of one task, or take a stop back that still waits for
     /// its save. The task leaves the queue unless `next` puts it in front.
@@ -3974,6 +3991,15 @@ pub enum BackendEvent {
         /// The spec that was asked for is not in the commit that was read.
         missing: bool,
     },
+    /// The one answer to a [`FrontendEvent::ProjectMemory`]. `forgotten` is
+    /// what the change took out, so that the person can put it back.
+    ProjectMemory {
+        request_id: u64,
+        view: Option<gwt_core::project_memory::MemoryView>,
+        forgotten: Option<gwt_core::project_memory::ForgottenMemory>,
+        change_error: Option<String>,
+        error: Option<String>,
+    },
     /// Issue #7731: the first-run setup as its screen shows it.
     FirstRunSetup {
         view: Box<crate::first_run_setup::FirstRunSetupView>,
@@ -4403,6 +4429,19 @@ pub enum BackendEvent {
         question: Option<Box<gwt_core::decision_queue::DecisionItem>>,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
+    },
+    /// Client-scoped reply to [`FrontendEvent::AddFollowUpTask`]. Without
+    /// `created` no task was made and `message` says why; with it, `message`
+    /// says what of the new task could not be done.
+    FollowUpTaskResult {
+        request_id: u64,
+        issue_number: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        created: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
     },
     /// Client-scoped reply to [`FrontendEvent::StopTask`]. Without an error the
     /// stop was taken; `task_stops` of the status says how far it is.
@@ -5000,6 +5039,12 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
     ),
     BackendEventPolicy::new(
         "specs_error",
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
+    ),
+    // Issue #5016 AC-14: a request reply must survive a lossy flood.
+    BackendEventPolicy::new(
+        "project_memory",
         BackendEventDeliveryClass::Error,
         BackendEventBackpressurePolicy::FailOpenError,
     ),
@@ -5811,6 +5856,7 @@ impl BackendEvent {
             BackendEvent::Specs { .. } => "specs",
             BackendEvent::SpecDetail { .. } => "spec_detail",
             BackendEvent::SpecsError { .. } => "specs_error",
+            BackendEvent::ProjectMemory { .. } => "project_memory",
             BackendEvent::FirstRunSetup { .. } => "first_run_setup",
             BackendEvent::ProjectInspected { .. } => "project_inspected",
             BackendEvent::SetupChecks { .. } => "setup_checks",
@@ -5880,6 +5926,7 @@ impl BackendEvent {
             BackendEvent::SessionWork { .. } => "session_work",
             BackendEvent::TaskNotes { .. } => "task_notes",
             BackendEvent::TaskNotesChanged {} => "task_notes_changed",
+            BackendEvent::FollowUpTaskResult { .. } => "follow_up_task_result",
             BackendEvent::StopTaskResult { .. } => "stop_task_result",
             BackendEvent::SessionContinueResult { .. } => "session_continue_result",
             BackendEvent::WorkspaceResumeAgentStarted { .. } => "workspace_resume_agent_started",
