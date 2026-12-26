@@ -6360,6 +6360,7 @@ mod tests {
             decision_answer_sequence: 0,
             waiting_decisions: Default::default(),
             terminal_close_candidates: HashMap::new(),
+            windows_seen_before_a_stop: HashMap::new(),
             terminal_convergence_scan_in_flight: false,
             idle_seats_checked_at: None,
             update_drain_scan_in_flight: false,
