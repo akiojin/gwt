@@ -15,7 +15,7 @@ const some = (count, what) => `${count} ${what}${count === 1 ? "" : "s"}`;
 export function accountChoice(view, chosen, before = null) {
   const connections = connectionRows(view, accountPools(view, []), environmentRows(view, null, null));
   const same = chosen == null;
-  const rows = accountColumn(view, connections).filter(row => row.kind !== "local").map(row => {
+  const rows = accountColumn(view, connections).filter(row => !row.server).map(row => {
     const usable = row.on && !NOT_NOW.has(row.state.kind);
     return {
       id: row.id, product: [row.maker, row.product].filter(Boolean).join(" "), name: row.name, title: row.title, usable,
@@ -55,7 +55,9 @@ export function accountsWaiting(view, usage) {
   if (!usable.length) return { reason: "unusable" };
   if (usable.some(row => row.state.kind !== "limit")) return null;
   const resets = usable.map(row => Date.parse(row.usage?.lastLimit?.resetsAt || row.usage?.resetsAt)).filter(at => at > Date.now());
-  return { reason: "limit", until: resets.length === usable.length ? Math.min(...resets) : null };
+  // The tool whose limit can sometimes be reset for free.
+  const provider = usable.some(row => row.signInTool === "codex") ? "codex" : null;
+  return { reason: "limit", until: resets.length === usable.length ? Math.min(...resets) : null, provider };
 }
 
 // The Docker values of the project's environments (runtime-environment-model

@@ -10,6 +10,11 @@ Ready for review only when all of the following are true:
 - no known blockers remain for the PR scope
 - rollback / follow-up boundaries are explained in the PR body when relevant
 - `gwt-verify --mode pre-pr` returns `Overall: PASS`
+- in a project with a design catalog (`design.catalog.read` answers `found`),
+  the change was read against it and against the `Design decisions` of the
+  Issue, no finding of that reading is left open, and the PR body has the
+  `Design` section. A PR that gwt's independent review judges is read there
+  again; for any other PR this reading is the only one
 - User Verification Result is optional. Require a human handoff only when the
   owner explicitly requests it; a missing, pending, or legacy deferred field
   alone does not create that request. Preserve an actual rejection and repair

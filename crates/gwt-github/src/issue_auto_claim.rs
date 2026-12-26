@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     client::{OwnerMutationError, OwnerMutationResult},
-    ApiError, CommentId, CommentSnapshot, FetchResult, IssueClient, IssueNumber,
+    ApiError, CommentId, CommentSnapshot, FetchResult, IssueClient, IssueNumber, IssueSnapshot,
+    IssueState,
 };
 
 const CLAIM_BEGIN: &str = "<!-- gwt-auto-improve-claim v1 -->";
@@ -503,6 +504,10 @@ pub fn offer_hand_over<C: IssueClient + ?Sized>(
             running.owner, running.expires_at
         )));
     }
+    // The place in the queue of this machine becomes the offer.
+    let (own_places, claims): (Vec<_>, Vec<_>) = claims
+        .into_iter()
+        .partition(|claim| is_queue_place_of(claim, owner));
     if let Some(other) = claims
         .iter()
         .find(|claim| claim_is_queued(claim, now) && !is_declined(claim, &claims))
@@ -512,6 +517,7 @@ pub fn offer_hand_over<C: IssueClient + ?Sized>(
             None => format!("{} has queued the Issue", other.owner),
         }));
     }
+    terminalize_claims(client, own_places, ClaimStatus::Released)?;
     let claim = ClaimComment {
         comment_id: None,
         claim_id: format!("{HAND_OVER}:{}:{to}:{id}", issue_number.0),
@@ -594,6 +600,217 @@ pub fn decline_hand_over<C: IssueClient + ?Sized>(
 
 fn is_offered_to(claim: &ClaimComment, login: Option<&str>) -> bool {
     matches!((hand_over_target(claim), login), (Some(to), Some(me)) if to.eq_ignore_ascii_case(me))
+}
+
+/// How long a place in the queue of one machine keeps an Issue from the
+/// others. The machine renews it while it still means to start the Issue, so
+/// one that is switched off lets go of its queue within this time.
+pub const QUEUE_PLACE_SECS: i64 = 6 * 60 * 60;
+
+/// The start of the id of a place in a queue.
+const QUEUE_PLACE: &str = "gwt-queue";
+
+pub fn new_queue_place_id(issue_number: IssueNumber, id: &str) -> String {
+    format!("{QUEUE_PLACE}:{}:{id}", issue_number.0)
+}
+
+/// Whether `claim` is a place this machine took in its own queue, and nothing
+/// was started or offered from it.
+fn is_queue_place_of(claim: &ClaimComment, owner: &str) -> bool {
+    claim.status == ClaimStatus::Queued
+        && claim.launched_work_id.is_none()
+        && hand_over_target(claim).is_none()
+        && same_queue_owner(&claim.owner, owner)
+}
+
+/// What another machine or person holds on the Issue: running work first, then
+/// a place in a queue or an offer to somebody else.
+pub fn held_by_others<C: IssueClient + ?Sized>(
+    client: &C,
+    comments: &[CommentSnapshot],
+    owner: &str,
+    now: &str,
+) -> Option<ClaimComment> {
+    let claims = without_answered_offers(client, extract_claim_comments(comments), now);
+    let foreign = |claim: &&ClaimComment| !same_queue_owner(&claim.owner, owner);
+    select_winning_claim(&claims, now)
+        .filter(foreign)
+        .or_else(|| {
+            claims
+                .iter()
+                .filter(|claim| claim_is_queued(claim, now))
+                .filter(foreign)
+                .min_by_key(|claim| claim.comment_id)
+        })
+        .cloned()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QueuePlaceOutcome {
+    /// The Issue is kept for this machine until the claim runs out.
+    Kept(ClaimComment),
+    /// Another machine or person has it. Nothing of this machine stays.
+    HeldByOther(ClaimComment),
+    /// The Issue is closed, or this machine offered it to somebody.
+    NotNeeded,
+}
+
+/// Tell the other machines that the Issue waits in the queue of `owner`, or
+/// that it still does. The Issue carries [`QUEUED_LABEL`] afterwards, which is
+/// what the others look at before they read any claim.
+///
+/// Of two machines that took a place at once, the later comment gives way.
+pub fn keep_queue_place<C: IssueClient + ?Sized>(
+    client: &C,
+    issue_number: IssueNumber,
+    owner: &str,
+    new_id: &str,
+    now: &str,
+    expires_at: &str,
+) -> Result<QueuePlaceOutcome, ApiError> {
+    let snapshot = fetch_issue(client, issue_number)?;
+    if snapshot.state != IssueState::Open {
+        return Ok(QueuePlaceOutcome::NotNeeded);
+    }
+    let claims = extract_claim_comments(&snapshot.comments);
+    let offered = claims.iter().any(|claim| {
+        claim_is_queued(claim, now)
+            && hand_over_target(claim).is_some()
+            && same_queue_owner(&claim.owner, owner)
+            && !is_declined(claim, &claims)
+    });
+    if offered {
+        return Ok(QueuePlaceOutcome::NotNeeded);
+    }
+    if let Some(other) = give_way(client, &snapshot, owner, now)? {
+        return Ok(QueuePlaceOutcome::HeldByOther(other));
+    }
+    let own = claims
+        .into_iter()
+        .filter(|claim| is_queue_place_of(claim, owner))
+        .max_by_key(|claim| claim.comment_id);
+    let known = own.as_ref().and_then(|claim| claim.comment_id);
+    let mut place = ClaimComment {
+        comment_id: known,
+        claim_id: own.map_or_else(
+            || new_queue_place_id(issue_number, new_id),
+            |claim| claim.claim_id,
+        ),
+        owner: owner.to_string(),
+        issue_number: issue_number.0,
+        status: ClaimStatus::Queued,
+        heartbeat_at: now.to_string(),
+        expires_at: expires_at.to_string(),
+        launched_work_id: None,
+    };
+    let body = render_claim_comment(&place);
+    if let Some(comment_id) = known {
+        client.patch_comment(comment_id, &body)?;
+    } else {
+        place.comment_id = Some(client.create_comment(issue_number, &body)?.id);
+        // Somebody may have written between the read and the comment.
+        if let Some(other) = give_way(client, &fetch_issue(client, issue_number)?, owner, now)? {
+            return Ok(QueuePlaceOutcome::HeldByOther(other));
+        }
+    }
+    if !has_queued_label(&snapshot) {
+        client
+            .add_labels_mutation(issue_number, &[QUEUED_LABEL.to_string()])
+            .map_err(unsent_or_unknown)?;
+    }
+    Ok(QueuePlaceOutcome::Kept(place))
+}
+
+/// The holder this machine gives way to, after giving up its own place. A
+/// machine that has an earlier place keeps it, and the other one gives way.
+fn give_way<C: IssueClient + ?Sized>(
+    client: &C,
+    snapshot: &IssueSnapshot,
+    owner: &str,
+    now: &str,
+) -> Result<Option<ClaimComment>, ApiError> {
+    let Some(other) = held_by_others(client, &snapshot.comments, owner, now) else {
+        return Ok(None);
+    };
+    let own: Vec<_> = extract_claim_comments(&snapshot.comments)
+        .into_iter()
+        .filter(|claim| claim_is_queued(claim, now) && is_queue_place_of(claim, owner))
+        .collect();
+    let earlier = own.iter().filter_map(|claim| claim.comment_id).min();
+    if other.status == ClaimStatus::Queued
+        && earlier.is_some_and(|own| other.comment_id.is_some_and(|other| own < other))
+    {
+        return Ok(None);
+    }
+    terminalize_claims(client, own, ClaimStatus::Released)?;
+    Ok(Some(other))
+}
+
+/// Give up every place `owner` has in its queue for the Issue. The label goes
+/// with it unless another machine still holds the Issue.
+pub fn leave_queue_place<C: IssueClient + ?Sized>(
+    client: &C,
+    issue_number: IssueNumber,
+    owner: &str,
+    now: &str,
+) -> Result<(), ApiError> {
+    let snapshot = fetch_issue(client, issue_number)?;
+    let own = extract_claim_comments(&snapshot.comments)
+        .into_iter()
+        .filter(|claim| claim_is_queued(claim, now) && is_queue_place_of(claim, owner))
+        .collect();
+    terminalize_claims(client, own, ClaimStatus::Released)?;
+    if has_queued_label(&snapshot)
+        && held_by_others(client, &snapshot.comments, owner, now).is_none()
+    {
+        client
+            .remove_label_mutation(issue_number, QUEUED_LABEL)
+            .map_err(unsent_or_unknown)?;
+    }
+    Ok(())
+}
+
+/// Take the Issue from the queues of the other machines, because a person here
+/// said so. Work that runs elsewhere is not touched and still refuses a start.
+pub fn take_queue_places<C: IssueClient + ?Sized>(
+    client: &C,
+    issue_number: IssueNumber,
+    owner: &str,
+    now: &str,
+) -> Result<(), ApiError> {
+    let places = extract_claim_comments(&fetch_issue(client, issue_number)?.comments)
+        .into_iter()
+        .filter(|claim| claim_is_queued(claim, now) && !same_queue_owner(&claim.owner, owner))
+        .collect();
+    terminalize_claims(client, places, ClaimStatus::Released).map(|_| ())
+}
+
+pub fn has_queued_label(snapshot: &IssueSnapshot) -> bool {
+    snapshot
+        .labels
+        .iter()
+        .any(|label| label.eq_ignore_ascii_case(QUEUED_LABEL))
+}
+
+/// A place in a queue is written again until it is seen, so it does not
+/// matter whether the last write reached GitHub.
+fn unsent_or_unknown(error: OwnerMutationError) -> ApiError {
+    match error {
+        OwnerMutationError::PreSubmit(source)
+        | OwnerMutationError::RemoteOutcomeUnknown(source) => source,
+    }
+}
+
+fn fetch_issue<C: IssueClient + ?Sized>(
+    client: &C,
+    issue_number: IssueNumber,
+) -> Result<IssueSnapshot, ApiError> {
+    match client.fetch(issue_number, None)? {
+        FetchResult::Updated(snapshot) => Ok(snapshot),
+        FetchResult::NotModified => Err(ApiError::Unexpected(
+            "a read without a condition answered that nothing changed".into(),
+        )),
+    }
 }
 
 /// The claims that count when `claim` wants the Issue.
@@ -796,9 +1013,17 @@ fn classify_claim_resolution(
     issue_number: IssueNumber,
     now: &str,
 ) -> ClaimResolution {
+    // Two machines can queue one Issue at the same moment. The later comment
+    // gives way, so it does not hold the start of the earlier one either.
+    let own_place = claims
+        .iter()
+        .filter(|claim| claim_is_queued(claim, now) && is_queue_place_of(claim, &requested.owner))
+        .filter_map(|claim| claim.comment_id)
+        .min();
     if let Some(queued) = claims.iter().find(|existing| {
         claim_is_queued(existing, now)
             && existing.issue_number == issue_number.0
+            && !own_place.is_some_and(|own| existing.comment_id.is_some_and(|other| own < other))
             // queue.push and the Monitor use different PIDs on the same host.
             // Active claims below still require their exact logical identity.
             && !same_queue_owner(&existing.owner, &requested.owner)

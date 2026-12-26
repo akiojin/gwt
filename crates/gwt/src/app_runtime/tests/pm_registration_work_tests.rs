@@ -1056,6 +1056,7 @@ fn failed_pm_worktree_preparation_is_reported_and_spawns_nothing() {
 
     let events = runtime.handle_pm_worktree_prepared(
         super::super::pm::PmWorktreeContinuation::FreshSpawn {
+            left_behind: None,
             restart_source: None,
             tab_id: "tab-1".to_string(),
             project_root: repo.clone(),
@@ -1207,6 +1208,7 @@ fn pm_startup_worker_keeps_its_budget_when_the_parent_deadline_has_expired() {
         assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
         runtime.spawn_pm_worktree_preparation(
             super::super::pm::PmWorktreeContinuation::FreshSpawn {
+                left_behind: None,
                 restart_source: None,
                 tab_id: "tab-1".to_string(),
                 project_root: repo.clone(),

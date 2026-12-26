@@ -334,6 +334,28 @@ test.describe("Surface rail", () => {
     });
   }
 
+  // SPEC team-work-on-github FR-035 (AC-024).
+  for (const width of [1440, 390]) {
+    test(`a mark says that the project is shared and opens Team at ${width}px`, async ({ page }, testInfo) => {
+      const errors: string[] = [];
+      page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+      page.on("pageerror", error => errors.push(String(error)));
+      await page.setViewportSize({ width, height: 900 });
+      await installSurfaceAssets(page);
+      await installSurfaceRailBackend(page);
+      await page.addInitScript(() => { (window as any).__projectShared = true; });
+      await page.goto(surfaceAppUrl);
+      const mark = page.locator("[data-project-sharing]");
+      await expect(mark).toHaveAttribute("data-project-sharing", "on");
+      await expect(mark).toHaveAccessibleName(/Shared through GitHub/);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+      await page.screenshot({ path: testInfo.outputPath(`project-shared-${width}.png`) });
+      await mark.click();
+      await expect(page.getByRole("switch", { name: "Stop the questions" })).toBeVisible();
+      expect(errors).toEqual([]);
+    });
+  }
+
   // SPEC pm-conversation-home FR-042 (AC-041).
   for (const width of [1440, 390]) {
     test(`the PM tab says why the PM does not answer and puts it right at ${width}px`, async ({ page }, testInfo) => {
@@ -352,6 +374,7 @@ test.describe("Surface rail", () => {
       const notice = chat.locator('[data-chat-notice="pm"]');
       await expect(notice).toContainText("Claude Code was not found on this computer.");
       await expect(chat.locator(".gwt-home__composer-status")).toContainText("nothing can be sent");
+      await expect(chat.locator("[data-home-terminal]")).toBeDisabled();
       expect(await chat.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
       await page.screenshot({ path: testInfo.outputPath(`pm-stopped-${width}.png`) });
       await notice.getByRole("button", { name: "Try again" }).click();
@@ -362,7 +385,16 @@ test.describe("Surface rail", () => {
       await expect(notice).toContainText("The project is stopped.");
       await page.screenshot({ path: testInfo.outputPath(`pm-start-refused-${width}.png`) });
       await notice.getByRole("button", { name: "Open PM settings" }).click();
-      await expect(page.getByRole("region", { name: "Main pane", exact: true })).toHaveAttribute("data-surface", "settings");
+      const main = page.getByRole("region", { name: "Main pane", exact: true });
+      await expect(main).toHaveAttribute("data-surface", "settings");
+      // AC-048: a PM that runs opens on its terminal from its conversation.
+      await page.evaluate(() => { (window as any).__needsYouQueue = { decisions: [], pm_window_id: "pm-window" }; });
+      await chooseInNavigation(page, '.project-screens [data-surface="chat"]');
+      const terminal = chat.getByRole("button", { name: "Terminal", exact: true });
+      await expect(terminal).toBeEnabled();
+      await page.screenshot({ path: testInfo.outputPath(`pm-chat-terminal-${width}.png`) });
+      await terminal.click();
+      await expect(main).toHaveAttribute("data-surface", "pm");
       expect(errors).toEqual([]);
     });
   }
@@ -916,6 +948,9 @@ test.describe("Surface rail", () => {
           expect(captions, `${panel} caption labels keep their own height`).not.toContain("44px");
         }
         await openSettingsTab(settings, "system");
+        // A long project name gives way, so the button beside it is not cut off.
+        const row = (await page.locator(".app-head__row").boundingBox())!, close = (await page.locator("#close-project-button").boundingBox())!;
+        expect(close.x + close.width, `Close Project is whole at ${width}px`).toBeLessThanOrEqual(row.x + row.width + 0.5);
         await page.screenshot({ path: info.outputPath(`settings-form-${width}.png`) });
       }
       const trust = settings.locator('input[type="checkbox"][id$="settings-system-codex-hooks"]');
@@ -1316,7 +1351,8 @@ async function installSurfaceRailBackend(page: Page, groupedSettings = false, ow
         // Their controls are drawn from gwt's answer.
         const asked = message as any;
         if (asked.kind === "team") this.emit({ kind: "team", request_id: asked.request_id, repository: "octo/app", visibility: "PRIVATE",
-          board_shared: true, share_progress: false, questions_stopped: false, reply_limit: 6, questions: [] });
+          // The mark beside the project's name has a test of its own.
+          board_shared: asked.action !== "sharing" || Boolean((window as any).__projectShared), share_progress: false, questions_stopped: false, reply_limit: 6, questions: [] });
         if (asked.kind === "own_machines") this.emit({ kind: "own_machines", request_id: asked.request_id, address: null,
           this_computer: "desk", computers: [], unreadable: [], waiting: 0, last_success: null, last_error: null });
         if (message.kind === "close_window") {

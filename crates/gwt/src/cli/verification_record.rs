@@ -5901,7 +5901,15 @@ where
         record.created_at = UtcTimestamp::now();
         record.content_hash = compute_content_hash(&record);
         save(worktree, &record)?;
-        if let Some(attempt) = options.attempt { attempt.complete_under_lease()?; }
+        if let Some(attempt) = options.attempt {
+            attempt.complete_under_lease(if fingerprint_before != fingerprint_after {
+                cancellation::AttemptOutcome::Outdated
+            } else if record.all_passed {
+                cancellation::AttemptOutcome::Passed
+            } else {
+                cancellation::AttemptOutcome::Failed
+            })?;
+        }
         Ok(())
     })
     .map_err(|err| {
@@ -7418,6 +7426,14 @@ pub fn evaluate_evidence(
     )
 }
 
+/// What the Session's newest `verify.run` is doing, read from its own attempt.
+pub fn session_verification_view(
+    worktree: &Path,
+    session_id: &str,
+) -> Option<crate::protocol::AgentVerificationView> {
+    cancellation::session_view(worktree, session_id)
+}
+
 /// Evaluate evidence for the exact `pr.ready` handoff. Raw verification
 /// remains failing. Fully typed quarantines are accepted without a Board
 /// reference (the PR path separately revalidates their exact PR marker);
@@ -7936,6 +7952,7 @@ pub(super) fn run_with_response<E: CliEnv>(
                 check_cancelled: &check_cancelled,
             };
             out.push_str(&host_note);
+            let publish_root = env.repo_path().to_path_buf();
             let mut admit_command = |command: &str, host: &VerificationHost| {
                 if crate::cli::verification_lease::classify_command(command)
                     == crate::cli::verification_lease::CommandWeight::Light
@@ -7943,8 +7960,20 @@ pub(super) fn run_with_response<E: CliEnv>(
                     Ok(None)
                 } else {
                     attempt
-                        .set_admission_waiting(Some(command))
+                        .set_admission_waiting(Some(command), Some(max_wait))
                         .map_err(|error| error.to_string())?;
+                    // The page is told when a wait shows and when it ends, not
+                    // while it goes on.
+                    let shown = std::cell::Cell::new(false);
+                    let on_wait = |reason| match attempt.set_wait_reason(reason) {
+                        Ok(()) => {
+                            shown.set(true);
+                            crate::cli::workspace::publish_workspace_change(&publish_root);
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, "verify.run wait reason not published");
+                        }
+                    };
                     let admission = crate::cli::verification_lease::admission::admit_for_attempt(
                         env,
                         &worktree,
@@ -7964,10 +7993,14 @@ pub(super) fn run_with_response<E: CliEnv>(
                             )
                         },
                         &heavy_attempt,
+                        &on_wait,
                     )?;
                     attempt
-                        .set_admission_waiting(None)
+                        .set_admission_waiting(None, None)
                         .map_err(|error| error.to_string())?;
+                    if shown.get() {
+                        crate::cli::workspace::publish_workspace_change(&publish_root);
+                    }
                     if !cfg!(test) && admission.waited() >= std::time::Duration::from_secs(5) {
                         if let Some(watchdog) = attempt_watchdog.as_mut() {
                             if let Err(error) = watchdog.resume_when_idle() {

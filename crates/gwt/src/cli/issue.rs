@@ -1061,6 +1061,16 @@ fn run_monitor_status<E: CliEnv>(
     let prefs =
         crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(&project_root))
             .map_err(io_as_api_error)?;
+    output["delivery_limits"] = serde_json::json!(crate::scheduler::DeliveryLimitsView::of(
+        &prefs.autonomous_tuning
+    ));
+    let queued_elsewhere = crate::scheduler::queue_places::known(
+        &project_root,
+        gwt_core::timestamp::UtcTimestamp::now(),
+    );
+    if !queued_elsewhere.is_empty() {
+        output["queued_elsewhere"] = serde_json::json!(queued_elsewhere);
+    }
     output["priority_order"] = serde_json::json!(prefs.priority_order);
     attach_priority_reason_note(&mut output, &prefs);
     output["monitor_runtime_stop_requests"] =
@@ -2057,6 +2067,7 @@ fn run_monitor_stop_after_save<E: CliEnv>(
             project_deadline_ms: None,
             by: Some(monitor_stop_actor()),
             next: crate::scheduler::TaskStopNext::Hold,
+            renews: false,
         },
     )
     .map_err(|error| io_as_api_error(io::Error::other(error)))?;
@@ -2355,7 +2366,7 @@ fn run_monitor_queue_push<E: CliEnv>(
     };
     let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
     let queued_expires_at =
-        (gwt_core::timestamp::UtcTimestamp::now() + time::Duration::minutes(15)).to_rfc3339();
+        crate::scheduler::queue_places::place_until(gwt_core::timestamp::UtcTimestamp::now());
     let mut accepted_numbers = Vec::new();
     let mut outcomes: Vec<QueuePushOutcome> = Vec::new();
     let mut urgent_observations = Vec::new();
@@ -2419,7 +2430,7 @@ fn run_monitor_queue_push<E: CliEnv>(
             // exactly like three successes.
             //
             // An *expired* claim is not a refusal. The queue claim carries the
-            // 15-minute lease written as `queued_expires_at` below, and a lease
+            // lease written as `queued_expires_at` below, and a lease
             // nobody renewed used to block `queue.push` forever while
             // `launch_now` kept admitting the same Issue — the asymmetry that
             // made this look like a defect in the queue store.
@@ -2464,6 +2475,17 @@ fn run_monitor_queue_push<E: CliEnv>(
                 });
                 continue;
             }
+            if force && !claims.is_empty() {
+                // Left in place, the other queue would still hold the start.
+                if let Err(error) = gwt_github::issue_auto_claim::take_queue_places(
+                    env.client(),
+                    IssueNumber(*number),
+                    &current_owner,
+                    &now,
+                ) {
+                    tracing::warn!(issue = *number, %error, "the other queue still has the Issue");
+                }
+            }
             if snapshot
                 .labels
                 .iter()
@@ -2496,10 +2518,13 @@ fn run_monitor_queue_push<E: CliEnv>(
                 launched_work_id: None,
             };
             let body = gwt_github::issue_auto_claim::render_claim_comment(&claim);
-            let _ = match renewed {
+            let written = match renewed {
                 Some((comment_id, _)) => env.client().patch_comment(comment_id, &body),
                 None => env.client().create_comment(IssueNumber(*number), &body),
             };
+            if written.is_ok() {
+                crate::scheduler::queue_places::note_place(&root, *number, &queued_expires_at);
+            }
             if !snapshot
                 .labels
                 .iter()
@@ -4437,6 +4462,7 @@ pub fn stop_task_launch(
                 project_deadline_ms: None,
                 by: Some(TaskStopActor::Person),
                 next,
+                renews: false,
             },
         )
         .map(|_| true);
@@ -7119,6 +7145,7 @@ fn run_monitor_review_merged_evidence<E: CliEnv>(
             crate::LinkedIssueKind::Issue
         },
         slice: None,
+        design: None,
     };
     let body = crate::session_launch::stamp_github_body(
         &crate::scheduler::merged_evidence_authorization_text(
@@ -7168,6 +7195,7 @@ fn run_monitor_review_verdict<E: CliEnv>(
     evidence_review_token: Option<&str>,
     out: &mut String,
 ) -> i32 {
+    let mut design_checked_pr = None;
     let readiness = (|| -> Result<bool, String> {
         let root = scheduler_project_root(env, None).map_err(|error| error.to_string())?;
         let prefs = crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(&root))
@@ -7204,6 +7232,12 @@ fn run_monitor_review_verdict<E: CliEnv>(
             reviewed_sha,
             evidence_review_token.is_some(),
         )?;
+        design_checked_pr = record
+            .review_criteria
+            .iter()
+            .flatten()
+            .any(|id| id == crate::design_catalog::REVIEW_CRITERION)
+            .then_some(pr_number);
         Ok(true)
     })();
     if matches!(readiness, Ok(false)) {
@@ -7236,6 +7270,9 @@ fn run_monitor_review_verdict<E: CliEnv>(
             out.push_str(&format!(
                 "review verdict published for Issue #{issue_number} at {reviewed_sha}\n"
             ));
+            if let Some(pr_number) = design_checked_pr {
+                write_design_check(env, pr_number, reviewed_sha, verdict_raw, out);
+            }
             0
         }
         Err(error) => {
@@ -7244,6 +7281,28 @@ fn run_monitor_review_verdict<E: CliEnv>(
             ));
             1
         }
+    }
+}
+
+/// design-phase-agent AC-017: keep the design check readable on the pull
+/// request. The published verdict stands without it.
+fn write_design_check<E: CliEnv>(
+    env: &mut E,
+    pr_number: u64,
+    reviewed_sha: &str,
+    verdict_raw: &str,
+    out: &mut String,
+) {
+    let Some(body) =
+        crate::design_catalog::review_comment(verdict_raw, reviewed_sha, env.repo_path())
+    else {
+        return;
+    };
+    let body = crate::session_launch::stamp_github_body(&body, env.github_writer().as_ref());
+    if let Err(error) = env.comment_on_pr(pr_number, &body) {
+        out.push_str(&format!(
+            "the design check was not written on PR #{pr_number}: {error}\n"
+        ));
     }
 }
 
@@ -9810,6 +9869,22 @@ mod tests {
 
     fn s(value: &str) -> String {
         value.to_string()
+    }
+
+    #[test]
+    fn a_design_check_is_written_on_the_pull_request_it_judged() {
+        let tmp = TempDir::new().unwrap();
+        let mut env = crate::cli::TestEnv::new(tmp.path().to_path_buf());
+        let mut out = String::new();
+        let verdict = r#"{"schema":"gwt-autonomous-review/v1","overall":"pass","criteria":[{"id":"design-catalog","verdict":"pass","evidence":"UI-1 holds"}]}"#;
+        write_design_check(&mut env, 99, "abc123", "not a verdict", &mut out);
+        assert!(env.pr_comments.is_empty());
+        write_design_check(&mut env, 99, "abc123", verdict, &mut out);
+        let [(99, body)] = env.pr_comments.as_slice() else {
+            panic!("{:?}", env.pr_comments);
+        };
+        assert!(body.contains("Design check passed") && body.contains("UI-1 holds"));
+        assert_eq!(out, "");
     }
 
     #[cfg(unix)]
@@ -14980,11 +15055,14 @@ mod tests {
             gwt_github::issue_auto_claim::extract_claim_comments(comments)
         };
         assert_eq!(claims(&first)[0].claim_id, claims(&second)[0].claim_id);
-        assert_ne!(claims(&first)[0].expires_at, claims(&second)[0].expires_at);
+        assert_ne!(
+            claims(&first)[0].heartbeat_at,
+            claims(&second)[0].heartbeat_at
+        );
     }
 
-    /// Issue #4819 AC-5: the queue claim carries a 15-minute lease, so an
-    /// expired one is not a refusal. This is the asymmetry that made
+    /// Issue #4819 AC-5: the queue claim carries a lease, so an expired one is
+    /// not a refusal. This is the asymmetry that made
     /// `launch_now` admit an Issue `queue.push` kept declining.
     #[test]
     fn queue_push_admits_an_issue_whose_foreign_claim_lease_ran_out() {
@@ -15018,6 +15096,16 @@ mod tests {
         assert_eq!(code, 0);
         assert_eq!(payload["refused"], serde_json::json!([]));
         assert_eq!(queued_numbers(&repo), vec![4812]);
+        // FR-163: the other queue lets go, so it does not hold the start.
+        let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
+        let live: Vec<_> = gwt_github::issue_auto_claim::extract_claim_comments(
+            &env.client.comments(IssueNumber(4812)),
+        )
+        .into_iter()
+        .filter(|claim| gwt_github::issue_auto_claim::claim_is_queued(claim, &now))
+        .collect();
+        assert_eq!(live.len(), 1);
+        assert_eq!(live[0].owner, crate::process::current_claim_owner());
     }
 
     /// Issue #8531 AC-1/AC-2: a scan of better-ranked candidates replaces
@@ -16940,6 +17028,11 @@ mod tests {
                 "stall_reason": "unknown",
                 "project_root": dunce::canonicalize(&repo).expect("canonical project"),
                 "active_launches_incomplete": true,
+                "delivery_limits": {
+                    "merge_wait_minutes": 60,
+                    "fix_rounds": 5,
+                    "defaults": {"merge_wait_minutes": 60, "fix_rounds": 5},
+                },
                 "queue": [2, 1],
                 "urgent_queue": {
                     "entries": [

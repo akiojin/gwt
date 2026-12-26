@@ -114,15 +114,26 @@ test.describe("Machine settings", () => {
         },
         own_machines: ({ request_id, action, address }) => {
           if (action === "connect") Object.assign(computers, { address, last_success: "2026-12-25T01:20:00Z", waiting: 1,
-            computers: [{ name: "laptop-with-a-long-name.local", changed_at: "2026-12-25T01:10:00Z", requests: 3, work: 1 }],
+            computers: [{ name: "laptop-with-a-long-name.local", changed_at: "2026-12-25T01:10:00Z",
+              requests: [
+                { title: "Move the photos off the old laptop", goal: "Every photo is in one place, and the old laptop can be given away.", status: "in_progress", next: "Check that nothing is missing", change_waiting: false },
+                { title: "Order the desk", goal: "A desk that fits under the window.", status: "waiting", next: "The size of the room", change_waiting: true },
+                { title: "A-name-without-any-space-that-is-far-wider-than-a-phone-and-has-to-break-somewhere", goal: "", status: "completed", change_waiting: false },
+              ],
+              work: [{ issue: 412, title: "Sign-in fails after a restart", state: "working", doing: "Reading the log of the last start" }] }],
             unreadable: [{ machine: "m-2", reason: "The document was made by another version of gwt. Update gwt on both machines." }] });
           if (action === "turn_off") Object.assign(computers, { address: null, computers: [], unreadable: [], waiting: 0, last_success: null });
           return { kind: "own_machines", request_id, ...structuredClone(computers) };
         },
-        team: ({ request_id, action, enabled, stopped }) => {
+        team: ({ request_id, action, enabled, stopped, issue, change }) => {
           if (action === "share_progress") team.share_progress = enabled;
           if (action === "stop_questions") team.questions_stopped = stopped;
-          return { kind: "team", request_id, ...structuredClone(team), ...(action === "status" ? { team: people } : {}) };
+          if (action === "change") {
+            people.hand_overs = change.kind !== "hand_over" ? [] : [...people.hand_overs, { issue, title: "Offered here", from: "sota",
+              from_this_machine: true, to: change.to, to_this_person: false, branch: change.branch ?? null, offered_at: "2026-12-25T01:00:00Z",
+              reserved_until: "2026-12-26T01:00:00Z", declined: false }];
+          }
+          return { kind: "team", request_id, ...structuredClone(team), ...(action === "status" || action === "change" ? { team: structuredClone(people) } : {}) };
         },
         developer_mode: ({ request_id, action, enabled, scope, seconds }) => {
           let document;
@@ -243,6 +254,45 @@ test.describe("Machine settings", () => {
     }
   });
 
+  // Issue #6476: the phone connection, turned off with a phone still allowed,
+  // and while a new phone is being allowed.
+  test("the phone connection fits every width", async ({ page }, info) => {
+    const settings = page.locator(".settings-root"), phone = settings.locator(".phone-connection");
+    const inAMinute = Math.floor(Date.now() / 1000) + 240;
+    const base = {
+      available: true, enabled: true, page: "https://phone.example", pairing: { stage: "none" } as object,
+      devices: [{ device_id: "d1", name: "A phone with a rather long name", project: "p", expires_at: 1893456000, revoked: false }],
+      link: { repository: "octo/gwt-mobile-link", github_problem: null, revocations_left: 0, last_failure: null },
+    };
+    const waiting = { stage: "waiting", request_id: "r1", name: "Pixel", check_code: "012345", expires_at: inAMinute };
+    const states = {
+      off: { ...base, enabled: false, link: { ...base.link, revocations_left: 1 } },
+      waiting: { ...base, pairing: { ...waiting, asking: false, problem: null } },
+      window: { ...base, pairing: { ...waiting, asking: true, problem: null } },
+      problem: { ...base, pairing: { ...waiting, asking: false, problem: "The window closed without an answer." } },
+    };
+    let view: object = states.off;
+    await page.route("**/internal/mobile/panel", route => route.fulfill({ json: view }));
+    for (const [name, state] of Object.entries(states)) {
+      view = state;
+      await page.reload();
+      for (const [width, height] of WIDTHS) {
+        await page.setViewportSize({ width, height });
+        await openSettingsTab(settings, "system");
+        await expect(phone.getByText("Allowed phones (1)")).toBeVisible();
+        if (name === "off") await expect(phone.getByRole("button", { name: "Turn on", exact: true })).toBeVisible();
+        else await expect(phone.getByText("012 345", { exact: true })).toBeVisible();
+        await expect(phone.getByRole("button", { name: "Allow", exact: true })).toHaveCount(["waiting", "problem"].includes(name) ? 1 : 0);
+        expect(await settings.locator(".settings-body").evaluate(node => node.scrollWidth <= node.clientWidth),
+          `${name} does not scroll sideways at ${width}px`).toBe(true);
+        await phone.scrollIntoViewIfNeeded();
+        const shot = info.outputPath(`phone-connection-${name}-${width}.png`);
+        await page.screenshot({ path: shot });
+        await info.attach(`phone-connection-${name}-${width}`, { path: shot, contentType: "image/png" });
+      }
+    }
+  });
+
   // FR-038, AC-028 and AC-029.
   test("the settings of this computer and of the project are two screens", async ({ page }, info) => {
     const settings = page.locator(".settings-root"), scope = settings.locator(".settings-scope");
@@ -304,6 +354,34 @@ test.describe("Machine settings", () => {
     await expect(row.getByRole("button", { name: "Change", exact: true })).toBeFocused();
     await expect(icons).toHaveText(["GS", "X", "GT", "B"]);
     await page.screenshot({ path: info.outputPath("settings-mark-chosen.png") });
+  });
+
+  // issue-monitor-autonomous-mode FR-177.
+  test("how long gwt waits for a merge and how often it corrects are chosen for the project", async ({ page }, info) => {
+    await openSettingsTab(page.locator(".settings-root"), "issues");
+    const status = (merge_wait_minutes: number, fix_rounds: number) => page.evaluate(limits => (window as any).__settingsEmit({
+      kind: "issue_monitor_status", status: { enabled: true, autonomous_mode: false, active_count: 0, max_active_agents: 3,
+        delivery_limits: { ...limits, defaults: { merge_wait_minutes: 60, fix_rounds: 5 } } } }), { merge_wait_minutes, fix_rounds });
+    await status(60, 5);
+    const wait = page.getByRole("combobox", { name: "Wait for a merge", exact: true });
+    const rounds = page.getByRole("spinbutton", { name: "Corrections of one pull request", exact: true });
+    await expect(wait).toHaveValue("60");
+    for (const [width, height] of WIDTHS) {
+      await page.setViewportSize({ width, height });
+      await rounds.scrollIntoViewIfNeeded();
+      expect(await page.locator(".settings-body").evaluate(node => node.scrollWidth <= node.clientWidth), `fits at ${width}px`).toBe(true);
+      const shot = info.outputPath(`settings-delivery-limits-${width}.png`);
+      await page.screenshot({ path: shot });
+      await info.attach(`settings-delivery-limits-${width}`, { path: shot, contentType: "image/png" });
+    }
+    await wait.selectOption("1440");
+    await rounds.fill("2");
+    await rounds.press("Enter");
+    expect((await sent(page, "set_issue_monitor_delivery_limits")).map((message: any) => message.change))
+      .toEqual([{ merge_wait_minutes: 1440 }, { fix_rounds: 2 }]);
+    await status(1440, 2);
+    await expect(wait).toHaveValue("1440");
+    await expect(rounds).toHaveValue("2");
   });
 
   // settings-and-profiles FR-039, FR-040.
@@ -459,6 +537,19 @@ test.describe("Machine settings", () => {
     expect((await sent(page, "team")).map((message: any) => message.action)).toEqual(["status", "stop_questions"]);
   });
 
+  test("work that is stopped here is offered to a person and taken back", async ({ page }) => {
+    await openSettingsTab(page, "team");
+    const panel = page.locator('[data-settings-panel="team"]');
+    await panel.getByLabel("Issue number", { exact: true }).fill("12");
+    await panel.getByLabel("GitHub account", { exact: true }).fill("mio");
+    await panel.getByRole("button", { name: "Offer", exact: true }).click();
+    await expect(panel.getByText(/^You offered this to mio/)).toBeVisible();
+    await expect(panel.getByLabel("Issue number", { exact: true })).toHaveValue("");
+    await panel.getByRole("button", { name: "Take back", exact: true }).click();
+    await expect(panel.getByText(/^You offered this to mio/)).toHaveCount(0);
+    expect((await sent(page, "team")).slice(1).map((message: any) => [message.issue, message.change.kind])).toEqual([[12, "hand_over"], [12, "withdraw"]]);
+  });
+
   test("the person's own computers share through an address that is entered here", async ({ page }, info) => {
     expect(await sent(page, "own_machines")).toEqual([]);
     await openSettingsTab(page, "system");
@@ -469,9 +560,13 @@ test.describe("Machine settings", () => {
     await card.getByLabel("Repository address").fill(address);
     await connect.click();
     await expect(card.getByText(address)).toBeVisible();
+    await expect(card.getByText("Order the desk")).toBeHidden();
+    await card.getByText("Requests and work", { exact: true }).click();
+    await expect(card.getByText("Order the desk")).toBeVisible();
+    await expect(card.getByText("#412 Sign-in fails after a restart")).toBeVisible();
     for (const [width, height] of WIDTHS) {
       await page.setViewportSize({ width, height });
-      await card.getByText("A computer that cannot be read").scrollIntoViewIfNeeded();
+      await card.getByText("Requests and work", { exact: true }).scrollIntoViewIfNeeded();
       expect(await page.locator(".settings-body").evaluate(node => node.scrollWidth <= node.clientWidth),
         `the address does not push the card wider at ${width}px`).toBe(true);
       const shot = info.outputPath(`settings-own-computers-${width}.png`);

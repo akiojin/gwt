@@ -48,6 +48,8 @@ const MIN_GAP_SECONDS: i64 = 10;
 /// Causes that only a person can fix are looked at again this seldom.
 const BLOCKED_SECONDS: i64 = 15 * 60;
 const ROUND_SECONDS: u64 = 60;
+/// GitHub's word for a repository everybody on the internet can read.
+const PUBLIC: &str = "PUBLIC";
 
 /// Why posts are not reaching GitHub. The screen turns the code into the
 /// sentence and the way to fix it (AC-003).
@@ -73,6 +75,9 @@ pub enum Reason {
     RemoteError,
     /// This machine could not store the Board.
     LocalError,
+    /// The repository was not public when posts were last sent, and is now.
+    /// Nothing moves until the person agrees (FR-036).
+    BecamePublic,
 }
 
 impl Reason {
@@ -87,6 +92,7 @@ impl Reason {
             Self::NoRepository => "no_repository",
             Self::RemoteError => "remote_error",
             Self::LocalError => "local_error",
+            Self::BecamePublic => "became_public",
         }
     }
 
@@ -166,9 +172,18 @@ impl From<std::io::Error> for Failure {
 pub struct WaitingPost {
     pub entry_id: String,
     pub state: OutboxState,
-    /// `too_long`, or the [`Reason`] of the last refusal.
+    /// `too_long`, `other_repository`, or the [`Reason`] of the last refusal.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+/// [`WaitingPost::error`] of a post written for another repository.
+const OTHER_REPOSITORY: &str = "other_repository";
+
+impl WaitingPost {
+    fn is_elsewhere(&self) -> bool {
+        self.error.as_deref() == Some(OTHER_REPOSITORY)
+    }
 }
 
 /// What a Board screen shows about its GitHub side.
@@ -210,6 +225,9 @@ pub struct BoardSharingSettings {
     /// Posts that are on their way, and those GitHub refused for good.
     pub unsent: usize,
     pub refused: usize,
+    /// Posts written for another repository than today's. They stay here.
+    #[serde(default)]
+    pub elsewhere: usize,
 }
 
 /// Result of `board.sync`.
@@ -231,6 +249,13 @@ struct Target {
     owner: String,
     repo: String,
     category: String,
+}
+
+impl Target {
+    /// GitHub reads owner and name without regard to case.
+    fn repository(&self) -> String {
+        format!("{}/{}", self.owner, self.repo).to_ascii_lowercase()
+    }
 }
 
 /// `None` while the switch is off.
@@ -262,19 +287,26 @@ fn base_dir(root: &Path) -> PathBuf {
     coordination::coordination_dir(root).join("discussions")
 }
 
+fn outbox_for(root: &Path, target: &Target) -> Outbox {
+    Outbox::at(outbox::directory(root)).bound_for(target.repository())
+}
+
 fn store_for(root: &Path, target: &Target) -> Store {
-    // Positions and comment ids mean nothing in another repository.
-    let name = format!("{}__{}", target.owner, target.repo).to_ascii_lowercase();
-    Store::at(base_dir(root).join(name))
+    Store::at(store_dir(root, target))
+}
+
+/// Positions and comment ids mean nothing in another repository.
+fn store_dir(root: &Path, target: &Target) -> PathBuf {
+    base_dir(root).join(target.repository().replace('/', "__"))
 }
 
 /// Copy a post this machine just wrote to the outbox. A failure is reported
 /// and never reaches the author: the local post already succeeded.
 pub(crate) fn post_committed(root: &Path, entry: &BoardEntry) {
-    if !matches!(target(root), Some(Ok(_))) {
+    let Some(Ok(target)) = target(root) else {
         return;
-    }
-    if let Err(error) = Outbox::at(outbox::directory(root)).file_post(entry) {
+    };
+    if let Err(error) = outbox_for(root, &target).file_post(entry) {
         tracing::warn!(%error, entry_id = %entry.id, "cannot queue a Board post for GitHub");
     }
 }
@@ -301,7 +333,7 @@ pub fn settings_view(root: &Path) -> BoardSharingSettings {
         sharing
             .waiting
             .iter()
-            .filter(|post| states.contains(&post.state))
+            .filter(|post| !post.is_elsewhere() && states.contains(&post.state))
             .count()
     };
     let problem = sharing.problem.as_ref().filter(|_| settings.enabled);
@@ -310,6 +342,11 @@ pub fn settings_view(root: &Path) -> BoardSharingSettings {
         category: settings.category,
         unsent: count(&[OutboxState::Queued, OutboxState::Unconfirmed]),
         refused: count(&[OutboxState::Failed]),
+        elsewhere: sharing
+            .waiting
+            .iter()
+            .filter(|post| post.is_elsewhere())
+            .count(),
         problem: problem.map(|failure| failure.reason),
         detail: problem.and_then(|failure| failure.detail.clone()),
         retry_at: sharing.retry_at.filter(|_| settings.enabled),
@@ -321,6 +358,7 @@ pub fn settings_view(root: &Path) -> BoardSharingSettings {
 }
 
 fn sharing_of(root: &Path, target: &Result<Target, Reason>) -> BoardSharing {
+    let current = target.as_ref().ok().map(Target::repository);
     let mut sharing = BoardSharing {
         repository: None,
         url: None,
@@ -329,12 +367,16 @@ fn sharing_of(root: &Path, target: &Result<Target, Reason>) -> BoardSharing {
         retry_at: None,
         last_checked: None,
         waiting: Outbox::at(outbox::directory(root))
-            .load()
+            .load_all()
             .into_iter()
             .map(|item| WaitingPost {
                 entry_id: item.entry.id,
                 state: item.state,
-                error: item.error,
+                error: if item.repository == current {
+                    item.error
+                } else {
+                    Some(OTHER_REPOSITORY.to_string())
+                },
             })
             .collect(),
     };
@@ -453,7 +495,7 @@ fn sync_with<R: Remote>(
     connect: impl FnOnce() -> Result<R, Failure>,
 ) -> SyncReport {
     let store = store_for(root, target);
-    let outbox = Outbox::at(outbox::directory(root));
+    let outbox = outbox_for(root, target);
     let report = |status, round: Round, changed| SyncReport {
         status,
         received: round.received,
@@ -499,6 +541,7 @@ fn sync_with<R: Remote>(
             outbox: &outbox,
             remote: &remote,
             category: &target.category,
+            was_private_elsewhere: &|| shared_privately_elsewhere(root, target),
             issue_title: &|number| {
                 crate::project_runtime::installation::issue_title_from_cache(root, number)
             },
@@ -537,6 +580,60 @@ fn sync_with<R: Remote>(
             != state.failure.as_ref().map(|failure| failure.reason)
         || before.1 != state.visibility;
     report(status, round, changed)
+}
+
+/// The person agreed that the posts of this project go to a repository that
+/// became public (FR-036). `repository` is the one the screen named; a project
+/// that points somewhere else by now is asked again.
+pub fn allow_public(root: &Path, repository: &str) -> Result<(), String> {
+    let target = match target(root) {
+        Some(Ok(target)) => target,
+        _ => return Err("Sharing is off, or the project has no GitHub repository.".into()),
+    };
+    if !target.repository().eq_ignore_ascii_case(repository) {
+        return Err(
+            "The project points to another repository now. Check it and choose again.".into(),
+        );
+    }
+    // A round saves its state when it ends, so it must not be under way.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let _turn = loop {
+        match Turn::take(root) {
+            Ok(Some(turn)) => break turn,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            Ok(None) => return Err("gwt is asking GitHub right now. Try again in a moment.".into()),
+            Err(error) => return Err(format!("This was not saved: {error}")),
+        }
+    };
+    let store = store_for(root, &target);
+    let mut state = store.state();
+    state.became_public = false;
+    if state
+        .failure
+        .as_ref()
+        .is_some_and(|failure| failure.reason == Reason::BecamePublic)
+    {
+        state.failure = None;
+        state.next_attempt = None;
+    }
+    store
+        .save_state(&state)
+        .map_err(|error| format!("This was not saved: {error}"))
+}
+
+/// Whether this project's posts went to another repository that was not public.
+fn shared_privately_elsewhere(root: &Path, target: &Target) -> bool {
+    let current = store_dir(root, target);
+    std::fs::read_dir(base_dir(root)).is_ok_and(|entries| {
+        entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_dir() && *path != current)
+            .filter_map(|path| Store::at(path).state().visibility)
+            .any(|visibility| visibility != PUBLIC)
+    })
 }
 
 /// Start a round in a separate short-lived process when one is due. Cheap

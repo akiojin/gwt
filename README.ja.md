@@ -206,7 +206,7 @@ Ultrafast は、Codex のモデル一覧がお使いのアカウントと選択�
   - `GOOGLE_API_KEY` または `GEMINI_API_KEY`
   - `XAI_API_KEY`
 - shared project index runtime の bootstrap / repair が必要な場合は
-  Python 3.10〜3.14 が使えること
+  Python 3.10〜3.14 が使えること（無い時は、検索が入れ方を案内します）
 
 Linux デスクトップ版のビルドには WebKitGTK 系の依存が必要です。CI と同じ依存は
 [docs/docker-usage.md](docs/docker-usage.md) を参照してください。
@@ -298,6 +298,8 @@ area、Linux は StatusNotifierItem 対応 DE のシステムトレイ) にア�
 
 - **Open in browser**: 既定ブラウザで埋込サーバー (`http://127.0.0.1:<port>/`)
   を開きます。同じ URL は他のブラウザでも開けます。
+- **Needs you**: 開いているすべてのプロジェクトの、答え待ちの判断を開きます。件数は、
+  このメニューとトレイアイコン（macOS ではアイコンの右）に出ます。
 - **Copy URL**: 起動中の tray プロセスの URL を OS clipboard にコピーします。
 - **Projects**: 開いているプロジェクト、Recent の順に表示し、選んだプロジェクトの
   URL を開きます。実行中・エラー件数を表示し、開いているプロジェクトに
@@ -2093,9 +2095,18 @@ Bundled workflow skills は active worktree の `.claude/skills`、
 - `gwt-execute` — `#N` または承認済み task からの TDD-oriented implementation
 - `gwt-manage-pr` — PR create/check/fix lifecycle
 - `gwt-arch-review` — architecture review と改善 routing
+- `gwt-techniques` — プロジェクトの設計の決まりに沿って、設計の技法（状態モデル、
+  依存の注入、状態機械など）を選んで使う
 - `gwt-search` — unified semantic search
 - `gwt-agent` — running agent pane の確認と操作
 - `gwt-feedback` — 任意のプロジェクトから gwt の問題を報告する
+
+プロジェクトの設計の決まりは、`docs/design-catalog.md` に書けます。決まり 1 つに、
+`### DC-1: One state model per screen` のような番号付きの見出しを 1 つ付けます。
+統合ブランチに入ると、gwt は始める実装のすべてに、決まりと Issue の設計判断を渡します。
+独立レビューは、理由を書かずに決まりを破った PR を通しません。結果は PR に書き込みます。
+最初の 1 つは PM に頼むか、`design.catalog.starter` から作れます。ファイルが無い
+プロジェクトは、今までどおりに動きます。
 
 Project Settings の **Autonomous ON** では、`feedback.create` は即座に返り、
 hidden worker が安全な構造化報告を `akiojin/gwt` へ送信します。同意・preview・

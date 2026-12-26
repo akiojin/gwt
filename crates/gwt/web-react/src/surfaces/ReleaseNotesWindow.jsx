@@ -26,7 +26,9 @@ const COPY = {
     scheduled: version => `${version} is about to be installed`,
     applying: version => (version ? `Updating to ${version}…` : "Updating…"),
     error: "Update failed",
+    osRestart: version => `${version} is installed`,
   },
+  osRestart: version => `Restart Windows to start using ${version}. gwt does not restart Windows by itself.`,
   nextStart: "Updates when gwt next opens",
   checked: time => `Last checked: ${time}`,
   auto: "Update automatically",
@@ -107,6 +109,7 @@ function Icon({ name }) {
 function statusOf(overview) {
   const { phase, version, check, checking, noAsset, checkedAt } = overview;
   if (checking) return { icon: "refresh", text: COPY.phase.checking };
+  if (overview.awaitingOsRestart) return { icon: "clock", tone: "accent", text: COPY.phase.osRestart(overview.awaitingOsRestart) };
   if (phase === "error") return { icon: "alert", tone: "error", text: COPY.phase.error };
   if (phase !== "idle" && typeof COPY.phase[phase] === "function") {
     return { icon: phase === "draining" || phase === "scheduled" ? "clock" : "up", tone: "accent", text: COPY.phase[phase](version) };
@@ -119,7 +122,8 @@ function statusOf(overview) {
 
 function Actions({ overview, nextStart, actions }) {
   const { phase, version, checking } = overview;
-  if (phase === "scheduled") return null;
+  // Nothing else can be installed before Windows restarts.
+  if (phase === "scheduled" || overview.awaitingOsRestart) return null;
   if (phase === "idle" || !version) {
     return (
       <button type="button" className="gwt-updates__button" data-updates-check disabled={checking} onClick={actions.check}>
@@ -169,7 +173,8 @@ function WaitingFor({ rows, open }) {
 }
 
 function Notices({ overview, actions }) {
-  const { phase, check, error, failure, noAsset, readyReason, waitingFor = [], remainingSeconds, cancelling, checking } = overview;
+  const { phase, check, error, failure, noAsset, readyReason, waitingFor = [], remainingSeconds, cancelling, checking, awaitingOsRestart } = overview;
+  if (awaitingOsRestart) return <Notice icon="refresh"><span data-updates-os-restart>{COPY.osRestart(awaitingOsRestart)}</span></Notice>;
   return (
     <>
       {phase === "scheduled" ? (
@@ -271,14 +276,14 @@ function DowngradeConfirm({ version, stopsAutomatic, cancel, apply }) {
   );
 }
 
-function ReleaseAction({ version, currentVersion, apply, confirm }) {
+function ReleaseAction({ version, currentVersion, blocked, apply, confirm }) {
   if (!currentVersion) return null;
   const comparison = compareVersions(version, currentVersion);
   const disabled = comparison === null || comparison === 0;
   const action = comparison === -1 ? "Downgrade" : "Update";
   return (
     <button type="button" className={`release-notes-update-action is-${disabled ? "current" : action.toLowerCase()}`}
-      disabled={disabled} onClick={() => (comparison === -1 ? confirm(version) : apply(version))}>
+      disabled={disabled || blocked} onClick={() => (comparison === -1 ? confirm(version) : apply(version))}>
       {comparison === 0 ? "Current version" : disabled ? "Unavailable" : `${action} to v${version}`}
     </button>
   );
@@ -290,7 +295,7 @@ function countsOf(entry) {
     .map(section => `${section.heading || "Changes"} ${section.items.length}`).join(" · ");
 }
 
-const Release = memo(function Release({ entry, open, focus, currentVersion, toggle, apply, confirm }) {
+const Release = memo(function Release({ entry, open, focus, currentVersion, blocked, toggle, apply, confirm }) {
   const row = useRef(null);
   const comparison = compareVersions(entry.version, currentVersion);
   const detailId = `release-${entry.version}`;
@@ -315,7 +320,7 @@ const Release = memo(function Release({ entry, open, focus, currentVersion, togg
                 : section.items?.length ? <ul>{section.items.map((item, i) => <li key={i}>{item}</li>)}</ul> : null}
             </section>
           ))}
-          <ReleaseAction version={entry.version} currentVersion={currentVersion} apply={apply} confirm={confirm} />
+          <ReleaseAction version={entry.version} currentVersion={currentVersion} blocked={blocked} apply={apply} confirm={confirm} />
         </div>
       ) : null}
     </li>
@@ -358,7 +363,7 @@ function History({ rows, currentVersion, busy, apply, confirm }) {
 }
 
 // Releases do not change while the countdown ticks, so they are not redrawn.
-const Changes = memo(function Changes({ notes, currentVersion, toggle, apply, confirm }) {
+const Changes = memo(function Changes({ notes, currentVersion, blocked, toggle, apply, confirm }) {
   return (
     <section className="gwt-updates__changes" aria-labelledby="gwt-updates-changes">
       <h2 id="gwt-updates-changes">{COPY.changes}</h2>
@@ -374,7 +379,7 @@ const Changes = memo(function Changes({ notes, currentVersion, toggle, apply, co
           {notes.entries.map(entry => (
             <Release key={entry.version} entry={entry} open={notes.open.includes(entry.version)}
               focus={notes.focus?.version === entry.version ? notes.focus.serial : null}
-              currentVersion={currentVersion} toggle={toggle} apply={apply} confirm={confirm} />
+              currentVersion={currentVersion} blocked={blocked} toggle={toggle} apply={apply} confirm={confirm} />
           ))}
         </ul>
       ) : null}
@@ -395,8 +400,8 @@ export function ReleaseNotesWindow({ notes, overview, currentVersion, checkedAt,
           <p className="gwt-updates__meta">{COPY.lead}</p>
         </header>
         <VersionCard overview={overview} currentVersion={currentVersion} checkedAt={checkedAt} actions={actions} />
-        <History rows={history} currentVersion={currentVersion} busy={overview.phase === "applying"} apply={actions.apply} confirm={setDowngrade} />
-        <Changes notes={notes} currentVersion={currentVersion} toggle={actions.toggle} apply={actions.apply} confirm={setDowngrade} />
+        <History rows={history} currentVersion={currentVersion} busy={overview.phase === "applying" || Boolean(overview.awaitingOsRestart)} apply={actions.apply} confirm={setDowngrade} />
+        <Changes notes={notes} currentVersion={currentVersion} blocked={Boolean(overview.awaitingOsRestart)} toggle={actions.toggle} apply={actions.apply} confirm={setDowngrade} />
       </div>
       {downgrade ? createPortal(
         <DowngradeConfirm version={downgrade} stopsAutomatic={overview.autoUpdate === true} cancel={() => setDowngrade(null)}

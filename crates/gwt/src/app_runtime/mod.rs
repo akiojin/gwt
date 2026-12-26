@@ -1283,6 +1283,7 @@ fn fill_scheduler_launch_profiles(project_root: &Path) -> std::io::Result<bool> 
     .map(|(_, ready)| ready)
 }
 mod pm_overview;
+mod project_containers;
 mod project_memory;
 mod project_notifications;
 mod project_route;
@@ -1305,6 +1306,7 @@ pub(crate) mod terminal_convergence;
 mod title_sync;
 mod today;
 mod ui_trace;
+pub(crate) mod waiting_decisions;
 mod window;
 mod wizard;
 pub(crate) use startup::StartupAutoResumeAdmissionPrepared;
@@ -1885,8 +1887,11 @@ pub(crate) enum SchedulerLaneControl {
         changed_at: String,
         control_id: String,
     },
+    DeliveryLimits(gwt::scheduler::DeliveryLimitsChange),
     QueuePush {
         issue_numbers: Vec<u64>,
+        /// Take them from the queue of another machine.
+        force: bool,
         now: String,
     },
     QueueRemove {
@@ -1904,16 +1909,45 @@ impl SchedulerLaneControl {
     fn operation(&self) -> &'static str {
         match self {
             Self::MaxActive { .. } => "max-active",
+            Self::DeliveryLimits(_) => "delivery-limits",
             Self::QueuePush { .. } => "queue-push",
             Self::QueueRemove { .. } => "queue-remove",
             Self::QueueMove { .. } => "queue-move",
         }
     }
 
+    /// The control without the Issues another machine has, and those Issues.
+    /// `None` when nothing is left to do. It can ask GitHub.
+    fn without_held_elsewhere(
+        &self,
+        project_root: &Path,
+    ) -> (
+        Option<Self>,
+        Vec<gwt::scheduler::queue_places::QueuedElsewhere>,
+    ) {
+        let mut control = self.clone();
+        let Self::QueuePush {
+            issue_numbers,
+            force,
+            ..
+        } = &mut control
+        else {
+            return (Some(control), Vec::new());
+        };
+        let held =
+            gwt::scheduler::queue_places::held_before_push(project_root, issue_numbers, *force);
+        if held.is_empty() {
+            return (Some(control), held);
+        }
+        issue_numbers.retain(|number| held.iter().all(|other| other.issue_number != *number));
+        let left = !issue_numbers.is_empty();
+        (left.then_some(control), held)
+    }
+
     /// The reply a queue operation owes its origin client.
     fn queue_result(&self) -> Option<(&'static str, Vec<u64>)> {
         match self {
-            Self::MaxActive { .. } => None,
+            Self::MaxActive { .. } | Self::DeliveryLimits(_) => None,
             Self::QueuePush { issue_numbers, .. } => Some(("push", issue_numbers.clone())),
             Self::QueueRemove { issue_numbers, .. } => Some(("remove", issue_numbers.clone())),
             Self::QueueMove { issue_number, .. } => Some(("move", vec![*issue_number])),
@@ -1939,6 +1973,8 @@ pub(crate) struct SchedulerControlLane {
 pub(crate) struct PreparedSchedulerLaneControl {
     context: ProjectContext,
     ticket: Arc<()>,
+    /// Issues a push left out, because another machine has them.
+    pub(crate) held: Vec<gwt::scheduler::queue_places::QueuedElsewhere>,
     pub(crate) result: Result<
         Option<Box<gwt::SchedulerState>>,
         gwt::runtime_daemon_events::SchedulerControlPublishError,
@@ -2484,6 +2520,8 @@ pub struct AppRuntime {
     pub(crate) inflight_launches: HashMap<String, (String, std::time::Instant)>,
     /// How far each queued launch has come, kept until its agent runs.
     pub(crate) window_launches: HashMap<String, gwt::launch_stage::WindowLaunchView>,
+    /// Agents gwt did not bring back, by Session, until they are started again.
+    pub(crate) not_resumed: HashMap<String, gwt::session_history::SessionNotResumedView>,
     /// Initial launch threads owned by the current window generation. A normal
     /// return leaves `None` until its queued completion reaches the GUI.
     pub(crate) initial_launch_workers: HashMap<String, Option<std::thread::JoinHandle<()>>>,
@@ -2564,6 +2602,7 @@ pub struct AppRuntime {
     /// Decision answers handed to a pane owner and not acknowledged yet.
     pub(crate) decision_answers_in_flight: HashMap<u64, pm_chat::DecisionAnswerInFlight>,
     pub(crate) decision_answer_sequence: u64,
+    pub(crate) waiting_decisions: waiting_decisions::WaitingDecisionsState,
     /// The overall PM and what waits for any PM (#8152).
     pub(crate) overall_pm: overall_pm::OverallPmRuntime,
     /// Issue #3927 (SPEC #3340 FR-045): grace candidates for runtime-owned
@@ -5666,6 +5705,7 @@ impl AppRuntime {
             pending_workspace_resume_contexts: HashMap::new(),
             inflight_launches: HashMap::new(),
             window_launches: HashMap::new(),
+            not_resumed: HashMap::new(),
             initial_launch_workers: HashMap::new(),
             project_open_started: None,
             pending_startup_pm_tabs: Vec::new(),
@@ -5710,6 +5750,7 @@ impl AppRuntime {
             pool_account_logins: HashMap::new(),
             decision_answers_sent: HashSet::new(),
             decision_answers_in_flight: HashMap::new(),
+            waiting_decisions: Default::default(),
             overall_pm: Default::default(),
             decision_answer_sequence: 0,
             scheduler_review_dispatch_windows: HashSet::new(),
@@ -8464,17 +8505,21 @@ impl AppRuntime {
         let worker_ticket = ticket.clone();
         let fallback_timeout = self.scheduler_fallback_commit_timeout;
         let spawn = self.blocking_tasks.try_spawn(move || {
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                Self::commit_scheduler_lane_control(
-                    &worker_context.project_root,
-                    &request.control,
-                    fallback_timeout,
-                )
+            let (held, result) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let root = &worker_context.project_root;
+                let (control, held) = request.control.without_held_elsewhere(root);
+                let result = control.map_or(Ok(None), |control| {
+                    Self::commit_scheduler_lane_control(root, &control, fallback_timeout)
+                });
+                (held, result)
             }))
             .unwrap_or_else(|_| {
-                Err(
-                    gwt::runtime_daemon_events::SchedulerControlPublishError::OutcomeUnknown(
-                        "Issues control worker panicked".to_string(),
+                (
+                    Vec::new(),
+                    Err(
+                        gwt::runtime_daemon_events::SchedulerControlPublishError::OutcomeUnknown(
+                            "Issues control worker panicked".to_string(),
+                        ),
                     ),
                 )
             });
@@ -8482,6 +8527,7 @@ impl AppRuntime {
                 PreparedSchedulerLaneControl {
                     context: worker_context,
                     ticket: worker_ticket,
+                    held,
                     result,
                 },
             )));
@@ -8492,6 +8538,7 @@ impl AppRuntime {
                 .scheduler_lane_control_prepared_events(PreparedSchedulerLaneControl {
                 context,
                 ticket,
+                held: Vec::new(),
                 result: Err(
                     gwt::runtime_daemon_events::SchedulerControlPublishError::TransportUnavailable(
                         error,
@@ -8525,7 +8572,11 @@ impl AppRuntime {
                 }),
                 &gwt::daemon_publisher::SCHEDULER_CONTROL_BUDGET,
             ),
-            // Queue operations wait for the commit itself, as the CLI does.
+            // These wait for the commit itself, as the CLI does.
+            Control::DeliveryLimits(change) => (
+                serde_json::json!({ "delivery_limits": change }),
+                &gwt::daemon_publisher::DURABLE_SCHEDULER_CONTROL_BUDGET,
+            ),
             Control::QueuePush { issue_numbers, .. } => (
                 serde_json::json!({ "terminal_queue_push": { "issue_numbers": issue_numbers } }),
                 &gwt::daemon_publisher::DURABLE_SCHEDULER_CONTROL_BUDGET,
@@ -8583,13 +8634,23 @@ impl AppRuntime {
                 .map_err(|error| gwt::runtime_daemon_events::SchedulerControlPublishError::OutcomeUnknown(
                     format!("Max active save outcome is uncertain: {error}; reread the current machine setting before retrying")))
             }
-            Control::QueuePush { issue_numbers, now } => {
+            Control::DeliveryLimits(change) => {
                 Self::commit_local_scheduler_control_with_timeout(
                     project_root,
                     fallback_timeout,
-                    |monitor| monitor.terminal_queue_push(issue_numbers, "operator", now),
+                    |monitor| {
+                        // Checked before the control was queued.
+                        let _ = monitor.set_delivery_limits(*change);
+                    },
                 )
             }
+            Control::QueuePush {
+                issue_numbers, now, ..
+            } => Self::commit_local_scheduler_control_with_timeout(
+                project_root,
+                fallback_timeout,
+                |monitor| monitor.terminal_queue_push(issue_numbers, "operator", now),
+            ),
             Control::QueueRemove { issue_numbers, now } => {
                 Self::commit_local_scheduler_control_with_timeout(
                     project_root,
@@ -8619,6 +8680,7 @@ impl AppRuntime {
         let PreparedSchedulerLaneControl {
             context,
             ticket,
+            held,
             result,
         } = prepared;
         let Some(lane) = self.scheduler_control_lanes.get_mut(&context.project_key) else {
@@ -8654,15 +8716,33 @@ impl AppRuntime {
                     None,
                 ),
             };
-            if let Some((operation, issue_numbers)) = request.control.queue_result() {
-                events.push(OutboundEvent::reply(
-                    request.client_id.clone(),
-                    BackendEvent::SchedulerQueueResult {
-                        operation: operation.to_string(),
-                        issue_numbers,
-                        error: queue_error,
-                    },
-                ));
+            if let Some((operation, mut issue_numbers)) = request.control.queue_result() {
+                issue_numbers
+                    .retain(|number| held.iter().all(|other| other.issue_number != *number));
+                let result = |issue_numbers, error, held| {
+                    OutboundEvent::reply(
+                        request.client_id.clone(),
+                        BackendEvent::SchedulerQueueResult {
+                            operation: operation.to_string(),
+                            issue_numbers,
+                            error,
+                            held,
+                        },
+                    )
+                };
+                // The Issues left out come last, as a refusal of their own: the
+                // screen keeps the newest reply.
+                if !issue_numbers.is_empty() || held.is_empty() {
+                    events.push(result(issue_numbers, queue_error, Vec::new()));
+                }
+                if !held.is_empty() {
+                    let who: Vec<_> = held.iter().map(|other| other.sentence()).collect();
+                    events.push(result(
+                        held.iter().map(|other| other.issue_number).collect(),
+                        Some(format!("not added. {}", who.join(" "))),
+                        held,
+                    ));
+                }
             }
         }
         if drained {
@@ -12811,7 +12891,7 @@ impl AppRuntime {
             FrontendEvent::RebuildIndexCell { project_root, .. }
             | FrontendEvent::RefreshIndexStatus { project_root }
             | FrontendEvent::GetProjectBoardConfig { project_root }
-            | FrontendEvent::RetryBoardSharing { project_root }
+            | FrontendEvent::RetryBoardSharing { project_root, .. }
             | FrontendEvent::UpdateProjectBoardConfig { project_root, .. } => {
                 same_worktree_path(Path::new(project_root), &context.project_root)
             }
@@ -12917,6 +12997,7 @@ impl AppRuntime {
                 | FrontendEvent::SchedulerProfilesSet { .. }
                 | FrontendEvent::GetSchedulerProfiles
                 | FrontendEvent::SetSchedulerMaxActiveAgents { .. }
+                | FrontendEvent::SetSchedulerDeliveryLimits { .. }
                 | FrontendEvent::ReorderSchedulerIssues { .. }
                 | FrontendEvent::SchedulerQueuePush { .. }
                 | FrontendEvent::SchedulerQueueRemove { .. }
@@ -13728,8 +13809,8 @@ impl AppRuntime {
                     discussion,
                 },
             ),
-            FrontendEvent::RetryBoardSharing { .. } => {
-                self.retry_board_sharing_events(client_id, context)
+            FrontendEvent::RetryBoardSharing { allow_public, .. } => {
+                self.retry_board_sharing_events(client_id, context, allow_public)
             }
             FrontendEvent::OpenBoardOriginAgent {
                 id,
@@ -14032,6 +14113,27 @@ impl AppRuntime {
                 usage_threshold_percent,
                 request_id,
             ),
+            FrontendEvent::SetSchedulerDeliveryLimits { change } => match change.check() {
+                Ok(()) => self.enqueue_scheduler_lane_control(
+                    context,
+                    client_id,
+                    SchedulerLaneControl::DeliveryLimits(change),
+                ),
+                Err(message) => self
+                    .scheduler_project_notification(
+                        Some(&context.project_root),
+                        BackendEvent::SchedulerToast {
+                            host_notice: false,
+                            notification_transition: None,
+                            notification_transition_id: None,
+                            level: "error".to_string(),
+                            message,
+                            issue_number: None,
+                        },
+                    )
+                    .into_iter()
+                    .collect(),
+            },
             FrontendEvent::SetSchedulerMaxActiveAgents { max_active_agents } => self
                 .enqueue_scheduler_lane_control(
                     context,
@@ -14058,15 +14160,18 @@ impl AppRuntime {
                     },
                 )
             }
-            FrontendEvent::SchedulerQueuePush { issue_numbers } => self
-                .enqueue_scheduler_lane_control(
-                    context,
-                    client_id,
-                    SchedulerLaneControl::QueuePush {
-                        issue_numbers,
-                        now: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
-                    },
-                ),
+            FrontendEvent::SchedulerQueuePush {
+                issue_numbers,
+                force,
+            } => self.enqueue_scheduler_lane_control(
+                context,
+                client_id,
+                SchedulerLaneControl::QueuePush {
+                    issue_numbers,
+                    force,
+                    now: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+                },
+            ),
             FrontendEvent::SchedulerQueueRemove { issue_numbers } => self
                 .enqueue_scheduler_lane_control(
                     context,
@@ -14278,6 +14383,12 @@ impl AppRuntime {
                 request_id,
                 request,
             } => self.own_machines_events(client_id, context, request_id, request),
+            FrontendEvent::LoadContainers { request_id } => {
+                self.container_events(client_id, context, request_id, None)
+            }
+            FrontendEvent::ChangeContainer { request_id, change } => {
+                self.container_events(client_id, context, request_id, Some(change))
+            }
             FrontendEvent::LoadSpecs { request_id, spec } => {
                 self.project_spec_events(client_id, context, request_id, spec)
             }
@@ -14485,6 +14596,7 @@ impl AppRuntime {
             gwt_core::update::effective_current_version_for(env!("CARGO_PKG_VERSION"), current_exe);
         let Some(manifest) = gwt_core::update::load_pending_update_manifest().filter(|manifest| {
             gwt_core::update::pending_version_is_newer(&manifest.version, &current_version)
+                && gwt_core::update::update_awaiting_os_restart().is_none()
                 && !matches!(&self.pending_update,
                     Some(gwt_core::update::UpdateState::Available { latest, .. })
                         if gwt_core::update::pending_version_is_newer(latest, &manifest.version))
@@ -14881,7 +14993,7 @@ impl AppRuntime {
                 })
             })
             .collect();
-        TraySnapshot::new(open, recent)
+        TraySnapshot::new(open, recent, self.waiting_decisions.now)
     }
 
     /// A reopened project has a new ProjectContext generation even when its key is unchanged.
@@ -15468,7 +15580,30 @@ impl AppRuntime {
                 .collect(),
             work_items: Vec::new(),
             launches: self.window_launch_views(tab),
+            not_resumed: self.not_resumed_views(tab),
         }
+    }
+
+    /// Agents of this tab that did not come back. A window that runs again, or
+    /// that a new start already claimed, has left this list.
+    fn not_resumed_views(
+        &self,
+        tab: &ProjectTabRuntime,
+    ) -> Vec<gwt::session_history::SessionNotResumedView> {
+        if self.not_resumed.is_empty() {
+            return Vec::new();
+        }
+        tab.workspace
+            .persisted()
+            .windows
+            .iter()
+            .filter(|window| {
+                !self
+                    .runtimes
+                    .contains_key(&combined_window_id(&tab.id, &window.id))
+            })
+            .filter_map(|window| self.not_resumed.get(window.session_id.as_deref()?).cloned())
+            .collect()
     }
 
     /// Launches of this tab that have no running agent, with the reason when
@@ -18334,7 +18469,9 @@ impl AppRuntime {
                             "session restore launch failed"
                         );
                     }
-                    self.record_restore_window_outcome(&window_id, Err(refusal_reason));
+                    notification.extend(
+                        self.record_restore_window_outcome(&window_id, Err(refusal_reason)),
+                    );
                     self.restore_launch_windows.remove(&window_id);
                     // A policy refusal is not a failed process launch. Retain its
                     // diagnostic window without manufacturing an Error transition.

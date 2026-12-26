@@ -211,3 +211,22 @@ test("the history is read at every width, and going back asks first", async ({ p
   expect(kinds("apply_update_to_version")).toMatchObject([{ version: "9.60.0" }]);
   expect(errors).toEqual([]);
 });
+
+// SPEC installer-and-update FR-108 (AC-123).
+test("an installed update that waits for Windows says what to do", async ({ page }, info) => {
+  const theme = info.project.name.includes("light") ? "light" : "dark";
+  const { errors, host, screen } = await openProject(page, theme);
+  host.status = { ...host.status, awaiting_os_restart: "9.62.0" };
+  host.send({ kind: "update_settings", project_root: "/fixture", status: host.status });
+  await expect(screen.locator("[data-updates-status]")).toHaveText("9.62.0 is installed");
+  await expect(screen.locator("[data-updates-os-restart]")).toContainText("Restart Windows to start using 9.62.0.");
+  await expect(screen.locator("[data-updates-apply]")).toHaveCount(0);
+  for (const [width, height] of [[1440, 1000], [390, 844]]) {
+    await page.setViewportSize({ width, height });
+    expect(await screen.evaluate(node => node.scrollWidth - node.clientWidth), `nothing scrolls sideways at ${width}px`).toBeLessThanOrEqual(0);
+    const path = info.outputPath(`gwt-updates-os-restart-${width}.png`);
+    await page.screenshot({ path });
+    await info.attach(`gwt-updates-os-restart-${width}`, { path, contentType: "image/png" });
+  }
+  expect(errors).toEqual([]);
+});

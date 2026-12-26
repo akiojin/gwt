@@ -1,5 +1,6 @@
 import { isContainedPlacement } from "./agent-kanban-surface.js";
 import { AUTOMATIC_REPORTS_NOTE } from "./control-explanations.js";
+import { freeResetHint } from "./chat-notices.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, createIslandContainer, focusElement, mountIsland, placeIslandContainer, projectAutonomyState } from "./react/islands.js";
 import { createFinishedWork, finishedView, resultsView } from "./finished-work.js";
@@ -242,8 +243,8 @@ function issueWaitReason({ entry, state, status, counts, at = value => value }) 
       : "GitHub's request limit is reached. The queue goes on when it resets.");
   }
   if (state === "quota_hold") {
-    return project(status?.quota_hold?.reset_at ? `The AI tool's limit is reached. The queue goes on ${at(status.quota_hold.reset_at)}.`
-      : "The AI tool's limit is reached. The queue goes on when it resets.");
+    const { provider, reset_at: until } = status?.quota_hold ?? {};
+    return project(`The AI tool's limit is reached. The queue goes on ${until ? at(until) : "when it resets"}.${freeResetHint({ provider, until })}`);
   }
   if (state === "settings_required") return project("No account on this computer can work on tasks yet. Add one in Tools and accounts, then turn this off and on again.");
   if (state === "error") return project("The last check of the queue failed. gwt tries again by itself.");
@@ -739,7 +740,8 @@ function issuePullRequestFacts(work, record) {
   if (record.review_failure) {
     const { criteria = [], findings = [] } = record.review_failure;
     facts.push(["Review", ["Changes needed", ...criteria.map(item => `${item.id}: ${item.evidence}`), ...findings].join("\n")]);
-  } else if (passed || (record.gate_hold && !closed.has("review"))) facts.push(["Review", "Passed"]);
+  } else if (closed.get("review") === "changes requested on GitHub") facts.push(["Review", "Changes requested on GitHub"]);
+  else if (passed || (record.gate_hold && !closed.has("review"))) facts.push(["Review", "Passed"]);
   else if (record.review_dispatch_hold) facts.push(["Review", `Waiting to start: ${record.review_dispatch_hold.reason}`]);
   else if (record.phase === "reviewing") facts.push(["Review", "In progress"]);
   const merge = [
@@ -750,6 +752,7 @@ function issuePullRequestFacts(work, record) {
     closed.get("hold"),
   ].filter(Boolean);
   if (merge.length) facts.push(["Merge", `On hold: ${merge.join(". ")}`]);
+  else if (closed.has("checking")) facts.push(["Merge", "GitHub is still checking whether it can be merged."]);
   else if (passed) facts.push(["Merge", "Ready. Waiting for GitHub to merge it."]);
   if (record.attempts > 1) facts.push(["Attempts", String(record.attempts)]);
   return facts;
@@ -1353,13 +1356,21 @@ export function createKnowledgeKanbanSurface({
           humanAttention: { ...model.humanAttention, byIssue } }));
       }
 
+      const heldElsewhereText = other => other.working ? `${other.machine} is working on Issue #${other.issue_number}.`
+        : `Issue #${other.issue_number} is in the queue of ${other.machine}.`;
+
       function applySchedulerQueueResult(event) {
         const action = {push:"added to the queue", remove:"removed from the queue", move:"queue order updated"}[event.operation];
         if (!action) return;
         const issues = (event.issue_numbers || []).map(number => `Issue #${number}`).join(", ");
         for (const [windowId, state] of knowledgeBridgeStateMap) {
           if (state.kind !== "issue") continue;
-          state.queueFeedback = event.error ? `${issues}: ${event.error}` : `${issues}: ${action}.`;
+          // FR-256: another computer has these. Only a queue gives way, not work.
+          const held = event.held || [];
+          state.queueFeedback = held.length ? `Not added. ${held.map(heldElsewhereText).join(" ")}`
+            : event.error ? `${issues}: ${event.error}` : `${issues}: ${action}.`;
+          // The offer stands as long as its explanation does.
+          state.queueHeld = { feedback: state.queueFeedback, numbers: held.filter(other => !other.working).map(other => other.issue_number) };
           issueWindowViewModel.update(() => ({windowId}));
         }
       }
@@ -3484,6 +3495,8 @@ export function createKnowledgeKanbanSurface({
           finished: state.issueListFilter === "finished" ? finishedView(finishedWork.store.read(), { query: state.query }) : null, query: state.query, autonomy: projectAutonomy(),
           run: issueRunView(queue.length, tasks.filter(task => task.group === "active" && !task.idle).length),
           selection: selectionView({ tasks, picked: state.queueSelection, queue }), feedback: state.queueFeedback || "",
+          held: state.queueHeld?.numbers.length && state.queueHeld.feedback === state.queueFeedback
+            ? { kind: "issue_monitor_queue_push", issue_numbers: state.queueHeld.numbers, force: true } : null,
           failure: state.error ? "The tasks could not be read · Details" : "",
           progress: state.loading && state.loadSlow && knowledgeEntriesAreEmpty(state) ? knowledgeLoadingText(state) : "",
           themeNote: themes.truncated && !list.list && list.sections.length ? "This repository has more open issues than one read covers, so some themes may be missing." : "",

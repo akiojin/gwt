@@ -74,7 +74,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       import { createBugReport } from "/bug-report.js";
       import { createGuide } from "/guide.js";
       import { createDeveloperMode } from "/developer-mode.js";
-      import { createOwnComputers, createTeamSettings } from "/team-settings.js";
+      import { createOwnComputers, createTeamSettings, sharingMark } from "/team-settings.js";
       import { createReleaseNotesWindow } from "/release-notes-window.js";
 
       import { createTerminalWheelScrollController } from "/terminal-wheel-scroll.js";
@@ -256,6 +256,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             .map(surface => [surface, () => surface === "issues" ? openTasks() : openSurface(surface)])),
           settings: () => openSettingsScreen("machine"),
           "project-settings": () => openSettingsScreen("project"),
+          team: () => document.dispatchEvent(new CustomEvent("settings:open", { detail: { section: "team" } })),
           specs: () => { projectSpecs.forgetIssue(); openSurface("specs"); },
           history: () => openSurface("agents"),
           ...Object.fromEntries(["index", "logs", "profile"].map(preset => [preset, () => focusOrSpawnPreset(preset)])),
@@ -553,7 +554,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           active_tab_id: appState.active_tab_id,
           tabs: (appState.tabs || []).map(tab => ({ ...tab,
             // The project list names a tab before its windows arrive.
-            workspace: { loaded: Boolean(tab.workspace), windows: tab.workspace?.windows || [] },
+            workspace: { loaded: Boolean(tab.workspace), windows: tab.workspace?.windows || [],
+              // Agents still being started, and those that did not go on (task-sessions.js).
+              launches: tab.workspace?.launches || [], not_resumed: tab.workspace?.not_resumed || [] },
           })),
         };
         const runtimeStates = Object.fromEntries(windowRuntimeStateMap);
@@ -4340,7 +4343,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       const developerModeReplyModel = createUiStateStore(null);
       const developerMode = createDeveloperMode({ send, replies: developerModeReplyModel });
       const teamReplyModel = createUiStateStore(null);
-      const teamSettings = createTeamSettings({ send, replies: teamReplyModel });
+      const teamSettings = createTeamSettings({ send, replies: teamReplyModel, inProject: () => Boolean(socketProjectKey), openTask: issue => openTask({ issue }) });
+      teamReplyModel.subscribe(reply => reply, reply => { if (reply && (reply.repository || !reply.error)) appChrome.setSharing(sharingMark(reply)); });
       const pmOverviewReplyModel = createUiStateStore(null);
       const pmOverview = createPmOverview({ send, replies: pmOverviewReplyModel, projectKey: routeProjectKey,
         changes: listener => sideListEvents.subscribe(event => event, listener),

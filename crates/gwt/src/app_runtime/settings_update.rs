@@ -534,12 +534,18 @@ impl AppRuntime {
         &self,
         client_id: ClientId,
         context: &ProjectContext,
+        allow_public: Option<String>,
     ) -> Vec<OutboundEvent> {
         let root = context.project_root.clone();
         self.answer_off_the_loop(
             client_id,
             context,
-            |root| {
+            move |root| {
+                if let Some(repository) = allow_public {
+                    if let Err(error) = gwt::board_discussions::allow_public(root, &repository) {
+                        return project_board_config_event(root, Some(error));
+                    }
+                }
                 // Only gwtd can write with the App.
                 if gwt::github_apps::identity::writer_for(root, true)
                     .map_or(true, |writer| writer.is_some())
@@ -803,7 +809,8 @@ impl AppRuntime {
         previous_failure: Option<gwt_core::update::UpdateApplyResult>,
     ) -> Vec<OutboundEvent> {
         self.update_check_in_flight = false;
-        let mut offer_update = self.update_download_in_flight.is_none();
+        let mut offer_update = self.update_download_in_flight.is_none()
+            && gwt_core::update::update_awaiting_os_restart().is_none();
         let mut events = Vec::new();
         // Keep an active download's identity intact. Discovery can discard an
         // obsolete stage, but explicit Update still owns download admission.
@@ -1001,6 +1008,7 @@ impl AppRuntime {
                     update_drain: None,
                     last_apply_result: gwt_core::update::load_own_update_apply_result(),
                     staged_update: gwt::update_settings::staged_update(),
+                    awaiting_os_restart: gwt::update_settings::awaiting_os_restart(),
                     update_hours: gwt::update_settings::hours(),
                     history: gwt_core::update::load_own_update_history(
                         gwt::update_settings::HISTORY_ROWS,

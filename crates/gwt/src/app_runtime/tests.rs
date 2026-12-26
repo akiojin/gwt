@@ -2123,6 +2123,7 @@ fn sample_runtime_with_events(
         pending_workspace_resume_contexts: HashMap::new(),
         inflight_launches: HashMap::new(),
         window_launches: HashMap::new(),
+        not_resumed: HashMap::new(),
         initial_launch_workers: HashMap::new(),
         project_open_started: None,
         pending_startup_pm_tabs: Vec::new(),
@@ -2178,6 +2179,7 @@ fn sample_runtime_with_events(
         decision_answers_in_flight: HashMap::new(),
         overall_pm: Default::default(),
         decision_answer_sequence: 0,
+        waiting_decisions: Default::default(),
         scheduler_review_dispatch_windows: HashSet::new(),
         terminal_close_candidates: HashMap::new(),
         terminal_convergence_scan_in_flight: false,
@@ -3847,6 +3849,7 @@ fn scheduler_final_spawn_preserves_live_wait_and_exempts_review() {
                 merged_evidence: None,
                 linked_issue_kind: gwt::LinkedIssueKind::Issue,
                 slice: None,
+                design: None,
             }));
         }
         if case == "review" || case == "restored_review" {
@@ -12897,6 +12900,7 @@ fn update_resume_marker_for(
         attempt: 1,
         helper_pid: None,
         target_exe: None,
+        os_restart_required: false,
     }
 }
 
@@ -12904,7 +12908,9 @@ fn update_resume_toasts(events: &[OutboundEvent]) -> Vec<(String, String)> {
     events
         .iter()
         .filter_map(|event| match &event.event {
-            BackendEvent::SchedulerToast { level, message, .. } if message.contains("Updat") => {
+            BackendEvent::SchedulerToast { level, message, .. }
+                if message.contains("Updat") || message.contains("Restart Windows") =>
+            {
                 Some((level.clone(), message.clone()))
             }
             _ => None,
@@ -13280,6 +13286,8 @@ mod pm_registration_work_tests;
 mod pm_wake_tests;
 #[cfg(test)]
 mod profiling_tests;
+#[cfg(test)]
+mod project_containers_tests;
 #[cfg(test)]
 mod project_memory_tests;
 #[cfg(test)]

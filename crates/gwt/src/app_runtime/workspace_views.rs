@@ -273,6 +273,10 @@ fn observe_local_agent_activity(
             user_action: status.and_then(|status| status.user_action.clone()),
             review_dispatch: session.review_dispatch,
             agent_name: session.agent_name.clone(),
+            verification: gwt::cli::verification_record::session_verification_view(
+                &session.worktree_path,
+                &session.id,
+            ),
         });
     }
     agents.sort_by(|left, right| {
@@ -8104,6 +8108,41 @@ mod bounded_cache_merge_tests {
         assert_eq!(roster.members[0].name, "Updated member");
     }
 
+    /// work-slots FR-007: a place that only held a conversation without an
+    /// Issue is named by that conversation's record and by nothing else.
+    #[test]
+    fn a_place_that_a_conversation_names_is_not_taken_back() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+        let root = temp.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        gwt::agent_names::read_project_roster(&root, &sessions).unwrap();
+        gwt::agent_names::ensure_places(6).unwrap();
+        let ids = || {
+            gwt::agent_names::read_project_roster(&root, &sessions)
+                .unwrap()
+                .members
+                .into_iter()
+                .map(|member| member.agent_member_id)
+                .collect::<Vec<_>>()
+        };
+        let all = ids();
+        // While the records cannot be read, nothing goes.
+        assert!(!sessions.exists());
+        std::fs::create_dir_all(sessions.parent().unwrap()).unwrap();
+        std::fs::write(&sessions, "").unwrap();
+        assert!(gwt::agent_names::ensure_places(2).is_err());
+        std::fs::remove_file(&sessions).unwrap();
+        assert_eq!(ids(), all);
+
+        let mut talk = gwt_agent::Session::new(&root, "work", gwt_agent::AgentId::Codex);
+        talk.agent_member_id = all.last().cloned();
+        talk.save(&sessions).unwrap();
+        gwt::agent_names::ensure_places(2).unwrap();
+        assert_eq!(ids(), [all[0].clone(), all[5].clone()]);
+    }
+
     #[test]
     fn roster_view_rejects_unreadable_registry_instead_of_fabricating_history() {
         let temp = tempfile::tempdir().unwrap();
@@ -8679,6 +8718,7 @@ mod bounded_cache_merge_tests {
                 user_action: None,
                 review_dispatch: false,
                 agent_name: None,
+                verification: None,
             }]),
         });
         let payload: Arc<str> = Arc::from(
@@ -9267,6 +9307,10 @@ mod bounded_cache_merge_tests {
         assert_eq!(fresh["current_task"], "Inspect the queue");
         assert_eq!(fresh["next_trigger"], "Next scan");
         assert_eq!(fresh["user_action"], "Confirm scope");
+        assert!(
+            fresh.get("verification").is_none(),
+            "it never ran a check, so none is claimed"
+        );
         status.updated_at = now - time::Duration::minutes(16);
         std::fs::write(
             status_path,

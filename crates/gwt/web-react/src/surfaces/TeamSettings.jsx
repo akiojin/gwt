@@ -1,4 +1,6 @@
 // Project settings > Team (specs/core/team-work-on-github.md FR-024..FR-028).
+import { useEffect, useRef, useState } from "react";
+
 import { Help, SettingsRow } from "../components/SettingsRow.jsx";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 
@@ -106,7 +108,59 @@ function questionsHelp(view) {
   return `The PMs of two people can ask each other. After ${view.reply_limit} answers of agents in a row they stop, until a person comments in the Discussion.`;
 }
 
-function View({ view, pending, actions, openSharing }) {
+// FR-034. The person decides here; gwt writes it on the Issue like their PM would.
+function OfferActions({ offer, pending, actions }) {
+  const { issue, declined, from_this_machine: ours, to_this_person: mine } = offer;
+  if (declined) return null;
+  if (ours) return <Press disabled={!!pending} onClick={() => actions.withdraw(issue)}>Take back</Press>;
+  if (!mine) return null;
+  return <>
+    <Press disabled={!!pending} onClick={() => actions.openTask(issue)}>Open the task</Press>
+    <Press disabled={!!pending} onClick={() => actions.decline(issue)}>Say no</Press>
+  </>;
+}
+
+function OfferForm({ view, pending, error, actions }) {
+  const form = useRef(null), sent = useRef(false), [round, setRound] = useState(0);
+  useEffect(() => {
+    if (pending) return;
+    // What was typed stays when gwt says why it could not be offered.
+    if (sent.current && !error) setRound(count => count + 1);
+    sent.current = false;
+  }, [pending, error]);
+  function offer(event) {
+    event.preventDefault();
+    const value = name => form.current.querySelector(`[name="${name}"]`).value.trim();
+    const issue = Number(value("issue").replace(/^#/, "")), to = value("to").replace(/^@/, "");
+    if (!Number.isSafeInteger(issue) || issue < 1 || !to) return;
+    sent.current = true;
+    actions.handOver(issue, to, value("branch"));
+  }
+  const field = { type: "text", className: "settings-input", autoComplete: "off", spellCheck: false, disabled: !!pending };
+  const readers = view.visibility === "PUBLIC" ? "everybody can read, because the repository is public" : "whoever can read the repository can read";
+  return <form key={round} ref={form} className="team-offer" onSubmit={offer}>
+    <input {...field} name="issue" aria-label="Issue number" placeholder="Issue, like 123" required pattern="\s*#?[0-9]+\s*" />
+    <input {...field} name="to" aria-label="GitHub account" placeholder="GitHub account" required />
+    <input {...field} name="branch" aria-label="Branch to continue" placeholder="Branch (optional)" />
+    <button type="submit" className="wizard-button" disabled={!!pending}>{pending === "change" ? "Asking GitHub…" : "Offer"}</button>
+    <Help>{`The offer is a comment on the Issue, which ${readers}.`}</Help>
+  </form>;
+}
+
+function OfferedWork({ view, pending, error, actions }) {
+  const offers = view.team.hand_overs;
+  return <Section title="Offered work" count={offers.length || null}>
+    {offers.map(offer => <SettingsRow key={offer.issue} title={`#${offer.issue} ${offer.title}`}
+      help={`${handOverText(offer)}${offer.declined ? "" : offer.to_this_person ? " To take it, start the task." : offer.to_this_person === null ? " GitHub did not say whether that is you." : ""}`}>
+      <OfferActions offer={offer} pending={pending} actions={actions} />
+    </SettingsRow>)}
+    <SettingsRow stacked title="Offer a task to somebody" help="For work that is stopped here. Only that person can start it for 24 hours. Push the branch first if they should go on from it.">
+      <OfferForm view={view} pending={pending} error={error} actions={actions} />
+    </SettingsRow>
+  </Section>;
+}
+
+function View({ view, pending, error, actions, openSharing }) {
   const [title, help] = connection(view);
   const { team, questions } = view;
   const stale = team?.not_fresh ?? [];
@@ -122,9 +176,7 @@ function View({ view, pending, actions, openSharing }) {
       </SettingsRow>
     </Section>
     {team ? <Section title="Working now" count={team.work.length}><People team={team} /></Section> : null}
-    {team?.hand_overs.length ? <Section title="Offered work" count={team.hand_overs.length}>
-      {team.hand_overs.map(offer => <SettingsRow key={offer.issue} title={`#${offer.issue} ${offer.title}`} help={handOverText(offer)} />)}
-    </Section> : null}
+    {team ? <OfferedWork view={view} pending={pending} error={error} actions={actions} /> : null}
     <Section title="Questions between PMs" count={questions.length || null}>
       <SettingsRow title="Stop the questions" help={questionsHelp(view)}
         details={<>
@@ -143,6 +195,6 @@ export function TeamSettings({ store, actions, openSharing }) {
   const { view, error, pending } = useStoreSelector(store, selectState);
   return <div className="team-settings">
     {error ? <Attention>{error}</Attention> : null}
-    {view ? <View view={view} pending={pending} actions={actions} openSharing={openSharing} /> : error ? <Press onClick={actions.refresh}>Try again</Press> : <Help role="status">Asking GitHub…</Help>}
+    {view ? <View view={view} pending={pending} error={error} actions={actions} openSharing={openSharing} /> : error ? <Press onClick={actions.refresh}>Try again</Press> : <Help role="status">Asking GitHub…</Help>}
   </div>;
 }

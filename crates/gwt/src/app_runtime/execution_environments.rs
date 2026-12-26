@@ -17,12 +17,13 @@ use gwt::execution_environments::{self as environments, model_servers, Store};
 use gwt::protocol::{
     AccountSignInView, ExecutionAccountView, ExecutionEnvironmentProjectView,
     ExecutionEnvironmentViaOptionView, ExecutionEnvironmentView, ExecutionEnvironmentsView,
-    ModelServerAction, ModelServerLookView, ModelServerToolView, ModelServerView,
+    ModelServerAction, ModelServerLookView, ModelServerToolView, ModelServerView, OtherCompanyView,
     PmExecutionEnvironmentsView, PoolAccountDeletionImpact, PoolAccountDirection,
     PoolAccountProviderView, PoolAccountSessionView, PoolExecutionAccountView, ProjectAccountsView,
     ProjectExecutionEnvironmentView, ProjectExecutionEnvironmentsView, SecretInput,
 };
 use gwt::{ProjectEnvironmentChoice, ProjectExecutionEnvironment};
+use gwt_agent::model_connection::OtherCompany;
 use gwt_terminal::{pty::SpawnConfig, PtyHandle};
 
 const TOOLS_THAT_READ_THEIR_OWN_SETTINGS: [&str; 3] = ["hermes", "openclaw", "opencode"];
@@ -209,6 +210,7 @@ pub(crate) fn execution_environments_view(
         windows_shell_supported: cfg!(windows),
         tools_without_hooks: tools_without_hooks(store),
         pool_providers: Vec::new(),
+        other_companies: Vec::new(),
         active_sessions: Vec::new(),
         accounts: store
             .accounts
@@ -264,6 +266,29 @@ fn model_server_tools(
         .collect()
 }
 
+fn other_company_view(company: OtherCompany, installed: &dyn Fn(&str) -> bool) -> OtherCompanyView {
+    OtherCompanyView {
+        id: company.id().to_owned(),
+        name: company.name().to_owned(),
+        product: company.product().to_owned(),
+        tools: model_server_tools(&model_servers::tools_of(company), installed),
+        refusal: environments::api_key_accounts::store_refusal(),
+    }
+}
+
+/// Where the person's request points. Only the ids gwt sent are companies.
+fn place<'a>(
+    address: &'a str,
+    company: Option<&str>,
+) -> Result<model_servers::Place<'a>, model_servers::ModelServerError> {
+    match company {
+        None => Ok(model_servers::Place::Address(address)),
+        Some(id) => OtherCompany::from_id(id)
+            .map(model_servers::Place::Company)
+            .ok_or(model_servers::ModelServerError::Unsupported),
+    }
+}
+
 fn model_server_view(
     server: model_servers::ModelServer,
     installed: &dyn Fn(&str) -> bool,
@@ -271,6 +296,10 @@ fn model_server_view(
     ModelServerView {
         tools: model_server_tools(&server.tools(), installed),
         not_ready: server.not_ready().map(|reason| reason.to_string()),
+        company: server
+            .other_company()
+            .map(|company| other_company_view(company, installed)),
+        given_name: server.has_given_name().then(|| server.name.clone()),
         id: server.id,
         name: server.name,
         address: server.address,
@@ -290,13 +319,14 @@ fn change_model_server(
         Action::Look { .. } => Ok(()),
         Action::Add {
             address,
+            company,
             name,
             key,
             model,
         } => model_servers::add(
             keys,
             &model_servers::NewModelServer {
-                address: &address,
+                place: place(&address, company.as_deref())?,
                 name: &name,
                 key: key.as_ref().map(SecretInput::expose),
                 model: model.as_deref(),
@@ -676,6 +706,10 @@ impl AppRuntime {
                     .into_iter()
                     .filter_map(|(visible, row)| visible.then_some(row))
                     .collect();
+                view.other_companies = OtherCompany::ALL
+                    .into_iter()
+                    .map(|company| other_company_view(company, &is_installed))
+                    .collect();
                 view.pool_providers = POOL_PROVIDER_CHOICES
                     .iter()
                     .map(|&tool| PoolAccountProviderView {
@@ -762,18 +796,21 @@ impl AppRuntime {
         self.spawn_execution_environments_refresh(client_id, context, || Ok(()), Some(key))
     }
 
-    /// Ask a server what it offers, for the form that adds it.
+    /// Ask a server or a company what it offers, for the form that adds it.
     fn look_at_model_server(
         &self,
         client_id: &str,
         address: String,
+        company: Option<String>,
         key: Option<SecretInput>,
     ) -> Vec<OutboundEvent> {
         let agent_cache = self.launch_wizard_cache.clone();
         let proxy = self.proxy.clone();
-        let (reply_to, asked) = (client_id.to_owned(), address.clone());
+        let (reply_to, asked) = (client_id.to_owned(), (address.clone(), company.clone()));
         match self.blocking_tasks.try_spawn(move || {
-            let look = model_servers::look(&address, key.as_ref().map(SecretInput::expose));
+            let look = place(&address, company.as_deref()).and_then(|place| {
+                model_servers::look(place, key.as_ref().map(SecretInput::expose))
+            });
             let installed = installed_tools(&agent_cache);
             let is_installed = |tool: &str| {
                 installed
@@ -784,7 +821,10 @@ impl AppRuntime {
                 Ok(look) => (
                     Some(ModelServerLookView {
                         tools: model_server_tools(
-                            &model_servers::tools_for(&look.formats),
+                            &(company.as_deref().and_then(OtherCompany::from_id)).map_or_else(
+                                || model_servers::tools_for(&look.formats),
+                                model_servers::tools_of,
+                            ),
                             &is_installed,
                         ),
                         models: look.models,
@@ -798,6 +838,7 @@ impl AppRuntime {
                 reply_to,
                 BackendEvent::ModelServerLook {
                     address,
+                    company,
                     look,
                     error,
                 },
@@ -807,7 +848,8 @@ impl AppRuntime {
             Err(error) => vec![OutboundEvent::reply(
                 client_id,
                 BackendEvent::ModelServerLook {
-                    address: asked,
+                    address: asked.0,
+                    company: asked.1,
                     look: None,
                     error: Some(error.to_string()),
                 },
@@ -1011,8 +1053,13 @@ impl AppRuntime {
                 });
             }
             FrontendEvent::ModelServer {
-                action: ModelServerAction::Look { address, key },
-            } => return self.look_at_model_server(client_id, address, key),
+                action:
+                    ModelServerAction::Look {
+                        address,
+                        company,
+                        key,
+                    },
+            } => return self.look_at_model_server(client_id, address, company, key),
             FrontendEvent::ModelServer { action } => {
                 return self.refresh_execution_environments_after(client_id, context, move || {
                     change_model_server(&gwt::github_apps::keys::OsSecretStore::MODEL_KEYS, action)
@@ -1812,6 +1859,29 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("no longer lists"));
+    }
+
+    /// tools-and-accounts FR-034.
+    #[test]
+    fn a_key_of_another_company_says_whose_it_is() {
+        let server: model_servers::ModelServer = serde_json::from_value(serde_json::json!({
+            "id": "model-server-1", "name": "Z.ai …1234", "company": "zai", "key_end": "1234",
+            "model": "glm-5.4", "models": ["glm-5.4"],
+        }))
+        .unwrap();
+        let view =
+            serde_json::to_value(model_server_view(server, &|tool| tool == "claude")).unwrap();
+        assert_eq!(view["company"]["name"], "Z.ai");
+        assert_eq!(view["company"]["product"], "GLM");
+        assert_eq!(view["tools"][0]["tool"], "claude");
+        assert_eq!(view["tools"][1]["tool"], "codex");
+        assert!(view.get("given_name").is_none());
+        assert!(view.get("not_ready").is_none());
+        assert!(place("", Some("someone-else")).is_err());
+        assert!(matches!(
+            place("", Some("zai")),
+            Ok(model_servers::Place::Company(OtherCompany::ZAi))
+        ));
     }
 
     // Issue #7841 AC-1: each account says whether it is signed in, and says

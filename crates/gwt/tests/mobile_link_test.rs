@@ -596,6 +596,103 @@ async fn ending_a_phones_access_cuts_it_off_here_and_at_github() {
     assert!(stage.dial(&second).await.is_ok());
 }
 
+/// B4: an ended access that cannot be saved cuts every phone off, and no phone
+/// comes back before it is saved.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ended_access_that_cannot_be_saved_stops_everything_until_it_is() {
+    let stage = stage(unix_now).await;
+    stage.pc.panel(json!({"action": "enable"})).unwrap();
+    let (first, mut first_line) = stage.paired().await;
+    let (second, mut second_line) = stage.paired().await;
+
+    stage.pc.refuse_writes(true);
+    let view = stage
+        .pc
+        .panel(json!({"action": "revoke", "device_id": first.device_id}))
+        .unwrap();
+    assert_eq!(view["enabled"], false);
+    assert_eq!(view["stopped"]["unsaved"], "ended_access");
+    assert!(!view["stopped"]["cause"].as_str().unwrap().is_empty());
+    first_line.ended().await;
+    second_line.ended().await;
+
+    assert!(stage.pc.panel(json!({"action": "enable"})).is_err());
+    assert!(stage.pc.panel(json!({"action": "disable"})).is_ok());
+    let view = stage.pc.panel(json!({"action": "status"})).unwrap();
+    assert_eq!(view["stopped"]["unsaved"], "ended_access", "still to save");
+
+    stage.pc.refuse_writes(false);
+    stage.pc.turn_on().await;
+    let view = stage
+        .view(|view| (view["link"]["revocations_left"] == 0).then(|| view.clone()))
+        .await;
+    assert_eq!(
+        (&view["enabled"], &view["stopped"]),
+        (&json!(true), &Value::Null)
+    );
+    let revoked: Vec<_> = view["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|device| {
+            (
+                device["device_id"] == json!(first.device_id),
+                device["revoked"] == true,
+            )
+        })
+        .collect();
+    assert_eq!(revoked.len(), 2);
+    assert!(revoked.iter().all(|(ended, revoked)| ended == revoked));
+    assert!(stage.dial(&first).await.is_err());
+    let mut line = stage.dial(&second).await.unwrap();
+    line.authenticate(&second).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_phone_that_cannot_be_saved_is_not_allowed() {
+    let stage = stage(unix_now).await;
+    stage.pc.panel(json!({"action": "enable"})).unwrap();
+    let code = stage.code().await;
+    let phone = Phone::new(code);
+    let mut line = stage.dial(&phone).await.unwrap();
+    let request_id = line.prove_pairing(&phone).await;
+    stage.pairing("waiting").await;
+
+    // The window's answer counts after the panel's own reply, which has no
+    // list of phones to show while the store is refused.
+    let allow = || {
+        let _ = stage
+            .pc
+            .panel(json!({"action": "approve", "request_id": request_id}));
+    };
+    let status = || stage.pc.panel(json!({"action": "status"})).unwrap();
+    // Found out before anything changed: the phone goes on waiting.
+    stage.pc.refuse_writes(true);
+    allow();
+    stage.pc.refuse_writes(false);
+    let view = status();
+    assert_eq!(
+        (&view["enabled"], &view["pairing"]["stage"]),
+        (&json!(true), &json!("waiting"))
+    );
+    assert!(view["pairing"]["problem"].is_string());
+
+    stage.pc.block_device_list(true);
+    allow();
+    let view = status();
+    assert_eq!(view["enabled"], false);
+    assert_eq!(view["stopped"]["unsaved"], "allowed_phone");
+    line.ended().await;
+
+    stage.pc.block_device_list(false);
+    stage.pc.turn_on().await;
+    let view = status();
+    assert_eq!(
+        (&view["stopped"], &view["devices"]),
+        (&Value::Null, &json!([]))
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_forged_moved_or_repeated_offer_is_never_answered() {
     let stage = stage(unix_now).await;
@@ -887,6 +984,37 @@ async fn mailboxes_are_put_away_one_by_one() {
         .await;
     assert!(view["link"]["github_problem"].is_string());
     assert!(stage.dial(&third).await.is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn phones_stay_listed_while_turned_off() {
+    let stage = stage(unix_now).await;
+    let view = stage.pc.panel(json!({"action": "status"})).unwrap();
+    assert_eq!(view["devices"], json!([]), "never turned on");
+    stage.pc.panel(json!({"action": "enable"})).unwrap();
+    let (phone, mut line) = stage.paired().await;
+    let view = stage.pc.panel(json!({"action": "disable"})).unwrap();
+    assert_eq!(view["enabled"], false);
+    assert_eq!(view["devices"][0]["name"], "Test phone");
+    line.ended().await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    // GitHub is away at first: opening the settings again finishes it.
+    stage.github.lock().down = true;
+    let view = stage
+        .pc
+        .panel(json!({"action": "revoke", "device_id": phone.device_id}))
+        .unwrap();
+    assert_eq!(view["devices"][0]["revoked"], true);
+    assert_eq!(view["link"]["revocations_left"], 1);
+    stage.github.lock().down = false;
+    stage
+        .view(|view| (view["link"]["revocations_left"] == 0).then_some(()))
+        .await;
+    assert!(stage.github.lock().revoked.contains(&phone.code.token));
+    stage.pc.turn_off_and_on().await;
+    let view = stage.pc.panel(json!({"action": "status"})).unwrap();
+    assert_eq!(view["devices"][0]["revoked"], true);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

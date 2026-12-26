@@ -31,10 +31,10 @@ function screen(first, options = {}) {
   return {
     model, container, sent, opened, last,
     line: answered => { answer = answered; },
-    history(sessionId, messages, { running = true, conversation = {}, continuation = { available: false, keeps_conversation: true, unavailable: "running" }, output } = {}) {
+    history(sessionId, messages, { running = true, conversation = {}, continuation = { available: false, keeps_conversation: true, unavailable: "running" }, not_resumed, output } = {}) {
       const request = sent.findLast(message => message.kind === "load_session_history" && message.session_id === sessionId);
       return model.receive({ kind: "session_history", request_id: request.request_id, session_id: sessionId, history: {
-        record: { running, continuation },
+        record: { running, continuation, not_resumed },
         conversation: { conversation_id: `c-${sessionId}`, availability: "ready", messages, older_messages: [], has_older: false, ...conversation },
         ...(output ? { output_base64: output } : {}) } });
     },
@@ -54,6 +54,14 @@ test("the conversation opens first, with what was done folded into one line betw
   assert.match(row.textContent, /Work · 12 steps.*cargo test.*1 failed.*8 min/);
   assert.equal(row.getAttribute("aria-expanded"), "false");
   assert.equal(page.sent.some(message => message.kind === "load_session_work"), false, "the steps are read when they are opened");
+  page.close();
+});
+
+test("an agent without a window says why gwt did not bring it back", () => {
+  const page = screen(task([agent("a", { running: false, windowId: null })]));
+  page.history("a", [words("m1", "assistant", "Half done.", 1)], { running: false, continuation: { available: true, keeps_conversation: true },
+    not_resumed: { session_id: "a", reason: "too_old", message: "This agent had not worked for a long time." } });
+  assert.deepEqual(page.text("[data-reason]"), ["It did not go on when gwt was opened again. This agent had not worked for a long time."]);
   page.close();
 });
 

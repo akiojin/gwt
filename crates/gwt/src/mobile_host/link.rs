@@ -278,6 +278,11 @@ fn read_optional(path: &Path) -> Result<Option<Zeroizing<Vec<u8>>>, StoreError> 
     }
 }
 
+/// Whether phone connections were ever turned on here.
+pub(super) fn was_used(home: &Path) -> bool {
+    home.join(".gwt/mobile/host").join(LINK_FILE).is_file()
+}
+
 impl Link {
     /// Load or first create this PC's identity. Makes no network call.
     pub(super) fn open(home: &Path, setup: LinkSetup) -> Result<Opened, LinkError> {
@@ -297,7 +302,7 @@ impl Link {
                 key
             }
         };
-        let stored = match read_optional(&directory.join(LINK_FILE))? {
+        let mut stored = match read_optional(&directory.join(LINK_FILE))? {
             Some(bytes) => {
                 let mut stored: Stored =
                     serde_json::from_slice(&bytes).map_err(|_| LinkError::InvalidSettings)?;
@@ -326,10 +331,25 @@ impl Link {
         if binding.coordinator_origin() != setup.app.page_origin.trim_end_matches('/') {
             return Err(LinkError::InvalidSettings);
         }
-        let authorization = Arc::new(RwLock::new(
+        let authorization =
             MobileAuthorization::load_bound(&directory.join("devices.json"), &binding)
-                .map_err(StoreError::Io)?,
-        ));
+                .map_err(StoreError::Io)?;
+        // An access that ended while this file could not be written.
+        let ended: Vec<_> = authorization
+            .devices()
+            .into_iter()
+            .filter(|device| device.is_revoked())
+            .map(|device| device.id().to_owned())
+            .collect();
+        let (dropped, kept) = stored.phones.into_iter().partition(|phone| {
+            phone
+                .device_id
+                .as_ref()
+                .is_some_and(|device| ended.contains(device))
+        });
+        stored.phones = kept;
+        stored.withdrawn.extend(withdraw(dropped));
+        let authorization = Arc::new(RwLock::new(authorization));
         let (commands, inbox) = mpsc::channel(COMMANDS);
         let link = Arc::new(Self {
             setup,
@@ -567,6 +587,40 @@ impl Link {
         if let Some(github) = self.sign_in().await {
             let _ = self.close_withdrawn(&github).await;
         }
+    }
+
+    /// The phones on the PC's ledger, whether or not they may connect now.
+    pub(super) fn device_summaries(&self) -> Result<Vec<super::DeviceSummary>, LinkError> {
+        let authority = self
+            .authorization
+            .read()
+            .map_err(|_| AuthorizationError::Unavailable)?;
+        Ok(super::summaries(&authority))
+    }
+
+    /// End a phone's access while phone connections are off.
+    pub(super) fn revoke_while_off(&self, device_id: &str) -> Result<(), LinkError> {
+        let path = self.store.checked_path()?.join("devices.json");
+        let mut authority = self
+            .authorization
+            .write()
+            .map_err(|_| AuthorizationError::Unavailable)?;
+        authority.revoke(device_id)?;
+        authority.save(&path).map_err(DeviceUpdateError::Storage)?;
+        drop(authority);
+        self.release_device(device_id);
+        Ok(())
+    }
+
+    /// Try once to finish what is left, while phone connections are off.
+    pub(super) fn tidy_while_off(self: &Arc<Self>, launcher: &MobileSessionLauncher) {
+        if self.status().revocations_left == 0 {
+            return;
+        }
+        let link = self.clone();
+        launcher.runtime().spawn(async move {
+            let _ = tokio::time::timeout(CLOSING_TIME, link.finish_withdrawals()).await;
+        });
     }
 
     pub(super) fn note_failure(&self, reason: String) {

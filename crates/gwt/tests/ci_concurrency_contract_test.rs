@@ -1289,6 +1289,7 @@ const SPECS_PATH_MENTIONS: &[&str] = &[
     "crates/gwt/src/app_runtime/tests/project_specs_tests.rs",
     "crates/gwt/src/cli/issue.rs",
     "crates/gwt/src/index_search.rs",
+    "crates/gwt/src/issue_cache.rs",
     "crates/gwt/src/knowledge_bridge.rs",
     "crates/gwt/src/project_specs.rs",
     "crates/gwt/src/spec_assignments.rs",

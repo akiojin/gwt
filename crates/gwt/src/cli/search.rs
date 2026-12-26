@@ -160,6 +160,10 @@ pub fn run<E: CliEnv>(
             render_repair_required(out, cmd.json, &error);
             return Ok(error.exit_code());
         }
+        Err(error @ crate::index_search::IndexSearchAttemptError::PythonRequired(_)) => {
+            render_python_required(out, cmd.json, &error);
+            return Ok(error.exit_code());
+        }
         Err(crate::index_search::IndexSearchAttemptError::Public(error)) => {
             return Err(SpecOpsError::from(ApiError::Unexpected(error.to_string())));
         }
@@ -250,6 +254,29 @@ fn render_repair_required(
         out.push('\n');
     } else {
         out.push_str(&format!("{error}\n"));
+    }
+}
+
+/// Only the person can install it, so an agent is told to pass it on and to
+/// look for duplicates another way meanwhile.
+fn render_python_required(
+    out: &mut String,
+    json: bool,
+    error: &crate::index_search::IndexSearchAttemptError,
+) {
+    let recovery = crate::index_search::PYTHON_REQUIRED_RECOVERY;
+    if json {
+        let payload = serde_json::json!({
+            "ok": false,
+            "error_code": error.error_code(),
+            "retryable": false,
+            "reason": error.to_string(),
+            "recovery": recovery,
+        });
+        out.push_str(&payload.to_string());
+        out.push('\n');
+    } else {
+        out.push_str(&format!("{error}\n{recovery}\n"));
     }
 }
 
@@ -753,6 +780,30 @@ mod tests {
         render_repair_required(&mut text, false, &error);
         assert!(text.contains("index repair required"), "{text}");
         assert!(text.contains("index.repair"), "{text}");
+    }
+
+    /// setup-prerequisites-discoverability AC-007.
+    #[test]
+    fn a_missing_python_is_reported_as_the_persons_to_install() {
+        let error = crate::index_search::IndexSearchAttemptError::PythonRequired(
+            "Search needs Python 3.10 to 3.14.".into(),
+        );
+        let mut out = String::new();
+        render_python_required(&mut out, true, &error);
+        let payload: serde_json::Value = serde_json::from_str(out.trim()).expect("valid JSON");
+        assert_eq!(payload["error_code"], "PYTHON_REQUIRED");
+        assert_eq!(payload["retryable"], false);
+        assert_eq!(payload["reason"], "Search needs Python 3.10 to 3.14.");
+        let recovery = payload["recovery"].as_str().expect("what to do");
+        assert!(recovery.contains("Do not install"), "{recovery}");
+        assert!(recovery.contains("gh search issues"), "{recovery}");
+
+        let mut text = String::new();
+        render_python_required(&mut text, false, &error);
+        assert!(
+            text.starts_with("Search needs Python 3.10 to 3.14.\n"),
+            "{text}"
+        );
     }
 
     #[test]

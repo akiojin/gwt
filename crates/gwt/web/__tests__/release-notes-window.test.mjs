@@ -383,6 +383,23 @@ test("the next start is promised and withdrawn only by the backend's answer", ()
   assert.ok(q("[data-updates-next-start]"));
 });
 
+// SPEC installer-and-update FR-108.
+test("an installed version that waits for Windows says so, and offers nothing else", () => {
+  const { load, available, cta, q, document } = makeFixture();
+  load({ current_version: "9.37.0" });
+  available();
+  cta.handleUpdateSettings({ auto_apply_updates_effective: false, awaiting_os_restart: "9.38.0",
+    last_apply_result: { outcome: "failure", to_version: "9.36.0", observed_version: "9.35.0" } });
+  assert.equal(q("[data-updates-status]").textContent, "9.38.0 is installed");
+  assert.equal(q("[data-updates-os-restart]").textContent, "Restart Windows to start using 9.38.0. gwt does not restart Windows by itself.");
+  for (const absent of ["[data-updates-apply]", "[data-updates-check]", "[data-updates-next-start]", "[data-updates-last-failure]"]) {
+    assert.ok(!q(absent), absent);
+  }
+  assert.ok([...document.querySelectorAll(".release-notes-update-action")].every(button => button.disabled));
+  cta.handleUpdateCheckResult({ checking: false, offer_update: false, result: { state: "available", latest: "9.38.0", asset_url: "x" } });
+  assert.equal(cta.overviewModel.read().check.reason, "v9.38.0 is installed. Restart Windows to start using it.");
+});
+
 test("a failed download is not put off later", () => {
   const { load, available, cta, kinds, q } = makeFixture();
   load({ current_version: "9.37.0" });

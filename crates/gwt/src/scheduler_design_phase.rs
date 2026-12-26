@@ -37,6 +37,10 @@ pub enum DesignGateFailure {
     EmptySection(&'static str),
     /// The `spec` section has no `- [ ] AC-N:` criterion.
     NoExplicitCriteria,
+    /// The project has a design catalog and the Issue records no decisions.
+    NoDesignDecisions,
+    /// The decisions name no item of the catalog.
+    NoCatalogItem,
 }
 
 impl DesignGateFailure {
@@ -49,6 +53,15 @@ impl DesignGateFailure {
             Self::NoExplicitCriteria => "design phase incomplete: the `spec` section has no \
                  `- [ ] AC-1: ...` criterion under an acceptance criteria heading"
                 .to_string(),
+            Self::NoDesignDecisions => format!(
+                "design phase incomplete: no `Design decisions` section, although the project \
+                 has {}",
+                crate::design_catalog::CATALOG_PATH
+            ),
+            Self::NoCatalogItem => format!(
+                "design phase incomplete: the design decisions name no item of {} by its id",
+                crate::design_catalog::CATALOG_PATH
+            ),
         }
     }
 }
@@ -186,6 +199,19 @@ pub fn evaluate_design_phase_gate(
     } else {
         Err(DesignGateFailure::NoExplicitCriteria)
     }
+}
+
+/// FR-006 / FR-011: in a project with a design catalog, the design also names
+/// the items it applies. `decisions` is the section that records them.
+pub fn evaluate_design_decisions(
+    decisions: Option<&str>,
+    catalog: &crate::design_catalog::DesignCatalog,
+) -> Result<(), DesignGateFailure> {
+    let decisions = decisions.ok_or(DesignGateFailure::NoDesignDecisions)?;
+    if crate::design_catalog::named_items(catalog, decisions).is_empty() {
+        return Err(DesignGateFailure::NoCatalogItem);
+    }
+    Ok(())
 }
 
 /// A checklist item inside an acceptance criteria block.

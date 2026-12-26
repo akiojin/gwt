@@ -882,11 +882,31 @@ fn account_session_home(
         return user_home().ok().map(|home| home.join(usual));
     };
     let home = Path::new(path);
-    if !is_managed_home(tool, &account.account_id, home) {
-        return None;
-    }
-    let store = home.join(store).symlink_metadata().ok()?;
-    (store.is_dir() && !is_link(&store)).then(|| home.to_owned())
+    has_own_history(tool, &account.account_id, home, store).then(|| home.to_owned())
+}
+
+/// Every place where Claude accounts keep conversations: the default home and
+/// the home of each added account.
+pub(crate) fn claude_history_homes(store: &crate::execution_environments::Store) -> Vec<PathBuf> {
+    let added = store.accounts.iter().filter_map(|account| {
+        let home = Path::new(account.credential_home.as_deref()?);
+        let own =
+            account.tool == "claude" && has_own_history("claude", &account.id, home, "projects");
+        own.then(|| home.to_owned())
+    });
+    gwt_core::usage::claude::claude_home()
+        .into_iter()
+        .chain(added)
+        .collect()
+}
+
+/// An older account's home links to the history of the default one.
+fn has_own_history(tool: &str, account_id: &str, home: &Path, store: &str) -> bool {
+    is_managed_home(tool, account_id, home)
+        && home
+            .join(store)
+            .symlink_metadata()
+            .is_ok_and(|store| store.is_dir() && !is_link(&store))
 }
 
 /// The opaque fingerprint of the Claude account signed in to the given

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { parseHTML } from "linkedom";
 
-import { createOwnComputers, createTeamSettings } from "../team-settings.js";
+import { createOwnComputers, createTeamSettings, sharingMark } from "../team-settings.js";
 import { createUiStateStore } from "../ui-state-store.js";
 
 const TEAM = {
@@ -59,6 +59,45 @@ test("GitHub is asked once when the tab opens, and who works on what is named", 
   assert.match(text(), /did not answer about #8/);
   assert.doesNotMatch(text(), /everybody can read it/);
   assert.equal(sent.length, 1, "nothing polls");
+});
+
+test("work is offered, taken back and refused from the screen", async () => {
+  const opened = [];
+  const { host, sent, text, labelled, answer } = setUp({ create: deps => createTeamSettings({ ...deps, openTask: issue => opened.push(issue) }) });
+  const button = name => [...host.querySelectorAll("button")].find(({ textContent }) => textContent === name);
+  const [offer] = TEAM.hand_overs;
+  const withOffer = change => ({ team: { ...TEAM, hand_overs: [{ ...offer, ...change }] } });
+  await answer(withOffer({ to_this_person: true }));
+  assert.match(text(), /To take it, start the task/);
+  button("Open the task").click();
+  assert.deepEqual(opened, [9], "taking it is starting the task");
+  button("Say no").click();
+  assert.deepEqual(sent.at(-1), { kind: "team", request_id: 2, action: "change", issue: 9, change: { kind: "decline" } });
+  await answer(withOffer({ to_this_person: true, declined: true }));
+  assert.equal(button("Say no"), undefined);
+
+  await answer(withOffer({ to_this_person: false, from_this_machine: true }));
+  button("Take back").click();
+  assert.deepEqual(sent.at(-1).change, { kind: "withdraw" });
+  await answer(withOffer({ to_this_person: null }));
+  assert.match(text(), /did not say whether that is you/);
+  assert.equal(button("Take back"), undefined);
+
+  const press = () => host.querySelector(".team-offer").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+  const asked = sent.length;
+  press();
+  assert.equal(sent.length, asked, "an empty form asks nothing");
+  labelled("Issue number").value = "#12";
+  labelled("GitHub account").value = "@mio";
+  press();
+  assert.deepEqual(sent.at(-1), { kind: "team", request_id: asked + 1, action: "change", issue: 12, change: { kind: "hand_over", to: "mio" } });
+  labelled("Branch to continue").value = "work/issue-12";
+  await answer({ team: TEAM, error: "#12 did not change: mio works on the Issue." });
+  assert.equal(labelled("Issue number").value, "#12", "what was typed stays with the reason");
+  press();
+  assert.equal(sent.at(-1).change.branch, "work/issue-12");
+  await answer({ team: TEAM });
+  assert.equal(labelled("Issue number").value, "", "the next offer starts empty");
 });
 
 test("a switch keeps the people on screen and shows what gwt saved", async () => {
@@ -160,9 +199,17 @@ test("an address is sent once it is entered, and a refused one stays in the fiel
 
 test("the other computers, one that cannot be read and a failed exchange are all shown", async () => {
   const { host, sent, text, answer } = ownComputers();
-  await answer({ ...ON, waiting: 1, computers: [{ name: "laptop", changed_at: "2026-12-25T01:10:00Z", requests: 1, work: 2 }],
+  await answer({ ...ON, waiting: 1, computers: [{ name: "laptop", changed_at: "2026-12-25T01:10:00Z",
+    requests: [{ title: "Order the desk", goal: "A desk before May", status: "waiting", next: "The size of the room", change_waiting: true }],
+    work: [{ issue: 7, title: "Fix the login", state: "needs_person", doing: "Reading the log" }, { issue: 9, title: "Write the guide", state: "queued" }] },
+  { name: "tablet", changed_at: "2026-12-25T01:10:00Z", requests: [], work: [] }],
     unreadable: [{ machine: "m-2", reason: "made by another version of gwt" }] });
   assert.match(text(), /laptop1 request · 2 working on Issues · last change/);
+  const [contents, ...more] = host.querySelectorAll("details");
+  assert.equal(more.length, 0, "a computer without anything has nothing to open");
+  assert.ok(!contents.hasAttribute("open"));
+  assert.match(contents.textContent, /Order the deskWaitingA desk before MayWhy it waits: The size of the roomA change asked from here/);
+  assert.match(contents.textContent, /#7 Fix the loginNeeds you thereReading the log#9 Write the guideQueued$/);
   assert.match(text(), /cannot be readmade by another version/);
   assert.match(text(), /1 change asked of another computer/);
   assert.doesNotMatch(text(), /No other computer yet/);
@@ -176,4 +223,20 @@ test("the other computers, one that cannot be read and a failed exchange are all
   await answer();
   assert.match(text(), /Share between my computers/);
   assert.match(ownComputers({ delivery: "unavailable" }).text(), /Not connected to gwt.*The state is not known/);
+});
+
+// SPEC team-work-on-github FR-035 (AC-024).
+test("the mark says what is shared, and is absent when only claims are", () => {
+  const sent = [];
+  createTeamSettings({ send: message => sent.push(message), replies: createUiStateStore(null) }).askSharing();
+  assert.deepEqual(sent, [{ kind: "team", request_id: 0, action: "sharing" }]);
+  assert.equal(sharingMark({ ...VIEW, board_shared: false }), null);
+  assert.equal(sharingMark({ ...VIEW, repository: null }), null);
+  assert.deepEqual(sharingMark(VIEW), { label: "Shared through GitHub", paused: false,
+    title: "octo/app shares the Board and questions between PMs. Open the Team settings" });
+  const all = sharingMark({ ...VIEW, visibility: "PUBLIC", share_progress: true, questions_stopped: true });
+  assert.deepEqual([all.label, all.paused], ["Questions stopped", true]);
+  assert.equal(all.title, "octo/app shares the Board and questions between PMs, and how far running work is. Everybody can read it. " +
+    "Questions between PMs are stopped. Open the Team settings");
+  assert.equal(sharingMark({ ...VIEW, board_shared: false, share_progress: true, questions_stopped: true }).paused, false, "without the Board there are no questions");
 });

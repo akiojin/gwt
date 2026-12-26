@@ -2179,8 +2179,8 @@ fn run_work_prune(
         crate::issue_cache::issue_cache_root_for_repo_path(repo_path).map(gwt_github::Cache::new);
     let plan = classify_stale_works(&works, |number| {
         let cache = cache.as_ref()?;
-        let entry = cache.load_entry(gwt_github::IssueNumber(number))?;
-        Some(entry.snapshot.state == gwt_github::client::IssueState::Open)
+        let meta = cache.load_meta(gwt_github::IssueNumber(number))?;
+        Some(meta.state != "closed")
     });
 
     let mode = if dry_run { "DRY-RUN" } else { "APPLIED" };
@@ -10276,6 +10276,7 @@ pub(crate) mod tests {
             &worktree,
             crate::cli::build::SKILL_NAME,
             &gwt_core::skill_state::SkillState {
+                conversation_id: None,
                 start_evidence: None,
                 active: true,
                 owner_spec: Some(3587),
