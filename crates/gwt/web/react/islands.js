@@ -8677,7 +8677,7 @@ function Header({ view, actions }) {
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "issue-queue-feedback", role: "status", children: view.queueAnswer?.text }),
     view.queueAnswer?.held && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_IssueActions.QueueAnyway, { onAdd: () => actions.changeQueue(view.queueAnswer.held) }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "issue-detail-home", children: [
-      home.answer && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CompactButton, { action: "answer-on-home", primary: true, onClick: actions.answerOnHome, children: "Answer on Home" }),
+      home.answer && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CompactButton, { action: "answer-on-home", primary: true, onClick: actions.answerOnHome, children: "Answer in Needs you" }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CompactButton, { action: "ask-pm", onClick: actions.askPm, children: "Ask the PM about this" }),
       home.close && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CompactButton, { action: "close-issue", onClick: () => actions.edit("close"), children: "Close issue" })
     ] })

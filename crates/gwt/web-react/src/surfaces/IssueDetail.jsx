@@ -139,7 +139,7 @@ function Header({ view, actions }) {
     <p className="issue-queue-feedback" role="status">{view.queueAnswer?.text}</p>
     {view.queueAnswer?.held && <QueueAnyway onAdd={() => actions.changeQueue(view.queueAnswer.held)} />}
     <div className="issue-detail-home">
-      {home.answer && <CompactButton action="answer-on-home" primary onClick={actions.answerOnHome}>Answer on Home</CompactButton>}
+      {home.answer && <CompactButton action="answer-on-home" primary onClick={actions.answerOnHome}>Answer in Needs you</CompactButton>}
       <CompactButton action="ask-pm" onClick={actions.askPm}>Ask the PM about this</CompactButton>
       {home.close && <CompactButton action="close-issue" onClick={() => actions.edit("close")}>Close issue</CompactButton>}
     </div>

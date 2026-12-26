@@ -375,7 +375,7 @@ test("a task nobody worked on yet shows its question, answered there, and what i
   const post = (id, kind, extra = {}) => ({ id, kind, author: "agent", title: id, body: `about ${id}`, related_owners: ["#1"], created_at: "2026-12-25T01:00:00Z", ...extra });
   const question = { id: "d1", issue: 1, question: "Which tab comes first?", options: ["Issue", "Logs"], recommendation: "Logs" };
   assert.equal(asked("load_task_notes").length, 1);
-  assert.ok(page.action("answer-on-home"), "until the question is read, Needs you has it");
+  assert.equal(page.action("answer-on-home").textContent, "Answer in Needs you");
   notes({ question, entries: [post("tabs", "decision"), post("split", "handoff"), post("colour", "question"),
     post("end", "status", { parent_id: "colour", discussion: { question_id: "colour", ending: "withdrawn" } })] });
   assert.match(pane.querySelector("[data-question]").textContent, /Which tab comes first\?/);
