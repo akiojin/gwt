@@ -1660,6 +1660,27 @@ test("Paused child Work Done sends close_work for the child identity", () => {
   ]);
 });
 
+test("Done waits for gwt's answer and can be pressed again after a refusal", () => {
+  const fixture = createFixture(), sent = [];
+  const launchPending = createLaunchPendingController({ setTimeoutFn: () => 1, clearTimeoutFn() {},
+    onChange: () => surface.renderInto(fixture.body, fixture.windowData.id) });
+  const surface = createSurface(fixture, {
+    id: "p", title: "P", status_category: "active", active_work_count: 1,
+    active_works: [{ id: "shared", title: "Shared", status_category: "idle", lifecycle_state: "paused", agents: [],
+      works: [{ id: "work-paused", title: "Paused Work", status_category: "idle", lifecycle_state: "paused", manual_close_allowed: true, agents: [] }] }],
+  }, { send: message => sent.push(message), launchPending });
+  surface.renderInto(fixture.body, fixture.windowData.id);
+  const done = () => fixture.body.querySelector("[data-action='close-work-done']");
+  done().click();
+  assert.equal(done().getAttribute("aria-busy"), "true");
+  done().click();
+  assert.equal(sent.length, 1);
+  launchPending.settle("close:work-paused");
+  assert.equal(done().getAttribute("aria-busy"), null);
+  done().click();
+  assert.equal(sent.length, 2);
+});
+
 test("Paused child Work Discard sends close_work for the child identity", async () => {
   const fixture = createFixture();
   const asked = [];
@@ -3179,6 +3200,7 @@ test("work groups carry the agent identity color keyword", () => {
             {
               session_id: "sess-claude",
               agent_id: "claude",
+              agent_color: "yellow",
               display_name: "Claude Code",
               affiliation_status: "assigned",
               status_category: "idle",
@@ -3188,7 +3210,8 @@ test("work groups carry the agent identity color keyword", () => {
             {
               session_id: "sess-codex",
               agent_id: "codex",
-              display_name: "Codex",
+              agent_color: "cyan",
+              display_name: "My claude helper",
               affiliation_status: "assigned",
               status_category: "idle",
               updated_at: "2026-06-10T11:00:00Z",
@@ -3207,7 +3230,7 @@ test("work groups carry the agent identity color keyword", () => {
   const groups = [...fixture.body.querySelectorAll(".workspace-detail-work-group")];
   assert.equal(groups.length, 2);
   assert.equal(groups[0].dataset.agentColor, "yellow", "Claude maps to the claude color");
-  assert.equal(groups[1].dataset.agentColor, "cyan", "Codex maps to the codex color");
+  assert.equal(groups[1].dataset.agentColor, "cyan", "the tool's color, whatever its name says");
 });
 
 // User request (2026-06-11): ArrowUp / ArrowDown switches the Workspace list

@@ -685,6 +685,10 @@ async function installBackend(page: Page, preset: string) {
             work.lifecycle_state = message.close_kind;
             work.manual_close_allowed = false;
             this.emit({ kind: "active_work_projection", projection });
+            this.emit({ kind: "work_close_result", work_id: message.work_id, close_kind: message.close_kind, ok: true, retryable: false, error: null });
+          } else {
+            this.emit({ kind: "work_close_result", work_id: message.work_id, close_kind: message.close_kind, ok: false, retryable: true,
+              error: "Its agent is still running. Stop the agent first." });
           }
         }
       }

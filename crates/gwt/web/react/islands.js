@@ -6746,6 +6746,7 @@ var import_react_dom = require("react-dom");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
 var import_DecisionOptions = require("src/components/DecisionOptions.jsx");
 var import_TaskMark = require("src/components/TaskMark.jsx");
+var import_createFocusTrap = require("src/hosts/createFocusTrap.js");
 var import_focus = require("src/hosts/focus.js");
 var import_scroll = require("src/hosts/scroll.js");
 var import_time_labels = require("src/surfaces/time-labels.js");
@@ -7100,7 +7101,11 @@ function HomeConversation({ store, actions, drafts }) {
     };
     const document = dialogRef.current.ownerDocument;
     document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
+    const release = (0, import_createFocusTrap.createFocusTrap)(dialogRef.current, { document });
+    return () => {
+      release();
+      document.removeEventListener("keydown", onKeyDown);
+    };
   }, [removing]);
   const jumpTo = (id) => {
     const node = messageRefs.current.get(id);
@@ -8649,9 +8654,11 @@ function RelatedWork({ work, actions }) {
       "button",
       {
         type: "button",
-        className: `wizard-button is-compact${kind === "discarded" ? " destructive" : ""}`,
+        className: `wizard-button is-compact${kind === "discarded" ? " destructive" : ""}${work.close.pending ? " is-pending" : ""}`,
         "data-action": action,
         "data-work-id": work.id,
+        "aria-disabled": work.close.pending || void 0,
+        "aria-busy": work.close.pending || void 0,
         disabled: Boolean(work.close.blocked),
         title: work.close.blocked,
         "aria-label": work.close.blocked ? `${label} unavailable: ${work.close.blocked}` : void 0,
@@ -8983,9 +8990,11 @@ function Work({ work, actions }) {
         "button",
         {
           type: "button",
-          className: `wizard-button is-compact${tone}`,
+          className: `wizard-button is-compact${tone}${work.close.pending ? " is-pending" : ""}`,
           "data-action": action,
           disabled: Boolean(work.close.blocked),
+          "aria-disabled": work.close.pending || void 0,
+          "aria-busy": work.close.pending || void 0,
           title: work.close.blocked || void 0,
           "aria-label": work.close.blocked ? `${label} unavailable: ${work.close.blocked}` : void 0,
           onClick: () => actions.close(work.id, kind),
@@ -12584,6 +12593,7 @@ module.exports = __toCommonJS(ProjectAutonomy_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
 var import_react = require("react");
 var import_react_dom = require("react-dom");
+var import_createFocusTrap = require("src/hosts/createFocusTrap.js");
 var import_focus = require("src/hosts/focus.js");
 var import_ProjectExecutionStatus = require("src/surfaces/ProjectExecutionStatus.jsx");
 const COPY = {
@@ -12669,7 +12679,9 @@ function ProjectAutonomy({ autonomy, projectTitle = "", onSetRunning, switchLabe
     };
     const document = dialogRef.current.ownerDocument;
     document.addEventListener("keydown", onKeyDown);
+    const release = (0, import_createFocusTrap.createFocusTrap)(dialogRef.current, { document });
     return () => {
+      release();
       document.removeEventListener("keydown", onKeyDown);
       (0, import_focus.focusElement)(actionRef.current);
     };
@@ -16870,12 +16882,11 @@ function Form({ view, actions }) {
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "settings-segment", role: "group", "aria-labelledby": "start-what", children: TARGETS.map(([id, label]) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", "data-start-target": id, "aria-pressed": form.target === id, onClick: () => actions.choose(id), children: label }, id)) }),
       agent ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("small", { children: "Opens a plain terminal without AI." })
     ] }),
-    form.target === "task" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Field, { label: "Task", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("select", { className: "launch-select", "data-start-field": "task", value: form.issue ?? "", disabled: !view.tasks.length, onChange: (event) => actions.setIssue(Number(event.target.value)), children: view.tasks.length ? view.tasks.map((task) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: task.number, children: `#${task.number} ${task.title}`.trim() }, task.number)) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: "", children: "No task is waiting to start" }) }) }) : null,
+    form.target === "task" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Field, { label: "Task", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("select", { className: "settings-select", "data-start-field": "task", value: form.issue ?? "", disabled: !view.tasks.length, onChange: (event) => actions.setIssue(Number(event.target.value)), children: view.tasks.length ? view.tasks.map((task) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: task.number, children: `#${task.number} ${task.title}`.trim() }, task.number)) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: "", children: "No task is waiting to start" }) }) }) : null,
     form.target === "one_off" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Field, { label: "What to do", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
         "textarea",
         {
-          className: "launch-input",
           "data-start-field": "request",
           rows: 3,
           value: form.request,
@@ -16885,16 +16896,16 @@ function Form({ view, actions }) {
       ) }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Similar, { advisory: view.advisory, disabled: view.starting, onOpen: actions.openSimilar })
     ] }) : null,
-    agent ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Field, { label: "Tool", note: view.toolNote, children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", { className: "launch-select", "data-start-field": "tool", value: form.tool, onChange: (event) => actions.setTool(event.target.value), children: [
+    agent ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Field, { label: "Tool", note: view.toolNote, children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", { className: "settings-select", "data-start-field": "tool", value: form.tool, onChange: (event) => actions.setTool(event.target.value), children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: "", children: "gwt picks (the one with room)" }),
       choices.tools.filter((tool) => tool.tool).map((tool) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: tool.tool, disabled: Boolean(tool.unavailable), children: tool.unavailable ? `${tool.name} · ${tool.unavailable}` : tool.name }, tool.tool))
     ] }) }) : null,
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Field, { label: "Branch", note: choices.loading ? "Reading the branches…" : "", children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", { className: "launch-select", "data-start-field": "branch", value: form.branch, onChange: (event) => actions.setBranch(event.target.value), children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Field, { label: "Branch", note: choices.loading ? "Reading the branches…" : "", children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", { className: "settings-select", "data-start-field": "branch", value: form.branch, onChange: (event) => actions.setBranch(event.target.value), children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: "", children: "Make a new one" }),
       choices.local.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("optgroup", { label: "On this computer", children: choices.local.map((name) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: name, children: name }, name)) }) : null,
       choices.remote.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("optgroup", { label: "On GitHub", children: choices.remote.map((name) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: name, children: name }, name)) }) : null
     ] }) }),
-    agent ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Field, { label: "Where it runs", children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", { className: "launch-select", "data-start-field": "place", value: form.docker ? "docker" : "host", onChange: (event) => actions.setDocker(event.target.value === "docker"), children: [
+    agent ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Field, { label: "Where it runs", children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("select", { className: "settings-select", "data-start-field": "place", value: form.docker ? "docker" : "host", onChange: (event) => actions.setDocker(event.target.value === "docker"), children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: "host", children: "This computer" }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: "docker", disabled: !choices.docker, children: choices.docker || choices.loading ? "Docker" : "Docker (not set up in this project)" })
     ] }) }) : null,

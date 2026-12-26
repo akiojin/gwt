@@ -3004,6 +3004,33 @@ mod tests {
     }
 
     #[test]
+    fn the_first_step_of_the_rail_returns_to_the_first_choice() {
+        for from in [
+            WizardPhase::Settings,
+            WizardPhase::Runtime,
+            WizardPhase::Confirm,
+        ] {
+            let mut state = manual_setup_to_runtime_step("feature/current");
+            state.apply(LaunchWizardAction::GotoStep { phase: from });
+            assert_eq!(state.view().phase, from);
+            state.apply(LaunchWizardAction::GotoStep {
+                phase: WizardPhase::Path,
+            });
+            let view = state.view();
+            assert_eq!(view.phase, WizardPhase::Path, "from {from:?}");
+            assert!(view.show_start_methods, "from {from:?}");
+
+            // The way forward is still there.
+            state.apply(LaunchWizardAction::UseStartMethod {
+                method: LaunchWizardStartMethodKind::ConfigureAndStart,
+            });
+            let view = state.view();
+            assert_ne!(view.phase, WizardPhase::Path, "from {from:?}");
+            assert!(view.show_back_button, "from {from:?}");
+        }
+    }
+
+    #[test]
     fn settings_resubmit_reresolves_runtime_only_when_branch_changes() {
         // SPEC-2014 FR-128 / SC-082
         let mut state = manual_setup_to_runtime_step("feature/current");

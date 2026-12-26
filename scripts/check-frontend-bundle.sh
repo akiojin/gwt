@@ -14,10 +14,12 @@ ln -s "$ROOT/crates" "$TMPDIR/crates"
 
 cd "$TMPDIR"
 
+# Every module of the page, so a new one is checked without being listed.
+printf '%s\0' crates/gwt/web/*.js crates/gwt/web/react/islands.js |
+  xargs -0 -n 1 -P 4 node --preserve-symlinks --preserve-symlinks-main --check
 node_check() {
   node --preserve-symlinks --preserve-symlinks-main --check "$1"
 }
-
 node_check crates/gwt/web/app.js
 node_check crates/gwt/web/frontend-bootstrap.js
 node_check crates/gwt/web/frontend-route.js

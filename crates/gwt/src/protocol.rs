@@ -2750,6 +2750,9 @@ pub struct ActiveWorkAgentView {
     pub session_id: String,
     pub window_id: Option<String>,
     pub agent_id: String,
+    /// The tool's own color. The page only shows it (SPEC #2133 FR-001).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_color: Option<gwt_agent::AgentColor>,
     pub display_name: String,
     #[serde(default)]
     pub agent_name: Option<String>,
@@ -2816,6 +2819,9 @@ pub struct WorkspaceHistorySessionView {
 pub struct WorkspaceHistoryAgentView {
     pub session_id: String,
     pub agent_id: Option<String>,
+    /// The tool's own color. The page only shows it (SPEC #2133 FR-001).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_color: Option<gwt_agent::AgentColor>,
     pub display_name: Option<String>,
     pub updated_at: String,
     /// Sessions (agent-tool conversation UUIDs) observed under this Work, in
@@ -8319,6 +8325,7 @@ mod tests {
                     stuck: None,
                     session_id: "session-1".to_string(),
                     window_id: Some("tab-1::agent-1".to_string()),
+                    agent_color: None,
                     agent_id: "codex".to_string(),
                     display_name: "Codex".to_string(),
                     agent_name: None,
