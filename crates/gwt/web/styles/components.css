@@ -1026,8 +1026,8 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   min-width: 0;
   padding: var(--space-2) var(--space-3);
   border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-md);
-  background: var(--color-canvas);
+  border-radius: var(--radius-sm);
+  background: var(--color-field);
   color: var(--color-text);
   font: inherit;
   line-height: 1.6;
@@ -5135,10 +5135,10 @@ button.workspace-board-ref:focus-visible {
 
 :root[data-theme] .settings-select {
   appearance: none;
-  height: 32px;
+  height: 30px;
   padding: 0 var(--space-3);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
   background: var(--color-surface);
   color: var(--color-text);
   font-family: var(--font-body);
@@ -5266,11 +5266,11 @@ button.workspace-board-ref:focus-visible {
 }
 
 :root[data-theme] .settings-input {
-  height: 32px;
+  height: 30px;
   padding: 0 var(--space-3);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-field);
   color: var(--color-text);
   font-family: var(--font-body);
   font-size: var(--type-base);
@@ -5373,10 +5373,10 @@ button.workspace-board-ref:focus-visible {
 
 :root[data-theme] .custom-agent-env-input {
   min-width: 0;
-  height: 32px;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
+  height: 30px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--color-field);
   color: var(--color-text);
   font-family: var(--font-mono);
   font-size: var(--type-xs);
@@ -5896,7 +5896,7 @@ button.workspace-board-ref:focus-visible {
 .home-tasks__detail h2 { margin: var(--space-3) 0 var(--space-1); font-size: var(--type-md); }
 .home-tasks__detail h3 { margin: var(--space-3) 0 var(--space-1); font-size: var(--type-sm); }
 .home-tasks__detail label { display: flex; flex-direction: column; gap: var(--space-1); }
-.home-tasks__detail textarea, .home-tasks__detail input { color: var(--color-text); background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-sm); padding: var(--space-2); }
+.home-tasks__detail textarea, .home-tasks__detail input { color: var(--color-text); background: var(--color-field); border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); padding: var(--space-2); }
 .home-tasks__detail textarea { min-height: 4rem; }
 .task-card { padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-surface-elevated); }
 
@@ -5948,7 +5948,7 @@ button.workspace-board-ref:focus-visible {
 .project-themes__conditions small { display: block; }
 .project-themes__form { display: flex; flex-direction: column; gap: var(--space-3); }
 .project-themes__form label, .project-themes__field { display: flex; flex-direction: column; gap: var(--space-1); color: var(--color-text-muted); font-size: var(--type-xs); }
-.project-themes__form textarea, .project-themes__field textarea { width: 100%; min-width: 0; box-sizing: border-box; padding: var(--space-2); border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); color: var(--color-text); background: var(--color-surface); font: inherit; font-size: var(--type-md); resize: vertical; }
+.project-themes__form textarea, .project-themes__field textarea { width: 100%; min-width: 0; box-sizing: border-box; padding: var(--space-2); border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); color: var(--color-text); background: var(--color-field); font: inherit; font-size: var(--type-md); resize: vertical; }
 .project-themes__row-text > q { margin: var(--space-1) 0; color: var(--color-text-strong); }
 
 /* Issue 8713: shared navigation for the machine-wide tools. */

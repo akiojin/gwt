@@ -105,7 +105,7 @@
 .task-talk__stop legend { padding: 0 0 var(--space-1); color: var(--color-text-muted); font-size: var(--type-xs); }
 .task-talk__stop label { display: flex; gap: var(--space-2); cursor: pointer; }
 .task-talk__stop input[type="radio"] { flex: none; margin: var(--space-1) 0 0; }
-.task-talk__reason { box-sizing: border-box; min-width: 0; min-height: 36px; padding: 0 var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-md); color: var(--color-text); background: var(--color-canvas); font: inherit; }
+.task-talk__reason { box-sizing: border-box; min-width: 0; min-height: 30px; padding: 0 var(--space-3); border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); color: var(--color-text); background: var(--color-field); font: inherit; }
 :is(.task-talk__stop, .task-talk__stalled, .task-talk__paused, .task-talk__stopped, .task-talk__answered, .task-talk__composer) small { display: block; color: var(--color-text-muted); font-size: var(--type-xs); }
 .task-talk__stopped,
 .task-talk__answered { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
@@ -312,7 +312,7 @@ button.task-talk__line:hover { background: var(--color-surface-elevated); }
   padding: var(--space-2);
   border: 1px solid var(--color-border-strong);
   border-radius: var(--radius-lg);
-  background: var(--color-surface);
+  background: var(--color-field);
 }
 /* One box, as in the chat with the PM (app.css, .gwt-home__box). */
 .task-talk__composer:focus-within { border-color: var(--color-focus-ring); }
@@ -386,9 +386,9 @@ button.task-talk__line:hover { background: var(--color-surface-elevated); }
   box-sizing: border-box;
   padding: var(--space-2) var(--space-3);
   border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-sm);
   color: var(--color-text);
-  background: var(--color-canvas);
+  background: var(--color-field);
   font: inherit;
   resize: vertical;
 }
@@ -405,6 +405,8 @@ button.task-talk__line:hover { background: var(--color-surface-elevated); }
 .task-talk__composer textarea:focus-visible { outline: none; }
 .task-talk__composer p { grid-column: 1 / -1; padding-inline: var(--space-2); font-size: var(--type-xs); }
 
+  font-size: var(--type-sm);
+  min-height: 2.75rem;
 @container (max-width: 760px) {
   .task-talk__head,
   .task-talk__agents,
