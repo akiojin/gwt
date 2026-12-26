@@ -6305,6 +6305,7 @@ mod tests {
             project_marks: Default::default(),
             update_drain_host_blockers: None,
             github_limit: Default::default(),
+            github_sign_in: Default::default(),
             terminal_close_grace: std::time::Duration::from_secs(60),
             work_known_branch_refs: HashMap::new(),
             work_dirty_branches: HashMap::new(),
@@ -6329,6 +6330,7 @@ mod tests {
             work_events_ingest_queue: Arc::new(
                 crate::work_events_ingest::WorkEventsIngestQueue::default(),
             ),
+            work_ai_summaries_due: Default::default(),
             last_work_pr_titles_scan: std::cell::RefCell::new(HashMap::new()),
             local_worktree_branches: std::cell::RefCell::new(HashMap::new()),
             window_pty_statuses: HashMap::new(),
@@ -12097,9 +12099,9 @@ fn main() -> std::io::Result<()> {
     let front_door = gui_front_door_launch_surface(&browser_url);
     // SPEC-2785 FR-E: hand the bound URL to AppRuntime so
     // `open_server_url_events` can gate `OpenServerUrl` requests against it.
-    // SPEC-2970: background provider-usage poller. The shared Notify lets the
+    // SPEC-2970: background provider-usage poller. The shared handle lets the
     // Claude opt-in toggle request an immediate refresh.
-    let usage_refresh = std::sync::Arc::new(tokio::sync::Notify::new());
+    let usage_refresh = std::sync::Arc::new(usage_poller::UsageRefresh::default());
     let capacity_projects = Arc::new(RwLock::new(Vec::<(
         app_runtime::ProjectContext,
         (u64, u64),

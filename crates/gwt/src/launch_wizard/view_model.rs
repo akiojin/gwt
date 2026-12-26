@@ -289,6 +289,7 @@ impl LaunchWizardState {
             runtime_resolution_message: self.runtime_resolution_message.clone(),
             launch_materialization_pending: self.launch_materialization_pending,
             answered_actions: self.answered_actions,
+            one_go: self.one_go.is_some(),
             launch_materialization_message: self.launch_materialization_message.clone(),
             primary_action_label: self.primary_action_label(),
             primary_action_enabled: self.primary_action_enabled(),

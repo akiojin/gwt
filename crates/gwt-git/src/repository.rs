@@ -241,6 +241,7 @@ pub fn clone_project_as_nested_bare(
     url: &str,
     parent_dir: &Path,
 ) -> Result<GitHubProjectCloneOutcome> {
+    refuse_sign_in_within(url)?;
     let target = derive_github_project_clone_target(url, parent_dir)?;
     if target.workspace_home.exists() {
         return Err(GwtError::Git(format!(
@@ -248,12 +249,13 @@ pub fn clone_project_as_nested_bare(
             target.workspace_home.display()
         )));
     }
-    if !parent_dir.is_dir() {
-        return Err(GwtError::Git(format!(
-            "clone destination parent is not a directory: {}",
+    // The folder for projects does not exist on a new computer.
+    fs::create_dir_all(parent_dir).map_err(|error| {
+        GwtError::Git(format!(
+            "The folder {} could not be made: {error}",
             parent_dir.display()
-        )));
-    }
+        ))
+    })?;
 
     // The project gets its own name only when it is whole, so a clone that gwt
     // did not live to finish is never in the way of the next one (FR-066).
@@ -290,6 +292,26 @@ pub fn clone_project_as_nested_bare(
             staging_dir.display()
         ))),
     }
+}
+
+/// git, gwt and every agent of the project would keep the address as it is
+/// (FR-068). A user name alone, as some hosts give it, is not a secret.
+fn refuse_sign_in_within(url: &str) -> Result<()> {
+    let user = url
+        .split_once("://")
+        .and_then(|(_, rest)| rest.split(['/', '?', '#']).next())
+        .and_then(|authority| authority.rsplit_once('@'))
+        .map(|(user, _)| user);
+    if user.is_some_and(|user| {
+        user.contains(':') || gwt_core::process_console::redact_line(user) != user
+    }) {
+        return Err(GwtError::Git(
+            "the address holds a password or a token. Use the address without it; \
+             git asks for your sign-in, or uses the one it has saved"
+                .to_string(),
+        ));
+    }
+    Ok(())
 }
 
 /// Folders that a clone is made in, next to where the project will be.
@@ -395,7 +417,9 @@ fn clone_project_as_nested_bare_inner(url: &str, target: &GitHubProjectCloneTarg
 }
 
 fn git_stderr(output: &std::process::Output) -> String {
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let stderr = gwt_core::process_console::redact_line(&String::from_utf8_lossy(&output.stderr))
+        .trim()
+        .to_string();
     if stderr.is_empty() {
         "git command failed without stderr".to_string()
     } else {
@@ -431,8 +455,10 @@ pub fn clone_repo(url: &str, target_dir: &Path) -> Result<PathBuf> {
     if output.status.success() {
         Ok(target_dir.to_path_buf())
     } else {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        Err(GwtError::Git(format!("git clone failed: {stderr}")))
+        Err(GwtError::Git(format!(
+            "git clone failed: {}",
+            git_stderr(&output)
+        )))
     }
 }
 

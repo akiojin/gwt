@@ -2089,6 +2089,10 @@ impl AppRuntime {
                     if let Some(related) = related {
                         detail.related_works = related;
                     }
+                    let prefs = gwt::scheduler_prefs_path_for_repo_path(&project_root);
+                    detail.work = gwt::load_scheduler_prefs(&prefs)
+                        .ok()
+                        .map(|prefs| prefs.issue_work_view(number));
                     BackendEvent::KnowledgeDetail {
                         id,
                         knowledge_kind: kind,

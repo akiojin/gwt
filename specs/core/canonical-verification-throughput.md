@@ -2,7 +2,7 @@
 id: canonical-verification-throughput
 title: canonical 検証のスループット（verification lease family の owner）
 area: core
-version: 5
+version: 6
 revision: 1
 status: current
 depends_on:
@@ -93,7 +93,7 @@ canonical `verify.run` はホスト全体で同時 1 本しか走れない（ver
 - **FR-6744**: For every required nominated Windows PID whose registered Job caps are empty, perform a query-only native any-Job membership check on that PID itself. Unknown native Jobs and unreadable membership are ENVIRONMENT_INCOMPATIBLE before command dispatch, never evidence of an uncapped measurement. Preserve current runner native CPU readback, registered cap relief, descendant context sampling, and ancestry/PID-reuse checks. Recover by using a runtime with verifiable registered uncapped Jobs, or an actually Job-free nominated process; never invent registry evidence or waive a rejection.（原典 FR-6744、#6744。受け入れは AC-6744）。
 - **FR-7348**: verify.run の待機を Board と Work で確認できるようにする。共有通知には固定の待機理由、経過時間、待機上限、再開案内を含める。PID・パス・ホスト上の対象やキューの識別子を含む詳細診断はローカルのツール出力で扱う（原典 FR-7348、#7348。受け入れは AC-7348）。
 - **FR-7355**: `verify.status` は admission 待機中の実コマンドと、そのコマンドの待機開始からの経過秒数を公開する。待機情報のない既存レコードも読み取れること（原典 FR-7355、#7355。受け入れは AC-7355）。
-- **FR-033**: 画面へ渡す担当の活動に、その担当の最新の `verify.run` の様子を含める。渡すのは、状態（待機、実行中、上限で中断、取り消し、合格、不合格、実行中にコードが変わって無効）とその時刻、待機の理由（固定の3つ：同じ worktree の別の検証、共用の build directory、ホストの検証枠）、待機の開始時刻、待機の上限だけとする。コマンド、PID、パス、枠の持ち主は渡さない（FR-7348）。理由は待機が確認の1回分（5秒）を超えてから付け、画面への知らせは理由が変わった時と待機が終わった時だけ送る。経過時間は画面が開始時刻から数え、待機中に定期的な送信や読み取りを足さない。上限で中断した後も、理由と待機の開始時刻を残す。実行プロセスが無くなった記録を待機中とは示さない。結果を残していない旧い記録は「無い」として渡す。同じ理由と上限を `verify.status` にも出す。
+- **FR-033**: 画面へ渡す担当の活動に、その担当の最新の `verify.run` の様子を含める。渡すのは、状態（待機、実行中、上限で中断、取り消し、合格、不合格、実行中にコードが変わって無効）とその時刻、待機の理由（固定の4つ：同じ worktree の別の検証、共用の build directory、ホストの検証枠、ディスクの空き容量）、待機の開始時刻、待機の上限だけとする。コマンド、PID、パス、枠の持ち主は渡さない（FR-7348）。ディスクの空きが、検証の見込みと下限の合計に足りない間は、枠の空きに関わらずディスクを理由にする。理由は待機が確認の1回分（5秒）を超えてから付け、画面への知らせは理由が変わった時と待機が終わった時だけ送る。経過時間は画面が開始時刻から数え、待機中に定期的な送信や読み取りを足さない。上限で中断した後も、理由と待機の開始時刻を残す。実行プロセスが無くなった記録を待機中とは示さない。結果を残していない旧い記録は「無い」として渡す。同じ理由と上限を `verify.status` にも出す。
 - **FR-CPU-DIAG**: The existing Windows child-progress fixture must preserve the first and second sampled child row and independently query the retained owned Child handle for creation FILETIME and kernel/user CPU ticks, preserving the native Result/error and Child::try_wait Result. Label the native query as an adjacent independent observation, not the hidden sysinfo call's result. Missing table/row, zero CPU and query errors must remain distinguishable. Capture diagnostics before assertions or missing-row expectations can discard them.（原典 FR-CPU-DIAG、Windows CPU fixture 診断 slice。受け入れは AC-024／AC-025）。
 
 ## 受け入れ基準
@@ -172,3 +172,4 @@ canonical `verify.run` はホスト全体で同時 1 本しか走れない（ver
 - v3 r1（2026-12-08、#8149）：原典（Issue #5082 の spec コメント 7137693117＋7137693821）と照合し、切り詰めだった機能要件 2 行（FR-004／FR-022）を原典の全文へ差し替え、原典の ID なしの規範箇条 15 件を追加した（機能要件 5 行 FR-028〜FR-032、受け入れ基準 10 行 AC-027〜AC-036）。あわせて転記注記の plan／tasks コメント件数、対象外の欠落 1 項目（PM 専用 cancel 権限）、設計節の CI-first 変更境界の欠落項目を原典に合わせた。既存の ID は変更なし。
 - v4 r1（2026-12-24、#5170）：整形の検査をやめる決定（pr-ci-throughput FR-027）に合わせ、FR-007 と振る舞いのローカルゲートから `cargo fmt` を外した。
 - v5 r1（2026-12-26）：待っている検証の理由、開始時刻、上限と、最後の検証の結果を、画面へ渡す担当の活動に足した（FR-033、AC-037）。画面での見せ方は別に決める。
+- v6 r1（2026-12-26、#7007）：待機の理由に、ディスクの空き容量を足した（FR-033）。空きが足りずに待つ検証が、画面では「実行中」とだけ見えていたため。

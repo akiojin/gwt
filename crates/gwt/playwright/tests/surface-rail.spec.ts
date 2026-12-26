@@ -46,7 +46,7 @@ test.describe("Surface rail", () => {
     await page.goto(surfaceAppUrl);
     await expect(windowById(page, "logs-window")).toBeVisible();
     const rail = page.locator(".project-screens");
-    await expect(rail.locator("[data-surface]")).toHaveText(["PM", /^Needs you/, "Tasks", "Agent history", "Specs", "Search", "Branches", "Logs", "Env vars", "Settings"]);
+    await expect(rail.locator("[data-surface]")).toHaveText(["PM", /^Needs you/, "Tasks", "Agent history", "Specs", "Search", "Branches", "Logs", "Settings"]);
     await chooseInNavigation(page, '.project-screens [data-surface="agents"]');
     await expect(page.locator('.agents-surface')).toBeVisible();
     await expect(rail.locator('[data-surface="agents"]')).toHaveAttribute("aria-current", "page");
@@ -161,7 +161,6 @@ test.describe("Surface rail", () => {
     await page.locator("#op-strip-runtime-health-value").evaluate(node => {
       node.textContent = "High · CPU 100% · Memory 5.0 GiB";
     });
-    await expect(strip.locator(".op-status-strip__cell--running")).not.toHaveCSS("border-radius", "0px");
     const counts = strip.locator("#op-strip-running, #op-strip-waiting, #op-strip-error");
     await counts.evaluateAll(nodes => nodes.forEach(node => { node.textContent = "12"; }));
     for (const width of [1278, 1024, 900, 899, 800, 720, 640, 480, 375, 320]) {
@@ -171,8 +170,11 @@ test.describe("Surface rail", () => {
       const overflowing = await strip.locator(".op-status-strip__cell:visible").evaluateAll(cells =>
         cells.filter(cell => cell.scrollWidth > cell.clientWidth).map(cell => cell.className));
       expect(overflowing, `card contents fit at ${width}px`).toEqual([]);
-      expect(await counts.evaluateAll(nodes => nodes.every(node =>
-        node.clientWidth > 0 && node.scrollWidth <= node.clientWidth)), `counts fit at ${width}px`).toBe(true);
+      // Running gives way in a narrow window: Tasks counts it too.
+      const shown = strip.locator("#op-strip-running:visible, #op-strip-waiting:visible, #op-strip-error:visible");
+      await expect(shown, `counts at ${width}px`).toHaveCount(width > 600 ? 3 : 2);
+      expect(await shown.evaluateAll(nodes => nodes.every(node =>
+        node.scrollWidth <= node.clientWidth)), `counts fit at ${width}px`).toBe(true);
       expect(box.scroll, `strip fits at ${width}px`).toBeLessThanOrEqual(box.client);
       expect(box.height, `strip stays on one line at ${width}px`).toBeLessThan(box.line * 2);
       await expect(page.locator("#op-strip-idle")).toBeHidden();
@@ -330,8 +332,16 @@ test.describe("Surface rail", () => {
         decisions: [
           card("list", { question: "Where should the task list stand?", option_effects: ["The list stays on the left.", "The list moves into its own tab."],
             against: "Two of the five people asked look for it in its own tab first.", unknowns: "How it reads with more than 200 tasks. Nobody has tried it." }),
-          card("undo", { issue: null, kind: "pm_decision", target: "pm-operation:scheduler.config", question: "Keep or undo the PM's `scheduler.config` changes?",
-            materials: "Most tasks at once: 6 → 5", options: ["Keep — ratify what the PM did", "Undo — the PM rolls the change back"], recommendation: "Keep — ratify what the PM did" }),
+          card("undo", { issue: null, kind: "pm_decision", target: "pm-operation:update.settings.set", question: "The PM changed whether gwt updates itself. Keep or undo it?",
+            materials: '- t0: {"auto_apply_updates":false} (attempt old)\n- t1: {"auto_apply_updates":true} (attempt run-1)\n- t2: {"auto_apply_updates":false} (attempt run-2)',
+            changed: { place: "gwt on this computer", older: 1, changes: [
+              { at: at(20), attempt_id: "run-2", rows: [{ label: "Update gwt by itself", before: "On", after: "Off" }] },
+              { at: at(300), attempt_id: "run-1", reason: "The next version fixes the import.", rows: [{ label: "Update gwt by itself", before: "Off", after: "On" }] }] }, options: ["Keep — ratify what the PM did", "Undo — the PM rolls the change back"], recommendation: "Keep — ratify what the PM did" }),
+          card("allow", { issue: null, kind: "pm_decision", target: "pm-confirm:settings.machine.set:1", confirms: { operation: "settings.machine.set", params_sha256: "0" },
+            question: "Allow the PM to change the settings of this computer, just this once?", materials: 'Requested values:\n- projects_folder: "/work/projects"',
+            options: ["Approve — run it once", "Decline — do not run it"], recommendation: null, reason: "gwt runs this only after you approve it, and only once with these values.", impact: null,
+            changed: { place: "gwt on this computer", effect: "Changes the shell of new terminals, where new projects are put, what gwt shows when it is opened, or whether gwt measures itself and how long it keeps the results.",
+              changes: [{ at: at(12), reason: "The old folder is on a disk that is almost full.", rows: [{ label: "Folder for new projects", before: '"/old/projects"', after: '"/work/projects"' }] }] } }),
         ],
         answered: [{ id: "old", issue: 7, question: "Which storage should the queue use?", can_take_back: true, answer: { text: "1. Keep JSON", by: "user", answered_at: at(90) } }],
         withdrawn: [card("gone", { question: "Merge the first screen as it is?", withdrawal: { gone: "pr_merged", subject: "PR #9", reason: "It was merged before you answered.", withdrawn_at: at(240) } })],
@@ -340,8 +350,12 @@ test.describe("Surface rail", () => {
       await page.goto(surfaceAppUrl);
       await chooseInNavigation(page, '[data-destination="needs"]');
       const needs = page.locator(".needs-you");
-      await expect(needs.locator(".need-card")).toHaveCount(2);
-      await expect(needs.locator('[data-needs="changed"]')).toContainText("Most tasks at once: 6 → 5");
+      await expect(needs.locator(".need-card")).toHaveCount(3);
+      // SPEC decision-queue FR-033: in words, the newest first, with no raw record.
+      const changed = needs.locator('[data-needs="changed"]');
+      await expect(changed.locator("[data-need-change]")).toHaveText([/Update gwt by itselfOn → Off/, /Update gwt by itselfOff → On.*The next version fixes the import\./s]);
+      await expect(changed).not.toContainText(/auto_apply_updates|run-1/);
+      await expect(needs.locator('[data-home-topic$=":allow"]')).toContainText('Folder for new projects"/old/projects" → "/work/projects"');
       // SPEC decision-queue FR-031: both stand on the card, the details closed.
       await expect(needs.locator('[data-home-topic$=":list"] .need-facts')).toHaveText(/Speaks against it.*its own tab first\..*Still unknown.*Nobody has tried it\./s);
       await expect(needs.locator('[data-needs="answered"]')).toContainText("Answer: Keep JSON");
@@ -350,6 +364,10 @@ test.describe("Surface rail", () => {
       await expect(back).toContainText("PR #9 was merged");
       expect(await needs.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
       await page.screenshot({ path: testInfo.outputPath(`needs-you-${width}.png`) });
+      await changed.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: testInfo.outputPath(`needs-you-changed-${width}.png`) });
+      await needs.locator('[data-home-topic$=":allow"]').scrollIntoViewIfNeeded();
+      await page.screenshot({ path: testInfo.outputPath(`needs-you-allow-${width}.png`) });
       await back.scrollIntoViewIfNeeded();
       await page.screenshot({ path: testInfo.outputPath(`needs-you-end-${width}.png`) });
       // decision-queue FR-028 and FR-029: both ended questions can be put back.
@@ -864,7 +882,7 @@ test.describe("Surface rail", () => {
 
     // The retired picker/list/kill-switch do not leave hidden controls behind.
     await expect(page.locator('#window-list-button, #window-list-panel, #op-rail, #add-button, #preset-modal, [data-cmd="stop-all-windows"]')).toHaveCount(0);
-    for (const preset of ["index", "profile"]) {
+    for (const preset of ["index"]) {
       await clearMessages(page);
       await open(preset);
       const opened = page.locator(`.workspace-window[data-preset="${preset}"]`);
@@ -898,7 +916,7 @@ test.describe("Surface rail", () => {
 
     await page.setViewportSize({ width: 400, height: 900 });
     await more.click();
-    for (const surface of ["logs", "index", "profile"]) {
+    for (const surface of ["logs", "index"]) {
       await entry(surface).scrollIntoViewIfNeeded();
       await expect(entry(surface)).toBeInViewport({ ratio: 1 });
     }

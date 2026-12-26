@@ -435,8 +435,8 @@ test.describe("Autostart Settings (isolated live backend)", () => {
       await expect(panel).toContainText('Saved custom agent "fixture-cli".');
       reply({ kind: "custom_agent_error", code: "invalid", message: "Fixture rejected" });
       await expect(panel).toContainText("Error [invalid]: Fixture rejected");
-      page.once("dialog", dialog => dialog.accept());
       await panel.getByLabel("Delete agent", { exact: true }).click();
+      await page.locator('[role="alertdialog"] [data-confirm="yes"]').click();
       await expect.poll(() => requests.some(request => request.kind === "delete_custom_agent" && request.agent_id === agent.id)).toBe(true);
       reply({ kind: "custom_agent_deleted", agent_id: agent.id });
       await expect(panel).toContainText("No custom agents configured yet.");

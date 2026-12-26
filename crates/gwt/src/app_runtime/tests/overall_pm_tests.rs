@@ -161,7 +161,7 @@ fn turning_it_on_opens_its_place_out_of_sight() {
     );
 }
 
-/// pm-conversation-home FR-054: Home says why it is not running, and the
+/// pm-conversation-home FR-065: Home says why it is not running, and the
 /// person starts it again without waiting for the pause a failed start leaves.
 #[test]
 fn home_says_why_it_did_not_start_and_starts_it_again() {

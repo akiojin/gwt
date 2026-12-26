@@ -40,7 +40,7 @@ export function createTerminalAttachments({
         "image/webp",
       ]);
       const MAX_FILE_DROP_COUNT = 16;
-      const FILE_DROP_AGENT_TARGET_MESSAGE = "Drop files on a running Agent window.";
+      const FILE_DROP_AGENT_TARGET_MESSAGE = "Drop files on a conversation, or on the terminal of a running agent.";
       const FILE_DROP_COUNT_MESSAGE = `Drop up to ${MAX_FILE_DROP_COUNT} files at once.`;
       const FILE_DROP_UPLOAD_FAILURE_MESSAGE = "Could not upload dropped file.";
       const IMAGE_PASTE_UPLOAD_FAILURE_MESSAGE = "Could not upload pasted image.";
@@ -94,10 +94,8 @@ export function createTerminalAttachments({
         return null;
       }
 
-      function showFileDropAlert(message) {
-        if (typeof window.alert === "function") {
-          window.alert(message);
-        }
+      function showFileDropNotice(message) {
+        reportAttachmentNotice?.({ windowId: "files", operationId: "drop", message });
       }
 
       function totalFileBytes(files) {
@@ -439,7 +437,6 @@ export function createTerminalAttachments({
           progress.fail(message);
           send({ kind: "attachment_upload_failed", id: windowId,
             operation_id: progress.operationId, message });
-          showFileDropAlert(message);
         }
       }
 
@@ -491,6 +488,11 @@ export function createTerminalAttachments({
         }
         return copied;
       }
+
+      // The session header's Paste, the same as the one in the terminal's menu:
+      // what each open terminal does with the clipboard, by window.
+      const pasters = new Map();
+      const pasteIntoTerminal = async windowId => (await pasters.get(windowId)?.()) === true;
 
       // The session header's Copy: the selection, or the lines on screen.
       async function copyTerminalOutput(windowId, terminal = terminalMap.get(windowId)?.terminal) {
@@ -643,13 +645,13 @@ export function createTerminalAttachments({
           event.preventDefault();
           event.stopPropagation();
           if (!isAgentWindowPreset(workspaceWindowById(windowId)?.preset)) {
-            showFileDropAlert(FILE_DROP_AGENT_TARGET_MESSAGE);
+            showFileDropNotice(FILE_DROP_AGENT_TARGET_MESSAGE);
             focusTerminal(terminal);
             return;
           }
           const failure = droppedFilesValidationFailure(files);
           if (failure) {
-            showFileDropAlert(failure);
+            showFileDropNotice(failure);
             focusTerminal(terminal);
             return;
           }
@@ -687,7 +689,9 @@ export function createTerminalAttachments({
             uploadPastedImage(windowId, blob, { mimeType, filename, intent }),
           focusTerminal: () => focusTerminal(terminal),
         });
+        pasters.set(windowId, controller.pasteFromClipboard);
         return () => {
+          if (pasters.get(windowId) === controller.pasteFromClipboard) pasters.delete(windowId);
           controller.dispose();
         };
       }
@@ -752,6 +756,12 @@ export function createTerminalAttachments({
         return Boolean(event.target?.closest?.(".terminal-root"));
       }
 
+      // A conversation on the page takes what is dropped on it for its own
+      // message. A terminal shown inside one stays the terminal's.
+      function conversationTakesDrop(event) {
+        return Boolean(event.target?.closest?.("[data-takes-files]")) && !event.target.closest(".task-talk__terminal");
+      }
+
       function focusTerminalForWindow(windowId) {
         focusTerminal(terminalMap.get(windowId)?.terminal);
       }
@@ -759,7 +769,7 @@ export function createTerminalAttachments({
       async function sendDroppedFileAttachments(windowId, files) {
         const failure = droppedFilesValidationFailure(files);
         if (failure) {
-          showFileDropAlert(failure);
+          showFileDropNotice(failure);
           focusTerminalForWindow(windowId);
           return;
         }
@@ -781,7 +791,6 @@ export function createTerminalAttachments({
         } catch (_error) {
           if (!progress.canUpload()) return;
           progress.fail(FILE_DROP_UPLOAD_FAILURE_MESSAGE);
-          showFileDropAlert(FILE_DROP_UPLOAD_FAILURE_MESSAGE);
         } finally {
           focusTerminalForWindow(windowId);
         }
@@ -789,7 +798,7 @@ export function createTerminalAttachments({
 
       function installBrowserFileDropBridge() {
         const handleDragOver = (event) => {
-          if (!dataTransferHasFiles(event.dataTransfer) || eventTargetsTerminalRoot(event)) {
+          if (!dataTransferHasFiles(event.dataTransfer) || eventTargetsTerminalRoot(event) || conversationTakesDrop(event)) {
             return;
           }
           event.preventDefault();
@@ -802,7 +811,7 @@ export function createTerminalAttachments({
         };
 
         const handleDrop = (event) => {
-          if (!dataTransferHasFiles(event.dataTransfer) || eventTargetsTerminalRoot(event)) {
+          if (!dataTransferHasFiles(event.dataTransfer) || eventTargetsTerminalRoot(event) || conversationTakesDrop(event)) {
             return;
           }
           const files = Array.from(event.dataTransfer?.files || []);
@@ -813,7 +822,7 @@ export function createTerminalAttachments({
           event.stopPropagation();
           const windowId = agentWindowIdFromDropEvent(event);
           if (!windowId) {
-            showFileDropAlert(FILE_DROP_AGENT_TARGET_MESSAGE);
+            showFileDropNotice(FILE_DROP_AGENT_TARGET_MESSAGE);
             return;
           }
           void sendDroppedFileAttachments(windowId, files);
@@ -856,6 +865,7 @@ export function createTerminalAttachments({
       return {
         writeClipboardText,
         copyTerminalOutput,
+        pasteIntoTerminal,
         installTerminalCopyHandlers,
         installTerminalImagePasteHandlers,
         installTerminalFileDropHandlers,

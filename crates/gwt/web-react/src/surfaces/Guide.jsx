@@ -1,3 +1,4 @@
+import { SheetClose } from "../components/SheetClose.jsx";
 import { useFocusTrap } from "../hosts/useFocusTrap.js";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 
@@ -14,7 +15,7 @@ export function Guide({ store, topics, onClose }) {
         onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); onClose(); } }}>
         <header className="gwt-guide__head">
           <h2 id="gwt-guide-title">How to use gwt</h2>
-          <button type="button" className="text-button" data-guide-close onClick={onClose}>Close</button>
+          <SheetClose onClose={onClose} />
         </header>
         {topics.map(({ id, title, text }) => (
           <details key={id} className="gwt-guide__topic" data-guide-topic={id}>

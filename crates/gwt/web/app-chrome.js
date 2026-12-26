@@ -34,7 +34,7 @@ const COPY = {
     },
   },
   update: { label: "Update", title: version => `gwt updates: version ${version} is available` },
-  // The PM of the project a page shows (gui-full-refresh FR-014).
+  // The PM of the project a page shows (gui-full-refresh FR-017).
   ownPm: {
     title: "The Project Manager of this project",
     running: ["active", "PM running"], starting: ["launching", "PM starting"],
@@ -66,7 +66,6 @@ const COPY = {
     index: { label: "Search", title: "Search: find tasks, specs, conversations and files in this project" },
     branches: { label: "Branches", title: "Branches: this project's local branches, worktrees and files on this computer" },
     logs: { label: "Logs", title: "Logs: application events and process activity (⌘L)" },
-    profile: { label: "Env vars", title: "Manage environment variable sets" },
     "project-settings": { label: "Settings", title: "Settings of this project" },
   },
   unavailable: {
@@ -107,7 +106,6 @@ const DESTINATIONS = Object.freeze([
   { id: "index", surface: "index", place: "project-more" },
   { id: "branches", surface: "branches", place: "project-more" },
   { id: "logs", surface: "logs", place: "project-more" },
-  { id: "profile", surface: "profile", place: "project-more" },
   { id: "project-settings", surface: "project-settings", rail: "settings", place: "project-more" },
 ]);
 
@@ -218,6 +216,7 @@ function chromeView(shown, handlers) {
     if (destination.id === "tab-projects" && state.project && PROJECT_SURFACES.has(state.surface)) view.current = true;
     return view;
   });
+  const updates = entries.find(({ id }) => id === "updates");
   return {
     brand: COPY.brand,
     device: state.device,
@@ -232,7 +231,12 @@ function chromeView(shown, handlers) {
     navigationOpen: state.navigationOpen,
     showNavigation: state.navigationHidden ? COPY.showNavigation : null,
     entries,
-    footer: { connection: COPY.footer.connection[state.connection], version: state.version },
+    footer: {
+      connection: COPY.footer.connection[state.connection], connected: state.connection === "connected", version: state.version, url: state.url,
+      // The numbers and the version lead somewhere only where that screen opens.
+      opensTasks: typeof handlers.tasksAtWork === "function",
+      versionTitle: updates.reason ? "" : updates.title,
+    },
   };
 }
 
@@ -244,6 +248,7 @@ export function createAppChrome({ document, handlers = {}, currentKey = null }) 
   let state = {
     connection: "unavailable", notice: null,
     decisions: null, decisionsAtLeast: 0, needs: null, device: "", project: null, sharing: null, unread: 0, unreadDecisions: 0, unreadHasError: false, notificationsOpen: false, navigationOpen: false, surface: null, version: "", pmState: null, ownPm: null,
+    url: document.defaultView?.location?.origin ?? "",
     navigationHidden: readNavigationHidden(document.defaultView),
   };
   setNavigationHidden(document, state.navigationHidden);
@@ -309,6 +314,8 @@ export function createAppChrome({ document, handlers = {}, currentKey = null }) 
     toggleNavigation,
     // The projects as the navigation draws them, with their marks.
     side: sideList.store,
+    // The task in view, marked in the navigation; null on every other screen.
+    setOpenTask: task => sideList.setOpenTask(task),
     // The task that a window works on, in any open project, or null.
     taskInWindow: windowId => sideList.taskInWindow(windowId),
     setPm: ({ decisions = null, decisionsAtLeast = 0 } = {}) => set({ decisions, decisionsAtLeast }),

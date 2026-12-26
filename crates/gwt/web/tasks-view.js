@@ -45,6 +45,9 @@ function taskRow(task, { theme = "", selectable = false, checked = false }) {
   };
 }
 
+// The tasks a person can start by hand, in the order they would start.
+export const startableTasks = tasks => tasks.filter(isWaiting).sort(byRank).slice(0, 60).map(({ number, title }) => ({ number, title }));
+
 // The same words where a task is shown outside the list.
 export function taskState(task) {
   const { mark, help, state, reason, failed } = taskRow(task, {});
@@ -95,15 +98,16 @@ function emptyView({ query, filter, total, closed, searchGap }) {
 }
 
 export function tasksView({ tasks, themes = [], filter = "open", query = "", picked = new Set(),
-  folds = {}, shown = {}, closed = 0, ready = true, searchGap = "" }) {
+  folds = {}, shown = {}, closed = 0, ready = true, unread = false, searchGap = "" }) {
   const themeNumbers = new Set(themes.map(theme => theme.number));
   const listed = tasks.filter(task => !themeNumbers.has(task.number)).sort(byRank);
   const count = key => {
     const { groups } = FILTERS.find(item => item.key === key);
-    return groups && listed.filter(task => groups.includes(task.group)).length;
+    return groups && (unread ? "—" : listed.filter(task => groups.includes(task.group)).length);
   };
   const filters = FILTERS.map(({ key, label, optional }) => ({ key, label, count: count(key), current: key === filter, optional }))
     .filter(item => !item.optional || item.count || item.current).map(({ optional, ...item }) => item);
+  if (unread && filter !== "finished") return { filters: filters.filter(item => item.key !== "unqueued" || item.current), list: null, sections: [], searchNote: "", empty: null };
   if (filter === "finished") return { filters, list: null, sections: [], searchNote: "", empty: null };
   const text = query.trim();
   const inFilter = listed.filter(task => FILTERS.find(item => item.key === filter).groups.includes(task.group));
@@ -176,4 +180,23 @@ export function looseWork({ windows, filter = "open", query = "", issueOf, toolO
     terminals: filter === "active" ? [] : windows.filter(data => data.preset === "shell")
       .map(data => ({ id: data.id, title: titleOf(data) || "Terminal", meta: data.branch || "" })),
   };
+}
+
+// Agents that did not go on after gwt was opened again (FR-077), one line for
+// each task. A task that is queued, worked on or done goes its own way.
+const GOES_ON = new Set(["active", "queued", "done"]);
+// Its conversation can be opened again, and nothing but a person holds it.
+const RESUMABLE = new Set(["interrupted_repeatedly", "too_old"]);
+export function notResumedView({ left = [], windows, tasks, issueOf, busy = () => false, shown = WAITING_SHOWN }) {
+  const byNumber = new Map(tasks.map(task => [task.number, task])), rows = new Map();
+  for (const { session_id: session, reason, message } of left) {
+    const data = windows.find(item => item.session_id === session && !item.is_pm), number = data && issueOf(data), task = byNumber.get(number);
+    if (!data || (number ? !task || GOES_ON.has(task.group) : false)) continue;
+    rows.set(number || data.id, { key: String(number || data.id), number: number || null, windowId: data.id, title: task?.title || data.purpose_title || data.title || "One-off task", reason: message,
+      resume: RESUMABLE.has(reason) ? { session, busy: Boolean(busy(session)) } : null, putBack: task?.putBack ?? null });
+  }
+  const all = [...rows.values()];
+  if (!all.length) return null;
+  return { title: `${all.length === 1 ? "1 task" : `${all.length} tasks`} did not go on when gwt was opened again`, rows: all.slice(0, shown),
+    more: all.length > shown ? { rest: all.length - shown, next: shown + PAGE } : null };
 }

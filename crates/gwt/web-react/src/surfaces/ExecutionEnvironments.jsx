@@ -222,6 +222,7 @@ function Detail({ model, row, headingRef, actions }) {
           ) : null}
         </section>
       ) : null}
+      <AccountSessions sessions={model.activeSessions || []} rows={actions.rows} account={account?.id ?? row.id} saving={model.saving} onResume={actions.onResumeNextPoolAccount} />
       {place ? <AccountProjects id={place.id} on={place.on} projects={model.projectAccounts || []} /> : null}
       {account ? <SharedTools account={place} choices={row.shares} sharing={sharing} saving={model.saving} onOpen={id => onNavigate("detail", id)} onAdd={onAdd} /> : null}
       {environment.readOnlyReason ? <ToolSettings environment={environment} /> : null}
@@ -316,7 +317,7 @@ export function ExecutionEnvironments({
         <LocalModel key={server.id} row={server} model={model} headingRef={headingRef} onNavigate={onNavigate} onUse={onUse} onChange={onChangeServer} />
       ) : view.name === "detail" ? (
         <Detail model={model} row={row} headingRef={headingRef} actions={{
-          onNavigate, onCheckAgain, onRename, onUpdate, onUse, onAdd, onUseForPm, getAccountUsage, onSetUsageCollection,
+          onNavigate, onCheckAgain, onRename, onUpdate, onUse, onAdd, onUseForPm, getAccountUsage, onSetUsageCollection, onResumeNextPoolAccount, rows,
           onSignIn: signIn, onDelete: item => setDialog({ kind: "delete", id: item.id }),
         }} />
       ) : (

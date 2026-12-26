@@ -173,7 +173,7 @@ pub struct SpawnOptions {
 impl SpawnOptions {
     pub fn new(label: impl Into<String>) -> Self {
         Self {
-            label: label.into(),
+            label: super::redact_line(&label.into()),
             github_caller: None,
             github_repository: None,
             current_dir: None,
@@ -923,6 +923,7 @@ async fn reconcile_github_quota(
     use crate::github_quota::{self, GitHubQuota};
 
     let quota = github_quota::classify_gh_args(args);
+    settle_sign_in(options, quota, success, &stderr);
     if quota == GitHubQuota::Free {
         return stderr;
     }
@@ -948,6 +949,31 @@ async fn reconcile_github_quota(
     let annotated = github_quota::annotate_rate_limited_stderr(&block, &stderr, now);
     github_quota::global().record_exhaustion(block);
     annotated
+}
+
+/// Remember what this call showed about the person's own sign-in. A call with
+/// another token, a GitHub App's or the environment's, shows nothing.
+fn settle_sign_in(
+    options: &SpawnOptions,
+    quota: crate::github_quota::GitHubQuota,
+    success: bool,
+    stderr: &str,
+) {
+    use crate::{github_budget::BudgetLedger, github_identity::TOKEN_VARIABLES, github_sign_in};
+
+    let given = options
+        .envs
+        .iter()
+        .any(|(name, _)| TOKEN_VARIABLES.iter().any(|own| name == own));
+    if given || github_sign_in::environment_has_token() {
+        return;
+    }
+    if !success {
+        github_sign_in::refused(&BudgetLedger::global(), stderr);
+    } else if quota != crate::github_quota::GitHubQuota::Free {
+        // `gh` answers some calls without asking GitHub.
+        github_sign_in::accepted(&BudgetLedger::global());
+    }
 }
 
 async fn probe_rate_limit(
@@ -1773,6 +1799,42 @@ mod tests {
         }
     }
 
+    /// Every place a command is shown in: the log and the Console.
+    #[test]
+    fn a_command_is_shown_without_the_secrets_in_it() {
+        let secret = "not-a-real-one";
+        let url = format!("https://name:{secret}@host.invalid/owner/repo.git");
+        let trace = CapturedTrace::default();
+        let subscriber = tracing_subscriber::fmt()
+            .without_time()
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(trace.clone())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            // `check-ref-format` reads no repository and contacts nobody.
+            let args = ["check-ref-format", url.as_str()];
+            crate::process::run_git_logged(&args, None).unwrap();
+            crate::process::run_git_logged_with_stdin(&args, None, b"").unwrap();
+            spawn_logged_blocking(
+                &crate::process_console::global(),
+                ProcessKind::Git,
+                "git",
+                &args,
+                SpawnOptions::new(format!("git {}", args.join(" "))),
+            )
+            .unwrap();
+        });
+        let mut shown = trace.contents();
+        // Another test's subscriber can switch single events off, so the number
+        // of them is not fixed; none may show the secret.
+        assert!(shown.contains("check-ref-format"), "{shown}");
+        for line in crate::process_console::global().snapshot_kind(ProcessKind::Git) {
+            shown.push_str(&line.message);
+        }
+        assert!(!shown.contains(secret), "{shown}");
+        assert!(shown.contains("host.invalid/owner/repo.git"), "{shown}");
+    }
+
     #[tokio::test(start_paused = true)]
     async fn cleanup_future_is_abandoned_after_grace() {
         let completed = run_cleanup_with_grace(
@@ -2451,6 +2513,31 @@ mod tests {
             started.elapsed() < FINITE_SLEEP_TERMINATION_BOUND,
             "finite sleep outlived the scoped deadline: {:?}",
             started.elapsed()
+        );
+    }
+
+    /// github-api-budget FR-012: `gh` refusing the person's sign-in is
+    /// remembered; refusing another token says nothing about the person.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn gh_refusing_the_persons_sign_in_is_remembered() {
+        use crate::github_sign_in::{problem, SignInProblem};
+        let home = tempfile::tempdir().expect("tempdir");
+        let _home = crate::test_support::ScopedGwtHome::set(home.path());
+        let _no_token = crate::github_identity::TOKEN_VARIABLES
+            .map(crate::test_support::ScopedEnvOverride::unset);
+        let refused = |options: SpawnOptions| async {
+            let args = ["-c", "echo 'HTTP 401: Bad credentials' >&2; exit 1"];
+            let hub = ProcessConsoleHub::new();
+            let output = spawn_logged(&hub, ProcessKind::Gh, "sh", &args, options).await;
+            assert!(!output.expect("sh runs").success());
+            problem(&crate::github_budget::BudgetLedger::global())
+        };
+        let app = SpawnOptions::new("test app token").env("GH_TOKEN", "ghs_app");
+        assert_eq!(refused(app).await, None);
+        assert_eq!(
+            refused(SpawnOptions::new("test sign-in")).await,
+            Some(SignInProblem::SignedOut)
         );
     }
 

@@ -1,3 +1,4 @@
+import { SheetClose } from "../components/SheetClose.jsx";
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { createFocusTrap } from "../hosts/createFocusTrap.js";
@@ -30,7 +31,7 @@ function AccountDialog({ title, initialFocus, onDismiss, terminal = false, child
     <div className="modal-backdrop open">
       <div className={terminal ? "modal-shell exec-env__login-dialog" : "modal-shell"}
         ref={root} role="dialog" aria-modal="true" aria-labelledby={titleId}>
-        <div className="modal-header"><h2 id={titleId}>{title}</h2></div>
+        <div className="modal-header"><h2 id={titleId}>{title}</h2><SheetClose onClose={onDismiss} /></div>
         {children}
       </div>
     </div>,
@@ -50,7 +51,7 @@ export function CopilotTokenFields({ login }) {
         <span>Fine-grained personal access token</span>
         <input name="token" type="password" autoComplete="off" spellCheck={false} maxLength={267} required />
       </label>
-      <p className="exec-env__hint">Grant the token the Copilot Requests permission. gwt checks the GitHub login and saves the token in macOS Keychain.</p>
+      <p className="exec-env__hint">Grant the token the Copilot Requests permission. gwt checks the GitHub login and saves the token in this computer&apos;s credential store.</p>
     </>
   );
 }
@@ -142,18 +143,19 @@ export function AccountLogin({ login, row, error, onMount, onClose }) {
   );
 }
 
-export function AccountSessions({ sessions, rows, saving, onResume }) {
-  const usingAccounts = sessions.filter(session => session.execution_account?.account_id);
+// The tasks at work and the account each one uses: all of them, or those of `account`.
+export function AccountSessions({ sessions, rows, saving, account = null, onResume }) {
+  const usingAccounts = sessions.filter(({ execution_account: used }) => used?.account_id && (!account || used.account_id === account));
   if (!usingAccounts.length) return null;
   const name = id => rows.find(row => row.id === id)?.title || id;
   return (
-    <section className="exec-env__manage" aria-label="Active sessions">
-      <h2>Active sessions</h2>
+    <section className={account ? "exec-env__detail" : "exec-env__manage"} aria-label={account ? "Using it now" : "Tasks at work"}>
+      <h2>{account ? "Using it now" : "Tasks at work"}</h2>
       <ul className="exec-env__list">
         {usingAccounts.map(session => (
           <li className="exec-env__card" key={session.id} data-account-session={session.id}>
-            <div className="exec-env__card-head"><h2>{session.title}</h2></div>
-            <p className="exec-env__meta">{`Using ${name(session.execution_account.account_id)}`}</p>
+            <div className="exec-env__card-head"><h2>{session.url ? <a href={session.url}>{session.title}</a> : session.title}</h2></div>
+            {account ? null : <p className="exec-env__meta">{`Using ${name(session.execution_account.account_id)}`}</p>}
             {session.account_switches?.length ? (
               <ul className="exec-env__reasons" aria-label="Changes of sign-in">
                 {session.account_switches.map(change => (
@@ -164,16 +166,13 @@ export function AccountSessions({ sessions, rows, saving, onResume }) {
               </ul>
             ) : null}
             <div className="exec-env__actions">
-              <button type="button" disabled={saving || session.account_switch_pending || Boolean(session.resume_blocked_reason)}
-                onClick={() => onResume(session.id)}>
-                {session.is_pm ? "Resume PM on the next sign-in" : "Resume on the next sign-in"}
-              </button>
+              {session.next_account_id ? <button type="button" disabled={saving} onClick={() => onResume(session.id)}>{`Go on with ${name(session.next_account_id)}`}</button>
+                : <p className="exec-env__hint">No other account of this tool is signed in.</p>}
             </div>
-            {session.resume_blocked_reason ? <p className="exec-env__reason">{session.resume_blocked_reason}</p> : null}
-            {session.account_switch_pending ? <p className="exec-env__hint" role="status">Waiting to resume on the next sign-in</p> : null}
           </li>
         ))}
       </ul>
+      {usingAccounts.some(session => session.next_account_id) ? <p className="exec-env__hint">It changes after the reply at work. The conversation goes on from where it was.</p> : null}
     </section>
   );
 }

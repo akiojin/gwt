@@ -14,7 +14,7 @@ import { createDetachedIslandContainer, createPageMain, focusTerminal, focusWhen
 // - Open: choosing a project and what gwt found in it, before it starts.
 // - Environments: the execution environments and accounts of this machine
 //   (Issue #7648 AC-7), the same screen a project page opens from its header.
-import { createFolderPickerController } from "./project-clone-modal.js";
+import { createFolderPickerController } from "./folder-picker.js";
 import { createScreenHistory } from "./screen-history.js";
 import { HUB_DECISIONS_URL_PATH, HUB_LAST_VIEW, HUB_TALK_URL_PATH, HUB_URL_PATH, projectSessionUrlPath, projectUrlPath, readLastPlace, readLastProject, routeWebSocketUrl } from "./frontend-route.js";
 import { formatClockTime } from "./time-format.js";
@@ -33,6 +33,7 @@ import { createHomeTasks } from "./home-tasks.js";
 import { createFirstRunSetup, firstRunSetupUrlPath } from "./first-run-setup.js";
 import { createInitialSetup } from "./initial-setup.js";
 import { createGithubApps } from "./github-apps.js";
+import { createGithubSignIn } from "./github-sign-in.js";
 import { NO_SUPPORTED_AGENTS, createSupportedAgents, supportedAgentMaintained, supportedAgentsListed } from "./supported-agents.js";
 import { createRegistrationNotice } from "./registration-notice.js";
 import { createProjectsFolder } from "./projects-folder.js";
@@ -83,6 +84,15 @@ function openLoginTerminal(doc, element, onData) {
   };
 }
 
+// What an open sign-in to GitHub looks at first.
+const GITHUB_SIGN_IN_EVENT_KINDS = new Set([
+  "pool_account_login_started",
+  "pool_account_login_output",
+  "pool_account_login_finished",
+  "setup_checks",
+  "first_run_setup_error",
+]);
+
 // What the setup in two steps waits for.
 const SETUP_EVENT_KINDS = new Set([
   "setup_checks",
@@ -113,6 +123,7 @@ const NOW_EVENT_KINDS = new Set(["today", "side_list", "provider_usage", "machin
 const HUB_RESULT_KINDS = new Set([
   "hub_state",
   "orphan_daemon_result",
+  "project_start_refused",
   "issue_monitor_toast",
   "project_open_error",
   "project_opened",
@@ -177,7 +188,21 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     onAddProject: openFrom,
     onOpenProjects: () => showView("projects"),
     onOpenTasks: () => showView("tasks"),
-    onNoticeAction: id => { if (id === "pm-accounts") openSettings(); },
+    onNoticeAction: id => {
+      if (id === "pm-accounts") openSettings();
+      else if (id === "github-sign-in" || id === "github-permission") githubSignIn.start(id === "github-permission");
+    },
+  });
+  const githubSignIn = createGithubSignIn({
+    document: doc, send, onProblem: problem => notices.setGithubSignIn(problem),
+    openLoginTerminal: (element, onData) => openLoginTerminal(doc, element, onData),
+  });
+  // What belongs to this sign-in alone stops here; the rest goes on to the
+  // setup and the accounts.
+  const githubSignInEvents = createUiStateStore(null);
+  githubSignInEvents.subscribe(event => event, event => {
+    if (!event || githubSignIn.receive(event) || setup.receive(event)) return;
+    receiveEnvironments(event);
   });
   const homeView = home.element;
   const tasks = createHomeTasks({ document: doc, window: win, projects: () => catalog.projects, onBack: () => showView("home") });
@@ -210,7 +235,6 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   machineResults.subscribe(event => event, event => { if (event) registrationNotice.receive(event); });
   const projectsFolder = createProjectsFolder({ send, chooseFolder: () => beginFolder("setup") });
   const githubApps = createGithubApps({ document: doc, window: win, send });
-  placeIslandContainer(githubApps.element, doc.body);
   const githubAppsReplies = createUiStateStore(null);
   githubAppsReplies.subscribe(reply => reply, reply => { if (reply) githubApps.received(reply); });
   const initialSetup = createInitialSetup({
@@ -246,7 +270,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   const environmentDefinitions = createUiStateStore({ view: null, refusal: null, look: null });
   const poolLoginEvents = createUiStateStore(null);
   const environments = createExecutionEnvironments({
-    document: doc, projectUrl: projectUrlPath, usageModel, supportedAgents, getAccountUsage, send,
+    document: doc, projectUrl: projectUrlPath, taskUrl: (key, issue) => projectSessionUrlPath(key, { issue }), usageModel, supportedAgents, getAccountUsage, send,
     definitionsModel: environmentDefinitions,
     loginEventModel: poolLoginEvents,
     openLoginTerminal: (element, onData) => openLoginTerminal(doc, element, onData),
@@ -350,6 +374,14 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   doc.addEventListener("keydown", event => {
     if (event.key === "Escape" && !event.defaultPrevented && view === "notifications") toggleNotices();
   });
+  // Beside the conversation a file goes nowhere; the browser would leave gwt to open it.
+  for (const kind of ["dragover", "drop"]) {
+    doc.addEventListener(kind, event => {
+      if (event.defaultPrevented || !Array.from(event.dataTransfer?.types ?? []).includes("Files")) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "none";
+    });
+  }
   const projectsView = createDetachedIslandContainer(doc), noticesView = createDetachedIslandContainer(doc);
   placeIslandContainer(noticesView, root);
   placeIslandContainer(changeNotice, root);
@@ -489,6 +521,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     setDevice(hub.device_name);
     initialSetup.setComputer(hub.device_name);
     notices.setGithubLimit(hub.github_limit);
+    notices.setGithubSignIn(hub.github_sign_in);
     receiveCatalog(hub);
     returnToLastPlace(hub.projects);
   });
@@ -505,7 +538,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     // An error of the open screen is said there.
     if (result.kind === "project_open_error" && isOpenProjectRequest(result.request_id)) return;
     if (result.kind === "project_opened") showNotice(result);
-    else if (result.kind === "orphan_daemon_result") showError(result.message);
+    else if (result.kind === "orphan_daemon_result" || result.kind === "project_start_refused") showError(result.message);
     else if (result.kind === "issue_monitor_toast") {
       showError("Something gwt did for the tasks failed. Open the project to see its tasks.");
     } else if (/not a git repository/i.test(result.message)) {
@@ -534,13 +567,14 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
       machineResults.update(() => event);
     }
     if (SETUP_EVENT_KINDS.has(event?.kind)) setupEvents.update(() => ({ ...event }));
+    if (GITHUB_SIGN_IN_EVENT_KINDS.has(event?.kind)) { githubSignInEvents.update(() => ({ ...event })); return; }
     if (event && setup.receive(event)) return;
     if (event && closeController.receive(event)) return;
     if (receiveEnvironments(event)) return;
     if (!event || !HUB_RESULT_KINDS.has(event.kind)) return;
     if (event.kind === "issue_monitor_toast" && event.level === "error") {
       openResults.update(() => ({ ...event }));
-    } else if (event.kind === "orphan_daemon_result") {
+    } else if (event.kind === "orphan_daemon_result" || event.kind === "project_start_refused") {
       openResults.update(() => ({ ...event }));
     } else if (event.kind === "hub_state") {
       catalogResults.update(() => ({ ...event.hub }));
@@ -564,7 +598,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
       "load_today", "home_message_move", "home_message_cancel", "start_overall_pm",
       // What a person pressed is not repeated later without them.
       "bug_report", "load_pm_overview", "standing_instructions", "update_notification_settings", "developer_mode",
-      "get_first_run_setup", "save_first_run_setup", "get_setup_checks", "start_first_run_setup", "github_apps"].includes(message.kind)) return "unavailable";
+      "get_first_run_setup", "save_first_run_setup", "get_setup_checks", "start_first_run_setup", "start_github_sign_in", "github_apps"].includes(message.kind)) return "unavailable";
     queued.push(message);
     return "queued";
   }
@@ -609,6 +643,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
       setup.connectionLost();
       initialSetup.connectionLost();
       githubApps.connectionLost();
+      githubSignIn.connectionLost();
       projectsFolder.connectionLost();
       openProject.connectionLost();
       now.connectionLost();
@@ -703,7 +738,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
       else { openHome(); focusMessage(); }
     }
   }
-  return { root, runCommand, openInProject, openSettings, openHome, toggleNotices, closeModal: closeController.modal, connect, receive, send, installTestBridge, openInitialAction, showView, home, setup, homeUrl: HUB_URL_PATH };
+  return { root, runCommand, openInProject, openSettings, openHome, toggleNotices, closeModal: closeController.modal, dialogs: [githubApps.element, githubSignIn.element], connect, receive, send, installTestBridge, openInitialAction, showView, home, setup, homeUrl: HUB_URL_PATH };
 }
 
 export function mountHubApp({ window: win, document: doc }) {
@@ -719,6 +754,12 @@ export function mountHubApp({ window: win, document: doc }) {
     environments: () => app?.showView("environments"),
     settings: () => app?.openSettings(),
     notifications: () => app?.toggleNotices(),
+    // The numbers in the bar at the foot.
+    tasksAtWork: () => {
+      const { counts } = chrome.side.read();
+      if (counts?.url) win.location.assign(counts.url);
+      else app?.openInProject("issues");
+    },
     // These are served by a project's page.
     ...Object.fromEntries(["updates", "bug"].map(screen => [screen, () => app?.openInProject(screen)])),
   } });
@@ -732,7 +773,7 @@ export function mountHubApp({ window: win, document: doc }) {
     setPm: chrome.setPm, setActiveSurface: chrome.setActiveSurface, setNotice: chrome.setNotice, setDevice: chrome.setDevice,
     setWaiting: chrome.setWaiting, setNotifications: chrome.setNotifications, receiveSideList: chrome.receive, side: chrome.side, setUpdate: chrome.setUpdate, themeManager });
   const shortcuts = createDetachedIslandContainer(doc);
-  const dialogs = [...doc.body.children];
+  const dialogs = [...new Set([...app.dialogs, ...doc.body.children])];
   replacePage(doc, "route-body", [page.header, page.side, app.root, app.closeModal, page.footer, page.tabs, shortcuts, ...dialogs]);
   installShortcuts({ document: doc, container: shortcuts, hub: true,
     run: command => (command === "toggle-navigation" ? chrome.toggleNavigation() : app.runCommand(command)) });

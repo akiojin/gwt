@@ -44,11 +44,16 @@ function ProjectFolder({ folder, projectsHref, openHref, onRetry }) {
   </main>;
 }
 
-export function RouteNotFound({ homeHref, folder = null, ...ways }) {
+// The names are those of the navigation (gui-full-refresh FR-009).
+export function RouteNotFound({ homeHref, chooseHref, folder = null, ...ways }) {
   if (folder) return <ProjectFolder folder={folder} {...ways} />;
   return <main className="route-not-found" data-route-not-found="">
     <h1 className="route-not-found__title">Project not found</h1>
-    <p className="route-not-found__copy">This project URL does not match an open or recent gwt project.</p>
-    <a className="wizard-button primary route-not-found__home" href={homeHref}>Go to Hub</a>
+    <p className="route-not-found__copy">This link does not lead to a project that is open here or was open lately. The project may be on another computer.</p>
+    <div className="route-not-found__actions">
+      <a className="wizard-button primary" href={ways.projectsHref}>Go to Projects</a>
+      <a className="wizard-button" href={chooseHref}>Open a project…</a>
+      <a className="wizard-button" href={homeHref}>Go to Home</a>
+    </div>
   </main>;
 }

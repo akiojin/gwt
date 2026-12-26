@@ -221,7 +221,8 @@ fn options(item: &DecisionItem) -> Vec<MobileOption> {
 }
 
 fn question(item: &DecisionItem) -> MobileQuestion {
-    let why = [&item.detail_text, &item.reason]
+    let changed = item.changed.as_ref().map(|card| card.summary());
+    let why = [&item.detail_text, &changed, &item.reason]
         .into_iter()
         .flatten()
         .find(|text| !text.is_empty())
@@ -397,6 +398,12 @@ mod tests {
                 "settings",
                 json!({"target": "pm-operation:update.settings.set"}),
             ),
+            item(
+                "newer settings",
+                json!({"target": "pm-operation:update.settings.set", "changed": {"place": "gwt on this computer",
+                    "changes": [{"at": "2026-12-26T06:00:00Z", "attempt_id": "a",
+                        "rows": [{"label": "Update gwt by itself", "before": "Off", "after": "On"}]}]}}),
+            ),
         ];
         let seen = MobileProjectView::new(&project, &view(items), &[]).unwrap();
         let sent = serde_json::to_value(&seen).unwrap();
@@ -409,8 +416,12 @@ mod tests {
             ])
         );
         assert_eq!(sent["questions"][0]["why"], "It is clearer.");
+        assert_eq!(
+            seen.questions[3].why, "Update gwt by itself: Off → On",
+            "decision-queue FR-033"
+        );
         let places: Vec<_> = seen.questions.iter().map(|item| item.on_computer).collect();
-        assert_eq!(places, [false, true, true]);
+        assert_eq!(places, [false, true, true, true]);
     }
 
     /// FR-034: starting work and one exact operation are allowed at the

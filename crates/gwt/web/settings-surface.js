@@ -73,6 +73,7 @@ const SAVED_SYSTEM_SETTINGS = ["language", "codexTrustManagedHooks", "boardProvi
 
 export function createSettingsSurface({
   document = globalThis.document,
+  confirm,
   onOpenTools = () => {},
   // gwt's own log, which also holds what updates recorded.
   onOpenLogs = () => {},
@@ -110,6 +111,7 @@ export function createSettingsSurface({
   projectAutonomyPmModel = createUiStateStore({ paused: null }),
   createProjectAutonomyControl = null,
   phoneConnection = null,
+  signInToGithub,
   mountGithubApps,
   mountGithubIdentity = null,
   // SPEC developer-mode: the detailed records, under Measurement.
@@ -366,7 +368,8 @@ export function createSettingsSurface({
   }
   function applySetupChecks(event) {
     const state = setupChecksModel.read();
-    if (!state.pending) return;
+    // A check that another part of the page asked for is as good.
+    if (event.kind !== "setup_checks" && !state.pending) return;
     setupChecksModel.update(() => event.kind === "setup_checks"
       ? { checks: event.checks || [], pending: false, error: "" }
       : { ...state, pending: false, error: event.message || "Could not check." });
@@ -616,7 +619,7 @@ export function createSettingsSurface({
       manageTools: onOpenTools,
       copyText,
       checkForUpdates: () => send({ kind: "check_for_updates" }),
-      setAutoApplyUpdates, setUpdateHours, checkSetup: requestSetupChecks, saveMachine, setAutostart, setAgentResource,
+      setAutoApplyUpdates, setUpdateHours, checkSetup: requestSetupChecks, signInToGithub, saveMachine, setAutostart, setAgentResource,
       setLanguage: language => {
         patchSystem({ language, statusMessage: "Saving…", statusKind: "info" });
         send({ kind: "update_system_settings", language });
@@ -630,8 +633,8 @@ export function createSettingsSurface({
         setSettingsStatus("Backend Override moved to Agent Backends. Add your Claude Code / Codex backend there.", "success");
       },
       editCustomAgent, saveCustomAgent,
-      deleteCustomAgent: id => {
-        if (document.defaultView.confirm(`Delete custom agent "${id}"?`)) send({ kind: "delete_custom_agent", agent_id: id });
+      deleteCustomAgent: async id => {
+        if (await confirm(`Delete "${id}"?\nThe tool itself stays on this computer.`, { title: "Delete this agent", action: "Delete" })) send({ kind: "delete_custom_agent", agent_id: id });
       },
       setAutonomous: enabled => projectSend(project.root)({ kind: "set_issue_monitor_autonomous_mode", enabled }),
       setDeliveryLimits: change => projectSend(project.root)({ kind: "set_issue_monitor_delivery_limits", change }),

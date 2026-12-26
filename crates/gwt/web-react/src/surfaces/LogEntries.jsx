@@ -2,7 +2,7 @@ import { memo, useEffect, useState } from "react";
 
 const LEVELS = [["debug", "All"], ["info", "Info and up"], ["warn", "Warnings and up"], ["error", "Errors only"]];
 const SCOPES = [["project", "Project logs"], ["global", "gwt logs"]];
-const KINDS = [["messages", "Messages between agents"], ...["gh", "git", "docker", "agent", "runner"].map(kind => [kind, kind])];
+const KINDS = [["messages", "Messages between agents"], ["gh", "GitHub"], ["git", "Git"], ["docker", "Docker"], ["agent", "Tasks and PM"], ["runner", "Search index"]];
 
 const clock = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 const day = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" });
@@ -43,6 +43,7 @@ function LogDetail({ entry }) {
   const date = new Date(entry.timestamp || NaN);
   return <div className="logs-entry-more">
     {!Number.isNaN(date.getTime()) && <time className="logs-detail-meta" dateTime={entry.timestamp}>{full.format(date)}</time>}
+    <span className="logs-detail-meta">{entry.source || "gwt"}</span>
     {entry.detail && <pre className="logs-detail-block">{entry.detail}</pre>}
     {hasFields(entry) && <pre className="logs-detail-block">{JSON.stringify(entry.fields, null, 2)}</pre>}
   </div>;
@@ -57,7 +58,7 @@ const LogRow = memo(function LogRow({ entry, open, severity, copied, onSelect, o
       <button type="button" className="logs-entry-main" aria-expanded={open} onClick={() => onSelect(entry)}>
         <span className="logs-entry-time">{logTimeLabel(entry.timestamp)}</span>
         <span className="logs-severity">{severityLabel(entry)}</span>
-        <span className="logs-entry-source">{entry.source || "gwt"}</span>
+        <span className="logs-entry-source" title={entry.source || "gwt"}>{entry.source || "gwt"}</span>
         <span className="logs-entry-text">
           <span className="logs-entry-message">{entry.message || "(empty log event)"}</span>
           {command && <span className="logs-entry-command">{command}</span>}

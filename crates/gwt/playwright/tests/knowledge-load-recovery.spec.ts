@@ -12,7 +12,7 @@ const appUrl = configuredUrl
   ? new URL(`/p/${process.env.GWT_PLAYWRIGHT_PROJECT_KEY || new URL(APP_URL).pathname.split("/")[2]}`, configuredUrl).toString()
   : APP_URL;
 const errors = new WeakMap<Page, string[]>();
-const slowMessage = "Loading cache-backed work items (taking longer than usual)";
+const slowMessage = "Reading the tasks is taking longer than usual.";
 
 test("ordinary reconnect recovers a lost Knowledge cache reply in the mounted window", async ({ page }, info) => {
   const home = process.env.GWT_PLAYWRIGHT_CHECK_HOME;

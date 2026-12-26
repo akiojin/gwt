@@ -137,11 +137,6 @@ test.describe("Anshin Phase 1 kill-switch + attention", () => {
   test("#7882: UI trace stays a developer diagnostic and retired commands send nothing", async ({ page }) => {
     if (!liveBase) await installEmbeddedRoutes(page);
     await installKillSwitchBackend(page);
-    const alerts: string[] = [];
-    page.on("dialog", async (dialog) => {
-      alerts.push(dialog.message());
-      await dialog.accept();
-    });
     await page.goto(appUrl);
     await expect(page.locator('.workspace-window[data-id="agent-1"]')).toBeAttached({
       timeout: 10_000,
@@ -162,7 +157,7 @@ test.describe("Anshin Phase 1 kill-switch + attention", () => {
     await page.evaluate(() => window.__emit({
       kind: "ui_trace_saved", path: "/fixture/ui-trace.jsonl", entries: 3,
     }));
-    await expect.poll(() => alerts.slice()).toEqual(["UI trace saved\n/fixture/ui-trace.jsonl\nentries: 3"]);
+    await expect(page.locator(".toast-alerts")).toContainText("/fixture/ui-trace.jsonl");
     const kinds = await page.evaluate(() => window.__sentKinds);
     expect(kinds).not.toContain("stop_all_windows");
     expect(kinds).not.toContain("load_recovery_center");
