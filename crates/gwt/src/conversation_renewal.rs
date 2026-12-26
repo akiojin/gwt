@@ -242,16 +242,14 @@ mod tests {
 
     #[test]
     fn a_turn_at_work_is_looked_at_now_and_then() {
-        let _env = crate::env_test_lock()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = tempfile::tempdir().unwrap();
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let _window =
-            gwt_core::test_support::ScopedEnvVar::unset("CLAUDE_CODE_AUTO_COMPACT_WINDOW");
+            gwt_core::test_support::ScopedEnvOverride::unset("CLAUDE_CODE_AUTO_COMPACT_WINDOW");
         let _percent =
-            gwt_core::test_support::ScopedEnvVar::unset("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE");
-        let _native = gwt_core::test_support::ScopedEnvVar::unset("CLAUDE_CODE_DISABLE_1M_CONTEXT");
+            gwt_core::test_support::ScopedEnvOverride::unset("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE");
+        let _native =
+            gwt_core::test_support::ScopedEnvOverride::unset("CLAUDE_CODE_DISABLE_1M_CONTEXT");
         let worktree = tempfile::tempdir().unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(worktree.path());
         let mut session = Session::new(worktree.path(), "work/issue-41", AgentId::ClaudeCode);

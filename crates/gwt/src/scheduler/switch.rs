@@ -2487,7 +2487,7 @@ mod tests {
         assert_eq!((stopped.at.as_deref(), stopped.reason), (Some(now), None));
     }
 
-    /// agent-seat-and-conversation AC-016: a full conversation is asked once, and
+    /// agent-seat-and-conversation AC-017: a full conversation is asked once, and
     /// its task goes on at the front of the queue in a new one.
     #[test]
     fn the_task_of_a_full_conversation_goes_on_in_a_new_one() {

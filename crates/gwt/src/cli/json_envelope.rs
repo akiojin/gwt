@@ -47,6 +47,7 @@ struct ParsedEnvelope {
 pub(crate) struct DeclaredBlock {
     pub reason: String,
     pub missing_verification: Option<String>,
+    pub waits_for: Option<gwt_core::stuck_reason::StuckKind>,
 }
 
 pub(crate) fn run_collect_governed<E: CliEnv>(
@@ -641,6 +642,23 @@ mod param_audit {
 fn lookup<'a>(params: &'a Map<String, Value>, key: &str) -> Option<&'a Value> {
     param_audit::note(key);
     params.get(key)
+}
+
+/// What a stopped execution waits for (work-item-model-unification FR-015).
+fn stuck_kind_param(
+    params: &Map<String, Value>,
+) -> Result<Option<gwt_core::stuck_reason::StuckKind>, CliParseError> {
+    use gwt_core::stuck_reason::StuckKind;
+    optional_string(params, "waits_for")?
+        .map(|text| {
+            StuckKind::parse(&text).ok_or_else(|| {
+                CliParseError::InvalidJson(format!(
+                    "waits_for must be one of {}; got {text:?}",
+                    StuckKind::ALL.map(StuckKind::as_str).join(", ")
+                ))
+            })
+        })
+        .transpose()
 }
 
 /// Refuse the `params` keys no accessor read (Issue #4581 AC-1).
@@ -1326,17 +1344,23 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             },
         }),
         "scheduler.assignment.set_scope" => {
-            // Both lists replace the saved ones, so leaving one out must not
-            // silently clear it.
+            // The lists replace the saved ones, so leaving one out must not
+            // silently clear it: two are required, and paths stay as they are.
             let list =
                 |key: &'static str| lookup(params, key).ok_or(CliParseError::MissingFlag(key));
-            let scope = serde_json::json!({"areas": list("areas")?, "shared": list("shared")?});
+            let paths = lookup(params, "paths");
+            let scope = serde_json::json!({
+                "areas": list("areas")?,
+                "paths": paths.cloned().unwrap_or_else(|| serde_json::json!([])),
+                "shared": list("shared")?,
+            });
             CliCommand::Issue(IssueCommand::MonitorAssignment {
                 project_root: optional_path(params, "project_root")?,
                 action: crate::assignment_scope::AssignmentScopeAction::Set {
                     reservation_id: required_string(params, "reservation_id")?,
                     scope: serde_json::from_value(scope)
                         .map_err(|error| CliParseError::InvalidJson(format!("scope: {error}")))?,
+                    keep_paths: paths.is_none(),
                 },
             })
         }
@@ -2154,6 +2178,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             CliCommand::Execution(crate::cli::execution_state::ExecutionCommand::Complete)
         }
         "execution.blocked" => {
+            stuck_kind_param(params)?;
             CliCommand::Execution(crate::cli::execution_state::ExecutionCommand::Blocked {
                 reason: required_string(params, "reason")?,
                 missing_verification: optional_string(params, "missing_verification")?,
@@ -2951,6 +2976,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 missing_verification: optional_string(params, "missing_verification")
                     .ok()
                     .flatten(),
+                waits_for: stuck_kind_param(params).ok().flatten(),
             }),
             _ => None,
         },
@@ -8167,6 +8193,16 @@ mod tests {
             incomplete.as_object_mut().unwrap().remove(key);
             let _ = err("scheduler.assignment.set_scope", incomplete);
         }
+        // Paths came later: a caller that names none keeps the saved ones.
+        let keeps = format!("{:?}", ok("scheduler.assignment.set_scope", scope.clone()));
+        assert!(keeps.contains("keep_paths: true"), "{keeps}");
+        let mut with_paths = scope;
+        with_paths["paths"] = json!(["web"]);
+        let sets = format!("{:?}", ok("scheduler.assignment.set_scope", with_paths));
+        assert!(
+            sets.contains("keep_paths: false") && sets.contains("\"web\""),
+            "{sets}"
+        );
 
         let read = ok("scheduler.switch.read", json!({}));
         assert!(format!("{read:?}").contains("MonitorSwitch"));
@@ -8593,7 +8629,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let _home = ScopedGwtHome::set(temp.path());
         let mut env = TestEnv::new(temp.path().to_path_buf());
-        let blocked_body = "事象: build.start が拒否された\n原因: Host が古い\n依頼: Host 更新\n再開条件: build.start が成功すること";
+        let blocked_body = "事象: build.start が拒否された\n原因: Host が古い\n依頼: Host 更新\n再開条件: build.start が成功すること\n待ちの種類: 環境";
         let mut run = |operation: &str, params: Value| {
             let (code, output) = crate::cli::run_collect(&mut env, ok(operation, params)).unwrap();
             assert_eq!(code, 0, "{output}");
@@ -10654,6 +10690,19 @@ mod tests {
             ),
             CliCommand::Execution(crate::cli::execution_state::ExecutionCommand::Repair { .. })
         ));
+        // work-item-model-unification FR-015: one of six kinds, or none.
+        ok(
+            "execution.blocked",
+            json!({"reason": "no key", "waits_for": "environment"}),
+        );
+        let refused = err(
+            "execution.blocked",
+            json!({"reason": "no key", "waits_for": "someone"}),
+        );
+        assert!(
+            matches!(&refused, CliParseError::InvalidJson(text) if text.contains("dependency, decision")),
+            "{refused:?}"
+        );
         assert!(matches!(
             err("execution.repair", json!({})),
             CliParseError::MissingFlag("reason")
