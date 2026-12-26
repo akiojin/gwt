@@ -41,7 +41,6 @@ mod switch;
 mod switch_checkpoint;
 mod task_stop;
 pub use person_pause::{PersonPause, PersonPauseReading};
-pub use person_pause::{PersonPause, PersonPauseReading};
 pub use person_stop::PersonStops;
 pub use schedule::{
     mutate_project_agent_schedule, AgentAssignmentDecider, AgentAssignmentDecision,
