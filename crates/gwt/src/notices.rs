@@ -528,8 +528,15 @@ impl NoticeList {
         if standing.blackout.is_some() != blackout.is_some() || first {
             match &blackout {
                 None => self.resolve(&blackout_row),
-                // After a restart of gwt the same state is reported again.
-                Some(_) if first && self.is_open(&blackout_row) => {}
+                // After a restart of gwt the same state is reported again. A
+                // row from before rows named their state learns it here.
+                Some(_) if first && self.is_open(&blackout_row) => self.update(|row| {
+                    let learns = row.id == blackout_row && row.state.is_none();
+                    if learns {
+                        row.state = Some(NoticeState::NoAgent);
+                    }
+                    learns
+                }),
                 Some(text) => {
                     let mut row = Notice::new(
                         blackout_row,

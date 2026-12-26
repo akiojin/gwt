@@ -1761,11 +1761,6 @@ pub enum FrontendEvent {
     OpenScheduler,
     #[serde(rename = "list_issue_monitor")]
     ListScheduler,
-    QuickRegisterIssue {
-        title: String,
-        #[serde(default)]
-        launch: bool,
-    },
     #[serde(rename = "issue_monitor_launch_now")]
     SchedulerLaunchNow {
         issue_number: u64,
@@ -6733,7 +6728,7 @@ mod tests {
             .split("fn scheduler_control_error_events(")
             .nth(1)
             .unwrap()
-            .split("fn quick_register_issue_events(")
+            .split("fn local_scheduler_events_with_policy(")
             .next()
             .unwrap();
         assert!(
