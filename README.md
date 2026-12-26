@@ -463,6 +463,9 @@ and gwt runs none for you:
 - The first time, the PC shows a QR code, the phone reads it, and you allow
   the phone on the PC. The phone never signs in to GitHub. Later connections
   need neither.
+- The phone shows the one project it is connected to: the talk with its PM, the
+  questions that need you, the tasks and the terminals. Questions that let gwt
+  act or publish something are answered on the PC.
 
 It is turned off by default and lives in Settings > Phone connection. It has
 **not been verified on physical phones yet**. On Windows, the first connection
