@@ -1308,6 +1308,13 @@ pub enum FrontendEvent {
         session_id: String,
         files: Vec<FileAttachment>,
     },
+    /// Go on from a finished task: `text` becomes a new Issue under the same
+    /// theme, last in the queue.
+    AddFollowUpTask {
+        request_id: u64,
+        issue_number: u64,
+        text: String,
+    },
     /// Stop the agents of one task, or take a stop back that still waits for
     /// its save. The task leaves the queue unless `next` puts it in front.
     StopTask {
@@ -4381,6 +4388,19 @@ pub enum BackendEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    /// Client-scoped reply to [`FrontendEvent::AddFollowUpTask`]. Without
+    /// `created` no task was made and `message` says why; with it, `message`
+    /// says what of the new task could not be done.
+    FollowUpTaskResult {
+        request_id: u64,
+        issue_number: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        created: Option<u64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
     /// Client-scoped reply to [`FrontendEvent::StopTask`]. Without an error the
     /// stop was taken; `task_stops` of the status says how far it is.
     StopTaskResult {
@@ -5888,6 +5908,7 @@ impl BackendEvent {
             BackendEvent::TaskNoteReply { .. } => "task_note_reply",
             BackendEvent::MergedChecks { .. } => "merged_checks",
             BackendEvent::SessionFiles { .. } => "session_files",
+            BackendEvent::FollowUpTaskResult { .. } => "follow_up_task_result",
             BackendEvent::StopTaskResult { .. } => "stop_task_result",
             BackendEvent::SessionContinueResult { .. } => "session_continue_result",
             BackendEvent::WorkspaceResumeAgentStarted { .. } => "workspace_resume_agent_started",

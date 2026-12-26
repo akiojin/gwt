@@ -91,7 +91,13 @@ fn themes_reply(fixture: &mut ThemesFixture, event: serde_json::Value) -> serde_
         .filter(|event| event.target == DispatchTarget::Client("themes".into()))
         .map(|event| serde_json::to_value(&event.event).unwrap())
         .filter(|value| {
-            ["themes", "theme_error", "finished_work"].contains(&value["kind"].as_str().unwrap())
+            [
+                "themes",
+                "theme_error",
+                "finished_work",
+                "follow_up_task_result",
+            ]
+            .contains(&value["kind"].as_str().unwrap())
         })
         .collect();
     assert_eq!(replies.len(), 1, "one reply to the requesting client");
@@ -247,4 +253,38 @@ fn themes_screen_says_why_a_project_without_github_has_no_themes() {
     assert_eq!(reply["kind"], "theme_error");
     assert_eq!(reply["request_id"], 6);
     assert!(!reply["message"].as_str().unwrap().is_empty());
+}
+
+// task-conversation-screen FR-027, AC-024: GitHub is written off the event
+// loop and the screen that asked learns the new task's number.
+#[test]
+fn a_follow_up_of_a_finished_task_answers_with_the_new_task() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let mut fixture = themes_fixture(temp.path(), true);
+    let finished = fixture
+        .client
+        .create_issue("Work", "body", &[])
+        .unwrap()
+        .number;
+    let request = serde_json::json!({
+        "kind": "add_follow_up_task", "request_id": 4,
+        "issue_number": finished.0, "text": "Fix the print view. No hurry."
+    });
+    let refused = themes_reply(&mut fixture, request.clone());
+    assert!(refused.get("created").is_none());
+    assert!(refused["message"]
+        .as_str()
+        .unwrap()
+        .contains("not finished"));
+
+    fixture
+        .client
+        .set_state(finished, IssueState::Closed, None)
+        .unwrap();
+    let made = themes_reply(&mut fixture, request);
+    assert_eq!(made["issue_number"], finished.0);
+    assert_eq!(made["title"], "Fix the print view");
+    assert!(made.get("message").is_none(), "{made}");
+    assert_ne!(made["created"], finished.0);
 }
