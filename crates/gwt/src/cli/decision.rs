@@ -189,6 +189,8 @@ mod tests {
             "materials": "Both options pass the existing tests.",
             "options": ["Keep JSON", "Move to SQLite"],
             "recommendation": "Keep JSON",
+            "against": "One file grows with every decision.",
+            "unknowns": "How large it gets in a year.",
         })
     }
 
@@ -235,8 +237,32 @@ mod tests {
             json!([])
         );
 
+        // What reaches the user says what speaks against it and what nobody
+        // knows yet (FR-031); saying so in words is enough.
+        for field in ["against", "unknowns"] {
+            let mut one_sided = product("storage");
+            one_sided[field] = json!("  ");
+            let error = invoke(&repo, "decision.register", one_sided).unwrap_err();
+            assert!(error.contains(field), "{error}");
+            assert!(error.contains("found nothing"), "{error}");
+        }
+        assert_eq!(
+            invoke(&repo, "decision.list", json!({})).unwrap()["decisions"],
+            json!([])
+        );
+
         let first = invoke(&repo, "decision.register", product("Queue storage")).unwrap();
         assert_eq!(first["created"], true);
+        assert_eq!(
+            (
+                &first["decision"]["against"],
+                &first["decision"]["unknowns"]
+            ),
+            (
+                &json!("One file grows with every decision."),
+                &json!("How large it gets in a year.")
+            )
+        );
         assert_eq!(
             first["decision"]["waiters"],
             json!([{"role": "session", "session_id": "agent-a"}])

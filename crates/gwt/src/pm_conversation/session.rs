@@ -14,6 +14,8 @@ use super::{
     same_path, ConversationKey, PmConversationAuthor, PmConversationMessage, PmConversationRole,
 };
 
+mod grok;
+
 /// Steps of one entry sent at a time, newest first.
 const STEPS_PER_PAGE: usize = 100;
 /// A step's text is cut in the middle: how a command began and how it ended
@@ -116,6 +118,8 @@ struct Step {
 pub(super) struct WorkLog {
     steps: Vec<Step>,
     by_id: HashMap<String, usize>,
+    /// The message that the next chunk goes on with, by its index.
+    speaking: Option<usize>,
 }
 
 /// What one record adds to a conversation, in the order it says it.
@@ -130,6 +134,28 @@ enum Said {
         id: String,
         failed: bool,
     },
+    /// A piece of a message. One without an id of its own goes on with the
+    /// message that the same side is in the middle of.
+    Chunk {
+        id: Option<String>,
+        role: PmConversationRole,
+        text: String,
+    },
+    /// The words before and after this are two messages.
+    Pause,
+    Step(StepNews),
+}
+
+/// What one record of a tool that tells of a step more than once adds to it.
+struct StepNews {
+    id: String,
+    starts: bool,
+    kind: Option<SessionStepKind>,
+    tool: Option<String>,
+    title: Option<String>,
+    state: Option<SessionStepState>,
+    has_input: bool,
+    has_output: bool,
 }
 
 impl WorkLog {
@@ -145,28 +171,45 @@ impl WorkLog {
     ) {
         let said = match key.agent {
             AgentId::ClaudeCode => claude_said(value, key, identity_seen),
+            AgentId::GrokBuild => grok::said(value, key, identity_seen),
             _ => codex_said(value, key, at, identity_seen),
         };
-        let time = value["timestamp"].as_str().map(str::to_owned);
+        let time = if key.agent == AgentId::GrokBuild {
+            grok::time(value)
+        } else {
+            value["timestamp"].as_str().map(str::to_owned)
+        };
         for said in said {
             match said {
-                Said::Message(mut message) => {
-                    // gwt starts an agent with one of its own skills. Later
-                    // ones were asked for by the person.
-                    if messages.first().is_none_or(|first| first.id == message.id)
-                        && message.role == PmConversationRole::User
-                        && ["$gwt-", "/gwt-"]
-                            .iter()
-                            .any(|start| message.text.trim_start().starts_with(start))
+                Said::Message(message) => {
+                    put_message(message, messages, message_indices);
+                }
+                Said::Chunk { id, role, text } => {
+                    let same = match &id {
+                        Some(id) => message_indices.get(id).copied(),
+                        None => self.speaking,
+                    }
+                    .filter(|&index| messages[index].role == role);
+                    if let Some(index) = same {
+                        let words = &mut messages[index].text;
+                        // A person's blocks are texts of their own.
+                        if role == PmConversationRole::User && !text.trim().is_empty() {
+                            words.push('\n');
+                        }
+                        words.push_str(&text);
+                        self.speaking = same;
+                        continue;
+                    }
+                    let id = id.unwrap_or_else(|| format!("record-{}", at.offset));
+                    if let Some(Said::Message(message)) = message(&id, role, text, time.as_deref())
                     {
-                        message.author = Some(PmConversationAuthor::Gwt);
+                        self.speaking = Some(put_message(message, messages, message_indices));
                     }
-                    if let Some(&index) = message_indices.get(&message.id) {
-                        messages[index] = message;
-                    } else {
-                        message_indices.insert(message.id.clone(), messages.len());
-                        messages.push(message);
-                    }
+                }
+                Said::Pause => self.speaking = None,
+                Said::Step(news) => {
+                    self.speaking = None;
+                    self.hear(news, at, &time, messages.len().checked_sub(1));
                 }
                 Said::Call { id, name, done } => {
                     if self.by_id.contains_key(&id) {
@@ -200,6 +243,53 @@ impl WorkLog {
                     }
                 }
             }
+        }
+    }
+
+    fn hear(&mut self, news: StepNews, at: RecordAt, time: &Option<String>, after: Option<usize>) {
+        let index = match self.by_id.get(&news.id) {
+            Some(&index) => index,
+            None if !news.starts => return,
+            None => {
+                self.by_id.insert(news.id.clone(), self.steps.len());
+                self.steps.push(Step {
+                    id: news.id,
+                    name: SessionStepName {
+                        kind: SessionStepKind::Other,
+                        tool: String::new(),
+                        title: String::new(),
+                    },
+                    state: SessionStepState::Open,
+                    started_at: time.clone(),
+                    ended_at: None,
+                    after,
+                    call: at,
+                    result: None,
+                });
+                self.steps.len() - 1
+            }
+        };
+        let step = &mut self.steps[index];
+        if let Some(kind) = news.kind {
+            step.name.kind = kind;
+        }
+        for (name, news) in [
+            (&mut step.name.tool, news.tool),
+            (&mut step.name.title, news.title),
+        ] {
+            if let Some(news) = news.filter(|news| !news.is_empty()) {
+                *name = news;
+            }
+        }
+        if news.has_input {
+            step.call = at;
+        }
+        if news.has_output {
+            step.result = Some(at);
+        }
+        if let Some(state) = news.state {
+            step.state = state;
+            step.ended_at = time.clone();
         }
     }
 
@@ -266,6 +356,10 @@ impl WorkLog {
                         call.and_then(|record| claude_input(&record, &step.id)),
                         result.and_then(|record| claude_output(&record, &step.id)),
                     ),
+                    AgentId::GrokBuild => (
+                        call.map(|record| grok::input(&record)),
+                        result.map(|record| grok::output(&record)),
+                    ),
                     _ => (
                         call.and_then(|record| codex_input(&record["payload"])),
                         result.map(|record| codex_output(&record["payload"]["output"]).0),
@@ -288,6 +382,31 @@ impl WorkLog {
             has_older: start > first,
         })
     }
+}
+
+/// Add a message, or put the newer form of one in its place.
+fn put_message(
+    mut message: PmConversationMessage,
+    messages: &mut Vec<PmConversationMessage>,
+    message_indices: &mut HashMap<String, usize>,
+) -> usize {
+    // gwt starts an agent with one of its own skills. Later ones were asked
+    // for by the person.
+    if messages.first().is_none_or(|first| first.id == message.id)
+        && message.role == PmConversationRole::User
+        && ["$gwt-", "/gwt-"]
+            .iter()
+            .any(|start| message.text.trim_start().starts_with(start))
+    {
+        message.author = Some(PmConversationAuthor::Gwt);
+    }
+    if let Some(&index) = message_indices.get(&message.id) {
+        messages[index] = message;
+        return index;
+    }
+    message_indices.insert(message.id.clone(), messages.len());
+    messages.push(message);
+    messages.len() - 1
 }
 
 fn middle_cut(text: String) -> String {

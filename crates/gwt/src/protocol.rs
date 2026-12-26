@@ -1083,6 +1083,19 @@ pub enum FrontendEvent {
         id: String,
         #[serde(default)]
         scope: LogScopeSelection,
+        /// Another open project whose log is read; the page's own without it.
+        #[serde(default)]
+        project_key: Option<String>,
+    },
+    /// The records of one list as a file, with the values that open an account
+    /// or name a person taken out. Answered with [`BackendEvent::LogsExport`].
+    ExportLogs {
+        id: String,
+        request_id: u64,
+        #[serde(default)]
+        scope: LogScopeSelection,
+        #[serde(default)]
+        project_key: Option<String>,
     },
     CheckKnowledgeRevision {
         id: String,
@@ -2549,6 +2562,35 @@ impl HomeProjectConversationView {
     }
 }
 
+/// How the folder of a project was found when the project did not open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectFolderState {
+    /// Moved, renamed or deleted: the place that held it is there without it.
+    Gone,
+    /// The place that held it is not there either, or is empty, as after a
+    /// disk was unplugged.
+    Unreachable,
+    /// The system does not let gwt read it.
+    NoAccess,
+    /// It is there, and the project did not open for another reason.
+    Failed,
+    /// gwt was asked for another project before this one was ready.
+    Superseded,
+}
+
+/// The folder of a closed project whose page was opened. Only the pages at
+/// that project's own address receive it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectFolderView {
+    pub title: String,
+    pub path: String,
+    pub state: ProjectFolderState,
+    /// What went wrong, when the folder itself was there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
 /// Lightweight project catalog. No workspace, terminal, or agent payloads.
 #[derive(Debug, Clone, Serialize)]
 pub struct HubProjectView {
@@ -3808,8 +3850,14 @@ pub enum BackendEvent {
     },
     /// Issue #4538 AC-1: a `/p/<hash>` client whose hash resolves to neither
     /// an open Project nor a Recent entry. Carries the hash only, never a path.
+    /// A project gwt knows but could not open also carries its `folder`, and
+    /// one that now has another address says so in `moved_to`.
     ProjectNotFound {
         project_key: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder: Option<ProjectFolderView>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        moved_to: Option<String>,
     },
     /// SPEC-2359 US-66 (T-527): canonical Rust name is Work-based; the wire
     /// `kind` stays `workspace_state` as the legacy adapter spelling so no
@@ -4445,8 +4493,22 @@ pub enum BackendEvent {
     /// messages could not be read; the ones already shown stay.
     LogMessages {
         id: String,
+        /// The project they were read from, when it is not the page's own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project_key: Option<String>,
         messages: Vec<LogMessageView>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Client-scoped reply to [`FrontendEvent::ExportLogs`]: what the file
+    /// holds, for the page to show and to save, or why there is none.
+    LogsExport {
+        id: String,
+        request_id: u64,
+        file_name: String,
+        text: String,
+        records: usize,
+        #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
     /// Issue #5016 AC-14: this client's queue dropped one or more
@@ -4685,6 +4747,10 @@ pub enum BackendEvent {
         /// The ones of `entries` that opened a disagreement nobody has ended.
         #[serde(skip_serializing_if = "Vec::is_empty")]
         disagreements: Vec<TaskDisagreement>,
+        /// The ones of `entries` that are not on GitHub, while the Board is
+        /// shared there.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        unsent: Vec<crate::board_discussions::WaitingPost>,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
@@ -6207,6 +6273,7 @@ impl BackendEvent {
             BackendEvent::LogEntries { .. } => "log_entries",
             BackendEvent::LogEntryAppended { .. } => "log_entry_appended",
             BackendEvent::LogMessages { .. } => "log_messages",
+            BackendEvent::LogsExport { .. } => "logs_export",
             BackendEvent::LogStreamGap {} => "log_stream_gap",
             BackendEvent::KnowledgeEntries { .. } => "knowledge_entries",
             BackendEvent::KnowledgeRevision { .. } => "knowledge_revision",
@@ -9369,6 +9436,7 @@ mod tests {
             FrontendEvent::LoadLogs {
                 id,
                 scope: LogScopeSelection::Project,
+                ..
             } if id == "logs-legacy"
         ));
     }
@@ -9387,6 +9455,7 @@ mod tests {
             FrontendEvent::LoadLogs {
                 id,
                 scope: LogScopeSelection::Global,
+                ..
             } if id == "logs-global"
         ));
     }

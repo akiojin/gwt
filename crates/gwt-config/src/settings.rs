@@ -216,6 +216,10 @@ pub struct ProjectOwnerConfig {
     /// Collect provider usage in the gwtd of the whole terminal instead of the
     /// gwt process (Issue #9051). Read when gwt starts.
     pub terminal_gwtd: bool,
+    /// Keep a lane for each open project in the gwtd of the whole terminal and
+    /// record what it reads (Issue #9051). Nothing uses the result yet. Read
+    /// when gwt starts.
+    pub project_lanes: bool,
 }
 
 /// Optional overrides for the built-in performance budgets.
@@ -964,6 +968,7 @@ mod tests {
         let settings: Settings = toml::from_str("[project_owner]\nseat_host = true\n").unwrap();
         assert!(settings.project_owner.seat_host);
         assert!(!settings.project_owner.terminal_gwtd);
+        assert!(!settings.project_owner.project_lanes);
         assert_eq!(settings.project_owner.reconciliation_timeout_secs, None);
     }
 

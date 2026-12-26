@@ -570,6 +570,16 @@ pub(super) fn run<E: CliEnv>(
                 crate::request_task_sharing::questions::person(env.client())
             })
             .map_err(|error| refusal(format!("pm.team_question: {error}")))?;
+            if view
+                .questions
+                .iter()
+                .any(|question| question.waits_for_this_side)
+                && caller_is_registered_pm(env.repo_path())
+            {
+                if let Some(session) = ambient_session_id() {
+                    crate::request_task_sharing::record::begin(env.repo_path(), &session);
+                }
+            }
             out.push_str(&serde_json::to_string(&view).map_err(super::serde_as_api_error)?);
             out.push('\n');
             Ok(0)
@@ -609,6 +619,7 @@ pub(super) fn run<E: CliEnv>(
                 env.client(),
                 issue,
                 &action,
+                crate::request_task_sharing::record::Role::Pm,
                 gwt_core::timestamp::UtcTimestamp::now(),
             )
             .map_err(|error| refused(&error))?;
@@ -1385,6 +1396,7 @@ fn team_work<E: CliEnv>(env: &mut E, out: &mut String) -> Result<i32, SpecOpsErr
         gwt_core::timestamp::UtcTimestamp::now(),
     )
     .map_err(|error| refusal(format!("pm.team_work: {error}")))?;
+    crate::request_task_sharing::record::notice(env.repo_path(), &view);
     out.push_str(&serde_json::to_string(&view).map_err(super::serde_as_api_error)?);
     out.push('\n');
     Ok(0)

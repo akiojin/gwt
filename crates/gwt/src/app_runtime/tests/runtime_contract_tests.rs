@@ -1642,6 +1642,8 @@ fn decision_registration(session_id: &str, target: &str) -> gwt_core::decision_q
         options: vec!["Keep JSON".into(), "Move to SQLite".into()],
         option_effects: Vec::new(),
         recommendation: Some("Keep JSON".into()),
+        against: Some("None found".into()),
+        unknowns: Some("None".into()),
         reason: None,
         session_id: Some(session_id.into()),
         from_pm: false,

@@ -745,9 +745,8 @@ test("T-7a: known monitor, agent and Work states explain their meaning", async (
   }
   state.selectedNumber = 12;
   state.previewHidden = false;
-  state.issueDetailView = "output";
   state.detail = { number: 12, title: "Issue 12", sections: [] };
-  for (const [viewMode, selector] of [["list", ".issue-preview .knowledge-monitor-chip"], ["split", ".issue-split-pair .knowledge-row-badge"]]) {
+  for (const [viewMode, selector] of [["list", ".issue-detail-status .knowledge-row-badge"], ["split", ".issue-split-pair .knowledge-row-badge"]]) {
     state.viewMode = viewMode;
     surface.renderKnowledgeBridge("win-1");
     const badge = body.querySelector(selector);
@@ -839,7 +838,6 @@ test("Issue #4499: next tier and per-Issue raise use confirmed selection and CAS
   assert.match(preview().textContent, /Next tier 2/, "unchanged detail rerenders after confirmed tier changes");
   assert.equal(preview().querySelector('[data-action="raise-issue-tier"]').disabled, true);
   assert.match(preview().textContent, /Highest configured tier/i);
-  state.issueDetailView = "output";
   surface.renderKnowledgeBridge("win-1");
   assert.match(preview().textContent, /Next tier 2/, "Output keeps the same tier controls");
   report({ ...facts, next_launch: undefined, next_launch_unavailable_reason: "Every provider is held" });

@@ -41,6 +41,7 @@ mod embedded_server;
 mod embedded_web;
 use gwt::launch_runtime;
 mod project_index_bootstrap;
+mod project_lane_watch;
 mod repo_browser;
 mod runtime_health_poller;
 mod runtime_support;
@@ -125,7 +126,8 @@ pub(crate) use runtime_support::{
     knowledge_kind_for_preset, local_branch_exists, normalize_branch_name,
     normalize_recent_project_path, normalize_recent_projects, origin_remote_ref,
     prune_missing_recent_projects, resolve_project_target, run_cli, same_worktree_path,
-    should_auto_start_restored_window, synthetic_branch_entry, usable_worktree_path_for_branch,
+    set_aside_projects_without_folder, should_auto_start_restored_window, synthetic_branch_entry,
+    usable_worktree_path_for_branch,
 };
 pub(crate) use update_front_door::spawn_startup_update_check;
 #[cfg(test)]
@@ -473,6 +475,11 @@ fn record_update_available(
     app: &mut AppRuntime,
     state: gwt_core::update::UpdateState,
 ) -> Vec<OutboundEvent> {
+    if gwt_core::update::update_awaiting_os_restart().is_some() {
+        // Nothing can be applied before Windows restarts, so nothing is
+        // offered or downloaded either (installer-and-update FR-108).
+        return Vec::new();
+    }
     if app.update_download_in_flight.is_some() {
         let known = app
             .deferred_update_discovery
@@ -524,6 +531,20 @@ fn admit_update_download(
 ) -> (bool, Vec<OutboundEvent>) {
     if client_id == app_runtime::UPDATE_AUTO_APPLY_CLIENT_ID && !app.automatic_updates_enabled() {
         return (false, Vec::new());
+    }
+    if let Some(waiting) = gwt_core::update::update_awaiting_os_restart() {
+        return (
+            false,
+            vec![OutboundEvent::reply(
+                client_id,
+                BackendEvent::UpdateApplyError {
+                    message: Some(gwt_core::update::os_restart_notice(&waiting.to_version)),
+                    stage: None,
+                    reason: None,
+                    log_path: None,
+                },
+            )],
+        );
     }
     if app.update_download_in_flight.is_some() {
         if app
@@ -4417,6 +4438,7 @@ mod tests {
             drain: None,
             task_stops: Vec::new(),
             needs_human_count: Some(0),
+            decision_waits: None,
             max_active_agents: 1,
             total_candidates: 1,
             active_issue_number: None,
@@ -9711,11 +9733,13 @@ mod tests {
                 path: project.clone(),
                 title: "repo".to_string(),
                 kind: gwt::ProjectKind::Git,
+                project_key: None,
             },
             gwt::RecentProjectEntry {
                 path: project_dot.clone(),
                 title: "repo-dot".to_string(),
                 kind: gwt::ProjectKind::Git,
+                project_key: None,
             },
         ];
 
@@ -13570,6 +13594,7 @@ fn main() -> std::io::Result<()> {
                     attempt: 1,
                     helper_pid: None,
                     target_exe: gwt_core::update::update_resume_target(),
+                    os_restart_required: false,
                 };
                 let roots = app.tabs.iter()
                     .filter(|tab| tab.kind == gwt::ProjectKind::Git)

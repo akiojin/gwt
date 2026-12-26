@@ -85,9 +85,16 @@ async fn run(
     project_roots: Arc<RwLock<Vec<PathBuf>>>,
     observe_accounts: AccountsObserver,
 ) {
-    let terminal =
-        gwt_config::Settings::load().is_ok_and(|settings| settings.project_owner.terminal_gwtd);
-    let mut source = Source::new(terminal);
+    let owner = gwt_config::Settings::load()
+        .unwrap_or_default()
+        .project_owner;
+    if owner.project_lanes {
+        tokio::spawn(crate::project_lane_watch::run(
+            clients.clone(),
+            project_roots.clone(),
+        ));
+    }
+    let mut source = Source::new(owner.terminal_gwtd);
     let mut observed_accounts = None;
     let mut ticker = interval(Duration::from_secs(TICK_SECS));
     ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -306,6 +313,40 @@ mod tests {
         });
         drop(runtime);
         assert_eq!(workers.load(Ordering::SeqCst), 0);
+    }
+
+    /// Issue #9051: the lanes cost nothing until they are chosen, and nothing
+    /// starts for them while no window is open.
+    #[test]
+    fn project_lanes_are_watched_only_when_they_are_chosen() {
+        for (chosen, watching) in [(false, 0), (true, 1)] {
+            let temp = tempfile::tempdir().unwrap();
+            let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
+            let mut settings = gwt_config::Settings::default();
+            settings.project_owner.project_lanes = chosen;
+            settings.save_global().unwrap();
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .start_paused(true)
+                .build()
+                .unwrap();
+            runtime.block_on(async {
+                let poller = run(
+                    ClientHub::default(),
+                    Arc::new(Notify::new()),
+                    Arc::new(RwLock::new(vec![temp.path().join("project")])),
+                    Arc::new(|_| {}),
+                );
+                tokio::select! {
+                    biased;
+                    () = poller => panic!("poller terminated"),
+                    () = tokio::time::sleep(Duration::from_secs(TICK_SECS * 4)) => {}
+                }
+            });
+            assert_eq!(runtime.metrics().num_alive_tasks(), watching);
+            let terminal = temp.path().join(".gwt/machine-state/terminal-gwtd");
+            assert!(!terminal.exists(), "no process was asked for");
+        }
     }
 
     /// Issue #8121: thousands of past sessions reach only their own project.

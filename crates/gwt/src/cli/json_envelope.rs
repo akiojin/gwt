@@ -3366,6 +3366,8 @@ fn decision_operation(
                     "option_effects",
                     "recommendation",
                     "reason",
+                    "against",
+                    "unknowns",
                 ],
                 operation,
             )?;
@@ -3379,6 +3381,8 @@ fn decision_operation(
                 option_effects: optional_string_vec(params, "option_effects")?,
                 recommendation: optional_string(params, "recommendation")?,
                 reason: optional_string(params, "reason")?,
+                against: optional_string(params, "against")?,
+                unknowns: optional_string(params, "unknowns")?,
                 session_id: None,
                 from_pm: false,
             }))
@@ -11171,6 +11175,7 @@ mod tests {
             attempt: 1,
             helper_pid: None,
             target_exe: None,
+            os_restart_required: false,
         })
         .unwrap();
         assert!(

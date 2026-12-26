@@ -42,8 +42,8 @@ pub use schedule::{
     mutate_project_agent_schedule, AgentAssignmentDecider, AgentAssignmentDecision,
     AgentAssignmentWait, AgentAssignmentWaitCause, AgentIssueReservation, AgentIssueSchedule,
     AgentMemberSchedule, AgentQueuedWork, AgentScheduleAction, AgentScheduleReason,
-    AgentScheduleSnapshot, AgentScheduledIssue, IssueStartDecision, ASSIGNMENT_REQUIRED,
-    MEMBER_CHOICE_NOT_USED,
+    AgentScheduleSnapshot, AgentScheduledIssue, DecisionWaits, IssueStartDecision,
+    ASSIGNMENT_REQUIRED, MEMBER_CHOICE_NOT_USED,
 };
 pub use switch::{
     mutate_project_agent_switch, AgentSwitchAction, AgentSwitchCheckpoint, AgentSwitchDisposition,
@@ -4729,6 +4729,9 @@ pub struct SchedulerStatusView {
     /// Missing on older publishers and null when coverage is unavailable.
     #[serde(default)]
     pub needs_human_count: Option<usize>,
+    /// The queued tasks that wait for the PM's decision, and since when.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision_waits: Option<DecisionWaits>,
     pub max_active_agents: usize,
     #[serde(default)]
     pub max_active_agents_override: Option<usize>,
@@ -8095,12 +8098,15 @@ struct CachedSchedulerPrefs {
     prefs: SchedulerPrefs,
 }
 
-fn scheduler_prefs_cache(
-) -> &'static std::sync::Mutex<BTreeMap<std::path::PathBuf, CachedSchedulerPrefs>> {
-    static CACHE: std::sync::OnceLock<
-        std::sync::Mutex<BTreeMap<std::path::PathBuf, CachedSchedulerPrefs>>,
-    > = std::sync::OnceLock::new();
-    CACHE.get_or_init(Default::default)
+/// One place per file. A read holds only the place of its own file, so a file
+/// that does not answer holds up no other project of this process.
+type SchedulerPrefsCache = std::sync::Mutex<
+    BTreeMap<std::path::PathBuf, std::sync::Arc<std::sync::Mutex<Option<CachedSchedulerPrefs>>>>,
+>;
+
+fn scheduler_prefs_cache() -> &'static SchedulerPrefsCache {
+    static CACHE: SchedulerPrefsCache = std::sync::Mutex::new(BTreeMap::new());
+    &CACHE
 }
 
 fn load_scheduler_prefs_unlocked(path: &Path) -> io::Result<SchedulerPrefs> {
@@ -8253,37 +8259,63 @@ fn load_scheduler_prefs_raw(path: &Path) -> io::Result<SchedulerPrefs> {
 
 fn load_scheduler_prefs_raw_with_cache(
     path: &Path,
-    cache: &std::sync::Mutex<BTreeMap<std::path::PathBuf, CachedSchedulerPrefs>>,
+    cache: &SchedulerPrefsCache,
 ) -> io::Result<SchedulerPrefs> {
     let key = std::path::absolute(path)?;
+    let places = || {
+        cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    let place = {
+        let mut places = places();
+        // Bound retention when a long-running GUI opens many repositories.
+        if places.len() >= 32 && !places.contains_key(&key) {
+            places.pop_first();
+        }
+        std::sync::Arc::clone(places.entry(key.clone()).or_default())
+    };
     // Serialize misses as well as hits so concurrent readers parse a generation once.
     // The cross-process sibling writer lock still owns every mutation transaction.
-    let mut cache = cache
+    let mut kept = place
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut file = match fs::File::open(&key) {
-        Ok(file) => file,
-        Err(error) => {
-            cache.remove(&key);
-            return if error.kind() == io::ErrorKind::NotFound {
-                Ok(SchedulerPrefs::default())
-            } else {
-                Err(error)
-            };
+    let result = read_scheduler_prefs(&key, &mut kept);
+    if kept.is_none() {
+        let mut places = places();
+        // A save may have put a new place there meanwhile.
+        if places
+            .get(&key)
+            .is_some_and(|current| std::sync::Arc::ptr_eq(current, &place))
+        {
+            places.remove(&key);
         }
+    }
+    result
+}
+
+fn read_scheduler_prefs(
+    path: &Path,
+    kept: &mut Option<CachedSchedulerPrefs>,
+) -> io::Result<SchedulerPrefs> {
+    // Never retain an old value on any read/decode error.
+    let previous = kept.take();
+    let mut file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(SchedulerPrefs::default())
+        }
+        Err(error) => return Err(error),
     };
     // Stamp the opened file, not a path that an atomic rename could replace
-    // between stat and read. Never retain an old value on any read/decode error.
-    let previous = cache.remove(&key);
+    // between stat and read.
     let metadata = file.metadata()?;
     let modified = metadata.modified()?;
     let size = metadata.len();
-    if let Some(previous) = previous {
-        if previous.modified == modified && previous.size == size {
-            let prefs = previous.prefs.clone();
-            cache.insert(key, previous);
-            return Ok(prefs);
-        }
+    if let Some(previous) =
+        previous.filter(|previous| previous.modified == modified && previous.size == size)
+    {
+        return Ok(kept.insert(previous).prefs.clone());
     }
     let mut content = String::new();
     file.read_to_string(&mut content)?;
@@ -8305,18 +8337,11 @@ fn load_scheduler_prefs_raw_with_cache(
     }
     let after = file.metadata()?;
     if after.len() == size && after.modified()? == modified {
-        // Bound retention when a long-running GUI opens many repositories.
-        if cache.len() >= 32 {
-            cache.pop_first();
-        }
-        cache.insert(
-            key,
-            CachedSchedulerPrefs {
-                modified,
-                size,
-                prefs: prefs.clone(),
-            },
-        );
+        *kept = Some(CachedSchedulerPrefs {
+            modified,
+            size,
+            prefs: prefs.clone(),
+        });
     }
     Ok(prefs)
 }
@@ -17703,6 +17728,7 @@ impl SchedulerState {
             drain: self.project_drain(),
             task_stops: self.task_stop_views(),
             needs_human_count,
+            decision_waits: self.decision_waits(),
             max_active_agents: self.effective_max_active_agents(),
             max_active_agents_override: self.max_active_agents_policy().0,
             max_active_last_change: self.max_active_agents_policy().1,
@@ -52842,7 +52868,7 @@ mod tests {
     fn prefs_cache_reuses_snapshots_and_invalidates_on_file_changes() {
         // Parallel tests may legitimately evict entries from the global cache.
         // Exercise the same reader with an isolated retention map.
-        let cache = std::sync::Mutex::new(BTreeMap::new());
+        let cache = SchedulerPrefsCache::default();
         let load_scheduler_prefs = |path: &Path| load_scheduler_prefs_raw_with_cache(path, &cache);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("issue-monitor.json");
@@ -52898,6 +52924,40 @@ mod tests {
         );
         fs::write(&path, serde_json::to_vec(&prefs).unwrap()).unwrap();
         assert_eq!(load_scheduler_prefs(&path).unwrap(), prefs);
+    }
+
+    /// Issue #9051: a file that does not answer must not hold up the others.
+    #[cfg(unix)]
+    #[test]
+    fn a_prefs_file_that_does_not_answer_holds_up_no_other_project() {
+        let cache = SchedulerPrefsCache::default();
+        let dir = tempfile::tempdir().unwrap();
+        let (stuck, other) = (dir.path().join("stuck"), dir.path().join("other"));
+        // Opening a named pipe waits until somebody writes to it.
+        gwt_core::test_support::make_fifo(&stuck);
+        fs::write(
+            &other,
+            serde_json::to_vec(&SchedulerPrefs::default()).unwrap(),
+        )
+        .unwrap();
+        std::thread::scope(|scope| {
+            let reader = scope.spawn(|| load_scheduler_prefs_raw_with_cache(&stuck, &cache));
+            while cache
+                .lock()
+                .unwrap()
+                .get(&stuck)
+                .is_none_or(|place| place.try_lock().is_ok())
+            {
+                std::thread::yield_now();
+            }
+            assert_eq!(
+                load_scheduler_prefs_raw_with_cache(&other, &cache).unwrap(),
+                SchedulerPrefs::default()
+            );
+            fs::write(&stuck, b"").unwrap();
+            assert!(reader.join().unwrap().is_err(), "an empty file is refused");
+        });
+        assert!(!cache.lock().unwrap().contains_key(&stuck));
     }
 
     #[test]

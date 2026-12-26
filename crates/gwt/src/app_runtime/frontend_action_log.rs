@@ -363,6 +363,9 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
                 .window(id)
                 .profile(profile_name)
         }
+        FrontendEvent::ExportLogs { id, .. } => {
+            FrontendUserActionLog::new("export_logs", "logs").window(id)
+        }
         FrontendEvent::LoadLogs { id, .. } => {
             FrontendUserActionLog::new("load_logs", "logs").window(id)
         }

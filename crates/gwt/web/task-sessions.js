@@ -1,4 +1,4 @@
-import { clockTime, givenUp, issueRecord, startWaitLabel, startWaitsOf, waitsForAnswer } from "./monitor-issues.js";
+import { clockTime, givenUp, issueRecord, startWaitLabel, startWaitsOf, stuckView, waitsForAnswer } from "./monitor-issues.js";
 import { cardOf } from "./needs-you.js";
 import { decisionItemFromQueue } from "./pm-chat.js";
 
@@ -32,7 +32,30 @@ function activeOf(minutes) {
   return last < 0 ? `No activity in the last ${minutes.length} minutes` : ago <= 1 ? "Active now" : `Active ${ago} minutes ago`;
 }
 
-function factsOf({ measured = {}, record, member, branch, sessionId, startedAt }) {
+// Its newest check: how it stands in a few words, and why it keeps the work
+// open. The wait is told by its start, so nothing has to count along.
+const TURNS = { worktree_claim: "another check runs in the same folder", cargo_target: "another check or a clean-up uses the same build folder",
+  host_admission: "every check slot of this computer is taken" };
+const CHECKED = { running: "Running", passed: "Passed", failed: "Failed", interrupted: "Interrupted", outdated: "Out of date" };
+const howLong = seconds => seconds % 60 || seconds < 60 ? `${seconds} seconds` : seconds === 60 ? "1 minute" : `${seconds / 60} minutes`;
+function checkOf(check) {
+  if (!check) return { fact: "", open: "" };
+  const at = clockTime(check.since), began = clockTime(check.waiting_since), why = TURNS[check.wait_reason] ? `: ${TURNS[check.wait_reason]}` : "";
+  const limit = Number.isFinite(check.limit_seconds) && check.limit_seconds > 0 ? howLong(check.limit_seconds) : "";
+  if (check.state === "waiting") return { fact: `Waiting for its turn${began ? ` since ${began}` : ""}`,
+    open: `Waits for its turn${began ? ` since ${began}` : ""}${why}.${limit ? ` It waits up to ${limit}.` : ""}` };
+  if (check.state === "deferred") return { fact: "Its turn did not come",
+    open: `Its turn did not come${limit ? ` within ${limit}` : ""}${began ? `, waiting since ${began}` : ""}${why}. It has to run again.` };
+  const said = CHECKED[check.state];
+  return { fact: said ? `${said}${at && check.state !== "running" ? ` at ${at}` : ""}` : "",
+    open: { failed: `Failed${at ? ` at ${at}` : ""}.`, interrupted: "It was cut off before it ended, so it has to run again.",
+      outdated: "The code changed while it ran, so it has to run again." }[check.state] ?? "" };
+}
+
+// Why gwt did not bring an agent back when it was opened again.
+export const notResumed = view => text(view?.message) && `It did not go on when gwt was opened again. ${text(view.message)}`;
+
+function factsOf({ measured = {}, record, member, branch, sessionId, startedAt, check }) {
   const tokens = [["in", measured.input_tokens], ["cached", measured.cache_tokens], ["out", measured.output_tokens]].filter(([, value]) => Number.isFinite(value))
     .map(([label, value]) => `${compact.format(value)} ${label}`).join(" · ");
   const at = [measured.branch ?? branch, measured.ahead_of_develop > 0 && `${measured.ahead_of_develop} ahead of develop`].filter(Boolean).join(" · ");
@@ -41,7 +64,7 @@ function factsOf({ measured = {}, record, member, branch, sessionId, startedAt }
   return [["Kind", KINDS[measured.kind]], ["Level", LEVELS[measured.level]], ["Reasoning", starting(measured.reasoning ?? record?.reasoning)],
     ["Model", model], ["Execution environment", measured.environment ?? record?.environment],
     ["Context left", Number.isFinite(measured.context_remaining_percent) ? `${measured.context_remaining_percent}%` : ""],
-    ["Branch", at], ["Verification", measured.verification], ["Activity", activeOf(measured.tokens_per_minute)],
+    ["Branch", at], ["Verification", check || measured.verification], ["Activity", activeOf(measured.tokens_per_minute)],
     ["Tokens", tokens], ["Last action", measured.last_action], ["Started", clockTime(measured.started_at ?? startedAt)],
     ["Session", sessionId]].filter(([, value]) => value);
 }
@@ -63,6 +86,16 @@ function progressOf(sessionId, works) {
   const { row } = workOf(sessionId, works);
   return [["Now", text(row?.progress_summary)], ["Next", text(row?.next_action)]].filter(([, value]) => value);
 }
+// What it said it waits for. An agent that works again waits for nothing.
+const BUSY = new Set(["starting", "running"]);
+function agentStuck(sessions, works) {
+  for (const { id } of sessions) {
+    const { row, child } = workOf(id, works);
+    const own = [child, row].flatMap(work => work?.agents || []).find(agent => agent.session_id === id && agent.stuck);
+    if (own) return stuckView(own.stuck);
+  }
+  return null;
+}
 // What can be done about it, in the order gwt offers it. An operation without
 // words here says nothing to a person.
 const RECOVERIES = {
@@ -71,11 +104,11 @@ const RECOVERIES = {
   "execution.repair": "gwt repairs the record of this work", "execution.rebind": "gwt repairs the record of this work",
   "verify.plan": "The agent runs the checks again", "verify.run": "The agent runs the checks again", relaunch: "Start the task again",
 };
-function openOf(sessionId, works, automatic) {
+function openOf(sessionId, works, automatic, check) {
   const { row, child } = workOf(sessionId, works);
   const diagnosis = child?.execution_diagnosis || {}, hooks = row?.managed_hook_health;
   const broken = ["stale", "host_unreachable", "corrupt"].includes(diagnosis.binding_state);
-  return [["Blocked by", diagnosis.blocked_reason], ["Missing check", diagnosis.missing_verification],
+  return [["Blocked by", diagnosis.blocked_reason], ["Missing check", diagnosis.missing_verification], ["Checks", check],
     ["Verification state", !QUIET_CHECKS.has(String(diagnosis.verification_state || "")) && plain(diagnosis.verification_state)],
     ["Work record", broken && [plain(diagnosis.binding_state), plain(diagnosis.binding_cause)].filter(Boolean).join(": ")],
     ["Merge waits for", automatic?.gate], ["Review", automatic?.review],
@@ -116,6 +149,7 @@ export function taskOf(number, { projectKey, title = "", loneWindow = null, cata
   const automatic = issueRecord(status, number);
   const windows = (catalog.appState.tabs || []).filter(tab => tab.project_key === projectKey);
   const launches = new Map(windows.flatMap(tab => tab.workspace?.launches || []).map(launch => [launch.window_id, launch]));
+  const left = new Map(windows.flatMap(tab => tab.workspace?.not_resumed || []).map(view => [view.session_id, view]));
   const members = roster?.members || [];
   // The activity of another project says nothing about this one.
   const live = activity.snapshot && activity.snapshot.project_key !== projectKey ? [] : activity.agents || [];
@@ -132,13 +166,13 @@ export function taskOf(number, { projectKey, title = "", loneWindow = null, cata
     if (loneWindow ? window.id !== loneWindow : (agent?.issue_number ?? window.linked_issue_number) !== number) return [];
     const status = catalog.runtimeStates?.[window.id] ?? window.status, running = RUNNING.has(status), sessionId = window.session_id ?? agent?.session_id;
     const { member, record } = recordOf(sessionId), launch = launches.get(window.id) ?? null;
-    const review = agent ? Boolean(agent.review_dispatch) : record?.role === "review";
+    const review = agent ? Boolean(agent.review_dispatch) : record?.role === "review", check = checkOf(agent?.verification);
     return [{ launch, running, session: sessionId && {
       id: sessionId, windowId: window.id, ...toolOf(window.agent_id, review), running, state: running && launch ? "starting" : status, stateLabel: running && launch ? "Starting" : AGENT_STATES[status] ?? "Unknown",
-      reason: text((status === "waiting" ? catalog.waitingDetails : catalog.haltDetails)?.[window.id]),
+      reason: (!running && notResumed(left.get(sessionId))) || text((status === "waiting" ? catalog.waitingDetails : catalog.haltDetails)?.[window.id]),
       launch: launch && { stage: launch.stage, failure: launch.failure ?? null },
-      facts: factsOf({ measured: telemetry?.by_window?.[window.id], record, member, branch: window.branch, sessionId }),
-      open: openOf(sessionId, works, review ? null : automatic), progress: progressOf(sessionId, works),
+      facts: factsOf({ measured: telemetry?.by_window?.[window.id], record, member, branch: window.branch, sessionId, check: check.fact }),
+      open: openOf(sessionId, works, review ? null : automatic, check.open), progress: progressOf(sessionId, works),
     } }];
   });
   let sessions = open.map(item => item.session).filter(Boolean);
@@ -165,8 +199,11 @@ export function taskOf(number, { projectKey, title = "", loneWindow = null, cata
   const held = !failure && item?.state === "needs_human" && unclosed && stop?.state !== "stopped" ? heldOf(status, number, item, sessions.length > 0) : null;
   // Nobody works on it yet, and this is what it waits for.
   const waits = unclosed && !sessions.some(session => session.running) ? startWaitsOf(item).map(startWaitLabel) : [];
-  if (loneWindow) return { key: `${projectKey}:${loneWindow}`, number: null, title: text(title) || "One-off task", sessions, earlier, failure, theme: null, question: null, notes: [] };
-  return { key: `${projectKey}:${number}`, number, title: text(title) || text(item?.issue?.title) || `Issue #${number}`, sessions, earlier, failure: failure ?? held, waits,
+  const busy = sessions.some(session => BUSY.has(session.state)), said = busy || failure ? null : agentStuck(sessions, works);
+  if (loneWindow) return { key: `${projectKey}:${loneWindow}`, number: null, title: text(title) || "One-off task", sessions, earlier, failure, stuck: said, theme: null, question: null, notes: [] };
+  // A stop, a failure and a task that was given up say so themselves.
+  const stuck = busy || !unclosed || failure || held || stop ? null : (sessions.some(session => session.running) ? null : stuckView(item?.stuck)) ?? said;
+  return { key: `${projectKey}:${number}`, number, title: text(title) || text(item?.issue?.title) || `Issue #${number}`, sessions, earlier, failure: failure ?? held, waits, stuck,
     theme: themeOf(number) ?? null, finished: ["merged", "released"].includes(item?.state) || item?.issue?.state === "closed" || finishedOf(number), stop,
     question: null, notes: [] };
 }
@@ -182,7 +219,12 @@ export const questionFrom = queued => {
 
 const NOTED = { decision: "decision", handoff: "handover", question: "question", blocked: "blocked", impact: "finding" };
 
-export function notesOf(number, entries, disagreements = []) {
+// A post that GitHub does not hold yet, while the Board is shared there
+// (board-remote-discussion-sync FR-013).
+const UNSENT = { held: "Goes to GitHub once it is settled", queued: "Not on GitHub yet", unconfirmed: "Not on GitHub yet", failed: "GitHub did not take it" };
+
+export function notesOf(number, entries, disagreements = [], unsent = []) {
+  const waiting = new Map(unsent.map(post => [post.entry_id, post.error === "other_repository" ? "Kept here: written for another repository" : UNSENT[post.state]]));
   const owned = entry => (entry.related_owners || []).some(owner => String(owner).trim().replace(/^#/, "") === String(number));
   const byId = new Map(entries.map(entry => [entry.id, entry]));
   const rootOf = entry => {
@@ -203,7 +245,7 @@ export function notesOf(number, entries, disagreements = []) {
   // Closing a question is a post of its own, on the thread or beside it, and
   // says how it ended: resolved, escalated or withdrawn.
   const closed = new Map(entries.filter(entry => entry.discussion?.question_id).map(entry => [entry.discussion.question_id, entry]));
-  const said = entry => ({ author: text(entry.origin_agent_name) || text(entry.author) || "gwt", at: entry.created_at, text: entry.body ?? "", text_tree: entry.body_tree });
+  const said = entry => ({ author: text(entry.origin_agent_name) || text(entry.author) || "gwt", at: entry.created_at, text: entry.body ?? "", text_tree: entry.body_tree, ...(waiting.get(entry.id) && { unsent: waiting.get(entry.id) }) });
   return [...threads].map(([id, posts]) => {
     const root = byId.get(id), end = closed.get(id);
     const replies = posts.filter(entry => entry.id !== id);

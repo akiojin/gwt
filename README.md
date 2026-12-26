@@ -1231,16 +1231,16 @@ after its Issue closes or its work is confirmed complete. Missing or inconclusiv
 blocker information allows scheduling; cycles show a warning and ignore
 only the cyclic links. Removing the marker also removes the wait on the next scan.
 
-The Kanban board starts at full width. Select a card to open its preview and use
-**Issue / Output** to switch between the body and acceptance criteria and the
-agent's read-only output. With automatic tiers enabled, cards show the running
-tier or the current next-tier selection. The preview shows provider, model and
-effort in both tabs. **Raise one tier** raises only this Issue's minimum for its
+**Tasks** starts as a full-width list. Select a task to open it in the place of
+the list. Once an agent has worked on it, **Conversation / Terminal / Issue**
+switch between what was said, the agent's terminal, and the body with its
+acceptance criteria. With automatic tiers enabled, the Issue shows the running
+tier or the current next-tier selection with its provider, model and effort.
+**Raise one tier** raises only this Issue's minimum for its
 next launch; a running agent keeps its profile. Changes appear after the server
 accepts them, and the highest tier explains why it cannot be raised. Next-tier
-previews remain subject to launch-time checks. **Windowize** opens the agent in its native terminal.
-**Close preview** or Escape restores the full board. At narrow widths the preview overlays the
-board; columns scroll horizontally instead of shrinking. The legacy
+previews remain subject to launch-time checks. **Open window** opens the agent in its native terminal.
+**‹ Tasks** or Escape returns to the same place in the list. The legacy
 `issue_monitor` preset opens this same Issue surface.
 
 How many tasks run at once is one number for this computer, shared by all projects. Its default **Auto** policy reflects CPU,

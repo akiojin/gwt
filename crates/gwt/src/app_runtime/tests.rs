@@ -12900,6 +12900,7 @@ fn update_resume_marker_for(
         attempt: 1,
         helper_pid: None,
         target_exe: None,
+        os_restart_required: false,
     }
 }
 
@@ -12907,7 +12908,9 @@ fn update_resume_toasts(events: &[OutboundEvent]) -> Vec<(String, String)> {
     events
         .iter()
         .filter_map(|event| match &event.event {
-            BackendEvent::SchedulerToast { level, message, .. } if message.contains("Updat") => {
+            BackendEvent::SchedulerToast { level, message, .. }
+                if message.contains("Updat") || message.contains("Restart Windows") =>
+            {
                 Some((level.clone(), message.clone()))
             }
             _ => None,

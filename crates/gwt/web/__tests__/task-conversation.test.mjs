@@ -31,10 +31,10 @@ function screen(first, options = {}) {
   return {
     model, container, sent, opened, last,
     line: answered => { answer = answered; },
-    history(sessionId, messages, { running = true, conversation = {}, continuation = { available: false, keeps_conversation: true, unavailable: "running" }, output } = {}) {
+    history(sessionId, messages, { running = true, conversation = {}, continuation = { available: false, keeps_conversation: true, unavailable: "running" }, not_resumed, output } = {}) {
       const request = sent.findLast(message => message.kind === "load_session_history" && message.session_id === sessionId);
       return model.receive({ kind: "session_history", request_id: request.request_id, session_id: sessionId, history: {
-        record: { running, continuation },
+        record: { running, continuation, not_resumed },
         conversation: { conversation_id: `c-${sessionId}`, availability: "ready", messages, older_messages: [], has_older: false, ...conversation },
         ...(output ? { output_base64: output } : {}) } });
     },
@@ -54,6 +54,14 @@ test("the conversation opens first, with what was done folded into one line betw
   assert.match(row.textContent, /Work · 12 steps.*cargo test.*1 failed.*8 min/);
   assert.equal(row.getAttribute("aria-expanded"), "false");
   assert.equal(page.sent.some(message => message.kind === "load_session_work"), false, "the steps are read when they are opened");
+  page.close();
+});
+
+test("an agent without a window says why gwt did not bring it back", () => {
+  const page = screen(task([agent("a", { running: false, windowId: null })]));
+  page.history("a", [words("m1", "assistant", "Half done.", 1)], { running: false, continuation: { available: true, keeps_conversation: true },
+    not_resumed: { session_id: "a", reason: "too_old", message: "This agent had not worked for a long time." } });
+  assert.deepEqual(page.text("[data-reason]"), ["It did not go on when gwt was opened again. This agent had not worked for a long time."]);
   page.close();
 });
 
@@ -291,6 +299,18 @@ test("a task that could not start stands on the same screen, with its reason and
   page.close();
 });
 
+test("a stuck task says what it waits for under the conversation, unless a question says it", () => {
+  const stuck = { kind: "decision", label: "Waits for a decision", reason: "Keep the old files?" };
+  const page = screen(task([], { stuck }));
+  const said = (extra = {}) => { page.model.show(task([], extra)); return page.text("[data-stuck]"); };
+  assert.deepEqual(page.text("[data-stuck]"), ["StuckWaits for a decisionKeep the old files?"]);
+  assert.equal(page.container.textContent.includes("No agent has worked"), false);
+  assert.deepEqual(said({ stuck: { kind: null, label: "", reason: "Written before kinds." } }), ["StuckWritten before kinds."]);
+  assert.deepEqual(said(), []);
+  assert.deepEqual(said({ stuck, question: { id: "d1", question: "Keep them?", options: ["Yes", "No"], busy: false } }), []);
+  page.close();
+});
+
 test("a reply for the task shown before changes nothing", () => {
   const page = screen(task([agent("a")]));
   const asked = page.last("load_session_history");
@@ -355,16 +375,17 @@ test("a stop on its way can be taken back or hurried, and a stopped task put bac
 
 test("a pending question is answered in the conversation", async () => {
   const answers = [];
-  const question = { id: "q1", question: "Keep the old file?", lead: "", deferred: false, facts: [{ label: "Impact", value: "The panel grows." }],
+  const question = { id: "q1", question: "Keep the old file?", lead: "", deferred: false, balance: [{ label: "Still unknown", value: "Who reads it." }], facts: [{ label: "Impact", value: "The panel grows." }],
     options: [{ value: "Keep", label: "Keep", effect: "Nothing changes.", recommended: true }, { value: "Remove", label: "Remove", effect: "", recommended: false }] };
   const page = screen(task([agent("a")], { question }), { onAnswer: (asked, answer) => answers.push([asked.id, answer]) });
   assert.match(page.text('[data-question] [data-home-option="0"]')[0], /Keep.*Recommended.*Nothing changes\./);
   page.click('[data-question] [data-home-option="1"]');
   page.click("[data-question] [data-home-defer]");
   assert.deepEqual(answers, [["q1", "2. Remove"], ["q1", null]]);
+  assert.match(page.text("[data-question] .need-facts")[0], /Still unknown.*Who reads it\./);
   page.click("[data-question] [data-need-details]");
   await new Promise(resolve => setTimeout(resolve));
-  assert.match(page.text("[data-question] .need-facts")[0], /Impact.*The panel grows\./);
+  assert.match(page.text("[data-question] .need-facts")[1], /Impact.*The panel grows\./);
   page.close();
 });
 

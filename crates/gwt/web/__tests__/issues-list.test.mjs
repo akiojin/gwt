@@ -151,6 +151,49 @@ test("AC-039: the detail names the state like the list, with the cause beside it
   assert.deepEqual(status(failed), ["Error", "Launch failed"]);
 });
 
+test("the Tasks screen says how many tasks wait for the PM's decision and since when (launch-resolver FR-006)", async t => {
+  let pmKind = "running";
+  const page = await mount({ surface: { projectAutonomy: () => ({ pmKind, autonomy: { monitor_enabled: true, pm_paused: false, active_agents: 0 } }) } });
+  t.after(page.close);
+  const show = decision_waits => page.surface.applySchedulerStatus({ enabled: true, state: "idle", active_count: 0, max_active_agents: 2, decision_waits });
+  const note = () => page.body.querySelector('[data-role="decision-waits"]');
+  show(undefined);
+  page.show([issue(5, "queued", { queue_position: 1 })]);
+  assert.equal(note(), null);
+  show({ count: 2, since: "2026-12-25T14:00:00Z" });
+  assert.match(note().textContent, /^2 tasks wait for the Project Manager's decision, the first one since .+\.$/);
+  assert.equal(note().hasAttribute("data-stopped"), false);
+  pmKind = "stopped";
+  show({ count: 2, since: "2026-12-25T14:00:00Z", unread: 1 });
+  assert.match(note().textContent, /The Project Manager is not running, so they do not start\.$/);
+  assert.equal(note().getAttribute("data-stopped"), "true");
+});
+
+test("AC-067: a stuck task says what it waits for, in its row and in its Issue", async t => {
+  const works = [{ id: "w-7", status_category: "blocked", agents: [{ session_id: "s-7", stuck: { kind: "external", reason: "The vendor has not answered." } }] },
+    { id: "w-8", status_category: "blocked", agents: [{ session_id: "s-8", stuck: { kind: null, reason: "Written before kinds." } }] }];
+  const page = await mount({ surface: { getActiveWorkProjection: () => ({ active_works: works }) } });
+  t.after(page.close);
+  const work = id => ({ related_work_refs: [{ id }] });
+  const claimed = issue(4, "blocked_by_claim", { blocked_by_owner: "other-mac", stuck: { kind: "conflict", reason: "Another gwt works on this task: other-mac." } });
+  page.show([claimed, issue(5, "blocked_by_dependency", { exclusion_reason: "Waiting for #4.", stuck: { kind: "dependency", reason: "Waits until #4 is done." } }),
+    issue(6, "needs_human", { error_message: "Which format?", stuck: { kind: "decision", reason: "Which format?" } }),
+    issue(7, null, work("w-7")), issue(8, null, work("w-8")), issue(9, "awaiting_verification", { stuck: { kind: "weather", reason: "Rain" } }), issue(10, "awaiting_measurement")]);
+  const said = number => { const row = page.body.querySelector(`[data-issue-number="${number}"]`);
+    return [row.querySelector(".task-row__state").textContent, ...["stuck", "elsewhere", "reason"].map(key => row.querySelector(`small [data-key="${key}"]`)?.textContent ?? "")]; };
+  assert.deepEqual([4, 5, 6, 7, 8, 9, 10].map(said), [
+    ["Stuck", "Waits for other work", "", "Another gwt works on this task: other-mac."],
+    ["Stuck", "Waits for another task", "", "Waiting for #4."],
+    ["Needs you", "", "", "Needs your attention"],
+    ["Stuck", "Waits for someone outside the project", "", "The vendor has not answered."],
+    ["Stuck", "", "", "Written before kinds."],
+    ["Stuck", "", "", "Rain"],
+    ["Stuck", "", "", "Awaiting measurement"],
+  ]);
+  assert.equal(page.openDetail(claimed).querySelector('.issue-detail-status [data-key="reason"]').textContent,
+    "Waits for other work: Another gwt works on this task: other-mac.");
+});
+
 test("AC-049: an issue in the queue says why it does not start, and says nothing when nothing holds it", async t => {
   let started = true;
   const page = await mount({ surface: { projectAutonomy: () => ({ autonomy: { monitor_enabled: started, pm_paused: !started, active_agents: 0 } }), formatResume: value => ({ text: `today ${value.slice(11, 16)}`, title: value }) } });
@@ -171,6 +214,7 @@ test("AC-049: an issue in the queue says why it does not start, and says nothing
     [{ state: "auth_required" }, /sign in again/],
     [{ github_budget: { core: { throttled: true, backoff_until: "2026-12-25T14:00:00Z" } } }, /GitHub's request limit is reached\. The queue goes on today 14:00\./],
     [{ state: "quota_hold", quota_hold: { provider: "codex", reset_at: "2026-12-25T18:30:00Z" } }, /AI tool's limit is reached\. The queue goes on today 18:30\./],
+    [{ state: "quota_hold", quota_hold: { provider: "codex", reset_at: "2099-01-01T18:30:00Z" } }, /today 18:30\. Codex sometimes gives a free reset\./],
     [{ active_count: 2 }, /All 2 places are in use/],
   ]) {
     status(change);
@@ -481,4 +525,11 @@ test("AC-047: the pull request says which checks, review and merge conditions ar
 
   status({ phase: "delivering" });
   assert.deepEqual(facts().slice(1), [["Checks", "Passed"], ["Review", "Passed"], ["Merge", "Ready. Waiting for GitHub to merge it."]]);
+
+  // pr-management AC-008, AC-009.
+  status({ phase: "delivering", gate_hold: { since: "", scans: 0, reason: "checking: GitHub has not said whether the PR can merge" } });
+  assert.deepEqual(facts().slice(1), [["Checks", "Passed"], ["Review", "Passed"], ["Merge", "GitHub is still checking whether it can be merged."]]);
+  status({ phase: "reviewing", gate_hold: { since: "", scans: 1, reason: "review: changes requested on GitHub; hold: A reviewer asked for changes on GitHub." } });
+  assert.deepEqual(facts().slice(1), [["Checks", "Passed"], ["Review", "Changes requested on GitHub"],
+    ["Merge", "On hold: A reviewer asked for changes on GitHub."]]);
 });

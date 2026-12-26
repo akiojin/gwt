@@ -60,7 +60,10 @@ test.describe("Machine settings", () => {
         questions_stopped: false, reply_limit: 6, questions: [
           { id: "q1", issue: 7, from: "mio", to: "octo", to_this_person: true, asked_at: "2026-12-25T01:00:00Z",
             text: "Which port does the relay use, and may the phone page open a second connection while the first one closes?",
-            replies: [], agent_replies_left: 6, waits_for_this_side: true },
+            replies: [], agent_replies_left: 6, waits_for_this_side: true, spent: { new: 3400, cached: 212000 } },
+        ], record: [
+          { at: "2026-12-25T01:10:00Z", act: "answered", role: "pm", with: "mio", issue: 7, question: "q1", post: "r1", spent: { new: 3400, cached: 212000 } },
+          { at: "2026-12-25T01:00:00Z", act: "offered", role: "pm", by: "mio", with: "octo", issue: 9 },
         ] };
       const people = { schema_version: 1, not_fresh: [], work: [
         { issue: 7, title: "Keep the relay open while the network changes", person: "mio", machine: "mio-mac", this_machine: false,
@@ -134,10 +137,15 @@ test.describe("Machine settings", () => {
           if (action === "turn_off") Object.assign(computers, { address: null, computers: [], unreadable: [], waiting: 0, last_success: null });
           return { kind: "own_machines", request_id, ...structuredClone(computers) };
         },
-        team: ({ request_id, action, enabled, stopped }) => {
+        team: ({ request_id, action, enabled, stopped, issue, change }) => {
           if (action === "share_progress") team.share_progress = enabled;
           if (action === "stop_questions") team.questions_stopped = stopped;
-          return { kind: "team", request_id, ...structuredClone(team), ...(action === "status" ? { team: people } : {}) };
+          if (action === "change") {
+            people.hand_overs = change.kind !== "hand_over" ? [] : [...people.hand_overs, { issue, title: "Offered here", from: "sota",
+              from_this_machine: true, to: change.to, to_this_person: false, branch: change.branch ?? null, offered_at: "2026-12-25T01:00:00Z",
+              reserved_until: "2026-12-26T01:00:00Z", declined: false }];
+          }
+          return { kind: "team", request_id, ...structuredClone(team), ...(action === "status" || action === "change" ? { team: structuredClone(people) } : {}) };
         },
         developer_mode: ({ request_id, action, enabled, scope, seconds }) => {
           let document;
@@ -360,6 +368,34 @@ test.describe("Machine settings", () => {
     await page.screenshot({ path: info.outputPath("settings-mark-chosen.png") });
   });
 
+  // issue-monitor-autonomous-mode FR-177.
+  test("how long gwt waits for a merge and how often it corrects are chosen for the project", async ({ page }, info) => {
+    await openSettingsTab(page.locator(".settings-root"), "issues");
+    const status = (merge_wait_minutes: number, fix_rounds: number) => page.evaluate(limits => (window as any).__settingsEmit({
+      kind: "issue_monitor_status", status: { enabled: true, autonomous_mode: false, active_count: 0, max_active_agents: 3,
+        delivery_limits: { ...limits, defaults: { merge_wait_minutes: 60, fix_rounds: 5 } } } }), { merge_wait_minutes, fix_rounds });
+    await status(60, 5);
+    const wait = page.getByRole("combobox", { name: "Wait for a merge", exact: true });
+    const rounds = page.getByRole("spinbutton", { name: "Corrections of one pull request", exact: true });
+    await expect(wait).toHaveValue("60");
+    for (const [width, height] of WIDTHS) {
+      await page.setViewportSize({ width, height });
+      await rounds.scrollIntoViewIfNeeded();
+      expect(await page.locator(".settings-body").evaluate(node => node.scrollWidth <= node.clientWidth), `fits at ${width}px`).toBe(true);
+      const shot = info.outputPath(`settings-delivery-limits-${width}.png`);
+      await page.screenshot({ path: shot });
+      await info.attach(`settings-delivery-limits-${width}`, { path: shot, contentType: "image/png" });
+    }
+    await wait.selectOption("1440");
+    await rounds.fill("2");
+    await rounds.press("Enter");
+    expect((await sent(page, "set_issue_monitor_delivery_limits")).map((message: any) => message.change))
+      .toEqual([{ merge_wait_minutes: 1440 }, { fix_rounds: 2 }]);
+    await status(1440, 2);
+    await expect(wait).toHaveValue("1440");
+    await expect(rounds).toHaveValue("2");
+  });
+
   // settings-and-profiles FR-039, FR-040.
   test("the PM tab lists every Project Manager and what they always follow", async ({ page }, info) => {
     await openSettingsTab(page, "pm");
@@ -522,13 +558,27 @@ test.describe("Machine settings", () => {
     await openSettingsTab(page, "team");
     const panel = page.locator('[data-settings-panel="team"]');
     await expect(panel.getByText(/everybody can read it/)).toBeVisible();
-    await expect(panel.getByText(/^mio asks octo, about #7/)).toBeVisible();
+    await expect(panel.getByText(/^mio asks octo, about #7.*used about 3,400 tokens/)).toBeVisible();
+    await expect(panel.getByText("mio's PM offered #9 to octo", { exact: true })).toBeVisible();
     const stop = panel.getByRole("switch", { name: "Stop the questions", exact: true });
     await stop.click();
     await expect(stop).toBeChecked();
     await expect(panel.getByText(/^Stopped\./)).toBeVisible();
     await expect(panel.getByText("#8 Sign in again")).toBeVisible();
     expect((await sent(page, "team")).map((message: any) => message.action)).toEqual(["status", "stop_questions"]);
+  });
+
+  test("work that is stopped here is offered to a person and taken back", async ({ page }) => {
+    await openSettingsTab(page, "team");
+    const panel = page.locator('[data-settings-panel="team"]');
+    await panel.getByLabel("Issue number", { exact: true }).fill("12");
+    await panel.getByLabel("GitHub account", { exact: true }).fill("mio");
+    await panel.getByRole("button", { name: "Offer", exact: true }).click();
+    await expect(panel.getByText(/^You offered this to mio/)).toBeVisible();
+    await expect(panel.getByLabel("Issue number", { exact: true })).toHaveValue("");
+    await panel.getByRole("button", { name: "Take back", exact: true }).click();
+    await expect(panel.getByText(/^You offered this to mio/)).toHaveCount(0);
+    expect((await sent(page, "team")).slice(1).map((message: any) => [message.issue, message.change.kind])).toEqual([[12, "hand_over"], [12, "withdraw"]]);
   });
 
   test("the person's own computers share through an address that is entered here", async ({ page }, info) => {

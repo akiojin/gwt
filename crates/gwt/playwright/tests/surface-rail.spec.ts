@@ -122,6 +122,12 @@ test.describe("Surface rail", () => {
     await page.goto(surfaceAppUrl);
     await expect(windowById(page, "logs-window")).toBeVisible({ timeout: 10_000 });
     const strip = page.locator("#op-status-strip");
+    await page.evaluate(() => (window as any).__surfaceRailSocket().emit({ kind: "issue_monitor_status", status: {
+      enabled: true, state: "idle", active_count: 0, max_active_agents: 16, terminal_queue: [], queue_len: 0,
+      decision_waits: { count: 128, since: new Date(Date.now() - 125 * 60_000).toISOString() },
+    } }));
+    await expect(page.locator("#op-strip-decision-waits")).toHaveText("128 wait for the PM · 2 h");
+    await expect(page.locator("#op-strip-issue-monitor")).toHaveAttribute("title", /128 tasks wait for the Project Manager's decision/);
     await page.locator("#op-strip-issue-monitor-value").evaluate(node => { node.textContent = "Idle · 128 queued · 12 of 16 active"; });
     await page.locator("#op-strip-needs-human").evaluate(node => {
       node.removeAttribute("hidden");
@@ -292,7 +298,8 @@ test.describe("Surface rail", () => {
         impact: "Only the list changes.", status: "open", created_at: at(12), deferred_seq: null, ...extra });
       const queue = {
         decisions: [
-          card("list", { question: "Where should the task list stand?", option_effects: ["The list stays on the left.", "The list moves into its own tab."] }),
+          card("list", { question: "Where should the task list stand?", option_effects: ["The list stays on the left.", "The list moves into its own tab."],
+            against: "Two of the five people asked look for it in its own tab first.", unknowns: "How it reads with more than 200 tasks. Nobody has tried it." }),
           card("undo", { issue: null, kind: "pm_decision", target: "pm-operation:scheduler.config", question: "Keep or undo the PM's `scheduler.config` changes?",
             materials: "Most tasks at once: 6 → 5", options: ["Keep — ratify what the PM did", "Undo — the PM rolls the change back"], recommendation: "Keep — ratify what the PM did" }),
         ],
@@ -305,6 +312,8 @@ test.describe("Surface rail", () => {
       const needs = page.locator(".needs-you");
       await expect(needs.locator(".need-card")).toHaveCount(2);
       await expect(needs.locator('[data-needs="changed"]')).toContainText("Most tasks at once: 6 → 5");
+      // SPEC decision-queue FR-031: both stand on the card, the details closed.
+      await expect(needs.locator('[data-home-topic$=":list"] .need-facts')).toHaveText(/Speaks against it.*its own tab first\..*Still unknown.*Nobody has tried it\./s);
       await expect(needs.locator('[data-needs="answered"]')).toContainText("Answer: Keep JSON");
       const back = needs.locator('[data-need-taken-back="gone"]');
       await back.getByRole("button").first().click();
@@ -321,6 +330,28 @@ test.describe("Surface rail", () => {
         .toEqual(["2. Undo — the PM rolls the change back"]);
       await needs.locator('[data-home-topic$=":list"] [data-need-ask]').click();
       await expect(page.locator(".gwt-home__draft")).toHaveValue("About “Where should the task list stand?” (#42): ");
+      expect(errors).toEqual([]);
+    });
+  }
+
+  // SPEC team-work-on-github FR-035 (AC-024).
+  for (const width of [1440, 390]) {
+    test(`a mark says that the project is shared and opens Team at ${width}px`, async ({ page }, testInfo) => {
+      const errors: string[] = [];
+      page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+      page.on("pageerror", error => errors.push(String(error)));
+      await page.setViewportSize({ width, height: 900 });
+      await installSurfaceAssets(page);
+      await installSurfaceRailBackend(page);
+      await page.addInitScript(() => { (window as any).__projectShared = true; });
+      await page.goto(surfaceAppUrl);
+      const mark = page.locator("[data-project-sharing]");
+      await expect(mark).toHaveAttribute("data-project-sharing", "on");
+      await expect(mark).toHaveAccessibleName(/Shared through GitHub/);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+      await page.screenshot({ path: testInfo.outputPath(`project-shared-${width}.png`) });
+      await mark.click();
+      await expect(page.getByRole("switch", { name: "Stop the questions" })).toBeVisible();
       expect(errors).toEqual([]);
     });
   }
@@ -1022,6 +1053,8 @@ test.describe("Surface rail", () => {
       await expect.poll(minHeights, { message: "601px keeps the desktop control sizes" }).toEqual(desktop);
       for (const [width, height] of [[320, 568], [390, 844]]) {
         await page.setViewportSize({ width, height });
+        // logs-window FR-027: a phone opens the controls that are used less with one tap.
+        if (await logs.locator(".logs-more-toggle").getAttribute("aria-expanded") === "false") await logs.locator(".logs-more-toggle").tap();
         const viewport = await page.evaluate(() => document.documentElement.clientWidth);
         const measured = await sizes();
         expect(measured.map(control => control.name)).toEqual(expect.arrayContaining(["Refresh logs", "text-button logs-unread-button", "Process", "Filter by text", "logs-entry-main"]));
@@ -1318,7 +1351,8 @@ async function installSurfaceRailBackend(page: Page, groupedSettings = false, ow
         // Their controls are drawn from gwt's answer.
         const asked = message as any;
         if (asked.kind === "team") this.emit({ kind: "team", request_id: asked.request_id, repository: "octo/app", visibility: "PRIVATE",
-          board_shared: true, share_progress: false, questions_stopped: false, reply_limit: 6, questions: [] });
+          // The mark beside the project's name has a test of its own.
+          board_shared: asked.action !== "sharing" || Boolean((window as any).__projectShared), share_progress: false, questions_stopped: false, reply_limit: 6, questions: [] });
         if (asked.kind === "own_machines") this.emit({ kind: "own_machines", request_id: asked.request_id, address: null,
           this_computer: "desk", computers: [], unreadable: [], waiting: 0, last_success: null, last_error: null });
         if (message.kind === "close_window") {

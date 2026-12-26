@@ -96,6 +96,7 @@ define("../web/project-page-metadata.js", (module, require) => {
 var project_page_metadata_exports = {};
 __export(project_page_metadata_exports, {
   createProjectPageMetadata: () => createProjectPageMetadata,
+  decisionWaitsView: () => decisionWaitsView,
   monitorPresentation: () => monitorPresentation,
   projectAgentSummary: () => projectAgentSummary,
   projectDisplayName: () => projectDisplayName,
@@ -103,6 +104,7 @@ __export(project_page_metadata_exports, {
 });
 module.exports = __toCommonJS(project_page_metadata_exports);
 var import_ui_state_store = require("../web/ui-state-store.js");
+var import_time_format = require("../web/time-format.js");
 function projectDisplayName(project, fallback = "Untitled project") {
   const title = project?.title?.trim();
   return title && title !== project.project_key && !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(title) ? title : fallback;
@@ -194,6 +196,18 @@ function projectOperationStatus(pm, paused, monitor, execution) {
   const detail = pm.kind === "loading" ? "" : [`PM: ${pm.text}`, patrol].filter(Boolean).join(" · ");
   return Object.freeze({ ...pm, paused, state, label, patrol, detail, monitorState: auto.state, quotaHold: auto.quotaHold });
 }
+function decisionWaitsView(waits, pmKind, options) {
+  if (!waits?.count) return null;
+  const stopped = ["stopped", "blocked", "unavailable"].includes(pmKind);
+  const one = waits.count === 1, at = (0, import_time_format.formatClockTime)(waits.since, options);
+  const since = at.title ? one ? ` since ${at.text}` : `, the first one since ${at.text}` : "";
+  return {
+    count: waits.count,
+    since: waits.since,
+    stopped,
+    text: `${one ? "1 task waits" : `${waits.count} tasks wait`} for the Project Manager's decision${since}.${stopped ? ` The Project Manager is not running, so ${one ? "it does" : "they do"} not start.` : ""}`
+  };
+}
 const DEFAULT_MONITOR_COUNTS = Object.freeze({ queue: 0, active: 0, maxActive: 1 });
 const text = (value) => typeof value === "string" ? value : "";
 function deriveOperatorSummary({ aggregate = {}, monitor = null, projectStatus, stuck = "" } = {}) {
@@ -211,7 +225,8 @@ function deriveOperatorSummary({ aggregate = {}, monitor = null, projectStatus, 
       state: status.state ?? null,
       quota_hold: status.quota_hold ?? null,
       last_error: status.last_error ?? null,
-      needs_human_count: status.needs_human_count ?? null
+      needs_human_count: status.needs_human_count ?? null,
+      ...status.decision_waits && { decision_waits: Object.freeze({ ...status.decision_waits }) }
     }),
     awaitingDecision: Object.freeze({
       count: Number.isInteger(decision?.count) && decision.count >= 0 ? decision.count : null,
@@ -340,6 +355,66 @@ function createProjectPageMetadata({
     acknowledge();
   });
   return { setProjectName, update, resetConnection, reportAttention, summary, applyMonitor, applyStuck };
+}
+});
+
+define("../web/time-format.js", (module, require) => {
+var time_format_exports = {};
+__export(time_format_exports, {
+  formatClockTime: () => formatClockTime,
+  formatElapsed: () => formatElapsed,
+  formatObservedTime: () => formatObservedTime,
+  shortIdentifier: () => shortIdentifier
+});
+module.exports = __toCommonJS(time_format_exports);
+const MINUTE = 6e4, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
+function parts(date, timeZone) {
+  const values = Object.fromEntries(new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23"
+  }).formatToParts(date).map((part) => [part.type, part.value]));
+  return values;
+}
+function dayKey(values) {
+  return `${values.year}-${values.month}-${values.day}`;
+}
+function formatObservedTime(value, { now = /* @__PURE__ */ new Date(), timeZone } = {}) {
+  const time = typeof value === "string" && value ? Date.parse(value) : NaN;
+  if (!Number.isFinite(time)) return { text: "Not observed", title: "" };
+  const date = new Date(time), elapsed = Math.max(0, now.getTime() - time);
+  const relative = elapsed < MINUTE ? "just now" : elapsed < HOUR ? `${Math.floor(elapsed / MINUTE)} min ago` : elapsed < DAY ? `${Math.floor(elapsed / HOUR)} h ago` : `${Math.floor(elapsed / DAY)} days ago`;
+  return { text: `${relative} (${localTime(date, now, timeZone)})`, title: value };
+}
+function localTime(date, now, timeZone) {
+  const at = parts(date, timeZone), today = parts(now, timeZone);
+  const day = (offset) => dayKey(parts(new Date(now.getTime() + offset), timeZone));
+  const clock = `${at.hour}:${at.minute}`;
+  return dayKey(at) === dayKey(today) ? `today ${clock}` : dayKey(at) === day(-DAY) ? `yesterday ${clock}` : dayKey(at) === day(DAY) ? `tomorrow ${clock}` : `${at.month} ${at.day}${at.year === today.year ? "" : `, ${at.year}`}, ${clock}`;
+}
+function formatElapsed(value, now = /* @__PURE__ */ new Date()) {
+  const time = typeof value === "string" && value ? Date.parse(value) : NaN;
+  if (!Number.isFinite(time)) return "";
+  const elapsed = Math.max(0, now.getTime() - time);
+  if (elapsed < MINUTE) return "under 1 min";
+  if (elapsed < HOUR) return `${Math.floor(elapsed / MINUTE)} min`;
+  if (elapsed < DAY) return `${Math.floor(elapsed / HOUR)} h`;
+  const days = Math.floor(elapsed / DAY);
+  return days === 1 ? "1 day" : `${days} days`;
+}
+function formatClockTime(value, { now = /* @__PURE__ */ new Date(), timeZone } = {}) {
+  const time = typeof value === "string" && value ? Date.parse(value) : NaN;
+  if (!Number.isFinite(time)) return { text: "when it resets", title: "" };
+  return { text: localTime(new Date(time), now, timeZone), title: value };
+}
+function shortIdentifier(value) {
+  const full = String(value ?? "");
+  const body = full.includes(":") ? full.slice(full.lastIndexOf(":") + 1) : full;
+  return { text: body.length > 8 ? body.slice(0, 8) : body, title: full };
 }
 });
 
@@ -2452,7 +2527,7 @@ __export(useClock_exports, {
 });
 module.exports = __toCommonJS(useClock_exports);
 var import_react = require("react");
-function useClock(view) {
+function useClock(view, every = 1e3) {
   const [time, setTime] = (0, import_react.useState)(null);
   (0, import_react.useLayoutEffect)(() => {
     const { document } = view;
@@ -2463,7 +2538,7 @@ function useClock(view) {
       if (document.hidden) return;
       const now = new view.Date();
       setTime([now.getHours(), now.getMinutes(), now.getSeconds()]);
-      timer = view.setTimeout(tick, 1e3 - now.getMilliseconds());
+      timer = view.setTimeout(tick, every - now.getTime() % every);
     };
     document.addEventListener("visibilitychange", tick);
     tick();
@@ -2471,7 +2546,7 @@ function useClock(view) {
       document.removeEventListener("visibilitychange", tick);
       if (timer !== null) view.clearTimeout(timer);
     };
-  }, [view]);
+  }, [view, every]);
   return time;
 }
 });
@@ -4582,6 +4657,7 @@ function AppTabs({ store, onChoose }) {
 }
 const selectBrand = (state) => state.brand;
 const selectProject = (state) => state.project;
+const selectSharing = (state) => state.sharing;
 const selectSwitchLabel = (state) => state.switchLabel;
 function ProjectSwitch({ name, label, side, onChoose, onFollow }) {
   const projects = (0, import_useStoreSelector.useStoreSelector)(side, selectProjects);
@@ -4647,6 +4723,29 @@ function ShowNavigation({ store, onToggleNavigation }) {
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M9 5v14" })
   ] }) }) : null;
 }
+function Sharing({ store, onChoose }) {
+  const sharing = (0, import_useStoreSelector.useStoreSelector)(store, selectSharing);
+  return sharing ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
+    "button",
+    {
+      type: "button",
+      className: "app-head__sharing",
+      "data-project-sharing": sharing.paused ? "paused" : "on",
+      title: sharing.title,
+      "aria-label": `${sharing.label}. ${sharing.title}`,
+      onClick: () => onChoose("team"),
+      children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("svg", { className: "app-head__icon", viewBox: "0 0 24 24", "aria-hidden": "true", focusable: "false", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z" }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M2.5 20a6.5 6.5 0 0 1 13 0" }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M16 4.5a3.5 3.5 0 0 1 0 6.5" }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M18 14.5a6.5 6.5 0 0 1 3.5 5.5" })
+        ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "app-head__sharing-label", children: sharing.label })
+      ]
+    }
+  ) : null;
+}
 function AppHeaderContext({ store, side, onChoose, onFollow, onToggleNavigation }) {
   const project = (0, import_useStoreSelector.useStoreSelector)(store, selectProject);
   const label = (0, import_useStoreSelector.useStoreSelector)(store, selectSwitchLabel);
@@ -4657,7 +4756,8 @@ function AppHeaderContext({ store, side, onChoose, onFollow, onToggleNavigation 
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "app-head__project", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "app-head__project-name", title: project.name, children: project.name }),
       project.state ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "app-head__project-state", "data-state": project.state, children: project.label }) : null
-    ] })
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Sharing, { store, onChoose })
   ] }) : show;
 }
 function AppHeader({ store, side, onChoose, onFollow, onToggleNavigation }) {
@@ -8075,7 +8175,6 @@ var import_IssueNotice = require("src/components/IssueNotice.jsx");
 var import_explained = require("src/components/explained.js");
 var import_MarkdownTree = require("src/hosts/MarkdownTree.jsx");
 var import_focus = require("src/hosts/focus.js");
-var import_TerminalHost = require("src/hosts/TerminalHost.jsx");
 var import_useDraft = require("src/hosts/useDraft.js");
 function CompactButton({ action, primary = false, children, ...rest }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: `wizard-button is-compact${primary ? " primary" : ""}`, "data-action": action, ...rest, children });
@@ -8121,57 +8220,13 @@ function Tiers({ tiers, actions }) {
   ] });
 }
 const CLOSE_PREVIEW = { text: "Return to the list of tasks.", key: "close-preview" };
-function Tabs({ tab, begun, actions }) {
+function Tabs({ begun, actions }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { className: "task-talk__head issue-detail-tabs", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-action": "close-issue-preview", ...(0, import_explained.explainedProps)(CLOSE_PREVIEW), onClick: actions.closePreview, children: "‹ Tasks" }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-talk__tabs", role: "group", "aria-label": "View", children: [
-      begun && [["conversation", "Conversation"], ["terminal", "Terminal"]].map(([id, label]) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", "data-task-view": id, "aria-pressed": false, onClick: () => actions.openTask(id), children: label }, id)),
-      [["issue", "Issue"], ["output", "Output"]].map(([id, label]) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
-        "button",
-        {
-          type: "button",
-          "data-issue-detail-view": id,
-          "aria-pressed": tab === id,
-          onClick: () => actions.showTab(id),
-          children: label
-        },
-        id
-      ))
+    begun && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-talk__tabs", role: "group", "aria-label": "View", children: [
+      [["conversation", "Conversation"], ["terminal", "Terminal"]].map(([id, label]) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", "data-task-view": id, "aria-pressed": false, onClick: () => actions.openTask(id), children: label }, id)),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", "data-task-view": "issue", "aria-pressed": true, children: "Issue" })
     ] })
-  ] });
-}
-function AgentPreview({ preview, actions }) {
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "issue-preview", "data-window-id": preview.windowId, "data-issue-number": preview.number, children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "issue-preview-header", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "issue-preview-mode", children: "Read-only preview" }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "issue-preview-title-wrap", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "issue-preview-title", children: preview.title }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "issue-preview-meta", children: preview.meta })
-      ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Badge, { badge: preview.badge, className: "knowledge-monitor-chip", "data-status": preview.status }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
-        "button",
-        {
-          type: "button",
-          className: "wizard-button",
-          "data-action": preview.action.id,
-          "aria-label": preview.action.aria,
-          onClick: (event) => {
-            event.stopPropagation();
-            actions.run(preview.action.id);
-          },
-          children: preview.action.label
-        }
-      )
-    ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "issue-preview-terminal", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TerminalHost.BorrowedTerminal, { id: preview.windowId, open: actions.openTerminal }, preview.terminal.key) })
-  ] });
-}
-function Output({ output, actions }) {
-  if (output.preview) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(AgentPreview, { preview: output.preview, actions }, output.preview.windowId);
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "knowledge-detail-empty issue-preview-empty", children: output.reason }),
-    output.focus && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_IssueActions.IssueAction, { action: output.focus, onRun: actions.run })
   ] });
 }
 function EditError({ error }) {
@@ -8569,12 +8624,8 @@ function IssueDetail({ view, actions }) {
 function Pane({ view, actions }) {
   if (view.hidden) return null;
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-    view.tab && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Tabs, { tab: view.tab, begun: view.begun, actions }),
+    view.head && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Tabs, { begun: view.begun, actions }),
     view.notice && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_IssueNotice.IssueNotice, { notice: view.notice, onOpen: actions.openNotice }),
-    view.output && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-      view.output.tiers && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Tiers, { tiers: view.output.tiers, actions }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Output, { output: view.output, actions })
-    ] }),
     view.waiting && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "knowledge-detail-empty", children: [
       view.waiting,
       view.waiting === "Select an Issue" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "issue-detail-hint", children: "Select a card to see its acceptance criteria and next action." })
@@ -9768,6 +9819,26 @@ function Choice({ name, label, options, value, counts, onChange }) {
     id
   )) });
 }
+function Exported({ exported: { busy, error, fileName, text, records }, onClose }) {
+  const [href, setHref] = (0, import_react.useState)(null);
+  (0, import_react.useEffect)(() => {
+    if (!text) return void 0;
+    const url = URL.createObjectURL(new Blob([text], { type: "application/x-ndjson" }));
+    setHref(url);
+    return () => URL.revokeObjectURL(url);
+  }, [text]);
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "logs-export", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { role: error ? "alert" : "status", className: error ? "logs-status error" : void 0, children: busy ? "Making the file..." : error ? `The file was not made: ${error}` : `The file holds ${records === 1 ? "1 record" : `${records} records`} of this list. Keys, tokens, sign-in values, mail addresses and personal folder names are taken out. The messages between agents are not in it.` }),
+    !busy && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "logs-export__actions", children: [
+      text && href ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { className: "wizard-button is-compact", href, download: fileName, children: "Save file" }) : null,
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", onClick: onClose, children: "Close" })
+    ] }),
+    text ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("details", { className: "logs-export__contents", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("summary", { children: "See what is in the file" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("pre", { className: "logs-detail-block", tabIndex: 0, children: text })
+    ] }) : null
+  ] });
+}
 function Empty({ filtered, onClearFilters }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "logs-empty", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { children: filtered ? "No matching records" : "No records yet" }),
@@ -9782,6 +9853,9 @@ function LogsWindow({
   error,
   unreadAlerts,
   scope,
+  projects = [],
+  otherProject = "",
+  exported,
   severity,
   levelCounts,
   processKind,
@@ -9792,6 +9866,9 @@ function LogsWindow({
   onRefresh,
   onUnread,
   onScope,
+  onProject,
+  onExport,
+  onCloseExport,
   onSeverity,
   onProcessKind,
   onQuery,
@@ -9803,14 +9880,39 @@ function LogsWindow({
   onReportBug,
   messagesError
 }) {
+  const [more, setMore] = (0, import_react.useState)(false);
+  const filtering = Boolean(processKind || query || otherProject);
+  const moreOpen = more || filtering;
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "logs-root", onMouseDown: onFocusWindow, children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "logs-filter-bar", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "logs-filter-bar", "data-more": moreOpen, children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Choice, { name: "scope", label: "Log source", options: SCOPES, value: scope, onChange: onScope }),
+      scope === "project" && projects.length > 1 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+        "select",
+        {
+          className: "logs-project-select logs-extra settings-select",
+          "aria-label": "Project",
+          value: otherProject,
+          onChange: (event) => onProject(event.target.value),
+          children: projects.map((project) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("option", { value: project.current ? "" : project.key, children: project.name }, project.key))
+        }
+      ) : null,
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+        "button",
+        {
+          className: "text-button logs-more-toggle",
+          type: "button",
+          "aria-expanded": moreOpen,
+          disabled: filtering,
+          "aria-label": moreOpen ? "Less log controls" : "More log controls",
+          onClick: () => setMore((open) => !open),
+          children: moreOpen ? "Less" : "More"
+        }
+      ),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Choice, { name: "level", label: "Level", options: LEVELS, value: severity, counts: levelCounts, onChange: onSeverity }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
         "select",
         {
-          className: "logs-process-kind-select settings-select",
+          className: "logs-process-kind-select logs-extra settings-select",
           "aria-label": "Process",
           value: processKind,
           onChange: (event) => onProcessKind(event.target.value),
@@ -9823,7 +9925,7 @@ function LogsWindow({
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
         "input",
         {
-          className: "logs-search-input",
+          className: "logs-search-input logs-extra",
           type: "search",
           value: query,
           "aria-label": "Filter by text",
@@ -9842,10 +9944,12 @@ function LogsWindow({
             children: unreadAlerts === 1 ? "1 unread alert" : `${unreadAlerts} unread alerts`
           }
         ),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { className: "icon-button", "data-action": "refresh-logs", "aria-label": "Refresh logs", onClick: onRefresh, children: "↻" }),
-        onReportBug ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button is-compact", "data-action": "report-bug", onClick: onReportBug, children: "Report a gwt bug" }) : null
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { className: "icon-button logs-extra", "data-action": "refresh-logs", "aria-label": "Refresh logs", onClick: onRefresh, children: "↻" }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button is-compact logs-extra", "data-action": "export-logs", disabled: loading || exported?.busy, onClick: onExport, children: "Export diagnostics" }),
+        onReportBug ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button is-compact logs-extra", "data-action": "report-bug", onClick: onReportBug, children: "Report a gwt bug" }) : null
       ] })
     ] }),
+    exported ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Exported, { exported, onClose: onCloseExport }) : null,
     error && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "logs-status error", role: "alert", children: error }),
     messagesError && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "logs-status error", role: "alert", children: `The messages between agents could not be read: ${messagesError}` }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "logs-timeline", "aria-label": "Log records", children: [
@@ -9866,7 +9970,10 @@ function LogsWindow({
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("footer", { className: "logs-foot", children: [
       !error && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: loading ? "logs-status info" : "logs-status", role: "status", children: loading ? "Loading logs..." : `${entries.length} visible / ${total} total` }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Newest 1,000 of today (UTC). Records are deleted after 30 days." })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+        "Newest 1,000 of today (UTC). Records are deleted after 30 days.",
+        otherProject ? " Press ↻ to read newer records of this project." : ""
+      ] })
     ] })
   ] });
 }
@@ -10451,6 +10558,7 @@ function Answer({ card, busy, onAsk, actions }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "need-card__body", children: [
     card.deferred && !card.status ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "need-pill", children: COPY.deferred }) : null,
     card.lead ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "need-card__lead", children: card.lead }) : null,
+    card.balance.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Facts, { facts: card.balance }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_DecisionOptions.DecisionOptions, { options: card.options, busy, onAnswer: (index) => actions.answer(card.id, index) }),
     writing ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", { className: "need-own", onSubmit: send, children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
@@ -14167,8 +14275,10 @@ const COPY = {
     draining: (version) => `${version} waits for agents to finish`,
     scheduled: (version) => `${version} is about to be installed`,
     applying: (version) => version ? `Updating to ${version}…` : "Updating…",
-    error: "Update failed"
+    error: "Update failed",
+    osRestart: (version) => `${version} is installed`
   },
+  osRestart: (version) => `Restart Windows to start using ${version}. gwt does not restart Windows by itself.`,
   nextStart: "Updates when gwt next opens",
   checked: (time) => `Last checked: ${time}`,
   auto: "Update automatically",
@@ -14235,6 +14345,7 @@ function Icon({ name }) {
 function statusOf(overview) {
   const { phase, version, check, checking, noAsset, checkedAt } = overview;
   if (checking) return { icon: "refresh", text: COPY.phase.checking };
+  if (overview.awaitingOsRestart) return { icon: "clock", tone: "accent", text: COPY.phase.osRestart(overview.awaitingOsRestart) };
   if (phase === "error") return { icon: "alert", tone: "error", text: COPY.phase.error };
   if (phase !== "idle" && typeof COPY.phase[phase] === "function") {
     return { icon: phase === "draining" || phase === "scheduled" ? "clock" : "up", tone: "accent", text: COPY.phase[phase](version) };
@@ -14246,7 +14357,7 @@ function statusOf(overview) {
 }
 function Actions({ overview, nextStart, actions }) {
   const { phase, version, checking } = overview;
-  if (phase === "scheduled") return null;
+  if (phase === "scheduled" || overview.awaitingOsRestart) return null;
   if (phase === "idle" || !version) {
     return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: "gwt-updates__button", "data-updates-check": true, disabled: checking, onClick: actions.check, children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Icon, { name: "refresh" }),
@@ -14280,7 +14391,8 @@ function WaitingFor({ rows, open }) {
   }) });
 }
 function Notices({ overview, actions }) {
-  const { phase, check, error, failure, noAsset, readyReason, waitingFor = [], remainingSeconds, cancelling, checking } = overview;
+  const { phase, check, error, failure, noAsset, readyReason, waitingFor = [], remainingSeconds, cancelling, checking, awaitingOsRestart } = overview;
+  if (awaitingOsRestart) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Notice, { icon: "refresh", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { "data-updates-os-restart": true, children: COPY.osRestart(awaitingOsRestart) }) });
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     phase === "scheduled" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Notice, { icon: "clock", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { "data-updates-countdown": true, children: cancelling || remainingSeconds == null ? COPY.skipping : COPY.countdown(remainingSeconds) }),
@@ -14382,7 +14494,7 @@ function DowngradeConfirm({ version, stopsAutomatic, cancel, apply }) {
     }
   ) });
 }
-function ReleaseAction({ version, currentVersion, apply, confirm }) {
+function ReleaseAction({ version, currentVersion, blocked, apply, confirm }) {
   if (!currentVersion) return null;
   const comparison = compareVersions(version, currentVersion);
   const disabled = comparison === null || comparison === 0;
@@ -14392,7 +14504,7 @@ function ReleaseAction({ version, currentVersion, apply, confirm }) {
     {
       type: "button",
       className: `release-notes-update-action is-${disabled ? "current" : action.toLowerCase()}`,
-      disabled,
+      disabled: disabled || blocked,
       onClick: () => comparison === -1 ? confirm(version) : apply(version),
       children: comparison === 0 ? "Current version" : disabled ? "Unavailable" : `${action} to v${version}`
     }
@@ -14401,7 +14513,7 @@ function ReleaseAction({ version, currentVersion, apply, confirm }) {
 function countsOf(entry) {
   return entry.sections.filter((section) => section.items?.length).map((section) => `${section.heading || "Changes"} ${section.items.length}`).join(" · ");
 }
-const Release = (0, import_react.memo)(function Release2({ entry, open, focus, currentVersion, toggle, apply, confirm }) {
+const Release = (0, import_react.memo)(function Release2({ entry, open, focus, currentVersion, blocked, toggle, apply, confirm }) {
   const row = (0, import_react.useRef)(null);
   const comparison = compareVersions(entry.version, currentVersion);
   const detailId = `release-${entry.version}`;
@@ -14432,7 +14544,7 @@ const Release = (0, import_react.memo)(function Release2({ entry, open, focus, c
         section.heading ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { children: section.heading }) : null,
         section.content ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_MarkdownTree.MarkdownTree, { nodes: section.content.nodes }) : section.items?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { children: section.items.map((item, i) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: item }, i)) }) : null
       ] }, index)),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ReleaseAction, { version: entry.version, currentVersion, apply, confirm })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ReleaseAction, { version: entry.version, currentVersion, blocked, apply, confirm })
     ] }) : null
   ] });
 });
@@ -14466,7 +14578,7 @@ function History({ rows, currentVersion, busy, apply, confirm }) {
     }) })
   ] });
 }
-const Changes = (0, import_react.memo)(function Changes2({ notes, currentVersion, toggle, apply, confirm }) {
+const Changes = (0, import_react.memo)(function Changes2({ notes, currentVersion, blocked, toggle, apply, confirm }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "gwt-updates__changes", "aria-labelledby": "gwt-updates-changes", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { id: "gwt-updates-changes", children: COPY.changes }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-updates__meta", children: COPY.changesLead }),
@@ -14483,6 +14595,7 @@ const Changes = (0, import_react.memo)(function Changes2({ notes, currentVersion
         open: notes.open.includes(entry.version),
         focus: notes.focus?.version === entry.version ? notes.focus.serial : null,
         currentVersion,
+        blocked,
         toggle,
         apply,
         confirm
@@ -14502,8 +14615,8 @@ function ReleaseNotesWindow({ notes, overview, currentVersion, checkedAt, histor
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-updates__meta", children: COPY.lead })
       ] }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(VersionCard, { overview, currentVersion, checkedAt, actions }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(History, { rows: history, currentVersion, busy: overview.phase === "applying", apply: actions.apply, confirm: setDowngrade }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Changes, { notes, currentVersion, toggle: actions.toggle, apply: actions.apply, confirm: setDowngrade })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(History, { rows: history, currentVersion, busy: overview.phase === "applying" || Boolean(overview.awaitingOsRestart), apply: actions.apply, confirm: setDowngrade }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Changes, { notes, currentVersion, blocked: Boolean(overview.awaitingOsRestart), toggle: actions.toggle, apply: actions.apply, confirm: setDowngrade })
     ] }),
     downgrade ? (0, import_react_dom.createPortal)(
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
@@ -14993,7 +15106,58 @@ __export(RouteNotFound_exports, {
 });
 module.exports = __toCommonJS(RouteNotFound_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
-function RouteNotFound({ homeHref }) {
+const REASONS = {
+  gone: {
+    copy: "Its folder was moved, renamed or deleted.",
+    next: "If you moved or renamed it, open it from where it is now. gwt deleted nothing."
+  },
+  unreachable: {
+    copy: "The disk or network drive that holds its folder does not seem to be connected.",
+    next: "Connect it, then look again. If the folder is somewhere else now, open it from there."
+  },
+  no_access: {
+    copy: "This computer does not let gwt read its folder.",
+    next: "Allow gwt to read it, then look again."
+  },
+  failed: {
+    copy: "Its folder is there, but gwt could not open it.",
+    next: "Once that is fixed, look again."
+  },
+  superseded: {
+    copy: "gwt was asked to open another project before this one was ready.",
+    next: "Look again to open it now."
+  }
+};
+function ProjectFolder({ folder, projectsHref, openHref, onRetry }) {
+  const { copy, next } = REASONS[folder.state] || REASONS.failed;
+  const gone = folder.state === "gone";
+  const retry = /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: `wizard-button${gone ? "" : " primary"}`, "data-route-retry": "", onClick: onRetry, children: "Look again" }, "retry");
+  const open = /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { className: `wizard-button${gone ? " primary" : ""}`, "data-route-open": "", href: openHref, children: "Open its folder…" }, "open");
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("main", { className: "route-not-found", "data-route-not-found": "", "data-folder-state": folder.state, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h1", { className: "route-not-found__title", children: [
+      folder.title,
+      " did not open"
+    ] }),
+    folder.state === "superseded" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "route-not-found__copy", children: copy }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "route-not-found__copy", children: [
+        copy,
+        " gwt looked here:"
+      ] }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "route-not-found__path", children: folder.path })
+    ] }),
+    folder.detail ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "route-not-found__copy", "data-folder-detail": "", children: [
+      "What went wrong: ",
+      folder.detail
+    ] }) : null,
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "route-not-found__copy", children: next }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "route-not-found__actions", children: [
+      gone ? [open, retry] : folder.state === "unreachable" ? [retry, open] : retry,
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { className: "wizard-button", href: projectsHref, children: "Go to Projects" })
+    ] })
+  ] });
+}
+function RouteNotFound({ homeHref, folder = null, ...ways }) {
+  if (folder) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ProjectFolder, { folder, ...ways });
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("main", { className: "route-not-found", "data-route-not-found": "", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h1", { className: "route-not-found__title", children: "Project not found" }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "route-not-found__copy", children: "This project URL does not match an open or recent gwt project." }),
@@ -15472,6 +15636,7 @@ function UpdateState({ store, projectRoot, onOpenLog }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: `Saved: ${saved == null ? "Default (Off)" : saved ? "On" : "Off"} · Effective: ${state.auto_apply_updates_effective ? "On" : "Off"}` }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { "data-update-last-apply-result": "true", role: result?.outcome === "failure" ? "alert" : void 0, children: (0, import_settings_texts.lastUpdateText)(result) }),
+    state.awaiting_os_restart ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { "data-update-os-restart": "true", role: "status", children: `v${state.awaiting_os_restart} is installed. Restart Windows to start using it.` }) : null,
     error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { "data-update-last-apply-error": "true", role: "alert", children: `Last apply error: ${error.stage || "Update"} — ${error.reason || "Unknown reason"} · ${error.at}` }) : null,
     error || result?.outcome === "failure" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
       "button",
@@ -16069,6 +16234,34 @@ const Place = ({ project, actions }) => /* @__PURE__ */ (0, import_jsx_runtime.j
     ] })
   ] }), children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsCopy, { text: project.root, onCopy: actions.copyText, "aria-label": "Copy the folder of this project" }) }) })
 ] });
+function DeliveryLimits({ limits, actions }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Wait for a merge", help: `If a pull request has not merged after this long, gwt stops waiting and sends the task back to be corrected. gwt starts with ${(0, import_settings_texts.mergeWaitText)(limits.defaults.merge_wait_minutes)}.`, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+      import_SettingsControls.SettingsSelect,
+      {
+        "data-project-limit": "merge-wait",
+        "aria-label": "Wait for a merge",
+        value: limits.merge_wait_minutes,
+        choices: (0, import_settings_texts.mergeWaitChoices)(limits.merge_wait_minutes),
+        onChoose: (minutes) => actions.setDeliveryLimits({ merge_wait_minutes: Number(minutes) })
+      }
+    ) }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Corrections of one pull request", help: `An agent corrects a pull request by itself up to this many times. After that the Project Manager decides. With 0 it never does. gwt starts with ${limits.defaults.fix_rounds}. More corrections use more of your plan.`, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+      import_SettingsControls.SettingsNumber,
+      {
+        "data-project-limit": "fix-rounds",
+        "aria-label": "Corrections of one pull request",
+        min: "0",
+        max: "20",
+        value: limits.fix_rounds,
+        onCommit: (text) => {
+          const count = Number(text);
+          if (text.trim() && Number.isSafeInteger(count) && count >= 0) actions.setDeliveryLimits({ fix_rounds: count });
+        }
+      }
+    ) })
+  ] });
+}
 function HowWorkRuns({ project, state, pmPaused, reportsNote, actions, mounts }) {
   const { status } = state;
   const autonomy = (0, import_react.useMemo)(() => ({ status, pmPaused }), [status, pmPaused]);
@@ -16092,6 +16285,7 @@ function HowWorkRuns({ project, state, pmPaused, reportsNote, actions, mounts })
         }
       ) }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "At the same time", help: (0, import_settings_texts.projectCapacityNote)(status), "data-project-capacity": "", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsButton, { "data-action": "open-work-settings", onClick: actions.openWork, children: "Change the limit" }) }),
+      status?.delivery_limits ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(DeliveryLimits, { limits: status.delivery_limits, actions }) : null,
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Folders of finished tasks", help: "Whether gwt cleans them up for this project. Until you choose, it does what gwt settings say.", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsButton, { "data-action": "open-branches", onClick: actions.openBranches, children: "Choose in Branches" }) })
     ] })
   ] });
@@ -16548,7 +16742,12 @@ function Counts({ store }) {
     ] })
   ] });
 }
-function AutoRun({ store, onOpen }) {
+function DecisionWaits({ waits, view, formatElapsed }) {
+  (0, import_useClock.useClock)(view, 6e4);
+  const lasted = formatElapsed(waits.since, new view.Date());
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-status-strip__sub", id: "op-strip-decision-waits", "aria-hidden": "true", children: [`${waits.count} ${waits.count === 1 ? "waits" : "wait"} for the PM`, lasted].filter(Boolean).join(" · ") });
+}
+function AutoRun({ store, view, formatElapsed, onOpen }) {
   const monitor = (0, import_useStoreSelector.useStoreSelector)(store, selectMonitor);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
     "button",
@@ -16563,7 +16762,8 @@ function AutoRun({ store, onOpen }) {
       children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-status-strip__label", children: "Auto-run" }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-status-strip__value", id: "op-strip-issue-monitor-value", "aria-label": "Auto-run status", children: monitor.value }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-status-strip__sub", id: "op-strip-needs-human", hidden: !monitor.needsHuman, children: monitor.needsHuman })
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "op-status-strip__sub", id: "op-strip-needs-human", hidden: !monitor.needsHuman, children: monitor.needsHuman }),
+        monitor.waits ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(DecisionWaits, { waits: monitor.waits, view, formatElapsed }) : null
       ]
     }
   );
@@ -16688,7 +16888,7 @@ function Clock({ view }) {
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: seconds })
   ] });
 }
-function StatusStrip({ store, view, onOpenAutoRun, onSort, onFocusWindow, onAskRestart, onCancelRestart, onConfirmRestart }) {
+function StatusStrip({ store, view, formatElapsed, onOpenAutoRun, onSort, onFocusWindow, onAskRestart, onCancelRestart, onConfirmRestart }) {
   const connected = (0, import_useStoreSelector.useStoreSelector)(store, selectConnected);
   const { body } = view.document;
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: `op-status-strip${connected ? "" : " op-status-strip--offline"}`, id: "op-status-strip", role: "status", "aria-live": "polite", "aria-label": "Operator status strip", children: [
@@ -16698,7 +16898,7 @@ function StatusStrip({ store, view, onOpenAutoRun, onSort, onFocusWindow, onAskR
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Owner, { store, body, onAsk: onAskRestart, onCancel: onCancelRestart, onConfirm: onConfirmRestart }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Counts, { store }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(AutoRun, { store, onOpen: onOpenAutoRun }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(AutoRun, { store, view, formatElapsed, onOpen: onOpenAutoRun }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Load, { store, body, onSort, onFocus: onFocusWindow }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Cell, { kinds: ["secondary"], "aria-hidden": "true", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Clock, { view }) })
   ] });
@@ -16891,7 +17091,8 @@ function Note({ note, actions }) {
     [note, ...note.replies || []].map((part, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-talk__reply", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "task-talk__who", children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: part.author }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Time, { iso: part.at })
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Time, { iso: part.at }),
+        part.unsent ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { "data-unsent": "", children: part.unsent }) : null
       ] }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Words, { message: part })
     ] }, index)),
@@ -17168,7 +17369,7 @@ function Conversation({ view, actions }) {
       anchor.current = null;
       if (kept.node?.isConnected) (0, import_scroll.restoreScrollAnchor)(list.current, kept.node, kept.top);
     } else if (following.current) (0, import_scroll.scrollToEnd)(list.current);
-  }, [first, last, view.items.length, view.failure, view.waits?.length, view.question, view.answered, view.checks?.left]);
+  }, [first, last, view.items.length, view.failure, view.waits?.length, view.stuck?.reason, view.question, view.answered, view.checks?.left]);
   const older = () => {
     const node = list.current?.querySelector("[data-item]");
     if (actions.loadOlder()) anchor.current = { first, node, top: node?.getBoundingClientRect?.().top ?? 0 };
@@ -17191,11 +17392,16 @@ function Conversation({ view, actions }) {
         view.loading ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { role: "status", children: "Reading the conversation…" }) : null,
         view.errors.map((error) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-talk__error", role: "alert", children: error }, error)),
         view.details.map((detail) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-talk__quiet", children: detail }, detail)),
-        !view.items.length && !view.loading && !view.errors.length && !view.details.length && !view.failure && !view.waits?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-talk__quiet", children: view.selected ? "Nothing has been said yet." : "No agent has worked on this task yet." }) : null,
+        !view.items.length && !view.loading && !view.errors.length && !view.details.length && !view.failure && !view.waits?.length && !view.stuck ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-talk__quiet", children: view.selected ? "Nothing has been said yet." : "No agent has worked on this task yet." }) : null,
         view.sessions.map((session) => session.launch && !session.launch.failure ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Launch, { session }, session.id) : null),
         view.waits?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "task-talk__waits", role: "status", "aria-label": "Why it has not started", children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: "In the queue" }),
           view.waits.map((wait) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: wait }, wait))
+        ] }) : null,
+        view.stuck ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "task-talk__waits", role: "status", "aria-label": "Why it is stuck", "data-stuck": view.stuck.kind ?? "", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: "Stuck" }),
+          view.stuck.label ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: view.stuck.label }) }) : null,
+          view.stuck.reason ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-talk__plain", children: view.stuck.reason }) : null
         ] }) : null,
         view.failure ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Failure, { failure: view.failure, actions }) : null,
         view.checks ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_MergedChecks.MergedChecks, { checks: view.checks, onReport: actions.reportCheck }) : null,
@@ -17324,6 +17530,8 @@ const COPY = {
   selected: (count) => `${count} selected`,
   waiting: (rest) => `${rest} more waiting`,
   fewer: "Show fewer",
+  queueAnyway: "Add here anyway",
+  queueAnywayHelp: "and take the place in the queue from the other computer.",
   more: (rest) => `Show more (${rest} left)`
 };
 const Chevron = ({ open }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("svg", { className: "task-chevron", viewBox: "0 0 16 16", "aria-hidden": "true", focusable: "false", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: open ? "M4 6l4 4 4-4" : "M6 4l4 4-4 4" }) });
@@ -17336,6 +17544,7 @@ function RunBar({ run, autonomy, actions }) {
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { role: "status", "data-role": "run-note", "data-held": run.held || void 0, children: run.note }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_ProjectAutonomy.KeepRunning, { ...autonomy })
       ] }),
+      run.waits ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "task-run__waits", role: "status", "data-role": "decision-waits", "data-stopped": run.waits.stopped || void 0, children: run.waits.text }) : null,
       run.setup ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "task-run__setup", role: "status", children: run.setup }) : null
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-run__counts", children: [
@@ -17631,6 +17840,11 @@ function List({ view, selected, actions }) {
       ] })
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "issue-queue-feedback", role: "status", children: view.feedback }),
+    view.held ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "task-note", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "task-link", "data-action": "queue-anyway", onClick: () => act.change(view.held), children: COPY.queueAnyway }),
+      " ",
+      COPY.queueAnywayHelp
+    ] }) : null,
     view.selection ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(SelectionBar, { selection: view.selection, actions: act }) : null,
     view.failure ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "task-link", "data-action": "load-failure", "data-tone": "blocked", "aria-haspopup": "dialog", onClick: actions.openFailure, children: view.failure }) : null,
     view.progress ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-note", role: "status", children: view.progress }) : null,
@@ -17708,15 +17922,17 @@ __export(TeamSettings_exports, {
   handOverText: () => handOverText,
   plural: () => plural,
   questionText: () => questionText,
+  recordText: () => recordText,
   when: () => when,
   workText: () => workText
 });
 module.exports = __toCommonJS(TeamSettings_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
+var import_react = require("react");
 var import_SettingsRow = require("src/components/SettingsRow.jsx");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
 const selectState = (state) => state;
-const plural = (count, name) => `${count} ${name}${count === 1 ? "" : "s"}`;
+const plural = (count2, name) => `${count2} ${name}${count2 === 1 ? "" : "s"}`;
 const when = (value) => new Date(value).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 const Press = ({ children, ...rest }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", ...rest, children });
 const Switch = ({ label, checked, disabled, onChange }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
@@ -17732,13 +17948,13 @@ const Switch = ({ label, checked, disabled, onChange }) => /* @__PURE__ */ (0, i
   }
 );
 const Attention = ({ children }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { className: "settings-help settings-row-attention", role: "alert", children });
-function Section({ title, count = null, children }) {
+function Section({ title, count: count2 = null, children }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "team-settings-section", "aria-label": title, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h3", { className: "settings-card-title", children: [
       title,
-      count === null ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "team-settings-count", children: [
+      count2 === null ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "team-settings-count", children: [
         " ",
-        count
+        count2
       ] })
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "settings-card", children })
@@ -17765,11 +17981,46 @@ function handOverText({ from, from_this_machine: here, to, branch, declined, res
   if (declined) return `${offered}. The answer was no, so anyone may start it.`;
   return `${offered}${branch ? `, on ${branch}` : ""}. Nobody else can start it until ${when(until)}.`;
 }
-function questionText({ from, to, issue, replies, agent_replies_left: left, waits_for_this_side: ours }) {
+const count = (value) => value.toLocaleString("en-US");
+const spentText = ({ new: fresh, cached }) => `about ${count(fresh)} tokens${cached ? `, and ${count(cached)} read again from the cache` : ""}`;
+function questionText({ from, to, issue, replies, agent_replies_left: left, waits_for_this_side: ours, spent = null }) {
   const about = issue ? `, about #${issue}` : "";
   const said = replies.length === 0 ? "No answer yet." : `${plural(replies.length, "answer")}. ${ours ? "It waits for this side." : "It waits for the other side."}`;
   const limit = left === 0 ? " The agents stopped at the limit. Comment in the Discussion to let them go on." : "";
-  return `${from ? `${from} asks ${to}` : `Asked of ${to}`}${about}. ${said}${limit}`;
+  return `${from ? `${from} asks ${to}` : `Asked of ${to}`}${about}. ${said}${limit}${spent ? ` Your PM's answers used ${spentText(spent)}.` : ""}`;
+}
+const ENDINGS = { resolved: "answered", escalated: "left to a person", withdrawn: "taken back" };
+const ACTS = {
+  offered: (who, issue, to) => `${who} offered ${issue} to ${to}`,
+  withdrawn: (who, issue) => `${who} took the offer of ${issue} back`,
+  declined: (who, issue) => `${who} said no to ${issue}`,
+  taken_up: (who, issue) => `${who} took ${issue} up`,
+  taken_in: (who, issue) => `${who} took in the other work on ${issue}`,
+  asked: (who, issue, to) => `${who} asked ${to}${issue ? ` about ${issue}` : ""}`,
+  answered: (who, issue, to) => `${who} answered ${to}${issue ? ` about ${issue}` : ""}`,
+  closed: (who, issue, to, ending) => `${who} closed the question to ${to}${issue ? ` about ${issue}` : ""}: ${ENDINGS[ending] ?? "ended"}`,
+  change_asked: (who, _issue, to) => `${who} asked ${to} to change a request`,
+  change_made: (_who, _issue, to) => `A request changed here, as ${to} asked`,
+  change_refused: (_who, _issue, to) => `A request did not change here, although ${to} asked`,
+  questions_stopped: (who) => `${who} stopped the questions`,
+  questions_resumed: (who) => `${who} let the questions go on`,
+  progress_shown: (who) => `${who} turned on "Show how far my work is"`,
+  progress_hidden: (who) => `${who} turned off "Show how far my work is"`
+};
+function recordText({ at, act, by, role, machine, with: other, own_computers: own, issue, ending, spent }) {
+  const say = ACTS[act];
+  if (!say) return null;
+  const who = role === "person" ? by ?? "You" : by ? `${by}'s PM` : "Your PM";
+  const parts = [when(at)];
+  if (own) parts.push("between your computers");
+  if (machine) parts.push(machine);
+  if (spent) parts.push(spentText(spent));
+  return { title: say(who, issue ? `#${issue}` : own ? "a request" : "", other ?? "the other side", ending), help: parts.join(" · ") };
+}
+function Record({ entries }) {
+  const shown = entries.map(recordText).filter(Boolean);
+  if (shown.length === 0) return null;
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Section, { title: "Record", children: shown.map(({ title, help }, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title, help }, index)) });
 }
 function People({ team }) {
   if (team.work.length === 0) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Nobody is working now", help: "Whoever starts an Issue shows up here, also when they show no more than that." });
@@ -17782,7 +18033,57 @@ function questionsHelp(view) {
   if (!view.board_shared) return "The questions travel through GitHub Discussions, and the messages between agents are not shared there.";
   return `The PMs of two people can ask each other. After ${view.reply_limit} answers of agents in a row they stop, until a person comments in the Discussion.`;
 }
-function View({ view, pending, actions, openSharing }) {
+function OfferActions({ offer, pending, actions }) {
+  const { issue, declined, from_this_machine: ours, to_this_person: mine } = offer;
+  if (declined) return null;
+  if (ours) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { disabled: !!pending, onClick: () => actions.withdraw(issue), children: "Take back" });
+  if (!mine) return null;
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { disabled: !!pending, onClick: () => actions.openTask(issue), children: "Open the task" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { disabled: !!pending, onClick: () => actions.decline(issue), children: "Say no" })
+  ] });
+}
+function OfferForm({ view, pending, error, actions }) {
+  const form = (0, import_react.useRef)(null), sent = (0, import_react.useRef)(false), [round, setRound] = (0, import_react.useState)(0);
+  (0, import_react.useEffect)(() => {
+    if (pending) return;
+    if (sent.current && !error) setRound((count2) => count2 + 1);
+    sent.current = false;
+  }, [pending, error]);
+  function offer(event) {
+    event.preventDefault();
+    const value = (name) => form.current.querySelector(`[name="${name}"]`).value.trim();
+    const issue = Number(value("issue").replace(/^#/, "")), to = value("to").replace(/^@/, "");
+    if (!Number.isSafeInteger(issue) || issue < 1 || !to) return;
+    sent.current = true;
+    actions.handOver(issue, to, value("branch"));
+  }
+  const field = { type: "text", className: "settings-input", autoComplete: "off", spellCheck: false, disabled: !!pending };
+  const readers = view.visibility === "PUBLIC" ? "everybody can read, because the repository is public" : "whoever can read the repository can read";
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", { ref: form, className: "team-offer", onSubmit: offer, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { ...field, name: "issue", "aria-label": "Issue number", placeholder: "Issue, like 123", required: true, pattern: "\\s*#?[0-9]+\\s*" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { ...field, name: "to", "aria-label": "GitHub account", placeholder: "GitHub account", required: true }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { ...field, name: "branch", "aria-label": "Branch to continue", placeholder: "Branch (optional)" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "submit", className: "wizard-button", disabled: !!pending, children: pending === "change" ? "Asking GitHub…" : "Offer" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: `The offer is a comment on the Issue, which ${readers}.` })
+  ] }, round);
+}
+function OfferedWork({ view, pending, error, actions }) {
+  const offers = view.team.hand_overs;
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Section, { title: "Offered work", count: offers.length || null, children: [
+    offers.map((offer) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+      import_SettingsRow.SettingsRow,
+      {
+        title: `#${offer.issue} ${offer.title}`,
+        help: `${handOverText(offer)}${offer.declined ? "" : offer.to_this_person ? " To take it, start the task." : offer.to_this_person === null ? " GitHub did not say whether that is you." : ""}`,
+        children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(OfferActions, { offer, pending, actions })
+      },
+      offer.issue
+    )),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { stacked: true, title: "Offer a task to somebody", help: "For work that is stopped here. Only that person can start it for 24 hours. Push the branch first if they should go on from it.", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(OfferForm, { view, pending, error, actions }) })
+  ] });
+}
+function View({ view, pending, error, actions, openSharing }) {
   const [title, help] = connection(view);
   const { team, questions } = view;
   const stale = team?.not_fresh ?? [];
@@ -17807,7 +18108,7 @@ function View({ view, pending, actions, openSharing }) {
       )
     ] }),
     team ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Section, { title: "Working now", count: team.work.length, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(People, { team }) }) : null,
-    team?.hand_overs.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Section, { title: "Offered work", count: team.hand_overs.length, children: team.hand_overs.map((offer) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: `#${offer.issue} ${offer.title}`, help: handOverText(offer) }, offer.issue)) }) : null,
+    team ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(OfferedWork, { view, pending, error, actions }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Section, { title: "Questions between PMs", count: questions.length || null, children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
         import_SettingsRow.SettingsRow,
@@ -17822,14 +18123,15 @@ function View({ view, pending, actions, openSharing }) {
         }
       ),
       questions.map((question) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: question.text, help: questionText(question) }, question.id))
-    ] })
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Record, { entries: view.record ?? [] })
   ] });
 }
 function TeamSettings({ store, actions, openSharing }) {
   const { view, error, pending } = (0, import_useStoreSelector.useStoreSelector)(store, selectState);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "team-settings", children: [
     error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Attention, { children: error }) : null,
-    view ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(View, { view, pending, actions, openSharing }) : error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { onClick: actions.refresh, children: "Try again" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { role: "status", children: "Asking GitHub…" })
+    view ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(View, { view, pending, error, actions, openSharing }) : error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { onClick: actions.refresh, children: "Try again" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { role: "status", children: "Asking GitHub…" })
   ] });
 }
 });
@@ -18539,6 +18841,8 @@ var settings_texts_exports = {};
 __export(settings_texts_exports, {
   assignedText: () => assignedText,
   lastUpdateText: () => lastUpdateText,
+  mergeWaitChoices: () => mergeWaitChoices,
+  mergeWaitText: () => mergeWaitText,
   projectCapacityNote: () => projectCapacityNote,
   retentionChoices: () => retentionChoices,
   setupCheckText: () => setupCheckText,
@@ -18642,6 +18946,12 @@ function lastUpdateText(result) {
   if (result.outcome !== "failure") return `Last update: Succeeded · ${versions} · observed v${result.observed_version} · ${result.recorded_at}`;
   return `Last update: Failed · ${versions} · expected v${result.to_version}, observed v${result.observed_version} · ${result.recorded_at}` + (result.message ? ` · ${result.message}` : "");
 }
+const MERGE_WAITS = [30, 60, 180, 360, 720, 1440, 4320, 10080];
+function mergeWaitText(minutes) {
+  const [count, unit] = minutes % 1440 === 0 ? [minutes / 1440, "day"] : minutes % 60 === 0 ? [minutes / 60, "hour"] : [minutes, "minute"];
+  return `${count} ${unit}${count === 1 ? "" : "s"}`;
+}
+const mergeWaitChoices = (minutes) => [.../* @__PURE__ */ new Set([...MERGE_WAITS, minutes])].sort((a, b) => a - b).map((choice) => [choice, mergeWaitText(choice)]);
 });
 
 define("src/surfaces/time-labels.js", (module, require) => {

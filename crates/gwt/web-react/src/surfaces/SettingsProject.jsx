@@ -1,12 +1,12 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ProjectIcon } from "../components/ProjectIcon.jsx";
-import { SettingsButton, SettingsCopy, SettingsLink, SettingsSwitch } from "../components/SettingsControls.jsx";
+import { SettingsButton, SettingsCopy, SettingsLink, SettingsNumber, SettingsSelect, SettingsSwitch } from "../components/SettingsControls.jsx";
 import { Help, SettingsRow } from "../components/SettingsRow.jsx";
 import { explainedProps } from "../components/explained.js";
 import { focusElement } from "../hosts/focus.js";
 import { DrawnBy, MountPoint } from "../hosts/MountPoint.jsx";
 import { useStoreSelector } from "../store/useStoreSelector.js";
-import { projectCapacityNote } from "./settings-texts.js";
+import { mergeWaitChoices, mergeWaitText, projectCapacityNote } from "./settings-texts.js";
 
 const selectState = state => state;
 const NOTHING = {};
@@ -72,6 +72,24 @@ const Place = ({ project, actions }) => <div data-settings-place="">
   </div>
 </div>;
 
+// issue-monitor-autonomous-mode FR-177. Both show what the server confirmed.
+function DeliveryLimits({ limits, actions }) {
+  return <>
+    <SettingsRow title="Wait for a merge" help={`If a pull request has not merged after this long, gwt stops waiting and sends the task back to be corrected. gwt starts with ${mergeWaitText(limits.defaults.merge_wait_minutes)}.`}>
+      <SettingsSelect data-project-limit="merge-wait" aria-label="Wait for a merge" value={limits.merge_wait_minutes} choices={mergeWaitChoices(limits.merge_wait_minutes)}
+        onChoose={minutes => actions.setDeliveryLimits({ merge_wait_minutes: Number(minutes) })} />
+    </SettingsRow>
+    <SettingsRow title="Corrections of one pull request" help={`An agent corrects a pull request by itself up to this many times. After that the Project Manager decides. With 0 it never does. gwt starts with ${limits.defaults.fix_rounds}. More corrections use more of your plan.`}>
+      <SettingsNumber data-project-limit="fix-rounds" aria-label="Corrections of one pull request" min="0" max="20" value={limits.fix_rounds}
+        onCommit={text => {
+          // The backend says what is wrong with a number it cannot take.
+          const count = Number(text);
+          if (text.trim() && Number.isSafeInteger(count) && count >= 0) actions.setDeliveryLimits({ fix_rounds: count });
+        }} />
+    </SettingsRow>
+  </>;
+}
+
 // Issue #7728: monitoring has no switch of its own. It follows the one project
 // stop and start, shared with the Hub project list.
 function HowWorkRuns({ project, state, pmPaused, reportsNote, actions, mounts }) {
@@ -93,6 +111,7 @@ function HowWorkRuns({ project, state, pmPaused, reportsNote, actions, mounts })
       <SettingsRow title="At the same time" help={projectCapacityNote(status)} data-project-capacity="">
         <SettingsButton data-action="open-work-settings" onClick={actions.openWork}>Change the limit</SettingsButton>
       </SettingsRow>
+      {status?.delivery_limits ? <DeliveryLimits limits={status.delivery_limits} actions={actions} /> : null}
       <SettingsRow title="Folders of finished tasks" help="Whether gwt cleans them up for this project. Until you choose, it does what gwt settings say.">
         <SettingsButton data-action="open-branches" onClick={actions.openBranches}>Choose in Branches</SettingsButton>
       </SettingsRow>
