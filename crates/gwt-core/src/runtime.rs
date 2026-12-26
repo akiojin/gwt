@@ -270,7 +270,7 @@ fn ensure_project_index_runtime_with(
     );
     if let Err(error) = &provisioned {
         if missing_search_tools_in(gwt_home).is_some() {
-            let reason = project_index_runtime_error_text(error);
+            let reason = short_reason(&project_index_runtime_error_text(error));
             let _ = std::fs::write(runtime_dir.join(INSTALL_MARKER_FILE), reason);
         }
     }
@@ -358,6 +358,17 @@ fn provision_search_tools(
 
 /// An expired caller deadline says nothing about the venv, which other
 /// processes may be using, so it must never trigger a rebuild.
+/// An installer repeats everything it did; what went wrong is its last line.
+fn short_reason(text: &str) -> String {
+    const LONGEST: usize = 400;
+    let text = text.trim();
+    if text.chars().count() <= LONGEST {
+        return text.to_string();
+    }
+    let last = text.lines().rev().find(|line| !line.trim().is_empty());
+    last.unwrap_or(text).trim().chars().take(LONGEST).collect()
+}
+
 fn ensure_install_space(free: Option<u64>) -> Result<()> {
     match free {
         Some(free) if free < INSTALL_FREE_BYTES => Err(GwtError::Other(format!(
@@ -1052,7 +1063,8 @@ mod tests {
             self.assert_provisioning_is_exclusive();
             assert!(requirements.exists());
             if self.fail_install_once.replace(false) {
-                return Err(GwtError::Other("the network went away".into()));
+                let log = "Collecting a part\n".repeat(50);
+                return Err(GwtError::Other(format!("{log}the network went away\n")));
             }
             Ok(())
         }
