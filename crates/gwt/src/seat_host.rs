@@ -12,7 +12,7 @@ pub use gwt_terminal::seat_host::SEAT_HOST_ARG;
 /// starts it again. Time in which the machine sleeps does not count.
 const ORPHAN_GRACE: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 
-const PROJECT_LABEL: &str = "project_key";
+pub(crate) const PROJECT_LABEL: &str = "project_key";
 /// The port on which the agent reaches its gwtd. It is fixed in the agent's
 /// environment, so a successor has to listen there too.
 pub(crate) const AGENT_PORT_LABEL: &str = "agent_port";
@@ -71,9 +71,14 @@ fn launch_with(
     })
 }
 
+/// The recorded seats of every project of this user, running or lost.
+pub(crate) fn all_seats() -> Vec<(PathBuf, SeatRecord)> {
+    gwt_terminal::seat_host::recorded_seats(&gwt_core::paths::gwt_seats_dir())
+}
+
 /// The recorded seats of one project, running or lost.
 pub(crate) fn seats_of_project(project_key: &str) -> Vec<(PathBuf, SeatRecord)> {
-    gwt_terminal::seat_host::recorded_seats(&gwt_core::paths::gwt_seats_dir())
+    all_seats()
         .into_iter()
         .filter(|(_, record)| {
             record.labels.get(PROJECT_LABEL).map(String::as_str) == Some(project_key)

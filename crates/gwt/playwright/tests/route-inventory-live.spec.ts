@@ -205,6 +205,9 @@ test.describe("SPEC #3820 route budget gate", () => {
       for (let index = 0; index < GATE_SAMPLES; index += 1) {
         await page.goto(liveGwtProjectUrl(fixture.url, index % 2 === 0 ? other.key : projectKey), { referer: page.url() });
         await page.waitForLoadState("load");
+        // The sample is taken when the page reports its first frame. Leaving
+        // earlier on a loaded host loses it.
+        await page.waitForFunction(() => (window as any).__gwtFirstFrameReported === true, undefined, { timeout: 30_000 });
         await page.waitForTimeout(1_000);
         switches.push(await page.evaluate(() => {
           const assets = (performance.getEntriesByType("resource") as PerformanceResourceTiming[])

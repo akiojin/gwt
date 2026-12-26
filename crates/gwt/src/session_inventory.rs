@@ -301,7 +301,7 @@ fn finish_machine_inventory(
                 &runtime,
                 host_pid,
                 &resources.processes,
-                crate::process::is_process_group_alive,
+                crate::process::exited_child_group_is_alive,
                 direct_child,
             ))
     });
@@ -840,7 +840,7 @@ fn observe_candidate_resources(
         candidates,
         &resources.processes,
         &resources.epochs,
-        crate::process::is_process_group_alive,
+        crate::process::exited_child_group_is_alive,
         inventory,
         &resources.legacy_processes,
     );
@@ -1115,7 +1115,7 @@ pub(crate) fn observe_with_processes(
         candidates,
         processes,
         processes,
-        group_alive,
+        |pid, _| group_alive(pid),
         &mut inventory,
         &[],
     );
@@ -1166,7 +1166,7 @@ fn historical_runtime(
     runtime: &SessionRuntimeState,
     host_pid: u32,
     processes: &BTreeMap<u32, u64>,
-    group_alive: impl Fn(u32) -> bool,
+    group_alive: impl Fn(u32, Option<u64>) -> bool,
     exact_direct_child: bool,
 ) -> bool {
     if exact_direct_child {
@@ -1174,7 +1174,7 @@ fn historical_runtime(
     }
     if let Some(pid) = runtime.child_pid.filter(|pid| *pid > 0) {
         return match processes.get(&pid) {
-            None => !group_alive(pid),
+            None => !group_alive(pid, runtime.child_started_at),
             Some(started) if *started > 0 => runtime
                 .child_started_at
                 .filter(|expected| *expected > 0)
@@ -1182,7 +1182,7 @@ fn historical_runtime(
             Some(_) => {
                 runtime.status == gwt_agent::AgentStatus::Stopped
                     && !processes.contains_key(&host_pid)
-                    && !group_alive(pid)
+                    && !group_alive(pid, runtime.child_started_at)
             }
         };
     }
@@ -1491,7 +1491,7 @@ fn observe_candidates(
     candidates: Vec<RuntimeCandidate>,
     processes: &BTreeMap<u32, u64>,
     epochs: &BTreeMap<u32, u64>,
-    group_alive: impl Fn(u32) -> bool,
+    group_alive: impl Fn(u32, Option<u64>) -> bool,
     inventory: &mut SessionInventory,
     legacy_processes: &[LegacyProcessObservation],
 ) {
@@ -1566,9 +1566,9 @@ fn observe_candidates(
             // Sessions. Census counts children; recovery fences the Host
             // separately in observe_candidate_resources.
             if unidentified_child
-                || runtime
-                    .child_pid
-                    .is_some_and(|pid| processes.contains_key(&pid) || group_alive(pid))
+                || runtime.child_pid.is_some_and(|pid| {
+                    processes.contains_key(&pid) || group_alive(pid, runtime.child_started_at)
+                })
             {
                 inventory.uncertain(
                     &path,
@@ -1591,7 +1591,7 @@ fn observe_candidates(
                 }
                 Some(_) => continue, // Recycled PID, not this PTY.
                 None => {
-                    if group_alive(child_pid) {
+                    if group_alive(child_pid, Some(child_started_at)) {
                         inventory.uncertain(
                             &path,
                             Some(&session.id),
@@ -2440,56 +2440,56 @@ mod tests {
         runtime.child_pid = Some(201);
         runtime.child_started_at = Some(20);
         assert!(
-            !historical_runtime(&runtime, 100, &BTreeMap::new(), |_| false, true),
+            !historical_runtime(&runtime, 100, &BTreeMap::new(), |_, _| false, true),
             "a current exact direct child must retain missing-ledger uncertainty"
         );
         assert!(historical_runtime(
             &runtime,
             100,
             &BTreeMap::new(),
-            |_| false,
+            |_, _| false,
             false
         ));
         assert!(historical_runtime(
             &runtime,
             100,
             &BTreeMap::from([(201, 99)]),
-            |_| false,
+            |_, _| false,
             false
         ));
         assert!(!historical_runtime(
             &runtime,
             100,
             &BTreeMap::from([(201, 20)]),
-            |_| false,
+            |_, _| false,
             false
         ));
         assert!(historical_runtime(
             &runtime,
             100,
             &BTreeMap::from([(201, 0)]),
-            |_| false,
+            |_, _| false,
             false
         ));
         assert!(!historical_runtime(
             &runtime,
             100,
             &BTreeMap::from([(100, 10), (201, 0)]),
-            |_| false,
+            |_, _| false,
             false
         ));
         assert!(!historical_runtime(
             &runtime,
             100,
             &BTreeMap::from([(201, 0)]),
-            |_| true,
+            |_, _| true,
             false
         ));
         assert!(!historical_runtime(
             &runtime,
             100,
             &BTreeMap::from([(201, 0)]),
-            |_| false,
+            |_, _| false,
             true
         ));
         runtime.status = AgentStatus::Running;
@@ -2497,7 +2497,7 @@ mod tests {
             &runtime,
             100,
             &BTreeMap::from([(201, 0)]),
-            |_| false,
+            |_, _| false,
             false
         ));
         runtime.status = AgentStatus::Stopped;
@@ -2505,7 +2505,7 @@ mod tests {
             &runtime,
             100,
             &BTreeMap::new(),
-            |_| true,
+            |_, _| true,
             false
         ));
         runtime.child_pid = None;
@@ -2514,14 +2514,14 @@ mod tests {
             &runtime,
             100,
             &BTreeMap::from([(100, 999)]),
-            |_| false,
+            |_, _| false,
             false
         ));
         assert!(!historical_runtime(
             &runtime,
             100,
             &BTreeMap::from([(100, 999)]),
-            |_| false,
+            |_, _| false,
             true
         ));
     }
@@ -2613,7 +2613,7 @@ mod tests {
             candidates,
             processes,
             processes,
-            |_| false,
+            |_, _| false,
             &mut inventory,
             &[],
         );
@@ -2926,7 +2926,7 @@ mod tests {
             candidates,
             &processes,
             &processes,
-            |_| false,
+            |_, _| false,
             &mut observed,
             &[LegacyProcessObservation {
                 pid: 202,
@@ -2967,7 +2967,7 @@ mod tests {
             candidates,
             &processes,
             &processes,
-            |_| false,
+            |_, _| false,
             &mut inventory,
             &[LegacyProcessObservation {
                 pid: 201,
@@ -3090,7 +3090,7 @@ mod tests {
                 candidates,
                 processes,
                 processes,
-                |_| false,
+                |_, _| false,
                 &mut inventory,
                 &legacy_processes,
             );

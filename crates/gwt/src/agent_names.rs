@@ -3252,6 +3252,22 @@ pub fn release_project_member(
     Ok(())
 }
 
+/// What still speaks for a running agent, so that a refusal can be acted on.
+fn retained_evidence(observed: &crate::session_inventory::SessionInventory) -> String {
+    let running = observed
+        .sessions
+        .iter()
+        .map(|session| format!("; still running: {session:?}"));
+    let unread = observed.uncertainties.iter().map(|uncertainty| {
+        format!(
+            "; {}: {}",
+            uncertainty.reason,
+            uncertainty.runtime_path.display()
+        )
+    });
+    running.chain(unread).collect()
+}
+
 /// The physical owner may release only its exact reaped reservation while
 /// holding the captured Session path lease, including an already removed Session.
 pub(crate) fn release_reaped_project_member(
@@ -3340,9 +3356,10 @@ pub(crate) fn release_reaped_project_member(
             {
                 let observed = crate::session_inventory::observe_session(&current, sessions_dir);
                 if !observed.sessions.is_empty() || !observed.uncertainties.is_empty() {
-                    return Err(std::io::Error::other(
-                        "Agent reservation retains live or uncertain runtime evidence",
-                    ));
+                    return Err(std::io::Error::other(format!(
+                        "Agent reservation retains live or uncertain runtime evidence{}",
+                        retained_evidence(&observed)
+                    )));
                 }
                 matches!(
                     current.status,
@@ -3505,9 +3522,10 @@ pub(crate) fn release_reaped_pm_member(
             {
                 let observation = crate::session_inventory::observe_session(&current, sessions_dir);
                 if !observation.sessions.is_empty() || !observation.uncertainties.is_empty() {
-                    return Err(std::io::Error::other(
-                        "PM reservation retains live or uncertain runtime evidence",
-                    ));
+                    return Err(std::io::Error::other(format!(
+                        "PM reservation retains live or uncertain runtime evidence{}",
+                        retained_evidence(&observation)
+                    )));
                 }
             }
             gwt_agent::SessionPathState::Present(_) => {
