@@ -389,6 +389,7 @@ mod tests {
                     number: IssueNumber(*number),
                     title: format!("Issue {number}"),
                     state: *state,
+                    cancelled: false,
                     url: format!("https://github.com/o/r/issues/{number}"),
                     in_repository: true,
                 })

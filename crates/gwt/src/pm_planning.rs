@@ -31,6 +31,9 @@ pub struct Goal {
     pub horizon: String,
     pub owner: String,
     pub status: String,
+    /// The Issue number of the theme whose Issues belong to this record.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub theme: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,6 +54,9 @@ pub struct RoadmapItem {
     pub horizon: RoadmapHorizon,
     pub milestone_id: Option<String>,
     pub issues: Vec<u64>,
+    /// The Issue number of the theme whose Issues belong to this record.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub theme: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,6 +68,9 @@ pub struct Milestone {
     pub health: Option<String>,
     pub confidence: Option<String>,
     pub issues: Vec<u64>,
+    /// The Issue number of the theme whose Issues belong to this record.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub theme: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

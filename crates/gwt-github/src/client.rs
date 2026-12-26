@@ -508,6 +508,8 @@ pub struct ThemeSubIssue {
     pub number: IssueNumber,
     pub title: String,
     pub state: IssueState,
+    /// Closed as not planned or as a duplicate, so nothing was completed.
+    pub cancelled: bool,
     pub url: String,
     /// Whether the sub-issue lives in the theme's own repository. A sub-issue
     /// of another repository shares no number space with this one.

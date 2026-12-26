@@ -208,6 +208,15 @@ pub fn load_certification(
     }
 }
 
+/// Whether the Issue was closed as completed because the Project Manager
+/// accepted every criterion of it.
+pub fn completed_by_acceptance(project_root: &Path, issue_number: u64) -> bool {
+    load_certification(project_root, issue_number)
+        .ok()
+        .flatten()
+        .is_some_and(|saved| saved.completed_its_issue())
+}
+
 pub fn save_certification(
     project_root: &Path,
     certification: &IssueCertification,

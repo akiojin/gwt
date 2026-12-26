@@ -110,6 +110,14 @@ that a link still names is refused with the links to change first.
 `audit_receipts` holds only the five newest changes; when `older_audit_receipts`
 is true, `pm.plan.receipts` pages through the rest, including who deleted a
 record, when and why. Read that history only for a question about the past.
+A goal, link or milestone can name one theme with `theme:<Issue number>`. The
+Issues under that theme then belong to it without being written into `issues`;
+in the `policy` rows of links and milestones they follow the saved ones. The
+top-level `progress` rows count how those Issues stand: `accepted` (you accepted
+every criterion), `closed_without_acceptance`, `cancelled`, `awaiting_confirmation`,
+`in_progress`, `not_at_work` and `unread`. A milestone is `late` only when its
+target date has passed and an Issue is still open; `unknown` names why in
+`reasons`. Never call closed work accepted, and never guess past an `unknown`.
 Each `policy.roadmap_items` row observes only its own directly saved Issues.
 Preserve the saved `issues` order and duplicates; `observed_issue_states` and
 `unobserved_issues` use distinct Issue numbers in ascending order. Typed states
