@@ -45,6 +45,9 @@ function HowWorkRuns({ project, state, pmPaused, reportsNote, actions, mounts })
       <SettingsRow title="At the same time" help={projectCapacityNote(status)} data-project-capacity="">
         <SettingsButton data-action="open-work-settings" onClick={actions.openWork}>Change the limit</SettingsButton>
       </SettingsRow>
+      <SettingsRow title="Folders of finished tasks" help="Whether gwt cleans them up for this project. Until you choose, it does what gwt settings say.">
+        <SettingsButton data-action="open-branches" onClick={actions.openBranches}>Choose in Branches</SettingsButton>
+      </SettingsRow>
     </fieldset>
   </div>;
 }

@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { SettingsButton, SettingsCopy, SettingsNumber, SettingsSegment, SettingsSelect, SettingsSwitch } from "../components/SettingsControls.jsx";
 import { Help, SettingsRow } from "../components/SettingsRow.jsx";
 import { MountPoint } from "../hosts/MountPoint.jsx";
@@ -56,6 +57,27 @@ function Slots({ stores, project, save }) {
   </>;
 }
 
+// worktree-cleanup FR-022. Removing files without being asked each time is
+// confirmed once, here as for one project.
+const CLEANUPS = [["off", "Keep them"], ["propose", "Only tell me"], ["auto", "Clean up automatically"]];
+function FinishedFolders({ store, save }) {
+  const { loaded, draft, worktreeCleanup } = useStoreSelector(store, selectState);
+  const [asking, setAsking] = useState(false);
+  return <SettingsRow title="Folders of finished tasks" help="What gwt does with the folder of a task once its issue is closed. It keeps whatever it cannot prove safe to delete. A project can have its own choice, in Branches."
+    details={asking ? <div className="settings-ask" role="group" aria-label="Clean up without asking each time?" data-machine-setting="cleanup-ask">
+      <b>Clean up without asking each time?</b>
+      <Help>Once an issue is closed, gwt deletes its folder and its local branch by itself. It keeps a folder with uncommitted changes, commits that are not merged, files such as .env, or an agent at work. Tasks that are already finished are left alone.</Help>
+      <div className="settings-link-row">
+        <SettingsButton onClick={() => setAsking(false)}>Cancel</SettingsButton>
+        <SettingsButton onClick={() => { setAsking(false); save({ worktree_cleanup: "auto" }); }}>Turn on</SettingsButton>
+      </div>
+    </div> : null}>
+    <SettingsSelect data-machine-setting="cleanup" aria-label="Folders of finished tasks" disabled={!loaded} choices={CLEANUPS}
+      value={asking ? "auto" : draft.worktree_cleanup ?? worktreeCleanup}
+      onChoose={mode => { setAsking(mode === "auto"); if (mode !== "auto") save({ worktree_cleanup: mode }); }} />
+  </SettingsRow>;
+}
+
 // SPEC #1921 Phase 86 (#3813): agent process-tree resource isolation. The
 // preset carries the intent, and Custom is the only place with numbers.
 function AgentResources({ id, store, actions }) {
@@ -96,6 +118,7 @@ export function SettingsWork({ id, project, stores, actions }) {
   return <>
     <div className="settings-card">
       <Slots stores={stores} project={project} save={actions.saveMachine} />
+      <FinishedFolders store={stores.machine} save={actions.saveMachine} />
       <AgentResources id={id} store={stores.system} actions={actions} />
     </div>
     {/* What was written for registered agents stays readable (FR-018). */}

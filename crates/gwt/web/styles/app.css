@@ -2307,6 +2307,18 @@ body {
   margin-top: var(--space-4);
 }
 
+.settings-ask {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--color-warning);
+  border-radius: var(--radius-md);
+  background: var(--color-warning-soft);
+  font-size: var(--type-xs);
+}
+
 /* FR-038: what the screen applies to, and the links to the other one. */
 .settings-scope {
   margin: 0;

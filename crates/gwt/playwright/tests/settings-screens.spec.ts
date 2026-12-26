@@ -25,7 +25,7 @@ test.describe("Machine settings", () => {
       (window as any).__settingsSent = sent;
       const machine: any = { settings_directory: "~/.gwt", projects_folder: "/home/dev/Workspace", projects_folder_chosen: false, terminal_shell: null,
         terminal_shells: ["/bin/zsh", "/opt/homebrew/bin/fish"], measurement_enabled: true, measurement_retention_days: 30,
-        worker_count: 3, lower_when_busy: true, earlier_personalities: [{ name: "Ren", text: "Writes tests first." }] };
+        worker_count: 3, lower_when_busy: true, worktree_cleanup: "off", earlier_personalities: [{ name: "Ren", text: "Writes tests first." }] };
       let notifications: any = { decision: true, report: true, info: true, sound: true,
         quiet_hours: { enabled: false, start: "22:00", end: "07:00" } };
       const profiles = [
@@ -224,6 +224,29 @@ test.describe("Machine settings", () => {
     await page.screenshot({ path: info.outputPath("settings-of-this-computer.png") });
     await settings.locator('[data-settings-panel="general"]').getByRole("button", { name: "Project settings", exact: true }).click();
     await marked("project-settings");
+  });
+
+  // worktree-cleanup FR-022.
+  test("cleaning up finished tasks by itself is asked first", async ({ page }, info) => {
+    await openSettingsTab(page, "work");
+    const panel = page.locator('[data-settings-panel="work"]'), choice = panel.getByLabel("Folders of finished tasks", { exact: true });
+    const ask = panel.getByRole("group", { name: "Clean up without asking each time?" });
+    await expect(choice).toHaveValue("off");
+    await choice.selectOption("auto");
+    await expect(ask).toBeVisible();
+    for (const [width, height] of WIDTHS) {
+      await page.setViewportSize({ width, height });
+      await ask.scrollIntoViewIfNeeded();
+      expect(await page.locator(".settings-body").evaluate(node => node.scrollWidth <= node.clientWidth), `fits at ${width}px`).toBe(true);
+      await page.screenshot({ path: info.outputPath(`settings-cleanup-${width}.png`) });
+    }
+    await ask.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(choice).toHaveValue("off");
+    expect(await sent(page, "update_machine_settings")).toEqual([]);
+    await choice.selectOption("auto");
+    await ask.getByRole("button", { name: "Turn on", exact: true }).click();
+    await expect(choice).toHaveValue("auto");
+    expect(await sent(page, "update_machine_settings")).toEqual([{ kind: "update_machine_settings", worktree_cleanup: "auto" }]);
   });
 
   test("a refused save returns to the saved language and says why", async ({ page }, info) => {

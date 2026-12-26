@@ -141,6 +141,7 @@ export function createSettingsSurface({
     lowerWhenBusy: true,
     speed: "",
     paidSpeedAllowed: false,
+    worktreeCleanup: "off",
     earlierPersonalities: [],
     draft: {},
   }, { scheduleFrame });
@@ -279,6 +280,7 @@ export function createSettingsSurface({
       lowerWhenBusy: event.lower_when_busy !== false,
       speed: event.speed || "normal",
       paidSpeedAllowed: event.paid_speed_allowed === true,
+      worktreeCleanup: event.worktree_cleanup || "off",
       earlierPersonalities: event.earlier_personalities || [],
       draft: {},
     }));
@@ -523,6 +525,7 @@ export function createSettingsSurface({
       },
       openShortcuts: () => command("open-help"),
       openTerminal: () => command("spawn-shell"),
+      openBranches: () => command("open-branches"),
       openLogs: () => focusOrSpawnPreset("logs"),
       manageTools: onOpenTools,
       copyText,
