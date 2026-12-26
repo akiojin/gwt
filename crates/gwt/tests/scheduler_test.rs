@@ -2878,6 +2878,8 @@ fn migration_preserves_windows_needs_human_and_all_unrelated_prefs() {
         acceptance_snapshot: None,
         criteria_change: None,
         review_criteria: None,
+        bundle_reviews: Vec::new(),
+        person_pause: None,
         retry_not_before: None,
         retry_hold_reason: None,
         retry_hold_provider: None,

@@ -1551,6 +1551,7 @@ fn project_execution_observations(
                         dead_holder_hosts: Default::default(),
                         held_holder_session_id: None,
                         exited_holder_session_id: None,
+                        person_pause: Default::default(),
                     },
                 );
             }
@@ -1695,9 +1696,23 @@ fn project_execution_observations(
             } else {
                 Default::default()
             };
+            // What a running agent was told last. Its hooks keep it beside the
+            // execution record, so this is one small file for each launch.
+            let person_pause = match (worktree, diagnosis.holder_session_id.as_deref()) {
+                (Some(worktree), Some(session)) if process_held => {
+                    match crate::cli::action_obligation::paused_since(worktree, session) {
+                        Some(since) => crate::scheduler::PersonPauseReading::PausedSince(
+                            since.to_rfc3339_seconds(),
+                        ),
+                        None => crate::scheduler::PersonPauseReading::GoesOn,
+                    }
+                }
+                _ => crate::scheduler::PersonPauseReading::Unknown,
+            };
             (
                 *issue_number,
                 crate::scheduler::SchedulerExecutionObservation {
+                    person_pause,
                     settlement,
                     reaped_at: diagnosis.reaped_at,
                     process_held,
@@ -2149,6 +2164,7 @@ pub fn reconcile_scheduler_windows_with_observations(
     terminal: crate::SchedulerIdleReconciliation,
 ) -> crate::SchedulerIdleReconciliation {
     apply_process_holds(monitor, settlements);
+    monitor.observe_person_pauses(settlements, now);
     monitor.reconcile_observed_launch_bindings(live_launch_owners, observed_at, now);
     monitor.reconcile_cancelled_claim_phases(settlements, observed_at, now);
     monitor.recover_stuck_autonomous(now);
@@ -2158,6 +2174,7 @@ pub fn reconcile_scheduler_windows_with_observations(
     outcome.released.extend(terminal.released);
     outcome.requeued.extend(terminal.requeued);
     outcome.idle_windows.extend(terminal.idle_windows);
+    monitor.stop_paused_tasks_without_agent(now);
     if !outcome.released.is_empty() || !outcome.rebound.is_empty() {
         tracing::info!(
             released = ?outcome.released,
@@ -4686,6 +4703,39 @@ fn autonomous_issue_with_criteria(
     Ok(issue)
 }
 
+/// FR-091: what the review of a primary must also cover, one entry for each
+/// bundled Issue. An Issue that cannot be read holds the review back, because
+/// a verdict without it would merge work nobody judged.
+fn bundled_reviews(
+    members: &[u64],
+    issues: &[SchedulerIssue],
+    repo_slug: &str,
+    repo_path: &Path,
+) -> Result<Vec<crate::BundledReview>, SchedulerScanFailure> {
+    let readable =
+        |issue: &SchedulerIssue| !issue.body.as_deref().unwrap_or_default().trim().is_empty();
+    let mut reviews = Vec::new();
+    for &number in members {
+        let known = issues
+            .iter()
+            .find(|issue| issue.number == number)
+            .filter(|issue| readable(issue));
+        let review = match known {
+            Some(issue) => crate::BundledReview::of(issue),
+            None => {
+                let (owner, repo) = repo_slug.split_once('/').unwrap_or_default();
+                let issue = try_refresh_scheduler_candidate_number(repo_path, owner, repo, number)?;
+                if !readable(&issue) {
+                    return Err(unread_acceptance_criteria(number));
+                }
+                crate::BundledReview::of(&issue)
+            }
+        };
+        reviews.extend(review);
+    }
+    Ok(reviews)
+}
+
 /// Advance one in-flight autonomous issue by a single step. Every remote
 /// readback here runs under its own budget ([`run_budgeted_readback_stage`]), so
 /// a slow candidate cannot spend the budget the next candidate needs. The
@@ -4723,6 +4773,9 @@ fn advance_one_autonomous_issue(
                     record.phase != crate::AutonomousPhase::Idle || record.pr_number == Some(*pr)
                 });
             if let Some(pr) = pr {
+                if monitor.hold_paused_pull_request(issue_number, pr) {
+                    return Ok(());
+                }
                 // Issue #4117 AC-1/AC-2: admission before the readbacks. A PR
                 // whose review window is already live, or a full `max_active`,
                 // keeps the record Implementing so the next scan retries; the
@@ -4840,6 +4893,18 @@ fn advance_one_autonomous_issue(
                         })?,
                         None => None,
                     };
+                    // FR-091: the pull request delivers the whole bundle, so
+                    // the review passes only when every Issue of it does.
+                    let bundle = bundled_reviews(
+                        &monitor.bundle_members(issue_number),
+                        issues,
+                        repo_slug,
+                        repo_path,
+                    )?;
+                    for (id, text) in bundle.iter().flat_map(crate::BundledReview::named_criteria) {
+                        required_criteria.push(id.clone());
+                        criterion_texts.push((id, text));
+                    }
                     if design.is_some() {
                         required_criteria.push(crate::design_catalog::REVIEW_CRITERION.into());
                         criterion_texts.push((
@@ -4862,6 +4927,7 @@ fn advance_one_autonomous_issue(
                             linked_issue_kind,
                             slice,
                             design,
+                            bundle,
                         },
                         now,
                     ) {
@@ -4880,6 +4946,12 @@ fn advance_one_autonomous_issue(
             }
         }
         crate::AutonomousPhase::Reviewing => {
+            if record
+                .pr_number
+                .is_some_and(|pr| monitor.hold_paused_pull_request(issue_number, pr))
+            {
+                return Ok(());
+            }
             // Issue #6877: gate inputs cannot use remote evidence until both
             // local review fields arrive. Keep rejecting verdicts eligible.
             if record.reviewed_sha.is_none() || record.review_passed.is_none() {
@@ -5092,7 +5164,7 @@ fn advance_one_autonomous_issue(
                         ),
                     );
                 }
-            } else {
+            } else if !monitor.hold_paused_pull_request(issue_number, pr) {
                 // Issue #4726 AC-2/AC-3: GitHub will not merge a closed,
                 // conflicting or behind PR, and nothing else would ever end
                 // this watch — leave Delivering and release the slot. A failed
@@ -12144,6 +12216,159 @@ exit 0
         );
     }
 
+    /// FR-091: one pull request delivers a bundle, so its review passes only
+    /// when it covers every Issue of the bundle, and each of them keeps the
+    /// review of its own criteria for its own certification.
+    #[test]
+    fn the_review_of_a_bundle_judges_every_issue_of_it() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let _home = gwt_core::test_support::ScopedGwtHome::set(tmp.path());
+        let container_root = tmp.path().join("workspace");
+        std::fs::create_dir_all(&container_root).expect("create container root");
+        let bare_repo = container_root.join("repo.git");
+        assert!(gwt_core::process::hidden_command("git")
+            .args(["init", "--bare", bare_repo.to_str().unwrap()])
+            .output()
+            .expect("git init --bare")
+            .status
+            .success());
+        let fake_gh = write_bare_repo_bound_fake_gh(
+            &tmp.path().join("bin"),
+            &tmp.path().join("gh-calls.log"),
+        );
+        let mut path_entries = vec![fake_gh.parent().unwrap().to_path_buf()];
+        if let Some(existing) = std::env::var_os("PATH") {
+            path_entries.extend(std::env::split_paths(&existing));
+        }
+        let _path = gwt_core::test_support::ScopedEnvOverride::set(
+            "PATH",
+            std::env::join_paths(path_entries).expect("join PATH"),
+        );
+        let _gh = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+
+        let row = |number: u64, body: &str| SchedulerIssue {
+            body: Some(body.to_string()),
+            ..issue(number)
+        };
+        let issues = [
+            row(
+                42,
+                "Bundle-with: #43 #44 #45\n\n## Acceptance Criteria\n- [ ] AC-1: returns 200\n",
+            ),
+            row(
+                43,
+                "## Acceptance Criteria\n- [ ] AC-1: saves\n- [ ] AC-2: [release-verification] on a Mac\n",
+            ),
+            row(44, "Rename the button."),
+            row(
+                45,
+                "## Acceptance Criteria\n- [ ] AC-1: [release-verification] on a Mac\n",
+            ),
+        ];
+        let start = || {
+            let mut monitor = test_monitor_with_prefs(
+                SchedulerConfig::default(),
+                crate::SchedulerPrefs {
+                    enabled: true,
+                    autonomous_mode: true,
+                    max_active_agents: 3,
+                    max_active_agents_mode: crate::scheduler::SchedulerMaxActiveMode::Manual,
+                    ..crate::SchedulerPrefs::default()
+                },
+            );
+            monitor.set_wait_project_root(&container_root);
+            monitor.terminal_queue_push(&[42], "test", "2026-07-02T00:00:00Z");
+            crate::scan_scheduler_candidates(&mut monitor, &issues, "2026-07-28T00:00:00Z");
+            monitor.complete_active_launch_at(42, "tab-1::impl-42", "2026-07-28T00:00:00Z");
+            monitor.set_autonomous_phase(42, crate::AutonomousPhase::Implementing);
+            monitor
+        };
+        let scan = |monitor: &mut SchedulerState, issues: &[SchedulerIssue]| {
+            let branch = monitor
+                .inbox_item(42)
+                .and_then(|item| item.launch_plan.as_ref())
+                .map(|plan| plan.branch_name.clone())
+                .expect("launch plan branch");
+            advance_one_autonomous_issue(
+                monitor,
+                issues,
+                "owner/repo",
+                &container_root,
+                "develop",
+                Some(&std::collections::HashMap::from([(branch, 7_u64)])),
+                b"secret",
+                42,
+                "2026-07-28T00:10:00Z",
+            )
+        };
+        let verdict = |ids: &[&str]| {
+            let criteria = ids
+                .iter()
+                .map(|id| serde_json::json!({"id": id, "verdict": "pass"}))
+                .collect::<Vec<_>>();
+            serde_json::json!({
+                "schema": crate::scheduler_review::REVIEW_VERDICT_SCHEMA,
+                "overall": "pass", "criteria": criteria,
+            })
+            .to_string()
+        };
+
+        // An Issue of the bundle that cannot be read holds the review back.
+        let mut monitor = start();
+        scan(&mut monitor, &issues[..2]).expect_err("#44 could not be read");
+        assert!(monitor.take_pending_review_dispatches().is_empty());
+        assert_eq!(
+            monitor.autonomous_record(42).map(|record| record.phase),
+            Some(crate::AutonomousPhase::Implementing)
+        );
+
+        let passed = |number| {
+            crate::scheduler_settlement::passed_reviews(&container_root, number)
+                .unwrap()
+                .into_iter()
+                .map(|review| (review.pr_number, review.reviewed_sha, review.criteria))
+                .collect::<Vec<_>>()
+        };
+        for (ids, expected) in [
+            (&["AC-1"][..], false),
+            (&["AC-1", "#43 AC-1", "#44"][..], true),
+        ] {
+            let mut monitor = start();
+            scan(&mut monitor, &issues).expect("the review starts");
+            let dispatches = monitor.take_pending_review_dispatches();
+            assert_eq!(
+                dispatches[0].required_criteria,
+                ["AC-1", "#43 AC-1", "#44"],
+                "what is confirmed after the merge is not asked of the review"
+            );
+            let asked = dispatches[0].criteria_for_prompt();
+            assert_eq!(asked[1], "#43 AC-1: saves");
+            assert!(asked[2].starts_with("#44: read Issue #44"), "{asked:?}");
+            assert_eq!(
+                monitor.apply_review_verdict(42, "abc123", &verdict(ids)),
+                Some(expected)
+            );
+            let saved = |text: &str| {
+                expected
+                    .then(|| {
+                        (
+                            7,
+                            "abc123".to_string(),
+                            vec![("AC-1".to_string(), text.to_string())],
+                        )
+                    })
+                    .into_iter()
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(passed(42), saved("returns 200"));
+            assert_eq!(passed(43), saved("saves"));
+            assert!(passed(44).is_empty() && passed(45).is_empty());
+        }
+    }
+
     /// Issue #7697 AC-7: the working-set scan drops the row of an Issue whose
     /// revision just changed. Its review still starts with the criteria of the
     /// Issue body, whether or not the launch recorded a snapshot of them.
@@ -12577,6 +12802,8 @@ case "$*" in
     printf '%s\n' '{"required_status_checks":{"contexts":["Rust","check-source-branch"]},"allow_force_pushes":{"enabled":false}}' ;;
   *repos/owner/repo/branches/develop/protection)
     printf '%s\n' '{"required_status_checks":{"contexts":["Rust"]},"allow_force_pushes":{"enabled":false}}' ;;
+  'pr view 7 --json mergeCommit')
+    printf '%s\n' '{"mergeCommit":null}' ;;
   'pr view 7 --json statusCheckRollup,headRefOid,state,mergeable,mergeStateStatus,baseRefName,reviewDecision')
     cat "$GWT_TEST_GATE_FIXTURES/pr.json" ;;
   issue\ view\ 42\ *)
@@ -12743,6 +12970,71 @@ esac
             record.steering.as_ref().unwrap().reason,
             crate::scheduler_gate::REVIEWER_AGREED_STEERING
         );
+
+        // managed-hooks-v2 AS-0707r-136: the person paused the task in its
+        // terminal. The open gate delivers nothing, the auto-merge the
+        // repository may have turned on is called off once, and the same
+        // verdict delivers it when the task goes on.
+        let read = |reading: crate::scheduler::PersonPauseReading| {
+            std::collections::BTreeMap::from([(
+                42,
+                crate::scheduler::SchedulerExecutionObservation {
+                    settlement: SchedulerExecutionSettlement::Unknown,
+                    reaped_at: None,
+                    process_held: true,
+                    process_hold_proven: true,
+                    holder_host_dead: false,
+                    dead_holder_hosts: Default::default(),
+                    held_holder_session_id: None,
+                    exited_holder_session_id: None,
+                    person_pause: reading,
+                },
+            )])
+        };
+        let now = "2026-11-23T09:00:00Z";
+        let paused = read(crate::scheduler::PersonPauseReading::PausedSince(
+            now.into(),
+        ));
+        for delivering in [false, true] {
+            let mut monitor = reviewed.clone();
+            if delivering {
+                monitor.begin_delivering(42);
+            }
+            monitor.observe_person_pauses(&paused, now);
+            scan(&mut monitor);
+            scan(&mut monitor);
+            let record = monitor.autonomous_record(42).unwrap();
+            assert_eq!(record.phase, crate::AutonomousPhase::Reviewing);
+            assert_eq!(record.review_passed, Some(true));
+            assert!(
+                matches!(
+                    monitor.pending_effects(),
+                    [crate::PendingSchedulerEffect {
+                        payload: crate::SchedulerEffectPayload::DisarmAutoMerge {
+                            issue_number: 42,
+                            pr_number: 7,
+                            ..
+                        },
+                        ..
+                    }]
+                ),
+                "{:?}",
+                monitor.pending_effects()
+            );
+            monitor.observe_person_pauses(&read(crate::scheduler::PersonPauseReading::GoesOn), now);
+            scan(&mut monitor);
+            let record = monitor.autonomous_record(42).unwrap();
+            assert_eq!(record.phase, crate::AutonomousPhase::Delivering);
+            assert!(
+                record
+                    .steering
+                    .as_ref()
+                    .unwrap()
+                    .reason
+                    .contains("Turn auto-merge on again"),
+                "gwt called it off, so the PM is told"
+            );
+        }
     }
 
     /// Issue #8912: a scan that did not read the Issue's criteria says nothing
