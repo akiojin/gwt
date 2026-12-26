@@ -230,11 +230,21 @@ fn account_for_launch(
             resume_account.is_some_and(|saved| store.account(&saved.account_id).is_some())
         };
         let registered = holds_conversation(&store);
-        store = store
-            .for_project(root)
-            .map_err(|error| format!("Could not read which sign-ins this project uses: {error}"))?;
+        let prefs = crate::load_issue_monitor_prefs(
+            &crate::issue_monitor_prefs_path_for_repo_path(root),
+        )
+        .map_err(|error| format!("Could not read which accounts this project uses: {error}"))?;
+        let left_out = store.project_leaves_out(&prefs, tool);
+        store = store.with_accounts_of(&prefs);
         if registered && !holds_conversation(&store) {
-            return Err("This project does not use the sign-in this conversation belongs to. Turn it on in the project's settings to continue it.".into());
+            return Err("This project does not use the account this conversation belongs to. Choose it in the project's settings to continue it.".into());
+        }
+        // tools-and-accounts FR-031: never the tool's own sign-in instead.
+        if left_out {
+            return Err(format!(
+                "This project uses none of the {} accounts. Choose one in the project's settings.",
+                name()
+            ));
         }
     }
     let preferred = resume_account
@@ -574,6 +584,33 @@ mod tests {
             assert_eq!(secret.value, KEY);
             assert!(!serde_json::to_string(&config).unwrap().contains(KEY));
             assert!(launch(&Keys(None)).is_err(), "the key is gone");
+
+            // tools-and-accounts FR-031: a project that chose other accounts
+            // does not start the tool, not even on its own sign-in.
+            let root = home.path().join("project");
+            std::fs::create_dir_all(&root).unwrap();
+            let choose = |ids: &[&str]| {
+                let chosen = ids.iter().map(|id| id.to_string()).collect();
+                crate::mutate_issue_monitor_prefs(
+                    &crate::issue_monitor_prefs_path_for_repo_path(&root),
+                    |prefs| {
+                        prefs.environments_off = Some(Default::default());
+                        prefs.environments_known = Some(chosen);
+                    },
+                )
+                .unwrap();
+                let mut config = gwt_agent::AgentLaunchBuilder::new(agent.clone()).build();
+                account_for_launch(
+                    &mut config,
+                    Some(&root),
+                    None,
+                    home.path(),
+                    &Keys(Some(KEY)),
+                    |_| {},
+                )
+            };
+            assert_eq!(choose(&[&key]).unwrap().unwrap().account.account_id, key);
+            assert!(choose(&["another"]).err().unwrap().contains("uses none of"));
 
             // A plan added later comes first.
             let (_, plan) =

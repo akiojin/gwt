@@ -531,7 +531,7 @@ function homeView(state, route) {
 
 export function createHomeConversation({
   document, window: win, send, onPmChange = () => {}, onProjectsChange = () => {}, onOpenFolder = () => {}, onClone = () => {},
-  onOpenProjects = () => {}, onOpenTasks = () => {}, onAskPm = () => {}, scheduleFrame, notices = null,
+  onOpenProjects = () => {}, onOpenTasks = () => {}, onAskPm = () => {}, scheduleFrame, notices = null, onNoticeAction = () => {},
   onOpenTask = (key, issue) => win.location.assign(projectSessionUrlPath(key, { issue })), projectKey = null,
 }) {
   const query = new URL(win.location.href).searchParams;
@@ -540,10 +540,11 @@ export function createHomeConversation({
   const route = projectKey ? { only: projectKey, decisions: false, message: null, decision: null, quote: null }
     : { decisions: query.get("view") === "decisions" };
   const state = createUiStateStore(EMPTY_STATE);
-  // A project's own chat tells of its connection alone; the rest is Home's.
+  // A project's own chat tells of its connection and its accounts; the rest is
+  // Home's.
   const shownNotices = () => {
     const { live, past } = notices?.store.read() ?? NO_NOTICES;
-    const own = ({ id }) => !projectKey || id.startsWith("connection");
+    const own = ({ id }) => !projectKey || /^(connection|accounts)/.test(id);
     return { live: live.filter(own), past: past.filter(own) };
   };
   const shownView = current => withNotices(homeView(current, route), shownNotices());
@@ -607,6 +608,7 @@ export function createHomeConversation({
   }
 
   const actions = {
+    noticeAction: onNoticeAction,
     loadOlder() {
       if (historyRequest) return false;
       const { all, projects } = state.read();

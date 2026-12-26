@@ -1248,7 +1248,8 @@ async function installSurfaceRailBackend(page: Page, groupedSettings = false, ow
           if (target) {
             zCounter += 1;
             target.z_index = zCounter;
-            this.emit(workspaceState());
+            // Read when it is delivered: a test may change a window before that.
+            this.emit(workspaceState);
           }
         }
         if (message.kind === "create_window" && message.preset) {
@@ -1279,7 +1280,7 @@ async function installSurfaceRailBackend(page: Page, groupedSettings = false, ow
 
       emit(payload: unknown): void {
         setTimeout(() => {
-          this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(payload) }));
+          this.dispatchEvent(new MessageEvent("message", { data: JSON.stringify(typeof payload === "function" ? payload() : payload) }));
         }, 0);
       }
     }
