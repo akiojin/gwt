@@ -496,6 +496,16 @@ impl std::fmt::Debug for SecretInput {
     }
 }
 
+/// What to do with a layout change that stopped half way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LayoutRecovery {
+    /// Put the files back as they were before the change.
+    Restore,
+    /// Leave the folder as it is, and keep the copy out of the way.
+    Keep,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum FrontendEvent {
@@ -1934,9 +1944,13 @@ pub enum FrontendEvent {
     /// SPEC-1934 US-6: user accepted the Migration confirmation modal for
     /// `tab_id`. Backend runs `gwt::migration::execute_migration` and streams
     /// progress as [`BackendEvent::MigrationProgress`] / [`BackendEvent::MigrationDone`]
-    /// / [`BackendEvent::MigrationError`].
+    /// / [`BackendEvent::MigrationError`]. After a change that stopped half
+    /// way it first puts everything back; `recover` says to do only that, or
+    /// to leave the folder as it is (FR-065).
     StartMigration {
         tab_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recover: Option<LayoutRecovery>,
     },
     /// SPEC-1934 US-6.7: user dismissed the migration modal for `tab_id`.
     /// Tab opens with the original Normal Git layout; the modal will appear

@@ -997,7 +997,7 @@ impl SchedulerState {
 
     /// Replace what the project uses of this computer. Its Docker values stay.
     /// A tool that waits for its limit goes on once the project uses another
-    /// account of it (tools-and-accounts FR-031).
+    /// account of it that is not turned off (tools-and-accounts FR-031).
     pub fn set_environment_choice(&mut self, choice: ProjectEnvironmentChoice) {
         let store = (!self.provider_quota_holds.is_empty())
             .then(execution_environments::load)
@@ -1016,6 +1016,11 @@ impl SchedulerState {
             let account = store.as_ref().and_then(|store| store.account(&id));
             let Some(tool) = account
                 .filter(|_| !before.contains(&id))
+                .filter(|_| {
+                    !store
+                        .as_ref()
+                        .is_some_and(|store| store.accounts_off.contains(&id))
+                })
                 .map(|account| account.tool.clone())
             else {
                 continue;
@@ -1808,6 +1813,23 @@ mod tests {
         }
         choose(&mut monitor, Some(&["codex"]));
         assert_eq!(monitor.provider_quota_holds.len(), 2);
+        // An account that is turned off does no work.
+        let turn_second = |on: bool| {
+            execution_environments::mutate(|store| {
+                if on {
+                    store.accounts_off.remove(&second);
+                } else {
+                    store.accounts_off.insert(second.clone());
+                }
+                Ok(())
+            })
+            .unwrap();
+        };
+        turn_second(false);
+        choose(&mut monitor, Some(&["codex", &second]));
+        assert_eq!(monitor.provider_quota_holds.len(), 2);
+        turn_second(true);
+        choose(&mut monitor, Some(&["codex"]));
         choose(&mut monitor, Some(&["claude", &second]));
         assert!(monitor.provider_quota_holds.is_empty());
         register("gh");

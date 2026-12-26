@@ -2,8 +2,8 @@
 id: pm-agent
 title: PM エージェント — 常駐プロジェクトマネージャー（唯一の対話窓口・Issue 分解/登録/計画・意味的順序決定・Monitor 経由起動指示）
 area: pm
-version: 23
-revision: 3
+version: 24
+revision: 1
 status: current
 depends_on:
   - issue-monitor-autonomous-mode
@@ -218,7 +218,7 @@ Primary User Story（原典）: gwt のユーザーは、GUI の各画面を操�
 - **FR-005**: PM は open Issue 群を読み、意味的優先順位を決定し、#3357 の priority 操作（priority.set / priority.move）で Monitor のキュー順に反映する。
 - **FR-006**: PM の起動指示は新設 launch_now 操作で行う。launch_now は対象 Issue の priority 先頭化と即時スキャントリガーのみを行い、実装エージェントの materialization・claim・スロット会計・resume は既存 Monitor 機構を経由する。PM 独自の実装エージェント起動経路を持たない。（Clarification、原典「Issue #3852 — truthful launch admission and recovery verification (2026-10-22)」の文面: FR-006/FR-039 clarification within the existing owner scope: scan acknowledgement is not proof that a target can launch. launch_now preserves its durable queue/priority update and Monitor-owned materialization, but returns a non-success result with existing diagnostics when current authoritative configuration or a known runtime/host/GitHub admission blocker prevents the target launch. Evaluate profiles through canonical Auto/pool/legacy semantics. An outdated queue membership/inbox snapshot is observation-only and must not reject an otherwise admissible request. Existing active/pending ownership of the requested Issue is not spare-capacity failure caused by that Issue itself. No authority bypass, launch path, configuration layer or global policy is introduced.）
 - **FR-007**: PM は調査・設計・計画策定用の補助エージェントを直接起動できる。補助エージェントは production working tree への実装変更を行わない。
-- **FR-008**: PM は全権限を持つ: enabled / autonomous_mode の ON・OFF、auto-merge / hold ラベルの付与・除去、priority 操作、max_active 変更、launch_now。無人ループからの ON 方向操作も許可する。
+- **FR-008**: PM は全権限を持つ: enabled / autonomous_mode の ON・OFF、auto-merge / hold ラベルの付与・除去、priority 操作、max_active 変更、launch_now。無人ループからの ON 方向操作も許可する。（2026-12-26 補足：人が画面で止めた物は、PM は ON にできない。FR-216）
 - **FR-009**: PM セッションを特権主体として識別する仕組みを提供し、#3357 の非対称境界（ON 方向は GUI のみ）は PM 特権セッションに限り適用除外、他のすべてのエージェントセッションには引き続き適用する。
 - **FR-010**: #3200 の強マージゲートは本 SPEC 導入後も不変とする。PM はゲート判定・`skipped(autonomous-mode)` 特権値・AC snapshot を改変できない。
 - **FR-011**: Monitor が NeedsHuman へ escalate した Issue は PM の会話へルーティングし、PM がユーザーへ提示し回答を状態へ反映する。
@@ -481,6 +481,7 @@ specs/core/scheduler.md のドラフトにあった 5 条（同仕様 FR-026〜F
 
 - **FR-214（製品のコードは書き換えない）**: PM のセッションが、ファイルを書く道具（Edit、Write、apply_patch など）で、担当するプロジェクトの作業コピーの中のファイルを指したら、gwt は書く前に断る。断る文には、課題にして担当へ渡す手順を書く。PM 自身のチェックアウトも、担当の worktree も作業コピーに数える。全体の PM では、開いているすべてのプロジェクトの作業コピーが対象になる。PM の実行用ディレクトリ、メモの場所、一時フォルダー、ほかのリポジトリ、git が無視するファイルは通す。担当のセッションの動きは変えない。（根拠：FR-007 の境界と「production コードを直接書かない」という PM の決まりを、案内の文だけでなく仕組みで守る。#9150）
 - **FR-215（質問は判断カードで出す）**: 登録済みの PM（全体の PM も）が、提供元の選択画面を開く道具を呼んだら、gwt は開く前に断り、判断として登録する呼び出しを、質問と選択肢を写した形で返す。登録した判断は、選択肢、おすすめ、選ぶと何が変わるかを付けて判断待ちに入り、答えは PM の会話へ届く（specs/pm/decision-queue.md FR-026）。名前や数字のように、選択肢で答えられない質問は、今までどおり会話で聞く。担当の無人の作業には specs/monitor/issue-monitor-autonomous-mode.md の仕組みが働き、人が始めた作業の選択画面は変えない。（根拠：specs/gui/pm-conversation-home.md FR-024、オーナー決定 2026-12-24。端末の中だけの質問には、利用者が気づかない。#9174）
+- **FR-216（人が止めた物は人だけが戻す）**: 人が画面でプロジェクトを止めたとき、または自動の作業を切ったときは、いつ止めたかを、その設定と同じ保存で残す。残っている間、PM を含む画面の外からの ON は、何も変えずに `person_stopped` で断る。人が画面で戻すと記録は消える。PM が自分で切った物、障害などでひとりでに止まった物、この記録が無い前の版の設定は、FR-008 のとおり PM が戻せる。`scheduler.status` の `person_stops` で PM に見せ、PM は、動かしたほうがよい理由を人に伝えるところまでとする。（FR-175 の具体化、2026-12-26）
 
 新しい停止なので、3 問（specs/skills/hooks-redesign-gate-triage.md、specs/core/execution-gate-removal.md FR-034）の答えを記録する。
 
@@ -488,6 +489,7 @@ specs/core/scheduler.md のドラフトにあった 5 条（同仕様 FR-026〜F
 |---|---|---|---|
 | FR-214 | 満たせる。PM は課題の作成と順番待ちへの追加をいつでもでき、書き換えは担当が行う | 見える。断る文に、対象のファイル、理由、渡す手順、書いてよい場所がある | 当たらない。作業コピーかどうかは git の共通の置き場所で決め、git が無視するファイル、実行用ディレクトリ、メモ、一時フォルダー、ほかのリポジトリは通す。PM でないセッションには働かない |
 | FR-215 | 満たせる。PM の質問は課題が無くても登録できる（decision-queue FR-026） | 見える。断る文に、そのまま使える登録の呼び出しがある | 当たらない。働くのは、登録済みの PM のセッションが選択画面の道具を呼んだ時だけ。道具の名前は完全に一致するものだけを見る |
+| FR-216 | 満たせる。人が画面の Start か設定で戻せば、その場で通る | 見える。断る文に、人が止めたこと、何も変わっていないこと、戻す場所がある | 当たらない。人の操作の時だけ記録し、PM が切った物とひとりでに止まった物には残さない |
 
 未決：課題が「止まっている」と見なすまでの時間（FR-206）。決定が無い。
 
@@ -1253,6 +1255,7 @@ specs/core/scheduler.md のドラフトにあった 5 条（同仕様 FR-026〜F
 - **AC-135**: PM のセッションから、プロジェクトのソースへの Edit、Write、NotebookEdit、apply_patch が、PM 自身のチェックアウトでも担当の worktree でも断られ、断る文に課題の作成と順番待ちへの追加がある。メモ、実行用ディレクトリ、一時フォルダー、ほかのリポジトリ、git が無視するファイルへの書き込みは通る。PM でないセッションの動きは変わらない。（検証方法：自動テスト）（FR-214）
 - **AC-136**: 登録済みの PM が選択画面の道具を呼ぶと、開かずに断られ、登録の呼び出しが返る。同じ worktree の PM でないセッションでは今までどおり開く。登録した判断は選択肢つきで 1 件だけ待ち、PM が入れ替わっても、答えがその時の PM に届いて残る。全体の PM の質問もホームに出る。生成される案内に、端末の選択画面を使う指示が無い。（検証方法：自動テスト）（FR-215）
 - **AC-137**: 伝言の記録に、古い形の行、壊れた行、送った行を失った返事の行があっても、送る・読む・返事・取り消しが動く。一覧の件数に読めない行は入らず、行番号が出る。新しい伝言を足した後も、読めない行の中身は変わらない。（検証方法：古い形の行を置いたテスト）（FR-211）
+- **AC-138**: 人が画面で止めたプロジェクトと、切った自動の作業は、登録済みの PM の `scheduler.config.set` で ON にできず、設定は1バイトも変わらない。確かめた後に人が止めても、常駐側が保存の直前に断る。PM が自分で切った物は、PM が戻せる。人が画面で始めると、その後は PM の操作が通る。（検証方法：設定の変更と常駐側の試験）（FR-216）
 - **AC-PM-1224-1**: Hermes Agent、OpenClaw、OpenCode のどれを選んでも、PM の実行用ディレクトリの、そのツールが読む場所に PM のスキルがあり、最初の指示がそのツールの受け取り方で渡る。（検証方法：起動の設定と書き出したファイルの確認）（FR-PM-1224-2、FR-PM-1224-3）
 - **AC-PM-1224-2**: その 3 つのツールの PM と話した内容が、gwt が渡した最初の指示を除いて、順番どおりにホームの会話に出る。同じターンの終わりが 2 回届いても、答えは 1 つだけ出る。（検証方法：フックの記録と会話の読み取りの確認）（FR-PM-1224-4）
 
@@ -1298,6 +1301,7 @@ RPT-F finite interface（2026-11-02、原典要約）: Goal は、既存 project
 
 ## 変更履歴
 
+- v24 r1（2026-12-26、#3431）：意味変更。人が画面で止めた物を PM が ON に戻せないようにする FR-216 と AC-138 を足し、停止の3問の答えを記録した。FR-008 に補足を付けた。前は、FR-175 で「開始・停止は人の操作のみ」と決めていたのに、PM が止めた物を戻せた。
 - v23 r3（2026-12-26、#7007）：意味変更なし。FR-168 に、設定の画面からの指示の追加と取り下げ（specs/core/settings-and-profiles.md FR-040）への参照を足した。
 - v23 r2（2026-12-25、#7007）：意味変更なし。PM の状態と操作の置き場を、エージェントの台帳から設定の「PM」のタブ（specs/core/settings-and-profiles.md FR-037）に書き直した。
 - v23 r1（2026-12-25、#3431）：意味変更。PM の伝言の記録に読めない行がある時の扱いを FR-211 に足し、AC-137 を加えた。前は、古い形の1行で伝言の操作の全部が止まった。

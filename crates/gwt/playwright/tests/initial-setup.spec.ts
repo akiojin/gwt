@@ -225,7 +225,7 @@ test.describe("Opening a project", () => {
     await picture(page, info, "open-confirm");
     await expect(open.getByRole("button", { name: "Start" })).toBeEnabled();
 
-    // workspace-initialization FR-066: another branch is looked at before Start.
+    // workspace-initialization FR-070: another branch is looked at before Start.
     const base = open.getByRole("combobox", { name: "Starts from" });
     await base.selectOption("release/next");
     await expect(base).toHaveValue("release/next");

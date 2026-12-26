@@ -126,7 +126,7 @@ function DeliveryLimits({ limits, actions }) {
   </>;
 }
 
-// workspace-initialization FR-066. It shows what holds, not what was pressed.
+// workspace-initialization FR-070. It shows what holds, not what was pressed.
 function BaseBranch({ store, root, actions }) {
   const base = useStoreSelector(store, selectState);
   if (base.root !== root) return null;

@@ -305,7 +305,7 @@ fn handle_migration_done_repoints_tab_and_emits_project_event() {
 }
 
 #[test]
-fn handle_migration_error_clears_pending_and_emits_project_recovery_label() {
+fn a_failed_migration_keeps_asking_and_emits_project_recovery_label() {
     use gwt_core::migration::{MigrationPhase, RecoveryState};
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path());
@@ -323,8 +323,9 @@ fn handle_migration_error_clears_pending_and_emits_project_recovery_label() {
         RecoveryState::RolledBack,
     );
 
+    // The layout still has to change before anything starts here (FR-057).
     assert!(
-        !runtime
+        runtime
             .tabs
             .iter()
             .find(|t| t.id == "tab-1")
@@ -790,14 +791,18 @@ fn quit_migration_events_requests_app_quit_without_repository_changes() {
 }
 
 #[test]
-fn open_project_with_existing_migration_backup_emits_recovery_error() {
+fn opening_a_project_whose_layout_change_stopped_says_so() {
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let project = temp.path().join("project");
     fs::create_dir_all(&project).expect("project dir");
     init_repo(&project);
-    fs::create_dir_all(project.join(gwt_core::migration::backup::BACKUP_DIR_NAME))
-        .expect("migration backup dir");
+    let backup = gwt_core::migration::backup::create(&project).expect("backup");
+    gwt_core::migration::journal::record(
+        &backup,
+        gwt_core::migration::journal::JournalStage::Changing,
+    )
+    .expect("journal");
 
     let (mut runtime, recorded_events) = sample_runtime_with_events(temp.path(), Vec::new(), None);
     let (blocking_tasks, queued_tasks) = BlockingTaskSpawner::queued();
@@ -830,11 +835,74 @@ fn open_project_with_existing_migration_backup_emits_recovery_error() {
                 },
                 ..
             } if Some(key) == runtime.project_key_for_tab(tab_id) && phase == "backup"
-                && recovery == "partial"
+                && recovery == "interrupted"
                 && message.contains(".gwt-migration-backup")
         )),
-        "existing migration backup must be surfaced as a recovery error"
+        "a change that stopped half way must be surfaced"
     );
+}
+
+#[test]
+fn a_layout_change_that_was_put_off_or_stopped_is_still_asked_for_after_a_restart() {
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let project = temp.path().join("project");
+    fs::create_dir_all(&project).expect("project dir");
+    init_repo(&project);
+    let restored = |migration_pending| {
+        ProjectTabRuntime::from_persisted(
+            gwt::PersistedSessionTabState {
+                id: "tab-1".into(),
+                title: "project".into(),
+                project_root: project.clone(),
+                kind: gwt::ProjectKind::Git,
+                migration_pending,
+            },
+            gwt::empty_workspace_state(),
+        )
+        .migration_pending
+    };
+    assert!(restored(true), "a change that was put off");
+    assert!(
+        !restored(false),
+        "a project that has worked in this layout goes on"
+    );
+
+    let backup = gwt_core::migration::backup::create(&project).expect("backup");
+    gwt_core::migration::journal::record(
+        &backup,
+        gwt_core::migration::journal::JournalStage::Changing,
+    )
+    .expect("journal");
+    assert!(restored(false), "a change that stopped half way");
+
+    // The page that opens meets the same state, and a second press of the
+    // button does not start a second run.
+    let tab = migration_pending_tab("tab-1", project.clone());
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let context = runtime.project_context("tab-1").expect("project context");
+    let shown = |runtime: &AppRuntime| {
+        runtime
+            .migration_recovery_replies("page", &context)
+            .into_iter()
+            .map(|event| match event.event {
+                BackendEvent::MigrationError { recovery, .. } => recovery,
+                BackendEvent::MigrationProgress { phase, percent, .. } => {
+                    format!("{phase} {percent}")
+                }
+                other => panic!("unexpected event: {other:?}"),
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(shown(&runtime), ["interrupted"]);
+    runtime.migrations_running.insert(
+        project.clone(),
+        (gwt_core::migration::MigrationPhase::Backup, 0),
+    );
+    runtime.handle_migration_progress(&context, gwt_core::migration::MigrationPhase::Worktrees, 25);
+    assert_eq!(shown(&runtime), ["worktrees 25"]);
+    assert!(runtime.start_migration_events("tab-1", None).is_empty());
+    assert_eq!(shown(&runtime), ["worktrees 25"]);
 }
 
 // SPEC-2041 Phase 19 (FR-065 / CodeRabbit review on PR #2630): renderer-

@@ -66,7 +66,7 @@ pub struct ProjectInspection {
     /// The branch work starts from (workspace-initialization FR-060).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub base_branch: Option<String>,
-    /// Branches work could start from instead (workspace-initialization FR-066).
+    /// Branches work could start from instead (workspace-initialization FR-070).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub branches: Vec<String>,
     /// Checks GitHub requires before a change is merged into that branch.

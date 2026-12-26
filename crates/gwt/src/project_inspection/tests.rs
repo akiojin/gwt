@@ -156,7 +156,7 @@ fn without_develop_the_default_branch_is_the_base() {
     assert_eq!(report.base_branch.as_deref(), Some("main"));
 }
 
-// workspace-initialization FR-066: the screen shows the checks of the branch the
+// workspace-initialization FR-070: the screen shows the checks of the branch the
 // person chose, and a name nobody has is refused before anything is opened.
 #[test]
 fn a_chosen_branch_is_read_instead() {

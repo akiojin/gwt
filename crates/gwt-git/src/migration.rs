@@ -452,11 +452,6 @@ fn worktree_dirty(path: &Path) -> Result<bool> {
     Ok(!String::from_utf8_lossy(&output.stdout).trim().is_empty())
 }
 
-/// File-system entries that must never be moved by the dirty-file
-/// evacuation / restore pipeline. `.git` is the working tree's pointer (or the
-/// bare repo itself) and the migration backup is the rollback safety net.
-const EVACUATION_EXCLUSIONS: &[&str] = &[".git", ".gwt-migration-backup"];
-
 /// Add a clean worktree at `<target>` for `<branch>` from the bare repo
 /// (FR-024).
 pub fn add_worktree_clean(bare: &Path, target: &Path, branch: &str) -> Result<()> {
@@ -515,8 +510,9 @@ pub fn evacuate_dirty_files(worktree: &Path, evacuation_root: &Path) -> Result<P
     for entry in fs::read_dir(worktree).map_err(GwtError::Io)? {
         let entry = entry.map_err(GwtError::Io)?;
         let name = entry.file_name();
-        let name_str = name.to_string_lossy();
-        if EVACUATION_EXCLUSIONS.iter().any(|e| **e == *name_str) {
+        // `.git` is the working tree's pointer, and gwt's own folders hold the
+        // backup.
+        if name == ".git" || gwt_core::migration::backup::is_own_entry(&name) {
             continue;
         }
         let from = entry.path();

@@ -173,7 +173,7 @@ const computer = {
   pm: { saved: true, entries: [{ environment_id: "codex" }, { environment_id: "claude" }] },
 };
 
-// workspace-initialization FR-066 and AC-050.
+// workspace-initialization FR-070 and AC-056.
 test("another branch to start from is looked at before the project opens on it", () => {
   const { document, find, last, type, answer, socket, press } = fixture();
   const branches = ["develop", "main", "release/next"];

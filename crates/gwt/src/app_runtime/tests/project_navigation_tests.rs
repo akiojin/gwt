@@ -4257,7 +4257,7 @@ fn issue6682_backend_context_publishes_its_current_generation_without_an_open_gr
         .is_empty());
 }
 
-/// workspace-initialization FR-066 and AC-051: the settings answer with what
+/// workspace-initialization FR-070 and AC-057: the settings answer with what
 /// holds, and a branch does not change under tasks that were told where to
 /// deliver.
 #[test]

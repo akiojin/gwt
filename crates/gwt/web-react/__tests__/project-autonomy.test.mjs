@@ -115,10 +115,10 @@ test("the Start that turns automatic work on says so first", () => {
   assert.deepEqual(page.sent.at(-1), true);
 });
 
-test("only one half running says which one, with Start and Stop; missing inputs show Unknown", () => {
-  for (const [autonomy, words] of [[{ monitor_enabled: false, pm_paused: false }, "Only the PM runs"], [{ monitor_enabled: true, pm_paused: true }, "Running without the PM"]]) {
+test("only one half running is named, with Start and Stop; missing inputs show Unknown", () => {
+  for (const [autonomy, label] of [[{ monitor_enabled: false, pm_paused: false }, "Only the PM runs"], [{ monitor_enabled: true, pm_paused: true }, "Running without the PM"]]) {
     const page = mount({ ...autonomy, active_agents: 0 });
-    assert.equal(page.state().textContent, words);
+    assert.equal(page.state().textContent, label);
     const actions = [...page.document.querySelectorAll("[data-project-autonomy-action]")];
     assert.deepEqual(actions.map(button => button.getAttribute("data-project-autonomy-action")), ["start", "stop"]);
     page.click(actions[0]);

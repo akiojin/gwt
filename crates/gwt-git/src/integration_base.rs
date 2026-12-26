@@ -1,6 +1,6 @@
 //! The branch new work starts from and is delivered to.
 //!
-//! workspace-initialization FR-060 and FR-066: the branch a person chose for
+//! workspace-initialization FR-060 and FR-070: the branch a person chose for
 //! this repository, else `develop` when the remote has it, else the remote
 //! default branch. Launch, delivery checks and cleanup must agree on this
 //! answer, so they all read it here.
@@ -216,7 +216,7 @@ mod tests {
         assert_eq!(integration_base_ref(temp.path()), "origin/develop");
     }
 
-    // workspace-initialization FR-066 and AC-049.
+    // workspace-initialization FR-070 and AC-055.
     #[test]
     fn a_chosen_branch_is_the_base_until_the_choice_ends() {
         let temp = tempfile::tempdir().unwrap();

@@ -7,6 +7,7 @@
 use std::path::Path;
 
 use gwt::ProjectKind;
+use gwt_core::migration::rollback::RollbackError;
 use gwt_core::migration::{MigrationOptions, MigrationPhase, RecoveryState};
 
 use crate::UserEvent;
@@ -20,15 +21,31 @@ impl AppRuntime {
     /// SPEC-1934 US-6: user accepted the Migration confirmation modal.
     /// Spawns `gwt::migration::execute_migration` on a background thread and
     /// streams progress / completion / error back through `UserEvent::Migration*`.
-    pub(crate) fn start_migration_events(&mut self, tab_id: &str) -> Vec<OutboundEvent> {
+    /// A change that stopped half way is put back first, or only that
+    /// (`recover`, FR-065).
+    pub(crate) fn start_migration_events(
+        &mut self,
+        tab_id: &str,
+        recover: Option<gwt::LayoutRecovery>,
+    ) -> Vec<OutboundEvent> {
         let Some(tab) = self.tabs.iter().find(|tab| tab.id == tab_id) else {
             return Vec::new();
         };
         let project_root = tab.project_root.clone();
+        if self.migrations_running.contains_key(&project_root) {
+            return Vec::new();
+        }
         let Some(context) = self.project_context(tab_id) else {
             return Vec::new();
         };
         let proxy = self.proxy.clone();
+        let first = if recover.is_some() {
+            MigrationPhase::RolledBack
+        } else {
+            MigrationPhase::Validate
+        };
+        self.migrations_running
+            .insert(project_root.clone(), (first, 0));
 
         let project_scope = self.project_log_scope_for_tab(tab_id).cloned();
         std::thread::spawn(move || {
@@ -39,6 +56,59 @@ impl AppRuntime {
                     tracing::trace_span!(target: "gwt_log_scope", parent: None, "machine_migration")
                         .entered()
                 });
+            let fail = |phase, message: String, recovery| UserEvent::MigrationError {
+                context: context.clone(),
+                phase,
+                message,
+                recovery,
+            };
+            if recover == Some(gwt::LayoutRecovery::Keep) {
+                match gwt::migration::keep_aside(&project_root) {
+                    // The change was all but done: the project is the new one.
+                    Ok(_) if !project_root.join(".git").exists() => {
+                        proxy.send(UserEvent::MigrationDone {
+                            context,
+                            branch_worktree_path: project_root,
+                        })
+                    }
+                    Ok(aside) => proxy.send(fail(
+                        MigrationPhase::RolledBack,
+                        aside.display().to_string(),
+                        RecoveryState::Untouched,
+                    )),
+                    Err(error) => proxy.send(fail(
+                        MigrationPhase::Backup,
+                        error.to_string(),
+                        RecoveryState::Partial,
+                    )),
+                }
+                return;
+            }
+            let interrupted = matches!(
+                gwt_core::migration::journal::leftover(&project_root),
+                gwt_core::migration::Leftover::Interrupted(_)
+            );
+            if interrupted || recover.is_some() {
+                match gwt::migration::undo_interrupted(&project_root) {
+                    Ok(aside) if recover.is_some() => {
+                        proxy.send(fail(
+                            MigrationPhase::RolledBack,
+                            aside.display().to_string(),
+                            RecoveryState::RolledBack,
+                        ));
+                        return;
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        let recovery = match error {
+                            RollbackError::NothingToUndo(_) => RecoveryState::Untouched,
+                            RollbackError::Backup(_) => RecoveryState::Partial,
+                        };
+                        proxy.send(fail(MigrationPhase::Backup, error.to_string(), recovery));
+                        return;
+                    }
+                }
+            }
             let progress_context = context.clone();
             let progress_proxy = proxy.clone();
             let outcome = gwt::migration::execute_migration(
@@ -70,11 +140,14 @@ impl AppRuntime {
     }
 
     pub(crate) fn handle_migration_progress(
-        &self,
+        &mut self,
         context: &ProjectContext,
         phase: MigrationPhase,
         percent: u8,
     ) -> Vec<OutboundEvent> {
+        if let Some(running) = self.migrations_running.get_mut(&context.project_root) {
+            *running = (phase, percent);
+        }
         if !self.project_context_is_current(context) {
             return Vec::new();
         }
@@ -107,6 +180,7 @@ impl AppRuntime {
         context: &ProjectContext,
         branch_worktree_path: &Path,
     ) -> Vec<OutboundEvent> {
+        self.migrations_running.remove(&context.project_root);
         if !self.project_context_is_current(context) {
             return Vec::new();
         }
@@ -159,8 +233,8 @@ impl AppRuntime {
         events
     }
 
-    /// SPEC-1934 US-6.6: migration failed. Drop the pending flag (the
-    /// frontend offers Retry / Restore / Quit) and broadcast the failure.
+    /// SPEC-1934 US-6.6: migration failed, or was put back. The layout still
+    /// has to change before anything starts here, so the flag stays (FR-057).
     pub(crate) fn handle_migration_error(
         &mut self,
         context: &ProjectContext,
@@ -168,15 +242,12 @@ impl AppRuntime {
         message: String,
         recovery: RecoveryState,
     ) -> Vec<OutboundEvent> {
+        self.migrations_running.remove(&context.project_root);
         if !self.project_context_is_current(context) {
             return Vec::new();
         }
         let tab_id = context.tab_id.as_str();
-        if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.id == tab_id) {
-            tab.migration_pending = false;
-        }
-        let ask_views_again = self.refresh_incarnation_with_its_views(context);
-        let mut events = vec![OutboundEvent::project(
+        vec![OutboundEvent::project(
             context.project_key.clone(),
             BackendEvent::MigrationError {
                 tab_id: tab_id.to_string(),
@@ -184,9 +255,7 @@ impl AppRuntime {
                 message,
                 recovery: recovery_state_label(recovery).to_string(),
             },
-        )];
-        events.extend(ask_views_again);
-        events
+        )]
     }
 
     /// A new incarnation knows no view, so nothing may start in it. The pages

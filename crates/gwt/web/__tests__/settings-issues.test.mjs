@@ -409,7 +409,7 @@ test("an explanation stays beside its control and clears the rail", t => {
   assert.ok(parseFloat(railPopup.style.left) + Math.min(360, parseFloat(railPopup.style.maxWidth)) <= 392);
 });
 
-// workspace-initialization FR-066 and AC-051.
+// workspace-initialization FR-070 and AC-057.
 test("the branch changes are merged into can be chosen, and a refusal keeps what holds", async () => {
   const { surface, body, show, sent } = createSettings();
   show(body);

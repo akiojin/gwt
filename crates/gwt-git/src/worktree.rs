@@ -345,7 +345,7 @@ impl WorktreeManager {
     /// from: the one chosen for this repository, else `origin/develop`, else the
     /// remote default branch.
     ///
-    /// workspace-initialization FR-060 / FR-061 / FR-066: this writes nothing to the
+    /// workspace-initialization FR-060 / FR-061 / FR-070: this writes nothing to the
     /// remote. In particular it never creates `develop` there. The default
     /// branch it used is recorded as `origin/HEAD`, so later local reads
     /// ([`crate::integration_base_branch`]) give the same answer.
