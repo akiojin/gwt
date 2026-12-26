@@ -235,6 +235,28 @@ test("T-018: split mode lays out one detail + interactive terminal pair per runn
   assert.equal(select?.number, 3672, "clicking a pair header selects its Issue");
 });
 
+// FR-014: up to four stand side by side, and the person chooses which.
+test("the terminals that stand side by side are chosen above them", async (t) => {
+  const numbers = [3671, 3672, 3673, 3674, 3675];
+  const fx = await makeFixture(t, { workspaceWindows: numbers.map((number, index) => previewWindow(`agent-${index + 1}`, number)) });
+  applyEntries(fx.surface, fx.load, numbers.map(number => knowledgeEntry(number)), null);
+  await openSplit(fx.body);
+  const shown = () => pairs(fx.body).map(pair => pair.dataset.windowId);
+  const choice = id => fx.body.querySelector(`[data-pair-choice="${id}"]`);
+  assert.deepEqual(shown(), ["agent-1", "agent-2", "agent-3", "agent-4"]);
+  assert.equal(choice("agent-5").getAttribute("aria-pressed"), "false");
+  click(choice("agent-5"));
+  assert.deepEqual(shown(), ["agent-2", "agent-3", "agent-4", "agent-5"], "a fifth takes the place of the first chosen");
+  for (const id of ["agent-2", "agent-3", "agent-4", "agent-5"]) click(choice(id));
+  assert.deepEqual(shown(), ["agent-5"], "one always stays");
+  const root = fx.body.querySelector(".issue-bridge-root");
+  assert.equal(root.dataset.previewHidden, "true", "the terminals have the whole width");
+  click(fx.body.querySelector(".issue-split-header"));
+  assert.equal(root.dataset.previewHidden, "false");
+  click(fx.body.querySelector('[data-action="close-issue-preview"]'));
+  assert.equal(root.dataset.previewHidden, "true");
+});
+
 test("T-018: switching back to list restores the tasks and leaves the runtime alone", async (t) => {
   const fx = await makeFixture(t, {
     workspaceWindows: [previewWindow("agent-1", 3671), previewWindow("agent-2", 3672)],

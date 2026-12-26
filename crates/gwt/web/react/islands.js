@@ -8805,6 +8805,7 @@ function Pane({ view, actions }) {
   if (view.hidden) return null;
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     view.head && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Tabs, { begun: view.begun, actions }),
+    view.aside && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("header", { className: "task-talk__head issue-detail-tabs", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-action": "close-issue-preview", ...(0, import_explained.explainedProps)({ text: "Give the terminals the whole width again.", key: "close-aside" }), onClick: actions.closePreview, children: "Close" }) }),
     view.notice && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_IssueNotice.IssueNotice, { notice: view.notice, onOpen: actions.openNotice }),
     view.waiting && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "knowledge-detail-empty", children: [
       view.waiting,
@@ -9170,7 +9171,7 @@ var import_IssueActions = require("src/components/IssueActions.jsx");
 var import_explained = require("src/components/explained.js");
 var import_TerminalHost = require("src/hosts/TerminalHost.jsx");
 function Pair({ pair, current, actions }) {
-  const { number, badge, elapsed, output, terminal } = pair;
+  const { number, windowId, role, badge, elapsed, output, terminal } = pair;
   const run = (action) => actions.run(number, action);
   const size = pair.expanded ? "Shrink" : "Expand";
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
@@ -9179,7 +9180,7 @@ function Pair({ pair, current, actions }) {
       className: `issue-split-pair${current ? " selected" : ""}${terminal ? "" : " is-in-agents"}`,
       role: "listitem",
       "data-issue-number": number,
-      "data-window-id": pair.windowId,
+      "data-window-id": windowId,
       "data-size": pair.expanded ? "expanded" : "normal",
       "aria-current": current ? "true" : void 0,
       children: [
@@ -9188,7 +9189,7 @@ function Pair({ pair, current, actions }) {
         }, children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "issue-split-title-wrap", children: [
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "issue-split-title", children: pair.title }),
-            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "issue-split-number", children: `#${number}` })
+            /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "issue-split-number", children: role ? `#${number} · ${role}` : `#${number}` })
           ] }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "knowledge-row-badge", "data-tone": badge.tone, "data-state-key": badge.key, ...(0, import_explained.explainedProps)(badge.explained, { focusable: true }), children: badge.label }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "issue-split-elapsed", title: elapsed ? `${badge.label} for ${elapsed}` : "", children: elapsed }),
@@ -9202,22 +9203,33 @@ function Pair({ pair, current, actions }) {
                 "data-action": "toggle-pair-size",
                 "aria-expanded": pair.expanded,
                 "aria-label": `${size} the agent pane for task #${number}`,
-                onClick: () => actions.resize(number, !pair.expanded),
+                onClick: () => actions.resize(windowId, !pair.expanded),
                 children: size
               }
             ),
-            /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_IssueActions.IssueMenu, { number, actions: pair.overflow, onRun: run })
+            pair.overflow.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_IssueActions.IssueMenu, { number, actions: pair.overflow, onRun: run }) : null
           ] })
         ] }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "issue-split-output", title: output, children: output }),
-        terminal ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "issue-split-terminal", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TerminalHost.BorrowedTerminal, { id: pair.windowId, open: actions.openTerminal }, terminal.key) }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "issue-split-placeholder", children: "Shown in its own window. Input goes there." })
+        terminal ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "issue-split-terminal", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TerminalHost.BorrowedTerminal, { id: windowId, open: actions.openTerminal }, terminal.key) }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "issue-split-placeholder", children: "Shown in its own window. Input goes there." })
       ]
     }
   );
 }
-function IssuePairs({ pairs, selected, actions }) {
+function Choices({ choices, actions }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "issue-split-choices", role: "group", "aria-label": "Terminals to show, up to 4", children: choices.map(({ id, number, title, role, on }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: "issue-split-choice", "data-pair-choice": id, "aria-pressed": on, title, onClick: () => actions.choose(id), children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: `#${number}` }),
+    " ",
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: role ? `${role} · ${title}` : title })
+  ] }, id)) });
+}
+function IssuePairs({ pairs, choices, selected, actions }) {
   if (!pairs.length) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "knowledge-empty", children: "No running agents to show side by side" });
-  return pairs.map((pair) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Pair, { pair, current: pair.number === selected, actions }, pair.number));
+  const list = pairs.map((pair) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Pair, { pair, current: pair.number === selected, actions }, pair.windowId));
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+    choices?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Choices, { choices, actions }) : null,
+    list
+  ] });
 }
 });
 
@@ -9265,7 +9277,7 @@ function IssueWindow({ view, actions }) {
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "tasks-screen", children: view.tasks ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_IssueNotice.RenderGuard, { view: view.tasks, ...guard, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Tasks, { view: view.tasks, selected: view.selected, actions: actions.tasks }) }) : null }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "knowledge-list", role: "list", "aria-label": "Terminals and other work", hidden: view.listHidden, children: [
             view.notice ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_IssueNotice.IssueNotice, { notice: view.notice, onOpen: actions.openNotice }) : null,
-            view.pairs && !view.notice ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_IssueNotice.RenderGuard, { view: view.pairs, ...guard, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Pairs, { pairs: view.pairs, selected: view.selected, actions: actions.pairs }) }) : null,
+            view.pairs && !view.notice ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_IssueNotice.RenderGuard, { view: view.pairs, ...guard, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Pairs, { pairs: view.pairs, choices: view.pairChoices, selected: view.selected, actions: actions.pairs }) }) : null,
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)(OtherWork, { place: actions.placeOtherWork })
           ] })
         ] }),
@@ -9280,7 +9292,7 @@ function IssueWindow({ view, actions }) {
             tabIndex: -1,
             hidden: view.detail?.hidden === true,
             onKeyDown: (event) => {
-              if (event.key !== "Escape" || view.detailHidden || view.pairs) return;
+              if (event.key !== "Escape" || view.detailHidden) return;
               event.stopPropagation();
               actions.detail.closePreview();
             },

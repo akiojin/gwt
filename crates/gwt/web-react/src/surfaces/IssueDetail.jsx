@@ -426,6 +426,9 @@ function Pane({ view, actions }) {
   if (view.hidden) return null;
   return <>
     {view.head && <Tabs begun={view.begun} actions={actions} />}
+    {view.aside && <header className="task-talk__head issue-detail-tabs">
+      <button type="button" className="text-button" data-action="close-issue-preview" {...explainedProps({ text: "Give the terminals the whole width again.", key: "close-aside" })} onClick={actions.closePreview}>Close</button>
+    </header>}
     {view.notice && <IssueNotice notice={view.notice} onOpen={actions.openNotice} />}
     {view.waiting && <div className="knowledge-detail-empty">{view.waiting}{view.waiting === "Select a task"
       && <div className="issue-detail-hint">Select a card to see its acceptance criteria and next action.</div>}</div>}

@@ -1485,6 +1485,9 @@ export function createKnowledgeKanbanSurface({
             viewMode: openingViewMode,
             previewHidden: true,
             expandedPairs: new Set(),
+            // The terminals chosen to stand side by side, by window, in the order
+            // they were chosen; null shows the first ones.
+            chosenPairs: null,
             // SPEC #3170 FR-101: independent monotonically increasing
             // explicit-selection generation; 0 means no explicit selection.
             selectionGeneration: 0,
@@ -2673,8 +2676,9 @@ export function createKnowledgeKanbanSurface({
         return { windowId, state, entry, work, queue: null, target: faces.inlineWindow || faces.surfaceWindow, ...faces };
       }
 
-      function issuePairView(windowId, state, entry) {
-        const context = issuePairContext(windowId, state, entry);
+      function issuePairView(windowId, state, entry, reviewer = null) {
+        const context = reviewer ? { ...issuePairContext(windowId, state, entry), target: reviewer, inlineWindow: reviewer, surfaceWindow: null }
+          : issuePairContext(windowId, state, entry);
         const { work, target, inlineWindow, surfaceWindow } = context;
         if (!target) return null;
         const { primary, actions, overflow } = issueRowStateModel({
@@ -2684,17 +2688,37 @@ export function createKnowledgeKanbanSurface({
         });
         return {
           number: entry.number, windowId: target.id, title: entry.title || `Issue #${entry.number}`,
-          expanded: state.expandedPairs.has(entry.number),
+          role: reviewer || onReview(entry, target) ? "Review" : "",
+          expanded: state.expandedPairs.has(target.id),
           badge: { ...primary, explained: { text: issueStateExplanation(primary, entry), key: `split-state-${entry.number}` } },
           elapsed: issueAgentElapsedLabel(target),
           output: String(windowActivityDetail?.(target) || "").trim(),
           // The terminal hand-off (Windowize / Focus) belongs to the pair itself,
           // so it is shown among the actions.
-          actions: actions.map(action => issueRowActionView(action, context)),
-          overflow: overflow.map(action => issueRowActionView(action, context)),
+          actions: reviewer ? [] : actions.map(action => issueRowActionView(action, context)),
+          overflow: reviewer ? [] : overflow.map(action => issueRowActionView(action, context)),
           // FR-003a / US-4: a second terminal would double the input path.
           terminal: inlineWindow ? issueTerminalView(inlineWindow) : null,
         };
+      }
+
+      // Every terminal of a task at work, the one of its reviewer as well, and
+      // which of them stand side by side. The rest wait above, one press away.
+      const PAIRS_AT_ONCE = 4;
+      function issuePairs(windowId, state) {
+        const windows = issueProjectWindows(windowId);
+        const all = filteredIssueEntries(state).filter(issueHasLocalAgent).flatMap(entry => {
+          const pair = issuePairView(windowId, state, entry);
+          if (!pair) return [];
+          const reviewers = issueCurrentAgentWindows(windows, entry)
+            .filter(target => target.id !== pair.windowId && onReview(entry, target) && ISSUE_ROW_STOPPABLE_AGENT_STATUSES.has(issuePreviewStatusView(target).status));
+          return [pair, ...reviewers.map(target => issuePairView(windowId, state, entry, target))];
+        });
+        const here = new Set(all.map(pair => pair.windowId));
+        const kept = (state.chosenPairs || []).filter(id => here.has(id));
+        const chosen = kept.length ? kept : all.slice(0, PAIRS_AT_ONCE).map(pair => pair.windowId);
+        return { pairs: all.filter(pair => chosen.includes(pair.windowId)), chosen,
+          choices: all.length < 2 ? [] : all.map(({ number, windowId: id, title, role }) => ({ id, number, title, role, on: chosen.includes(id) })) };
       }
 
       const issueTerminalView = target => ({ key: `${target.id}:${target.session_id || ""}` });
@@ -2707,8 +2731,16 @@ export function createKnowledgeKanbanSurface({
             if (entry) runIssueRowAction(action, issuePairContext(windowId, state, entry));
           },
           // The size stays with the window, so a data refresh keeps it.
-          resize(number, expanded) {
-            state.expandedPairs[expanded ? "add" : "delete"](number);
+          resize(id, expanded) {
+            state.expandedPairs[expanded ? "add" : "delete"](id);
+            renderKnowledgeBridge(windowId);
+          },
+          // One always stays. A fifth one takes the place of the first chosen.
+          choose(id) {
+            const { chosen } = issuePairs(windowId, state);
+            const next = chosen.includes(id) ? chosen.filter(other => other !== id) : [...chosen, id].slice(-PAIRS_AT_ONCE);
+            if (!next.length) return;
+            state.chosenPairs = next;
             renderKnowledgeBridge(windowId);
           },
           // FR-003: this is one of the two faces that may take input.
@@ -3047,7 +3079,7 @@ export function createKnowledgeKanbanSurface({
       function issueDetailView(windowId, state, { wholePage, notice }) {
         if (wholePage && state.previewHidden === true) return { view: { hidden: true } };
         const { detail } = state;
-        const shell = { head: wholePage, notice, begun: wholePage && openTask(state.selectedNumber, { probe: true }) };
+        const shell = { head: wholePage, aside: !wholePage, notice, begun: wholePage && openTask(state.selectedNumber, { probe: true }) };
         if (!detail) return { view: { ...shell, waiting: state.detailLoading ? "Loading detail" : "Select a task" } };
         const context = issueDetailContext(windowId, state);
         const { entry } = context;
@@ -3615,10 +3647,9 @@ export function createKnowledgeKanbanSurface({
         const split = state.viewMode === "split";
         renderKnowledgeStatusOnly(windowId, state);
         const tasks = issueScreenView(windowId, state);
-        const pairs = split ? filteredIssueEntries(state).filter(issueHasLocalAgent)
-          .map(entry => issuePairView(windowId, state, entry)).filter(Boolean) : null;
+        const { pairs, choices } = split ? issuePairs(windowId, state) : { pairs: null, choices: null };
         renderOtherWork(state.drawing.otherHost, windowId);
-        drawIssueWindow(state, { tasks, pairs, notice: null, ...issueWindowDetail(windowId, state),
+        drawIssueWindow(state, { tasks, pairs, pairChoices: choices, notice: null, ...issueWindowDetail(windowId, state),
           // Work without an Issue stands under the whole list only.
           listHidden: !split && (state.issueListFilter !== "open" || Boolean(state.query.trim())) });
       }
