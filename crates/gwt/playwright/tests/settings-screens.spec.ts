@@ -478,12 +478,15 @@ test.describe("Machine settings", () => {
     await tasks.press("Enter");
     await expect.poll(() => sent(page, "update_machine_settings")).toEqual([{ kind: "update_machine_settings", worker_count: 12 }]);
     await expect(tasks).toHaveValue("12");
+    // The answer to this change has to be in before the next one is sent, or it would come last.
+    await expect(page.locator('[data-role="system-settings-status"]')).toHaveText("Saved.");
 
     await preset.focus();
     await mark(preset);
     await answer(6);
     expect(await kept(preset), "a list that is open is not replaced").toBe(true);
     await expect(tasks).toHaveValue("6");
+    expect(await sent(page, "update_machine_settings"), "leaving the field saves nothing again").toHaveLength(1);
   });
 
   test("the team is read when its tab opens, and the questions stop from there", async ({ page }) => {

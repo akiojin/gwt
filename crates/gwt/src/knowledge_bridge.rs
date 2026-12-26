@@ -658,11 +658,14 @@ pub fn edit_issue_subtask(
 ) -> Result<(), String> {
     let cache_root = issue_cache_root_for_repo_path(repo_path)
         .ok_or("Knowledge Bridge is available only for Git projects.")?;
+    // Multiple Issue windows can submit edits to the same GitHub body. GitHub
+    // is asked meanwhile, so other repositories do not wait.
+    static SUBTASK_EDITS: gwt_core::per_key::PerKey<PathBuf, ()> =
+        gwt_core::per_key::PerKey::new(64);
+    let edits = SUBTASK_EDITS.of(&cache_root);
     let cache = Cache::new(cache_root);
     let number = gwt_github::IssueNumber(number);
-    // Multiple Issue windows can submit edits to the same GitHub body.
-    static SUBTASK_EDIT: Mutex<()> = Mutex::new(());
-    let _edit = SUBTASK_EDIT
+    let _edit = edits
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let gwt_github::FetchResult::Updated(snapshot) = client

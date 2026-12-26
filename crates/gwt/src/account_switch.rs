@@ -195,6 +195,13 @@ fn account_for_launch(
             agent = tool,
             "explicit authentication overrides execution account selection"
         );
+        // tools-and-accounts FR-031: a tool the project uses no account of does
+        // not start here, whatever it would sign in with.
+        if let (Some(root), Ok(store)) = (project_root, execution_environments::load()) {
+            if store.project_leaves_out(&project_prefs(root)?, tool) {
+                return Err(left_out_refusal(config));
+            }
+        }
         report(message);
         return Ok(None);
     }
@@ -230,10 +237,7 @@ fn account_for_launch(
             resume_account.is_some_and(|saved| store.account(&saved.account_id).is_some())
         };
         let registered = holds_conversation(&store);
-        let prefs = crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(root))
-            .map_err(|error| {
-            format!("Could not read which accounts this project uses: {error}")
-        })?;
+        let prefs = project_prefs(root)?;
         let left_out = store.project_leaves_out(&prefs, tool);
         store = store.with_accounts_of(&prefs);
         if registered && !holds_conversation(&store) {
@@ -241,10 +245,7 @@ fn account_for_launch(
         }
         // tools-and-accounts FR-031: never the tool's own sign-in instead.
         if left_out {
-            return Err(format!(
-                "This project uses none of the {} accounts. Choose one in the project's settings.",
-                name()
-            ));
+            return Err(left_out_refusal(config));
         }
     }
     let preferred = resume_account
@@ -445,6 +446,18 @@ fn choose_account<'a, T>(
     Ok(account)
 }
 
+fn project_prefs(root: &Path) -> Result<crate::SchedulerPrefs, String> {
+    crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(root))
+        .map_err(|error| format!("Could not read which accounts this project uses: {error}"))
+}
+
+fn left_out_refusal(config: &LaunchConfig) -> String {
+    format!(
+        "This project uses none of the {} accounts. Choose one in the project's settings.",
+        config.agent_id.display_name()
+    )
+}
+
 fn has_auth_override(config: &LaunchConfig, home_key: &str) -> bool {
     let provider_keys: &[&str] = match config.agent_id {
         AgentId::ClaudeCode => &[
@@ -607,6 +620,18 @@ mod tests {
             };
             assert_eq!(choose(&[&key]).unwrap().unwrap().account.account_id, key);
             assert!(choose(&["another"]).err().unwrap().contains("uses none of"));
+            // Nor with a sign-in that is set by hand.
+            let by_hand = |root: Option<&Path>| {
+                let home_key = account_homes::home_env_key(tool).unwrap();
+                let mut config = gwt_agent::AgentLaunchBuilder::new(agent.clone())
+                    .env(home_key, "configured-home")
+                    .build();
+                account_for_launch(&mut config, root, None, home.path(), &Keys(None), |_| {})
+            };
+            assert!(by_hand(Some(&root)).err().unwrap().contains("uses none of"));
+            assert!(by_hand(None).unwrap().is_none());
+            choose(&[&key]).unwrap();
+            assert!(by_hand(Some(&root)).unwrap().is_none());
 
             // A plan added later comes first.
             let (_, plan) =
