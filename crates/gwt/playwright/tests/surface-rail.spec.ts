@@ -352,6 +352,7 @@ test.describe("Surface rail", () => {
       const notice = chat.locator('[data-chat-notice="pm"]');
       await expect(notice).toContainText("Claude Code was not found on this computer.");
       await expect(chat.locator(".gwt-home__composer-status")).toContainText("nothing can be sent");
+      await expect(chat.locator("[data-home-terminal]")).toBeDisabled();
       expect(await chat.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
       await page.screenshot({ path: testInfo.outputPath(`pm-stopped-${width}.png`) });
       await notice.getByRole("button", { name: "Try again" }).click();
@@ -362,7 +363,16 @@ test.describe("Surface rail", () => {
       await expect(notice).toContainText("The project is stopped.");
       await page.screenshot({ path: testInfo.outputPath(`pm-start-refused-${width}.png`) });
       await notice.getByRole("button", { name: "Open PM settings" }).click();
-      await expect(page.getByRole("region", { name: "Main pane", exact: true })).toHaveAttribute("data-surface", "settings");
+      const main = page.getByRole("region", { name: "Main pane", exact: true });
+      await expect(main).toHaveAttribute("data-surface", "settings");
+      // AC-048: a PM that runs opens on its terminal from its conversation.
+      await page.evaluate(() => { (window as any).__needsYouQueue = { decisions: [], pm_window_id: "pm-window" }; });
+      await chooseInNavigation(page, '.project-screens [data-surface="chat"]');
+      const terminal = chat.getByRole("button", { name: "Terminal", exact: true });
+      await expect(terminal).toBeEnabled();
+      await page.screenshot({ path: testInfo.outputPath(`pm-chat-terminal-${width}.png`) });
+      await terminal.click();
+      await expect(main).toHaveAttribute("data-surface", "pm");
       expect(errors).toEqual([]);
     });
   }

@@ -928,6 +928,7 @@ body {
 .chat-notice ul { margin: var(--space-1) 0 0; padding-left: var(--space-4); }
 .chat-notice__actions { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-2); }
 .chat-notice--past { display: block; border-color: transparent; background: none; text-align: center; }
+.chat-notice__why { display: block; }
 
 /* The Needs you tab (NeedsYou.jsx): every waiting question, answered where it
    stands. One page that scrolls. */

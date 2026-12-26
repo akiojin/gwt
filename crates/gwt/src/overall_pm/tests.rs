@@ -296,6 +296,10 @@ fn home_shows_the_question_the_overall_pm_asked_itself() {
     let fixture = Fixture::on(&["a"]);
     let view = || home::read(&[], home::PmState::Running, false, None);
     assert_eq!(view().waiting_total, 0);
+    // Its new conversation is told here as well (AC-047).
+    let prefs = crate::pm_registry::pm_prefs_path_for_repo_path(&home_root());
+    crate::pm_registry::record_new_conversation(&prefs, Some("Gone.".into())).unwrap();
+    assert_eq!(view().new_conversations[0].reason.as_deref(), Some("Gone."));
     queue::register(
         &home_root(),
         &Registration {
