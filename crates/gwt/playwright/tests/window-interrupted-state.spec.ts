@@ -137,6 +137,10 @@ test("operation failure preserves runtime state while a true PTY error still ren
   await inject({ ...error, id: "agent-1" });
   await expect(agentWindow.locator(".status-label")).toHaveText("Error");
   await expect(agentWindow.locator(".status-chip")).toHaveAttribute("title", /actual PTY read failure/);
+  // A toast leaves and a tooltip needs a mouse: the window itself says why.
+  await expect(agentWindow.locator(".window-reason")).toHaveText("actual PTY read failure");
+  const [reason, body] = await Promise.all([".window-reason", ".window-body"].map(part => agentWindow.locator(part).boundingBox()));
+  expect(reason!.y + reason!.height, "the reason covers nothing the window shows").toBeLessThanOrEqual(body!.y + 0.5);
   await expect(page.locator(".toast-alerts__item").filter({ hasText: "Agent error" })).toBeVisible();
   await testInfo.attach("pty-error", { body: await page.screenshot({ path: testInfo.outputPath("pty-error.png") }), contentType: "image/png" });
 });

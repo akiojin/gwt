@@ -1,8 +1,8 @@
 // The name, the state and the controls above what a window shows.
 export function WindowHeader({ view, onHome, onRestart, onOpenIssue, onPress }) {
-  const { title, tooltip, worktree, role, status, home, restart, issue } = view;
+  const { title, tooltip, worktree, role, status, home, restart, issue, reason } = view;
   const pressed = run => event => { event.stopPropagation(); run(); };
-  return (
+  return <>
     <div className="titlebar" onPointerDown={event => { if (!event.target.closest("button")) onPress(); }}>
       <button type="button" className="icon-button" data-action="pm-home" aria-label="Back to Home" title="Back to Home" hidden={!home} onClick={onHome}>⌂</button>
       <div className="title">
@@ -22,5 +22,6 @@ export function WindowHeader({ view, onHome, onRestart, onOpenIssue, onPress }) 
         <button type="button" className="icon-button" data-action="open-issue" aria-label="Open Issue" title="Open Issue" hidden={!issue} onClick={pressed(onOpenIssue)}>⧉</button>
       </div>
     </div>
-  );
+    {reason ? <p className="window-reason">{reason}</p> : null}
+  </>;
 }

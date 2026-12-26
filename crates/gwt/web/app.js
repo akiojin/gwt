@@ -2826,6 +2826,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             windowViews.get(windowId)?.set({
               agentState: mapAgentTelemetryState(runtimeState),
               restart: windowCanRestart(windowData, runtimeState),
+              // Only while its terminal is at rest: a line that comes and goes would
+              // resize a live one, which drops what the person has selected in it.
+              reason: HALTED_RUNTIME_STATES.has(runtimeState) ? effectiveDetail : "",
               status: { state: runtimeState, label, title: statusTitle, shown: shouldShowRuntimeStatus(windowData),
                 name: statusTitle === label ? statusTitle : `${label}: ${statusTitle}` },
             });
