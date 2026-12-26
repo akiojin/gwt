@@ -6810,6 +6810,7 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 .gwt-account__ways { display: flex; gap: 2px; align-self: flex-start; padding: 2px; border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-canvas); }
 .exec-env .gwt-account__ways button { min-height: 24px; border: 0; background: transparent; color: var(--color-text-muted); }
 .exec-env .gwt-account__ways button[aria-pressed="true"] { background: var(--color-surface-elevated); color: var(--color-text-strong); }
+@media (pointer: coarse) { .exec-env .gwt-account__ways button { min-height: 44px; } }
 .gwt-account__tools { margin: 0; padding: 0; list-style: none; }
 .gwt-account__tools li { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-height: 44px; padding: var(--space-2) 14px; }
 .gwt-account__tools li + li { border-top: 1px solid var(--color-border); }
@@ -7674,7 +7675,8 @@ button.gwt-home__quote:hover { color: var(--color-text); }
     height: 44px;
   }
 
-  .gwt-home__msg .need-actions .text-button { min-height: 44px; }
+  .gwt-home__msg .need-actions .text-button,
+  .gwt-home__options .wizard-button { min-height: 44px; }
 }
 
 .gwt-home__attachments {
