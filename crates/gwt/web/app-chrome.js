@@ -99,7 +99,7 @@ const DESTINATIONS = Object.freeze([
   { id: "branches", surface: "branches", place: "project-more" },
   { id: "logs", surface: "logs", place: "project-more" },
   { id: "profile", surface: "profile", place: "project-more" },
-  { id: "project-settings", surface: "settings", rail: "settings", place: "project-more", opens: "settings" },
+  { id: "project-settings", surface: "project-settings", rail: "settings", place: "project-more" },
 ]);
 
 // The screens that belong to the project a page shows.

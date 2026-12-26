@@ -40,6 +40,8 @@ const ROOT_MODULES = new Set([
   "task-screen.js",
   "task-conversation.js",
   "task-sessions.js",
+  "task-answers.js",
+  "composer-files.js",
   "side-list.js",
   "project-list-now.js",
   "all-notices.js",
@@ -147,10 +149,12 @@ const ROOT_MODULES = new Set([
   "bug-report.js",
   "developer-mode.js",
   "team-settings.js",
+  "pm-overview.js",
   // SPEC-2809 — Console window per-kind tab live tail.
   // SPEC-3064 Phase 3 (E4) — Settings windows surface.
   "settings-surface.js",
   "project-hooks.js",
+  "project-memory.js",
   "socket-receive-dispatcher.js",
   "ui-state-store.js",
   // Issue #3365 — render-key exception safety + degradation banner.

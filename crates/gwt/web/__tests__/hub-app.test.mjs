@@ -103,7 +103,7 @@ test("open and recent Projects are path-free links that open in this tab", () =>
   assert.deepEqual(links.map((link) => link.getAttribute("href")), [
     "/p/0123456789abcdef",
     "/p/0123456789abcdef?view=issues",
-    "/p/0123456789abcdef?view=settings",
+    "/p/0123456789abcdef?view=project-settings",
     "/p/fedcba9876543210",
   ]);
   // project-per-browser-tab FR-005: a project opens in this browser tab.
@@ -203,7 +203,7 @@ test("a project row says what waits, what runs and the last words, without rebui
   assert.equal(row(projectA.project_key), before);
   assert.equal(sockets[0].sent.length, reads, "the list asks for nothing of its own");
   assert.deepEqual([...before.querySelectorAll(".gwt-hub__screens a")].map(link => link.getAttribute("href")),
-    [`/p/${projectA.project_key}?view=issues`, `/p/${projectA.project_key}?view=settings`]);
+    [`/p/${projectA.project_key}?view=issues`, `/p/${projectA.project_key}?view=project-settings`]);
 });
 
 test("news of the projects keeps the rows, the focus, the search and a path half typed", async () => {
@@ -751,7 +751,7 @@ test("the search leaves out a project that is still shutting down, and keeps tha
 
 test("a project page opened with ?view=agents or settings shows that screen and drops the query", () => {
   const appJs = readFileSync(new URL("../app.js", import.meta.url), "utf8");
-  assert.match(appJs, /target === "agents" \|\| target === "settings" \|\| PROJECT_SCREENS\.includes\(target\)[\s\S]{0,600}replaceState(?:\?\.)?\([\s\S]{0,200}openSurface\("agents"\)[\s\S]{0,600}openSurface\("settings"\)/);
+  assert.match(appJs, /target === "agents" \|\| target === "settings" \|\| PROJECT_SCREENS\.includes\(target\)[\s\S]{0,600}replaceState(?:\?\.)?\([\s\S]{0,200}openSurface\("agents"\)[\s\S]{0,300}openSettingsScreen\("machine"\)[\s\S]{0,100}openSettingsScreen\("project"\)/);
 });
 
 // Mock v4: Home and the decisions list are one screen on two addresses, and

@@ -1328,41 +1328,6 @@ body {
   overflow-anchor: none;
 }
 
-.knowledge-state-filter {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  background: var(--color-surface-elevated);
-}
-
-.knowledge-state-filter button {
-  min-width: 64px;
-  min-height: 28px;
-  padding: 4px 10px;
-  border: 0;
-  border-radius: calc(var(--radius-sm) - 2px);
-  background: transparent;
-  color: var(--color-text-muted);
-  font-family: var(--font-body);
-  font-size: var(--type-xs);
-  letter-spacing: var(--tracking-normal);
-  cursor: pointer;
-}
-
-.knowledge-state-filter button:hover,
-.knowledge-state-filter button:focus-visible {
-  color: var(--color-text-strong);
-  background: color-mix(in oklab, var(--color-accent) 8%, transparent);
-}
-
-.knowledge-state-filter button.is-active {
-  color: var(--color-accent);
-  background: color-mix(in oklab, var(--color-accent) 16%, transparent);
-}
-
 /* Issue #5284: linked status only; diagnostics live in notifications. */
 .knowledge-notification-badge {
   max-width: 100%;
@@ -1469,14 +1434,42 @@ body {
   overflow: hidden;
 }
 
-.issue-detail-wait {
-  margin: 0;
-  padding: var(--space-2) var(--space-3);
+/* Where a task that did not begin stands. */
+.issue-place {
+  display: grid;
+  flex: none;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
   border-bottom: 1px solid var(--color-border);
-  background: var(--color-surface-elevated);
   color: var(--color-text);
   font-size: var(--type-sm);
 }
+.issue-place :is(h4, p, ol) { margin: 0; }
+.issue-detail-wait { display: grid; gap: var(--space-1); }
+.issue-place h4 { color: var(--color-text-strong); font: inherit; font-weight: 600; }
+.issue-place .text-button { font-size: inherit; }
+.issue-place ol { display: grid; padding: 0; list-style: none; }
+.issue-place li button {
+  display: flex;
+  gap: var(--space-3);
+  width: 100%;
+  min-height: 32px;
+  align-items: center;
+  padding: 0 var(--space-2);
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--color-text);
+  background: none;
+  font: inherit;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.issue-place li button:hover:not(:disabled) { background: var(--color-surface-elevated); }
+.issue-place li button[aria-current="true"] { color: var(--color-text-strong); background: var(--color-surface-elevated); font-weight: 600; cursor: default; }
+.issue-place li span { min-width: 1.5rem; color: var(--color-text-muted); font-variant-numeric: tabular-nums; }
 
 .issue-detail-state {
   color: var(--color-text-strong);
@@ -2294,6 +2287,8 @@ body {
 
 :root[data-theme] .settings-body > .settings-panel {
   max-width: 880px;
+  /* A section that opens shows its start, space above included. */
+  scroll-margin-top: var(--space-5);
 }
 
 .settings-card {
@@ -2305,6 +2300,100 @@ body {
 
 .settings-card + * {
   margin-top: var(--space-4);
+}
+
+.settings-ask {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--color-warning);
+  border-radius: var(--radius-md);
+  background: var(--color-warning-soft);
+  font-size: var(--type-xs);
+}
+
+/* FR-040: a new instruction, under the ones there are. */
+.settings-card > .settings-help,
+.settings-card > .settings-status,
+.settings-standing-add {
+  padding: var(--space-3) var(--space-4);
+}
+
+.settings-standing-add {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--space-2);
+}
+
+:root[data-theme] .settings-standing-add .settings-input {
+  flex: 1;
+  min-width: 0;
+  width: auto;
+  height: auto;
+  min-height: 4rem;
+  padding-block: var(--space-2);
+  line-height: 1.5;
+  resize: vertical;
+}
+
+/* The PM tab has a card for each part, like the other tabs. */
+:root[data-theme] [data-settings-panel="pm"] .settings-section {
+  max-width: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+/* The space between the cards stays inside while the first is still empty. */
+[data-settings-panel="pm"] {
+  display: flow-root;
+}
+
+[data-settings-panel="pm"] > div + div {
+  margin-top: var(--space-6);
+}
+
+/* FR-038: what the screen applies to, and the links to the other one. */
+.settings-scope {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--color-text-muted);
+  font-size: var(--type-xs);
+}
+
+.settings-root :is(.settings-scope, .settings-help) .text-button {
+  padding: 0;
+  color: var(--color-link);
+  font-size: inherit;
+  text-align: start;
+  text-decoration: underline;
+}
+
+.settings-root .settings-card-link {
+  margin: 0;
+  padding: 0 var(--space-4) var(--space-3);
+  box-shadow: 0 1px 0 var(--color-border);
+}
+
+.settings-card > :has(+ .settings-card-link) .settings-row {
+  padding-bottom: 0;
+  box-shadow: none;
+}
+
+@media (max-width: 600px) {
+  /* A finger's height, without pulling the lines of the text apart. */
+  .settings-root :is(.settings-scope, .settings-help) .text-button {
+    display: inline-flex;
+    align-items: center;
+    margin-block: -14px;
+  }
+}
+
+.settings-tab-group[hidden] {
+  display: none;
 }
 
 .settings-card-title {
@@ -2346,9 +2435,9 @@ body {
   list-style: none;
 }
 
-.settings-issues-panel :is([data-settings-environments], [data-settings-issues-controls]) .settings-card-title,
-.settings-issues-panel > div + div > .settings-card-title,
-
+.settings-issues-panel > :not(:empty) ~ :not(:empty) {
+  margin-top: var(--space-6);
+}
 
 :root[data-theme] .settings-issues-panel .project-environments > .settings-help {
   margin: 0 0 var(--space-3);
@@ -6026,11 +6115,11 @@ a.gwt-hub__project:hover,
   align-items: center;
   text-decoration: none;
 }
-.issue-bridge-root .issue-list-shell { grid-template-columns: minmax(0, 1fr) minmax(240px, 28%); }
 
 /* SPEC #6476: keep phone tabs tappable and toolbar rows clear of each other. */
 @media (max-width: 600px) {
-  .issue-bridge-root .knowledge-state-filter button,
+  .issue-detail-tabs :is(.text-button, .task-talk__tabs button),
+  .issue-place li button,
   .issue-bridge-root .knowledge-row-actions button,
   .issue-bridge-root .knowledge-row-menu-item { min-height: 44px; }
   .issue-bridge-root .knowledge-row-menu > summary {
@@ -6041,26 +6130,30 @@ a.gwt-hub__project:hover,
   }
 }
 
-/* Side by side keeps the detail beside the agents, open or not. */
-.issue-bridge-root[data-preview-hidden="true"]:not([data-view-mode="split"]) .knowledge-detail-pane { display: none; }
 /* Issue #5321: selection preview. */
+/* The Issue of a task takes the place of the list, which keeps its scroll.
+   Side by side, it stands beside the terminals, open or not. */
 .issue-bridge-root { container-type: inline-size; }
 .issue-bridge-root .settings-issues-options:not([open]) { display: none; }
-.issue-bridge-root .issue-list-shell { grid-template-columns: minmax(0, 1fr) minmax(320px, 34%); }
-.issue-bridge-root[data-preview-hidden="true"]:not([data-view-mode="split"]) .issue-list-shell { grid-template-columns: minmax(0, 1fr); }
+.issue-bridge-root .issue-list-shell { grid-template-columns: minmax(0, 1fr); }
+.issue-bridge-root[data-view-mode="split"] .issue-list-shell { grid-template-columns: minmax(0, 1fr) minmax(320px, 34%); }
+.issue-bridge-root[data-preview-hidden="true"][data-view-mode="list"] .knowledge-detail-pane { display: none; }
+.issue-bridge-root[data-preview-hidden="false"][data-view-mode="list"] .knowledge-list-pane { visibility: hidden; }
 .issue-bridge-root .knowledge-list-pane { grid-area: 1 / 1; }
 .issue-bridge-root .modal-shell.issue-preview-shell {
-  grid-area: 1 / 2;
+  grid-area: 1 / 1;
   width: auto;
   max-height: none;
   padding: 0;
   gap: 0;
   overflow: hidden;
+  border: 0;
   border-radius: 0;
   box-shadow: none;
 }
-.issue-bridge-root .modal-header.issue-detail-tabs { align-items: center; }
-.issue-preview-close { margin-left: auto; }
+.issue-bridge-root[data-view-mode="split"] .modal-shell.issue-preview-shell { grid-area: 1 / 2; border-left: 1px solid var(--color-border); }
+.issue-bridge-root[data-view-mode="list"] .issue-preview-shell > :not(.issue-detail-tabs) { box-sizing: border-box; width: 100%; max-width: 980px; margin-inline: auto; }
+.issue-detail-tabs { justify-content: space-between; }
 .issue-preview-shell .knowledge-detail-title {
   display: block;
   -webkit-line-clamp: unset;
@@ -6069,22 +6162,17 @@ a.gwt-hub__project:hover,
   overflow-wrap: anywhere;
   white-space: normal;
 }
-@container (max-width: 1100px) {
-  .issue-bridge-root[data-view-mode="list"] .issue-list-shell { grid-template-columns: minmax(0, 1fr); }
-  .issue-bridge-root[data-view-mode="list"] .modal-shell.issue-preview-shell {
-    grid-area: 1 / 1;
-    justify-self: end;
-    width: min(460px, 85%);
-    z-index: 1;
-    box-shadow: var(--shadow-2);
-  }
-}
-/* On a phone the detail takes the whole list area; its close button leads back. */
+/* On a phone the detail takes the whole area side by side as well. */
 @container (max-width: 600px) {
-  .issue-bridge-root .issue-list-shell { grid-template-columns: minmax(0, 1fr); }
-  .issue-bridge-root .modal-shell.issue-preview-shell { grid-area: 1 / 1; width: 100%; z-index: 1; }
+  .issue-bridge-root[data-view-mode="split"] .issue-list-shell { grid-template-columns: minmax(0, 1fr); }
+  .issue-bridge-root .modal-shell.issue-preview-shell { grid-area: 1 / 1; z-index: 1; }
   .issue-bridge-root[data-preview-hidden="true"] .knowledge-detail-pane { display: none; }
-  .issue-bridge-root[data-view-mode="list"] .modal-shell.issue-preview-shell { width: 100%; }
+  /* The title, the buttons and the criteria take most of a phone, so the whole
+     Issue scrolls under its tabs, not the body alone. */
+  .issue-bridge-root .issue-preview-shell:has(> .issue-detail-body) { overflow: hidden auto; }
+  .issue-preview-shell:has(> .issue-detail-body) > * { flex: none; }
+  .issue-preview-shell > .issue-detail-tabs { position: sticky; top: 0; z-index: 1; background: inherit; }
+  .issue-preview-shell > .issue-detail-body { overflow: visible; }
 }
 /* /Issue #5321 */
 /* FR-049 / FR-050: failure, agents and ways out of one Issue's detail. */
@@ -6234,7 +6322,6 @@ button.project-specs__dependency:hover { border-color: var(--color-accent); colo
 .issue-edit-error { flex-basis: 100%; margin: 0; color: var(--color-state-blocked); font-size: var(--type-sm); overflow-wrap: anywhere; }
 .issue-close-confirm { display: grid; gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-md); font-size: var(--type-sm); }
 .issue-close-confirm > ul { margin: 0; padding-left: var(--space-4); color: var(--color-text); }
-.issue-detail-tabs { flex-shrink: 0; padding: var(--space-2); }
 .issue-detail-provenance { color: var(--color-text-muted); font-size: var(--type-xs); }
 
 /* Issue #7729 (SPEC #7007 N-2): priority, autonomous target and sessions of one Issue. */
@@ -6420,6 +6507,39 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 .gwt-scripts__add { display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-3); border-top: 1px solid var(--color-border); }
 .gwt-scripts__add > label:nth-of-type(2) { flex: 1 1 220px; }
 .gwt-scripts__add > p { flex-basis: 100%; margin: 0; }
+.gwt-memory { margin-top: var(--space-6); scroll-margin-top: var(--space-4); }
+.gwt-memory:focus { outline: none; }
+.gwt-memory > .settings-card-title > span { margin-left: var(--space-2); font-weight: 400; }
+.gwt-memory .settings-card > :is(p, .gwt-memory__edit) { margin: 0; padding: var(--space-3) var(--space-4); }
+.gwt-memory .settings-card > * + :is(p, .gwt-memory__edit) { border-top: 1px solid var(--color-border); }
+.gwt-memory ul { margin: 0; padding: 0; list-style: none; }
+.gwt-memory li { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-4); padding: var(--space-3) var(--space-4); border-top: 1px solid var(--color-border); }
+:root[data-theme] .gwt-memory__find { box-sizing: border-box; width: calc(100% - 2 * var(--space-4)); margin: 0 var(--space-4) var(--space-3); }
+.gwt-memory__text { display: grid; flex: 1 1 auto; gap: var(--space-1); min-width: 0; color: var(--color-text); font-size: var(--type-sm); line-height: 1.6; overflow-wrap: anywhere; }
+.gwt-memory__text > b { color: var(--color-text-strong); font-weight: 600; }
+.gwt-memory__text :is(p, dl, dd) { margin: 0; white-space: pre-wrap; }
+.gwt-memory__text summary { width: fit-content; color: var(--color-text-muted); font-size: var(--type-xs); cursor: pointer; }
+.gwt-memory__text dl { display: grid; gap: var(--space-2); padding-top: var(--space-1); }
+.gwt-memory__text dt { color: var(--color-text-muted); font-size: var(--type-xs); }
+.gwt-memory__origin { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-3); color: var(--color-text-muted); font-size: var(--type-xs); }
+.gwt-memory__task { padding: 0; border: 0; background: transparent; color: var(--color-link); font: inherit; cursor: pointer; }
+.gwt-memory__task:hover { text-decoration: underline; }
+.gwt-memory__buttons { display: flex; flex: 0 0 auto; flex-wrap: wrap; gap: var(--space-2); }
+.gwt-memory li.gwt-memory__editing { display: block; }
+.gwt-memory__edit { display: grid; gap: var(--space-3); }
+:root[data-theme] .gwt-memory__edit .settings-field { grid-template-columns: minmax(0, 1fr); gap: var(--space-1); color: var(--color-text-muted); font-size: var(--type-xs); }
+:root[data-theme] .gwt-memory__edit .settings-field > :last-child { grid-column: 1; box-sizing: border-box; width: 100%; }
+:root[data-theme] .gwt-memory__edit textarea { height: auto; padding-block: var(--space-2); line-height: 1.6; resize: vertical; }
+.gwt-memory__edit > p { margin: 0; }
+.gwt-memory li.gwt-memory__gone { align-items: center; background: var(--color-surface-elevated); }
+.gwt-memory__gone > p { margin: 0; min-width: 0; color: var(--color-text-muted); font-size: var(--type-sm); overflow-wrap: anywhere; }
+.gwt-memory :is(.gwt-memory__more, .gwt-memory__failed) { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-3); padding: var(--space-3) var(--space-4); border-top: 1px solid var(--color-border); color: var(--color-text-muted); font-size: var(--type-xs); }
+.gwt-memory__failed > p { margin: 0; }
+@media (max-width: 600px) {
+  .gwt-memory li:not(.gwt-memory__gone) { flex-direction: column; gap: var(--space-2); }
+  .gwt-memory :is(button, summary, input) { min-height: 44px; }
+  .gwt-memory summary { align-content: center; }
+}
 .gwt-folder__row { display: flex; align-items: center; gap: var(--space-3); min-height: 48px; padding: var(--space-3) var(--space-4); }
 .gwt-folder__text { display: flex; flex: 1; flex-direction: column; min-width: 0; }
 .gwt-folder__text > span { color: var(--color-text-muted); font-size: var(--type-xs); }

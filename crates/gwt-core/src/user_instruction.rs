@@ -70,9 +70,18 @@ pub fn instructions_path(repo_path: &Path) -> PathBuf {
         .join("project-state/user-instructions.json")
 }
 
+/// What the user set for the PM of every project, apart from the projects' own.
+pub fn every_project_path() -> PathBuf {
+    crate::paths::gwt_home().join("machine-state/user-instructions.json")
+}
+
 /// Readers see either complete snapshot and do not block the prompt hook.
 pub fn load(repo_path: &Path) -> Result<Vec<UserInstruction>> {
-    match fs::read(instructions_path(repo_path)) {
+    load_from(&instructions_path(repo_path))
+}
+
+pub fn load_from(path: &Path) -> Result<Vec<UserInstruction>> {
+    match fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -88,7 +97,7 @@ pub fn load(repo_path: &Path) -> Result<Vec<UserInstruction>> {
 /// A single publication saves the instruction, its Q&A report source and all
 /// explicit supersession links. The separate lock survives snapshot replacement.
 pub fn record(repo_path: &Path, input: UserInstructionInput) -> Result<UserInstruction> {
-    record_inner(repo_path, input, None)
+    record_inner(&instructions_path(repo_path), input, None)
 }
 
 /// The caller must first match the original against the captured human prompt.
@@ -109,11 +118,86 @@ pub fn record_from_prompt(
         turn_id: turn_id.into(),
         prompt_sha256: crate::pm_authorization::digest(input.original.as_bytes()),
     };
-    record_inner(repo_path, input, Some(authority))
+    record_inner(&instructions_path(repo_path), input, Some(authority))
+}
+
+/// The longest instruction the settings take. The PM gets it whole.
+pub const LONGEST_ADDED: usize = 1000;
+const ADDED: &str = "Added in the settings.";
+
+impl UserInstruction {
+    pub fn is_active_standing(&self) -> bool {
+        self.kind == UserInstructionKind::Standing && self.superseded_by.is_none()
+    }
+
+    /// The user wrote it in the settings, not in a conversation with the PM.
+    pub fn is_added_in_settings(&self) -> bool {
+        self.authority.is_none() && self.answer == ADDED
+    }
+}
+
+/// Keep what the user wrote in the settings as a standing instruction. It
+/// carries no authority: it never approves an operation or starts an Issue.
+pub fn add_standing(path: &Path, text: &str) -> Result<UserInstruction> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Err(GwtError::Config("Write the instruction first.".into()));
+    }
+    if text.chars().count() > LONGEST_ADDED {
+        return Err(GwtError::Config(format!(
+            "An instruction can have up to {LONGEST_ADDED} characters."
+        )));
+    }
+    let kept = redact(text);
+    if let Some(same) = load_from(path)?
+        .into_iter()
+        .find(|entry| entry.is_active_standing() && entry.summary == kept)
+    {
+        return Ok(same);
+    }
+    record_inner(
+        path,
+        UserInstructionInput {
+            original: text.into(),
+            summary: text.into(),
+            answer: ADDED.into(),
+            actions: Vec::new(),
+            issue_numbers: Vec::new(),
+            kind: UserInstructionKind::Standing,
+            supersedes: Vec::new(),
+            authorizations: Vec::new(),
+        },
+        None,
+    )
+}
+
+/// End a standing instruction. Nothing is deleted: the withdrawal is a record
+/// of its own, and the instruction stays as superseded by it.
+pub fn withdraw_standing(path: &Path, id: &str) -> Result<()> {
+    let summary = load_from(path)?
+        .into_iter()
+        .find(|entry| entry.id == id && entry.is_active_standing())
+        .ok_or_else(|| GwtError::Config("This instruction is not in use any more.".into()))?
+        .summary;
+    record_inner(
+        path,
+        UserInstructionInput {
+            original: format!("Withdrawn in the settings: {summary}"),
+            summary: format!("Withdrawn: {summary}"),
+            answer: "This standing instruction no longer applies.".into(),
+            actions: Vec::new(),
+            issue_numbers: Vec::new(),
+            kind: UserInstructionKind::OneOff,
+            supersedes: vec![id.into()],
+            authorizations: Vec::new(),
+        },
+        None,
+    )
+    .map(drop)
 }
 
 fn record_inner(
-    repo_path: &Path,
+    path: &Path,
     input: UserInstructionInput,
     authority: Option<InstructionAuthority>,
 ) -> Result<UserInstruction> {
@@ -137,7 +221,6 @@ fn record_inner(
             "user instruction original, summary and answer must be nonempty".into(),
         ));
     }
-    let path = instructions_path(repo_path);
     fs::create_dir_all(path.parent().expect("instruction store parent"))?;
     let lock = OpenOptions::new()
         .create(true)
@@ -146,7 +229,7 @@ fn record_inner(
         .write(true)
         .open(path.with_extension("lock"))?;
     lock.lock_exclusive()?;
-    let mut records = load(repo_path)?;
+    let mut records = load_from(path)?;
     if let Some(authority) = &authority {
         if let Some(previous) = records.iter().find(|entry| {
             entry.authority.as_ref().is_some_and(|recorded| {
@@ -193,7 +276,8 @@ fn record_inner(
             })
             .ok_or_else(|| {
                 GwtError::Config(format!(
-                    "supersedes must name an active standing instruction: {id}"
+                    "supersedes must name an active standing instruction of this project: {id}. \
+                     The user withdraws the ones for every project in gwt's settings, under PM."
                 ))
             })?;
         previous.superseded_by = Some(saved.id.clone());
@@ -201,33 +285,69 @@ fn record_inner(
     records.push(saved.clone());
     // The existing Work publisher syncs both the payload and its parent.
     crate::workspace_projection::write_atomic(
-        &path,
+        path,
         &serde_json::to_vec(&records)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?,
     )?;
     Ok(saved)
 }
 
-/// Compact durable instructions reloaded at startup and on every PM turn.
-pub fn standing_context(repo_path: &Path) -> Result<String> {
-    let mut lines = Vec::new();
-    for record in load(repo_path)? {
-        if record.kind == UserInstructionKind::Standing && record.superseded_by.is_none() {
-            let summary: String = record
-                .summary
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-                .chars()
-                .take(200)
-                .collect();
-            lines.push(format!("- {}: {}", record.id, summary));
-        }
+/// Compact durable instructions reloaded at startup and on every PM turn: the
+/// project's own, those for every project, and what the user told the overall
+/// PM, when `overall` names its store.
+pub fn standing_context(repo_path: &Path, overall: Option<&Path>) -> Result<String> {
+    let own = load(repo_path)?;
+    let mut everywhere = load_from(&every_project_path())?;
+    if let Some(path) = overall {
+        everywhere.extend(load_from(path)?);
     }
-    if lines.is_empty() {
+    let ended = own
+        .iter()
+        .chain(&everywhere)
+        .any(|record| record.superseded_by.is_some());
+    let list = |records: Vec<UserInstruction>| -> Vec<String> {
+        records
+            .iter()
+            .filter(|record| record.is_active_standing())
+            .map(|record| {
+                let summary = record.summary.split_whitespace().collect::<Vec<_>>();
+                // What came from a conversation is found whole in memory; what
+                // the settings took is not kept there.
+                let longest = if record.is_added_in_settings() {
+                    LONGEST_ADDED
+                } else {
+                    200
+                };
+                let summary: String = summary.join(" ").chars().take(longest).collect();
+                format!("- {}: {}", record.id, summary)
+            })
+            .collect()
+    };
+    let (own, everywhere) = (list(own), list(everywhere));
+    if own.is_empty() && everywhere.is_empty() && !ended {
         return Ok(String::new());
     }
-    Ok(format!("# Active user instructions\n\nFollow these standing instructions. Search memory for the full original and cite applicable instruction IDs in Reports.\n\n{}", lines.join("\n")))
+    let mut text = String::from("# Active user instructions\n\n");
+    if own.is_empty() && everywhere.is_empty() {
+        text.push_str("None.");
+    } else {
+        text.push_str("Follow these standing instructions. Search memory for the full original and cite applicable instruction IDs in Reports.");
+    }
+    if ended {
+        text.push_str(
+            " An earlier standing instruction that is not listed here no longer applies.",
+        );
+    }
+    if !own.is_empty() {
+        text.push_str(&format!("\n\n{}", own.join("\n")));
+    }
+    if !everywhere.is_empty() {
+        text.push_str(&format!(
+            "\n\nFor every project. Only the user ends these, in gwt's settings; do not name them in `supersedes`.\n\n{}",
+            everywhere.join("\n")
+        ));
+    }
+    Ok(text)
 }
 
 fn secret_assignment_regex() -> &'static Regex {
@@ -562,7 +682,7 @@ mod tests {
             std::slice::from_ref(&first)
         );
         assert_eq!(first.original, original);
-        assert!(standing_context(&repo).unwrap().contains(&first.id));
+        assert!(standing_context(&repo, None).unwrap().contains(&first.id));
         let mut next = request("以後は英語で報告してください。");
         next.supersedes.push(first.id.clone());
         let second = record(&repo, next).unwrap();
@@ -573,10 +693,76 @@ mod tests {
             Some(second.id.as_str())
         );
         assert_eq!(restored[1], second);
-        let context = standing_context(&repo).unwrap();
+        let context = standing_context(&repo, None).unwrap();
         assert!(context.contains(&second.id));
         assert!(!context.contains(&first.id));
         assert!(!repo.exists(), "records must remain machine-local");
+    }
+
+    /// settings-and-profiles FR-040.
+    #[test]
+    fn the_settings_add_and_withdraw_without_deleting_or_approving() {
+        use crate::pm_authorization::{self, Authorization, OperationIntent};
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let (repo, other) = (home.path().join("repo"), home.path().join("other"));
+        let (own, all) = (instructions_path(&repo), every_project_path());
+
+        assert_eq!(standing_context(&repo, None).unwrap(), "");
+        let here = add_standing(&own, "  Report in Japanese.\n").unwrap();
+        assert_eq!(here.summary, "Report in Japanese.");
+        assert_eq!(add_standing(&own, "Report in Japanese.").unwrap(), here);
+        assert_eq!(load(&repo).unwrap().len(), 1, "the same words once");
+        let long = format!("{}.", "word ".repeat(100).trim());
+        let everywhere = add_standing(&all, &long).unwrap();
+        let words = |root: &Path| standing_context(root, None).unwrap();
+        assert!(words(&repo).contains(&here.summary) && words(&repo).contains(&long));
+        assert!(!words(&other).contains(&here.summary) && words(&other).contains(&long));
+        // What the overall PM was told reaches the projects when it is named.
+        let told = record(&other, request("For all projects")).unwrap();
+        assert!(!words(&repo).contains(&told.id));
+        let shared = standing_context(&repo, Some(&instructions_path(&other))).unwrap();
+        assert!(shared.contains(&told.id));
+
+        // Neither an approval nor something a PM can end.
+        let intent = OperationIntent {
+            operation: "update.settings.set".into(),
+            params: serde_json::json!({"auto_apply_updates": true}),
+        };
+        for id in [&here.id, &everywhere.id] {
+            let authorization = Authorization {
+                instruction_id: Some(id.clone()),
+                approval_id: None,
+            };
+            assert!(pm_authorization::authorize(
+                &repo,
+                &intent,
+                &authorization,
+                None,
+                serde_json::Value::Null
+            )
+            .is_err());
+        }
+        let mut newer = request("Something else");
+        newer.supersedes.push(everywhere.id.clone());
+        let refused = record(&repo, newer).unwrap_err().to_string();
+        assert!(refused.contains("in gwt's settings"), "{refused}");
+
+        withdraw_standing(&own, &here.id).unwrap();
+        withdraw_standing(&all, &everywhere.id).unwrap();
+        assert!(withdraw_standing(&own, &here.id).is_err(), "only once");
+        assert!(words(&repo).starts_with("# Active user instructions\n\nNone. An earlier"));
+        let kept = load(&repo).unwrap();
+        assert_eq!(kept[0].original, "Report in Japanese.");
+        assert_eq!(kept[0].superseded_by.as_ref(), Some(&kept[1].id));
+
+        assert!(add_standing(&own, " ").is_err());
+        assert!(add_standing(&own, &"あ".repeat(LONGEST_ADDED + 1)).is_err());
+        std::fs::write(&all, b"broken").unwrap();
+        assert!(add_standing(&all, "Keep what is there").is_err());
+        assert!(withdraw_standing(&all, &everywhere.id).is_err());
+        assert_eq!(std::fs::read(&all).unwrap(), b"broken");
+        assert!(standing_context(&repo, None).is_err());
     }
 
     #[test]
