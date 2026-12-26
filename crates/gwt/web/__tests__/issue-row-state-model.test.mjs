@@ -426,8 +426,8 @@ test("Issue #4804 a retained canvas preserves live inline output and Focus until
   assert.equal(fixture.body.querySelectorAll('[data-action="windowize-issue-preview"]').length, 0);
   fixture.surface.requestKnowledgeDetail("win-1", "issue", 4804);
   fixture.body.querySelector('.knowledge-detail-pane [data-action="stop-agent"]').click();
-  assert.deepEqual(fixture.sent.filter(message => message.kind === "stop_window")
-    .map(message => message.id), ["live"]);
+  assert.ok(fixture.body.querySelector(".knowledge-detail-pane .task-talk__stop"), "it asks before it stops");
+  assert.deepEqual(fixture.sent.filter(message => message.kind === "stop_window"), []);
   fixture.surface.requestKnowledgeDetail("win-1", "issue", 4804);
   await openTasksMenu(fixture.body, '[data-issue-view="split"]');
   const pair = fixture.body.querySelector('.issue-split-pair[data-issue-number="4804"]');

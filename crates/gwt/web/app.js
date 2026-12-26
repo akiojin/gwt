@@ -52,6 +52,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       import { createAppChrome } from "/app-chrome.js";
       import { createProjectChat } from "/project-chat.js";
       import { createTaskScreen } from "/task-screen.js";
+      import { taskOf } from "/task-sessions.js";
       import { accountsWaiting, renderProjectExecutionEnvironments } from "/project-execution-environments.js";
       import { createTerminalAttachments } from "/terminal-attachments.js";
       import { createProjectIndexSearchSurface } from "/project-index-search-surface.js";
@@ -371,6 +372,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       let updateRepositoryConnection = () => {};
       let projectSpecs = null;
       let taskScreen = null;
+      let readTaskStop = () => null;
       let taskTerminalId = null, terminalToFocus = null;
       // What an ended agent left, while the task's screen shows it.
       let lastOutput = null;
@@ -3713,6 +3715,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         openShell: () => openShell(),
         openWindow: id => openAgentWindow(id),
         openLoneAgent: id => openTask({ windowId: id }),
+        taskStop: number => readTaskStop(number),
+        taskReplies: taskReplyModel,
         agentModel: id => worksTelemetryModel.read().by_window?.[id]?.model,
         // One press opens the task itself once someone worked on it.
         openTask: (issue, { probe = false, terminal = false } = {}) => {
@@ -5754,14 +5758,16 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       });
       const setSpecsHost = hostedScreen(projectSpecs.element, shown => { if (shown) projectSpecs.reload(); });
       // task-conversation-screen: one task, its conversation first.
+      const readTaskSources = () => ({
+        projectKey: routeProjectKey, catalog: windowCatalogModel.read().catalog, activity: agentActivityModel.read(),
+        roster: rosterModel.read(), telemetry: worksTelemetryModel.read(), inbox: schedulerModel.read().inboxByIssue,
+        works: activeWorkProjectionModel.read()?.projection?.active_works, status: schedulerModel.read().status,
+        themeOf: projectThemes.parentTheme, finishedOf: isFinished, toolName: id => AGENT_ROLE_LABELS[normalizedAgentRoleKey(id)],
+      });
+      readTaskStop = number => taskOf(number, readTaskSources()).stop;
       taskScreen = createTaskScreen({
         document, send, project: routeProjectKey,
-        read: () => ({
-          projectKey: routeProjectKey, catalog: windowCatalogModel.read().catalog, activity: agentActivityModel.read(),
-          roster: rosterModel.read(), telemetry: worksTelemetryModel.read(), inbox: schedulerModel.read().inboxByIssue,
-          works: activeWorkProjectionModel.read()?.projection?.active_works, status: schedulerModel.read().status,
-          themeOf: projectThemes.parentTheme, finishedOf: isFinished, toolName: id => AGENT_ROLE_LABELS[normalizedAgentRoleKey(id)],
-        }),
+        read: readTaskSources,
         sources: [windowCatalogModel, agentActivityModel, rosterModel, worksTelemetryModel, schedulerModel, activeWorkProjectionModel],
         openTerminal: openTaskTerminal,
         terminalActions,

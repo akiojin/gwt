@@ -509,3 +509,5 @@ export function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal,
     </section>
   );
 }
+// The Issue of a task shows these as they are here.
+export { Answered, Item, Question, Stop, StopState };

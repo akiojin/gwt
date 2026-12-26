@@ -313,6 +313,7 @@ root_js_modules! {
     "monitor-issues.js" => "issueRecord",
     // Imported by knowledge-kanban-surface.js at module top level.
     "start-notes.js" => "createStartNotes",
+    "issue-talk.js" => "createIssueTalk",
     "terminal-links.js" => "createTerminalLinkProvider",
     "terminal-widths.js" => "installServerWidths",
 }

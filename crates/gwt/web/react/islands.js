@@ -8526,7 +8526,8 @@ function InitialSetup({ store, actions }) {
 define("src/surfaces/IssueDetail.jsx", (module, require) => {
 var IssueDetail_exports = {};
 __export(IssueDetail_exports, {
-  IssueDetail: () => IssueDetail
+  IssueDetail: () => IssueDetail,
+  StopTask: () => StopTask
 });
 module.exports = __toCommonJS(IssueDetail_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
@@ -8537,6 +8538,7 @@ var import_explained = require("src/components/explained.js");
 var import_MarkdownTree = require("src/hosts/MarkdownTree.jsx");
 var import_focus = require("src/hosts/focus.js");
 var import_useDraft = require("src/hosts/useDraft.js");
+var import_TaskConversation = require("src/surfaces/TaskConversation.jsx");
 function CompactButton({ action, primary = false, children, ...rest }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: `wizard-button is-compact${primary ? " primary" : ""}`, "data-action": action, ...rest, children });
 }
@@ -8553,6 +8555,12 @@ function ActionBand({ view, onRun }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "knowledge-detail-actions issue-detail-actions", role: "group", "aria-label": `Task #${view.number} actions`, "data-phase": view.band.phase, children: [
     view.band.actions.map((action) => action.href ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ExternalLink, { className: "wizard-button is-compact primary", "data-action": action.id, href: action.href, children: action.label }, action.id) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_IssueActions.IssueAction, { action, onRun }, action.id)),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_IssueActions.IssueMenu, { number: view.number, actions: view.band.overflow, onRun })
+  ] });
+}
+function StopTask({ stop, number, onStop, onClose }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+    stop.asking && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TaskConversation.Stop, { number, actions: { stop: onStop }, onClose }),
+    stop.state && !stop.asking && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TaskConversation.StopState, { stop: stop.state, actions: { stop: onStop } })
   ] });
 }
 function Facts({ facts }) {
@@ -9010,6 +9018,7 @@ function StartNote({ note, number, actions }) {
 function Issue({ view, actions }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Header, { view, actions }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(StopTask, { stop: view.stop, number: view.number, onStop: actions.stop, onClose: actions.closeStop }),
     view.place && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Place, { place: view.place, actions }),
     view.startNote && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(StartNote, { note: view.startNote, number: view.number, actions }),
     view.failure && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("section", { className: "issue-detail-failure", "aria-label": `Task #${view.number} failure`, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Facts, { facts: view.failure }) }),
@@ -9388,6 +9397,7 @@ var import_jsx_runtime = require("react/jsx-runtime");
 var import_IssueActions = require("src/components/IssueActions.jsx");
 var import_explained = require("src/components/explained.js");
 var import_TerminalHost = require("src/hosts/TerminalHost.jsx");
+var import_IssueDetail = require("src/surfaces/IssueDetail.jsx");
 function Pair({ pair, current, actions }) {
   const { number, badge, elapsed, output, terminal } = pair;
   const run = (action) => actions.run(number, action);
@@ -9428,6 +9438,7 @@ function Pair({ pair, current, actions }) {
             /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_IssueActions.IssueMenu, { number, actions: pair.overflow, onRun: run })
           ] })
         ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_IssueDetail.StopTask, { stop: pair.stop, number, onStop: (options) => actions.stop(number, options), onClose: actions.closeStop }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "issue-split-output", title: output, children: output }),
         terminal ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "issue-split-terminal", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TerminalHost.BorrowedTerminal, { id: pair.windowId, open: actions.openTerminal }, terminal.key) }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "issue-split-placeholder", children: "Shown in its own window. Input goes there." })
       ]
@@ -17630,6 +17641,11 @@ function StatusStrip({ store, view, url, formatElapsed, onOpenTasks, onOpenAutoR
 define("src/surfaces/TaskConversation.jsx", (module, require) => {
 var TaskConversation_exports = {};
 __export(TaskConversation_exports, {
+  Answered: () => Answered,
+  Item: () => Item,
+  Question: () => Question,
+  Stop: () => Stop,
+  StopState: () => StopState,
   TaskConversation: () => TaskConversation
 });
 module.exports = __toCommonJS(TaskConversation_exports);

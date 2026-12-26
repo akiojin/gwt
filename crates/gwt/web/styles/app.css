@@ -1794,6 +1794,14 @@ body {
   overflow: hidden;
 }
 
+/* The choice of how to stop it stands over the terminal, not in its place. */
+.issue-split-pair:has(> :is(.task-talk__stop, .task-talk__stopped)) {
+  grid-template-rows: auto auto auto minmax(10rem, 34vh);
+  height: auto;
+}
+/* What a task's Issue borrows from its conversation. */
+:where(.issue-bridge-root) :where(.task-talk__stop, .task-talk__question, .task-talk__fold) :where(p, h2) { margin: 0; }
+
 .issue-split-pair[data-size="expanded"] {
   height: clamp(320px, 62vh, 720px);
 }

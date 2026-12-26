@@ -8,6 +8,7 @@ import { createFinishedWork, finishedView, resultsView } from "./finished-work.j
 import { givenUp, startWaitLabel, startWaitsOf, stuckView, unheardView, waitsForAnswer } from "./monitor-issues.js";
 import { decisionWaitsView } from "./project-page-metadata.js";
 import { createStartNotes } from "./start-notes.js";
+import { createIssueTalk } from "./issue-talk.js";
 import { TASK_GROUPS, looseWork, otherNameNotes, runNote, selectionView, taskState, tasksView } from "./tasks-view.js";
 import { monitorDiagnostic } from "./agent-completion-notifications.js";
 // The Issues window: its cached entries, search and detail requests, the
@@ -840,6 +841,9 @@ export function createKnowledgeKanbanSurface({
   openTask = () => false,
   // The conversation of an agent that works on no issue.
   openLoneAgent = () => {},
+  // What the scheduler holds of a stop of this task, in words.
+  taskStop = () => null,
+  taskReplies,
   // The model that an agent's window was measured to run on.
   agentModel = () => null,
   openSpec = () => {},
@@ -2090,7 +2094,10 @@ export function createKnowledgeKanbanSurface({
       // reconnect restarts a degraded still-open window/query at 5 seconds.
       function handleKnowledgeTransportChange(online, recoverSnapshots = false) {
         const disconnected = knowledgeTransportOnline && !online;
-        if (disconnected) startNotes.disconnected();
+        if (disconnected) {
+          startNotes.disconnected();
+          issueTalk.disconnected();
+        }
         knowledgeTransportOnline = online;
         // The answer went to the lost connection. gwt finds a task it already
         // added by its words, so the same button is the way on.
@@ -2686,7 +2693,7 @@ export function createKnowledgeKanbanSurface({
           number: entry.number, windowId: target.id, title: entry.title || `Issue #${entry.number}`,
           expanded: state.expandedPairs.has(entry.number),
           badge: { ...primary, explained: { text: issueStateExplanation(primary, entry), key: `split-state-${entry.number}` } },
-          elapsed: issueAgentElapsedLabel(target),
+          elapsed: issueAgentElapsedLabel(target), stop: issueStopView(state, entry.number, "pair"),
           output: String(windowActivityDetail?.(target) || "").trim(),
           // The terminal hand-off (Windowize / Focus) belongs to the pair itself,
           // so it is shown among the actions.
@@ -2704,8 +2711,10 @@ export function createKnowledgeKanbanSurface({
           open: number => requestKnowledgeDetail(windowId, state.kind, number),
           run(number, action) {
             const entry = state.entries.find(item => item.number === number);
-            if (entry) runIssueRowAction(action, issuePairContext(windowId, state, entry));
+            if (entry) runIssueRowAction(action, { ...issuePairContext(windowId, state, entry), at: "pair" });
           },
+          stop: issueTalk.stop,
+          closeStop: () => askToStop(windowId, state, null),
           // The size stays with the window, so a data refresh keeps it.
           resize(number, expanded) {
             state.expandedPairs[expanded ? "add" : "delete"](number);
@@ -2763,6 +2772,23 @@ export function createKnowledgeKanbanSurface({
           renderKnowledgeDetailOnly(windowId, state);
         }
       } });
+
+      const issueTalk = createIssueTalk({ send, repliesModel: taskReplies, onChange(number) {
+        for (const [windowId, state] of knowledgeBridgeStateMap) {
+          if (state.drawing && (state.viewMode === "split" || state.selectedNumber === number)) renderKnowledgeBridge(windowId);
+        }
+      } });
+
+      // `at` is where the choice is open: on the Issue, or on its pair beside it.
+      const stopAsked = (state, number, at) => state.stopAsked?.number === number && state.stopAsked.at === at;
+      function askToStop(windowId, state, number, at) {
+        state.stopAsked = number === null ? null : { number, at };
+        renderKnowledgeBridge(windowId);
+      }
+      function issueStopView(state, number, at) {
+        const recorded = schedulerModel.read().status.task_stops?.some(stop => stop?.issue_number === number) ? taskStop(number) : null;
+        return { asking: stopAsked(state, number, at), state: issueTalk.stopOf(number, recorded) };
+      }
 
       function submitIssueEdit(windowId, state, number, field, change, stopWindows = []) {
         state.issueEdit = { number, field, change, stopWindows, error: "" };
@@ -3059,6 +3085,7 @@ export function createKnowledgeKanbanSurface({
         return { context, view: { ...shell, issue: {
           number,
           ...issueDetailHeaderView(context, detail, at),
+          stop: issueStopView(state, number, "issue"),
           place: open ? issuePlaceView(windowId, context) : null,
           startNote: detail.state?.toLowerCase() === "open" && ["queued", "backlog"].includes(issueListGroupForEntry(entry, windowId))
             ? { ...startNotes.view(number), draft: issueDraft(state, "start-note", number) } : null,
@@ -3087,6 +3114,8 @@ export function createKnowledgeKanbanSurface({
           openNotice: ({ key, message }) => showIssueNotice(key, message),
           renderFailed: message => issueRenderFailed(windowId, message),
           run: action => runIssueRowAction(action, drawing.context),
+          stop: options => issueTalk.stop(number(), options),
+          closeStop: () => askToStop(windowId, state(), null),
           openAgent(id) {
             const target = issueProjectWindows(windowId).find(item => item.id === id);
             if (target) runIssueRowAction("open-window", { ...drawing.context, target,
@@ -3311,8 +3340,8 @@ export function createKnowledgeKanbanSurface({
         }),
         // SPEC #3885 FR-015: the only place an agent can be stopped from.
         "stop-agent": Object.freeze({
-          label: "Stop agent",
-          aria: "Stop the agent for",
+          label: "Stop…",
+          aria: "Stop",
         }),
         // Issue #3628 (AC-3): release the failure hold without launching.
         "requeue-issue": Object.freeze({
@@ -3333,7 +3362,7 @@ export function createKnowledgeKanbanSurface({
       // even before the Work projection reports the agent's window id.
       const windowizedAgentWindowIds = new Set();
 
-      function runIssueRowAction(action, { windowId, state, entry, work, target, inlineWindow, surfaceWindow }) {
+      function runIssueRowAction(action, { windowId, state, entry, work, target, inlineWindow, surfaceWindow, at = "issue" }) {
         if (action === "focus-surface-window" && surfaceWindow) target = surfaceWindow;
         switch (action) {
           case "launch-now":
@@ -3406,9 +3435,7 @@ export function createKnowledgeKanbanSurface({
             }
             return;
           case "stop-agent":
-            if (target?.id) {
-              send({ kind: "stop_window", id: target.id });
-            }
+            askToStop(windowId, state, entry.number, at);
             return;
           // Issue #3628 (AC-3): identity-free by design — the rows this exists
           // for have no launch left to name. The driver refuses any row a live

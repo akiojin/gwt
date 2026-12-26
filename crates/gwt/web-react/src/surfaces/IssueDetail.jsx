@@ -5,6 +5,7 @@ import { explainedProps } from "../components/explained.js";
 import { MarkdownTree } from "../hosts/MarkdownTree.jsx";
 import { goToSection } from "../hosts/focus.js";
 import { useDraft } from "../hosts/useDraft.js";
+import { Stop, StopState } from "./TaskConversation.jsx";
 
 // The Issue of one task, in the place of the list: one issue, and what can be done with it. The
 // model decides what is shown (`view`); this draws it and names the choice.
@@ -35,6 +36,14 @@ function ActionBand({ view, onRun }) {
       : <IssueAction key={action.id} action={action} onRun={onRun} />)}
     <IssueMenu number={view.number} actions={view.band.overflow} onRun={onRun} />
   </div>;
+}
+
+// Stopping a task asks and answers as on its conversation (FR-073).
+export function StopTask({ stop, number, onStop, onClose }) {
+  return <>
+    {stop.asking && <Stop number={number} actions={{ stop: onStop }} onClose={onClose} />}
+    {stop.state && !stop.asking && <StopState stop={stop.state} actions={{ stop: onStop }} />}
+  </>;
 }
 
 function Facts({ facts }) {
@@ -410,6 +419,7 @@ function StartNote({ note, number, actions }) {
 function Issue({ view, actions }) {
   return <>
     <Header view={view} actions={actions} />
+    <StopTask stop={view.stop} number={view.number} onStop={actions.stop} onClose={actions.closeStop} />
     {view.place && <Place place={view.place} actions={actions} />}
     {view.startNote && <StartNote note={view.startNote} number={view.number} actions={actions} />}
     {view.failure && <section className="issue-detail-failure" aria-label={`Task #${view.number} failure`}><Facts facts={view.failure} /></section>}
