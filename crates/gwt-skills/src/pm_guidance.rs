@@ -1450,6 +1450,9 @@ body cannot hold `plan` / `tasks` sections.
   has an inbox row. Read fresh status, pass `expected_priority_order` and a
   reason, then read back the applied order. Priority grants no readiness or claim
   authority, and it queues nothing.
+- `queued_elsewhere` in `scheduler.status` names the Issues another machine has
+  in its queue or works on, with `machine` and `until`. Leave those to that
+  machine and queue something else.
 - While autonomous mode is ON, `scheduler.queue.push` with `force:true` is
   refused for you: taking over another owner's claim stays an owner GUI control.
   `scheduler.queue.remove` needs `expected_queue_order`, and `all_terminals`

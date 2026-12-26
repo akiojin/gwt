@@ -1365,13 +1365,21 @@ export function createKnowledgeKanbanSurface({
           humanAttention: { ...model.humanAttention, byIssue } }));
       }
 
+      const heldElsewhereText = other => other.working ? `${other.machine} is working on Issue #${other.issue_number}.`
+        : `Issue #${other.issue_number} is in the queue of ${other.machine}.`;
+
       function applySchedulerQueueResult(event) {
         const action = {push:"added to the queue", remove:"removed from the queue", move:"queue order updated"}[event.operation];
         if (!action) return;
         const issues = (event.issue_numbers || []).map(number => `Issue #${number}`).join(", ");
         for (const [windowId, state] of knowledgeBridgeStateMap) {
           if (state.kind !== "issue") continue;
-          state.queueFeedback = event.error ? `${issues}: ${event.error}` : `${issues}: ${action}.`;
+          // FR-256: another computer has these. Only a queue gives way, not work.
+          const held = event.held || [];
+          state.queueFeedback = held.length ? `Not added. ${held.map(heldElsewhereText).join(" ")}`
+            : event.error ? `${issues}: ${event.error}` : `${issues}: ${action}.`;
+          // The offer stands as long as its explanation does.
+          state.queueHeld = { feedback: state.queueFeedback, numbers: held.filter(other => !other.working).map(other => other.issue_number) };
           issueWindowViewModel.update(() => ({windowId}));
         }
       }
@@ -3498,6 +3506,8 @@ export function createKnowledgeKanbanSurface({
           finished: state.issueListFilter === "finished" ? finishedView(finishedWork.store.read(), { query: state.query }) : null, query: state.query, autonomy: projectAutonomy(),
           run: issueRunView(queue.length, tasks.filter(task => task.group === "active" && !task.idle).length),
           selection: selectionView({ tasks, picked: state.queueSelection, queue }), feedback: state.queueFeedback || "",
+          held: state.queueHeld?.numbers.length && state.queueHeld.feedback === state.queueFeedback
+            ? { kind: "issue_monitor_queue_push", issue_numbers: state.queueHeld.numbers, force: true } : null,
           failure: state.error ? "The tasks could not be read · Details" : "",
           progress: state.loading && state.loadSlow && knowledgeEntriesAreEmpty(state) ? knowledgeLoadingText(state) : "",
           themeNote: themes.truncated && !list.list && list.sections.length ? "This repository has more open issues than one read covers, so some themes may be missing." : "",

@@ -1587,6 +1587,28 @@ test("bulk moves and reorder wait for confirmation, rejected changes retain card
   await expect(page.locator(".issue-queue-feedback")).toContainText("queue is unavailable");
 });
 
+// issue-auto-improve-monitor FR-256.
+test("a task in the queue of another computer is added here only when asked again", async ({ page }) => {
+  await moveSelected(page,"Add to queue",1,2);
+  await page.evaluate(() => (window as any).__queueEvent({kind:"issue_monitor_queue_result",operation:"push",issue_numbers:[1,2],
+    error:"not added.",held:[{issue_number:1,machine:"studio-with-a-long-name.local",until:"2026-12-26T15:00:00Z",working:false},
+      {issue_number:2,machine:"laptop",until:"2026-12-26T10:00:00Z",working:true}]}));
+  await expect(page.locator(".issue-queue-feedback"))
+    .toHaveText("Not added. Issue #1 is in the queue of studio-with-a-long-name.local. laptop is working on Issue #2.");
+  const anyway = page.getByRole("button",{name:"Add here anyway",exact:true});
+  for (const [width,height] of [[1440,900],[390,844]] as const) {
+    await page.setViewportSize({width,height});
+    await expect(anyway).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+    const path = test.info().outputPath(`queue-held-elsewhere-${width}.png`);
+    await page.screenshot({path});
+    await test.info().attach(`queue-held-elsewhere-${width}`,{path,contentType:"image/png"});
+  }
+  await anyway.click();
+  await expect.poll(async()=>(await messages(page)).at(-1)).toEqual({kind:"issue_monitor_queue_push",issue_numbers:[1],force:true});
+  await expect(anyway).toHaveCount(0);
+});
+
 test("Issue #4499 hold labels preserve queue controls while source exclusions explain triage", async ({ page }) => {
   const reason = "untrusted feedback; PM triage required; use a separate curated execution owner";
   await page.evaluate(reason => (window as any).__queueSetEntries([

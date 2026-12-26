@@ -224,6 +224,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `SetAgentExecutionEnvironments` | 後回し | — | エージェント設定から実行環境の優先度を保存する。空のリストはプロジェクト順を使う（Issue #7846）。 |
 | `SetSchedulerMaxActiveAgents` | 対応 | `scheduler.config.set` | Issues の同時稼働エージェント上限を変更する。 |
 | `GetRepositoryLabels` | 対応 | `repository.labels` | Issues の設定候補としてリポジトリのラベルを取得する。 |
+| `SetSchedulerDeliveryLimits` | 人だけ | — | PR の取り込みを待つ時間と、自動で直す回数の上限を保存する。増やすと担当がその分だけ長く働くので、人の画面操作に限る。今の値は `scheduler.status` で読める。 |
 | `ReorderSchedulerIssues` | 対応 | `scheduler.priority.set` | Issues の優先順を一括で更新する。 |
 | `SchedulerQueuePush` | 対応 | `scheduler.queue.push` | 明示した Issue をキューに登録する。 |
 | `SchedulerQueueRemove` | 対応 | `scheduler.queue.remove` | 指定 Issue をキューから除外する。 |

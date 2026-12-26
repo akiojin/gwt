@@ -3,11 +3,12 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use gwt_github::client::{OwnerMutationError, OwnerMutationResult};
 use gwt_github::issue_auto_claim::{
     acquire_claim, acquire_claim_mutation, claim_is_active, claimed_work, decline_hand_over,
-    hand_over_offer, observe_claim_acquisition, offer_hand_over, parse_claim_comment,
-    release_claim, release_claim_mutation, render_claim_comment, renew_claim_mutation,
-    renew_claim_with_work_mutation, select_winning_claim, withdraw_hand_over, ClaimAcquireOutcome,
-    ClaimComment, ClaimReleaseOutcome, ClaimRenewOutcome, ClaimStatus, ClaimWork, HandOverOutcome,
-    NewHandOver,
+    hand_over_offer, held_by_others, keep_queue_place, leave_queue_place,
+    observe_claim_acquisition, offer_hand_over, parse_claim_comment, release_claim,
+    release_claim_mutation, render_claim_comment, renew_claim_mutation,
+    renew_claim_with_work_mutation, select_winning_claim, take_queue_places, withdraw_hand_over,
+    ClaimAcquireOutcome, ClaimComment, ClaimReleaseOutcome, ClaimRenewOutcome, ClaimStatus,
+    ClaimWork, HandOverOutcome, NewHandOver, QueuePlaceOutcome, QUEUED_LABEL,
 };
 use gwt_github::{
     ApiError, CommentId, CommentSnapshot, FakeIssueClient, FetchResult, IssueClient, IssueNumber,
@@ -1927,4 +1928,179 @@ fn work_that_runs_or_is_offered_already_is_not_offered() {
     }
     assert!(free.comments(IssueNumber(42)).is_empty());
     assert_eq!(offer(&free, "sota-gwt[bot]"), HandOverOutcome::Done);
+}
+
+const AT: &str = "2026-12-26T09:00:00Z";
+const LATER: &str = "2026-12-26T13:00:00Z";
+const KEPT_UNTIL: &str = "2026-12-26T15:00:00Z";
+const KEPT_LONGER: &str = "2026-12-26T19:00:00Z";
+const DESK: &str = "desk:akio:10";
+const LAPTOP: &str = "laptop:akio:20";
+
+fn keep(client: &FakeIssueClient, owner: &str, now: &str, until: &str) -> QueuePlaceOutcome {
+    keep_queue_place(
+        client,
+        IssueNumber(42),
+        owner,
+        &format!("{owner}-{now}"),
+        now,
+        until,
+    )
+    .unwrap()
+}
+
+fn labels(client: &FakeIssueClient) -> Vec<String> {
+    match client.fetch(IssueNumber(42), None).unwrap() {
+        FetchResult::Updated(snapshot) => snapshot
+            .labels
+            .into_iter()
+            .filter(|label| label == QUEUED_LABEL)
+            .collect(),
+        FetchResult::NotModified => unreachable!("read without a condition"),
+    }
+}
+
+fn holder(client: &FakeIssueClient, owner: &str, now: &str) -> Option<String> {
+    held_by_others(client, &client.comments(IssueNumber(42)), owner, now).map(|claim| claim.owner)
+}
+
+fn start_at(client: &FakeIssueClient, owner: &str, now: &str) -> ClaimAcquireOutcome {
+    let claim = ClaimComment {
+        comment_id: None,
+        claim_id: format!("start-{owner}"),
+        owner: owner.to_string(),
+        issue_number: 42,
+        status: ClaimStatus::Active,
+        heartbeat_at: now.to_string(),
+        expires_at: KEPT_LONGER.to_string(),
+        launched_work_id: None,
+    };
+    acquire_claim(client, IssueNumber(42), claim, now).unwrap()
+}
+
+#[test]
+fn a_place_in_a_queue_is_seen_by_the_other_machine_and_renewed_in_one_comment() {
+    let client = FakeIssueClient::new();
+    client.seed(snapshot(Vec::new()));
+
+    assert!(matches!(
+        keep(&client, DESK, AT, KEPT_UNTIL),
+        QueuePlaceOutcome::Kept(_)
+    ));
+    assert_eq!(labels(&client), [QUEUED_LABEL]);
+    assert_eq!(holder(&client, LAPTOP, AT).as_deref(), Some(DESK));
+    // Another gwt process of this machine is not another machine.
+    assert_eq!(holder(&client, "desk:akio:99", AT), None);
+
+    let QueuePlaceOutcome::Kept(renewed) = keep(&client, "desk:akio:99", LATER, KEPT_LONGER) else {
+        panic!("the place is still ours");
+    };
+    assert_eq!(client.comments(IssueNumber(42)).len(), 1);
+    assert_eq!(renewed.expires_at, KEPT_LONGER);
+
+    let QueuePlaceOutcome::HeldByOther(other) = keep(&client, LAPTOP, LATER, KEPT_LONGER) else {
+        panic!("the other machine must not queue it too");
+    };
+    assert_eq!(other.owner, "desk:akio:99");
+    assert_eq!(client.comments(IssueNumber(42)).len(), 1);
+    // A machine that never comes back lets go of it.
+    assert_eq!(holder(&client, LAPTOP, KEPT_LONGER), None);
+}
+
+#[test]
+fn of_two_machines_that_queue_at_once_the_later_one_gives_way() {
+    let place = |owner: &str| ClaimComment {
+        comment_id: None,
+        claim_id: format!("gwt-queue:42:{owner}"),
+        owner: owner.to_string(),
+        issue_number: 42,
+        status: ClaimStatus::Queued,
+        heartbeat_at: AT.to_string(),
+        expires_at: KEPT_UNTIL.to_string(),
+        launched_work_id: None,
+    };
+    let seed = || {
+        let client = FakeIssueClient::new();
+        client.seed(snapshot(Vec::new()));
+        for owner in [DESK, LAPTOP] {
+            client
+                .create_comment(IssueNumber(42), &render_claim_comment(&place(owner)))
+                .unwrap();
+        }
+        client
+    };
+
+    let client = seed();
+    assert!(matches!(
+        start_at(&client, LAPTOP, AT),
+        ClaimAcquireOutcome::Blocked(_)
+    ));
+    assert!(matches!(
+        start_at(&client, DESK, AT),
+        ClaimAcquireOutcome::Acquired(_)
+    ));
+
+    let client = seed();
+    assert!(matches!(
+        keep(&client, DESK, AT, KEPT_UNTIL),
+        QueuePlaceOutcome::Kept(_)
+    ));
+    assert!(matches!(
+        keep(&client, LAPTOP, AT, KEPT_UNTIL),
+        QueuePlaceOutcome::HeldByOther(_)
+    ));
+    assert_eq!(holder(&client, DESK, AT), None);
+}
+
+#[test]
+fn leaving_the_queue_frees_the_issue_and_a_person_can_take_it_from_another_machine() {
+    let client = FakeIssueClient::new();
+    client.seed(snapshot(Vec::new()));
+    keep(&client, DESK, AT, KEPT_UNTIL);
+    leave_queue_place(&client, IssueNumber(42), DESK, AT).unwrap();
+    assert_eq!(holder(&client, LAPTOP, AT), None);
+    assert!(labels(&client).is_empty());
+
+    keep(&client, DESK, AT, KEPT_UNTIL);
+    take_queue_places(&client, IssueNumber(42), LAPTOP, AT).unwrap();
+    assert!(matches!(
+        keep(&client, LAPTOP, AT, KEPT_UNTIL),
+        QueuePlaceOutcome::Kept(_)
+    ));
+    // The first machine learns it at its next renewal and stands back.
+    assert!(matches!(
+        keep(&client, DESK, LATER, KEPT_LONGER),
+        QueuePlaceOutcome::HeldByOther(_)
+    ));
+    leave_queue_place(&client, IssueNumber(42), DESK, LATER).unwrap();
+    assert_eq!(labels(&client), [QUEUED_LABEL]);
+    assert_eq!(holder(&client, DESK, LATER).as_deref(), Some(LAPTOP));
+}
+
+#[test]
+fn running_work_is_not_taken_and_an_offered_issue_leaves_the_queue() {
+    let client = FakeIssueClient::new();
+    client.seed(snapshot(Vec::new()));
+    start_at(&client, DESK, AT);
+    take_queue_places(&client, IssueNumber(42), LAPTOP, AT).unwrap();
+    assert_eq!(holder(&client, LAPTOP, AT).as_deref(), Some(DESK));
+
+    let client = FakeIssueClient::new();
+    client.seed(snapshot(Vec::new()));
+    keep(&client, DESK, AT, KEPT_UNTIL);
+    let offer = NewHandOver {
+        id: "one",
+        owner: DESK,
+        to: "yuki",
+        branch: None,
+        expires_at: KEPT_UNTIL,
+    };
+    assert_eq!(
+        offer_hand_over(&client, IssueNumber(42), &offer, AT).unwrap(),
+        HandOverOutcome::Done
+    );
+    assert_eq!(
+        keep(&client, DESK, AT, KEPT_UNTIL),
+        QueuePlaceOutcome::NotNeeded
+    );
 }

@@ -16065,6 +16065,34 @@ const Place = ({ project, actions }) => /* @__PURE__ */ (0, import_jsx_runtime.j
     ] })
   ] }), children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsCopy, { text: project.root, onCopy: actions.copyText, "aria-label": "Copy the folder of this project" }) }) })
 ] });
+function DeliveryLimits({ limits, actions }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Wait for a merge", help: `If a pull request has not merged after this long, gwt stops waiting and sends the task back to be corrected. gwt starts with ${(0, import_settings_texts.mergeWaitText)(limits.defaults.merge_wait_minutes)}.`, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+      import_SettingsControls.SettingsSelect,
+      {
+        "data-project-limit": "merge-wait",
+        "aria-label": "Wait for a merge",
+        value: limits.merge_wait_minutes,
+        choices: (0, import_settings_texts.mergeWaitChoices)(limits.merge_wait_minutes),
+        onChoose: (minutes) => actions.setDeliveryLimits({ merge_wait_minutes: Number(minutes) })
+      }
+    ) }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Corrections of one pull request", help: `An agent corrects a pull request by itself up to this many times. After that the Project Manager decides. With 0 it never does. gwt starts with ${limits.defaults.fix_rounds}. More corrections use more of your plan.`, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+      import_SettingsControls.SettingsNumber,
+      {
+        "data-project-limit": "fix-rounds",
+        "aria-label": "Corrections of one pull request",
+        min: "0",
+        max: "20",
+        value: limits.fix_rounds,
+        onCommit: (text) => {
+          const count = Number(text);
+          if (text.trim() && Number.isSafeInteger(count) && count >= 0) actions.setDeliveryLimits({ fix_rounds: count });
+        }
+      }
+    ) })
+  ] });
+}
 function HowWorkRuns({ project, state, pmPaused, reportsNote, actions, mounts }) {
   const { status } = state;
   const autonomy = (0, import_react.useMemo)(() => ({ status, pmPaused }), [status, pmPaused]);
@@ -16088,6 +16116,7 @@ function HowWorkRuns({ project, state, pmPaused, reportsNote, actions, mounts })
         }
       ) }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "At the same time", help: (0, import_settings_texts.projectCapacityNote)(status), "data-project-capacity": "", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsButton, { "data-action": "open-work-settings", onClick: actions.openWork, children: "Change the limit" }) }),
+      status?.delivery_limits ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(DeliveryLimits, { limits: status.delivery_limits, actions }) : null,
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Folders of finished tasks", help: "Whether gwt cleans them up for this project. Until you choose, it does what gwt settings say.", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsButton, { "data-action": "open-branches", onClick: actions.openBranches, children: "Choose in Branches" }) })
     ] })
   ] });
@@ -17331,6 +17360,8 @@ const COPY = {
   selected: (count) => `${count} selected`,
   waiting: (rest) => `${rest} more waiting`,
   fewer: "Show fewer",
+  queueAnyway: "Add here anyway",
+  queueAnywayHelp: "and take the place in the queue from the other computer.",
   more: (rest) => `Show more (${rest} left)`
 };
 const Chevron = ({ open }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("svg", { className: "task-chevron", viewBox: "0 0 16 16", "aria-hidden": "true", focusable: "false", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: open ? "M4 6l4 4 4-4" : "M6 4l4 4-4 4" }) });
@@ -17639,6 +17670,11 @@ function List({ view, selected, actions }) {
       ] })
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "issue-queue-feedback", role: "status", children: view.feedback }),
+    view.held ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "task-note", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "task-link", "data-action": "queue-anyway", onClick: () => act.change(view.held), children: COPY.queueAnyway }),
+      " ",
+      COPY.queueAnywayHelp
+    ] }) : null,
     view.selection ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(SelectionBar, { selection: view.selection, actions: act }) : null,
     view.failure ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "task-link", "data-action": "load-failure", "data-tone": "blocked", "aria-haspopup": "dialog", onClick: actions.openFailure, children: view.failure }) : null,
     view.progress ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-note", role: "status", children: view.progress }) : null,
@@ -18635,6 +18671,8 @@ var settings_texts_exports = {};
 __export(settings_texts_exports, {
   assignedText: () => assignedText,
   lastUpdateText: () => lastUpdateText,
+  mergeWaitChoices: () => mergeWaitChoices,
+  mergeWaitText: () => mergeWaitText,
   projectCapacityNote: () => projectCapacityNote,
   retentionChoices: () => retentionChoices,
   setupCheckText: () => setupCheckText,
@@ -18738,6 +18776,12 @@ function lastUpdateText(result) {
   if (result.outcome !== "failure") return `Last update: Succeeded · ${versions} · observed v${result.observed_version} · ${result.recorded_at}`;
   return `Last update: Failed · ${versions} · expected v${result.to_version}, observed v${result.observed_version} · ${result.recorded_at}` + (result.message ? ` · ${result.message}` : "");
 }
+const MERGE_WAITS = [30, 60, 180, 360, 720, 1440, 4320, 10080];
+function mergeWaitText(minutes) {
+  const [count, unit] = minutes % 1440 === 0 ? [minutes / 1440, "day"] : minutes % 60 === 0 ? [minutes / 60, "hour"] : [minutes, "minute"];
+  return `${count} ${unit}${count === 1 ? "" : "s"}`;
+}
+const mergeWaitChoices = (minutes) => [.../* @__PURE__ */ new Set([...MERGE_WAITS, minutes])].sort((a, b) => a - b).map((choice) => [choice, mergeWaitText(choice)]);
 });
 
 define("src/surfaces/time-labels.js", (module, require) => {

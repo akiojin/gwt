@@ -933,6 +933,9 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
                     max_active_agents.map_or_else(|| "auto".to_string(), |value| value.to_string()),
                 )
         }
+        FrontendEvent::SetSchedulerDeliveryLimits { .. } => {
+            FrontendUserActionLog::new("set_issue_monitor_delivery_limits", "issue_monitor")
+        }
         FrontendEvent::GetRepositoryLabels { refresh } => {
             FrontendUserActionLog::new("get_repository_labels", "issue_monitor").mode(if *refresh {
                 "refresh"
@@ -944,7 +947,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
             FrontendUserActionLog::new("reorder_issue_monitor_issues", "issue_monitor")
                 .target(issue_numbers.len().to_string())
         }
-        FrontendEvent::SchedulerQueuePush { issue_numbers } => {
+        FrontendEvent::SchedulerQueuePush { issue_numbers, .. } => {
             FrontendUserActionLog::new("issue_monitor_queue_push", "issue_monitor")
                 .target(issue_numbers.len().to_string())
         }
