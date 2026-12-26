@@ -914,9 +914,9 @@ test("the shortcut list names every shortcut of a project's page", () => {
   const rows = Object.fromEntries([...overlay.querySelectorAll(".op-hotkey-card__row")]
     .map(row => [row.querySelector("span").textContent, [...row.querySelectorAll("kbd")].slice(1).map(key => key.textContent).join(" ")]));
   assert.deepEqual(Object.keys(rows), ["Home", "Needs you", "Tasks", "Terminals side by side", "Search", "Settings", "Logs",
-    "Hide or show the navigation", "Open Home and talk to the PM", "Open a project", "Next running agent", "Previous running agent", "This list"]);
+    "Hide or show the navigation", "Open Home and talk to the PM", "Open a project", "Next running agent", "Previous running agent", "This list", "Send", "New line"]);
   assert.deepEqual([rows.Home, rows.Search, rows.Logs], ["1", "K", "L"]);
-  assert.deepEqual([...overlay.querySelectorAll(".op-hotkey-card__group-title")].map(title => title.textContent), ["Screens", "Actions"]);
+  assert.deepEqual([...overlay.querySelectorAll(".op-hotkey-card__group-title")].map(title => title.textContent), ["Screens", "Actions", "Writing a message"]);
   // #7879: ⌘P opened the retired command palette.
   assert.ok(!Object.values(rows).includes("P"));
 });

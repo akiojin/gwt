@@ -2122,10 +2122,14 @@ function ensureIslandStyle(root, styleText, styleMarker) {
 define("src/hosts/keys.js", (module, require) => {
 var keys_exports = {};
 __export(keys_exports, {
-  sendsOnEnter: () => sendsOnEnter
+  isComposing: () => isComposing,
+  sendsOnEnter: () => sendsOnEnter,
+  typesByTouch: () => typesByTouch
 });
 module.exports = __toCommonJS(keys_exports);
-const sendsOnEnter = (event) => event.key === "Enter" && !event.shiftKey && !event.nativeEvent?.isComposing && event.keyCode !== 229;
+const isComposing = (event) => Boolean(event.nativeEvent?.isComposing) || event.keyCode === 229;
+const typesByTouch = (document) => Boolean(document?.defaultView?.matchMedia?.("(hover: none) and (pointer: coarse)")?.matches);
+const sendsOnEnter = (event) => event.key === "Enter" && !event.shiftKey && !isComposing(event) && (event.metaKey || event.ctrlKey || !typesByTouch(event.currentTarget?.ownerDocument));
 });
 
 define("src/hosts/live-view.js", (module, require) => {
@@ -3095,6 +3099,7 @@ __export(islands_exports, {
   setScrollTop: () => import_scroll.setScrollTop,
   setUpdateDetailVisibility: () => import_update.setUpdateDetailVisibility,
   showLiveView: () => import_live_view.showLiveView,
+  typesByTouch: () => import_keys.typesByTouch,
   writeTerminal: () => import_terminal.writeTerminal
 });
 module.exports = __toCommonJS(islands_exports);
@@ -3123,6 +3128,7 @@ var import_TerminalParts = require("src/surfaces/TerminalParts.jsx");
 var import_controlExplanations = require("src/hosts/controlExplanations.js");
 var import_createFocusTrap = require("src/hosts/createFocusTrap.js");
 var import_renderUiContent = require("src/hosts/renderUiContent.js");
+var import_keys = require("src/hosts/keys.js");
 var import_focus = require("src/hosts/focus.js");
 var import_scroll = require("src/hosts/scroll.js");
 var import_file_input = require("src/hosts/file-input.js");
@@ -10702,6 +10708,7 @@ var import_react = require("react");
 var import_DecisionOptions = require("src/components/DecisionOptions.jsx");
 var import_TaskMark = require("src/components/TaskMark.jsx");
 var import_focus = require("src/hosts/focus.js");
+var import_keys = require("src/hosts/keys.js");
 var import_scroll = require("src/hosts/scroll.js");
 var import_time_labels = require("src/surfaces/time-labels.js");
 const COPY = {
@@ -10792,9 +10799,8 @@ function Answer({ card, busy, onAsk, actions }) {
           readOnly: busy,
           onInput: (event) => setText(event.currentTarget.value),
           onKeyDown: (event) => {
-            if (event.nativeEvent?.isComposing || event.keyCode === 229) return;
-            if (event.key === "Escape") close();
-            else if (event.key === "Enter" && !event.shiftKey) send(event);
+            if (event.key === "Escape" && !(0, import_keys.isComposing)(event)) close();
+            else if ((0, import_keys.sendsOnEnter)(event)) send(event);
           }
         }
       ),
@@ -19422,5 +19428,6 @@ export const {
   setScrollTop,
   setUpdateDetailVisibility,
   showLiveView,
+  typesByTouch,
   writeTerminal,
 } = load("src/islands/index.js");

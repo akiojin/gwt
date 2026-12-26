@@ -789,3 +789,25 @@ test("a file dropped anywhere on the conversation is attached, and beside it the
   assert.equal(beside.defaultPrevented, true, "the page stays gwt");
   assert.doesNotMatch(home().textContent, /other\.txt/);
 });
+
+// pm-conversation-home FR-055 (AC-055).
+test("where a person types by touch, Enter is a new line and the button sends", async () => {
+  const { home, load, sends } = fixture();
+  load([alpha], [project(alpha, [])]);
+  const draft = () => home().querySelector(".gwt-home__draft");
+  const enter = extra => {
+    let stopped = false;
+    handlers(draft()).onKeyDown({ key: "Enter", currentTarget: draft(), preventDefault() { stopped = true; }, ...extra });
+    return stopped;
+  };
+  handlers(draft()).onChange({ target: { value: "Look at the footer" } });
+  await settle();
+  window.matchMedia = query => ({ matches: query === "(hover: none) and (pointer: coarse)" });
+  assert.equal(enter(), false, "the box starts a new line");
+  assert.equal(sends().length, 0);
+  assert.equal(enter({ metaKey: true }), true, "a keyboard at hand still sends");
+  assert.equal(sends().length, 1);
+  window.matchMedia = () => ({ matches: false });
+  assert.equal(enter({ shiftKey: true }), false);
+  assert.equal(enter({ keyCode: 229 }), false, "the end of a conversion is no Enter");
+});
