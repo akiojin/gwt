@@ -12,7 +12,7 @@ function phone() {
     queueMicrotask(() => request.onsuccess?.());
     return request;
   };
-  const stored = new Map([["current", { title: "Shop", expiresAt: Date.now(), mailbox: {} }]]);
+  const stored = new Map([["current", { title: "Shop", hostName: "Shop", expiresAt: Date.now(), mailbox: {} }]]);
   const objectStore = () => ({ get: name => ({ result: stored.get(name) }), delete: name => ({ result: stored.delete(name) }) });
   const transaction = () => {
     const made = { objectStore };
@@ -24,6 +24,8 @@ function phone() {
   Object.assign(globalThis, {
     document,
     window,
+    visualViewport: null,
+    scrollTo() {},
     matchMedia: () => ({ matches: false, addEventListener() {} }),
     indexedDB: { open: () => later({ transaction, close() {} }) },
   });

@@ -1,6 +1,6 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -9,9 +9,11 @@ import { build } from "../build.mjs";
 
 // The terminal's own library comes with the built page. This one only keeps
 // what is written into it.
-const target = await mkdtemp(path.join(tmpdir(), "gwt-mobile-terminal-"));
-after(() => rm(target, { recursive: true }));
-await build(target);
+const built = await mkdtemp(path.join(tmpdir(), "gwt-mobile-terminal-"));
+after(() => rm(built, { recursive: true }));
+await build(built);
+// The folder is named by its content.
+const target = path.join(built, (await readdir(built)).find(name => /^[0-9a-f]{12}$/.test(name)));
 await writeFile(path.join(target, "package.json"), '{"type":"module"}');
 await writeFile(
   path.join(target, "vendor/xterm.mjs"),
@@ -33,7 +35,7 @@ const output = (id, text) => ({ kind: "terminal_output", id, data_base64: base64
 const project = (...ids) => ({
   kind: "workspace_state",
   workspace: {
-    tabs: [{ title: "Shop", workspace: { windows: ids.map((id, z_index) => ({ id, title: `Window ${id}`, z_index })) } }],
+    tabs: [{ title: "Shop", workspace: { windows: ids.map((id, z_index) => ({ id, title: `Window ${id}`, preset: "agent", z_index })) } }],
   },
 });
 

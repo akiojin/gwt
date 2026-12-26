@@ -1665,6 +1665,8 @@ body {
 }
 
 .knowledge-row-menu > summary {
+  display: grid;
+  place-items: center;
   list-style: none;
   min-width: 28px;
   min-height: 28px;
@@ -2511,7 +2513,8 @@ body {
   box-shadow: 0 1px 0 var(--color-border);
 }
 
-:is(.settings-row-control, .gwt-ghapp__actions, .gwt-account__tools > li) > a.wizard-button {
+/* A link in the shape of a button. */
+a.wizard-button:not([hidden]) {
   display: inline-flex;
   align-items: center;
   text-decoration: none;
@@ -2908,7 +2911,8 @@ body {
 .settings-save-status {
   position: sticky;
   bottom: 0;
-  max-width: 880px;
+  box-sizing: border-box;
+  max-width: 840px;
   margin-top: var(--space-3);
 }
 
@@ -6132,6 +6136,8 @@ body.route-body {
 }
 
 .gwt-hub__screens a.text-button {
+  display: inline-flex;
+  align-items: center;
   text-decoration: none;
 }
 
@@ -6463,6 +6469,7 @@ button.project-specs__dependency:hover { border-color: var(--color-accent); colo
 /* FR-051 / FR-052: the title, the comments and closing one Issue. */
 .issue-detail-title-row { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-2); }
 .issue-detail-title-row > h3 { min-width: 0; }
+.issue-detail-title-row > button { flex: none; }
 .issue-title-form { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .issue-title-form > input { flex: 1 1 16rem; }
 .issue-title-form > input,
@@ -6704,6 +6711,8 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 .gwt-scripts li > span { display: grid; gap: var(--space-1); min-width: 0; font-size: var(--type-base); }
 .gwt-scripts code { overflow-wrap: anywhere; color: var(--color-text-muted); font-size: var(--type-xs); }
 .gwt-scripts__add { display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-3); border-top: 1px solid var(--color-border); }
+:root[data-theme] .gwt-scripts__add > .settings-field { grid-template-columns: auto minmax(0, 1fr); }
+:root[data-theme] .gwt-scripts__add > .settings-field > :last-child { grid-column: 2; }
 .gwt-scripts__add > label:nth-of-type(2) { flex: 1 1 220px; }
 .gwt-scripts__add > p { flex-basis: 100%; margin: 0; }
 .gwt-memory { margin-top: var(--space-6); scroll-margin-top: var(--space-4); }
@@ -8206,7 +8215,8 @@ button.gwt-home__quote:hover { color: var(--color-text); }
 
 /* Narrow screens: the balloons get the room. */
 @media (max-width: 600px) {
-  .gwt-home__timeline { padding: var(--space-2) 0 var(--space-5); }
+  /* The bar that scrolls lies beside the words, not on them. */
+  .gwt-home__timeline { padding: var(--space-2) var(--space-2) var(--space-5) 0; }
   .gwt-home__composer { padding: var(--space-2) 0 10px; }
 }
 
@@ -8331,7 +8341,7 @@ button.gwt-home__quote:hover { color: var(--color-text); }
 .gwt-updates a { color: var(--color-link); }
 .gwt-updates__page { box-sizing: border-box; display: flex; flex-direction: column; gap: var(--space-6); width: 100%; max-width: 920px; padding: var(--space-6) var(--space-10) var(--space-16); }
 .gwt-updates__meta { color: var(--color-text-faint); font-size: var(--type-xs); }
-.gwt-updates__card { border: 1px solid var(--color-border); border-radius: var(--radius-lg); }
+.gwt-updates__card { background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-lg); }
 .gwt-updates__summary { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3) var(--space-4); padding: 14px; }
 .gwt-updates__logo { display: grid; flex: none; place-items: center; width: 36px; height: 36px; border-radius: var(--radius-md); background: var(--color-text-strong); color: var(--color-surface); font-size: var(--type-md); font-weight: 600; }
 .gwt-updates__facts { flex: 1 1 240px; min-width: 0; }
@@ -8520,7 +8530,7 @@ body:has(.split-pane__body .gwt-updates) :is(.update-cta-shell, .update-check-de
 .repo-screen__error { color: var(--color-state-blocked); overflow-wrap: anywhere; }
 .repo-screen__empty { padding: var(--space-4); border: 1px dashed var(--color-border-strong); border-radius: var(--radius-lg); color: var(--color-text-muted); }
 .repo-screen__sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-.repo-screen__table { border: 1px solid var(--color-border); border-radius: var(--radius-lg); overflow: hidden; }
+.repo-screen__table { background: var(--color-surface); border: 1px solid var(--color-border); border-radius: var(--radius-lg); overflow: hidden; }
 .repo-screen__head, .repo-screen__row { display: grid; align-items: center; gap: var(--space-1) var(--space-3); padding: 10px 14px; }
 .repo-screen__head { padding-block: var(--space-2); border-bottom: 1px solid var(--color-border); color: var(--color-text-faint); background: var(--color-surface-elevated); font-size: var(--type-xs); }
 .repo-screen__row { position: relative; min-height: 32px; }

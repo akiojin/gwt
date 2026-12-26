@@ -177,7 +177,7 @@ export function ProjectAutonomy({ autonomy, projectTitle = "", onSetRunning, swi
               {projectTitle ? <p className="project-stop-subject">{projectTitle}</p> : null}
               <p id={bodyId}>{notice ? COPY.noticeBody : force ? `Stop ${work(force)} immediately? Unfinished work may be lost. Other agents will continue finishing their work.` : COPY.dialogBody}</p>
               {notice || force || !(autonomy.active_agents > 0) ? null : (
-                <div className="account-choice__modes" role="radiogroup" aria-label={COPY.ways.label}>
+                <div className="account-choice account-choice__modes" role="radiogroup" aria-label={COPY.ways.label}>
                   {["finish", "now"].map(id => (
                     <label key={id} className="account-choice__mode">
                       <input type="radio" name={`${titleId}-way`} data-project-stop-way={id} value={id} checked={way === id} onChange={() => setWay(id)} />

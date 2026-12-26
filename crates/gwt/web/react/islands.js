@@ -11919,6 +11919,26 @@ function Phones({ devices, link, actions }) {
     link.revocations_left > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: "A phone’s access has ended here. gwt is still withdrawing its key at GitHub and tries again by itself, also each time you open this." })
   ] });
 }
+function FixedPort({ link: { udp_port: port, udp_port_problem: problem }, actions }) {
+  if (!port) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Fixed port", help: "Off. Only needed when mobile data cannot reach this computer. gwt then always uses one port, which you let through your router yourself.", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Press, { onClick: () => actions.fixedPort(true), children: "Use a fixed port" }) });
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+      Guarded,
+      {
+        title: `Fixed port: UDP ${port}`,
+        help: `In your router, forward UDP port ${port} to this computer, IPv4 only. The port is open only while a phone connects or is connected, and only your phones get an answer.`,
+        question: "Stop using this port? Remove it from your router too.",
+        label: "Stop using it",
+        keep: "Keep",
+        onConfirm: () => actions.fixedPort(false)
+      }
+    ),
+    problem && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "phone-problem", role: "status", children: [
+      problem,
+      " The last phone connected without it. Stop using it and turn it on again to get another number."
+    ] })
+  ] });
+}
 function Connections({ view, qr, now, actions }) {
   const { link, pairing } = view;
   const idle = pairing.stage === "none" || pairing.stage === "paired";
@@ -11935,6 +11955,7 @@ function Connections({ view, qr, now, actions }) {
       link.last_failure,
       "."
     ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(FixedPort, { link, actions }),
     link.repository && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "GitHub repository", help: `${link.repository}, private. Your phone and this computer use it to find each other.`, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Outside, { href: `https://github.com/${link.repository}`, children: "Open on GitHub" }) }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
       Guarded,
@@ -12892,7 +12913,7 @@ function ProjectAutonomy({ autonomy, projectTitle = "", onSetRunning, switchLabe
             /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "modal-body", children: [
               projectTitle ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "project-stop-subject", children: projectTitle }) : null,
               /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { id: bodyId, children: notice ? COPY.noticeBody : force ? `Stop ${work(force)} immediately? Unfinished work may be lost. Other agents will continue finishing their work.` : COPY.dialogBody }),
-              notice || force || !(autonomy.active_agents > 0) ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "account-choice__modes", role: "radiogroup", "aria-label": COPY.ways.label, children: ["finish", "now"].map((id) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: "account-choice__mode", children: [
+              notice || force || !(autonomy.active_agents > 0) ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "account-choice account-choice__modes", role: "radiogroup", "aria-label": COPY.ways.label, children: ["finish", "now"].map((id) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: "account-choice__mode", children: [
                 /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { type: "radio", name: `${titleId}-way`, "data-project-stop-way": id, value: id, checked: way === id, onChange: () => setWay(id) }),
                 /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
                   /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: COPY.ways[id][0] }),

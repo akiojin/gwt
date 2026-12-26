@@ -78,6 +78,10 @@ pub enum PanelAction {
     Revoke {
         device_id: Uuid,
     },
+    /// Use one UDP port, for a router that the person lets it through.
+    FixedPort {
+        on: bool,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -152,6 +156,11 @@ impl MobileHost {
             PanelAction::Refuse { request_id } => {
                 self.refuse_phone(&request_id).map_err(words)?;
             }
+            PanelAction::FixedPort { on } => self
+                .link()
+                .ok_or("Turn on phone connections first.")?
+                .use_fixed_port(on)
+                .map_err(words)?,
             PanelAction::Revoke { device_id } => match self.while_off(context) {
                 Some(link) => link
                     .revoke_while_off(&device_id.to_string())

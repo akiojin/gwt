@@ -1313,7 +1313,7 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 }
 
 /* A day of finished tasks has nothing to fold. */
-.task-section__head > h2 { flex: 1 1 auto; min-height: 38px; padding: 0 var(--space-3); font-family: inherit; font-size: var(--type-sm); font-weight: 600; line-height: 38px; }
+.task-section__head > h2 { flex: 1 1 auto; padding: calc((38px - 1.5em) / 2) var(--space-3); font-family: inherit; font-size: var(--type-sm); font-weight: 600; line-height: 1.5; }
 .task-section__fold h2 { min-width: 0; font-family: inherit; font-size: var(--type-sm); font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; }
 .tasks-screen :is(.task-section__fold, .knowledge-row-select, .task-more):focus-visible { outline-offset: -2px; }
 
@@ -2632,7 +2632,11 @@ button.op-status-strip__cell {
 
 /* A phone shows its address itself (mock v4). Whether tasks start and the
    connection are told here only when something is wrong. */
-/* Beside the side list there is no room for an address: only its button would stay, on the words next to it. */
+/* Without room for an address only its button would stay, on the words next to
+   it: beside the side list, and where the letters are large. */
+@container status-strip (max-width: 24rem) {
+  .foot-url { display: none; }
+}
 @media (max-width: 960px) {
   .foot-url { display: none; }
 }
@@ -4452,6 +4456,13 @@ button.workspace-board-ref:focus-visible {
 }
 :root[data-theme] .wizard-button.primary:hover {
   background: var(--color-button-bg-hover);
+}
+/* What cannot be pressed does not look like the thing to press. */
+:root[data-theme] .wizard-button:is(.primary, .destructive):disabled {
+  border-color: var(--color-border);
+  background: var(--color-surface-elevated);
+  color: var(--color-text-disabled);
+  cursor: default;
 }
 /* SPEC-2013 FR-012 / SPEC-3038: destructive variant — a red-tinted ghost on
    the WCAG-checked blocked token, used by Close anyway / Close window /
