@@ -476,6 +476,7 @@ pub fn settle_worker_count() -> io::Result<Policy> {
                 to = before.workers,
                 "agents that several projects share are counted once"
             );
+            keep_before_recount()?;
             stored.policy.worker_count = Some(before.workers);
         }
     } else {
@@ -492,6 +493,31 @@ pub fn settle_worker_count() -> io::Result<Policy> {
     stored.shared_counted_once = true;
     save(&stored)?;
     Ok(stored.policy)
+}
+
+/// The files as they were before the number was counted again and the places
+/// that are too many go (work-slots FR-007). Putting both back while gwt is
+/// not running returns to that state. One that is there is never replaced.
+fn before_recount_paths() -> [(PathBuf, PathBuf); 2] {
+    [path(), crate::agent_registry::path()].map(|file| {
+        let kept = file.with_extension("before-recount.json");
+        (file, kept)
+    })
+}
+
+/// Without a copy nothing is changed; the next start tries again.
+fn keep_before_recount() -> io::Result<()> {
+    for (file, kept) in before_recount_paths() {
+        if kept.try_exists()? {
+            continue;
+        }
+        match fs::read(&file) {
+            Ok(content) => crate::scheduler::durable_atomic_write(&kept, &content)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
 }
 
 impl StoredPolicy {
@@ -1029,7 +1055,10 @@ mod tests {
             shared_projects(&[true, false, false], 9, 4);
             set(None, source, "1").unwrap();
             earlier(40);
+            let before = fs::read(path()).unwrap();
             assert_eq!(settled(), Some(5));
+            let [(_, kept), _] = before_recount_paths();
+            assert_eq!(fs::read(kept).unwrap(), before);
             // Once: what the person sets later stays.
             set_workers(Some(12), None, "2").unwrap();
             assert_eq!(settled(), Some(12));
@@ -1039,6 +1068,9 @@ mod tests {
             shared_projects(&[false, false], 9, 4);
             earlier(3);
             assert_eq!(settled(), Some(3));
+            assert!(before_recount_paths()
+                .iter()
+                .all(|(_, kept)| !kept.exists()));
         }
         {
             let _home = fresh_home();
@@ -1064,6 +1096,34 @@ mod tests {
             earlier(8);
             assert_eq!(settled(), Some(8));
         }
+    }
+
+    #[test]
+    fn the_first_state_before_a_recount_is_the_one_kept() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let files = before_recount_paths();
+        let write = |text: &str| {
+            for (file, _) in &files {
+                fs::create_dir_all(file.parent().unwrap()).unwrap();
+                fs::write(file, text).unwrap();
+            }
+        };
+        write("before");
+        keep_before_recount().unwrap();
+        write("after");
+        keep_before_recount().unwrap();
+        for (_, kept) in &files {
+            assert_eq!(fs::read_to_string(kept).unwrap(), "before");
+        }
+        // A list that cannot be read stops the recount.
+        fs::remove_file(&files[1].0).unwrap();
+        fs::remove_file(&files[1].1).unwrap();
+        fs::create_dir(&files[1].0).unwrap();
+        assert!(keep_before_recount().is_err());
     }
 
     #[test]
