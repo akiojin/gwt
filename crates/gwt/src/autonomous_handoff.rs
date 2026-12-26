@@ -69,8 +69,8 @@ impl AutonomousHandoffReason {
     /// effect cannot be undone (destructive, credential, external side effect)
     /// asks for an approval; every other question is a choice only the user
     /// can make.
-    pub fn needs_human_kind(self) -> crate::issue_monitor::NeedsHumanKind {
-        use crate::issue_monitor::NeedsHumanKind;
+    pub fn needs_human_kind(self) -> crate::scheduler::NeedsHumanKind {
+        use crate::scheduler::NeedsHumanKind;
         match self {
             Self::IrreversibleAction | Self::SecurityCredential | Self::ExternalSideEffect => {
                 NeedsHumanKind::DestructiveChangeApproval

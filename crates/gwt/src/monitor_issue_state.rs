@@ -12,11 +12,11 @@ pub fn notify_monitor_of_issue_state(
     project_root: &Path,
     snapshot: &IssueSnapshot,
 ) -> io::Result<()> {
-    let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(project_root);
+    let prefs_path = crate::scheduler_prefs_path_for_repo_path(project_root);
     if !prefs_path.exists() {
         return Ok(());
     }
-    let payload = crate::runtime_daemon_events::issue_monitor_payload(
+    let payload = crate::runtime_daemon_events::scheduler_payload(
         "control",
         serde_json::json!({ "issue_state": {
             "number": snapshot.number.0,
@@ -30,7 +30,7 @@ pub fn notify_monitor_of_issue_state(
     );
     // GitHub has already committed this revision. Allow scope resolution and
     // durable acknowledgment beyond the GUI's 200ms hot-path budget.
-    match crate::daemon_publisher::publish_issue_monitor_control_with_timeout(
+    match crate::daemon_publisher::publish_scheduler_control_with_timeout(
         project_root,
         payload,
         std::time::Duration::from_secs(5),
@@ -39,11 +39,9 @@ pub fn notify_monitor_of_issue_state(
         Err(error) if error.allows_local_fallback() => {}
         Err(error) => return Err(io::Error::other(error.to_string())),
     }
-    crate::try_mutate_issue_monitor_prefs_without_authority_fence(&prefs_path, |prefs| {
-        let mut monitor = crate::IssueMonitorState::with_prefs(
-            crate::IssueMonitorConfig::default(),
-            prefs.clone(),
-        );
+    crate::try_mutate_scheduler_prefs_without_authority_fence(&prefs_path, |prefs| {
+        let mut monitor =
+            crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
         match snapshot.state {
             IssueState::Closed => {
                 monitor.record_closed(snapshot.number.0, Some(snapshot.updated_at.0.clone()))

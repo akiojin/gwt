@@ -376,7 +376,7 @@ test("issue #6757: up_to_date clears the failed staged target and restores the r
 
   controller.handleUpdateState({ state: "up_to_date" });
   controller.handleUpdateState({ state: "up_to_date" });
-  controller.handleIssueMonitorStatus({ update_drain: null });
+  controller.handleSchedulerStatus({ update_drain: null });
 
   assert.equal(Boolean(fixture.document.getElementById("update-cta-shell")), false);
   assert.equal(Boolean(fixture.document.getElementById("update-modal")), false);
@@ -958,7 +958,7 @@ test("issue #5646: waiting for all agents uses the idle apply route", () => {
   fixture.document.querySelector("[data-update-modal-wait-for-idle]").click();
   assert.equal(fixture.sent.at(-1).kind, "apply_update_when_idle");
   assert.equal(fixture.document.getElementById("update-modal"), null);
-  controller.handleIssueMonitorStatus({
+  controller.handleSchedulerStatus({
     update_drain: { reason: "auto", version: "9.26.0", blocking: [], since: "2026-10-16T00:00:00Z" },
   });
   controller.handleUpdateApplyError({ stage: "Apply after agents finish", reason: "Could not save every project drain" });
@@ -1247,10 +1247,10 @@ test("phase19: controller exposes the Phase 19 event handlers required by app.js
   assert.equal(typeof controller.handleUpdateApplyError, "function");
   assert.equal(typeof controller.handleUpdateApplyPendingPersisted, "function");
   // Issue #3906 AC-12: the drain state arrives on issue_monitor_status.
-  assert.equal(typeof controller.handleIssueMonitorStatus, "function");
+  assert.equal(typeof controller.handleSchedulerStatus, "function");
   assert.match(
     appSource,
-    /issueMonitorModel\.subscribe\(model => model\.status, status =>\s*updateCtaController\.handleIssueMonitorStatus\(status\)\)/,
+    /schedulerModel\.subscribe\(model => model\.status, status =>\s*updateCtaController\.handleSchedulerStatus\(status\)\)/,
     "update CTA must subscribe independently to the committed Issues status",
   );
 });
@@ -1262,7 +1262,7 @@ test("issue #3906: update_drain in issue_monitor_status renders the draining CTA
   const controller = createUpdateCtaController(fixture.options);
   controller.handleUpdateApplyPendingPersisted({ version: "9.91.0" });
 
-  controller.handleIssueMonitorStatus({
+  controller.handleSchedulerStatus({
     update_drain: {
       version: "9.91.0",
       since: "2026-09-06T12:35:00Z",
@@ -1285,7 +1285,7 @@ test("issue #3906: update_drain in issue_monitor_status renders the draining CTA
 
   // Pre-#3906 daemons omit `blocking`; the count degrades to 0 instead of NaN.
   // An operator drain carries the running version, so it is named as manual.
-  controller.handleIssueMonitorStatus({
+  controller.handleSchedulerStatus({
     update_drain: { version: "9.91.0", since: "2026-09-06T12:47:00Z", reason: "manual" },
   });
   assert.equal(
@@ -1298,12 +1298,12 @@ test("issue #3906: clearing update_drain returns the CTA to the staged (ready) s
   const fixture = createFixture({ now: () => Date.parse("2026-09-06T12:47:30Z") });
   const controller = createUpdateCtaController(fixture.options);
   controller.handleUpdateApplyPendingPersisted({ version: "9.91.0" });
-  controller.handleIssueMonitorStatus({
+  controller.handleSchedulerStatus({
     update_drain: { version: "9.91.0", since: "2026-09-06T12:35:00Z", reason: "auto", blocking: [] },
   });
   assert.equal(fixture.document.getElementById("update-cta").dataset.status, "draining");
 
-  controller.handleIssueMonitorStatus({ enabled: true, state: "idle" });
+  controller.handleSchedulerStatus({ enabled: true, state: "idle" });
   const cta = fixture.document.getElementById("update-cta");
   assert.equal(cta.dataset.status, "ready");
   assert.equal(cta.textContent, "Update v9.91.0 ready — Restart now");
@@ -1311,7 +1311,7 @@ test("issue #3906: clearing update_drain returns the CTA to the staged (ready) s
   // A status without a drain never conjures a CTA on its own.
   const quiet = createFixture();
   const quietController = createUpdateCtaController(quiet.options);
-  quietController.handleIssueMonitorStatus({ enabled: true, state: "idle" });
+  quietController.handleSchedulerStatus({ enabled: true, state: "idle" });
   assert.equal(quiet.document.getElementById("update-cta"), null);
 });
 
@@ -1321,14 +1321,14 @@ test("issue #3906: a dismissed draining CTA stays dismissed for that version acr
   const drain = {
     update_drain: { version: "9.91.0", since: "2026-09-06T12:35:00Z", reason: "auto", blocking: [] },
   };
-  controller.handleIssueMonitorStatus(drain);
+  controller.handleSchedulerStatus(drain);
   fixture.document.querySelector("[data-update-cta-dismiss]").click();
   assert.equal(fixture.document.getElementById("update-cta"), null);
 
-  controller.handleIssueMonitorStatus(drain);
+  controller.handleSchedulerStatus(drain);
   assert.equal(fixture.document.getElementById("update-cta"), null, "same version stays dismissed");
 
-  controller.handleIssueMonitorStatus({
+  controller.handleSchedulerStatus({
     update_drain: { version: "9.92.0", since: "2026-09-06T12:40:00Z", reason: "auto", blocking: [] },
   });
   assert.equal(
@@ -1355,7 +1355,7 @@ test("issue #4076: an auto drain arriving on the ready modal closes it and shows
   controller.handleUpdateReady({ version: "9.91.0", asset_path: "/x" });
   assert.equal(fixture.document.getElementById("update-modal").dataset.state, "ready");
 
-  controller.handleIssueMonitorStatus({
+  controller.handleSchedulerStatus({
     autonomous_mode: true,
     update_drain: { version: "9.91.0", since: "2026-09-07T01:51:57Z", reason: "auto", blocking: [] },
   });
@@ -1370,7 +1370,7 @@ test("issue #4076: an auto drain arriving on the ready modal closes it and shows
   const downloadingController = createUpdateCtaController(downloading.options);
   downloadingController.showAvailable("9.91.0");
   downloading.document.getElementById("update-cta").click();
-  downloadingController.handleIssueMonitorStatus({
+  downloadingController.handleSchedulerStatus({
     update_drain: { version: "9.91.0", since: "2026-09-07T01:51:57Z", reason: "auto", blocking: [] },
   });
   assert.equal(downloading.document.getElementById("update-modal").dataset.state, "downloading");
@@ -1382,7 +1382,7 @@ test("issue #3906: clicking the draining CTA offers Apply now anyway through app
   const fixture = createFixture({ now: () => Date.parse("2026-09-07T02:00:00Z") });
   const controller = createUpdateCtaController(fixture.options);
   controller.handleUpdateApplyPendingPersisted({ version: "9.91.0" });
-  controller.handleIssueMonitorStatus({
+  controller.handleSchedulerStatus({
     update_drain: {
       version: "9.91.0",
       since: "2026-09-07T01:51:57Z",
@@ -1414,7 +1414,7 @@ test("issue #4376: the draining CTA names its blockers and the modal offers Stop
   controller.showAvailable("9.99.0");
   fixture.document.getElementById("update-cta").click();
   controller.handleUpdateReady({ version: "9.99.0", asset_path: "/x" });
-  controller.handleIssueMonitorStatus({
+  controller.handleSchedulerStatus({
     update_drain: {
       version: "9.99.0",
       since: "2026-09-15T00:00:00Z",
@@ -1458,7 +1458,7 @@ test("issue #7250: scheduled auto-apply shows a countdown and a dedicated cancel
   const fixture = createFixture();
   const controller = createUpdateCtaController(fixture.options);
   controller.handleUpdateApplyPendingPersisted({ version: "9.91.0" });
-  controller.handleIssueMonitorStatus({
+  controller.handleSchedulerStatus({
     update_drain: { version: "9.91.0", since: "2026-09-07T01:51:57Z", reason: "auto", blocking: [] },
   });
 
@@ -1519,7 +1519,7 @@ test("issue #5343: elevation_required keeps the staged update manual and explain
 
   controller.handleUpdateAutoApply({ version: "9.106.0", phase: "elevation_required" });
   controller.handleUpdateState({ state: "available", current: "9.105.0", latest: "9.106.0" });
-  controller.handleIssueMonitorStatus({ enabled: true, state: "idle" });
+  controller.handleSchedulerStatus({ enabled: true, state: "idle" });
 
   const cta = fixture.document.getElementById("update-cta");
   assert.equal(cta.dataset.status, "ready");

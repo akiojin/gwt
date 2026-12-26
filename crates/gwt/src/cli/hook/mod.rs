@@ -378,8 +378,8 @@ fn parked_owner_issue() -> Option<u64> {
     )
     .ok()?;
     let issue = session.linked_issue_number?;
-    let prefs = crate::issue_monitor::load_issue_monitor_prefs(
-        &crate::issue_monitor::issue_monitor_prefs_path_for_repo_path(&session.worktree_path),
+    let prefs = crate::scheduler::load_scheduler_prefs(
+        &crate::scheduler::scheduler_prefs_path_for_repo_path(&session.worktree_path),
     )
     .ok()?;
     prefs
@@ -387,7 +387,7 @@ fn parked_owner_issue() -> Option<u64> {
         .iter()
         .any(|record| {
             record.issue_number == issue
-                && record.phase == crate::issue_monitor::AutonomousPhase::NeedsHuman
+                && record.phase == crate::scheduler::AutonomousPhase::NeedsHuman
         })
         .then_some(issue)
 }

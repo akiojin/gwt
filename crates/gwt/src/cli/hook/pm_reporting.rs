@@ -1913,9 +1913,9 @@ mod tests {
         let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "pm-session");
         let worktree = fixture(home.path());
         let repo = home.path().join("repo");
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        let mut prefs = crate::IssueMonitorPrefs::default();
-        crate::save_issue_monitor_prefs(&prefs_path, &prefs).unwrap();
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        let mut prefs = crate::SchedulerPrefs::default();
+        crate::save_scheduler_prefs(&prefs_path, &prefs).unwrap();
         assert!(
             monitor_reminder(&worktree).is_some(),
             "unacknowledged Monitor facts need context"
@@ -1934,7 +1934,7 @@ mod tests {
         gwt_core::pm_status::set_status(&repo, input.clone(), Some(fingerprint)).unwrap();
         assert!(monitor_reminder(&worktree).is_none());
         prefs.priority_order.push(5349);
-        crate::save_issue_monitor_prefs(&prefs_path, &prefs).unwrap();
+        crate::save_scheduler_prefs(&prefs_path, &prefs).unwrap();
         assert!(monitor_reminder(&worktree)
             .unwrap()
             .contains("pm.status.set"));

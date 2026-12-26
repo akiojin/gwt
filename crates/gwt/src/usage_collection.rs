@@ -87,7 +87,7 @@ fn landed_measurement(
 
 pub fn landed_metric_for_project(root: &std::path::Path) -> Option<(usize, u64)> {
     let observation = gwt_git::merged_pr_sync::read_merged_pr_observation(root)?;
-    let base = crate::issue_monitor::issue_monitor_implementation_base_branch(root).ok()?;
+    let base = crate::scheduler::scheduler_implementation_base_branch(root).ok()?;
     let zone = landed_host_timezone()?;
     landed_measurement(&observation, &base, UtcTimestamp::now(), &zone)
 }
@@ -120,28 +120,24 @@ fn reconcile_project_accounts(
     let timestamp = now.to_rfc3339_millis();
     let prefs_paths = project_roots
         .iter()
-        .map(|root| crate::issue_monitor_prefs_path_for_repo_path(root))
+        .map(|root| crate::scheduler_prefs_path_for_repo_path(root))
         .collect::<HashSet<_>>();
     for prefs_path in prefs_paths {
         let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
             std::time::Instant::now() + PREFS_COMMIT_TIMEOUT,
         );
-        if let Err(error) =
-            crate::issue_monitor::try_mutate_issue_monitor_prefs(&prefs_path, |prefs| {
-                let mut monitor = crate::IssueMonitorState::with_prefs(
-                    crate::IssueMonitorConfig::default(),
-                    prefs.clone(),
-                );
-                let mut changed = false;
-                for account in accounts {
-                    changed |= monitor.reconcile_provider_usage(account, &timestamp);
-                }
-                if changed {
-                    *prefs = monitor.prefs();
-                }
-                Ok(())
-            })
-        {
+        if let Err(error) = crate::scheduler::try_mutate_scheduler_prefs(&prefs_path, |prefs| {
+            let mut monitor =
+                crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
+            let mut changed = false;
+            for account in accounts {
+                changed |= monitor.reconcile_provider_usage(account, &timestamp);
+            }
+            if changed {
+                *prefs = monitor.prefs();
+            }
+            Ok(())
+        }) {
             tracing::warn!(%error, "provider usage recovery could not be persisted; next poll retries");
         }
     }
@@ -1986,8 +1982,8 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(row(UsageProvider::ClaudeCode).state, UsageState::Disabled);
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&project);
-        let prefs = crate::issue_monitor::load_issue_monitor_prefs(&prefs_path).unwrap();
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&project);
+        let prefs = crate::scheduler::load_scheduler_prefs(&prefs_path).unwrap();
         assert_eq!(
             prefs.provider_quota_accounts["codex"].account_id,
             row(UsageProvider::Codex).account_id.as_deref().unwrap(),

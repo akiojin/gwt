@@ -97,7 +97,7 @@ const NO_OWNER = { known: false, state: undefined, label: "Connecting", detail: 
 export function mountStatusStrip({ document: doc, view = doc.defaultView, onFocusWindow, sendRestart } = {}) {
   const container = doc.getElementById("app-foot-strip");
   const store = createUiStateStore({ connected: true, counts: telemetryCountsView({}, "—"), stuck: "",
-    monitor: issueMonitorView(), health: { ...runtimeHealthView({ state: "warming" }), summary: null }, owner: NO_OWNER });
+    monitor: schedulerView(), health: { ...runtimeHealthView({ state: "warming" }), summary: null }, owner: NO_OWNER });
   const set = change => store.update(state => ({ ...state, ...change }));
   let sort = RUNTIME_HEALTH_DEFAULT_SORT, snapshot = null, owner = null;
   const drawHealth = () => { if (snapshot) set({ health: runtimeHealthView(snapshot, sort) }); };
@@ -116,7 +116,7 @@ export function mountStatusStrip({ document: doc, view = doc.defaultView, onFocu
       const stuck = model.subscribeFrame(state => state?.stuck ?? "", value => set({ stuck: value }));
       let selected, selectedKey;
       const monitor = model.subscribeFrame(state => {
-        const next = issueMonitorView({ status: state.autoRun, projectStatus: state.projectStatus, attention: state.awaitingDecision?.summary ?? "",
+        const next = schedulerView({ status: state.autoRun, projectStatus: state.projectStatus, attention: state.awaitingDecision?.summary ?? "",
           counts: { queue: state.queued ?? 0, active: state.active ?? 0, maxActive: state.maxActive ?? 1 } });
         // Only what the strip shows may ask for a frame.
         const key = JSON.stringify(next);
@@ -150,8 +150,8 @@ function telemetryCountsView(counts, branches) {
   };
 }
 
-function issueMonitorView({ status = {}, projectStatus, attention = "", counts = { queue: 0, active: 0, maxActive: 1 } } = {}) {
-  const view = issueMonitorStatusStripView(status, counts, projectStatus);
+function schedulerView({ status = {}, projectStatus, attention = "", counts = { queue: 0, active: 0, maxActive: 1 } } = {}) {
+  const view = schedulerStatusStripView(status, counts, projectStatus);
   const detail = projectStatus?.detail;
   const needsHuman = view.needsHuman == null ? "" : `Needs attention: ${view.needsHuman}`;
   const waiting = attention || needsHuman;
@@ -163,7 +163,7 @@ function issueMonitorView({ status = {}, projectStatus, attention = "", counts =
   };
 }
 
-function issueMonitorStatusStripView(status, counts, projectStatus) {
+function schedulerStatusStripView(status, counts, projectStatus) {
   const { state, label, quotaHold, monitorState = state } = projectStatus ?? monitorPresentation(status);
   const { queue, active, maxActive } = counts;
   const needsHuman = status.needs_human_count ?? null;

@@ -198,9 +198,9 @@ fn stale_pre_pty_launch_failure_preserves_live_agent_and_monitor_delivery() {
             "target",
             pane_control_tests::control_launch_config(&project, 44),
         );
-        let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&project);
-        gwt::mutate_issue_monitor_prefs(&prefs_path, |prefs| {
-            prefs.launched_issues.push(gwt::IssueMonitorLaunchedIssue {
+        let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&project);
+        gwt::mutate_scheduler_prefs(&prefs_path, |prefs| {
+            prefs.launched_issues.push(gwt::SchedulerLaunchedIssue {
                 issue_number: 44,
                 window_id: target.clone(),
             });
@@ -282,18 +282,18 @@ fn review_dispatch_launch_completion_keeps_the_implementation_binding() {
         "implementation",
         pane_control_tests::control_launch_config(&project, 42),
     );
-    let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&project);
-    gwt::mutate_issue_monitor_prefs(&prefs_path, |prefs| {
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&project);
+    gwt::mutate_scheduler_prefs(&prefs_path, |prefs| {
         prefs.enabled = true;
         prefs.autonomous_mode = true;
-        prefs.launched_issues.push(gwt::IssueMonitorLaunchedIssue {
+        prefs.launched_issues.push(gwt::SchedulerLaunchedIssue {
             issue_number: 42,
             window_id: implementation.id.clone(),
         });
         prefs.launched_claims.insert(42, "claim-impl".into());
     })
     .unwrap();
-    let before = gwt::load_issue_monitor_prefs(&prefs_path).unwrap();
+    let before = gwt::load_scheduler_prefs(&prefs_path).unwrap();
     let mut config = pane_control_tests::control_launch_config(&project, 44);
     config.linked_issue_number = Some(42);
     config.suppress_execution_control = true;
@@ -315,13 +315,13 @@ fn review_dispatch_launch_completion_keeps_the_implementation_binding() {
                 launch_feedback_context: Some(LaunchFeedbackContext {
                     client_id: "__issue_monitor__".into(),
                     title: "Issues".into(),
-                    issue_monitor_issue_number: Some(42),
-                    issue_monitor_delivery_id: None,
-                    issue_monitor_project_root: Some(project.clone()),
-                    issue_monitor_session_mode: Some(gwt_agent::SessionMode::Normal),
-                    issue_monitor_autonomous_handoff: None,
-                    issue_monitor_autonomous_submit_started: false,
-                    issue_monitor_review_dispatch: true,
+                    scheduler_issue_number: Some(42),
+                    scheduler_delivery_id: None,
+                    scheduler_project_root: Some(project.clone()),
+                    scheduler_session_mode: Some(gwt_agent::SessionMode::Normal),
+                    scheduler_autonomous_handoff: None,
+                    scheduler_autonomous_submit_started: false,
+                    scheduler_review_dispatch: true,
                     pending_review_dispatch: None,
                 }),
                 ..Default::default()
@@ -335,13 +335,13 @@ fn review_dispatch_launch_completion_keeps_the_implementation_binding() {
     // budget becomes full between dispatch and physical spawn.
     let machine_policy = gwt::machine_agent_settings::set(
         None,
-        gwt::issue_monitor::IssueMonitorMaxActiveChangeSource::JsonOperation,
+        gwt::scheduler::SchedulerMaxActiveChangeSource::JsonOperation,
         "2026-12-08T00:00:00Z",
     )
     .unwrap();
     assert_eq!(
         machine_policy.mode,
-        gwt::issue_monitor::IssueMonitorMaxActiveMode::Auto
+        gwt::scheduler::SchedulerMaxActiveMode::Auto
     );
     let machine = gwt_core::paths::gwt_home().join("machine-state");
     fs::create_dir_all(&machine).unwrap();
@@ -399,7 +399,7 @@ fn review_dispatch_launch_completion_keeps_the_implementation_binding() {
     assert!(review.session.as_ref().unwrap().review_dispatch);
     assert!(review.session.as_ref().unwrap().execution_binding.is_none());
     assert!(review.pty.try_wait().unwrap().is_none());
-    let after = gwt::load_issue_monitor_prefs(&prefs_path).unwrap();
+    let after = gwt::load_scheduler_prefs(&prefs_path).unwrap();
     assert_eq!(after.launched_issues, before.launched_issues);
     assert_eq!(after.launched_claims, before.launched_claims);
     assert_eq!(after.requeue_audit, before.requeue_audit);
@@ -477,8 +477,8 @@ fn assert_genesis_pty_failure_recovers_member(roster_read_fails: bool) {
         let source = captured.session.as_ref().unwrap();
         let binding = source.execution_binding.as_ref().unwrap();
         let member_id = source.agent_member_id.as_ref().unwrap();
-        let prefs_path = gwt::issue_monitor_prefs_path_for_repo_path(&project);
-        let member_before = gwt::load_issue_monitor_prefs(&prefs_path)
+        let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&project);
+        let member_before = gwt::load_scheduler_prefs(&prefs_path)
             .unwrap()
             .agent_roster
             .unwrap()
@@ -495,7 +495,7 @@ fn assert_genesis_pty_failure_recovers_member(roster_read_fails: bool) {
         if roster_read_fails {
             fs::rename(&prefs_path, &prefs_backup).unwrap();
             fs::create_dir(&prefs_path).unwrap();
-            assert!(gwt::load_issue_monitor_prefs(&prefs_path).is_err());
+            assert!(gwt::load_scheduler_prefs(&prefs_path).is_err());
         }
         checkpoint.release();
         let result = launch.await.unwrap();
@@ -550,7 +550,7 @@ fn assert_genesis_pty_failure_recovers_member(roster_read_fails: bool) {
             normal_retry.shutdown().await;
         }
         // Read persisted prefs directly: roster recovery must not repair the result.
-        let member_after = gwt::load_issue_monitor_prefs(&prefs_path)
+        let member_after = gwt::load_scheduler_prefs(&prefs_path)
             .unwrap()
             .agent_roster
             .unwrap()

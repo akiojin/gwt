@@ -44,7 +44,8 @@ pub enum PermissionLaunchSource {
     /// A human pressed Start Work in the GUI.
     StartWork,
     /// A saved Issues launch profile.
-    IssueMonitorProfile,
+    #[serde(rename = "issue_monitor_profile")]
+    SchedulerProfile,
     /// The Launch Wizard's last-used settings for this agent.
     LaunchWizardLastSettings,
     /// A Resume / Continue launch, or an `execution.adopt` takeover.
@@ -52,7 +53,8 @@ pub enum PermissionLaunchSource {
     /// A `PhaseLaunchPacket` materialized for a phase hand-off.
     PhaseLaunchPacket,
     /// An Issues launch made with no window and nobody watching.
-    SilentIssueMonitor,
+    #[serde(rename = "silent_issue_monitor")]
+    SilentScheduler,
     /// A `$gwt-execute` prompt launch.
     GwtExecute,
     /// Any launch surface that has not been tagged yet.
@@ -65,11 +67,11 @@ impl PermissionLaunchSource {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::StartWork => "start_work",
-            Self::IssueMonitorProfile => "issue_monitor_profile",
+            Self::SchedulerProfile => "issue_monitor_profile",
             Self::LaunchWizardLastSettings => "launch_wizard_last_settings",
             Self::ResumeOrAdopt => "resume_or_adopt",
             Self::PhaseLaunchPacket => "phase_launch_packet",
-            Self::SilentIssueMonitor => "silent_issue_monitor",
+            Self::SilentScheduler => "silent_issue_monitor",
             Self::GwtExecute => "gwt_execute",
             Self::Unspecified => "unspecified",
         }
@@ -592,7 +594,7 @@ mod tests {
         PermissionModeInputs {
             agent_id,
             custom_agent: None,
-            source: PermissionLaunchSource::IssueMonitorProfile,
+            source: PermissionLaunchSource::SchedulerProfile,
             entrypoint: "$gwt-execute",
             launch_route: LaunchRoute::Autonomous,
             requested_skip_permissions: requested,
@@ -768,11 +770,11 @@ mod tests {
     fn producing_work_forces_skip_over_every_stored_interactive_preference() {
         let sources = [
             PermissionLaunchSource::StartWork,
-            PermissionLaunchSource::IssueMonitorProfile,
+            PermissionLaunchSource::SchedulerProfile,
             PermissionLaunchSource::LaunchWizardLastSettings,
             PermissionLaunchSource::ResumeOrAdopt,
             PermissionLaunchSource::PhaseLaunchPacket,
-            PermissionLaunchSource::SilentIssueMonitor,
+            PermissionLaunchSource::SilentScheduler,
             PermissionLaunchSource::GwtExecute,
         ];
         for source in sources {
@@ -913,11 +915,11 @@ mod tests {
     fn linked_owner_launch_forces_skip_through_launch_materialization() {
         let sources = [
             PermissionLaunchSource::StartWork,
-            PermissionLaunchSource::IssueMonitorProfile,
+            PermissionLaunchSource::SchedulerProfile,
             PermissionLaunchSource::LaunchWizardLastSettings,
             PermissionLaunchSource::ResumeOrAdopt,
             PermissionLaunchSource::PhaseLaunchPacket,
-            PermissionLaunchSource::SilentIssueMonitor,
+            PermissionLaunchSource::SilentScheduler,
             PermissionLaunchSource::GwtExecute,
         ];
         for source in sources {
@@ -982,7 +984,7 @@ mod tests {
         let config = AgentLaunchBuilder::new(AgentId::Codex)
             .linked_issue_number(4543)
             .suppress_execution_control()
-            .permission_launch_source(PermissionLaunchSource::IssueMonitorProfile)
+            .permission_launch_source(PermissionLaunchSource::SchedulerProfile)
             .skip_permissions(false)
             .build();
         assert!(!config.skip_permissions);
@@ -998,7 +1000,7 @@ mod tests {
     fn unsupported_provider_launch_is_recorded_but_not_blocked() {
         let config = AgentLaunchBuilder::new(AgentId::OpenClaw)
             .linked_issue_number(4543)
-            .permission_launch_source(PermissionLaunchSource::SilentIssueMonitor)
+            .permission_launch_source(PermissionLaunchSource::SilentScheduler)
             .build();
         assert_eq!(
             config.permission_decision.outcome,

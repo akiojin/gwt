@@ -524,17 +524,17 @@ mod tests {
             let resolver_endpoint = endpoint.clone();
             let subscriber = DaemonSubscriber::spawn_materializer_with_resolver(
                 move || Ok(resolver_endpoint.clone()),
-                vec![crate::runtime_daemon_events::ISSUE_MONITOR_CHANNEL.to_string()],
+                vec![crate::runtime_daemon_events::SCHEDULER_CHANNEL.to_string()],
                 |_channel, _payload| {},
             );
             // The subscriber acquires the presence lease once its session is live.
-            while !observed_hub.issue_monitor_materializer_connected() {
+            while !observed_hub.scheduler_materializer_connected() {
                 tokio::task::yield_now().await;
             }
 
             subscriber.stop();
             // A stopped subscriber releases the presence lease with its connection.
-            while observed_hub.issue_monitor_materializer_connected() {
+            while observed_hub.scheduler_materializer_connected() {
                 tokio::task::yield_now().await;
             }
 
@@ -563,7 +563,7 @@ mod tests {
                 .expect("observer connects");
             client
                 .send_frame(&gwt_core::daemon::ClientFrame::Subscribe {
-                    channels: vec![crate::runtime_daemon_events::ISSUE_MONITOR_CHANNEL.to_string()],
+                    channels: vec![crate::runtime_daemon_events::SCHEDULER_CHANNEL.to_string()],
                     gui_window: true,
                 })
                 .await
@@ -573,7 +573,7 @@ mod tests {
                 DaemonFrame::Ack
             );
             assert!(observed_hub.gui_window_open());
-            assert!(!observed_hub.issue_monitor_materializer_connected());
+            assert!(!observed_hub.scheduler_materializer_connected());
 
             drop(client);
             // test-hygiene: allow-wall-clock-deadline The window lease drops on the connection task; this only bounds a stuck fixture.
@@ -648,7 +648,7 @@ mod tests {
                     serde_json::from_str::<ClientFrame>(line.trim_end())
                         .expect("decode subscribe frame"),
                     ClientFrame::SubscribeMaterializer { channels }
-                        if channels == [crate::runtime_daemon_events::ISSUE_MONITOR_CHANNEL]
+                        if channels == [crate::runtime_daemon_events::SCHEDULER_CHANNEL]
                 ));
                 let mut ack = serde_json::to_vec(&DaemonFrame::Ack).expect("encode ack");
                 ack.push(b'\n');
@@ -662,7 +662,7 @@ mod tests {
         let resolver_endpoint = endpoint.clone();
         let subscriber = DaemonSubscriber::spawn_materializer_with_resolver(
             move || Ok(resolver_endpoint.clone()),
-            vec![crate::runtime_daemon_events::ISSUE_MONITOR_CHANNEL.to_string()],
+            vec![crate::runtime_daemon_events::SCHEDULER_CHANNEL.to_string()],
             |_channel, _payload| {},
         );
         // The materializer reconnects and reasserts its typed role on the second session.
@@ -979,10 +979,10 @@ mod project_owner_tests {
             },
         )
         .unwrap();
-        let mut monitor = crate::IssueMonitorState::new(crate::IssueMonitorConfig::default());
+        let mut monitor = crate::SchedulerState::new(crate::SchedulerConfig::default());
         monitor.terminal_queue_push(&[100], "operator", "2026-11-03T00:00:00Z");
-        crate::save_issue_monitor_prefs(
-            &crate::issue_monitor_prefs_path_for_repo_path(home.path()),
+        crate::save_scheduler_prefs(
+            &crate::scheduler_prefs_path_for_repo_path(home.path()),
             &monitor.prefs(),
         )
         .unwrap();

@@ -102,8 +102,8 @@ pub fn mutate_assignment_scope(
     };
     let scope = scope.normalized()?;
     let worktrees = session_worktrees(&roster, sessions_dir);
-    let path = crate::issue_monitor_prefs_path_for_repo_path(root);
-    let (saved, ()) = crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
+    let path = crate::scheduler_prefs_path_for_repo_path(root);
+    let (saved, ()) = crate::try_mutate_scheduler_prefs(&path, |prefs| {
         let roster = prefs
             .agent_roster
             .as_mut()
@@ -303,8 +303,8 @@ impl WorktreeLeads {
     /// What the record says now, seen from `session_id` in `worktree`. Nothing
     /// is written, and without a record of paths nothing more is read.
     pub(crate) fn saved(worktree: &Path, sessions_dir: &Path, session_id: &str) -> Self {
-        let path = crate::issue_monitor_prefs_path_for_repo_path(worktree);
-        crate::load_issue_monitor_prefs(&path)
+        let path = crate::scheduler_prefs_path_for_repo_path(worktree);
+        crate::load_scheduler_prefs(&path)
             .ok()
             .and_then(|prefs| prefs.agent_roster)
             .map(|roster| Self::of(&roster, worktree, sessions_dir, session_id))

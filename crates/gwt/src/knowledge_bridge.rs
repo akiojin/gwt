@@ -15,7 +15,7 @@ use crate::{
         sync_issue_cache_from_remote_if_stale_with_fingerprint,
         sync_issue_cache_from_remote_with_fingerprint, ISSUE_CACHE_TTL,
     },
-    issue_monitor::MonitorInboxState,
+    scheduler::MonitorInboxState,
 };
 
 const KNOWLEDGE_SEARCH_RESULT_LIMIT: usize = 50;

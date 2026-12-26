@@ -67,8 +67,8 @@ impl Shared {
     }
 
     fn assign(&self, reservation: &str, worktree: &Path) -> String {
-        let prefs = crate::issue_monitor_prefs_path_for_repo_path(&self.root);
-        let tool = crate::load_issue_monitor_prefs(&prefs)
+        let prefs = crate::scheduler_prefs_path_for_repo_path(&self.root);
+        let tool = crate::load_scheduler_prefs(&prefs)
             .unwrap()
             .agent_roster
             .unwrap()

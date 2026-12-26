@@ -59,9 +59,8 @@ impl Project {
         project
     }
 
-    fn prefs(&self) -> crate::IssueMonitorPrefs {
-        crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(&self.root))
-            .unwrap()
+    fn prefs(&self) -> crate::SchedulerPrefs {
+        crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(&self.root)).unwrap()
     }
 
     /// Reserve an idle member and bind a Session of that worktree.
@@ -252,7 +251,7 @@ fn an_area_changes_only_its_own_assignment_field() {
         !legacy.to_string().contains("scope"),
         "an assignment without an area keeps the previous format"
     );
-    let stripped = |prefs: crate::IssueMonitorPrefs| {
+    let stripped = |prefs: crate::SchedulerPrefs| {
         let mut value = serde_json::to_value(prefs).unwrap();
         value
             .as_object_mut()
@@ -360,8 +359,8 @@ fn a_replaced_reservation_or_another_caller_cannot_write() {
     assert_eq!(project.records(), before);
 
     // The same member now holds another reservation.
-    let path = crate::issue_monitor_prefs_path_for_repo_path(&project.root);
-    crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
+    let path = crate::scheduler_prefs_path_for_repo_path(&project.root);
+    crate::try_mutate_scheduler_prefs(&path, |prefs| {
         let roster = prefs.agent_roster.as_mut().unwrap();
         for assignment in roster.members.iter_mut().flat_map(|m| &mut m.assignment) {
             if assignment.reservation_id == "first" {
