@@ -115,17 +115,18 @@ pub fn snapshot_fingerprint(status: &SchedulerAgentStatus) -> String {
 
 /// `inbox` holds the project's Issues as the last scan saw them.
 /// `standing_work` says that an open question of an agent or an open concern
-/// waits for the PM.
+/// waits for the PM, `gone` which Issues a waiting question lost.
 fn observe(
     monitor: &SchedulerState,
     inbox: &[SchedulerInboxItem],
+    gone: &BTreeSet<u64>,
     standing_work: bool,
 ) -> Observation {
     // As it is saved, so that what only one process holds is no change.
     let status = SchedulerState::with_prefs(Default::default(), monitor.prefs()).agent_status();
     let mut lines = vec![
         snapshot_fingerprint(&status),
-        format!("{standing_work}:{}", status.update_drain.is_some()),
+        format!("{standing_work}:{}:{gone:?}", status.update_drain.is_some()),
     ];
     let mut open_work = standing_work;
     let mut rows: Vec<&SchedulerInboxItem> = inbox.iter().collect();
@@ -183,6 +184,7 @@ impl Tick {
         project_root: &Path,
         monitor: &SchedulerState,
         cached: Option<Vec<SchedulerInboxItem>>,
+        gone: &BTreeSet<u64>,
         now: &str,
         standing_work: impl FnOnce() -> bool,
     ) -> Self {
@@ -191,7 +193,7 @@ impl Tick {
                 Some(cached) if monitor.inbox.is_empty() => cached,
                 _ => monitor.inbox_view_at(now),
             };
-            observe(monitor, &inbox, standing_work())
+            observe(monitor, &inbox, gone, standing_work())
         };
         Self {
             observation: crate::overall_pm::enabled().then(observe),

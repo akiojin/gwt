@@ -515,6 +515,8 @@ Hard limits, no exceptions:
   `reason`) as soon as what it asked about is gone: `gone` is `pr_merged`,
   `pr_closed`, `issue_closed`, `replaced` or `expired`, `subject` names the
   PR, Issue, decision id or date, and `reason` is one line for the user.
+  gwt points at the likely ones: `question_gone:<issue>` in a wake, and
+  `premise_gone` on the decision in `decision.list`.
   Check it at the source first. A decision whose premise still stands, or
   that you cannot check, stays open however long it has waited; withdrawing
   is neither an answer nor a deferral.
@@ -601,7 +603,8 @@ Supported direct scoped operations:
 
 - `discussion.create {title, body, category, sync_board?, board_provider?}`
   creates a Discussion in this repository. Set `sync_board:true` to bind it
-  to the local Board.
+  to the local Board. Copying starts only after the user approves the Decide
+  card of `board.config.set`; call that again with the same params afterwards.
   If creation succeeded but binding needs recovery, use
   `board.config.set {github_discussion, provider?}` with the existing Discussion
   number, without creating another Discussion. The repository is fixed by PM context.

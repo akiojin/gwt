@@ -192,6 +192,7 @@ impl Fixture {
                 title: "Fixture".into(),
                 project_root: self.repo.clone(),
                 kind: gwt::ProjectKind::Git,
+                migration_pending: false,
             }],
             legacy_active_tab_id: None,
             recent_projects: Vec::new(),
