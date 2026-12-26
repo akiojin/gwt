@@ -159,7 +159,7 @@ test.describe("Surface rail", () => {
       node.textContent = "Needs attention: 2";
     });
     await page.locator("#op-strip-runtime-health-value").evaluate(node => {
-      node.textContent = "High · CPU 100% · Memory 5.0 GiB";
+      node.innerHTML = '<span>High</span><span class="op-status-strip__usage"> · CPU 100% · Memory 5.0 GiB</span>';
     });
     const counts = strip.locator("#op-strip-running, #op-strip-waiting, #op-strip-error");
     await counts.evaluateAll(nodes => nodes.forEach(node => { node.textContent = "12"; }));
@@ -937,7 +937,7 @@ test.describe("Surface rail", () => {
     test.use({ hasTouch: true });
     const settingsPanelIds = [
       "general", "pm", "work", "environment", "board", "metrics", "system",
-      "custom-agents", "agent-backends", "usage", "issues", "team",
+      "custom-agents", "agent-backends", "issues", "team",
     ];
     // Issue #6476: a turned-on phone connection, so its buttons are measured too.
     // Registered after the embedded routes, which otherwise answer 404 first.
@@ -957,12 +957,12 @@ test.describe("Surface rail", () => {
       const ids = () => tabs.evaluateAll(nodes => nodes.map(node => node.getAttribute("data-settings-tab")));
       await chooseInNavigation(page, ".project-screens [data-surface='settings']");
       await expect(tabs).toHaveCount(2);
-      expect(await ids()).toEqual(settingsPanelIds.slice(10));
+      expect(await ids()).toEqual(settingsPanelIds.slice(9));
       await chooseInNavigation(page, MACHINE_SETTINGS);
-      await expect(tabs).toHaveCount(10);
-      expect(await ids()).toEqual(settingsPanelIds.slice(0, 10));
+      await expect(tabs).toHaveCount(9);
+      expect(await ids()).toEqual(settingsPanelIds.slice(0, 9));
       const heights = () => tabs.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().height));
-      const desktopHeights = settingsPanelIds.slice(0, 10).map((_, index) => index < 7 ? 40 : 34);
+      const desktopHeights = settingsPanelIds.slice(0, 9).map((_, index) => index < 7 ? 40 : 34);
       expect(await heights()).toEqual(desktopHeights);
       await page.setViewportSize({ width: 601, height: 900 });
       expect(await heights(), "601px retains desktop tab heights").toEqual(desktopHeights);
