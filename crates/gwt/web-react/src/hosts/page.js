@@ -4,6 +4,12 @@ export function setDocumentTheme(document, theme) {
   document.documentElement.setAttribute("data-theme", theme);
 }
 
+// Leaves the whole width to the page on a wide window (components.css).
+export function setNavigationHidden(document, hidden) {
+  if (hidden) document.documentElement.dataset.navigation = "hidden";
+  else delete document.documentElement.dataset.navigation;
+}
+
 // Brings the tab to the front, when the person chose its desktop notification.
 export function focusPage(view) {
   view.focus?.();

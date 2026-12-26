@@ -2183,6 +2183,8 @@ fn sample_runtime_with_events(
         terminal_close_candidates: HashMap::new(),
         terminal_convergence_scan_in_flight: false,
         update_drain_scan_in_flight: false,
+        update_hours: Default::default(),
+        project_marks: Default::default(),
         update_drain_host_blockers: None,
         github_limit: Default::default(),
         terminal_close_grace: Duration::from_secs(60),

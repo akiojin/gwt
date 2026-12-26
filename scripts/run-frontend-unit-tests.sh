@@ -37,6 +37,8 @@ bash scripts/run-node-tests-with-linkedom.sh "$@" \
   crates/gwt/web/__tests__/theme-manager.test.mjs \
   crates/gwt/web/__tests__/theme-segmented.test.mjs \
   crates/gwt/web/__tests__/hotkey.test.mjs \
+  crates/gwt/web/__tests__/shortcuts.test.mjs \
+  crates/gwt/web/__tests__/guide.test.mjs \
   crates/gwt/web/__tests__/index-settings-panel.test.mjs \
   crates/gwt/web/__tests__/project-hooks.test.mjs \
   crates/gwt/web/__tests__/project-memory.test.mjs \

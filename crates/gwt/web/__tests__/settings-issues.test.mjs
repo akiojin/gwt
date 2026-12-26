@@ -6,6 +6,8 @@ import { parseHTML } from "linkedom";
 import { bindControlExplanations, setControlExplanation } from "../control-explanations.js";
 import { createProjectAutonomyControl } from "../project-autonomy.js";
 import { createProjectExecutionPolicyModel, projectExecutionStatus } from "../project-execution-policy-model.js";
+import { createUiStateStore } from "../ui-state-store.js";
+import { typeInto } from "./type-into.mjs";
 import { choose, createSettings, flip, openTab, panel, rowTitles, settle } from "./settings-harness.mjs";
 
 const autonomous = body => body.querySelector('[aria-label="Autonomous"]');
@@ -246,6 +248,23 @@ test("the update settings show what is saved, what is in effect and what an upda
   assert.equal(toggle.checked, true, "failed OFF must not look saved");
 });
 
+// installer-and-update FR-RC6.
+test("the hours of automatic updates are chosen while they are on", () => {
+  const { surface, body, show, sent } = createSettings();
+  show(body);
+  const answer = status => surface.applyGlobalUpdateSettings({ status: { ...UPDATE, ...status }, project_root: "/projects/A" });
+  const select = () => body.querySelector("[data-update-hours]");
+  answer({ auto_apply_updates_effective: false });
+  assert.equal(select(), null);
+  answer({ update_hours: "any" });
+  assert.equal(select().value, "any");
+  choose(select(), "night");
+  assert.deepEqual(sent.at(-1), { kind: "set_update_hours", hours: "night" });
+  assert.equal(select().value, "night");
+  surface.applyGlobalUpdateSettings({ kind: "system_settings_error" });
+  assert.equal(select().value, "any", "hours that were not saved must not look saved");
+});
+
 // Issue #7248 AC-2.
 test("the last update says how it went, and a failure opens its log", () => {
   const { surface, body, show, flush, sent } = createSettings();
@@ -359,4 +378,41 @@ test("an explanation stays beside its control and clears the rail", t => {
   railExplanations.refresh();
   assert.ok(parseFloat(railPopup.style.top) >= railRect.bottom, "the wrapped top strip stays clear of explanations");
   assert.ok(parseFloat(railPopup.style.left) + Math.min(360, parseFloat(railPopup.style.maxWidth)) <= 392);
+});
+
+test("a project's mark can be chosen, may not be another project's, and can go back to automatic", async () => {
+  const mine = { key: "a", name: "gwt", icon: "GW", wideIcon: true, ownIcon: false, current: true };
+  const sideStore = createUiStateStore({ projects: [mine, { key: "b", name: "game", icon: "GA", wideIcon: true, ownIcon: false, current: false }] });
+  const { surface, body, show, sent } = createSettings({ sideStore });
+  show(body);
+  openTab(body, "issues");
+  const mark = () => body.querySelector("[data-settings-mark]");
+  const button = name => [...mark().querySelectorAll("button")].find(button => button.textContent === name);
+  assert.equal(mark().querySelector(".side-row__icon").textContent, "GW");
+  assert.match(mark().textContent, /Another open project starts with the same letter/);
+  button("Change").click();
+  await settle();
+  assert.equal(button("Use this mark").disabled, true, "nothing is typed");
+  typeInto(mark().querySelector("input"), "gamma");
+  await settle();
+  assert.match(mark().querySelector('[role="alert"]').textContent, /game has this mark now/);
+  assert.equal(button("Use this mark").disabled, true);
+  button("📚").click();
+  await settle();
+  assert.equal(button("📚").getAttribute("aria-pressed"), "true");
+  const submit = () => mark().querySelector("form").dispatchEvent(new globalThis.window.Event("submit", { bubbles: true, cancelable: true }));
+  submit();
+  assert.deepEqual(sent.at(-1), { kind: "set_project_mark", mark: "📚" });
+  surface.applyProjectMark({ error: "game already has this mark." });
+  await settle();
+  assert.match(mark().querySelector('[role="alert"]').textContent, /game already has this mark/, "a refusal keeps what was typed");
+  submit();
+  surface.applyProjectMark({});
+  sideStore.update(({ projects }) => ({ projects: [{ ...mine, icon: "📚", wideIcon: false, ownIcon: true }, projects[1]] }));
+  await settle();
+  assert.equal(mark().querySelector("form"), null, "it closes once the mark is saved");
+  button("Change").click();
+  await settle();
+  button("Back to automatic").click();
+  assert.deepEqual(sent.at(-1), { kind: "set_project_mark", mark: null });
 });

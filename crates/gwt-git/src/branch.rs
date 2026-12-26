@@ -839,6 +839,9 @@ pub struct Branch {
     pub behind: u32,
     /// ISO 8601 date of the last commit on this branch.
     pub last_commit_date: Option<String>,
+    /// Who wrote the last commit. Read for remote-tracking branches only.
+    #[serde(default)]
+    pub last_commit_author: Option<String>,
 }
 
 /// List branches with full tracking info for the repo at `repo_path`.
@@ -870,7 +873,7 @@ pub fn list_branches(repo_path: &Path) -> Result<Vec<Branch>> {
     let remote_output = gwt_core::process::run_git_logged(
         &[
             "for-each-ref",
-            "--format=%(refname:short)\t%(creatordate:iso8601)",
+            "--format=%(refname:short)\t%(creatordate:iso8601)\t%(authorname)",
             "refs/remotes/",
         ],
         Some(repo_path),
@@ -879,7 +882,8 @@ pub fn list_branches(repo_path: &Path) -> Result<Vec<Branch>> {
 
     if remote_output.status.success() {
         for line in String::from_utf8_lossy(&remote_output.stdout).lines() {
-            let parts: Vec<&str> = line.split('\t').collect();
+            // The name of an author can hold anything, so it is the rest.
+            let parts: Vec<&str> = line.splitn(3, '\t').collect();
             if parts.is_empty() || parts[0].is_empty() {
                 continue;
             }
@@ -889,6 +893,10 @@ pub fn list_branches(repo_path: &Path) -> Result<Vec<Branch>> {
                 continue;
             }
             let date = parts.get(1).map(|s| s.trim().to_string());
+            let author = parts
+                .get(2)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string);
             let (remote_name, remote_branch_name) = split_remote_ref(&name, &remote_names);
             branches.push(Branch {
                 name,
@@ -901,6 +909,7 @@ pub fn list_branches(repo_path: &Path) -> Result<Vec<Branch>> {
                 ahead: 0,
                 behind: 0,
                 last_commit_date: date,
+                last_commit_author: author,
             });
         }
     }
@@ -1003,6 +1012,7 @@ fn parse_branch_line(line: &str) -> Option<Branch> {
         ahead,
         behind,
         last_commit_date,
+        last_commit_author: None,
     })
 }
 
