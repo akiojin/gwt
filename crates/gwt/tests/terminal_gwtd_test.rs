@@ -24,10 +24,7 @@ async fn the_shipped_gwtd_reads_each_project_in_a_lane() {
     let roots = ["one", "two"].map(|name| home.path().join(name));
     let unread = |project_root| ProjectSight {
         project_root,
-        sight: Sight::Read {
-            enabled: false,
-            waiting: Vec::new(),
-        },
+        sight: Sight::Read(Default::default()),
     };
     assert_eq!(
         client.projects(roots.to_vec()).await.unwrap(),

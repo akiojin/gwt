@@ -427,6 +427,8 @@ pub(crate) struct AgentPrepared {
 pub(crate) enum CloseCause {
     ExplicitClose,
     ExplicitStop,
+    /// The seat had no work: end the process and keep everything else.
+    SeatRelease,
     NaturalExit,
     DiagnosticExit,
     PmGenericCrash,
@@ -436,9 +438,11 @@ pub(crate) enum CloseCause {
 impl CloseCause {
     fn restore_policy(self) -> Option<bool> {
         match self {
-            Self::ExplicitClose | Self::ExplicitStop | Self::NaturalExit | Self::DiagnosticExit => {
-                Some(false)
-            }
+            Self::ExplicitClose
+            | Self::ExplicitStop
+            | Self::SeatRelease
+            | Self::NaturalExit
+            | Self::DiagnosticExit => Some(false),
             Self::PmGenericCrash | Self::GuiLifetime | Self::AccountSwitch => None,
         }
     }
@@ -448,10 +452,12 @@ impl CloseCause {
     }
 
     fn permits_retained_row_close(self, runtime: &WindowRuntime) -> bool {
-        matches!(self, Self::ExplicitStop | Self::AccountSwitch)
-            || (matches!(self, Self::DiagnosticExit)
-                && runtime.agent.is_some()
-                && !runtime_uses_pm_worktree(runtime))
+        matches!(
+            self,
+            Self::ExplicitStop | Self::SeatRelease | Self::AccountSwitch
+        ) || (matches!(self, Self::DiagnosticExit)
+            && runtime.agent.is_some()
+            && !runtime_uses_pm_worktree(runtime))
     }
 }
 
@@ -4246,6 +4252,7 @@ impl OwnerState {
                 | OwnerCommand::ContinueWork { .. }
                 | OwnerCommand::Close { .. }
                 | OwnerCommand::Stop { .. }
+                | OwnerCommand::ReleaseSeat { .. }
                 | OwnerCommand::CloseStoppedSession { .. }
         ) {
             let issues = match &request.command {
@@ -4778,6 +4785,33 @@ impl OwnerState {
                 "reconciliation":self.retirements.keys().map(|(id,incarnation)| json!({"id":id,"incarnation":incarnation})).collect::<Vec<_>>(),
             })),
 
+            OwnerCommand::ReleaseSeat { id, incarnation } => {
+                // The decision was made outside. Work that began meanwhile wins.
+                // A temporary worktree ends with its process, so it is refused.
+                let without_work = self.runtimes.get(&id).is_some_and(|runtime| {
+                    runtime.incarnation == incarnation
+                        && runtime.agent.as_ref().is_some_and(|agent| {
+                            !crate::worktree_form::is_ephemeral_worktree_path(
+                                &agent.active.worktree_path,
+                            )
+                        })
+                        && !runtime_uses_pm_worktree(runtime)
+                        && Self::runtime_status(runtime) == WindowProcessStatus::Idle
+                        && !runtime.pty.has_unsent_user_input()
+                });
+                match self.runtimes.remove(&id) {
+                    Some(runtime) if without_work => {
+                        self.cancel_account_switch_request(&id, incarnation);
+                        self.start_close(id, runtime, CloseCause::SeatRelease, reply);
+                        return;
+                    }
+                    Some(runtime) => {
+                        self.runtimes.insert(id, runtime);
+                        Err("the seat is in use again".into())
+                    }
+                    None => Err("pane incarnation mismatch".into()),
+                }
+            }
             OwnerCommand::Close { id, incarnation } | OwnerCommand::Stop { id, incarnation } => {
                 self.cancel_account_switch_request(&id, incarnation);
                 if self
@@ -8971,7 +9005,10 @@ impl OwnerState {
         }
     }
     fn spawn_close(&self, id: String, mut runtime: WindowRuntime, cause: CloseCause) {
-        if cause.restore_policy() == Some(false) || cause.is_diagnostic() {
+        // A released seat has no Issue of the scheduler, and its row stays.
+        if !matches!(cause, CloseCause::SeatRelease)
+            && (cause.restore_policy() == Some(false) || cause.is_diagnostic())
+        {
             self.capture_close_monitor_snapshot(&id, &mut runtime);
         } else {
             runtime.close_monitor_snapshot = None;
@@ -9218,6 +9255,7 @@ impl OwnerState {
                 incarnation,
                 error: result.as_ref().err().cloned(),
                 explicit_stop: matches!(cause, CloseCause::ExplicitStop),
+                released: matches!(cause, CloseCause::SeatRelease),
                 final_screen,
             });
             if result.is_err() {
@@ -9234,7 +9272,10 @@ impl OwnerState {
                 }
             }
             if result.is_ok()
-                && matches!(cause, CloseCause::ExplicitStop | CloseCause::AccountSwitch)
+                && matches!(
+                    cause,
+                    CloseCause::ExplicitStop | CloseCause::SeatRelease | CloseCause::AccountSwitch
+                )
             {
                 for operation in self
                     .agent_operations
@@ -14280,6 +14321,11 @@ fn close_runtime_inner(
             cleanup.retain_stopped()?;
             runtime.registry_cleanup = None;
         }
+    } else if matches!(cause, CloseCause::SeatRelease) {
+        if let Some(cleanup) = runtime.registry_cleanup.as_ref() {
+            cleanup.retain_released()?;
+            runtime.registry_cleanup = None;
+        }
     } else if matches!(cause, CloseCause::ExplicitClose | CloseCause::NaturalExit) {
         if let Some(cleanup) = runtime.registry_cleanup.as_ref() {
             cleanup.finish()?;
@@ -14454,9 +14500,10 @@ fn close_runtime_inner(
             {
                 super::pm_delivery::PmLifecycleCause::Crash
             }
-            CloseCause::DiagnosticExit | CloseCause::GuiLifetime | CloseCause::AccountSwitch => {
-                super::pm_delivery::PmLifecycleCause::Preserve
-            }
+            CloseCause::DiagnosticExit
+            | CloseCause::GuiLifetime
+            | CloseCause::AccountSwitch
+            | CloseCause::SeatRelease => super::pm_delivery::PmLifecycleCause::Preserve,
         };
         super::pm_delivery::finish_pm_lifecycle(
             &runtime.project_root,

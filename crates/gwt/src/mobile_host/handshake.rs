@@ -86,6 +86,9 @@ pub struct WaitingPhone {
     /// The PC's own window for this phone is open.
     #[serde(default)]
     pub asking: bool,
+    /// The phone's page is not in front now, so that nothing answers there.
+    #[serde(default)]
+    pub away: bool,
     /// Why that window gave no answer, in words.
     #[serde(default)]
     pub problem: Option<String>,
@@ -142,6 +145,12 @@ impl PairingDesk {
             if desk.phone.request_id == request_id {
                 (desk.phone.asking, desk.phone.problem) = (false, Some(problem));
             }
+        }
+    }
+
+    fn put_aside(&self, request_id: &str) {
+        if let Some(desk) = self.lock().as_mut() {
+            desk.phone.away |= desk.phone.request_id == request_id;
         }
     }
 
@@ -307,11 +316,13 @@ impl Handshake {
     }
 
     /// Bring up the channel, pair if this is a pairing, and authenticate the
-    /// device. Returns the session with its device ID.
+    /// device. Returns the session with its device ID; no session when the
+    /// phone was approved but is not there now. It then connects by itself, as
+    /// any approved phone does.
     pub async fn finish(
         mut self,
         now: impl Fn() -> u64,
-    ) -> Result<(MobileSession, String), HandshakeError> {
+    ) -> Result<(Option<MobileSession>, String), HandshakeError> {
         let result = self.establish(now).await;
         if result.is_err() {
             // So that a refused phone says so at once, not after a timeout.
@@ -328,7 +339,7 @@ impl Handshake {
     async fn establish(
         &mut self,
         now: impl Fn() -> u64,
-    ) -> Result<(MobileSession, String), HandshakeError> {
+    ) -> Result<(Option<MobileSession>, String), HandshakeError> {
         let deadline = Instant::now() + CONNECT_TIMEOUT;
         match self
             .wait(deadline, |step| match step {
@@ -343,19 +354,28 @@ impl Handshake {
             other => other?,
         }
         let binding = self.binding()?;
-        let device_id = match &self.purpose {
-            Purpose::Reconnect { device_id } => device_id.clone(),
+        let (device_id, paired) = match &self.purpose {
+            Purpose::Reconnect { device_id } => (device_id.clone(), false),
             Purpose::Pair {
                 project,
                 expires_at,
                 ..
             } => {
                 let (project, expires_at) = (project.clone(), *expires_at);
-                self.pair(&binding, project, expires_at, &now).await?
+                match self.pair(&binding, project, expires_at, &now).await? {
+                    Approval::Here(device_id) => (device_id, true),
+                    Approval::Away(device_id) => return Ok((None, device_id)),
+                }
             }
         };
-        let session = self.authenticate(&binding, &device_id, &now).await?;
-        Ok((session, device_id))
+        match self.authenticate(&binding, &device_id, &now).await {
+            Ok(session) => Ok((Some(session), device_id)),
+            // The person's approval stands; only this connection is over.
+            Err(HandshakeError::Timeout | HandshakeError::Closed) if paired => {
+                Ok((None, device_id))
+            }
+            Err(error) => Err(error),
+        }
     }
 
     async fn pair(
@@ -364,7 +384,7 @@ impl Handshake {
         project: ProjectKey,
         invite_expires_at: u64,
         now: &impl Fn() -> u64,
-    ) -> Result<String, HandshakeError> {
+    ) -> Result<Approval, HandshakeError> {
         let BrowserSignal::PairRequest {
             name,
             public_key,
@@ -409,29 +429,50 @@ impl Handshake {
                 check_code,
                 expires_at,
                 asking: false,
+                away: false,
                 problem: None,
             })
             .ok_or(HandshakeError::Refused)?;
         let wait = Duration::from_secs(expires_at.saturating_sub(now()));
+        let until = Instant::now() + wait;
         // The connection stays alive while the person decides. The phone has
         // nothing to say meanwhile.
         let approved = tokio::select! {
             biased;
             approved = &mut decision => approved.map_err(|_| HandshakeError::Refused)?,
-            ended = self.wait(Instant::now() + wait, |_| Some(Err::<(), _>(HandshakeError::Protocol))) => {
-                return Err(match ended {
-                    Err(HandshakeError::Timeout) | Ok(()) => HandshakeError::Refused,
-                    Err(error) => error,
-                });
+            ended = self.wait(until, |_| Some(Err::<(), _>(HandshakeError::Protocol))) => {
+                match ended {
+                    // A phone stops a page that is not in front, for example
+                    // while the person looks at this PC on that same phone.
+                    // The person may still decide until the code's own end:
+                    // what they approve is the key that signed the number both
+                    // screens showed, and no other phone can prove that key.
+                    Err(HandshakeError::Closed) if self.fell_silent() => {
+                        self.desk.put_aside(&request_id);
+                    }
+                    Err(HandshakeError::Timeout) | Ok(()) => return Err(HandshakeError::Refused),
+                    Err(error) => return Err(error),
+                }
+                return match tokio::time::timeout_at(until.into(), decision).await {
+                    Ok(Ok(approved)) => Ok(Approval::Away(approved.device_id)),
+                    _ => Err(HandshakeError::Refused),
+                };
             }
         };
         self.authority()?
             .claim_reconnect(&approved.device_id, self.connection_id, now())?;
-        self.send(HostSignal::Paired {
+        let told = self.send(HostSignal::Paired {
             device_id: approved.device_id.clone(),
             expires_at: approved.expires_at,
-        })?;
-        Ok(approved.device_id)
+        });
+        Ok(match told {
+            Ok(()) => Approval::Here(approved.device_id),
+            Err(_) => Approval::Away(approved.device_id),
+        })
+    }
+
+    fn fell_silent(&self) -> bool {
+        self.peer.as_ref().is_some_and(HostWebRtcPeer::fell_silent)
     }
 
     async fn authenticate(
@@ -578,6 +619,12 @@ impl Handshake {
             }
         }
     }
+}
+
+/// Where the approved phone was when the person allowed it.
+enum Approval {
+    Here(String),
+    Away(String),
 }
 
 enum Step {
