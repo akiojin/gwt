@@ -3708,7 +3708,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         openSurfaceNotice: (key) => notificationCenter.open(key, activeProjectTab()?.project_root),
         openLastingNotice: state => notificationCenter.open({ state }),
         openHome: () => window.location.assign(HUB_URL_PATH),
-        openPmChat: () => openSurface("chat"),
+        openChat: () => openSurface("chat"),
         openDecisions: () => openSurface("needs"),
         askProjectManager: issue => projectChat?.ask(issue),
         openTheme: number => {

@@ -1340,6 +1340,7 @@ mod tests {
     #[test]
     fn a_project_open_at_the_end_whose_folder_moved_starts_closed_and_is_explained_once() {
         let temp = tempfile::tempdir().expect("tempdir");
+        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
         let disk = temp.path().join("work");
         let kept = disk.join("kept");
         std::fs::create_dir_all(kept.join("develop")).expect("kept project");
@@ -1385,6 +1386,7 @@ mod tests {
     fn a_folder_that_did_not_open_is_told_apart_from_a_disk_that_is_away() {
         use gwt::ProjectFolderState as State;
         let temp = tempfile::tempdir().expect("tempdir");
+        let _gwt_home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
         let here = temp.path().join("here");
         std::fs::create_dir_all(&here).expect("folder");
         std::fs::write(temp.path().join("a-file"), "text").expect("file");

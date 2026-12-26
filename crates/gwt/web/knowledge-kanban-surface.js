@@ -818,7 +818,7 @@ export function createKnowledgeKanbanSurface({
   openLastingNotice = () => false,
   // FR-050: the ways from an Issue to Home and to its theme.
   openHome = () => {},
-  openPmChat = () => openHome(),
+  openChat = () => openHome(),
   openDecisions = () => {},
   askProjectManager = () => {},
   openTheme = () => {},
@@ -1425,7 +1425,7 @@ export function createKnowledgeKanbanSurface({
             },
             onAskPm() {
               close();
-              openPmChat();
+              openChat();
             },
             onOpenIssue(number) {
               close();
