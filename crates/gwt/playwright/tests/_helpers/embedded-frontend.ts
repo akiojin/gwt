@@ -43,6 +43,7 @@ const ROOT_MODULES = new Set([
   "task-answers.js",
   "composer-files.js",
   "side-list.js",
+  "project-picture.js",
   "project-list-now.js",
   "all-notices.js",
   "notice-list.js",
@@ -51,12 +52,14 @@ const ROOT_MODULES = new Set([
   "needs-you.js",
   "chat-notices.js",
   "pm-notices.js",
+  "pm-reply.js",
   "home-tasks.js",
   "home-tasks-model.js",
   "attachment-upload.js",
   // Issue #7731 — first-run setup host imported by hub-app.js and settings-surface.js.
   "first-run-setup.js",
   "initial-setup.js",
+  "setup-python.js",
   "open-project.js",
   "project-execution-environments.js",
   "projects-folder.js",
@@ -153,6 +156,7 @@ const ROOT_MODULES = new Set([
   "developer-mode.js",
   "team-settings.js",
   "pm-overview.js",
+  "project-containers.js",
   // SPEC-2809 — Console window per-kind tab live tail.
   // SPEC-3064 Phase 3 (E4) — Settings windows surface.
   "settings-surface.js",

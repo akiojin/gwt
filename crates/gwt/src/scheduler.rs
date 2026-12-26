@@ -44,8 +44,8 @@ pub use schedule::{
     mutate_project_agent_schedule, AgentAssignmentDecider, AgentAssignmentDecision,
     AgentAssignmentWait, AgentAssignmentWaitCause, AgentIssueReservation, AgentIssueSchedule,
     AgentMemberSchedule, AgentQueuedWork, AgentScheduleAction, AgentScheduleReason,
-    AgentScheduleSnapshot, AgentScheduledIssue, IssueStartDecision, ASSIGNMENT_REQUIRED,
-    MEMBER_CHOICE_NOT_USED,
+    AgentScheduleSnapshot, AgentScheduledIssue, DecisionWaits, IssueStartDecision,
+    ASSIGNMENT_REQUIRED, MEMBER_CHOICE_NOT_USED,
 };
 pub use switch::{
     mutate_project_agent_switch, AgentSwitchAction, AgentSwitchCheckpoint, AgentSwitchDisposition,
@@ -107,7 +107,9 @@ pub use start_gate::{
     ask_about_outside_issue, hold_until_first_order, propose_first_order, read_start_gate,
     refresh_start_gate, take_start_answers, IssueStartGate, StartGateView, StartQuestionState,
 };
-pub use start_wait::{grouping_issue_refusal, IssueStartWait, IssueStartWaitCode, GROUPS_ISSUES};
+pub use start_wait::{
+    grouping_issue_refusal, IssueStartWait, IssueStartWaitCode, GROUPS_ISSUES, NOTHING_READY,
+};
 mod work_settings;
 pub(crate) use tiers::record_work_done_landing;
 use tiers::RetiredTiers;
@@ -3797,6 +3799,10 @@ pub struct SchedulerInboxItem {
     /// (work-item-model-unification FR-015). Projected, never stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stuck: Option<gwt_core::stuck_reason::StuckReason>,
+    /// How many checks after the merge only the person makes
+    /// (issue-completion-settlement FR-034). Projected, never stored.
+    #[serde(default, skip_serializing_if = "crate::merged_checks::is_none")]
+    pub own_checks: usize,
     /// The criteria of the running task changed since it started
     /// (managed-hooks-v2 FR-065). Projected, never stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4701,6 +4707,13 @@ pub struct VerificationCapacity {
     pub available: usize,
 }
 
+/// See [`SchedulerState::queued_under_other_names`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueuedUnderOtherName {
+    pub name: String,
+    pub issue_numbers: Vec<u64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SchedulerStatusView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4723,6 +4736,10 @@ pub struct SchedulerStatusView {
     /// FR-166: the Issues other machines have in their queues.
     #[serde(default)]
     pub other_terminal_queue_count: usize,
+    /// The Issues this project keeps queued under another computer name. They
+    /// start only once a person moves them here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub queued_under_other_names: Vec<QueuedUnderOtherName>,
     /// How long a merge may take and how often gwt corrects a pull request.
     /// Missing on older publishers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4742,6 +4759,9 @@ pub struct SchedulerStatusView {
     /// Missing on older publishers and null when coverage is unavailable.
     #[serde(default)]
     pub needs_human_count: Option<usize>,
+    /// The queued tasks that wait for the PM's decision, and since when.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision_waits: Option<DecisionWaits>,
     pub max_active_agents: usize,
     #[serde(default)]
     pub max_active_agents_override: Option<usize>,
@@ -5858,6 +5878,10 @@ pub struct SchedulerInboxSummary {
     /// (work-item-model-unification FR-015). Projected, never stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stuck: Option<gwt_core::stuck_reason::StuckReason>,
+    /// How many checks after the merge only the person makes
+    /// (issue-completion-settlement FR-034). Projected, never stored.
+    #[serde(default, skip_serializing_if = "crate::merged_checks::is_none")]
+    pub own_checks: usize,
     /// The criteria of the running task changed since it started
     /// (managed-hooks-v2 FR-065). Projected, never stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -6140,6 +6164,13 @@ pub struct SchedulerState {
     /// Runtime identity of the repository actually read; never a saved approval.
     #[serde(skip)]
     source_repository: SchedulerSourceRepository,
+    /// `owner/repo` on GitHub, for the page where the owner sets things up.
+    #[serde(skip)]
+    repository_slug: Option<String>,
+    /// Why the last try to start an Issue found it not ready. The row itself
+    /// goes back to queued on every scan, until the start is tried again.
+    #[serde(skip)]
+    not_ready_reasons: BTreeMap<u64, String>,
     #[serde(default, skip)]
     queue_label_observation: Option<(SchedulerCandidateSource, BTreeSet<u64>)>,
     #[serde(default)]
@@ -6737,6 +6768,13 @@ pub enum EligibilityDecision {
     NeedsHuman(String),
 }
 
+/// How the two reasons about branch protection begin, so that a row kept with
+/// only its words is still told apart (scheduler FR-072).
+pub(crate) const BRANCH_PROTECTION_ABSENT: &str =
+    "branch protection absent or structurally insufficient";
+pub(crate) const BRANCH_PROTECTION_UNREADABLE: &str =
+    "branch protection could not be verified (permissions)";
+
 /// Pure autonomous-eligibility predicate (SPEC #3200 FR-003).
 ///
 /// Routing (the negatives matter as much as the positive):
@@ -6785,9 +6823,9 @@ pub fn autonomous_eligibility(
     if !protection.is_verified() {
         let reason = match protection {
             gwt_git::branch_protection::BranchProtectionStatus::Unreadable(detail) => {
-                format!("branch protection could not be verified (permissions): {detail}")
+                format!("{BRANCH_PROTECTION_UNREADABLE}: {detail}")
             }
-            _ => "branch protection absent or structurally insufficient: the base branch needs at least one required status check and force pushes disabled; the owner sets both on GitHub under Settings > Branches".to_string(),
+            _ => format!("{BRANCH_PROTECTION_ABSENT}: the base branch needs at least one required status check and force pushes disabled; the owner sets both on GitHub under Settings > Branches"),
         };
         return EligibilityDecision::NotReady(reason);
     }
@@ -9900,6 +9938,7 @@ impl SchedulerState {
     }
 
     pub fn set_source_repository(&mut self, repository: Option<(&str, &str)>) {
+        self.repository_slug = repository.map(|(owner, repo)| format!("{owner}/{repo}"));
         self.source_repository = match repository {
             Some((owner, repo))
                 if owner.eq_ignore_ascii_case("akiojin") && repo.eq_ignore_ascii_case("gwt") =>
@@ -9930,6 +9969,8 @@ impl SchedulerState {
             roster_machine_policy: None,
             places_for_others: 0,
             source_repository: SchedulerSourceRepository::Unresolved,
+            repository_slug: None,
+            not_ready_reasons: BTreeMap::new(),
             queue_label_observation: None,
             config,
             max_active_agents_mode: SchedulerMaxActiveMode::Manual,
@@ -14808,6 +14849,7 @@ impl SchedulerState {
         self.queue.retain(|queued| *queued != issue.number);
         self.upsert_inbox(SchedulerInboxItem {
             stuck: None,
+            own_checks: 0,
             criteria_change: None,
             start_waits: Vec::new(),
             dependency: None,
@@ -17130,6 +17172,7 @@ impl SchedulerState {
                     .error_message
                     .or_else(|| self.pending_session_start_diagnosis_at(item.issue.number, now));
                 item.start_waits = self.start_waits_in(&prefs, item.issue.number, now);
+                item.own_checks = crate::merged_checks::own_checks(&item);
                 item.stuck = item.stuck_reason();
                 item.criteria_change = self.running_criteria_change(item.issue.number);
                 item
@@ -17830,6 +17873,7 @@ impl SchedulerState {
             terminal_queue: self.urgent_queue_projection(&host).entries,
             unqueued_open_count,
             other_terminal_queue_count,
+            queued_under_other_names: self.queued_under_other_names(),
             delivery_limits: Some(self.delivery_limits()),
             queued_elsewhere: self.queued_elsewhere.clone(),
             active_count: self.active_count(),
@@ -17837,6 +17881,7 @@ impl SchedulerState {
             task_stops: self.task_stop_views(),
             person_stops: self.person_stops.clone(),
             needs_human_count,
+            decision_waits: self.decision_waits(),
             max_active_agents: self.effective_max_active_agents(),
             max_active_agents_override: self.max_active_agents_policy().0,
             max_active_last_change: self.max_active_agents_policy().1,
@@ -18211,6 +18256,7 @@ impl SchedulerState {
                     let runtime = self.runtime_consistency_at(item.issue.number, now);
                     SchedulerInboxSummary {
                         stuck: item.stuck_reason(),
+                        own_checks: crate::merged_checks::own_checks(item),
                         criteria_change: self.running_criteria_change(item.issue.number),
                         start_waits: self.start_wait_summaries(&prefs, item.issue.number, now),
                         dependency: item.dependency.clone(),
@@ -18509,6 +18555,11 @@ impl SchedulerState {
         let since = self.agent_blackout_since.as_deref()?;
         let elapsed_secs = u64::try_from(rfc3339_elapsed_secs(since, now)?).ok()?;
         (elapsed_secs >= self.agent_blackout_after_secs()).then(|| {
+            // Checking the accounts does not help while the tasks themselves
+            // are not ready: say what does.
+            if let Some(reason) = self.not_ready_blackout() {
+                return reason;
+            }
             format!(
                 "No implementation agent has been running for {elapsed_secs}s while {backlog} \
                  issue(s) were runnable; the fleet has been down since {since}",
@@ -19593,9 +19644,9 @@ impl SchedulerState {
     }
 
     /// Whether the user's next Start turns autonomous mode on: it was never
-    /// set in this project, and the project is ready to start.
+    /// set in this project.
     pub fn start_turns_automatic_on(&self) -> bool {
-        !self.autonomous_mode && !self.autonomous_mode_set && self.has_launch_profile()
+        !self.autonomous_mode && !self.autonomous_mode_set
     }
 
     fn capture_legacy_update_drain_origin(&mut self, automatic: bool) {
@@ -20248,6 +20299,7 @@ impl SchedulerState {
         );
         match &decision {
             EligibilityDecision::Eligible => {
+                self.not_ready_reasons.remove(&number);
                 self.capture_acceptance_snapshot(number, criteria.snapshot());
                 self.autonomous_record_mut(number)
                     .reconcile_cancelled_claim_phase();
@@ -20383,6 +20435,7 @@ impl SchedulerState {
     fn mark_autonomous_not_ready(&mut self, issue_number: u64, reason: String) {
         self.clear_provisional_implementation(issue_number);
         self.queue.retain(|queued| *queued != issue_number);
+        self.not_ready_reasons.insert(issue_number, reason.clone());
         revoke_uncommitted_claims_for_issue(
             &mut self.pending_effects,
             self.effect_authority_epoch,
@@ -22135,6 +22188,7 @@ impl SchedulerState {
         };
         let item = SchedulerInboxItem {
             stuck: None,
+            own_checks: 0,
             criteria_change: None,
             start_waits: Vec::new(),
             dependency: None,
@@ -22427,6 +22481,7 @@ impl SchedulerState {
             });
         let item = SchedulerInboxItem {
             stuck: None,
+            own_checks: 0,
             criteria_change: None,
             start_waits: Vec::new(),
             dependency: None,
@@ -22688,6 +22743,7 @@ impl SchedulerState {
         });
         self.upsert_inbox(SchedulerInboxItem {
             stuck: None,
+            own_checks: 0,
             criteria_change: None,
             start_waits: Vec::new(),
             dependency: None,
@@ -23123,6 +23179,53 @@ impl SchedulerState {
             .keys()
             .filter(|terminal| *terminal != &host)
             .cloned()
+            .collect()
+    }
+
+    /// The name of a computer that `number` is queued under, when it is not
+    /// queued under this one. A computer that was renamed left its queue there.
+    pub(super) fn other_queue_name(&self, number: u64) -> Option<&str> {
+        let host = crate::process::current_hostname();
+        let holds = |queue: &SchedulerTerminalQueue| {
+            queue.entries.iter().any(|entry| entry.number == number)
+        };
+        if self.terminal_queues.get(&host).is_some_and(holds) {
+            return self.agent_issue_schedule.scheduled_elsewhere(
+                &self.terminal_queues,
+                &host,
+                number,
+            );
+        }
+        self.terminal_queues
+            .iter()
+            .find(|(name, queue)| **name != host && holds(queue))
+            .map(|(name, _)| name.as_str())
+    }
+
+    /// The open Issues that wait under another computer name, which nothing
+    /// here starts. gwt does not guess whether that name was this computer's.
+    pub fn queued_under_other_names(&self) -> Vec<QueuedUnderOtherName> {
+        if self.terminal_queue_orphans().is_empty() {
+            return Vec::new();
+        }
+        let mut names = BTreeMap::<&str, Vec<u64>>::new();
+        for item in &self.inbox {
+            let number = item.issue.number;
+            if item.issue.state != SchedulerIssueState::Open
+                || self.active_launches.contains(&number)
+            {
+                continue;
+            }
+            if let Some(name) = self.other_queue_name(number) {
+                names.entry(name).or_default().push(number);
+            }
+        }
+        names
+            .into_iter()
+            .map(|(name, issue_numbers)| QueuedUnderOtherName {
+                name: name.to_string(),
+                issue_numbers,
+            })
             .collect()
     }
 
@@ -33504,6 +33607,7 @@ mod tests {
                 needs_human_count: Some(0),
                 released: Vec::new(),
                 inbox: vec![SchedulerInboxSummary {
+                    own_checks: 0,
                     criteria_change: None,
                     stuck: Some(gwt_core::stuck_reason::StuckReason::new(
                         gwt_core::stuck_reason::StuckKind::Conflict,
@@ -33517,7 +33621,7 @@ mod tests {
                         ),
                         (
                             IssueStartWaitCode::WindowClosed,
-                            "Open the project window to start issues.",
+                            "Open the project to start tasks.",
                             None,
                         ),
                         (
@@ -33532,6 +33636,7 @@ mod tests {
                         until: until.map(Into::into),
                         blocked_by: Vec::new(),
                         detail: None,
+                        link: None,
                     })
                     .into(),
                     needs_human_reason: None,

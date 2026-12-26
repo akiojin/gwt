@@ -102,7 +102,7 @@ test.describe("Agent window scrollback lifecycle", () => {
     expect(errors, "zero console/page errors").toEqual([]);
   });
 
-  test("stopped and interrupted scrolling stays local while keyboard input remains enabled", async ({ page }, info) => {
+  test("stopped and interrupted scrolling stays local, and what is typed goes on in the conversation", async ({ page }, info) => {
     const errors = await openAgentsFixture(page, info.project.name);
     const id = "agent-1";
     const box = await agentTile(page, id).boundingBox();
@@ -135,8 +135,11 @@ test.describe("Agent window scrollback lifecycle", () => {
       await input.focus();
       const beforeTyping = (await terminalInputs(page, id)).length;
       await page.keyboard.type("x");
-      await expect.poll(async () => (await terminalInputs(page, id)).slice(beforeTyping)).toContain("x");
+      // agent-interruption-lifecycle FR-073: an agent that ended reads nothing any more.
+      await expect(page.locator(".task-talk__composer textarea")).toHaveValue(state === "stopped" ? "x" : "x\nx");
+      expect((await terminalInputs(page, id)).slice(beforeTyping), `${state} typing must not reach the ended agent`).not.toContain("x");
       await page.screenshot({ path: info.outputPath(`scroll-${state}.png`) });
+      await openAgent(page, id);
     }
 
     await emitTerminalText(page, id, "\x1b[?1049h\x1b[HRunning terminal\r\n");

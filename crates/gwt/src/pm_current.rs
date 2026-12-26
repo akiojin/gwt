@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 mod reports;
 mod tasks;
-pub use reports::{load_decisions, waiting_decisions, PmReportsReader};
+pub use reports::{load_decisions, load_decisions_with, waiting_decisions, PmReportsReader};
 pub use tasks::{task_detail, PmTaskDetail, PmTaskOverview};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -203,6 +203,36 @@ pub fn latest_status(
     repo: &Path,
 ) -> gwt_core::Result<Option<gwt_core::pm_status::PmCurrentStatus>> {
     gwt_core::pm_status::latest_status_from_path(&status_path(repo))
+}
+
+/// What the PM says it is on, for the page of its project (pm-agent
+/// FR-3431-R3). Only the PM writes it, so an old one may no longer hold.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PmPresent {
+    pub items: Vec<gwt_core::pm_status::PmStatusItem>,
+    pub next_trigger: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_action: Option<String>,
+    pub updated_at: UtcTimestamp,
+    /// Whole minutes without an update, once that is too long.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stale_minutes: Option<i64>,
+}
+
+impl PmPresent {
+    /// `None` also when it cannot be read: the conversation goes on without it.
+    pub fn read(repo: &Path, now: UtcTimestamp) -> Option<Self> {
+        let status = latest_status(repo)
+            .inspect_err(|error| tracing::warn!(%error, "the PM's present could not be read"))
+            .ok()??;
+        Some(Self {
+            stale_minutes: status.stale_minutes(now),
+            items: status.items,
+            next_trigger: status.next_trigger,
+            user_action: status.user_action,
+            updated_at: status.updated_at,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

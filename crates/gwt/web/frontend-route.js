@@ -48,6 +48,7 @@ export const HUB_OPEN_URL_PATH = "/?view=open";
 export const HUB_LAST_VIEW = "last";
 // Home, ready to type to the Project Manager.
 export const HUB_TALK_URL_PATH = "/?view=home&focus=message";
+const HUB_OPEN_FOLDER_URL_PATH = "/?action=open-folder";
 
 // The screens of a project that a link to its page can open (`?view=`).
 export const PROJECT_SCREENS = Object.freeze(["chat", "needs", "issues", "specs", "notifications", "index", "logs", "terminals", "updates", "bug", "project-settings", "pm-settings"]);
@@ -92,11 +93,13 @@ export function routeWebSocketUrl(locationHref, projectKey) {
 }
 
 // Replace the page with the path-free not-found view shared with the
-// server's `/p/<invalid>` response.
-export function renderRouteNotFound(doc) {
-  doc.title = "gwt — Project not found";
+// server's `/p/<invalid>` response. A project gwt knows, whose `folder` it
+// could not open, says why and what to do.
+export function renderRouteNotFound(doc, folder = null) {
+  doc.title = folder ? `gwt — ${folder.title} did not open` : "gwt — Project not found";
   const content = createDetachedIslandContainer(doc);
-  mountIsland("route-not-found", content, { homeHref: HUB_URL_PATH });
+  mountIsland("route-not-found", content, { homeHref: HUB_URL_PATH, folder, projectsHref: HUB_PROJECTS_URL_PATH, openHref: HUB_OPEN_FOLDER_URL_PATH,
+    onRetry: () => doc.defaultView.location.reload() });
   // Issue #7740: every page carries the shared header and footer.
   const view = doc.defaultView;
   const page = createAppChrome({ document: doc, handlers: {

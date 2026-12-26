@@ -36,6 +36,10 @@ pub struct OutboxItem {
     /// Question this post belongs to, for the closed-question record (FR-023).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question: Option<String>,
+    /// `owner/name` the post was written for. It never goes to another one,
+    /// wherever the project's `origin` points later (FR-035).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
     #[serde(default)]
     pub attempts: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -43,16 +47,6 @@ pub struct OutboxItem {
 }
 
 impl OutboxItem {
-    fn new(entry: BoardEntry, state: OutboxState, question: Option<String>) -> Self {
-        Self {
-            entry,
-            state,
-            question,
-            attempts: 0,
-            error: None,
-        }
-    }
-
     pub fn is_sendable(&self) -> bool {
         matches!(self.state, OutboxState::Queued | OutboxState::Unconfirmed)
     }
@@ -60,11 +54,32 @@ impl OutboxItem {
 
 pub struct Outbox {
     dir: PathBuf,
+    repository: Option<String>,
 }
 
 impl Outbox {
     pub fn at(dir: PathBuf) -> Self {
-        Self { dir }
+        Self {
+            dir,
+            repository: None,
+        }
+    }
+
+    /// File and read only what is meant for this repository.
+    pub fn bound_for(mut self, repository: String) -> Self {
+        self.repository = Some(repository);
+        self
+    }
+
+    fn item(&self, entry: BoardEntry, state: OutboxState, question: Option<String>) -> OutboxItem {
+        OutboxItem {
+            entry,
+            state,
+            question,
+            repository: self.repository.clone(),
+            attempts: 0,
+            error: None,
+        }
     }
 
     fn path(&self, id: &str) -> PathBuf {
@@ -86,16 +101,25 @@ impl Outbox {
     }
 
     fn read(&self, id: &str) -> Option<OutboxItem> {
-        serde_json::from_slice(&std::fs::read(self.path(id)).ok()?).ok()
+        serde_json::from_slice(&std::fs::read(self.path(id)).ok()?)
+            .ok()
+            .filter(|item: &OutboxItem| item.repository == self.repository)
     }
 
     fn write(&self, item: &OutboxItem) -> std::io::Result<()> {
         gwt_github::cache::write_atomic(&self.path(&item.entry.id), &serde_json::to_vec(item)?)
     }
 
-    /// Every waiting post, oldest first. An unreadable file is skipped with a
-    /// warning; it is never deleted.
+    /// The posts waiting for this repository, oldest first.
     pub fn load(&self) -> Vec<OutboxItem> {
+        let mut items = self.load_all();
+        items.retain(|item| item.repository == self.repository);
+        items
+    }
+
+    /// Every waiting post, wherever it is meant to go, oldest first. An
+    /// unreadable file is skipped with a warning; it is never deleted.
+    pub fn load_all(&self) -> Vec<OutboxItem> {
         let Ok(files) = std::fs::read_dir(&self.dir) else {
             return Vec::new();
         };
@@ -143,7 +167,7 @@ impl Outbox {
             // for its answer.
             let question = Some(question.question_id.clone());
             let _lock = self.lock()?;
-            self.write(&OutboxItem::new(entry, OutboxState::Queued, question))?;
+            self.write(&self.item(entry, OutboxState::Queued, question))?;
             return Ok(true);
         }
         let shareable = entry.kind.is_remote_shareable();
@@ -168,22 +192,18 @@ impl Outbox {
                         self.write(&item)?;
                     }
                 }
-                self.write(&OutboxItem::new(
-                    entry,
-                    OutboxState::Queued,
-                    asked.then_some(question_id),
-                ))?;
+                self.write(&self.item(entry, OutboxState::Queued, asked.then_some(question_id)))?;
                 Ok(true)
             }
             Some(BoardDiscussionAct::AskQuestion) if entry.kind == BoardEntryKind::Question => {
                 let _lock = self.lock()?;
                 let question = Some(entry.id.clone());
-                self.write(&OutboxItem::new(entry, OutboxState::Held, question))?;
+                self.write(&self.item(entry, OutboxState::Held, question))?;
                 Ok(false)
             }
             _ if shareable => {
                 let _lock = self.lock()?;
-                self.write(&OutboxItem::new(entry, OutboxState::Queued, None))?;
+                self.write(&self.item(entry, OutboxState::Queued, None))?;
                 Ok(true)
             }
             _ => {
@@ -200,7 +220,7 @@ impl Outbox {
                     .filter(|item| item.state == OutboxState::Held)
                     .and_then(|item| item.question);
                 if question.is_some() {
-                    self.write(&OutboxItem::new(entry, OutboxState::Held, question))?;
+                    self.write(&self.item(entry, OutboxState::Held, question))?;
                 }
                 Ok(false)
             }

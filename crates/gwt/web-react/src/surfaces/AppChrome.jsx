@@ -323,6 +323,7 @@ export function AppTabs({ store, onChoose }) {
 
 const selectBrand = state => state.brand;
 const selectProject = state => state.project;
+const selectSharing = state => state.sharing;
 const selectSwitchLabel = state => state.switchLabel;
 
 // On a phone the navigation is a sheet, so the project's name switches the
@@ -384,6 +385,20 @@ function ShowNavigation({ store, onToggleNavigation }) {
   ) : null;
 }
 
+// That others see work of this project through GitHub; it opens what they see.
+function Sharing({ store, onChoose }) {
+  const sharing = useStoreSelector(store, selectSharing);
+  return sharing ? (
+    <button type="button" className="app-head__sharing" data-project-sharing={sharing.paused ? "paused" : "on"}
+      title={sharing.title} aria-label={`${sharing.label}. ${sharing.title}`} onClick={() => onChoose("team")}>
+      <svg className="app-head__icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+        <path d="M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z" /><path d="M2.5 20a6.5 6.5 0 0 1 13 0" /><path d="M16 4.5a3.5 3.5 0 0 1 0 6.5" /><path d="M18 14.5a6.5 6.5 0 0 1 3.5 5.5" />
+      </svg>
+      <span className="app-head__sharing-label">{sharing.label}</span>
+    </button>
+  ) : null;
+}
+
 // The project of a project page, with its state as a shape and a word, not
 // colour alone.
 export function AppHeaderContext({ store, side, onChoose, onFollow, onToggleNavigation }) {
@@ -400,6 +415,7 @@ export function AppHeaderContext({ store, side, onChoose, onFollow, onToggleNavi
           <span className="app-head__project-state" data-state={project.state}>{project.label}</span>
         ) : null}
       </span>
+      <Sharing store={store} onChoose={onChoose} />
     </>
   ) : show;
 }

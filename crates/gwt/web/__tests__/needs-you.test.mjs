@@ -88,6 +88,20 @@ test("the details hold what the card leaves out, and a card without a recommenda
   assert.deepEqual(labels("b"), ["Impact", "Waiting"]);
 });
 
+// SPEC decision-queue FR-031 (AC-020).
+test("what speaks against the recommendation and what is unknown stand on the card", async () => {
+  const both = { against: "Two people use the old place.", unknowns: "None found." };
+  const { card, find, press } = await page({ decisions: [question("list", both), question("older")],
+    withdrawn: [question("gone", { ...both, withdrawal: { gone: "pr_merged", subject: "PR #9", reason: "It went in.", withdrawn_at: at(60) } })] });
+  const rows = node => [...node.querySelectorAll(".need-facts > div")].map(row => [...row.children].map(part => part.textContent));
+  const said = [["Speaks against it", both.against], ["Still unknown", both.unknowns]];
+  assert.deepEqual(rows(card("list")), said, "without opening the details");
+  assert.deepEqual(rows(card("older")), [], "a card from before says nothing it was not told");
+  const back = find('[data-need-taken-back="gone"]');
+  await press(back.querySelector("button"));
+  assert.deepEqual(rows(back).slice(-2), said);
+});
+
 test("a change the PM already made stands apart, with keep and undo", async () => {
   const { find, press, last } = await page({ decisions: [question("list"), undoCard] });
   const changed = find('[data-needs="changed"]');
@@ -178,6 +192,57 @@ test("a question answered here waits here again once its answer was taken back",
   assert.ok(card("a"));
 });
 
+test("a read from before an answer was taken back does not hide the question again", async () => {
+  const answered = [{ id: "a", issue: 42, question: "Question a?", can_take_back: true, answer: { text: "1. Keep it", by: "user", answered_at: at(1) } }];
+  const { chat, card, find, press, last } = await page({ decisions: [], answered });
+  chat.connected();
+  const early = last("load_home_conversation").request_id;
+  await press(find('[data-need-answered="a"] [data-need-reopen]'));
+  const back = question("a", { earlier: [{ answer: answered[0].answer, reopened_at: at(0) }] });
+  chat.receive({ kind: "decision_result", id: KEY, decision_id: "a", action: "reopen", ok: true, error: null,
+    request_id: last("home_reopen_decision").request_id, decisions: { waiting_count: 1, items: [back] } });
+  await settle();
+  assert.ok(card("a"));
+  chat.receive({ kind: "home_conversation", request_id: early, pm: null,
+    projects: [{ project_key: KEY, title: "Alpha", pm_available: true, waiting_count: 0, decisions: [], answered }] });
+  await settle();
+  assert.ok(card("a"), "the older read is dropped");
+});
+
+test("a question that waits again shows, also when its answer was deleted from the chat", async () => {
+  const { chat, card, press, last, deliver, host, document } = await page({ decisions: [question("a")] });
+  await press(card("a").querySelector('[data-home-option="0"]'));
+  chat.receive({ kind: "decision_result", id: KEY, decision_id: "a", action: "answer", ok: true, error: null,
+    request_id: last("home_answer_decision").request_id, decisions: { waiting_count: 0, items: [] } });
+  await settle();
+  chat.setHost("needs", null);
+  chat.setHost("chat", host("chat"));
+  await settle();
+  await press(document.querySelector("[data-home-remove]"));
+  await press(document.querySelector("[data-home-remove-confirm]"));
+  await deliver({ decisions: [] });
+  chat.setHost("chat", null);
+  chat.setHost("needs", host("needs"));
+  await deliver({ decisions: [question("a", { earlier: [{ answer: { text: "1. Keep it" }, reopened_at: at(0) }] })] });
+  assert.ok(card("a"));
+});
+
+test("what gwt tells the PM by itself leaves the draft alone", async () => {
+  const { chat, last, host } = await page({ decisions: [] });
+  chat.setHost("needs", null);
+  chat.setHost("chat", host("chat"));
+  await settle();
+  const draft = () => host("chat").querySelector(".gwt-home__draft");
+  draft()[Object.keys(draft()).find(key => key.startsWith("__reactProps$"))].onChange({ target: { value: "Half a message" } });
+  await settle();
+  chat.tell("I stopped the theme.");
+  const sent = last("home_pm_send");
+  assert.match(sent.text, /I stopped the theme/);
+  chat.receive({ kind: "pane_send_result", request_id: sent.request_id, ok: true, error: null });
+  await settle();
+  assert.equal(draft().value, "Half a message");
+});
+
 test("asking the PM opens the chat with the question in the draft, beside what was already typed", async () => {
   const { chat, card, press, type, host } = await page({ decisions: [question("a")] });
   const draft = () => host("chat").querySelector(".gwt-home__draft");
@@ -197,4 +262,68 @@ test("asking the PM opens the chat with the question in the draft, beside what w
 test("an unreadable queue is not taken for an empty one", async () => {
   const { find } = await page({ decisions: [], waiting_count: null, error: "unreadable" });
   assert.match(find("[data-needs-empty]").textContent, /could not be read/);
+});
+
+// issue-completion-settlement FR-034.
+test("a merged task that only the person can check stands here, and one press opens it", async () => {
+  const checks = [{ issue_number: 7, title: "Tidy the panel", count: 2 }, { issue_number: 9, title: "Export", count: 1 }];
+  const { chat, find, press, opened, deliver, host } = await page({ decisions: [], checks });
+  const reread = () => { chat.setHost("needs", null); chat.setHost("needs", host("needs")); };
+  assert.equal(find("[data-needs-empty]"), null, "something needs the person");
+  assert.equal(find("[data-home-waitjump]").textContent, "2 merged tasks to check");
+  assert.match(find('[data-needs="checks"]').textContent, /Merged, ready for you to check/);
+  assert.match(find('[data-need-check="7"]').textContent, /Tidy the panel.*Merged\. 2 things are left for you to check · #7/);
+  assert.match(find('[data-need-check="9"]').textContent, /One thing is left/);
+  await press(find('[data-need-check="7"] .need-head'));
+  assert.deepEqual(opened, [[KEY, 7]]);
+  reread();
+  await deliver({ decisions: [question("a")], checks: checks.slice(1) });
+  assert.equal(find("[data-home-waitjump]").textContent, "1 decision waiting · 1 merged task to check");
+  reread();
+  await deliver({ decisions: [] });
+  assert.equal(find('[data-needs="checks"]'), null);
+  assert.ok(find("[data-needs-empty]"));
+});
+
+const answered = (id, extra = {}) => ({ id, issue: 7, question: `Question ${id}?`, answer: { text: "1. Keep JSON", by: "user", answered_at: at(90) }, ...extra });
+
+// SPEC decision-queue FR-032 (AC-021).
+test("an answer says where it is written down, or that nobody has written it yet", async () => {
+  const { find } = await page({ decisions: [], answered_count: 4, unrecorded_count: 1, answered: [
+    answered("new", { waits_for_record: true }),
+    answered("kept", { record: { place: "#7 and the decision-queue spec", recorded_at: at(5) } }),
+    answered("plain", { record: { unneeded: "The spec says so already", recorded_at: at(5) } }),
+    answered("older"),
+  ] });
+  const said = id => find(`[data-need-answered="${id}"] [data-need-record]`)?.textContent ?? null;
+  assert.equal(find('[data-needs="answered"] h2').textContent, "Answered1 not written down yet");
+  assert.equal(said("new"), "Not written down yet");
+  assert.equal(said("kept"), "Written in #7 and the decision-queue spec");
+  assert.equal(said("plain"), "Nothing to write: The spec says so already");
+  assert.equal(said("older"), null, "an answer from before gwt asked for it says nothing");
+  assert.equal(find(".need-find"), null, "a short list needs no search");
+});
+
+// SPEC pm-conversation-home FR-051 (AC-051).
+test("earlier answers are found by their words, and older ones are shown on request", async () => {
+  const { chat, find, press, type, last, deliver } = await page({ decisions: [], answered_count: 26, answered: [answered("a"), answered("b")] });
+  window.setTimeout = run => { run(); return 1; };
+  const asked = () => last("load_home_conversation").answers;
+  assert.equal(asked(), undefined, "the newest answers need no asking");
+  assert.equal(find('[data-needs="answered"] h2 span').textContent, "26");
+  await press(find("[data-need-more]"));
+  assert.deepEqual(asked(), { words: "", limit: 40 });
+  await type(find(".need-find"), "json #7");
+  assert.deepEqual(asked(), { words: "json #7", limit: 20 });
+  await deliver({ decisions: [], answered_count: 1, answered: [answered("b")] });
+  assert.equal(find('[data-needs="answered"] h2 span').textContent, "1 answer");
+  assert.equal(find("[data-need-more]"), null);
+  chat.connected();
+  assert.deepEqual(asked(), { words: "json #7", limit: 20 }, "the next read keeps to the search");
+  await type(find(".need-find"), "nothing like it");
+  await deliver({ decisions: [], answered_count: 0, answered: [] });
+  assert.match(find('[data-needs="answered"]').textContent, /No earlier answer has these words/);
+  assert.ok(find(".need-find"), "the words can still be changed");
+  await type(find(".need-find"), "");
+  assert.equal(asked(), undefined);
 });

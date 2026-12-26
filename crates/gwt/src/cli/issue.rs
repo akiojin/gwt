@@ -5852,6 +5852,10 @@ fn apply_monitor_config_set(
         caller_is_resident_pm,
     )?;
     refuse_person_stop(prefs, enabled, autonomous_mode)?;
+    if enabled == Some(true) {
+        // Without an account the status names what is missing.
+        prefs.fill_launch_profile_pool();
+    }
     let mut candidate =
         crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
     if let Some(enabled) = enabled {
@@ -9520,6 +9524,7 @@ mod tests {
     ) -> crate::scheduler::SchedulerInboxSummary {
         crate::scheduler::SchedulerInboxSummary {
             stuck: None,
+            own_checks: 0,
             criteria_change: None,
             start_waits: Vec::new(),
             needs_human_reason: None,
@@ -16445,6 +16450,7 @@ mod tests {
             released: Vec::new(),
             inbox: vec![crate::scheduler::SchedulerInboxSummary {
                 stuck: None,
+                own_checks: 0,
                 criteria_change: None,
                 start_waits: Vec::new(),
                 needs_human_reason: None,
@@ -16605,6 +16611,7 @@ mod tests {
                 released: Vec::new(),
                 inbox: vec![crate::scheduler::SchedulerInboxSummary {
                     stuck: None,
+                    own_checks: 0,
                     criteria_change: None,
                     start_waits: Vec::new(),
                     needs_human_reason: None,
@@ -21608,6 +21615,7 @@ command = "my-agent-cli"
             released: Vec::new(),
             inbox: vec![crate::scheduler::SchedulerInboxSummary {
                 stuck: None,
+                own_checks: 0,
                 criteria_change: None,
                 start_waits: Vec::new(),
                 needs_human_reason: None,
