@@ -119,7 +119,7 @@
 /* The conversation and its composer share one centred column, as wide as the
    one with the PM (app.css, .home-screen). The session's details take the end. */
 .task-talk { --task-talk-side: 0px; }
-.task-talk:has(.task-talk__facts) { --task-talk-side: 18rem; }
+.task-talk:has(.task-talk__facts) { --task-talk-side: calc(18rem + 2 * var(--space-4) + 1px); }
 .task-talk__list,
 .task-talk__composer { --task-talk-gutter: max(var(--space-4), calc((100cqi - var(--task-talk-side) - 760px) / 2)); }
 .task-talk__list { gap: var(--space-3); padding: var(--space-4) var(--task-talk-gutter); overflow-y: auto; overflow-wrap: anywhere; }
