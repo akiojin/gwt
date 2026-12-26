@@ -4454,7 +4454,7 @@ fn an_automatic_update_waits_for_the_next_update_hours() {
             .filter(|event| {
                 matches!(
                     recorded_project_payload(event),
-                    UserEvent::ApplyUpdate { .. }
+                    UserEvent::ApplyUpdateStart { .. }
                 )
             })
             .count()
