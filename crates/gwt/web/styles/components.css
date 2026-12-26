@@ -398,14 +398,14 @@ body {
 }
 
 .update-modal__btn--primary {
-  border-color: var(--color-accent, var(--color-focus-ring));
-  background: color-mix(in oklab, var(--color-accent) 88%, var(--color-surface-elevated));
-  color: var(--color-canvas);
+  border-color: var(--color-button-bg);
+  background: var(--color-button-bg);
+  color: var(--color-button-fg);
 }
 
 .update-modal__btn--primary:hover {
-  border-color: var(--color-accent, var(--color-focus-ring));
-  background: var(--color-accent, var(--color-focus-ring));
+  border-color: var(--color-button-bg-hover);
+  background: var(--color-button-bg-hover);
 }
 
 .update-modal__btn--secondary {

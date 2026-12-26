@@ -829,6 +829,7 @@ test("phase20: update modal composes shared primitives with compact Operator sty
   assert.match(actionRule, /align-items:\s*center/);
   assert.match(buttonRule, /min-height:\s*30px/);
   assert.match(buttonRule, /font-size:\s*var\(--type-caption\)/);
+  assert.match(cssRule(".update-modal__btn--primary"), /background:\s*var\(--color-button-bg\);\s*color:\s*var\(--color-button-fg\)/);
   assert.match(linkRule, /border:\s*0/);
   assert.match(linkRule, /background:\s*transparent/);
   assert.match(linkRule, /color:\s*var\(--color-link\)/);
