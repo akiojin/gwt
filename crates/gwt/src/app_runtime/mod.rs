@@ -2825,7 +2825,7 @@ pub struct AppRuntime {
     /// SPEC-2970: notifies the background usage poller to refresh immediately
     /// (e.g. after the Claude opt-in toggle changes). `None` in unit tests and
     /// before `set_usage_refresh` is called during startup wiring.
-    pub(crate) usage_refresh: Option<std::sync::Arc<tokio::sync::Notify>>,
+    pub(crate) usage_refresh: Option<std::sync::Arc<crate::usage_poller::UsageRefresh>>,
     /// SPEC-3064 FR-002: monotonic sequence feeding image paste / attachment
     /// unique tokens (formerly the `IMAGE_PASTE_SEQUENCE` module static in
     /// `attachments.rs`). Per-runtime-instance; `AppRuntime` is constructed
@@ -6669,7 +6669,7 @@ impl AppRuntime {
     /// SPEC-2970 FR-022: nudge the background poller to refresh now.
     fn request_usage_refresh_events(&self) -> Vec<OutboundEvent> {
         if let Some(refresh) = &self.usage_refresh {
-            refresh.notify_one();
+            refresh.reread();
         }
         Vec::new()
     }
@@ -13046,7 +13046,7 @@ impl AppRuntime {
                 // the next 30s poller tick (otherwise a freshly loaded page
                 // shows an empty usage cell).
                 if let Some(refresh) = &self.usage_refresh {
-                    refresh.notify_one();
+                    refresh.show();
                 }
                 let mut events = self.frontend_project_sync_events(&client_id, context);
                 events.extend(self.project_view_challenge_events(context, &client_id));

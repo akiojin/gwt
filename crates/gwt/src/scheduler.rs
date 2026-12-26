@@ -108,7 +108,8 @@ pub use start_gate::{
     refresh_start_gate, take_start_answers, IssueStartGate, StartGateView, StartQuestionState,
 };
 pub use start_wait::{
-    grouping_issue_refusal, IssueStartWait, IssueStartWaitCode, GROUPS_ISSUES, NOTHING_READY,
+    grouping_issue_refusal, IssueStartWait, IssueStartWaitCode, GROUPS_ISSUES, ISSUE_ABSENT,
+    NOTHING_READY,
 };
 mod work_settings;
 pub(crate) use tiers::record_work_done_landing;
@@ -2271,13 +2272,39 @@ pub(crate) const MONITOR_SPAWN_HOLD_PREFIX: &str = "Issues launch hold before la
 pub(crate) const MONITOR_DELIVERY_CLAIM_REFUSAL: &str =
     "Issues launch delivery claim changed before owner materialization";
 
+/// FR-046 of the scheduler specification: what only makes a start wait never
+/// counts as a failed try.
 pub(crate) fn is_monitor_spawn_hold_refusal(message: &str) -> bool {
     message.starts_with("Issues max_active reached (")
         || message.starts_with(MONITOR_SPAWN_HOLD_PREFIX)
         || crate::machine_agent_admission::is_auto_capacity_hold(message)
         || crate::machine_agent_admission::is_manual_capacity_hold(message)
         || message == MONITOR_DELIVERY_CLAIM_REFUSAL
+        || START_WAIT_REFUSALS
+            .iter()
+            .any(|refusal| message.starts_with(refusal))
 }
+
+/// An earlier Issue is still open.
+pub(crate) const DEPENDENCY_ADMISSION_REFUSAL: &str = "Issues dependency admission refused Issue #";
+/// gwt waits for an update.
+pub(crate) const UPDATE_DRAIN_REFUSAL: &str = "Host update_drain for v";
+/// The project's own records were busy or unreadable at that moment.
+pub(crate) const ADMISSION_READ_REFUSAL: &str = "Cannot inspect Monitor spawn admission: ";
+pub(crate) const CAPACITY_READ_REFUSAL: &str = "Monitor capacity read failed: ";
+/// The tool is signed out.
+pub const TOOL_SIGN_IN_REFUSAL: &str = "provider_unauthenticated: ";
+
+/// How long at most a start waits before it looks at the sign-in again.
+const TOOL_SIGN_IN_RETRY_SECS: u64 = 5 * 60;
+
+const START_WAIT_REFUSALS: [&str; 5] = [
+    DEPENDENCY_ADMISSION_REFUSAL,
+    UPDATE_DRAIN_REFUSAL,
+    ADMISSION_READ_REFUSAL,
+    CAPACITY_READ_REFUSAL,
+    TOOL_SIGN_IN_REFUSAL,
+];
 
 /// Last attempt, last successful readback, and last failure remain inspectable
 /// after a restart. Foreign claims are evidence, never an arbitration decision.
@@ -5858,7 +5885,7 @@ pub fn provider_reauthentication_required_message(agent_id: &str) -> String {
 /// marker; the rest tells the operator how to restore the provider.
 pub fn provider_unauthenticated_message(agent_id: &str) -> String {
     format!(
-        "provider_unauthenticated: the '{agent_id}' CLI has no usable credentials, so the \
+        "{TOOL_SIGN_IN_REFUSAL}the '{agent_id}' CLI has no usable credentials, so the \
          Issues refused this launch before starting a terminal. Log the CLI in \
          (codex: run `codex login`) or point the Monitor launch profile at an \
          authenticated provider, then retry."
@@ -11737,7 +11764,11 @@ impl SchedulerState {
     /// changed message is new information and starts over at the base, and a
     /// capacity refusal, which clears by itself, always waits the base.
     pub fn record_transient_launch_retry(&mut self, issue_number: u64, message: String, now: &str) {
-        let streak = if gwt_agent::is_transient_launch_failure(&message) {
+        let streak = if gwt_agent::is_transient_launch_failure(&message)
+            || START_WAIT_REFUSALS
+                .iter()
+                .any(|refusal| message.starts_with(refusal))
+        {
             self.autonomous_record(issue_number)
                 .filter(|record| {
                     record
@@ -11760,6 +11791,10 @@ impl SchedulerState {
         );
         if message == crate::project_runtime::installation::SCHEDULER_SPAWN_ADMISSION_STALE {
             backoff = backoff.max(crate::project_runtime::installation::MONITOR_STALE_RETRY_SECS);
+        }
+        if message.starts_with(TOOL_SIGN_IN_REFUSAL) {
+            // The person may sign in at any moment.
+            backoff = backoff.min(TOOL_SIGN_IN_RETRY_SECS);
         }
         self.push_autonomous_notice(
             "info",
@@ -20473,6 +20508,23 @@ impl SchedulerState {
         }
     }
 
+    /// GitHub answered that a queued Issue does not exist (it was deleted or
+    /// moved). The row says so until the PM takes it out of the queue.
+    pub(crate) fn record_absent_issue(&mut self, issue_number: u64) {
+        if self.active_launches.contains(&issue_number)
+            || self.has_monitor_pane_for_issue(issue_number)
+        {
+            return;
+        }
+        self.mark_autonomous_not_ready(
+            issue_number,
+            format!(
+                "{ISSUE_ABSENT}: Issue #{issue_number} does not exist in this repository any \
+                 more (deleted or moved); take it out with scheduler.queue.remove"
+            ),
+        );
+    }
+
     /// SPEC #3200: autonomous work the daemon advances each tick, including
     /// a queued review retry whose implementation binding has been released.
     pub fn autonomous_in_flight_issues(&self) -> Vec<u64> {
@@ -20729,9 +20781,13 @@ impl SchedulerState {
     /// Issue #8651 (FR-8651-6): what the Issues working set must hold for
     /// `host`: its whole queue in order, the first free-slot + 1 entries as
     /// the head, and every launched or in-flight Issue.
+    ///
+    /// `absent` are the numbers GitHub answered do not exist: nothing about
+    /// them can ever be confirmed, so they never hold the ones behind them.
     pub(crate) fn monitor_working_set_targets(
         &self,
         host: &str,
+        absent: &BTreeSet<u64>,
     ) -> crate::issue_cache::MonitorWorkingSetTargets {
         let prefs = self.prefs();
         let queue: Vec<u64> = prefs
@@ -20778,7 +20834,7 @@ impl SchedulerState {
         // start, must not keep one behind it out of the head.
         let waiting: Vec<u64> = queue
             .iter()
-            .filter(|number| !active.contains(number))
+            .filter(|number| !active.contains(number) && !absent.contains(number))
             .copied()
             .collect();
         let shared = SharedPrefs::new();
@@ -32999,13 +33055,15 @@ mod tests {
         );
         // The reader reconstructs its state from disk after #43 exits.
         let reader = test_monitor_with_prefs(SchedulerConfig::default(), monitor.prefs());
-        let targets = reader.monitor_working_set_targets(&crate::process::current_hostname());
+        let targets = reader
+            .monitor_working_set_targets(&crate::process::current_hostname(), &BTreeSet::new());
         assert!(!targets.active.contains(&44));
         assert!(targets.head.contains(&44));
 
         monitor.set_active_launch_id(44, Some("launch-44".into()));
         let reader = test_monitor_with_prefs(SchedulerConfig::default(), monitor.prefs());
-        let targets = reader.monitor_working_set_targets(&crate::process::current_hostname());
+        let targets = reader
+            .monitor_working_set_targets(&crate::process::current_hostname(), &BTreeSet::new());
         assert!(targets.active.contains(&44));
         assert!(!targets.head.contains(&44));
     }
@@ -33046,7 +33104,7 @@ mod tests {
             .effective_max_active_agents()
             .saturating_sub(monitor.occupied_slot_count());
 
-        let targets = monitor.monitor_working_set_targets(host);
+        let targets = monitor.monitor_working_set_targets(host, &BTreeSet::new());
 
         assert_eq!(
             targets.queue,
@@ -33063,8 +33121,12 @@ mod tests {
             !targets.queue.contains(&40),
             "another terminal's queue is not ours"
         );
+        // Two that GitHub says are gone hold no place in the head.
+        let targets = monitor.monitor_working_set_targets(host, &BTreeSet::from([5, 6]));
+        assert_eq!(targets.queue, vec![5, 9, 6, 7, 8]);
+        assert_eq!(targets.head, vec![7, 8]);
         assert!(monitor
-            .monitor_working_set_targets("host-c")
+            .monitor_working_set_targets("host-c", &BTreeSet::new())
             .queue
             .is_empty());
     }
@@ -50888,6 +50950,73 @@ mod tests {
         held(&monitor, &repeated);
     }
 
+    /// Scheduler FR-046, AC-036: what only makes a start wait spends no try,
+    /// however often it repeats, and the Issue stays in the queue.
+    #[test]
+    fn a_start_that_only_waits_is_never_a_failed_try() {
+        for refusal in [
+            provider_unauthenticated_message("codex"),
+            format!("{DEPENDENCY_ADMISSION_REFUSAL}42: Issue #41 is open"),
+            format!("{UPDATE_DRAIN_REFUSAL}99.0.0 in /repo since now holds new agent launches"),
+            format!("{ADMISSION_READ_REFUSAL}busy"),
+            format!("{CAPACITY_READ_REFUSAL}busy"),
+        ] {
+            let mut monitor = test_monitor_with_prefs(
+                SchedulerConfig::default(),
+                SchedulerPrefs {
+                    max_active_agents_mode: SchedulerMaxActiveMode::Manual,
+                    autonomous_mode: true,
+                    ..SchedulerPrefs::default()
+                },
+            );
+            monitor.terminal_queue_push(&[42], "test", "2026-08-01T00:00:00Z");
+            monitor.record_candidate(issue(42));
+            let mut waits = Vec::new();
+            let mut now = "2026-07-28T00:00:00Z".to_string();
+            for round in 0..6 {
+                monitor.set_autonomous_phase(42, AutonomousPhase::Implementing);
+                assert!(monitor.apply_confirmed_claim(
+                    42,
+                    format!("claim-{round}"),
+                    "host/session",
+                    &format!("effect-{round}"),
+                    &now,
+                ));
+                let delivery_id = monitor.prefs().pending_launch_deliveries[0]
+                    .delivery_id
+                    .clone();
+                assert!(monitor.record_unclaimed_launch_failed_delivery_at(
+                    42,
+                    &delivery_id,
+                    refusal.clone(),
+                    true,
+                    &now,
+                ));
+                assert_eq!(
+                    monitor.inbox_item(42).map(|item| item.state),
+                    Some(MonitorInboxState::Queued),
+                    "{refusal}"
+                );
+                assert_eq!(monitor.attempt_count(42), 0, "{refusal}");
+                assert_eq!(monitor.queued_issue_numbers(), vec![42], "{refusal}");
+                let next = monitor
+                    .autonomous_record(42)
+                    .and_then(|record| record.retry_not_before.clone())
+                    .expect("a wait before the next look");
+                let at = |value: &str| parse_rfc3339_utc(value).unwrap().timestamp();
+                waits.push(at(&next) - at(&now));
+                now = next;
+            }
+            assert!(waits[1] > waits[0], "{refusal}: {waits:?}");
+            if refusal.starts_with(TOOL_SIGN_IN_REFUSAL) {
+                assert_eq!(
+                    waits[5], TOOL_SIGN_IN_RETRY_SECS as i64,
+                    "a sign-in is noticed soon"
+                );
+            }
+        }
+    }
+
     /// SPEC #3165 FR-100/FR-101 / T-224: a generic AgentFailed autonomous
     /// retry still uses the existing attempt/backoff ladder, but its successor
     /// delivery must be fresh and must retain that strategy across restart and
@@ -52079,7 +52208,8 @@ mod tests {
         record.reviewed_sha = Some("4e7bf262eb".into());
         record.pr_number = Some(8666);
         let reader = test_monitor_with_prefs(SchedulerConfig::default(), monitor.prefs());
-        let targets = reader.monitor_working_set_targets(&crate::process::current_hostname());
+        let targets = reader
+            .monitor_working_set_targets(&crate::process::current_hostname(), &BTreeSet::new());
         assert_eq!(targets.head, vec![4777]);
         assert!(!targets.active.contains(&4777));
     }
@@ -58328,7 +58458,10 @@ mod tests {
             monitor.set_enabled(true);
             assert_eq!(
                 monitor
-                    .monitor_working_set_targets(&crate::process::current_hostname())
+                    .monitor_working_set_targets(
+                        &crate::process::current_hostname(),
+                        &BTreeSet::new()
+                    )
                     .active,
                 vec![7],
                 "a parked Issue is read only when the working set names it"
