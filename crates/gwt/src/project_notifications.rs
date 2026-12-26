@@ -35,7 +35,7 @@ pub enum NotificationTransition {
 /// What a notice asks of the user: a decision, or to read a completion report
 /// or other information. The producer decides it (Issue #8522, SPEC #3206
 /// FR-022); every surface shows this value and never infers one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NotificationCategory {
     Decision,

@@ -2852,13 +2852,14 @@ fn the_branches_screen_opens_the_launch_wizard_for_the_branch_it_names() {
     let temp = tempdir().expect("tempdir");
     let _gwt_home = ScopedGwtHome::set(temp.path());
     let repo = temp.path().join("repo");
-    fs::create_dir_all(&repo).expect("create repo");
+    init_git_clone_with_origin(&repo);
+    run_git(&repo, &["branch", "work/test"]);
     let tab = sample_project_tab("tab-1", "Repo", repo, ProjectKind::Git, &[]);
     let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
     let scope = ClientScope::Project(runtime.test_context().project_key.clone());
-    let open = |runtime: &mut AppRuntime, id: &str| {
+    let open = |runtime: &mut AppRuntime, id: &str, branch: &str| {
         let event: FrontendEvent = serde_json::from_value(serde_json::json!({
-            "kind": "open_launch_wizard", "id": id, "branch_name": "work/test"
+            "kind": "open_launch_wizard", "id": id, "branch_name": branch
         }))
         .unwrap();
         runtime.handle_frontend_event_in_scope("client-1".into(), event, &scope);
@@ -2868,11 +2869,11 @@ fn the_branches_screen_opens_the_launch_wizard_for_the_branch_it_names() {
             .launch_wizard
             .is_some()
     };
-    assert!(!open(&mut runtime, "no-such-window"));
-    assert!(open(
-        &mut runtime,
-        gwt::repository_screen::REPOSITORY_SCREEN_ID
-    ));
+    let screen = gwt::repository_screen::REPOSITORY_SCREEN_ID;
+    assert!(!open(&mut runtime, "no-such-window", "work/test"));
+    // repository-browser-window FR-097: a list can name a branch that is gone.
+    assert!(!open(&mut runtime, screen, "topic/gone"));
+    assert!(open(&mut runtime, screen, "work/test"));
 }
 
 #[test]

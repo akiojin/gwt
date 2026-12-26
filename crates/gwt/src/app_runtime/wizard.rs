@@ -2301,6 +2301,24 @@ impl AppRuntime {
         )
     }
 
+    /// A start from the Branches screen. Its list can name a branch that a
+    /// later fetch found gone (repository-browser-window FR-097).
+    pub(crate) fn open_branches_screen_launch_wizard(
+        &mut self,
+        context: &super::ProjectContext,
+        client_id: &str,
+        branch_name: &str,
+        linked_issue_number: Option<u64>,
+    ) -> Vec<OutboundEvent> {
+        if gwt::repository_screen::is_gone(&context.project_root, branch_name) {
+            return launch_agent_open_error(
+                client_id,
+                gwt::repository_screen::branch_is_gone(branch_name),
+            );
+        }
+        self.open_active_work_launch_wizard(context, client_id, branch_name, linked_issue_number)
+    }
+
     pub(crate) fn open_active_work_launch_wizard(
         &mut self,
         context: &super::ProjectContext,
@@ -2808,6 +2826,46 @@ impl AppRuntime {
             );
         }
 
+        let config = match self.saved_session_resume_config(
+            &session,
+            session_worktree_exists,
+            agent_session_id.as_deref(),
+        ) {
+            Ok(config) => config,
+            Err(message) => return reply_error(message),
+        };
+
+        // Build a Workspace Resume context so the spawned window's title
+        // and the Workspace projection summary keep the prior identity
+        // instead of falling back to the agent's default display name.
+        // #3065: the context comes from the resumed branch's own Work item,
+        // never from the repo-shared current projection.
+        let workspace_resume_context = Some(workspace_resume_context_for_work_item(
+            &project_root,
+            Some(session.branch.as_str()),
+            &session.worktree_path,
+        ));
+
+        match self.spawn_agent_window(&tab_id, config, workspace_resume_context) {
+            Ok(mut events) => {
+                events.push(started_ack(
+                    &session_id,
+                    (!session.branch.trim().is_empty()).then(|| session.branch.clone()),
+                ));
+                events
+            }
+            Err(error) => reply_error(error),
+        }
+    }
+
+    /// The launch that reopens a saved Session, with its conversation when it
+    /// has one.
+    pub(crate) fn saved_session_resume_config(
+        &self,
+        session: &gwt_agent::Session,
+        session_worktree_exists: bool,
+        agent_session_id: Option<&str>,
+    ) -> Result<gwt_agent::LaunchConfig, String> {
         // Build a fresh LaunchConfig from the persisted Session and add the
         // resume_session_id only when the agent CLI captured a previous
         // conversation handle (Claude / Codex / opt-in custom agents).
@@ -2843,21 +2901,20 @@ impl AppRuntime {
 
         // Resume the specific Session (conversation UUID) the user clicked when
         // one was requested; otherwise resume the Work's latest conversation.
-        if let Some(resume_id) = session.resume_session_id_for(agent_session_id.as_deref()) {
+        // The saved Session names the account its conversation belongs to.
+        if let Some(resume_id) = session.resume_session_id_for(agent_session_id) {
             builder = builder
                 .session_mode(gwt_agent::SessionMode::Resume)
-                .resume_session_id(resume_id);
-        } else if agent_session_id
-            .as_deref()
-            .is_some_and(|id| !id.trim().is_empty())
-        {
-            return reply_error(
+                .resume_session_id(resume_id)
+                .predecessor_session_id(session.id.clone());
+        } else if agent_session_id.is_some_and(|id| !id.trim().is_empty()) {
+            return Err(
                 "The requested Session id is not resumable; use the Work Resume picker or start a new Work.".to_string(),
             );
         } else if self.launch_first_message.borrow().is_some() {
             // A picker or the latest conversation would hand the text to a
             // conversation nobody chose.
-            return reply_error(
+            return Err(
                 gwt::session_history::SessionContinuationRefusal::NoConversation
                     .message()
                     .to_string(),
@@ -2867,13 +2924,13 @@ impl AppRuntime {
         } else if session.agent_id.supports_continue_latest() {
             builder = builder.session_mode(gwt_agent::SessionMode::Continue);
         } else {
-            return reply_error(
+            return Err(
                 "No saved conversation is available for this Session; use Continue work to start a linked execution with handoff context.".to_string(),
             );
         }
 
         let mut config = builder.build();
-        gwt::session_launch::stay_on_model_server(&mut config, &session);
+        gwt::session_launch::stay_on_model_server(&mut config, session);
         // Preserve the display name when resuming.
         if !session.display_name.is_empty() {
             config.display_name = session.display_name.clone();
@@ -2881,28 +2938,7 @@ impl AppRuntime {
         if let Some(text) = self.launch_first_message.borrow_mut().take() {
             gwt::project_runtime::launch::append_first_message(&mut config, text, false);
         }
-
-        // Build a Workspace Resume context so the spawned window's title
-        // and the Workspace projection summary keep the prior identity
-        // instead of falling back to the agent's default display name.
-        // #3065: the context comes from the resumed branch's own Work item,
-        // never from the repo-shared current projection.
-        let workspace_resume_context = Some(workspace_resume_context_for_work_item(
-            &project_root,
-            Some(session.branch.as_str()),
-            &session.worktree_path,
-        ));
-
-        match self.spawn_agent_window(&tab_id, config, workspace_resume_context) {
-            Ok(mut events) => {
-                events.push(started_ack(
-                    &session_id,
-                    (!session.branch.trim().is_empty()).then(|| session.branch.clone()),
-                ));
-                events
-            }
-            Err(error) => reply_error(error),
-        }
+        Ok(config)
     }
 
     /// SPEC-2359 D1: true when a specific conversation was requested for resume

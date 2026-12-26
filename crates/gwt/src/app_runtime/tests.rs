@@ -2089,6 +2089,7 @@ fn sample_runtime_with_events(
         project_states: super::initial_project_states(&project_tab_incarnations),
         project_aggregates: HashMap::new(),
         sent_side_list: None,
+        notices: Default::default(),
         next_project_aggregate_revision: 0,
         notification_coordinator: Default::default(),
         project_tab_incarnations,
@@ -2182,6 +2183,8 @@ fn sample_runtime_with_events(
         terminal_close_candidates: HashMap::new(),
         terminal_convergence_scan_in_flight: false,
         update_drain_scan_in_flight: false,
+        update_hours: Default::default(),
+        project_marks: Default::default(),
         update_drain_host_blockers: None,
         github_limit: Default::default(),
         terminal_close_grace: Duration::from_secs(60),
@@ -13260,6 +13263,8 @@ mod managed_launch_tests;
 #[cfg(test)]
 mod monitor_feedback_tests;
 #[cfg(test)]
+mod notice_list_tests;
+#[cfg(test)]
 mod overall_pm_tests;
 #[cfg(test)]
 mod pane_control_tests;
@@ -13268,11 +13273,15 @@ mod pm_context_tests;
 #[cfg(test)]
 mod pm_delivery_tests;
 #[cfg(test)]
+mod pm_overview_tests;
+#[cfg(test)]
 mod pm_registration_work_tests;
 #[cfg(test)]
 mod pm_wake_tests;
 #[cfg(test)]
 mod profiling_tests;
+#[cfg(test)]
+mod project_memory_tests;
 #[cfg(test)]
 mod project_navigation_tests;
 #[cfg(test)]

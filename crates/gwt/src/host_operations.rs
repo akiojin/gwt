@@ -203,6 +203,16 @@ pub const TABLE: &[HostOperation] = &[
         snapshot: Some("project.environment_set.read"),
         effect: "Changes which saved environment variables, keys included, the project's next agents receive.",
     },
+    HostOperation {
+        name: "project.mark.set",
+        event: "SetProjectMark",
+        access: Access::Confirm,
+        reach: Reach::Project,
+        params: &["mark"],
+        replies: &["project_mark"],
+        snapshot: None,
+        effect: "Changes the mark of this project in the navigation, or goes back to the one from its name.",
+    },
     read(
         "repository.labels",
         "GetRepositoryLabels",
@@ -279,12 +289,13 @@ pub const TABLE: &[HostOperation] = &[
         params: &[
             "terminal_shell",
             "projects_folder",
+            "open_screen",
             "measurement_enabled",
             "measurement_retention_days",
         ],
         replies: MACHINE_SETTINGS,
         snapshot: Some("settings.machine.read"),
-        effect: "Changes the shell of new terminals, where new projects are put, or whether gwt measures itself and how long it keeps the results.",
+        effect: "Changes the shell of new terminals, where new projects are put, what gwt shows when it is opened, or whether gwt measures itself and how long it keeps the results.",
     },
     read(
         "settings.notifications.read",
@@ -360,6 +371,16 @@ pub const TABLE: &[HostOperation] = &[
         snapshot: None,
         effect: "Stops this gwt download and discards what was downloaded.",
     },
+    HostOperation {
+        name: "update.hours.set",
+        event: "SetUpdateHours",
+        access: Access::Confirm,
+        reach: Reach::Project,
+        params: &["hours"],
+        replies: &["update_settings", "system_settings_error"],
+        snapshot: None,
+        effect: "Changes when gwt updates by itself: at any time, or only from 23:00 to 6:00.",
+    },
     read(
         "update.restart_impact",
         "GetUpdateRestartImpact",
@@ -426,12 +447,20 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
         "Enter or turn off the address the user's own computers share through in gwt's Settings, under System.",
     ),
     ("PoolAccountLoginInput", SIGN_IN),
+    (
+        "ProjectMemory",
+        "Correct or forget an entry in gwt's settings of the project, under Project memory. Agents add to it with memory.add.",
+    ),
     ("RenamePoolAccount", SIGN_IN_NAME),
     (
         "ReopenDecision",
         "Take back an answer, or decide a question that was withdrawn, on gwt's Needs you screen.",
     ),
     ("RepairPmRegistration", CHOOSE_PM),
+    (
+        "ReportMergedCheck",
+        "Look at it, then press the button beside the check in the task, or tell the PM what you saw.",
+    ),
     (
         "Repository",
         "Choose what happens to the worktrees of completed tasks on gwt's Branches screen.",
@@ -456,6 +485,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
         "Set the name and email Git records in gwt's settings, under General.",
     ),
     ("SignInPoolAccount", SIGN_IN),
+    (
+        "StandingInstructions",
+        "Record what the user says with the Q&A report's `instruction` and `supersedes`. For every project, the user adds or withdraws it in gwt's settings, under PM.",
+    ),
     ("StartFirstRunSetup", CHOOSE_PM),
     ("StartGithubSignIn", SIGN_IN),
     (
@@ -640,6 +673,9 @@ pub fn validate(operation: &HostOperation, params: &Value) -> Result<(), String>
         }
         "project.environment_set.set" if !params.contains_key("name") => {
             return Err("name is required; null clears the project's assignment".into())
+        }
+        "project.mark.set" if !params.contains_key("mark") => {
+            return Err("mark is required; null goes back to the automatic mark".into())
         }
         "pm.loop_interval.set" => {
             let minimum = crate::pm_registry::PM_LOOP_INTERVAL_MIN_SECS;
@@ -1037,6 +1073,7 @@ mod tests {
                 json!({"url":"https://github.com/example/repo.git","parent_path":std::env::temp_dir()})
             }
             "project.environment_set.set" => json!({"name":"work"}),
+            "project.mark.set" => json!({"mark":"GW"}),
             "repository.search" => json!({"query":"example"}),
             "settings.agent_resource.set" => json!({"agent_resource":{
                 "enabled":true,"preset":"custom","priority":"idle","build_jobs":2}}),
@@ -1049,6 +1086,7 @@ mod tests {
             "update.apply_when_idle" | "update.download" | "update.download.cancel" => {
                 json!({"version":"9.190.0"})
             }
+            "update.hours.set" => json!({"hours":"night"}),
             _ => json!({}),
         }
     }
@@ -1147,6 +1185,7 @@ mod tests {
             ("pm.loop_interval.set", json!({"loop_interval_secs":1})),
             ("pm.theme.delete", json!({"number":0})),
             ("project.environment_set.set", json!({})),
+            ("project.mark.set", json!({})),
             (
                 "settings.notifications.set",
                 json!({"settings":{"report":false}}),

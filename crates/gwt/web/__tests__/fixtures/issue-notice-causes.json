@@ -1,0 +1,25 @@
+{
+  "same_cause": [
+    ["scan failed at candidate-load stage: gh timed out after 30s", "scan failed at candidate-load stage:  gh timed out after 12.5s"],
+    ["request failed at 2026-12-26T04:00:00Z: offline", "request failed at 2026-12-26T05:30:12.123+09:00: offline"],
+    [
+      "Issues scan stalled for 95s (poll interval 15s); last scan at 2026-12-26T04:00:00Z: gh offline",
+      "Issues scan stalled for 700ms (poll interval 15s); last scan at 2026-12-26T06:00:00Z: gh offline"
+    ],
+    ["issue #42: worktree is dirty"],
+    ["issue #43: worktree is dirty"]
+  ],
+  "continued": [
+    "scan continued: candidate-load failed (continued_with_stale_readback): offline",
+    "scan continued: readback failed (continued_with_previous_candidates): offline"
+  ],
+  "stopped": [
+    "scan continued: candidate-load failed (continued_with_stale_readback) launch_suppressed: offline",
+    "scan continued: candidate-load failed (continued_with_nothing): offline"
+  ],
+  "messages": {
+    "Issues scan stalled for 95s (poll interval 15s)": "The Issues scan stalled. Issue information may be out of date. Check Issues before starting more work.",
+    "scan failed at readback stage: offline": "The Issues scan failed. Issue information may be out of date. Check Issues before starting more work.",
+    "control publish refused": "An Issues request failed. Issue information may be out of date. Check Issues before starting more work."
+  }
+}

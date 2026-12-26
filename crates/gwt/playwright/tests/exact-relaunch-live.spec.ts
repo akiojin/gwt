@@ -20,6 +20,7 @@ import { agentTerminal, openAgent, openTasks } from "./_helpers/agent-entry";
 import { chooseInViewsMenu } from "./_helpers/tasks-screen";
 import { chooseInNavigation } from "./_helpers/navigation";
 import { openPmTerminal } from "./_helpers/pm-settings";
+import { openSettingsTab } from "./_helpers/settings";
 
 type AgentWindow = { id: string; session_id: string; status: string; agent_id: string };
 type RosterMember = { agent_member_id: string; agent_id: string; name: string; pm_eligible: boolean;
@@ -816,7 +817,7 @@ test.describe("Exact relaunch continuity (isolated checkout)", () => {
       await chooseInNavigation(page, '.project-screens [data-surface="settings"]');
       const settings = page.locator('.workspace-window[data-preset="settings"]');
       await expect(settings.getByLabel("Monitor output lines")).toHaveCount(0);
-      await settings.locator('[data-settings-tab="general"]').click();
+      await openSettingsTab(settings, "general");
       await settings.getByLabel("Output Language", { exact: true }).selectOption("en");
       await expect.poll(() => readFile(config, "utf8")).toMatch(/^language\s*=\s*"en"$/m);
       expect(await readFile(config, "utf8")).toMatch(/^works_preview_lines\s*=\s*10$/m);
@@ -1187,8 +1188,6 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
       await expect.poll(async () => (await windows()).length, { timeout: 60_000 }).toBe(5);
       const live = await windows(), pm = live.find((window: any) => window.is_pm);
       expect(live).toHaveLength(5);
-      const pmName = pm.agent_name;
-      expect(typeof pmName === "string" && pmName.trim().length > 0).toBe(true);
       await expect.poll(async () => (await fixture.launches()).length).toBe(5);
       for (const [index, worker] of live.filter((window: any) => !window.is_pm).entries())
         await input(worker.id, index === 0 ? "GWT_FIXTURE_BEGIN_MISSED" : "GWT_FIXTURE_BEGIN");
@@ -1245,7 +1244,7 @@ for (const [index, age] of [300000, 60000, 0].entries()) fs.appendFileSync(rollo
         await expect(main).toHaveAttribute("data-surface", surface);
         if (surface === "pm") {
           const header = main.locator('.workspace-window[data-pm="true"]');
-          await expect(header.locator(".title-text")).toHaveText(`Project Manager · ${pmName} — Starting`);
+          await expect(header.locator(".title-text")).toHaveText("Project Manager — Starting");
           await expect(header.locator(".window-role-badge")).toHaveText("PM");
         } else if (surface === "agents") {
           const expectedMembers = await Promise.all(live.map(async (window: any) => {

@@ -9396,16 +9396,19 @@ fn fence_next_scheduler_effect_in_turn(
         || {},
         |disk, live, retired| {
             rebase_daemon_waits(&mut candidate, disk, live, retired)?;
-            let effect = candidate
+            let mut ready: Vec<_> = candidate
                 .pending_effects()
                 .iter()
                 .filter(|effect| {
                     effect.state == crate::SchedulerEffectState::Prepared
-                        && scheduler_effect_permitted(effect, permit)
                         && candidate.effect_attempt_is_ready(effect, now)
                         && SchedulerEffectTurns::may_go(effect, candidate.pending_effects())
                 })
-                .min_by_key(|effect| turns.order(effect))
+                .collect();
+            ready.sort_by_key(|effect| turns.order(effect));
+            let effect = ready
+                .into_iter()
+                .find(|effect| scheduler_effect_permitted(effect, permit))
                 .cloned();
             let Some(effect) = effect else {
                 return Ok(());
@@ -9680,13 +9683,17 @@ fn log_claim_project_policy_holds(monitor: &crate::SchedulerState) {
                 matches!(effect.payload, crate::SchedulerEffectPayload::AcquireClaim { issue_number, .. } if issue_number == *issue)
             })
     });
+    let none_withheld = monitor.no_claim_is_withheld();
     for effect in monitor.pending_effects() {
         let crate::SchedulerEffectPayload::AcquireClaim { issue_number, .. } = effect.payload
         else {
             continue;
         };
         let key = (root.to_path_buf(), issue_number);
-        match monitor.claim_project_policy_hold(issue_number) {
+        let hold = (!none_withheld)
+            .then(|| monitor.claim_project_policy_hold(issue_number))
+            .flatten();
+        match hold {
             Some(reason) if logged.get(&key) != Some(&reason) => {
                 tracing::warn!(issue_number, %reason, "Issues claim withheld by Project execution policy");
                 logged.insert(key, reason);
@@ -9749,31 +9756,41 @@ fn select_scheduler_effect_in_turn(
     now: &str,
     turns: &mut SchedulerEffectTurns,
 ) -> Option<(crate::PendingSchedulerEffect, bool)> {
-    log_claim_project_policy_holds(monitor);
     log_claims_awaiting_inbox(monitor);
-    let effect = monitor
-        .pending_effects()
-        .iter()
-        .filter(|effect| {
-            scheduler_effect_permitted(effect, permit)
-                // Settlement has no denied readback; its no-op result would
-                // fence scans and starve other eligible effects.
-                && !(effect.state == crate::SchedulerEffectState::Attempting
-                    && matches!(
-                        effect.payload,
-                        crate::SchedulerEffectPayload::SettleMergedIssue { .. }
-                    )
-                    && !scheduler_project_submission_permitted(effect, permit))
-                && monitor.effect_attempt_is_ready(effect, now)
-                && SchedulerEffectTurns::may_go(effect, monitor.pending_effects())
-        })
-        .min_by_key(|effect| {
+    // Each waiting effect asks the policy of the same repository.
+    let effect = gwt_core::repo_hash::with_repo_identity_memo(|_| {
+        log_claim_project_policy_holds(monitor);
+        let mut ready: Vec<_> = monitor
+            .pending_effects()
+            .iter()
+            .filter(|effect| {
+                monitor.effect_attempt_is_ready(effect, now)
+                    && SchedulerEffectTurns::may_go(effect, monitor.pending_effects())
+            })
+            .collect();
+        ready.sort_by_key(|effect| {
             (
                 turns.order(effect),
                 effect.state != crate::SchedulerEffectState::Attempting,
             )
-        })
-        .cloned()?;
+        });
+        // Only the first one that may go is wanted, so the policy, which is
+        // read from disk, is asked last (Issue #8121).
+        ready
+            .into_iter()
+            .find(|effect| {
+                scheduler_effect_permitted(effect, permit)
+                    // Settlement has no denied readback; its no-op result would
+                    // fence scans and starve other eligible effects.
+                    && !(effect.state == crate::SchedulerEffectState::Attempting
+                        && matches!(
+                            effect.payload,
+                            crate::SchedulerEffectPayload::SettleMergedIssue { .. }
+                        )
+                        && !scheduler_project_submission_permitted(effect, permit))
+            })
+            .cloned()
+    })?;
     let selected = if effect.state == crate::SchedulerEffectState::Attempting {
         // These operations read back their stable claim/settlement identity
         // before writing. Other uncertain effects retain read-only recovery.
@@ -28325,6 +28342,64 @@ exit 1
             monitor.pending_effects()[0].state,
             crate::SchedulerEffectState::Prepared
         );
+    }
+
+    /// Issue #8121: with a queue waiting, each pass read the policy and the
+    /// observation of the Project from disk again for every claim.
+    #[test]
+    fn a_pass_over_waiting_claims_does_not_look_at_the_project_for_each_one() {
+        let _prefs_budget = pin_prefs_hang_guard();
+        let looks_for = |count: u64| {
+            let temp = TempDir::new().expect("tempdir");
+            let _home = ScopedGwtHome::set(temp.path().join("home"));
+            crate::project_execution_policy::open_for_test(temp.path());
+            let prefs_path = temp.path().join("issue-monitor.json");
+            let numbers: Vec<u64> = (41..41 + count).collect();
+            let claim = |issue_number: &u64| {
+                crate::PendingSchedulerEffect::prepared(
+                    format!("claim:{issue_number}"),
+                    7,
+                    crate::SchedulerEffectPayload::AcquireClaim {
+                        issue_number: *issue_number,
+                        claim_id: format!("claim-{issue_number}"),
+                        owner: "host/session".into(),
+                        heartbeat_at: "2026-07-27T00:00:00Z".into(),
+                        expires_at: "2026-07-27T00:30:00Z".into(),
+                        launched_work_id: None,
+                        bundle: Vec::new(),
+                    },
+                )
+            };
+            let prefs = scheduled_scheduler_prefs(
+                crate::SchedulerPrefs {
+                    enabled: true,
+                    effect_authority_epoch: 7,
+                    pending_effects: numbers.iter().map(claim).collect(),
+                    ..Default::default()
+                },
+                &numbers,
+            );
+            crate::save_scheduler_prefs(&prefs_path, &prefs).expect("seed prefs");
+            let mut monitor = test_monitor_with_prefs(Default::default(), prefs);
+            monitor.set_wait_project_root(temp.path());
+            for issue in &numbers {
+                monitor.record_candidate(sample_scheduler_issue(*issue));
+            }
+            let mut permit = super::SchedulerEffectPermitToken::always_open();
+            permit.project_root = Some(temp.path().to_path_buf());
+            let before = crate::project_execution_policy::LOOKS.get();
+            let (effect, _) = super::select_scheduler_effect_in_turn(
+                &prefs_path,
+                &mut monitor,
+                &permit,
+                "2026-07-27T00:01:00Z",
+                &mut super::SchedulerEffectTurns::default(),
+            )
+            .expect("a claim is ready");
+            assert_eq!(effect.effect_id, "claim:41");
+            crate::project_execution_policy::LOOKS.get() - before
+        };
+        assert_eq!(looks_for(2), looks_for(12));
     }
 
     #[test]

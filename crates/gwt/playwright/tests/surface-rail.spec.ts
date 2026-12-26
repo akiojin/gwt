@@ -10,6 +10,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { agentTerminal, openAgent, openTasks } from "./_helpers/agent-entry";
 import { chooseInNavigation } from "./_helpers/navigation";
+import { MACHINE_SETTINGS, openSettingsTab } from "./_helpers/settings";
 import { openPmSettings, openPmTerminal } from "./_helpers/pm-settings";
 
 // browser-check supplies an isolated checkout server; fixture mode remains
@@ -180,8 +181,13 @@ test.describe("Surface rail", () => {
     await expect(main.locator('[data-id="shell-window"]')).toBeVisible();
     await openTasks(page);
     await main.getByRole("list", { name: "One-off tasks", exact: true }).locator('[data-window-id="agent-one"] button').click();
-    await expect(main.locator('[data-id="agent-one"]')).toBeVisible();
-    await openTasks(page);
+    // It opens as every task does, without an Issue.
+    const task = page.locator(".split-pane .task-talk");
+    await expect(task.getByRole("group", { name: "View" })).toHaveText("ConversationTerminal");
+    await task.locator('[data-view="terminal"]').click();
+    await expect(task.locator('.terminal-root[data-window-id="agent-one"]')).toBeVisible();
+    await page.screenshot({ path: test.info().outputPath("one-off-task.png") });
+    await task.locator('[data-action="back"]').click();
     await terminals.getByRole("button", { name: /^Close / }).click();
     await expect.poll(async () => (await sentMessages(page)).filter(message => message.kind === "close_window")).toEqual([{ kind: "close_window", id: "shell-window" }]);
     expect(errors).toEqual([]);
@@ -309,6 +315,39 @@ test.describe("Surface rail", () => {
         .toEqual(["2. Undo — the PM rolls the change back"]);
       await needs.locator('[data-home-topic$=":list"] [data-need-ask]').click();
       await expect(page.locator(".gwt-home__draft")).toHaveValue("About “Where should the task list stand?” (#42): ");
+      expect(errors).toEqual([]);
+    });
+  }
+
+  // SPEC pm-conversation-home FR-042 (AC-041).
+  for (const width of [1440, 390]) {
+    test(`the PM tab says why the PM does not answer and puts it right at ${width}px`, async ({ page }, testInfo) => {
+      const errors: string[] = [];
+      page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+      page.on("pageerror", error => errors.push(String(error)));
+      await page.setViewportSize({ width, height: 900 });
+      await installSurfaceAssets(page);
+      await installSurfaceRailBackend(page);
+      const hold = { decisions: [], pm_hold: { why: "stopped", block: { kind: "launch_failed", restart_clears_it: true,
+        reason: "Claude Code was not found on this computer.", required_operation: "Retry it." } } };
+      await page.addInitScript(queue => { (window as any).__needsYouQueue = queue; }, hold);
+      await page.goto(surfaceAppUrl);
+      await chooseInNavigation(page, '.project-screens [data-surface="chat"]');
+      const chat = page.locator("[data-home]");
+      const notice = chat.locator('[data-chat-notice="pm"]');
+      await expect(notice).toContainText("Claude Code was not found on this computer.");
+      await expect(chat.locator(".gwt-home__composer-status")).toContainText("nothing can be sent");
+      expect(await chat.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+      await page.screenshot({ path: testInfo.outputPath(`pm-stopped-${width}.png`) });
+      await notice.getByRole("button", { name: "Try again" }).click();
+      await expect.poll(async () => (await sentMessages(page)).filter(message => message.kind === "restart_pm_agent").length).toBe(1);
+      await expect(notice.getByRole("button", { name: "Starting…" })).toBeDisabled();
+      await page.evaluate(() => (window as any).__surfaceRailSocket().emit({ kind: "pm_restart_rejected",
+        project_key: location.pathname.split("/").filter(Boolean).at(-1), message: "Restart request declined. The project is stopped." }));
+      await expect(notice).toContainText("The project is stopped.");
+      await page.screenshot({ path: testInfo.outputPath(`pm-start-refused-${width}.png`) });
+      await notice.getByRole("button", { name: "Open PM settings" }).click();
+      await expect(page.getByRole("region", { name: "Main pane", exact: true })).toHaveAttribute("data-surface", "settings");
       expect(errors).toEqual([]);
     });
   }
@@ -494,7 +533,7 @@ test.describe("Surface rail", () => {
         agent_options: [{ id: "claude", name: "Claude Code" }, { id: "codex", name: "Codex" }],
       });
     });
-    await chooseInNavigation(page, '.project-screens [data-surface="settings"]');
+    await chooseInNavigation(page, MACHINE_SETTINGS);
     const settings = page.locator('.workspace-window[data-preset="settings"]');
     const firstTab = settings.getByRole("tab", { name: "General", exact: true });
     await settings.getByRole("tab", { name: "PM", exact: true }).click();
@@ -676,7 +715,7 @@ test.describe("Surface rail", () => {
       await expect(entry(surface)).toHaveAttribute("title", /\S/);
     }
     await expect(page.locator("#op-notifications-button")).toHaveAttribute("title", /\S/);
-    await expect(entry("issues")).toHaveAttribute("title", /⌘G/);
+    await expect(entry("issues")).toHaveAttribute("title", /⌘3/);
 
     // The retired picker/list/kill-switch do not leave hidden controls behind.
     await expect(page.locator('#window-list-button, #window-list-panel, #op-rail, #add-button, #preset-modal, [data-cmd="stop-all-windows"]')).toHaveCount(0);
@@ -750,14 +789,17 @@ test.describe("Surface rail", () => {
       await installPhoneConnection(page);
       await installSurfaceRailBackend(page);
       await page.goto(surfaceAppUrl);
-      await chooseInNavigation(page, ".project-screens [data-surface='settings']");
       const settings = page.locator(".settings-root:visible");
-      const tabs = settings.locator(".settings-tabs [role='tab']");
-      await expect(tabs).toHaveCount(settingsPanelIds.length);
-      expect(await tabs.evaluateAll(nodes => nodes.map(node => node.getAttribute("data-settings-tab"))))
-        .toEqual(settingsPanelIds);
+      const tabs = settings.locator(".settings-tab-group:not([hidden]) [role='tab']");
+      const ids = () => tabs.evaluateAll(nodes => nodes.map(node => node.getAttribute("data-settings-tab")));
+      await chooseInNavigation(page, ".project-screens [data-surface='settings']");
+      await expect(tabs).toHaveCount(2);
+      expect(await ids()).toEqual(settingsPanelIds.slice(10));
+      await chooseInNavigation(page, MACHINE_SETTINGS);
+      await expect(tabs).toHaveCount(10);
+      expect(await ids()).toEqual(settingsPanelIds.slice(0, 10));
       const heights = () => tabs.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().height));
-      const desktopHeights = settingsPanelIds.map((_, index) => index < 7 ? 40 : 34);
+      const desktopHeights = settingsPanelIds.slice(0, 10).map((_, index) => index < 7 ? 40 : 34);
       expect(await heights()).toEqual(desktopHeights);
       await page.setViewportSize({ width: 601, height: 900 });
       expect(await heights(), "601px retains desktop tab heights").toEqual(desktopHeights);
@@ -805,7 +847,7 @@ test.describe("Surface rail", () => {
       await page.evaluate(() => (window as any).__surfaceRailSocket().emit({ kind: "custom_agent_list", agents: [{
         id: "fixture-cli", display_name: "Fixture CLI", command: "fixture-command", default_args: [],
         mode_args: { normal: [], continue: [], resume: [] }, skip_permissions_args: [], env: {} }] }));
-      await tabs.filter({ hasText: "Custom Agents" }).click();
+      await openSettingsTab(settings, "custom-agents");
       await expect(settings.locator(".icon-button:visible")).not.toHaveCount(0);
       await tabs.filter({ hasText: "System" }).click();
       await expect(settings.getByRole("button", { name: "Show QR code" })).toBeVisible();
@@ -828,7 +870,7 @@ test.describe("Surface rail", () => {
       };
       const desktop: string[] = [];
       for (let index = 0; index < settingsPanelIds.length; index++) {
-        await tabs.nth(index).click();
+        await openSettingsTab(settings, settingsPanelIds[index]);
         await answered(index);
         desktop.push(...(await targets()).map(target => `${index}:${target.name}:${target.minHeight}`));
       }
@@ -836,7 +878,7 @@ test.describe("Surface rail", () => {
       await page.setViewportSize({ width: 601, height: 900 });
       const at601: string[] = [];
       for (let index = 0; index < settingsPanelIds.length; index++) {
-        await tabs.nth(index).click();
+        await openSettingsTab(settings, settingsPanelIds[index]);
         await answered(index);
         at601.push(...(await targets()).map(target => `${index}:${target.name}:${target.minHeight}`));
       }
@@ -844,7 +886,7 @@ test.describe("Surface rail", () => {
       for (const width of [320, 390]) {
         await page.setViewportSize({ width, height: 844 });
         for (let index = 0; index < settingsPanelIds.length; index++) {
-          await tabs.nth(index).tap();
+          await openSettingsTab(settings, settingsPanelIds[index]);
           await answered(index);
           const panel = (await tabs.nth(index).textContent())!.trim();
           for (const target of await targets()) {
@@ -858,7 +900,7 @@ test.describe("Surface rail", () => {
             .map(label => getComputedStyle(label).minHeight));
           expect(captions, `${panel} caption labels keep their own height`).not.toContain("44px");
         }
-        await settings.getByRole("tab", { name: "System", exact: true }).tap();
+        await openSettingsTab(settings, "system");
         await page.screenshot({ path: info.outputPath(`settings-form-${width}.png`) });
       }
       const trust = settings.locator('input[type="checkbox"][id$="settings-system-codex-hooks"]');

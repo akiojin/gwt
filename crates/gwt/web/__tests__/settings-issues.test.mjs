@@ -6,7 +6,9 @@ import { parseHTML } from "linkedom";
 import { bindControlExplanations, setControlExplanation } from "../control-explanations.js";
 import { createProjectAutonomyControl } from "../project-autonomy.js";
 import { createProjectExecutionPolicyModel, projectExecutionStatus } from "../project-execution-policy-model.js";
-import { choose, createSettings, flip, openTab, panel, rowTitles } from "./settings-harness.mjs";
+import { createUiStateStore } from "../ui-state-store.js";
+import { typeInto } from "./type-into.mjs";
+import { choose, createSettings, flip, openTab, panel, rowTitles, settle } from "./settings-harness.mjs";
 
 const autonomous = body => body.querySelector('[aria-label="Autonomous"]');
 
@@ -58,6 +60,56 @@ test("Settings beside the Project Manager is its own window and scrolls its own 
   assert.equal(scroller.scrollTop, 100);
 });
 
+// FR-038.
+test("this computer and this project have a screen each, and a link leads to the other", () => {
+  const { document, surface, body, show, open } = createSettings();
+  surface.chooseSettingsScreen("project");
+  show(body);
+  const at = () => [body.querySelector(".settings-root").dataset.settingsScreen, body.querySelector(".settings-root").dataset.settingsSection];
+  const tabs = () => [...body.querySelectorAll(".settings-tab-group")].filter(group => !group.hasAttribute("hidden"))
+    .flatMap(group => [...group.querySelectorAll('[role="tab"]')]).map(tab => tab.dataset.settingsTab);
+  assert.deepEqual([at(), tabs()], [["project", "issues"], ["issues", "team"]]);
+  assert.match(body.querySelector(".settings-toolbar").textContent, /^Project settingsThese apply only to Project A\./);
+  assert.ok(!panel(body, "issues").hasAttribute("tabindex"), "the navigation leaves the keyboard where it is");
+  const selected = [];
+  document.addEventListener("settings:section-changed", event => selected.push(event.detail.section));
+  body.querySelector("[data-settings-switch]").click();
+  assert.deepEqual(at(), ["machine", "general"]);
+  assert.deepEqual(tabs(), ["general", "pm", "work", "environment", "board", "metrics", "system", "custom-agents", "agent-backends", "usage"]);
+  assert.match(body.querySelector(".settings-toolbar").textContent, /^gwt settingsThese apply to every project on this computer\. Project settings$/);
+  openTab(body, "metrics");
+  open({ section: "team" });
+  assert.deepEqual(at(), ["project", "team"], "a link opens the screen its section is on");
+  surface.chooseSettingsScreen("machine");
+  assert.deepEqual(at(), ["machine", "metrics"], "each screen opens where it was left");
+  body.querySelector('[data-settings-panel="general"] [data-settings-link="issues"]').click();
+  assert.deepEqual(at(), ["project", "issues"]);
+  assert.deepEqual(selected, ["general", "metrics", "team", "metrics", "issues"]);
+  for (const link of ["general", "environment"]) {
+    panel(body, "issues").querySelector(`[data-settings-link="${link}"]`).click();
+    assert.deepEqual(at(), ["machine", link]);
+  }
+});
+
+test("without a project there is no way to project settings", () => {
+  const { body, show } = createSettings({ project: null });
+  show(body);
+  assert.equal(body.querySelector('[data-settings-switch], [data-settings-link="issues"], [data-settings-place]'), null);
+});
+
+test("the folder of the project is copied whole, and the button says whether it was", async () => {
+  const copied = [], answers = [true, false];
+  const { body, show } = createSettings({ copyText: async text => { copied.push(text); return answers.shift(); } });
+  show(body);
+  const copy = body.querySelector('[aria-label="Copy the folder of this project"]');
+  for (const said of ["Copied", "Not copied"]) {
+    copy.click();
+    await settle();
+    assert.equal(copy.textContent, said);
+  }
+  assert.deepEqual(copied, ["/projects/A", "/projects/A"]);
+});
+
 test("the tools have a screen of their own", () => {
   let opened = 0;
   const { body, show, open } = createSettings({ onOpenTools: () => { opened += 1; } });
@@ -94,8 +146,8 @@ test("this project starts, stops and runs Autonomous, and never writes a capacit
   } });
   show(body);
   const project = panel(body, "issues"), [control] = controls;
-  assert.match(project.textContent, /^Project settings · Project A\/projects\/AHow work runs/);
-  assert.deepEqual(rowTitles(project).slice(0, 3), ["Project", "Autonomous", "At the same time"]);
+  assert.match(project.textContent, /^PlaceFolder of this project\/projects\/A.*How work runs/);
+  assert.deepEqual(rowTitles(project).slice(0, 4), ["Folder of this project", "Project", "Autonomous", "At the same time"]);
   assert.ok(project.contains(control.element));
   assert.equal(control.projectTitle(), "Project A");
   assert.deepEqual(control.shown, [null]);
@@ -194,6 +246,23 @@ test("the update settings show what is saved, what is in effect and what an upda
   assert.equal(toggle.checked, false);
   surface.applyGlobalUpdateSettings({ kind: "system_settings_error" });
   assert.equal(toggle.checked, true, "failed OFF must not look saved");
+});
+
+// installer-and-update FR-RC6.
+test("the hours of automatic updates are chosen while they are on", () => {
+  const { surface, body, show, sent } = createSettings();
+  show(body);
+  const answer = status => surface.applyGlobalUpdateSettings({ status: { ...UPDATE, ...status }, project_root: "/projects/A" });
+  const select = () => body.querySelector("[data-update-hours]");
+  answer({ auto_apply_updates_effective: false });
+  assert.equal(select(), null);
+  answer({ update_hours: "any" });
+  assert.equal(select().value, "any");
+  choose(select(), "night");
+  assert.deepEqual(sent.at(-1), { kind: "set_update_hours", hours: "night" });
+  assert.equal(select().value, "night");
+  surface.applyGlobalUpdateSettings({ kind: "system_settings_error" });
+  assert.equal(select().value, "any", "hours that were not saved must not look saved");
 });
 
 // Issue #7248 AC-2.
@@ -309,4 +378,41 @@ test("an explanation stays beside its control and clears the rail", t => {
   railExplanations.refresh();
   assert.ok(parseFloat(railPopup.style.top) >= railRect.bottom, "the wrapped top strip stays clear of explanations");
   assert.ok(parseFloat(railPopup.style.left) + Math.min(360, parseFloat(railPopup.style.maxWidth)) <= 392);
+});
+
+test("a project's mark can be chosen, may not be another project's, and can go back to automatic", async () => {
+  const mine = { key: "a", name: "gwt", icon: "GW", wideIcon: true, ownIcon: false, current: true };
+  const sideStore = createUiStateStore({ projects: [mine, { key: "b", name: "game", icon: "GA", wideIcon: true, ownIcon: false, current: false }] });
+  const { surface, body, show, sent } = createSettings({ sideStore });
+  show(body);
+  openTab(body, "issues");
+  const mark = () => body.querySelector("[data-settings-mark]");
+  const button = name => [...mark().querySelectorAll("button")].find(button => button.textContent === name);
+  assert.equal(mark().querySelector(".side-row__icon").textContent, "GW");
+  assert.match(mark().textContent, /Another open project starts with the same letter/);
+  button("Change").click();
+  await settle();
+  assert.equal(button("Use this mark").disabled, true, "nothing is typed");
+  typeInto(mark().querySelector("input"), "gamma");
+  await settle();
+  assert.match(mark().querySelector('[role="alert"]').textContent, /game has this mark now/);
+  assert.equal(button("Use this mark").disabled, true);
+  button("📚").click();
+  await settle();
+  assert.equal(button("📚").getAttribute("aria-pressed"), "true");
+  const submit = () => mark().querySelector("form").dispatchEvent(new globalThis.window.Event("submit", { bubbles: true, cancelable: true }));
+  submit();
+  assert.deepEqual(sent.at(-1), { kind: "set_project_mark", mark: "📚" });
+  surface.applyProjectMark({ error: "game already has this mark." });
+  await settle();
+  assert.match(mark().querySelector('[role="alert"]').textContent, /game already has this mark/, "a refusal keeps what was typed");
+  submit();
+  surface.applyProjectMark({});
+  sideStore.update(({ projects }) => ({ projects: [{ ...mine, icon: "📚", wideIcon: false, ownIcon: true }, projects[1]] }));
+  await settle();
+  assert.equal(mark().querySelector("form"), null, "it closes once the mark is saved");
+  button("Change").click();
+  await settle();
+  button("Back to automatic").click();
+  assert.deepEqual(sent.at(-1), { kind: "set_project_mark", mark: null });
 });

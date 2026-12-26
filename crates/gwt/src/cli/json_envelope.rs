@@ -1513,6 +1513,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         | "project.clone"
         | "project.environment_set.read"
         | "project.environment_set.set"
+        | "project.mark.set"
         | "repository.labels"
         | "repository.search"
         | "settings.agent_resource.set"
@@ -1530,6 +1531,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         | "update.auto_apply.cancel"
         | "update.download"
         | "update.download.cancel"
+        | "update.hours.set"
         | "update.restart_impact"
         | "usage.claude_account.set"
         | "usage.refresh" => {
@@ -7400,6 +7402,7 @@ mod tests {
                 "auto_apply_updates": null,
                 "auto_apply_updates_effective": false,
                 "update_drain": null,
+                "update_hours": "any",
             })
         );
         assert!(!gwt_core::paths::gwt_config_path().exists());

@@ -6,6 +6,8 @@
 use gwt_core::timestamp::UtcTimestamp;
 use serde::Serialize;
 
+pub(crate) const RESUMING_ELSEWHERE: &str = "Resuming with another account";
+pub(crate) const WAITING_TO_RESUME: &str = "Waiting to resume (";
 pub(crate) const ACCOUNT_RESETS_AT: &str = "Waiting to resume (account resets at";
 pub(crate) const ACCOUNT_RESET_UNKNOWN: &str = "Waiting to resume (account reset time unknown)";
 
@@ -66,7 +68,7 @@ mod tests {
 
         for other in [
             "",
-            "Resuming with another account",
+            RESUMING_ELSEWHERE,
             "Waiting to resume (the tool has no saved conversation)",
             "Approval needed",
         ] {

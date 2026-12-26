@@ -152,7 +152,7 @@ test.describe("Operator chrome smoke", () => {
     }
   });
 
-  test("the retired command palette has no rail entry, DOM, or ⌘K / ⌘P shortcut (#7879)", async ({ page }) => {
+  test("the retired command palette has no rail entry or DOM, and ⌘K / ⌘P open no dialog (#7879)", async ({ page }) => {
     await expect(page.locator("#op-palette-button")).toHaveCount(0);
     await expect(page.locator(".op-palette-backdrop, .op-palette")).toHaveCount(0);
     await expect(page.locator(".workspace-tools")).not.toContainText("⌘K");
