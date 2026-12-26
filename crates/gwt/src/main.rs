@@ -2490,6 +2490,7 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::DeveloperMode { .. }
             | FrontendEvent::UpdateMachineSettings { .. }
             | FrontendEvent::GetNotificationSettings
+            | FrontendEvent::MarkNotices { .. }
             | FrontendEvent::UpdateNotificationSettings { .. }
             | FrontendEvent::GetAutostartStatus
             | FrontendEvent::UpdateAutostart { .. }
@@ -5955,6 +5956,7 @@ mod tests {
             project_route: Default::default(),
             project_aggregates: Default::default(),
             sent_side_list: None,
+            notices: Default::default(),
             next_project_aggregate_revision: 0,
             notification_coordinator: Default::default(),
             recent_projects: Vec::new(),
@@ -11366,6 +11368,7 @@ fn bootstrap_app(
         blocking_tasks,
     )?));
     let app = pending.0.as_mut().expect("created app");
+    app.notices = gwt::notices::NoticeList::open(gwt_core::paths::gwt_home().join("notices.json"));
     if let Some(router) = log_router {
         app.set_project_log_router(router);
     }
@@ -11633,6 +11636,7 @@ fn main() -> std::io::Result<()> {
         },
     )));
     let clients = ClientHub::default();
+    let clients = clients.collecting_notice_signals();
     let attachment_uploads = AttachmentUploadStore::in_system_temp();
     drop(
         runtime

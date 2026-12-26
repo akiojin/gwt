@@ -688,6 +688,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::UpdateNotificationSettings { .. } => {
             FrontendUserActionLog::new("update_notification_settings", "settings")
         }
+        FrontendEvent::MarkNotices { .. } => FrontendUserActionLog::new("mark_notices", "home"),
         FrontendEvent::GetUpdateSettings => {
             FrontendUserActionLog::new("get_update_settings", "update")
         }

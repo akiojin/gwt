@@ -226,6 +226,8 @@ root_js_modules! {
     "finished-work.js" => "createFinishedWork",
     // The issue quoted into Home's message box; app.js imports it at top level.
     "home-quote.js" => "takeHomeQuote",
+    // The notices of every project; hub-app.js imports it at top level.
+    "all-notices.js" => "createAllNotices",
     "home-tasks.js" => "createHomeTasks",
     "home-tasks-model.js" => "createHomeTasksModel",
     // Issue #7731 — host of the first-run setup. hub-app.js and

@@ -91,6 +91,7 @@ pub mod monitor_issue_state;
 pub mod native_app;
 pub mod native_notification_permission;
 pub mod native_notifications;
+pub mod notices;
 pub mod overall_pm;
 #[doc(hidden)]
 pub mod perf;
