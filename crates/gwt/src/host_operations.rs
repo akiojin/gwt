@@ -414,6 +414,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     ("HomeMessageCancel", HOME_MESSAGE),
     ("HomeMessageMove", HOME_MESSAGE),
     (
+        "HomeReopenDecision",
+        "Take back an answer, or decide a question that was withdrawn, on gwt's Needs you screen.",
+    ),
+    (
         "ModelServer",
         "Add or change a local model on gwt's Accounts screen. The user chooses where the work is sent.",
     ),
@@ -427,6 +431,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
         "Correct or forget an entry in gwt's settings of the project, under Project memory. Agents add to it with memory.add.",
     ),
     ("RenamePoolAccount", SIGN_IN_NAME),
+    (
+        "ReopenDecision",
+        "Take back an answer, or decide a question that was withdrawn, on gwt's Needs you screen.",
+    ),
     ("RepairPmRegistration", CHOOSE_PM),
     (
         "Repository",

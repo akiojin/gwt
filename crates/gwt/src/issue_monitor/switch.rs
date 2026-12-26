@@ -113,6 +113,11 @@ pub struct AgentSwitchStop {
     /// The Project stop this belongs to; none when one seat was asked to stop.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_deadline_ms: Option<i64>,
+    /// Who asked for it; none on a request of the Project stop itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<TaskStopActor>,
+    #[serde(default, skip_serializing_if = "TaskStopNext::is_hold")]
+    pub next: TaskStopNext,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2157,6 +2162,8 @@ mod tests {
         AgentSwitchStop {
             reason: "The Project is stopping".into(),
             project_deadline_ms: Some(deadline),
+            by: None,
+            next: TaskStopNext::Hold,
         }
     }
 
@@ -2232,6 +2239,8 @@ mod tests {
             let stop = AgentSwitchStop {
                 reason: "stop".into(),
                 project_deadline_ms: deadline,
+                by: None,
+                next: TaskStopNext::Hold,
             };
             prefs.request_agent_stop(41, &stop, "host").unwrap();
             let operation = prefs.agent_switch_intents.keys().next().unwrap().clone();
@@ -2300,6 +2309,86 @@ mod tests {
                 "nothing to wait for"
             );
         }
+    }
+
+    /// issue-monitor-autonomous-mode AC-182: the task's screen can tell a stop
+    /// that waits for its save from one that got none, and take both back.
+    #[test]
+    fn a_stop_of_one_task_shows_its_save_and_can_be_taken_back() {
+        let (mut prefs, _, _) = fixture();
+        let stop = AgentSwitchStop {
+            reason: STOPPED_WITHOUT_REASON.into(),
+            project_deadline_ms: None,
+            by: Some(TaskStopActor::Person),
+            next: TaskStopNext::QueueFront,
+        };
+        let shown = |prefs: &IssueMonitorPrefs| {
+            IssueMonitorState::with_prefs(Default::default(), prefs.clone()).task_stop_views()
+        };
+        prefs.request_agent_stop(41, &stop, "host").unwrap();
+        let operation = prefs.agent_switch_intents.keys().next().unwrap().clone();
+        let [saving] = shown(&prefs).try_into().unwrap();
+        assert_eq!(
+            (saving.issue_number, saving.state),
+            (41, TaskStopState::Saving)
+        );
+        assert_eq!(
+            (saving.by, saving.next, saving.reason),
+            (Some(TaskStopActor::Person), TaskStopNext::QueueFront, None)
+        );
+
+        prefs
+            .transition_agent_switch(&operation, AgentSwitchStage::Failed, Some("why".into()))
+            .unwrap();
+        let [missed] = shown(&prefs).try_into().unwrap();
+        assert_eq!(missed.state, TaskStopState::NotSaved);
+        assert_eq!(missed.detail.as_deref(), Some("why"));
+        assert_eq!(prefs.launched_issues.len(), 1, "it keeps running");
+
+        prefs.keep_task_running(41).unwrap();
+        assert!(shown(&prefs).is_empty());
+        assert!(
+            prefs.keep_task_running(41).is_err(),
+            "nothing waits any more"
+        );
+        assert!(matches!(
+            prefs.request_agent_stop(41, &stop, "host").unwrap(),
+            AgentStopRequest::New(_)
+        ));
+        assert_eq!(shown(&prefs)[0].state, TaskStopState::Saving);
+
+        // What the owner does once the save is verified.
+        let intent = prefs
+            .agent_switch_intents
+            .values()
+            .find(|intent| intent.stage == AgentSwitchStage::Requested)
+            .unwrap()
+            .clone();
+        let target = IssueMonitorStopTarget {
+            issue_number: 41,
+            claim_id: Some(intent.source.claim_id.clone()),
+            delivery_id: intent.source.assignment.delivery_id.clone(),
+            window_id: Some(intent.source.window_id.clone()),
+        };
+        let now = "2026-12-26T05:00:00Z";
+        let mut front = IssueMonitorState::with_prefs(Default::default(), prefs.clone());
+        assert!(matches!(
+            front.stop_saved_task(&target, &stop, "abc", now),
+            IssueMonitorStopOutcome::Stopped { .. }
+        ));
+        assert_eq!(front.status_view().terminal_queue[0].number, 41);
+        assert!(front.task_stop_views().is_empty());
+
+        let mut held = IssueMonitorState::with_prefs(Default::default(), prefs);
+        let hold = AgentSwitchStop {
+            next: TaskStopNext::Hold,
+            ..stop
+        };
+        held.stop_saved_task(&target, &hold, "abc", now);
+        let [stopped] = held.task_stop_views().try_into().unwrap();
+        assert_eq!(stopped.state, TaskStopState::Stopped);
+        assert_eq!(stopped.saved_commit.as_deref(), Some("abc"));
+        assert_eq!((stopped.at.as_deref(), stopped.reason), (Some(now), None));
     }
 
     #[test]
