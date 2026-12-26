@@ -53,8 +53,9 @@ fn current_session_id() -> Result<String, SpecOpsError> {
         .ok()
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| {
-            config_error(format!(
-                "{GWT_SESSION_ID_ENV} is not set; workflow.bypass arms only the calling agent's own session"
+            config_error(crate::cli::error_mapping::missing_session(
+                "workflow.bypass",
+                GWT_SESSION_ID_ENV,
             ))
         })
 }
