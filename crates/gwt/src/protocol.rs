@@ -2249,6 +2249,9 @@ pub struct HomeProjectConversationView {
     /// The PM waits for its provider's quota. Messages are kept until then.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pm_limit: Option<crate::pm_limit::PmLimit>,
+    /// Why the PM does not answer, when it is not the quota.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pm_hold: Option<crate::pm_hold::PmHold>,
     /// What was said to this PM meanwhile, oldest first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub held: Vec<crate::overall_pm::delivery::Held>,
@@ -2325,6 +2328,7 @@ impl HomeProjectConversationView {
             pm_window_id: None,
             pm_interrupted: false,
             pm_limit: None,
+            pm_hold: None,
             held: Vec::new(),
             waiting_count: queue.waiting_count,
             decisions: queue.items,

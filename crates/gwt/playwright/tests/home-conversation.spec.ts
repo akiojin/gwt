@@ -38,6 +38,7 @@ type Backend = {
   recent?: unknown[];
   conversation: Array<{
     project_key: string; title: string; pm_available: boolean; decisions: unknown[]; error?: string;
+    pm_limit?: { returns_at: string | null }; held?: unknown[];
     conversation?: Conversation;
   }>;
   historyPageSize?: number;
@@ -154,6 +155,10 @@ async function installHomeBackend(page: Page, backend: Backend) {
           moved.candidates = [];
           moved.sent_to = message.project_keys.map((key: string) => ({ project_key: key, name: key, theme: null, state: "delivered" }));
           this.reply({ kind: "home_message_result", request_id: message.request_id, message_id: message.message_id, ok: true, error: null });
+        } else if (message.kind === "home_message_cancel") {
+          state.sent.push(message);
+          for (const project of backend.conversation) project.held = (project.held || []).filter((held: any) => held.id !== message.message_id);
+          this.reply({ kind: "home_message_result", request_id: message.request_id, message_id: message.message_id, ok: true, error: null });
         } else if (message.kind === "home_pm_send") {
           state.sent.push(message);
           if (backend.holdSend) return;
@@ -258,6 +263,31 @@ for (const width of [1440, 390]) {
     await expect.poll(() => page.evaluate(() => (window as any).__homeSent.at(-1)))
       .toMatchObject({ kind: "home_message_move", message_id: "2", project_keys: [alpha.project_key, beta.project_key] });
     await expect(timeline.locator("[data-home-candidates]")).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+}
+
+// SPEC pm-conversation-home AC-038 and AC-040.
+for (const width of [1440, 390]) {
+  test(`a PM at its limit says when it answers and shows what is kept at ${width}px`, async ({ page }, info) => {
+    const errors = collectBrowserErrors(page);
+    await page.setViewportSize({ width, height: 1000 });
+    const said = (id: string, role: string, text: string) => ({ id, role, text });
+    await openHome(page, themeOf(info.project.name), { projects: [alpha], conversation: [{ ...twoProjects.conversation[0], decisions: [],
+      pm_limit: { returns_at: new Date(Date.now() + 3_600_000).toISOString() },
+      held: [{ id: "h-1", at: minutesAgo(4), text: "Put the opening hours at the top of the page too" }],
+      conversation: { availability: "available", messages: [said("m-1", "user", "Use the white photo everywhere"), said("m-2", "assistant", "I replace it on all three pages.")] } }] });
+    const home = page.locator("[data-home]");
+    await expect(home.locator('[data-chat-notice="pm"]')).toContainText("What you send is kept");
+    const kept = home.locator(".gwt-home__msg", { hasText: "Put the opening hours" });
+    await expect(kept).toContainText("Kept. The PM reads it");
+    await expect(home.locator(".gwt-home__composer-status")).toContainText("You can send now.");
+    expect(await home.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+    await page.screenshot({ path: info.outputPath(`home-chat-limit-${width}.png`) });
+    await kept.getByRole("button", { name: "Cancel message" }).click();
+    await expect.poll(() => page.evaluate(() => (window as any).__homeSent.at(-1)))
+      .toMatchObject({ kind: "home_message_cancel", message_id: "h-1" });
+    await expect(kept).toHaveCount(0);
     expect(errors).toEqual([]);
   });
 }

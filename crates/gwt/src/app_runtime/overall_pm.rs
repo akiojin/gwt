@@ -76,12 +76,13 @@ pub(crate) struct OverallPmRuntime {
 /// a worker.
 pub(super) fn send_observation(proxy: &AppEventProxy) {
     let observed = overall_pm::load().and_then(|state| {
+        let now = gwt_core::timestamp::UtcTimestamp::now();
         Ok(OverallPmObservation {
             enabled: state.enabled,
             due: if state.enabled {
-                delivery::due(gwt_core::timestamp::UtcTimestamp::now())?
+                delivery::due(now)?
             } else {
-                Due::default()
+                delivery::due_in_channels(now)?
             },
         })
     });
@@ -132,11 +133,13 @@ impl AppRuntime {
     ) -> Vec<OutboundEvent> {
         let switched_on = observed.enabled && self.overall_pm.enabled != Some(true);
         self.overall_pm.enabled = Some(observed.enabled);
-        if !observed.enabled {
-            return self.stop_overall_pm();
+        let mut events;
+        if observed.enabled {
+            events = self.keep_overall_pm_running(switched_on);
+            events.extend(self.move_overall_pm_off_its_limit());
+        } else {
+            events = self.stop_overall_pm();
         }
-        let mut events = self.keep_overall_pm_running(switched_on);
-        events.extend(self.move_overall_pm_off_its_limit());
         self.release_unseen(observed.due.unseen);
         self.hand_out_deliveries(observed.due.waiting);
         events
@@ -493,16 +496,12 @@ impl AppRuntime {
                 )],
                 Err(error) => home_send_refusal(&reply_to, request_id, &error),
             }));
-            look_again(&proxy);
+            send_observation(&proxy);
         });
         match spawned {
             Ok(()) => Vec::new(),
             Err(error) => home_send_refusal(&client_id, request_id, &error),
         }
-    }
-
-    pub(super) fn overall_pm_is_on(&self) -> bool {
-        self.overall_pm.enabled == Some(true)
     }
 
     /// Record what the owner said to the overall PM, then hand it out. The
@@ -542,7 +541,7 @@ impl AppRuntime {
                 )],
                 Err(error) => home_send_refusal(&reply_to, request_id, &error),
             }));
-            look_again(&proxy);
+            send_observation(&proxy);
         });
         match spawned {
             Ok(()) => Vec::new(),
@@ -571,7 +570,9 @@ impl AppRuntime {
                 ok: error.is_none(),
                 error,
             };
-        let refusal = if self.overall_pm.enabled != Some(true) {
+        // What waits in a project's own channel does not need the overall PM.
+        let overall = self.overall_pm.enabled == Some(true);
+        let refusal = if !overall && projects.is_some() {
             Some(OVERALL_PM_OFF.to_owned())
         } else if projects.iter().flatten().any(|key| !open(key)) {
             Some("This project is not open. Open it from Projects, then try again.".to_owned())
@@ -589,13 +590,14 @@ impl AppRuntime {
         let spawned = self.blocking_tasks.try_spawn(move || {
             let changed = match projects {
                 Some(projects) => overall_pm::conversation::move_message(&id, projects),
-                None => overall_pm::conversation::cancel(&id),
+                None if overall => overall_pm::conversation::cancel(&id),
+                None => overall_pm::conversation::cancel_held(&id),
             };
             proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
                 &reply_to,
                 result(id, changed.err().map(|error| error.to_string())),
             )]));
-            look_again(&proxy);
+            send_observation(&proxy);
         });
         match spawned {
             Ok(()) => Vec::new(),
@@ -629,10 +631,6 @@ impl HomeRequest {
         );
         view.pm_limit = self.pm_limit;
         for project in projects {
-            project.held = delivery::held(&project.project_key).unwrap_or_else(|error| {
-                tracing::warn!(%error, "the messages that wait for a PM could not be read");
-                Vec::new()
-            });
             if let Some(page) = &mut project.conversation {
                 view.tie_to_channel(&project.project_key, page);
             }
@@ -641,14 +639,21 @@ impl HomeRequest {
     }
 }
 
-/// Something new waits for a PM: do not leave it to the next tick.
-fn look_again(proxy: &AppEventProxy) {
-    match delivery::due(gwt_core::timestamp::UtcTimestamp::now()) {
-        Ok(due) => proxy.send(UserEvent::OverallPmObserved(OverallPmObservation {
-            enabled: overall_pm::enabled(),
-            due,
-        })),
-        Err(error) => tracing::warn!(%error, "the PM deliveries could not be read"),
+/// The words that wait for these projects' PMs. A machine that never held any
+/// reads nothing.
+pub(super) fn read_held(projects: &mut [gwt::HomeProjectConversationView]) {
+    if !overall_pm::directory().exists() {
+        return;
+    }
+    match delivery::held() {
+        Ok(mut held) => {
+            for project in projects {
+                project.held = held.remove(&project.project_key).unwrap_or_default();
+            }
+        }
+        Err(error) => {
+            tracing::warn!(%error, "the messages that wait for a PM could not be read");
+        }
     }
 }
 

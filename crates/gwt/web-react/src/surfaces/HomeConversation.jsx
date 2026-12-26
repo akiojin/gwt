@@ -92,6 +92,7 @@ function Lines({ lines }) {
 // What is wrong with gwt right now, as one small line in the chat. It asks for
 // nothing the person does not have to do.
 function Notice({ notice, onAction }) {
+  const buttons = notice.actions ?? (notice.action ? [notice.action] : []);
   return (
     <div className="chat-notice" data-chat-notice={notice.id} data-tone={notice.tone} role="status">
       <TaskMark state={notice.tone === "error" ? "error" : "queued"} />
@@ -99,7 +100,10 @@ function Notice({ notice, onAction }) {
         <b>{notice.title}</b>
         <span>{notice.text}</span>
         {notice.steps.length ? <ul>{notice.steps.map(step => <li key={step}>{step}</li>)}</ul> : null}
-        {notice.action ? <button type="button" className="wizard-button" data-notice-action={notice.action.id} onClick={() => onAction(notice.action.id)}>{notice.action.label}</button> : null}
+        {buttons.length ? <div className="chat-notice__actions">{buttons.map(action => (
+          <button type="button" className="wizard-button" key={action.id} data-notice-action={action.id} disabled={action.busy}
+            onClick={() => onAction(action.id, notice)}>{action.label}</button>
+        ))}</div> : null}
       </div>
     </div>
   );
@@ -337,8 +341,9 @@ export function HomeConversation({ store, actions, drafts }) {
     : mentioned ?? projects.find(project => project.key === chosenProject) ?? (projects.length === 1 ? projects[0] : null);
   const needsProject = !composer.replyTo && !target && projects.length > 1 && draft.trim() !== "";
   // The answer to a decision goes to the project's queue, which needs no PM.
-  const noPm = !composer.replyTo && target && !target.pmAvailable ? COPY.noPm(target.title) : "";
-  const canSend = Boolean(draft.trim()) && Boolean(target) && !view.busy && !noPm && !uploading;
+  const pmHint = composer.replyTo || !target ? "" : target.hint || (target.pmAvailable ? "" : COPY.noPm(target.title));
+  const reachable = Boolean(composer.replyTo) || Boolean(target?.pmAvailable && target.sendable);
+  const canSend = Boolean(draft.trim()) && Boolean(target) && !view.busy && reachable && !uploading;
   const canAttach = !composer.replyTo && !view.busy && !uploading;
   const addAttachments = files => {
     if (!canAttach || !files.length) return;
@@ -558,6 +563,7 @@ export function HomeConversation({ store, actions, drafts }) {
             {topic.route ? <MessageRoute topic={topic} projects={view.routes} latest={topic.id === view.latestRoute} busy={view.busy} actions={actions} /> : null}
             {topic.source ? <button type="button" className="text-button" data-home-source onClick={() => actions.openChannel(topic.source.projectKey, topic.source.messageId)}>{COPY.report(topic.project)}</button> : null}
             {topic.status ? <p className="gwt-home__status" role="status">{topic.status}</p> : null}
+            {topic.held ? <button type="button" className="text-button" data-home-held-cancel disabled={view.busy} onClick={() => actions.cancelMessage(topic.held, true)}>{COPY.cancelMessage}</button> : null}
             {topic.error ? <p className="gwt-home__status gwt-home__status--error" role="alert">{topic.error}</p> : null}
           </article>
         ))}
@@ -629,7 +635,7 @@ export function HomeConversation({ store, actions, drafts }) {
           </button>
         </div>
         <p className="gwt-home__composer-status" aria-live="polite">
-          {(uploading ? "Uploading attachments…" : attachmentError) || composer.status || composer.error || (needsProject ? COPY.needProject : noPm)}
+          {(uploading ? "Uploading attachments…" : attachmentError) || composer.status || composer.error || (needsProject ? COPY.needProject : pmHint)}
         </p>
       </form>
 

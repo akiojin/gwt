@@ -222,6 +222,7 @@ root_js_modules! {
     "side-list.js" => "createSideList",
     "needs-you.js" => "needsYou",
     "chat-notices.js" => "createChatNotices",
+    "pm-notices.js" => "pmState",
     "tasks-view.js" => "tasksView",
     "finished-work.js" => "createFinishedWork",
     // The issue quoted into Home's message box; app.js imports it at top level.

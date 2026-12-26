@@ -323,3 +323,71 @@ test("an issue quoted on its project's page waits in that project's message box 
     assert.equal(items.size, 0, "a reload does not quote it again");
   }
 });
+
+// FR-039 to FR-041 (AC-038, AC-040).
+const later = new Date(Date.now() + 3_600_000).toISOString();
+const openChannel = async (home, ...load) => {
+  await home.load(...load);
+  await click(home.$('[data-home-open="channels"]'));
+  await click(home.$(`[data-home-channel="${ALPHA}"]`));
+};
+const pmNotice = home => home.$('[data-chat-notice="pm"]');
+const hint = home => home.$(".gwt-home__composer-status").textContent;
+
+test("AC-038: at its usage limit a PM says when it answers, and what was sent is kept and can be cancelled", async () => {
+  const home = fixture();
+  const limited = held => ({ ...projectView(ALPHA, "Alpha"), pm_limit: { returns_at: later }, held });
+  await openChannel(home, [limited([]), projectView(BETA, "Beta")], overall([]));
+  assert.match(pmNotice(home).textContent, /usage limit\. It answers \w+ \d.*What you send is kept/);
+  assert.equal(pmNotice(home).querySelector("button"), null, "it goes on by itself");
+  assert.match(hint(home), /You can send now\. The PM reads it \w+ \d/);
+  await home.type("Look at the footer");
+  assert.equal(home.$("[data-home-send]").disabled, false);
+  await home.submit();
+  home.socket.deliver({ kind: "pane_send_result", ok: true, message_id: "h-1", request_id: home.sent("home_pm_send")[0].request_id });
+  home.read({ projects: [limited([{ id: "h-1", at: at(0), text: "Look at the footer" }]), projectView(BETA, "Beta")], all: overall([]) });
+  await settle();
+  const said = home.messages().filter(message => message.textContent.includes("Look at the footer"));
+  assert.equal(said.length, 1, "shown once");
+  assert.match(said[0].textContent, /Kept\. The PM reads it \w+ \d/);
+  assert.equal(home.$("[data-home-reply-waiting], .gwt-home__reply-waiting"), null, "nobody is replying");
+  await click(home.$("[data-home-held-cancel]"));
+  const cancel = home.sent("home_message_cancel")[0];
+  assert.equal(cancel.message_id, "h-1");
+  home.socket.deliver({ kind: "home_message_result", request_id: cancel.request_id, message_id: "h-1", ok: true });
+  await settle();
+  assert.equal(home.messages().filter(message => message.textContent.includes("Look at the footer")).length, 0);
+});
+
+test("AC-038: the overall PM tells its own limit in All", async () => {
+  const home = fixture();
+  await home.load([projectView(ALPHA, "Alpha")], overall([], { pm_limit: { returns_at: null } }));
+  assert.match(pmNotice(home).textContent, /overall Project Manager is at its usage limit\. It answers when the limit resets/);
+  assert.match(hint(home), /You can send now/);
+});
+
+test("AC-040: Home says why a project's PM does not answer and leads to the project", async () => {
+  const cases = [
+    [{ why: "stopped" }, /is not running/, false],
+    [{ why: "stopped", block: { kind: "launch_failed", reason: "claude was not found", required_operation: "x", restart_clears_it: true } }, /could not start.*claude was not found/, false],
+    [{ why: "asking", detail: "Approval needed" }, /in its terminal.*It says: Approval needed/, true],
+    [{ why: "no_account", detail: "no signed-in account for this tool." }, /no account.*No signed-in account for this tool\./, true],
+  ];
+  for (const [pm_hold, said, sendable] of cases) {
+    const home = fixture();
+    await openChannel(home, [{ ...projectView(ALPHA, "Alpha"), pm_hold }], overall([]));
+    assert.match(pmNotice(home).textContent, said);
+    assert.deepEqual([...pmNotice(home).querySelectorAll("button")].map(button => button.dataset.noticeAction), ["open-project"]);
+    await home.type("Hello");
+    assert.equal(!home.$("[data-home-send]").disabled, sendable, pm_hold.why);
+    assert.notEqual(hint(home), "");
+    let opened = null;
+    home.document.defaultView.location.assign = url => { opened = url; };
+    await click(pmNotice(home).querySelector("button"));
+    assert.equal(opened, `/p/${ALPHA}`);
+  }
+  const home = fixture();
+  await openChannel(home, [{ ...projectView(ALPHA, "Alpha"), pm_hold: { why: "starting" } }], overall([]));
+  assert.equal(pmNotice(home), null);
+  assert.match(hint(home), /is starting/);
+});
