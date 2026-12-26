@@ -504,6 +504,68 @@ const reread = (page, detail) => {
 };
 const described = body => ({ sections: [{ ...markdown(body), title: "Description" }] });
 
+test("AC-050: a description that changed while it is edited is not overwritten by the first Save", async t => {
+  const page = await edited(t);
+  page.action("edit-issue-body").click();
+  const field = () => page.body.querySelector('[data-issue-draft="body:6"]');
+  const save = () => submit(page.body.querySelector(".issue-body-form"));
+  typeInto(field(), "My words");
+  // The task is read again while the person writes.
+  page.surface.requestKnowledgeDetail("win-1", "issue", 6);
+  reread(page, described("Agent's words"));
+  assert.equal(shownIn(field()), "My words");
+  save();
+  assert.deepEqual(page.request().change, { kind: "body", body: "My words", previous: "Body" });
+
+  // Refused: the newer text is on screen, and a second Save is on purpose.
+  page.refuse("The description was changed meanwhile.");
+  reread(page, described("Agent's words"));
+  assert.equal(shownIn(field()), "My words");
+  assert.match(page.body.querySelector(".issue-detail-body").textContent, /Newer description on GitHub.*Agent's words/);
+  assert.match(page.body.querySelector(".issue-body-form [role=alert]").textContent, /Save again to replace it/);
+  save();
+  assert.equal(page.request().change.previous, "Agent's words");
+
+  // Changed once more meanwhile: that text is not overwritten unseen either.
+  page.refuse("The description was changed meanwhile.");
+  reread(page, described("Third text"));
+  assert.match(page.body.querySelector(".issue-detail-body").textContent, /Third text/);
+  save();
+  page.answer(described("My words"));
+  assert.equal(field(), null);
+  assert.doesNotMatch(page.body.querySelector(".issue-detail-body").textContent, /Newer description/);
+});
+
+test("AC-044: a title that changed while it is edited is told, and the next Save replaces it", async t => {
+  const page = await edited(t);
+  const save = () => submit(page.body.querySelector(".issue-title-form"));
+  page.action("rename-issue").click();
+  typeInto(page.body.querySelector('[data-issue-draft="title:6"]'), "My title");
+  page.surface.requestKnowledgeDetail("win-1", "issue", 6);
+  reread(page, { title: "Agent's title" });
+  save();
+  assert.equal(page.request().change.previous, "Issue 6");
+  page.refuse('The title was changed to "Agent\'s title" meanwhile.');
+  reread(page, { title: "Agent's title" });
+  assert.match(page.body.querySelector(".issue-title-form [role=alert]").textContent, /"Agent's title" now/);
+  assert.equal(shownIn(page.body.querySelector('[data-issue-draft="title:6"]')), "My title");
+  save();
+  assert.deepEqual(page.request().change, { kind: "rename", title: "My title", previous: "Agent's title" });
+});
+
+test("AC-050: a refusal for another reason does not let the next Save overwrite unseen", async t => {
+  const page = await edited(t);
+  page.action("edit-issue-body").click();
+  typeInto(page.body.querySelector('[data-issue-draft="body:6"]'), "My words");
+  submit(page.body.querySelector(".issue-body-form"));
+  page.refuse("GitHub did not change the description.");
+  reread(page, described("Body"));
+  assert.match(page.body.querySelector(".issue-body-form [role=alert]").textContent, /GitHub did not change/);
+  assert.doesNotMatch(page.body.querySelector(".issue-detail-body").textContent, /Newer description/);
+  submit(page.body.querySelector(".issue-body-form"));
+  assert.equal(page.request().change.previous, "Body");
+});
+
 for (const forced of [false, true]) {
   test(`an edit whose answer is lost with the connection can be sent again (${forced ? "page repaired" : "reconnected"})`, async t => {
     const page = await edited(t);

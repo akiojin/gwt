@@ -2691,8 +2691,19 @@ export function createKnowledgeKanbanSurface({
 
       function setIssueDraft(state, field, number, value) {
         state.issueDrafts ??= new Map();
-        if (value === undefined) state.issueDrafts.delete(`${field}:${number}`);
-        else state.issueDrafts.set(`${field}:${number}`, value);
+        if (value === undefined) {
+          state.issueDrafts.delete(`${field}:${number}`);
+          state.issueDraftBases?.delete(`${field}:${number}`);
+        } else state.issueDrafts.set(`${field}:${number}`, value);
+      }
+
+      // What GitHub held when the person began to edit the title or description.
+      // `seen` is the text a Save may replace: that one, or a newer one that the
+      // person was told about.
+      const issueDraftBase = (state, field, number) => state.issueDraftBases?.get(`${field}:${number}`);
+
+      function setIssueDraftBase(state, field, number, text) {
+        (state.issueDraftBases ??= new Map()).set(`${field}:${number}`, { begun: text, seen: text });
       }
 
       // The note for the agent, kept on this computer. Its draft goes once it
@@ -2730,7 +2741,14 @@ export function createKnowledgeKanbanSurface({
         const taken = field === "title" ? detail.title === draft.trim()
           : field === "body" ? asShown(issueDescription(detail)) === asShown(draft)
             : field === "close" && detail.state?.toLowerCase() === "closed";
-        return taken ? settleIssueEdit(state, edit, detail) : null;
+        if (taken) return settleIssueEdit(state, edit, detail);
+        const base = issueDraftBase(state, field, number), now = field === "title" ? detail.title : issueDescription(detail);
+        if (base && asShown(now) !== asShown(base.seen)) {
+          base.seen = now;
+          edit.error = field === "title" ? `The title on GitHub is "${now}" now. Press Save again to replace it with yours.`
+            : "The description on GitHub was changed meanwhile. The newer one is below. Press Save again to replace it with yours.";
+        }
+        return null;
       }
 
       // GitHub took the change: drop its draft and carry the new title and
@@ -2927,6 +2945,9 @@ export function createKnowledgeKanbanSurface({
         const agents = issueCurrentAgentWindows(issueProjectWindows(windowId), entry);
         const related = issueDetailRelatedWorks(detail);
         const others = texts.filter(section => section !== description);
+        const base = open ? issueDraftBase(state, "body", number) : null;
+        if (base && asShown(issueDescription(detail)) !== asShown(base.begun)) others.unshift({ title: "Newer description on GitHub", open: true,
+          content: description?.content ?? { type: "markdown_tree", nodes: [], body: "It is empty now." } });
         const comments = sections.filter(section => section.comment);
         const editable = !entry.is_spec && detail.state?.toLowerCase() !== "closed" && !state.detailLoading && !state.error;
         const view = {
@@ -2949,7 +2970,7 @@ export function createKnowledgeKanbanSurface({
             content: description?.content, editable: open, draft: open ? issueDraft(state, "body", number) : undefined,
             busy, saving: issueEditPending(state, number, "body"), error: issueEditError(state, number, "body"),
           } : null,
-          sections: others.map((section, index) => ({ title: section.title, content: section.content, open: index === 0 && !description })),
+          sections: others.map((section, index) => ({ title: section.title, content: section.content, open: section.open ?? (index === 0 && !description) })),
           // A preview made from the list row has not read the comments yet.
           comments: !entry.is_spec && sections.length > 0 ? {
             items: comments.map(({ comment, title, body, content }) => ({
@@ -3036,7 +3057,7 @@ export function createKnowledgeKanbanSurface({
         const draftOf = field => issueDraft(state(), field, number());
         const redraw = () => renderKnowledgeDetailOnly(windowId, state());
         const submit = (field, change, stop) => submitIssueEdit(windowId, state(), number(), field, change, stop);
-        const description = () => issueDescription(detail());
+        const seen = field => issueDraftBase(state(), field, number()).seen;
         const cancel = field => {
           setIssueDraft(state(), field, number(), undefined);
           if (state().issueEdits.get(number())?.field === field) state().issueEdits.delete(number());
@@ -3065,20 +3086,21 @@ export function createKnowledgeKanbanSurface({
           draft: (field, value) => setIssueDraft(state(), field, number(), value),
           // Focus goes to the field, or to the answer that changes nothing.
           edit(field) {
-            setIssueDraft(state(), field, number(), field === "title" ? detail().title
-              : field === "body" ? description().replace(/\r\n/g, "\n") : true);
+            const text = field === "title" ? detail().title : field === "body" ? issueDescription(detail()) : null;
+            setIssueDraft(state(), field, number(), text?.replace(/\r\n/g, "\n") ?? true);
+            if (text !== null) setIssueDraftBase(state(), field, number(), text);
             redraw();
             focusElement(windowMap.get(windowId)?.querySelector(field === "close" ? '[data-action="cancel-close-issue"]' : `[data-issue-draft="${field}:${number()}"]`));
           },
           cancel,
           saveTitle() {
-            const title = draftOf("title").trim();
+            const title = draftOf("title").trim(), previous = seen("title");
             if (!title || issueEditPending(state(), number())) return;
-            if (title === detail().title) cancel("title");
-            else submit("title", { kind: "rename", title, previous: detail().title });
+            if (title === previous) cancel("title");
+            else submit("title", { kind: "rename", title, previous });
           },
           saveDescription() {
-            const body = draftOf("body"), previous = description();
+            const body = draftOf("body"), previous = seen("body");
             if (!body.trim() || issueEditPending(state(), number())) return;
             if (asShown(body) === asShown(previous)) cancel("body");
             else submit("body", { kind: "body", body, previous });
@@ -3833,6 +3855,8 @@ export function createKnowledgeKanbanSurface({
           failIssueEdit(edit, errorReceipt.message);
           // The person may be waiting for another Issue meanwhile.
           if (answered === state.detailRequestId) state.detailLoading = false;
+          // Refused because it changed there: only the newer text shows by what.
+          if (issueDraftBase(state, edit.field, edit.number)) dispatchKnowledgeDetailRequest(windowId, "issue", edit.number);
           renderKnowledgeDetailOnly(windowId, state);
           return;
         }
