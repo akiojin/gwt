@@ -3762,7 +3762,7 @@ function historyRows(members = []) {
     pm: item.role === "pm",
     issue: issueLabel(item),
     issueNumber: item.other_repository ? null : item.issue_number || null,
-    environment: item.environment || (item.provider ? `${item.provider} (not registered as an execution environment)` : "Unknown"),
+    environment: item.environment || (item.provider ? `${item.provider} (not one of this project's tools)` : "Unknown"),
     model: item.model || TOOL_DEFAULT,
     reasoning: item.reasoning || TOOL_DEFAULT,
     result: RESULT_LABELS[item.result] || item.result || "Unknown",
@@ -3852,13 +3852,13 @@ function HistoryPlans({ store, onAssign, onOpenIssue }) {
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "roster-description", children: [
         "Every session in this project, newest first, with the model and reasoning recorded when it started.",
         " ",
-        "Execution environment is the one this project uses for the session's tool now."
+        "Tool and account is the one this project uses now for the session's tool."
       ] }),
       history.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "agent-history__empty", children: "No sessions are recorded for this project yet." }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "agent-history__scroll", children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("table", { "aria-label": "Agent history", children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("thead", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("tr", { children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", { scope: "col", children: "Agent" }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", { scope: "col", children: "Issue" }),
-          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", { scope: "col", children: "Execution environment" }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", { scope: "col", children: "Tool and account" }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", { scope: "col", children: "Model" }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", { scope: "col", children: "Reasoning" }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("th", { scope: "col", children: "Result" }),
@@ -15401,7 +15401,7 @@ function IndexState({ scope, actions }) {
 }
 function IndexPanel({ view, actions }) {
   const { index } = view;
-  const summary = !index.known ? index.checking ? "Checking…" : "Status unavailable" : index.progress ? `Rebuilding ${index.progress.done}/${index.progress.total}` : index.ready === index.total ? "All ready" : `${index.ready}/${index.total} ready`;
+  const summary = view.missingTools ? view.missingTools.failure ? "Not installed" : "Installing" : !index.known ? index.checking ? "Checking…" : "Status unavailable" : index.progress ? `Rebuilding ${index.progress.done}/${index.progress.total}` : index.ready === index.total ? "All ready" : `${index.ready}/${index.total} ready`;
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("aside", { className: "index-panel index-search-health-summary", "data-role": "index-search-health-summary", "aria-label": "Index status", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "index-panel-head", children: [
       "Index",
@@ -15416,6 +15416,10 @@ function IndexPanel({ view, actions }) {
   ] });
 }
 function NotReady({ view, actions }) {
+  if (view.missingTools) return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "index-search-note", "data-role": "search-tools-missing", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Icon, { name: "clock" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: view.missingTools.failure ? `The search tools could not be installed on this computer. gwt tries again by itself. ${view.missingTools.failure}` : "gwt is installing its search tools on this computer. This happens once, in the background, and can take several GB of disk space. You can search here when it is done." })
+  ] });
   if (!view.unavailable.length) return null;
   const buildable = view.unavailable.filter((scope) => scope.state !== "building" && scope.buildable);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "index-search-note", "data-role": "index-not-ready", children: [

@@ -24930,7 +24930,7 @@ impl SchedulerState {
                 if let Some((preferred, selected)) = delivery.environment_switch {
                     self.request_autonomous_steering(
                         issue_number,
-                        format!("Execution environment automatically switched from {preferred} to {selected}"),
+                        format!("gwt switched the tool from {preferred} to {selected}"),
                         confirmed_at.unwrap_or(&delivery.created_at),
                     );
                 }

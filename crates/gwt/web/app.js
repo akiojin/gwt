@@ -5081,7 +5081,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             }));
             break;
           case "project_index_status":
-            setIndexStatus(event.project_root, event.status);
+            setIndexStatus(event.project_root, event.status, event.missing_tools);
             break;
           case "project_index_search_results":
             handleProjectIndexSearchResults(event);

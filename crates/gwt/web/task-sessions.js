@@ -62,7 +62,7 @@ function factsOf({ measured = {}, record, member, branch, sessionId, startedAt, 
   // A model that stands in is named with the one that was asked for.
   const model = measured.substituted_for ? `${measured.model || "Tool default"} (instead of ${measured.substituted_for})` : measured.model ?? record?.model ?? member?.model;
   return [["Kind", KINDS[measured.kind]], ["Level", LEVELS[measured.level]], ["Reasoning", starting(measured.reasoning ?? record?.reasoning)],
-    ["Model", model], ["Execution environment", measured.environment ?? record?.environment],
+    ["Model", model], ["Tool and account", measured.environment ?? record?.environment],
     ["Context left", Number.isFinite(measured.context_remaining_percent) ? `${measured.context_remaining_percent}%` : ""],
     ["Branch", at], ["Verification", check || measured.verification], ["Activity", activeOf(measured.tokens_per_minute)],
     ["Tokens", tokens], ["Last action", measured.last_action], ["Started", clockTime(measured.started_at ?? startedAt)],

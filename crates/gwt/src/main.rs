@@ -7523,10 +7523,20 @@ mod tests {
             .expect("test project state")
             .launch_wizard = Some(sample_launch_wizard_session("tab-2", &other));
 
+        // project-tab-management FR-007: a closed project is found only here.
+        runtime.recent_projects = (1..=20)
+            .map(|number| gwt::RecentProjectEntry {
+                path: temp.path().join(format!("closed-{number}")),
+                title: format!("Closed {number}"),
+                kind: ProjectKind::Git,
+                project_key: None,
+            })
+            .collect();
         assert!(runtime.open_project_path_events(repo.clone()).is_empty());
         let existing_events = runtime.handle_project_navigation_prepared(
             take_project_navigation_completion(&recorded_events),
         );
+        assert_eq!(runtime.recent_projects.len(), 21);
         assert!(existing_events.iter().any(|event| matches!(&event.event,
             BackendEvent::WorkspaceState { workspace } if workspace.active_tab_id.as_deref() == Some("tab-1"))));
         assert!(
@@ -13300,6 +13310,7 @@ fn main() -> std::io::Result<()> {
                     BackendEvent::ProjectIndexStatus {
                         project_root,
                         status,
+                        missing_tools: gwt_core::runtime::missing_search_tools(),
                     },
                 )]);
             }

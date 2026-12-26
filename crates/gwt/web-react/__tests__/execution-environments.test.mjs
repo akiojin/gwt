@@ -561,8 +561,8 @@ test("deleting names what is lost first, and a tool's own sign-in says why it st
 });
 
 test("a refused request is shown where it was made", async () => {
-  const { document } = await mount({ accounts: [claude()] }, { view: detail("claude"), extra: { error: "This execution environment no longer exists." } });
-  assert.equal(document.querySelector('[role="alert"]').textContent, "This execution environment no longer exists.");
+  const { document } = await mount({ accounts: [claude()] }, { view: detail("claude"), extra: { error: "This tool and account no longer exist here." } });
+  assert.equal(document.querySelector('[role="alert"]').textContent, "This tool and account no longer exist here.");
 });
 
 test("sessions can be resumed on the next sign-in", async () => {

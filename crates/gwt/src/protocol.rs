@@ -4842,6 +4842,9 @@ pub enum BackendEvent {
     ProjectIndexStatus {
         project_root: String,
         status: Box<crate::ProjectIndexStatusView>,
+        /// Set while the search tools of this computer are still to be installed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        missing_tools: Option<gwt_core::runtime::MissingSearchTools>,
     },
     RuntimeHookEvent {
         event: RuntimeHookEvent,
