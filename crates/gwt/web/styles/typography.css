@@ -59,19 +59,20 @@
   --font-display: var(--font-body);
   --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace;
 
-  /* Body, headings and supporting text (mock v4: 14px body, 600 headings,
-     nothing below 12px) */
+  /* Body, headings and supporting text (mock v4: 13px body on a computer and
+     one step more on a phone, what a person reads at length 14px, 600
+     headings, nothing below 12px) */
   --type-2xs: 0.75rem;
   --type-xs: 0.75rem;
   --type-caption: 0.8125rem;
   --type-sm: 0.875rem;
-  --type-base: 0.875rem;
+  --type-base: 0.8125rem;
   --type-md: 1rem;
   --type-lg: 1.25rem;
   --type-xl: 1.5rem;
   --type-2xl: 2rem;
   --type-3xl: 2.75rem;
-  --leading-body: 1.65;
+  --leading-body: 1.5;
   --font-section-heading: 600 var(--type-lg)/1.35 var(--font-body);
 
   /* Tracking */
@@ -80,6 +81,12 @@
   --tracking-wide: 0.04em;
   --tracking-display: 0.08em;
   --tracking-mono: 0.005em;
+}
+
+@media (max-width: 860px) {
+  :root {
+    --type-base: 0.875rem;
+  }
 }
 
 /* Display utility */
