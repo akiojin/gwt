@@ -15486,6 +15486,7 @@ impl SchedulerState {
                 self.monitor_runtime_stop_requests.push(request.clone());
             }
         }
+        self.adopt_launches_returned_to_the_queue(disk);
         if let Some(snapshot) = &mut self.window_snapshot {
             for pane in &mut snapshot.windows {
                 if !pane.review_dispatch
@@ -15856,6 +15857,50 @@ impl SchedulerState {
         self.reconcile_terminal_queue();
         // Last, so a wait joins the launch this rebase settled on.
         self.merge_restore_waits(disk);
+    }
+
+    /// FR-091 and FR-175: another process stopped a launch and left its Issue in
+    /// the queue. Nothing failed, so only the request to end that runtime tells
+    /// a process that still holds the launch. Kept here, the launch would be
+    /// written back over the stop, and the end of its window would then start
+    /// the Issue over without its conversation.
+    fn adopt_launches_returned_to_the_queue(&mut self, disk: &SchedulerPrefs) {
+        let returned = disk
+            .monitor_runtime_stop_requests
+            .iter()
+            .filter(|request| {
+                let number = request.issue_number;
+                let is_it = |window: &str| scheduler_window_ids_match(window, &request.window_id);
+                self.launched_windows.get(&number).is_some_and(|id| is_it(id))
+                    // One that was confirmed after the request is a later launch.
+                    && self.launch_confirmations.get(&number).is_some_and(|ack| {
+                        parse_rfc3339_utc(&ack.confirmed_at)
+                            .zip(parse_rfc3339_utc(&request.requested_at))
+                            .is_some_and(|(confirmed, requested)| confirmed <= requested)
+                    })
+                    && !(disk.launched_issues.iter())
+                        .any(|launch| launch.issue_number == number && is_it(&launch.window_id))
+                    && !(disk.failed_issues.iter()).any(|failed| failed.issue_number == number)
+                    && !self.merged_issues.contains(&number)
+                    && !self.issue_is_closed(number)
+            })
+            .map(|request| request.issue_number)
+            .collect::<BTreeSet<_>>();
+        for number in returned {
+            self.revoke_launch_binding(number);
+            self.clear_active_tracking(number);
+            // How long it waits, and why, was saved with the stop.
+            if let Some(record) =
+                (disk.autonomous_records.iter()).find(|record| record.issue_number == number)
+            {
+                self.autonomous_records.insert(number, record.clone());
+            }
+            self.set_inbox_state(number, MonitorInboxState::Queued);
+            if !self.queue.contains(&number) {
+                self.queue.push_back(number);
+                self.apply_priority_order_to_queue();
+            }
+        }
     }
 
     /// SPEC-3431 FR-033: converge on a stop committed elsewhere.
@@ -43114,6 +43159,85 @@ mod tests {
             Some("provider rate limit"),
             "the stop must survive the daemon's next prefs commit"
         );
+    }
+
+    /// FR-091 and FR-175: a launch that another process put back into the queue
+    /// is over for the running daemon too, and goes on with its conversation.
+    #[test]
+    fn a_launch_returned_to_the_queue_by_another_process_survives_the_daemon_rebase() {
+        const CONFIRMED: &str = "2026-08-07T00:00:00Z";
+        const STOPPED: &str = "2026-08-07T00:00:10Z";
+        for for_memory in [true, false] {
+            let window = "tab-1::agent-1";
+            let mut daemon = launched_monitor(42, window);
+            daemon.set_autonomous_phase(42, AutonomousPhase::Implementing);
+            daemon.record_autonomous_heartbeat(42, CONFIRMED);
+            daemon.launch_confirmations.insert(
+                42,
+                SchedulerLaunchConfirmation {
+                    window_id: window.into(),
+                    claim_id: daemon.live_claim_id(42),
+                    delivery_id: None,
+                    confirmed_at: CONFIRMED.into(),
+                },
+            );
+            let holder = wait_subject("holder");
+            let session = SchedulerRuntimeStopRequest {
+                issue_number: 42,
+                window_id: window.into(),
+                session_id: holder.execution_identity.session_id.clone(),
+                execution_identity: holder.execution_identity,
+                host_pid: holder.host_pid,
+                host_started_at: holder.host_started_at,
+                runtime_incarnation: holder.runtime_incarnation,
+                child_pid: holder.child_pid,
+                child_started_at: holder.child_started_at,
+                requested_at: STOPPED.into(),
+            };
+
+            let mut other = test_monitor_with_prefs(SchedulerConfig::default(), daemon.prefs());
+            let target = SchedulerStopTarget {
+                issue_number: 42,
+                claim_id: other.live_claim_id(42),
+                delivery_id: other.launch_delivery_id(42),
+                window_id: other.launched_window_id(42),
+            };
+            let outcome = if for_memory {
+                other.suspend_for_memory(&target, STOPPED)
+            } else {
+                other.stop_to_queue_front(&target, STOPPED)
+            };
+            assert!(
+                matches!(outcome, SchedulerStopOutcome::Stopped { .. }),
+                "{outcome:?}"
+            );
+            let mut disk = other.prefs();
+            disk.monitor_runtime_stop_requests.push(session);
+
+            daemon.rebase_daemon_driver_prefs(&disk);
+            assert_eq!(daemon.active_count(), 0, "the slot is free");
+            assert_eq!(daemon.launched_window_id(42), None);
+            let committed = daemon.prefs();
+            assert!(committed.launched_issues.is_empty());
+            assert!(committed.released_failures.is_empty(), "nothing failed");
+            assert!(daemon.queued_issue_numbers().contains(&42));
+            let hold = daemon
+                .autonomous_record(42)
+                .and_then(|record| record.retry_hold_reason.as_deref());
+            assert_eq!(hold, for_memory.then_some(MEMORY_SUSPEND_REASON));
+
+            // A later launch in the same window is not the one that was stopped.
+            let mut later = launched_monitor(42, window);
+            let ack = SchedulerLaunchConfirmation {
+                window_id: window.into(),
+                claim_id: later.live_claim_id(42),
+                delivery_id: None,
+                confirmed_at: "2026-08-07T00:05:00Z".into(),
+            };
+            later.launch_confirmations.insert(42, ack);
+            later.rebase_daemon_driver_prefs(&disk);
+            assert_eq!(later.active_count(), 1);
+        }
     }
 
     /// SPEC-3431 FR-033 / T-087c: a launch ACK that lands after the stop must

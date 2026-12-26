@@ -2,7 +2,7 @@
 id: work-session-continuation
 title: Workspace / Start Work — Work・Session・投影・継続の内部モデル
 area: workspace
-version: 8
+version: 9
 revision: 1
 status: current
 depends_on: []
@@ -1365,6 +1365,27 @@ Direct owner #4610, IMPLEMENTATION-GAP. The identity gate must accept the canoni
 - AC-4610-3: refusal guidance names a reachable ensure command, with no update/ensure cycle; existing ordinary-write/verification denial tests pass.
 
 Scope: crates/gwt/src/cli/hook/workflow_policy.rs and its embedded tests. No UI, Host authority behavior, launch-stall detection (#4608), or lower-level error classification (#4607).
+
+### Issue #8509: Identity gate from PowerShell and `gwtd.exe`
+
+Issue #4610 の続き。Windows の Codex は PowerShell で動き、heredoc を書けない。ゲートは、次の 2 つの形も gwt の命令への 1 つの envelope として読む。
+
+- 文字列をそのまま渡す形: `'{…}' | gwtd`
+- 複数行の文字列を渡す形: `@'`、改行、JSON、改行、`'@ | & 'C:\…\gwtd.exe'`
+
+命令は、名前（`gwtd`・`gwtctl`、`.exe` つきも同じ）、引用符で囲んだ絶対パス、`& $env:GWT_BIN_PATH` のどれかで書く。前に置ける行は `$OutputEncoding = [System.Text.UTF8Encoding]::new($false)` だけである（Windows PowerShell は、これが無いと ASCII 以外の文字を `?` にして渡す）。
+
+この形のほかに何かある命令（別の命令、引数、書き出し、変数の展開）は読まない。どのシェルが動かすかはフックに分からないので、bash で動かしても文字列のままになる形だけを読む。複数行の形の中の `'` は `\u0027` と書く。
+
+- AC-8509-1: 上の形の workspace.ensure、execution.blocked、kind:"blocked" の board.post、読むだけの操作が、identity の無いうちも通る。execution.complete と、ほかの kind の board.post は断る。
+
+- AC-8509-2: `gwtd.exe` と `gwtctl.exe` を、拡張子の無い名前と同じに扱う。
+
+- AC-8509-3: 命令の後ろや前に別の命令、書き出し、引数がある形と、PowerShell が引用符として読む印（U+2018〜U+201B）で文字列が終わる形は断る。
+
+- AC-8509-4: Windows での拒否文は、PowerShell でそのまま動く例を、その席の gwtd の絶対パスで示す。その例はゲートを通る。
+
+実機の Windows の Codex での確かめは残る。
 
 ### Issue #4624: Relaunch base freshness
 
@@ -3631,4 +3652,5 @@ Acceptance scenarios:
 - v5 r1（2026-12-25、#8153）：意味変更。FR-386 に、調べた結果を残す期間と、調べ直す時を加えた。
 - v6 r1（2026-12-26、#8153）：意味変更。FR-387 に、開いた後にも取り込む時と、AI の要約を頼み直さないことを加えた。
 - v7 r1（2026-12-26、#8153）：意味変更。FR-386、FR-391、SC-262 を、PR の取り込みを完了と記録する今の動きと #5041 に合わせた。Git だけで分かった時は、これまでどおり表示だけにする。
-- v8 r1（2026-12-26、#7007）：意味変更。FR-352 に、Done と Discard を断った理由を画面へ返すことを加えた。
+- v8 r1（2026-12-26、#8509）：意味変更。identity のゲートが、PowerShell から渡す 1 つの envelope と `gwtd.exe` を読むようにした（Issue #8509 の節、AC-8509-1〜4）。
+- v9 r1（2026-12-26、#7007）：意味変更。FR-352 に、Done と Discard を断った理由を画面へ返すことを加えた。

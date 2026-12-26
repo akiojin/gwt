@@ -2411,6 +2411,16 @@ fn run_monitor_queue_push<E: CliEnv>(
         let snapshot = if source_repository.is_some() {
             match env.client().fetch(IssueNumber(*number), None) {
                 Ok(gwt_github::client::FetchResult::Updated(snapshot)) => Some(snapshot),
+                // No agent starts on one, and it would hold up what is behind it.
+                Err(error @ ApiError::PullRequestInsteadOfIssue(_)) => {
+                    outcomes.push(QueuePushOutcome {
+                        number: *number,
+                        accepted: false,
+                        refusal_code: Some(QUEUE_PUSH_REFUSAL_PULL_REQUEST),
+                        refusal_detail: Some(error.to_string()),
+                    });
+                    continue;
+                }
                 _ => None,
             }
         } else {
@@ -2432,10 +2442,23 @@ fn run_monitor_queue_push<E: CliEnv>(
             continue;
         }
         if let Some(reason) = snapshot.as_ref().and_then(|snapshot| {
-            crate::scheduler::grouping_issue_refusal(
-                &monitor_issue_from_snapshot(*number, Some(snapshot)),
-                &[],
-            )
+            use crate::scheduler::grouping_issue_refusal;
+            let issue = monitor_issue_from_snapshot(*number, Some(snapshot));
+            grouping_issue_refusal(&issue, &[]).or_else(|| {
+                // Only one without work of its own is asked about, so an
+                // ordinary Issue costs no request more. The scan of the daemon
+                // reads no sub-issues, so this is where they are seen.
+                grouping_issue_refusal(&issue, &[*number])?;
+                let children = env
+                    .client()
+                    .list_open_sub_issues(IssueNumber(*number))
+                    .inspect_err(|error| {
+                        tracing::warn!(issue = *number, %error, "the sub-issues of a queued Issue are not known");
+                    })
+                    .ok()?;
+                let children: Vec<_> = children.iter().map(|child| child.0).collect();
+                grouping_issue_refusal(&issue, &children)
+            })
         }) {
             outcomes.push(QueuePushOutcome {
                 number: *number,
@@ -2778,6 +2801,7 @@ const QUEUE_PUSH_REFUSAL_CLAIMED_BY_OTHER_OWNER: &str = "claimed_by_other_owner"
 const QUEUE_PUSH_REFUSAL_NOT_IN_QUEUE_AFTER_WRITE: &str = "not_in_queue_after_write";
 const QUEUE_PUSH_REFUSAL_UNTRUSTED_SOURCE: &str = "untrusted_issue_source";
 const QUEUE_PUSH_REFUSAL_CLOSED: &str = "issue_closed";
+const QUEUE_PUSH_REFUSAL_PULL_REQUEST: &str = "pull_request";
 /// Scheduler FR-040: the Issue only groups other Issues.
 const QUEUE_PUSH_REFUSAL_GROUPS_ISSUES: &str = crate::scheduler::GROUPS_ISSUES;
 
@@ -15207,6 +15231,61 @@ mod tests {
         }
     }
 
+    /// The same for a parent without the theme's label: its open sub-issues say
+    /// it, and only an Issue without work of its own is asked about.
+    #[test]
+    fn queue_push_refuses_a_parent_without_work_of_its_own() {
+        let tmp = TempDir::new().expect("tempdir");
+        let _home = ScopedGwtHome::set(tmp.path().join("home"));
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).expect("repo dir");
+        init_monitor_test_repository(&repo, "https://github.com/example/repo.git");
+        let mut env = crate::cli::TestEnv::new(repo.clone());
+        let seed = |number, body: &str, state| {
+            env.client.seed(gwt_github::IssueSnapshot {
+                author_login: None,
+                number: IssueNumber(number),
+                title: format!("Issue {number}"),
+                body: body.into(),
+                labels: Vec::new(),
+                state,
+                updated_at: UpdatedAt::new("2026-12-24T09:00:00Z"),
+                comments: Vec::new(),
+            })
+        };
+        let criteria = "## Acceptance Criteria\n- [ ] AC-1: it works\n";
+        seed(4900, "Collects the work on the login.", IssueState::Open);
+        seed(4901, criteria, IssueState::Open);
+        seed(4902, criteria, IssueState::Closed);
+        seed(
+            4903,
+            "A parent whose sub-issues are done.",
+            IssueState::Open,
+        );
+        seed(4904, criteria, IssueState::Closed);
+        for (parent, child) in [(4900, 4901), (4900, 4902), (4903, 4904)] {
+            env.client
+                .add_sub_issue(IssueNumber(parent), IssueNumber(child), false)
+                .unwrap();
+        }
+
+        let (_, payload) = run_queue_push(&mut env, vec![4900, 4901, 4903], false);
+
+        assert_eq!(payload["accepted"], serde_json::json!([4901, 4903]));
+        let refusal = payload["results"][0].to_string();
+        assert!(refusal.contains("groups_issues"), "{refusal}");
+        assert!(refusal.contains("queue #4901 instead"), "{refusal}");
+        let asked = env.client.call_log();
+        assert_eq!(
+            asked
+                .iter()
+                .filter(|call| call.contains("list_open_sub_issues"))
+                .count(),
+            2,
+            "{asked:?}"
+        );
+    }
+
     /// A closed Issue is refused before a claim is written on it.
     #[test]
     fn queue_push_refuses_a_closed_issue() {
@@ -15240,6 +15319,25 @@ mod tests {
             panic!("snapshot")
         };
         assert!(closed.comments.is_empty() && closed.labels.is_empty());
+    }
+
+    #[test]
+    fn queue_push_refuses_a_pull_request() {
+        let tmp = TempDir::new().expect("tempdir");
+        let _home = ScopedGwtHome::set(tmp.path().join("home"));
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).expect("repo dir");
+        let mut env = crate::cli::TestEnv::new(repo.clone());
+        queue_push_issue(&mut env, 4803, None);
+        env.client
+            .fail_next_fetch(ApiError::PullRequestInsteadOfIssue(IssueNumber(4901)));
+
+        let (code, payload) = run_queue_push(&mut env, vec![4901, 4803], false);
+
+        assert_eq!(code, 1);
+        assert_eq!(payload["accepted"], serde_json::json!([4803]));
+        let refusal = payload["results"][0].to_string();
+        assert!(refusal.contains("pull request, not an issue"), "{refusal}");
     }
 
     /// Scheduler FR-040 / AC-007: an Issue that only groups others is refused
