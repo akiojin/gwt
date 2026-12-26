@@ -134,6 +134,8 @@ test("a phone that is let in shows the terminal", async ({ page }, info) => {
   await expect(page.locator(".xterm-rows")).toContainText("ready for you");
   // Settings is no terminal, so there is nothing to choose from.
   await expect(page.getByRole("combobox", { name: "Terminal" })).toBeHidden();
+  // A narrow font of the test machine would stay clear even without this room.
+  await expect(page.locator(".terminal-view")).toHaveCSS("padding-right", "84px");
   const drawn = (await page.locator(".xterm-screen").boundingBox())!;
   expect(drawn.x + drawn.width, "80 columns stay clear of the clock").toBeLessThanOrEqual(466 - 84);
   const shot = info.outputPath("phone-terminal-466.png");
