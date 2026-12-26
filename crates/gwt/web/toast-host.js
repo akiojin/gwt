@@ -21,25 +21,6 @@ function makeLevelNormalizer(levels, fallback) {
   };
 }
 
-/**
- * Create one floating toast region.
- *
- * @param {object} opts
- * @param {Document} opts.document
- * @param {string} opts.className BEM root, e.g. "toast-alerts";
- *   items derive `${className}__item|__title|__message|__dismiss|__list`.
- * @param {string} [opts.styleText] CSS injected once into <head>.
- * @param {string} [opts.styleMarker] attribute used to dedupe the <style>.
- * @param {string} [opts.ariaRole] region role (default "log").
- * @param {string} [opts.ariaLive] region aria-live (default "polite").
- * @param {string} [opts.ariaLabel] region aria-label.
- * @param {number} [opts.maxRetained] retained-item cap; 0 = unbounded.
- * @param {boolean} [opts.newestOnTop] prepend new items (default true).
- * @param {string[]} [opts.levels] allowed level keywords.
- * @param {string} [opts.defaultLevel] fallback level for unknown input.
- * @param {boolean} [opts.dismissOnActivate] remove an item after its
- *   onActivate ran (default true = transient alerts). Pass false to allow repeated activation.
- */
 /** The corner cards of a page (notification-toast-center FR-027), in `parent`. */
 export function createNoticeStack(document, parent) {
   const stack = createToastStack({
@@ -59,6 +40,25 @@ export function createNoticeStack(document, parent) {
   return stack;
 }
 
+/**
+ * Create one floating toast region.
+ *
+ * @param {object} opts
+ * @param {Document} opts.document
+ * @param {string} opts.className BEM root, e.g. "toast-alerts";
+ *   items derive `${className}__item|__title|__message|__dismiss|__list`.
+ * @param {string} [opts.styleText] CSS injected once into <head>.
+ * @param {string} [opts.styleMarker] attribute used to dedupe the <style>.
+ * @param {string} [opts.ariaRole] region role (default "log").
+ * @param {string} [opts.ariaLive] region aria-live (default "polite").
+ * @param {string} [opts.ariaLabel] region aria-label.
+ * @param {number} [opts.maxRetained] retained-item cap; 0 = unbounded.
+ * @param {boolean} [opts.newestOnTop] prepend new items (default true).
+ * @param {string[]} [opts.levels] allowed level keywords.
+ * @param {string} [opts.defaultLevel] fallback level for unknown input.
+ * @param {boolean} [opts.dismissOnActivate] remove an item after its
+ *   onActivate ran (default true = transient alerts). Pass false to allow repeated activation.
+ */
 export function createToastStack({
   document,
   className,

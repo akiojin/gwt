@@ -2,7 +2,7 @@
 id: agent-health-assessment-api
 title: エージェント健全性判定 API — PM の停滞検知を推測から観測へ置き換える
 area: core
-version: 1
+version: 2
 revision: 1
 status: current
 depends_on: []
@@ -50,7 +50,7 @@ PM は実装エージェントが止まっているかどうかを推測でし�
 ## 機能要件
 
 - **FR-001**: 新 operation `pane.health`（または同等名）を追加する。対象は 1 pane または全 pane。
-- **FR-002**: 判定は PTY 子プロセスツリーを主軸とする。pane の PTY 配下に生きた子プロセスが存在すれば `healthy` とし、`last_activity_at` や出力差分では覆さない。Windows census の生存契約（Issue #6057）: 「生きた子プロセス」は Windows の sysinfo status=Run のみでは証明できない。終了済みプロセスを保持中の Child handle が残っていても census から除外し、生存中の観測を維持する。zero-time native wait が終了を確認できる場合、または PID が無効な場合だけ除外し、権限不足など判定不能な観測は保持する。公開 API・分類規則は変更しない。
+- **FR-002**: 判定は PTY 子プロセスツリーを主軸とする。pane の PTY 配下に生きた子プロセスが存在すれば `healthy` とし、`last_activity_at` や出力差分では覆さない。ただし、エージェントの開始から 30 秒以内に始まった子は、エージェントの一部（ランチャーの下で動く本体、ツールのサーバーなど）とみなし、数えない。その子から後で始まったプロセスは数える。Windows census の生存契約（Issue #6057）: 「生きた子プロセス」は Windows の sysinfo status=Run のみでは証明できない。終了済みプロセスを保持中の Child handle が残っていても census から除外し、生存中の観測を維持する。zero-time native wait が終了を確認できる場合、または PID が無効な場合だけ除外し、権限不足など判定不能な観測は保持する。公開 API・分類規則は変更しない。
 - **FR-003**: 分類は最低限 `healthy` / `settled_idle` / `waiting_for_human` / `stalled` / `blocked` を返し、それぞれに機械可読な理由コードを付す。
 - **FR-004**: 各分類に推奨アクション（`none` / `close_or_relaunch` / `report_to_human` / `stop_and_requeue`）を付す。
 - **FR-005**: gwt 自身は検知結果に基づく stop / requeue / close を自動実行しない。API は観測と推奨に徹する。
@@ -71,6 +71,7 @@ PM は実装エージェントが止まっているかどうかを推測でし�
 - **AC-008**: plan の分類決定表の全行が単体テストで固定される（検証方法：原典 AC-8）。
 - **AC-009**: `pm_guidance.rs` に「毎周回 `pane.health` を読み推奨アクションに従う」が入り、parity テストが通る（検証方法：原典 AC-9）。
 - **AC-010**: 実際に `cargo test` を実行中の pane が `stalled` と誤判定されないことを実データで確認する（検証方法：原典 AC-10）。
+- **AC-011**: エージェントと一緒に始まった子だけが残る pane は、ターンが終われば `settled_idle`、承認や入力を待てば `waiting_for_human` になる。後から始まった子があれば `healthy` のままである（検証方法：自動テスト）。（FR-002）
 
 ## 非機能要件
 
@@ -82,8 +83,9 @@ PM は実装エージェントが止まっているかどうかを推測でし�
 
 ## 設計
 
-分類の決定表（原典 plan）: 生きた子プロセスがあれば pane state・scrollback 末尾によらず `healthy` / `none`。子プロセス無しで running＋承認プロンプトなら `waiting_for_human` / `report_to_human`、idle＋入力待ちなら `settled_idle` / `close_or_relaunch`、idle＋中断/異常終了なら `stalled` / `stop_and_requeue`、error / 起動失敗なら `blocked` / `stop_and_requeue`。子プロセスの有無が最優先であり、`last_activity_at` は分類に一切使わない。アーキテクチャは観測層（`crates/gwt-core` のプロセスツリー走査の純関数）・分類層（純関数）・公開層（`crates/gwt/src/cli/pane.rs` の `pane.health`）・契約層（`pm_guidance.rs`）の 4 層で、新しい snapshot publisher / GUI protocol は作らない（2026-10-22 の現行ソース適合で確定）。
+分類の決定表（原典 plan）: 生きた子プロセス（FR-002 で数えるもの）があれば pane state・scrollback 末尾によらず `healthy` / `none`。子プロセス無しで running＋承認プロンプトなら `waiting_for_human` / `report_to_human`、idle＋入力待ちなら `settled_idle` / `close_or_relaunch`、idle＋中断/異常終了なら `stalled` / `stop_and_requeue`、error / 起動失敗なら `blocked` / `stop_and_requeue`。子プロセスの有無が最優先であり、`last_activity_at` は分類に一切使わない。アーキテクチャは観測層（`crates/gwt-core` のプロセスツリー走査の純関数）・分類層（純関数）・公開層（`crates/gwt/src/cli/pane.rs` の `pane.health`）・契約層（`pm_guidance.rs`）の 4 層で、新しい snapshot publisher / GUI protocol は作らない（2026-10-22 の現行ソース適合で確定）。
 
 ## 変更履歴
 
+- v2 r1（2026-12-26、#8149）：意味変更。FR-002 で、エージェントと一緒に始まった子を数えないことにし、AC-011 を足した。ツールのサーバーや本体がいつも動いているツールでは、承認待ちも終わったターンも `healthy` に見えていた。
 - v1 r1（2026-12-04）：初版。Issue #3834 から転記（#8148 第10弾）。

@@ -86,10 +86,12 @@ mod tests {
                     provider,
                     today,
                     this_week: today,
+                    partial: false,
                     days: vec![DayConsumption {
                         date: date.into(),
                         breakdown: today,
                     }],
+                    partial: false,
                 }
             })
             .collect()

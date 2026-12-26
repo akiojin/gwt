@@ -40,10 +40,6 @@ pub fn setup_tools() -> Vec<&'static str> {
         .collect()
 }
 
-/// Token scopes gwt needs on GitHub: the repositories themselves, and changes
-/// that touch their workflow files.
-const REQUIRED_GITHUB_SCOPES: [&str; 2] = ["repo", "workflow"];
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CheckState {
@@ -259,9 +255,27 @@ fn node_install_command(os: &str) -> Option<&'static str> {
     }
 }
 
+/// Remember what the check of GitHub showed about the person's sign-in, so
+/// that every page tells the same. A check that could not run shows nothing.
+pub fn settle_github_sign_in(checks: &[SetupCheck]) {
+    use gwt_core::github_sign_in::{record, SignInProblem};
+    let Some(github) = checks.iter().find(|check| check.id == "github") else {
+        return;
+    };
+    let now = match github.reason {
+        _ if github.is_ready() => None,
+        Some(CheckReason::NotSignedIn) => Some(SignInProblem::SignedOut),
+        Some(CheckReason::PermissionNeeded) => Some(SignInProblem::PermissionMissing {
+            missing: github.missing.clone(),
+        }),
+        _ => return,
+    };
+    record(&gwt_core::github_budget::BudgetLedger::global(), now);
+}
+
 /// Whether the setup can go on to the Project Manager and the agents: GitHub,
-/// Git, gwt's GitHub App (`github_app`) and at least one tool that can do the
-/// work are ready.
+/// Git and at least one tool that can do the work are ready, and nothing is left
+/// to do for gwt's GitHub App (`github_app`).
 pub fn can_continue(checks: &[SetupCheck], github_app: bool) -> bool {
     let ready = |id: &str| {
         checks
@@ -632,7 +646,7 @@ fn check_github(probe: &Probe) -> SetupCheck {
     // A fine-grained token lists no scopes. What it allows shows only on
     // the repository itself, which is checked when a project opens.
     let missing: Vec<String> = answer.scopes.map_or_else(Vec::new, |scopes| {
-        REQUIRED_GITHUB_SCOPES
+        gwt_core::github_sign_in::NEEDED_SCOPES
             .iter()
             .filter(|needed| !scopes.iter().any(|scope| scope == *needed))
             .map(|needed| (*needed).to_owned())

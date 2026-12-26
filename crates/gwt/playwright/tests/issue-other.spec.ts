@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
+import { expectTraceNotice } from "./_helpers/notices";
 import { chooseInViewsMenu, openTaskIssue } from "./_helpers/tasks-screen";
 
 // SPEC #3885 Phase 3: deterministic protocol data, real Chromium and checkout assets.
@@ -364,13 +365,10 @@ test("Issue list snapshots refresh a queued query through shared views", async (
   await emitList("Integrate other window", { id: "closed-issue-window" });
   await emitList("Integrate wrong kind", { knowledge_kind: "board" });
   // A later message on the same FIFO proves all rejected replies were consumed.
-  const processed = page.waitForEvent("dialog");
   await page.evaluate(() => (window as any).__otherEmit({
     kind: "ui_trace_error", message: "Issue list snapshots processed",
   }));
-  const dialog = await processed;
-  expect(dialog.message()).toBe("UI trace error: Issue list snapshots processed");
-  await dialog.dismiss();
+  await expectTraceNotice(page, "Issue list snapshots processed");
   await expect(entry.locator(".knowledge-row-title")).toHaveText(latest);
   expect(await entry.evaluate(node => node === (window as any).__klistRow)).toBe(true);
   await expect(entry.locator("img, script")).toHaveCount(0);
@@ -398,6 +396,7 @@ test("Other holds only work without a task, and steps aside for a search", async
   await expect(row(page, "remote-start:feature/linked")).toHaveCount(0);
   await page.screenshot({ path: test.info().outputPath("issue-other.png") });
   // What can be done with the work is on top; gwt's own records stay folded.
+  await row(page, "other-paused").click();
   const detail = page.locator(".workspace-overview-detail-pane");
   await expect(detail.locator('[data-action="continue-work"]')).toBeVisible();
   await expect(detail.locator('details[data-section="records"]')).not.toHaveAttribute("open");
@@ -446,16 +445,13 @@ test("Remote branch snapshots replace Other rows and preserve branch launch", as
   await boot(page);
   await page.locator(".issue-other-summary").click();
   const emitBranches = async (id: string, branches: string[]) => {
-    const processed = page.waitForEvent("dialog");
     await page.evaluate(({ id, branches }) => {
       const fixture = window as any;
       fixture.__otherEmit({ kind: "remote_start_work_branches", id, branches });
       // Observe completion on the same receive FIFO before negative assertions.
       fixture.__otherEmit({ kind: "ui_trace_error", message: "Remote snapshot processed" });
     }, { id, branches });
-    const dialog = await processed;
-    expect(dialog.message()).toBe("UI trace error: Remote snapshot processed");
-    await dialog.dismiss();
+    await expectTraceNotice(page, "Remote snapshot processed");
   };
   await emitBranches("closed-issue-window", ["origin/feature/ignored"]);
   await expect(row(page, "remote-start:feature/ignored")).toHaveCount(0);
@@ -476,9 +472,10 @@ test("Remote branch snapshots replace Other rows and preserve branch launch", as
   await expect(replacement).toHaveAttribute("aria-selected", "true");
   await page.screenshot({ path: info.outputPath("remote-branch-snapshot.png") });
   await replacement.locator('[data-action="launch-workspace-row"]').click();
-  await expect.poll(() => messages(page, "open_launch_wizard")).toEqual([
-    expect.objectContaining({ branch_name: "feature/replacement" }),
-  ]);
+  const sheet = page.getByRole("dialog", { name: "Start by hand" });
+  await expect(sheet.getByLabel("Branch")).toHaveValue("feature/replacement");
+  await sheet.getByRole("button", { name: "Cancel" }).click();
+  await expect(sheet).toHaveCount(0);
   await emitBranches("tab-other::issue-1", []);
   await expect(replacement).toHaveCount(0);
   await expect(row(page, "other-paused")).toBeVisible();
@@ -491,9 +488,10 @@ test("Other keeps branch launch, conversation resume and backend-approved cleanu
   await row(page, "other-paused").click();
   const other = page.locator(".issue-other-group");
   await other.locator('[data-action="launch-workspace"]').click();
-  await expect.poll(() => messages(page, "open_launch_wizard")).toEqual([
-    expect.objectContaining({ branch_name: "feature/other" }),
-  ]);
+  const sheet = page.getByRole("dialog", { name: "Start by hand" });
+  await expect(sheet.getByLabel("Branch")).toHaveValue("feature/other");
+  await sheet.getByRole("button", { name: "Cancel" }).click();
+  await expect(sheet).toHaveCount(0);
   await other.locator('[data-action="resume-session"]').click();
   await expect.poll(() => messages(page, "resume_workspace_agent")).toEqual([
     expect.objectContaining({ session_id: "ledger-other", agent_session_id: "conversation-other" }),

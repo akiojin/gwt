@@ -5,6 +5,18 @@ export function scrollToEnd(element) {
   if (element) element.scrollTop = element.scrollHeight;
 }
 
+// Keeps `element` at its end while `following()` holds, also when its box or
+// what is inside changes size later: a font that loads, a header that wraps, a
+// message that grows. Answers how to stop.
+export function followEnd(element, following) {
+  const Observer = element?.ownerDocument?.defaultView?.ResizeObserver;
+  if (!Observer) return undefined;
+  const observer = new Observer(() => { if (following()) scrollToEnd(element); });
+  observer.observe(element);
+  for (const child of element.children) observer.observe(child);
+  return () => observer.disconnect();
+}
+
 export function scrollToNearest(element) {
   element?.scrollIntoView?.({ block: "nearest" });
 }

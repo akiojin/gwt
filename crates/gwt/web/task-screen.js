@@ -2,8 +2,25 @@ import { createUiStateStore } from "./ui-state-store.js";
 import { createTaskConversation } from "./task-conversation.js";
 import { createTaskAnswers, waitsForChecks } from "./task-answers.js";
 import { uploadAttachmentFile } from "./attachment-upload.js";
-import { notesOf, questionFrom, taskOf } from "./task-sessions.js";
+import { OUT_OF_QUEUE, notesOf, questionFrom, taskOf, withTokens } from "./task-sessions.js";
+import { TASK_GROUPS } from "./tasks-view.js";
 import { createDetachedIslandContainer, mountIsland, placeIslandContainer, removeIslandContainer } from "./react/islands.js";
+
+// What the task itself is doing, in the words of the Tasks list. One agent at
+// work says it better, so its own state stands there until the task needs a
+// person (FR-067). Nothing for an agent without an issue, which is its own task.
+const inWords = (state, group) => ({ state, stateLabel: TASK_GROUPS[group].label });
+function stateOf(task) {
+  const { sessions, failure } = task, working = sessions.filter(session => session.running);
+  if (task.number === null) return null;
+  if (task.finished && !working.length) return task.ownChecks ? inWords("waiting", "needs") : inWords("done", "done");
+  if (task.question || failure?.held || task.ownChecks || working.some(session => session.state === "waiting")) return inWords("waiting", "needs");
+  if (working.length) return sessions.length > 1 ? inWords("running", "active") : null;
+  if (failure) return inWords("error", "error");
+  if (task.stop?.state === "stopped") return { state: "stopped", stateLabel: "Stopped" };
+  if (task.position) return { state: "queued", stateLabel: `${TASK_GROUPS.queued.label} · ${task.position}` };
+  return task.stuck ? inWords("stopped", "stopped") : null;
+}
 
 // The screen of one task on a project's page (task-conversation-screen). It
 // draws what the page already holds and follows `sources`, so nothing is asked
@@ -12,8 +29,11 @@ import { createDetachedIslandContainer, mountIsland, placeIslandContainer, remov
 // `read` gives the page's own state as `taskOf` needs it. `openTerminal` puts an
 // agent's terminal into an element and returns how to give it back, and
 // `terminalActions` copies from it, attaches files to it and sends it keys.
+// `onAskPm` opens the PM's conversation with a text to go on with, not sent yet.
+// `onGo` opens one of the screens a waiting reason names (`startWaitHelp`).
+// `onReport` opens the report about gwt with the reason of a task's failure.
 // `project` is the page's own key: a decision is answered in its queue.
-export function createTaskScreen({ document, read, project, sources = [], send, openTerminal, terminalActions, onStop, onOpen, onOpenIssue, onOpenTheme, onBack, upload = uploadAttachmentFile }) {
+export function createTaskScreen({ document, read, project, sources = [], send, openTerminal, terminalActions, onStop, onOpen, onOpenIssue, onOpenTask = onOpenIssue, onOpenTheme, onAskPm, onGo, onReport, onBack, upload = uploadAttachmentFile }) {
   const element = createDetachedIslandContainer(document);
   const place = createUiStateStore({ number: null, loneWindow: null, title: "", shown: false });
   const talk = createTaskConversation({
@@ -27,7 +47,13 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
   const props = { store: talk.store, actions: { ...talk.actions, ...terminalActions,
     replyTo: (noteId, text) => answers.reply(place.read().number, noteId, text),
     reportCheck: (check, works, note) => answers.reportCheck(place.read().number, check, works, note),
-    openIssue: () => onOpenIssue(place.read().number), openTask: onOpenIssue, openTheme: onOpenTheme }, openTerminal, onBack };
+    reportFailure: onReport && (({ held, stopped, reason }) => {
+      const { number } = place.read();
+      onReport({ message: `${number ? `Task #${number}` : "An agent"} ${held ? "was given up" : stopped ? "stopped part-way" : "could not start"}: ${reason}` });
+    }),
+    askPmAbout: onAskPm && (question => onAskPm(`About “${question.question}”${place.read().number ? ` (#${place.read().number})` : ""}: `)),
+    readTokens, openIssue: () => onOpenIssue(place.read().number), openTask: onOpenTask, openTheme: onOpenTheme,
+    moveInQueue, goTo: onGo, askPm: onAskPm && (request => onAskPm(`About issue #${place.read().number} “${talk.store.read()?.title ?? ""}”:\n${request}`)) }, openTerminal, onBack };
   let island = null, drawn = null, wanted = null, onTerminal = false;
   let drafted = null;
   // What was put on record about the task on the screen, read when it is shown
@@ -43,6 +69,22 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
     if (!waitsForChecks(row)) { checked = null; return null; }
     if (checked !== row) { checked = row; answers.readChecks(number); }
     return answers.checksOf(number);
+  }
+  // What the whole task used, read when its details are opened.
+  const unread = { number: null, requestId: null, tokens: null, error: "" };
+  let used = unread;
+  function readTokens() {
+    const { number } = place.read();
+    if (number === null || (used.number === number && used.requestId)) return;
+    const requestId = ++reads, went = send({ kind: "load_task_tokens", request_id: requestId, issue_number: number });
+    used = { ...(used.number === number ? used : unread), number, requestId: went === "unavailable" ? null : requestId, error: went === "unavailable" ? DISCONNECTED : "" };
+    draw();
+  }
+  function receiveTokens(event) {
+    if (!used.requestId || used.requestId !== event.request_id) return false;
+    used = { ...used, requestId: null, tokens: event.tokens ?? used.tokens, error: event.error || "" };
+    draw();
+    return true;
   }
   function readNotes() {
     const { number, shown } = place.read();
@@ -123,7 +165,40 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
     if (task.number) askStop(task.number, options);
     else onStop(session.windowId);
   }
-  function putBack(task) { send({ kind: "issue_monitor_queue_push", issue_numbers: [task.number] }); }
+  function putBack(task) { askQueue(task.number, "push", { issue_numbers: [task.number] }); }
+  // One change of the queue at a time. What became of it is the scheduler's own
+  // status; only a refusal is told here.
+  let queueing = { number: null, operation: "", asked: false, error: "" };
+  function askQueue(number, operation, change) {
+    const went = send({ kind: `issue_monitor_queue_${operation}`, ...change });
+    queueing = { number, operation, asked: went !== "unavailable", error: went === "unavailable" ? DISCONNECTED : "" };
+    draw();
+  }
+  function moveInQueue(action) {
+    const { number, place: at } = talk.store.read() ?? {};
+    if (!number || !at) return;
+    if (action === "add") return askQueue(number, "push", { issue_numbers: [number] });
+    if (action === "remove") return askQueue(number, "remove", { issue_numbers: [number] });
+    const position = { top: 0, up: at.position - 2, down: at.position }[action];
+    if (position >= 0 && position < at.length) askQueue(number, "move", { issue_number: number, position });
+  }
+  function receiveQueue(event) {
+    if (!queueing.asked || event.operation !== queueing.operation || !event.issue_numbers?.includes(queueing.number)) return false;
+    const [held] = event.held || [];
+    queueing = { ...queueing, asked: false, error: event.error || (held ? held.working ? `Not added. ${held.machine} is working on it.` : `Not added. It is in the queue of ${held.machine}.` : "") };
+    draw();
+    return true;
+  }
+  // What the person did here about the queue, over what the page holds.
+  function withQueue(task) {
+    if (queueing.number !== task.number || task.number === null) return task;
+    const { error, operation } = queueing;
+    // Once it started again, what was done before says nothing any more.
+    if (task.sessions.some(session => session.running)) { queueing = { number: null, operation: "", asked: false, error: "" }; return task; }
+    if (task.place) return { ...task, place: { ...task.place, error } };
+    const out = operation !== "move" && !task.position && !task.finished && !task.failure && !task.stop;
+    return out && (operation === "remove" ? !error : error) ? { ...task, waits: OUT_OF_QUEUE.waits, place: { ...OUT_OF_QUEUE.place, error } } : task;
+  }
   function receiveStop(event) {
     if (stopping.requestId !== event.request_id) return false;
     stopping = { number: event.issue_number, requestId: null, error: event.error || "" };
@@ -132,20 +207,22 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
   }
   const stopFor = task => stopping.number !== task.number || task.stop?.state === "stopped" ? task.stop
     : { state: "asked", line: "", detail: "", ...task.stop, busy: stopping.requestId !== null, error: stopping.error };
+  // Putting a stopped task back can be refused as well.
+  const withRefusal = (stop, number) => stop?.state === "stopped" && queueing.number === number && queueing.error ? { ...stop, error: queueing.error } : stop;
   const taskFor = (number, { title, loneWindow } = {}) => taskOf(number, { ...read(), title, loneWindow });
   const draw = () => {
     const { number, loneWindow, title, shown } = place.read();
     if (!shown || (number ?? loneWindow) === null) return;
-    const found = taskFor(number, { title, loneWindow });
+    const found = withTokens(taskFor(number, { title, loneWindow }), number !== null && used.number === number ? used : null);
     // What an agent without an issue said stays when its window is closed.
     if (loneWindow && !found.sessions.length && !found.failure) return;
     drawn = number ?? loneWindow;
-    const task = { ...found, checks: followChecks(number, rowOf(number)), ...(notes.number === number ? { notes: notes.list,
+    const task = { ...withQueue(found), checks: followChecks(number, rowOf(number)), ...(notes.number === number ? { notes: notes.list,
       // The one just given stands at the end, where it can be taken back.
       answers: notes.answers.filter(({ id }) => id !== notes.said?.id), sessions: found.sessions.map(session => ({ ...session, paused: pausedOf(session, notes.paused) })), question: notes.question, answered: notes.said } : {}),
       // The question stands in the conversation itself; answering it is what helps.
-      ...(found.failure?.held && notes.number === number && notes.question ? { failure: null } : {}), ...(number ? { stop: stopFor(found) } : {}) };
-    talk.show(task);
+      ...(found.failure?.held && notes.number === number && notes.question ? { failure: null } : {}), ...(number ? { stop: withRefusal(stopFor(found), number) } : {}) };
+    talk.show({ ...task, status: stateOf(task) });
     const session = task.sessions.find(({ windowId }) => windowId && windowId === wanted);
     wanted = null;
     if (session) talk.actions.select(session.id, onTerminal ? "terminal" : "conversation");
@@ -204,8 +281,9 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
     },
     // The page read what `read` gives anew, without a source of its own.
     redraw: draw,
-    receive: event => ["task_notes", "task_notes_changed"].includes(event?.kind) ? receiveNotes(event)
+    receive: event => event?.kind === "task_tokens" ? receiveTokens(event) : ["task_notes", "task_notes_changed"].includes(event?.kind) ? receiveNotes(event)
       : event?.kind === "stop_task_result" ? receiveStop(event)
+      : event?.kind === "issue_monitor_queue_result" ? receiveQueue(event)
       : event?.kind === "decision_result" ? receiveAnswer(event) : answers.receive(event) || talk.receive(event),
     // What was said while the connection was away is read again.
     connected() {
@@ -213,12 +291,14 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
       // while another screen stands here.
       reading = null;
       checked = null;
+      used = { ...used, requestId: null };
       answers.lost();
       talk.lost();
       // Whether an answer arrived before the connection went is read again.
       if (notes.question?.busy) mark({ busy: false, status: null, error: null });
       if (notes.said?.busy) notes = { ...notes, said: { ...notes.said, busy: false } };
       stopping = { number: null, requestId: null, error: "" };
+      queueing = { ...queueing, asked: false };
       if (!island) return;
       talk.refresh();
       readNotes();

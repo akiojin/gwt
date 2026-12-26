@@ -222,6 +222,25 @@ fn unexpected(message: String) -> SpecOpsError {
     SpecOpsError::from(ApiError::Unexpected(message))
 }
 
+/// Why a command holds the place it holds, with the limit that really applies.
+fn slot_reason(command: Option<&str>, target_resolved: bool) -> String {
+    let short = command.filter(|command| verification_lease::is_short_non_cargo_slot_gate(command));
+    if let Some(limit) = short.and_then(verification_lease::short_non_cargo_timeout) {
+        format!(
+            "known bounded Node test uses one shared slot; execution limited to {}s",
+            limit.as_secs()
+        )
+    } else if target_resolved {
+        "resolved build directory uses one shared slot (Cargo metadata or inline CARGO_TARGET_DIR)"
+            .to_string()
+    } else {
+        format!(
+            "no resolved build directory; exclusive command execution limited to {}s",
+            super::renewal::EXCLUSIVE_COMMAND_TIMEOUT.as_secs()
+        )
+    }
+}
+
 fn check_cancellation(attempt: Option<&HeavyAttempt<'_>>) -> Result<(), SpecOpsError> {
     let Some(attempt) = attempt else {
         return Ok(());
@@ -635,6 +654,7 @@ impl BoardNotice<'_> {
             WaitReason::WorktreeClaim => "同じ worktree の検証予約を待機中",
             WaitReason::CargoTarget => "Cargo target は別の検証またはGCが使用中",
             WaitReason::HostAdmission => "ホストの検証枠を待機中",
+            WaitReason::DiskSpace => "ディスクの空き容量が足りるのを待機中",
         };
         let body = format!(
             "現在の状態: verify.run は admission 待ちです（{}s 経過、上限 {}s）。\n\n\
@@ -653,6 +673,22 @@ impl BoardNotice<'_> {
         if let Err(err) = crate::cli::board::run(env, command, &mut scratch) {
             tracing::warn!(error = %err, "verify.run admission: Board notice failed");
         }
+    }
+}
+
+/// A free slot is no use while the disk has no room for the check.
+fn host_wait_reason(
+    budgets: &[gwt_core::index_coordinator::VerificationDiskBudget],
+    free: impl Fn(&Path) -> Option<u64>,
+) -> WaitReason {
+    let short = budgets.iter().any(|budget| {
+        free(&budget.path)
+            .is_some_and(|free| free < budget.floor_bytes.saturating_add(budget.bytes))
+    });
+    if short {
+        WaitReason::DiskSpace
+    } else {
+        WaitReason::HostAdmission
     }
 }
 
@@ -1005,7 +1041,8 @@ fn admit_inner<E: CliEnv>(
                     deferral.queue_position = queue_position;
                     return Err(VerificationError::Deferred(Box::new(deferral)));
                 }
-                notice.maybe_post(env, started.elapsed(), max_wait, WaitReason::HostAdmission);
+                let reason = host_wait_reason(&budgets, |path| fs2::available_space(path).ok());
+                notice.maybe_post(env, started.elapsed(), max_wait, reason);
             }
             Err(CoordinatorError::Cancelled { attempt_id }) => {
                 return Err(cancelled(&attempt_id).into())
@@ -1030,14 +1067,8 @@ fn admit_inner<E: CliEnv>(
     lease.record_spawn_host(spawn_host);
     // Reuse the lease's exact runner context so status can distinguish a current
     // exclusive command from an older binary holding the compatibility lock.
-    let resource_reason = if short_slot_gate {
-        "known bounded Node test uses one shared slot; execution limited to 60s"
-    } else if target.is_some() {
-        "resolved build directory uses one shared slot (Cargo metadata or inline CARGO_TARGET_DIR)"
-    } else {
-        "no resolved build directory; exclusive command execution limited to 1200s"
-    };
-    lease.record_runner_context(&worktree, command.unwrap_or("unknown"), resource_reason);
+    let resource_reason = slot_reason(command, target.is_some());
+    lease.record_runner_context(&worktree, command.unwrap_or("unknown"), &resource_reason);
     if let Some(artifacts) = &artifacts {
         lease.record_artifact_lock(&artifacts.lock_path);
     }
@@ -1080,6 +1111,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_reason_for_a_place_states_the_limit_that_applies() {
+        let _node = gwt_core::test_support::ScopedEnvOverride::unset("NODE_OPTIONS");
+        let node = "node --test scripts/coverage-summary.test.mjs";
+        let limit = verification_lease::short_non_cargo_timeout(node).unwrap();
+        assert!(
+            slot_reason(Some(node), false).ends_with(&format!("limited to {}s", limit.as_secs()))
+        );
+        assert!(!slot_reason(Some("cargo test"), true).contains("limited to"));
+        assert!(slot_reason(None, false).ends_with("limited to 1200s"));
+    }
+
+    #[test]
     fn admission_wait_work_event_omits_host_diagnostics() {
         use gwt_core::workspace_projection::{
             workspace_work_event_from_board_entry, WorkspaceProjection,
@@ -1106,6 +1149,30 @@ mod tests {
         assert!(summary.contains("admission 待ち"));
         assert!(summary.contains("\n\n理由: ホストの検証枠を待機中\n\n次:"));
         assert!(summary.contains("issue.monitor.wait"));
+    }
+
+    #[test]
+    fn a_wait_names_the_disk_when_it_has_no_room() {
+        let budgets = [gwt_core::index_coordinator::VerificationDiskBudget {
+            volume: "device:1".into(),
+            path: "/work".into(),
+            bytes: 6,
+            floor_bytes: 20,
+        }];
+        assert_eq!(
+            host_wait_reason(&budgets, |_| Some(25)),
+            WaitReason::DiskSpace
+        );
+        for free in [Some(26), None] {
+            assert_eq!(
+                host_wait_reason(&budgets, |_| free),
+                WaitReason::HostAdmission
+            );
+        }
+        assert_eq!(
+            host_wait_reason(&[], |_| Some(0)),
+            WaitReason::HostAdmission
+        );
     }
 
     #[test]

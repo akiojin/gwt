@@ -605,8 +605,8 @@ test.describe("Agents approved baseline", () => {
     const restart = panel.getByRole("button", { name: "Restart with New Conversation" });
     await expect(restart).toBeEnabled();
     await page.screenshot({ path: info.outputPath("pm-restore-failure.png") });
-    page.once("dialog", dialog => dialog.accept());
     await restart.click();
+    await page.locator('[role="alertdialog"] [data-confirm="yes"]').click();
     await expect.poll(async () => (await sent(page)).filter(message => message.kind === "restart_pm_agent"))
       .toEqual([{ kind: "restart_pm_agent", new_conversation: true }]);
   });
@@ -652,8 +652,8 @@ test.describe("Agents approved baseline", () => {
   test("Issue #8530 shows the PM restart refusal next to the repair action", async ({ page }, info) => {
     const panel = await openPmSettings(page);
     await page.evaluate(() => (window as any).__agentsFixture.pmRestoreFailure());
-    page.once("dialog", dialog => dialog.accept());
     await panel.locator('[data-role="pm-restart"]').click({ timeout: 6000 });
+    await page.locator('[role="alertdialog"] [data-confirm="yes"]').click();
     await expect.poll(async () => (await sent(page)).some(event => event.kind === "restart_pm_agent")).toBe(true);
     await page.evaluate(() => (window as any).__agentsFixture.restartRejected());
     await expect(panel.getByRole("alert")).toContainText("repo_hash");
@@ -686,8 +686,8 @@ test.describe("Agents approved baseline", () => {
     await page.screenshot({ path: info.outputPath("pm-registration-repair.png") });
     await page.setViewportSize({width: 400, height: 1000});
     await expectNoHorizontalOverflow(page, '[data-settings-panel="pm"]');
-    page.once("dialog", dialog => dialog.accept());
     await register.click();
+    await page.locator('[role="alertdialog"] [data-confirm="yes"]').click();
     await expect(register).toHaveCount(0);
     expect((await sent(page)).filter(message => message.kind === "repair_pm_registration")).toEqual([
       { kind: "repair_pm_registration", project_key: APP_PROJECT_KEY, revision: "receipt-1", session_id: sessionId },

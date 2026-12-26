@@ -29,7 +29,7 @@ const FRAME = {
   "#app-side-bug": ["bug"],
   ".app-tabs": ["tab-home", "tab-projects", "tab-tasks", "tab-notifications", "tab-more"],
   ".project-screens__tab": ["chat", "needs", "issues"],
-  "#project-more": ["history", "specs", "index", "branches", "logs", "profile", "project-settings"],
+  "#project-more": ["history", "specs", "index", "branches", "logs", "project-settings"],
 };
 const drawn = (document, part) => [...document.querySelectorAll(`${part} [data-destination], ${part}[data-destination]`)].map(node => node.dataset.destination);
 
@@ -357,7 +357,7 @@ test("the header names the machine and the project with its state", () => {
   assert.equal(document.querySelector(".app-head__project-state"), null, "an unknown state is not guessed");
 });
 
-// gui-full-refresh FR-014: what the PM of the project does is a button.
+// gui-full-refresh FR-017: what the PM of the project does is a button.
 test("the header says what the PM of this project does, and a press opens its settings", () => {
   const { document, chrome, calls } = projectPage();
   const button = () => document.querySelector("[data-project-pm]");

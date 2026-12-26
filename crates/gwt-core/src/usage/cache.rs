@@ -299,6 +299,23 @@ impl TranscriptPaths {
     }
 }
 
+/// What one answer of a conversation used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AnswerUsage {
+    pub at: UtcTimestamp,
+    pub used: consumption::ConsumptionBreakdown,
+    /// Tells the answer apart where a copied conversation holds it again.
+    pub answer: Option<u64>,
+    pub subagent: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConversationUsage {
+    pub answers: Vec<AnswerUsage>,
+    /// The transcript told of every answer what it used.
+    pub complete: bool,
+}
+
 /// A single poller's summaries, shared by account, session and consumption reads.
 /// Directory indexes are rebuilt once per poll so newly created files are visible.
 #[derive(Default)]
@@ -510,6 +527,61 @@ impl UsageCache {
         })
     }
 
+    /// What every answer of one conversation used, in the order they came, or
+    /// `None` without a transcript that says so. Those of Claude's subagents are
+    /// in files beside the transcript and follow after its own.
+    pub fn conversation_answers(
+        &mut self,
+        home: &Path,
+        provider: UsageProvider,
+        id: &str,
+    ) -> Option<ConversationUsage> {
+        if provider == UsageProvider::GrokBuild {
+            return super::grok::conversation_usage(home, id);
+        }
+        let mut complete = true;
+        let file = self
+            .paths(home, provider)
+            .for_session(provider, id)?
+            .clone();
+        self.active_paths.insert(file.path.clone());
+        let answers = match provider {
+            UsageProvider::Codex => {
+                let read = self.codex.read_listed(&file, CodexTranscript::apply)?;
+                complete = !read.incomplete;
+                let own = read.events.iter().map(|(at, used)| AnswerUsage {
+                    at: *at,
+                    used: *used,
+                    answer: None,
+                    subagent: false,
+                });
+                own.collect::<Vec<_>>()
+            }
+            UsageProvider::ClaudeCode => {
+                let mut answers = Vec::new();
+                let subagents = claude::subagent_transcripts(&file.path);
+                for (file, subagent) in std::iter::once((file, false))
+                    .chain(subagents.into_iter().map(|file| (file, true)))
+                {
+                    self.active_paths.insert(file.path.clone());
+                    let read = self.claude.read_listed(&file, ClaudeTranscript::apply)?;
+                    complete &= !read.incomplete;
+                    answers.extend(read.events.iter().zip(&read.event_answers).map(
+                        |((at, used), answer)| AnswerUsage {
+                            at: *at,
+                            used: *used,
+                            answer: *answer,
+                            subagent,
+                        },
+                    ));
+                }
+                answers
+            }
+            _ => return None,
+        };
+        (!answers.is_empty()).then_some(ConversationUsage { answers, complete })
+    }
+
     pub fn codex_consumption(
         &mut self,
         home: &Path,
@@ -543,14 +615,12 @@ impl UsageCache {
             ))
             .unwrap_or(SystemTime::UNIX_EPOCH);
         let mut paths = Vec::new();
+        let mut partial = false;
         for home in homes {
             let listed = self.paths(home, provider).ordered.iter();
-            paths.extend(
-                listed
-                    .filter(|file| file.modified >= cutoff)
-                    .take(consumption::MAX_FILES)
-                    .cloned(),
-            );
+            let mut recent = listed.filter(|file| file.modified >= cutoff);
+            paths.extend(recent.by_ref().take(consumption::MAX_FILES).cloned());
+            partial |= recent.next().is_some();
         }
         if homes.len() > 1 {
             super::incremental::sort_newest_first(&mut paths);
@@ -585,7 +655,10 @@ impl UsageCache {
                 _ => {}
             }
         }
-        consumption::aggregate(provider, events, week_start, now)
+        ProviderConsumption {
+            partial,
+            ..consumption::aggregate(provider, events, week_start, now)
+        }
     }
 
     pub fn bytes_read(&self) -> u64 {
@@ -751,6 +824,27 @@ mod tests {
         let homes = [home.path(), other.path()];
         let both = cache.claude_consumption(&homes, week_start, now);
         assert_eq!((both.this_week.input, both.this_week.output), (40, 139));
+    }
+
+    /// provider-usage-and-rate-limits FR-026: what is left out is said.
+    #[test]
+    fn consumption_over_the_scan_limit_is_partial() {
+        let home = tempfile::tempdir().unwrap();
+        let project = home.path().join("projects/project");
+        fs::create_dir_all(&project).unwrap();
+        let conversation = |number: usize| {
+            fs::write(project.join(format!("{number}.jsonl")), "{}\n").unwrap();
+        };
+        (1..=consumption::MAX_FILES).for_each(conversation);
+        let now = UtcTimestamp::now();
+        let mut cache = UsageCache::default();
+        let mut partial = || {
+            cache.begin_poll();
+            cache.claude_consumption(&[home.path()], now, now).partial
+        };
+        assert!(!partial());
+        conversation(0);
+        assert!(partial());
     }
 
     #[test]

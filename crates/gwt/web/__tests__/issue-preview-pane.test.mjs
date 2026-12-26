@@ -91,7 +91,7 @@ async function makeFixture({ workspaceWindows = [] } = {}) {
     focusWindowLocally() {},
     sendWindowFocus() {},
     focusOrSpawnPreset() {},
-    openIssueLaunchWizard() {},
+    startByHand() {},
     launchPending: {},
     createTerminalRuntime: (id, root, options) => {
       terminalMounts.push({ id, root, options });

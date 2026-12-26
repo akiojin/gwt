@@ -170,14 +170,12 @@ test("Session resume receivers commit shared state and reject bypass rendering",
   const file = 'crates/gwt/web/app.js';
   const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
   const findings = source => scanModule(source, file).filter(finding =>
-    finding.root === 'receive' && /^\/(workspace_resumable_agents|workspace_resume_agent_(error|started))(\||\/|$)/.test(finding.context));
+    finding.root === 'receive' && /^\/(workspace_resume_agent_(error|started))(\||\/|$)/.test(finding.context));
   assert.deepEqual(findings(app), []);
   const start = app.indexOf('function receive(event)');
   assert.ok(start > 0);
-  for (const kind of ['workspace_resumable_agents', 'workspace_resume_agent_error', 'workspace_resume_agent_started']) {
-    const handler = kind === 'workspace_resumable_agents'
-      ? 'workspaceResumePicker.handleAgentsList(event);' : 'handleWorkspaceResumeAgentOutcome(event);';
-    for (const bypass of ['document.body.textContent = event.message;', handler]) {
+  for (const kind of ['workspace_resume_agent_error', 'workspace_resume_agent_started']) {
+    for (const bypass of ['document.body.textContent = event.message;', 'handleWorkspaceResumeAgentOutcome(event);']) {
       const mutated = app.slice(0, start) + app.slice(start)
         .replace(`case "${kind}":`, `case "${kind}": ${bypass}`);
       assert.notEqual(mutated, app);
@@ -261,45 +259,6 @@ test("Terminal status receivers commit shared state and reject bypass rendering"
       assert.notEqual(mutated, app);
       assert.ok(findings(mutated).length > 0);
     }
-  }
-});
-
-test("Open Project result receiver commits shared state and rejects bypass rendering", () => {
-  const file = 'crates/gwt/web/project-clone-modal.js';
-  const source = readFileSync(new URL('../project-clone-modal.js', import.meta.url), 'utf8');
-  const findings = code => scanModule(code, file)
-    .filter(finding => finding.root === 'applyOpenProjectPathResultReceiveEvent');
-  assert.match(source, /receive: applyOpenProjectPathResultReceiveEvent/);
-  assert.deepEqual(findings(source), []);
-  const bypass = source.replace('function applyOpenProjectPathResultReceiveEvent(event) {',
-    'function applyOpenProjectPathResultReceiveEvent(event) { status.textContent = event.message;');
-  assert.notEqual(bypass, source);
-  assert.ok(findings(bypass).length > 0);
-  const shell = readFileSync(new URL('../project-shell-surface.js', import.meta.url), 'utf8');
-  const delegated = controller => scanModule(shell, 'crates/gwt/web/project-shell-surface.js',
-    { modules: new Map([[file, controller]]) }).filter(finding => finding.root === 'applyProjectOpenReceiveEvent');
-  assert.deepEqual(delegated(source), []);
-  assert.ok(delegated(bypass).some(finding => finding.kind === 'dom-write'));
-  const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
-  const fromApp = controller => scanModule(app, 'crates/gwt/web/app.js', {
-    modules: new Map([['crates/gwt/web/project-shell-surface.js', shell], [file, controller]]),
-  }).filter(finding => finding.root === 'receive' && finding.context === '/project_opened');
-  assert.deepEqual(fromApp(source), []);
-  assert.ok(fromApp(bypass).some(finding => finding.kind === 'dom-write'));
-});
-
-test("Clone Project receivers commit shared state and reject bypass rendering", () => {
-  const file = 'crates/gwt/web/project-shell-surface.js';
-  const source = readFileSync(new URL('../project-shell-surface.js', import.meta.url), 'utf8');
-  const modules = new Map([['crates/gwt/web/project-clone-modal.js', readFileSync(new URL('../project-clone-modal.js', import.meta.url), 'utf8')]]);
-  const findings = code => scanModule(code, file, { modules })
-    .filter(finding => finding.root === 'applyCloneProjectReceiveEvent');
-  assert.deepEqual(findings(source), []);
-  for (const kind of ['clone_project_parent_selected', 'github_repository_search_results', 'github_repository_search_error', 'clone_project_progress', 'clone_project_done', 'clone_project_error']) {
-    const bypass = source.replace(`case "${kind}":`,
-      `case "${kind}": renderProjectCloneModal();`);
-    assert.notEqual(bypass, source);
-    assert.ok(findings(bypass).length > 0);
   }
 });
 
@@ -1217,8 +1176,8 @@ test("Close Project receiver commits shared data and rejects direct rendering", 
 
 
 test("folder picker receiver commits shared state and rejects direct rendering", () => {
-  const file = 'crates/gwt/web/project-clone-modal.js';
-  const source = readFileSync(new URL('../project-clone-modal.js', import.meta.url), 'utf8');
+  const file = 'crates/gwt/web/folder-picker.js';
+  const source = readFileSync(new URL('../folder-picker.js', import.meta.url), 'utf8');
   assert.match(source, /receive: applyFolderPickerReceiveEvent/);
   const options = { rootName: 'applyFolderPickerReceiveEvent' };
   assert.deepEqual(scanModule(source, file, options), []);

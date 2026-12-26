@@ -24,6 +24,7 @@ import { AttachmentProgress, TerminalContextMenu } from "../surfaces/TerminalPar
 export { bindControlExplanations, setControlExplanation } from "../hosts/controlExplanations.js";
 export { createFocusTrap } from "../hosts/createFocusTrap.js";
 export { renderUiContent } from "../hosts/renderUiContent.js";
+export { typesByTouch } from "../hosts/keys.js";
 export { focusElement, focusWhenShown, focusWithoutScroll, revealNotification } from "../hosts/focus.js";
 export { restoreScrollAnchor, scrollIntoCenter, scrollToEnd, setScrollTop } from "../hosts/scroll.js";
 export { chooseFiles } from "../hosts/file-input.js";
@@ -32,12 +33,11 @@ export { copyThroughSelection } from "../hosts/clipboard.js";
 export { createCanvas, createDialogShell, createPageMain, focusPage, loadPageModule, markPageRoute, markPageView, replacePage, setDocumentTheme, setNavigationHidden, setPageIcon } from "../hosts/page.js";
 import { BugReport } from "../surfaces/BugReport.jsx";
 import { ReleaseNotesWindow } from "../surfaces/ReleaseNotesWindow.jsx";
-import { ProjectCloneModal } from "../surfaces/ProjectCloneModal.jsx";
 import { WorkspaceWindow } from "../surfaces/WorkspaceWindow.jsx";
-import { WorkspaceResumePicker } from "../surfaces/WorkspaceResumePicker.jsx";
 import { BranchCleanupModal } from "../surfaces/BranchCleanupModal.jsx";
 import { MigrationModal } from "../surfaces/MigrationModal.jsx";
 import { LaunchWizard } from "../surfaces/LaunchWizard.jsx";
+import { GithubSignIn } from "../surfaces/GithubSignIn.jsx";
 // React islands: mount points that let unmigrated imperative surfaces host a
 // React surface during the staged migration (SPEC #6943 FR-004).
 import { mountInPage } from "./PageRoot.jsx";
@@ -58,7 +58,6 @@ import { Guide } from "../surfaces/Guide.jsx";
 import { HotkeyReference } from "../surfaces/HotkeyReference.jsx";
 import { HubNotices, HubProjects } from "../surfaces/HubProjects.jsx";
 import { IssueOther } from "../surfaces/IssueOther.jsx";
-import { OpenProjectPathDialog } from "../surfaces/OpenProjectPath.jsx";
 import { ProjectEntry } from "../surfaces/ProjectEntry.jsx";
 import { HomeScreen } from "../surfaces/HomeScreen.jsx";
 import { SettingsWindow } from "../surfaces/SettingsWindow.jsx";
@@ -73,6 +72,8 @@ import { RegistrationNotice } from "../surfaces/RegistrationNotice.jsx";
 import { ProjectsFolder } from "../surfaces/ProjectsFolder.jsx";
 import { OpenProject } from "../surfaces/OpenProject.jsx";
 import { FirstRunSetup } from "../surfaces/FirstRunSetup.jsx";
+import { ConfirmSheet } from "../surfaces/ConfirmSheet.jsx";
+import { StartByHand } from "../surfaces/StartByHand.jsx";
 import { CloseProjectModal } from "../surfaces/CloseProjectModal.jsx";
 import { ProjectAutonomy } from "../surfaces/ProjectAutonomy.jsx";
 export { projectAutonomyState } from "../surfaces/ProjectAutonomy.jsx";
@@ -109,7 +110,6 @@ const islands = Object.freeze({
   "hub-notices": HubNotices,
   "hub-projects": HubProjects,
   "issue-other": IssueOther,
-  "open-project-path-dialog": OpenProjectPathDialog,
   "project-entry": ProjectEntry,
   "attachment-progress": AttachmentProgress,
   "terminal-context-menu": TerminalContextMenu,
@@ -159,12 +159,13 @@ const islands = Object.freeze({
   "standing-instructions": StandingInstructions,
   "task-conversation": TaskConversation,
   "split-surfaces": SplitSurfaces,
-  "workspace-resume-picker": WorkspaceResumePicker,
   "branch-cleanup-modal": BranchCleanupModal,
-  "project-clone-modal": ProjectCloneModal,
   "migration-modal": MigrationModal,
   "launch-wizard": LaunchWizard,
+  "github-sign-in": GithubSignIn,
   "close-project-modal": CloseProjectModal,
+  "confirm-sheet": ConfirmSheet,
+  "start-by-hand": StartByHand,
 });
 
 export function mountIsland(name, container, props) {

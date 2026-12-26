@@ -6,7 +6,7 @@ import { dirname, resolve } from "node:path";
 import { parseHTML } from "linkedom";
 import { createUiStateStore } from "../ui-state-store.js";
 import { mapAgentTelemetryState } from "../window-runtime-state.js";
-import { shownPage } from "./operator-page.mjs";
+import { operatorPage, shownPage } from "./operator-page.mjs";
 import { createWorkspaceWindow } from "../workspace-window.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -16,7 +16,6 @@ const { document } = shownPage();
 const operatorShellSource = readFileSync(resolve(here, "../operator-shell.js"), "utf8");
 const statusStripSource = readFileSync(resolve(here, "../../web-react/src/surfaces/StatusStrip.jsx"), "utf8");
 const appSource = readFileSync(resolve(here, "../app.js"), "utf8");
-const toastHostSource = readFileSync(resolve(here, "../toast-host.js"), "utf8");
 const runtimeCpuUnitsPattern =
   /aggregate CPU.*logical-core-normalized host share.*process rows.*1 core\s*=\s*100%/i;
 // Issue #3365 — the renderWorkspace key/skip lifecycle lives in this module.
@@ -202,7 +201,6 @@ test("index.html declares Operator chrome scaffold", () => {
     "#app-side-main",
     "#project-screens",
     ".op-status-strip",
-    "#op-strip-clock",
     "#op-strip-running",
     "#op-strip-idle",
     "#op-strip-waiting",
@@ -499,7 +497,7 @@ test("Update CTA and alerts share one fixed bottom-right layout host", () => {
   );
   assert.match(updateCtaSource, /getElementById\(["']operator-notice-stack["']\)/);
   assert.match(appSource, /getElementById\(["']operator-notice-stack["']\)/);
-  assert.match(toastHostSource, /stack\.mount\(parent\)/);
+  assert.match(appSource, /createNoticeStack\(document, /);
 
   const hostBlock = inlineStyle.match(/\.operator-notice-stack\s*\{[^}]*\}/)?.[0];
   assert.ok(hostBlock, "expected operator notice stack CSS");
@@ -915,9 +913,9 @@ test("the shortcut list names every shortcut of a project's page", () => {
   const rows = Object.fromEntries([...overlay.querySelectorAll(".op-hotkey-card__row")]
     .map(row => [row.querySelector("span").textContent, [...row.querySelectorAll("kbd")].slice(1).map(key => key.textContent).join(" ")]));
   assert.deepEqual(Object.keys(rows), ["Home", "Needs you", "Tasks", "Terminals side by side", "Search", "Settings", "Logs",
-    "Hide or show the navigation", "Open Home and talk to the PM", "Open a project", "Next running agent", "Previous running agent", "This list"]);
+    "Hide or show the navigation", "Open Home and talk to the PM", "Open a project", "Next running agent", "Previous running agent", "This list", "Send", "New line"]);
   assert.deepEqual([rows.Home, rows.Search, rows.Logs], ["1", "K", "L"]);
-  assert.deepEqual([...overlay.querySelectorAll(".op-hotkey-card__group-title")].map(title => title.textContent), ["Screens", "Actions"]);
+  assert.deepEqual([...overlay.querySelectorAll(".op-hotkey-card__group-title")].map(title => title.textContent), ["Screens", "Actions", "Writing a message"]);
   // #7879: ⌘P opened the retired command palette.
   assert.ok(!Object.values(rows).includes("P"));
 });
@@ -986,17 +984,12 @@ test("Status Strip is exposed as a live region with semantic value labels", () =
     "op-strip-idle",
     "op-strip-waiting",
     "op-strip-error",
-    "op-strip-branches",
     "op-strip-runtime-health-value",
   ]) {
     const el = document.getElementById(id);
     assert.ok(el, `expected element ${id}`);
     assert.ok(el.getAttribute("aria-label"), `${id} must have an aria-label`);
   }
-  // clock cell is intentionally hidden from screen readers (per-second updates)
-  const clockCell = document.getElementById("op-strip-clock")?.parentElement;
-  assert.ok(clockCell, "clock cell exists");
-  assert.equal(clockCell.getAttribute("aria-hidden"), "true");
 });
 
 test("Status Strip exposes a compact PERF cell for runtime health", () => {
@@ -1027,11 +1020,34 @@ test("Runtime health PERF detail uses structured diagnostic classes", () => {
   );
 });
 
-test("Status Strip omits the retired server URL cell", () => {
-  assert.equal(document.getElementById("op-strip-server-url"), null);
-  assert.equal(document.getElementById("op-strip-server-url-copy"), null);
-  assert.equal(document.querySelector(".op-status-strip__cell--server-url"), null);
-  assert.doesNotMatch(appSource, /op-strip-server-url/);
+// server-url-surface FR-015 / AC-014, FR-011: shown and copied, never opened.
+test("Status Strip shows the server URL with a button that copies it", async () => {
+  const copied = [];
+  let allowed = true;
+  const location = { origin: "http://127.0.0.1:8765" };
+  const { document } = operatorPage({ location });
+  const url = document.querySelector("[data-server-url]"), button = document.querySelector("[data-copy-server-url]");
+  assert.equal(url.textContent, location.origin);
+  assert.equal(document.getElementById("op-status-strip").firstElementChild.contains(url), true, "it stands first");
+  assert.equal(url.closest("a, button"), null, "the address itself opens nothing");
+  const view = document.defaultView;
+  const navigator = { clipboard: { writeText: async text => { if (!allowed) throw new Error("denied"); copied.push(text); } } };
+  Object.defineProperty(document, "defaultView", { configurable: true, value: new Proxy(view, { get: (from, key) => key === "navigator" ? navigator : from[key] }) });
+  const press = async () => {
+    button.dispatchEvent(new view.Event("click", { bubbles: true }));
+    for (let turn = 0; turn < 3; turn += 1) await new Promise(resolve => setImmediate(resolve));
+  };
+  const said = () => document.querySelector("[data-copy-said]")?.textContent ?? null;
+  assert.equal(said(), null);
+  await press();
+  assert.deepEqual([copied, said()], [[location.origin], "Copied"]);
+  allowed = false;
+  // Without the permission it copies through a selection; here that fails too.
+  document.execCommand = () => false;
+  const create = document.createElement.bind(document);
+  document.createElement = name => Object.assign(create(name), name === "textarea" ? { focus() {}, select() {} } : {});
+  await press();
+  assert.equal(said(), "Could not copy. Select the address instead.");
   assert.doesNotMatch(appSource, /kind:\s*"open_server_url"/);
 });
 
@@ -1112,6 +1128,12 @@ test("modal buttons follow the ghost / primary / destructive hierarchy (SPEC-303
     /\.wizard-button\.destructive[\s\S]{0,400}?color-mix\(in oklab, var\(--color-state-blocked\)/,
     ".wizard-button.destructive must tint from --color-state-blocked",
   );
+  // The last button of a confirmation is filled, with the colour pair the
+  // contrast test checks.
+  assert.match(
+    css,
+    /\.wizard-button\.destructive:not\(\.is-compact, :disabled\)\s*\{[^}]*background:\s*var\(--color-state-blocked\);\s*color:\s*var\(--color-danger-button-fg\)/,
+  );
   assert.doesNotMatch(
     css,
     /--color-state-danger, #c83a3a/,
@@ -1149,21 +1171,20 @@ test("retired canvas gestures are absent from the hotkey overlay", () => {
   assert.doesNotMatch(css, /\.connection-dot/);
 });
 
-test("Status Strip spells out WORK and drops the cryptic T clock label (SPEC-3038 US-4)", () => {
-  const branchesCell = document.getElementById("op-strip-branches")?.parentElement;
-  assert.ok(branchesCell, "expected the Work cell");
-  assert.equal(
-    branchesCell.querySelector(".op-status-strip__label")?.textContent?.trim(),
-    "Work",
-    "the WK label must spell out Work",
-  );
-  const clockCell = document.getElementById("op-strip-clock")?.parentElement;
-  assert.ok(clockCell, "expected the clock cell");
-  assert.equal(
-    clockCell.querySelector(".op-status-strip__label"),
-    null,
-    "the clock needs no cryptic T label",
-  );
+// Mock v4's bar (gui-full-refresh FR-009): one line of marks and numbers, no
+// clock and no count that nobody can act on; the meaning is in the title.
+test("Status Strip numbers open the tasks and say what they count", () => {
+  const { document, strip } = operatorPage();
+  strip.applyTelemetryCounts({ running: 2, waiting: 1, error: 0, idle: 3, branches: 4 });
+  const button = document.getElementById("op-strip-tasks");
+  assert.equal(button.title, "Open Tasks. Agents: 2 running, 1 needs you, 0 with errors, 3 idle. Work: 4");
+  assert.equal(button.getAttribute("aria-label"), button.title);
+  for (const id of ["running", "waiting", "error", "idle"]) assert.ok(button.contains(document.getElementById(`op-strip-${id}`)), id);
+  assert.equal(document.getElementById("op-strip-clock"), null);
+  const commands = [];
+  document.dispatchEvent = event => commands.push(event.detail.id);
+  button.dispatchEvent(new document.defaultView.Event("click", { bubbles: true }));
+  assert.deepEqual(commands, ["open-tasks"]);
 });
 
 test("canvas empty-state CTA is retired", () => {
@@ -1351,11 +1372,10 @@ test("operator-shell migrates legacy chrome keys and drops the hover-reveal mach
   assert.doesNotMatch(operatorShell, /op:chrome-visibility-changed/);
 });
 
-test("components.css declares Status Strip alert pulse", () => {
+// Only the mark of a running task moves (gui-full-refresh FR-009).
+test("nothing in the Status Strip blinks", () => {
   const css = readFileSync(resolve(here, "../styles/components.css"), "utf8");
-  // PR #2414 introduced the pulse animation. SPEC-2356 chrome cleanup retires
-  // the Layers `data-live` row indicator together with the Layers section.
-  assert.match(css, /op-status-strip-alert-pulse/);
+  assert.doesNotMatch(css, /op-status-strip-alert-pulse|op-strip-clock/);
   assert.doesNotMatch(css, /\.op-layer\[data-live="true"\]/);
 });
 
@@ -1717,7 +1737,7 @@ test("Drawer modals close on Escape — keyboard parity with backdrop click", ()
   // launch wizard surface, which owns the cancel dispatch.
   assert.match(
     appSource,
-    /if\s*\(handleWizardEscapeKeydown\(event\)\)\s*\{\s*return;\s*\}/,
+    /if\s*\(startByHand\.escape\(event\) \|\| handleWizardEscapeKeydown\(event\)\)\s*\{\s*return;\s*\}/,
     "expected the global Esc handler to delegate the wizard branch into the surface",
   );
   assert.doesNotMatch(appSource, /enterOverview\(/);
@@ -1744,6 +1764,10 @@ test("Hotkey overlay manages focus on open / close (modal dialog a11y)", () => {
   toggleHotkeys();
   overlay.dispatchEvent(new window.Event("click", { bubbles: true }));
   assert.equal(overlay.hasAttribute("data-open"), false, "a press beside the card closes it");
+  // A phone has no Escape key and hardly any room beside the card.
+  toggleHotkeys();
+  card.querySelector("[data-sheet-close]").dispatchEvent(new window.Event("click", { bubbles: true }));
+  assert.deepEqual([overlay.hasAttribute("data-open"), focused.at(-1)], [false, "trigger"]);
 });
 
 test("op-drawer scaffold honors prefers-reduced-motion (parity with legacy is-drawer modal)", () => {
@@ -1815,23 +1839,16 @@ test("Status Strip RUNNING / IDLE / WAITING / ERROR cells all tint with their st
   assert.match(indexHtml, /op-status-strip__cell\s+op-status-strip__cell--error/);
   assert.doesNotMatch(indexHtml, /op-status-strip__cell\s+op-status-strip__cell--active/);
   assert.doesNotMatch(indexHtml, /op-status-strip__cell\s+op-status-strip__cell--blocked/);
-  assert.match(indexHtml, /<span class="op-status-strip__label">Running<\/span>/);
+  assert.equal(document.querySelector(".op-status-strip__cell--running .op-status-strip__label").textContent, "Running");
   // Issue #8516: the strip counts agent runtime errors, not error notifications.
   const errors = document.querySelector(".op-status-strip__cell--error .op-status-strip__label");
-  assert.deepEqual([errors.textContent, errors.title], ["Agent errors", "Agents with runtime errors. Error notifications are counted on the notification bell."]);
+  assert.deepEqual([errors.textContent, errors.parentElement.title], ["Agent errors", "Agents with runtime errors. Error notifications are counted on the notification bell."]);
   assert.match(indexHtml, /op-status-strip__cell\s+op-status-strip__cell--runtime-health/);
   assert.match(css, /\.op-status-strip__cell--runtime-health\[data-state="warn"\]/);
 });
 
-test("FR-039 (安心): WAITING cell drives a LOUD waiting alert pulse like ERROR", () => {
+test("FR-039 (安心): the WAITING cell is marked as an alert like ERROR", () => {
   const css = readFileSync(resolve(here, "../styles/components.css"), "utf8");
-  // The WAITING cell must pulse via the same op-status-strip alert mechanism the
-  // ERROR cell uses, so "agents waiting for input" reads just as loud.
-  assert.match(
-    css,
-    /\.op-status-strip__cell--waiting\.op-status-strip__cell--alert\s+\.op-status-strip__value/,
-    "WAITING cell needs an --alert pulse rule mirroring ERROR",
-  );
   // The window rim must render the waiting telemetry state.
   assert.match(css, /\[data-agent-state="waiting"\]\s*\{/);
   // applyTelemetryCounts must route the waiting count into the WAITING cell.
@@ -1910,8 +1927,9 @@ test("FR-040 (安心): the corner cards drop their motion when the person asks f
 
 test("FR-040 refinement: toasts stack newest-on-top, share a fixed width", () => {
   // Newest toast on top + collapse-on-close are owned by the shared region.
-  assert.match(toastHostSource, /newestOnTop:\s*true/, "alerts stack puts the freshest on top");
-  assert.match(toastHostSource, /animateDismiss:\s*true/, "alerts stack collapses on close");
+  const stackSource = readFileSync(resolve(here, "../toast-host.js"), "utf8");
+  assert.match(stackSource, /newestOnTop:\s*true/, "alerts stack puts the freshest on top");
+  assert.match(stackSource, /animateDismiss:\s*true/, "alerts stack collapses on close");
   // Fixed width (not content-sized) so toasts line up.
   assert.match(
     inlineStyle,
@@ -2103,14 +2121,14 @@ test("agent-state telemetry never makes readable workspace windows translucent (
 test("non-terminal surface bodies still follow the overall theme (FR-013 boundary)", () => {
   // The Dark fix is scoped to .surface-terminal.  Other surfaces (Board /
   // Logs / File Tree / Knowledge / Workspace / Agent Kanban /
-  // Console / Mock / Profile) must keep tracking the active theme via --color-surface so tabbed windows
+  // Console / Mock / Profile) must keep tracking the active theme via --color-canvas so tabbed windows
   // still flip body color when a non-terminal tab is selected.
   const otherSurfaceRule =
-    /(?:\.surface-(?:agent-kanban|board|logs|knowledge|index|work|mock|profile)\s+\.window-body,?\s*)+\{[^}]*background:\s*var\(\s*--color-surface\s*\)/;
+    /(?:\.surface-(?:agent-kanban|board|logs|knowledge|index|work|mock|profile)\s+\.window-body,?\s*)+\{[^}]*background:\s*var\(\s*--color-canvas\s*\)/;
   assert.match(
     inlineStyle,
     otherSurfaceRule,
-    "non-terminal surface bodies must continue to use var(--color-surface)",
+    "non-terminal surface bodies must continue to use var(--color-canvas)",
   );
 });
 
@@ -3099,10 +3117,9 @@ test("Status strip stays on one line, ellipsizes long values and hides secondary
   assert.match(rule(".op-status-strip"), /white-space:\s*nowrap/);
   assert.match(rule(".op-status-strip__cell"), /min-width:\s*0/);
   assert.match(rule(".op-status-strip__value"), /text-overflow:\s*ellipsis/);
-  assert.match(css, /@container status-strip \(max-width: 1100px\)\s*\{\s*\.op-status-strip__cell--secondary\s*\{\s*display:\s*none/);
-  for (const id of ["op-strip-idle", "op-strip-branches", "op-strip-clock"]) {
-    assert.ok(document.getElementById(id).closest(".op-status-strip__cell").classList.contains("op-status-strip__cell--secondary"), id);
-  }
+  assert.match(css, /@container status-strip \(max-width: 860px\)\s*\{\s*\.op-status-strip__cell--secondary,/);
+  assert.ok(document.getElementById("op-strip-idle").closest(".op-status-strip__cell").classList.contains("op-status-strip__cell--secondary"));
+  assert.match(rule(".app-foot"), /display:\s*flex/, "the numbers and the version share the one line at every width");
   assert.match(document.getElementById("op-strip-issue-monitor").getAttribute("title"), /tasks start in the PM's order/);
 });
 

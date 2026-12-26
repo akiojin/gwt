@@ -31,7 +31,8 @@ test("report shows a persistent alert banner", () => {
   assert.ok(el, "banner element must mount into document.body");
   assert.ok(el.closest(".react-island"), "the alert is owned by a React island");
   assert.equal(el.getAttribute("role"), "alert");
-  assert.match(el.textContent, /1 update failed to render/);
+  assert.match(el.textContent, /^Part of this page did not update\.Reload to see the latest\.Reload/);
+  assert.equal(el.title, "1 update did not show");
 });
 
 test("repeat reports keep one banner and bump the count", () => {
@@ -43,7 +44,7 @@ test("repeat reports keep one banner and bump the count", () => {
 
   const banners = document.querySelectorAll(".render-degradation-banner");
   assert.equal(banners.length, 1, "reports must aggregate into a single banner");
-  assert.match(banners[0].textContent, /2 updates failed to render/);
+  assert.equal(banners[0].title, "2 updates did not show");
 });
 
 test("dismiss removes the banner and a new report re-shows it with the cumulative count", () => {
@@ -59,7 +60,7 @@ test("dismiss removes the banner and a new report re-shows it with the cumulativ
   banner.report({ source: "render_workspace", error: new Error("second") });
   const el = bannerIn(document);
   assert.ok(el, "a new failure after dismiss must re-show the banner");
-  assert.match(el.textContent, /2 updates failed to render/);
+  assert.equal(el.title, "2 updates did not show");
 });
 
 test("reload button invokes the injected reload callback", () => {

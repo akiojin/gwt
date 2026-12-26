@@ -914,8 +914,8 @@ function agentView(agent, agentStatusLabel) {
     meta: said(agent.display_name, agent.status_category && agentStatusLabel?.(agent.status_category), agent.branch) };
 }
 
-export function createIssueOtherSurface({ activeWorkspace, agentStatusLabel, getActiveWorkProjection, openWorkspaceCleanup, send, windowMap,
-  focusLogMessage, launchPending, continueWork, onChanged }) {
+export function createIssueOtherSurface({ confirm, activeWorkspace, agentStatusLabel, getActiveWorkProjection, openWorkspaceCleanup, send, windowMap,
+  focusLogMessage, launchPending, continueWork, onChanged, startByHand = null }) {
   // One list for each Issues window: what is selected in it, and its island.
   const windows = new Map();
   const isPending = key => Boolean(launchPending?.isPending(key));
@@ -948,15 +948,15 @@ export function createIssueOtherSurface({ activeWorkspace, agentStatusLabel, get
         entry.state.update(state => ({ ...state, selectedId }));
         present(entry);
       },
-      launch(branch) { send({ kind: "open_launch_wizard", id: windowId, branch_name: branch }); },
+      launch(branch) { startByHand?.({ branch }); },
       cleanUp(id) { openWorkspaceCleanup?.(itemOf(id).cleanup_candidate, windowId); },
       cleanUpReady() { openWorkspaceCleanup?.(entry.items.filter(item => item.cleanup_candidate).map(item => item.cleanup_candidate), windowId); },
       focusLogMessage: focusLogMessage ? ref => focusLogMessage(ref) : null,
       proceed(workId) { if (!isPending(`continue:${workId}`) && continueWork?.(workId)) renderWindows(); },
-      close(workId, closeKind) {
+      async close(workId, closeKind) {
         if (isPending(workClosePendingKey(workId))) return;
         // Discarded work cannot be continued, so a stray press must not decide it.
-        if (closeKind === "discarded" && !window.confirm("Discard this work? It cannot be continued afterwards.")) return;
+        if (closeKind === "discarded" && !await confirm("Discard this work? It cannot be continued afterwards.", { title: "Discard this work", action: "Discard" })) return;
         // The answer settles it: the work leaves the list, or a notice says why not.
         launchPending?.begin(workClosePendingKey(workId), "Close work");
         send({ kind: "close_work", work_id: workId, close_kind: closeKind });

@@ -265,7 +265,7 @@ function MemberStats({ member, number }) {
     ["Tokens", measured(member.tokens, number)],
   ];
   return stats.map(([label, value]) => (
-    <div key={label} className="roster-stat"><b>{value}</b><span>{label}</span></div>
+    <div key={label} className={`roster-stat${value === "Not measured" ? " roster-stat--unmeasured" : ""}`}><b>{value}</b><span>{label}</span></div>
   ));
 }
 

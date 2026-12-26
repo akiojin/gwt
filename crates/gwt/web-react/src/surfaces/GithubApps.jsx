@@ -1,3 +1,4 @@
+import { SheetClose } from "../components/SheetClose.jsx";
 import { useId, useRef } from "react";
 import { StateIcon } from "../components/StateIcon.jsx";
 import { useFocusTrap } from "../hosts/useFocusTrap.js";
@@ -15,13 +16,13 @@ function Fact({ title, children }) {
   return <><dt>{title}</dt><dd>{children}</dd></>;
 }
 
-function Dialog({ title, onClose, actions, children, ...rest }) {
+export function Dialog({ title, onClose, actions, children, ...rest }) {
   const id = useId();
   const dialog = useFocusTrap(true);
   return (
     <div className="modal-backdrop open gwt-ghapp" onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); onClose(); } }}>
       <div ref={dialog} className="modal-shell" role="dialog" aria-modal="true" aria-labelledby={`${id}-title`} {...rest}>
-        <header className="modal-header"><h2 id={`${id}-title`}>{title}</h2></header>
+        <header className="modal-header"><h2 id={`${id}-title`}>{title}</h2><SheetClose onClose={onClose} /></header>
         <div className="modal-body">{children}</div>
         <footer className="modal-footer">{actions}</footer>
       </div>
@@ -96,7 +97,7 @@ function Sheet({ view, actions }) {
       {!row ? <p role="status">{copy.loading}</p> : (
         <>
           {sheet.given ? <p className="gwt-ghapp__done" role="status"><StateIcon name="done" />{copy.giveKey.done}</p> : null}
-          {start ? <p>{copy.why}</p> : row.needsKey ? <p>{copy.giveKey.lead}</p> : ready ? <p className="gwt-ghapp__done"><StateIcon name="done" />{copy.approve}</p> : (
+          {start ? <p>{copy.why}</p> : row.needsKey ? <p>{copy.giveKey.lead}</p> : ready ? <p className="gwt-ghapp__done"><StateIcon name="done" />{sheet.done}</p> : (
             <div className="gwt-ghapp__state">
               <Status row={row} />
               {row.detail ? <p>{row.detail}</p> : null}
@@ -193,7 +194,7 @@ function AppRow({ row, copy, actions }) {
     <div className="settings-row" data-github-app={row.key} data-status={row.status}>
       <div className="settings-row-text">
         <span className="settings-row-title">{row.title}</span>
-        {row.status === "not_created" ? <p className="settings-help">{copy.approve}</p> : (
+        {row.status === "not_created" ? <p className="settings-help">{copy.offer}</p> : (
           <p className="settings-help">{row.bot ? <code>{row.bot}</code> : null} <Status row={row} />{row.usedText ? ` ${row.usedText}` : ""}</p>
         )}
       </div>
@@ -294,7 +295,7 @@ export function GithubAppSetup({ store, actions }) {
   const view = useStoreSelector(store, all);
   const { copy, setup } = view;
   return (
-    <div className="gwt-ghapp__setup" data-github-app-setup={setup.ready ? "ready" : setup.looking ? "looking" : "open"}>
+    <div className="gwt-ghapp__setup" data-github-app-setup={setup.ready ? "ready" : setup.impossible ? "impossible" : setup.looking ? "looking" : "open"}>
       <div className="gwt-ghapp__setup-row">
         <span className="gwt-ghapp__setup-text"><b>{copy.app}</b><span role="status">{setup.text}</span></span>
         {setup.button ? (

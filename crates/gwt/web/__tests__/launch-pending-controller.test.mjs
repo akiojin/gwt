@@ -215,21 +215,15 @@ test("workspace Resume errors settle exactly before sticky feedback and cache-fi
     'case "workspace_resume_agent_error":',
     'case "workspace_resume_agent_started":',
   );
-  const pickerIndex = errorCase.indexOf("workspaceResumePicker.handleError(event)");
   const settleMatch = errorCase.match(
     /const\s+([A-Za-z_$][\w$]*)\s*=\s*launchPending\.settleAck\(event\)/,
   );
 
-  assert.ok(pickerIndex >= 0, "the picker must receive its exact local error first");
   assert.ok(settleMatch, "the shared exact-settle result must be retained");
   assert.equal(
     errorCase.match(/launchPending\.settleAck\(event\)/g)?.length,
     1,
     "the shared pending entry must settle exactly once",
-  );
-  assert.ok(
-    pickerIndex < settleMatch.index,
-    "picker error handling must run before shared settlement triggers rerender",
   );
 
   const settledName = settleMatch[1];

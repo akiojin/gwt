@@ -298,6 +298,32 @@ fn a_github_sign_in_without_the_workflow_scope_names_it() {
     assert_eq!(checks[2].account.as_deref(), Some("octo"));
 }
 
+/// github-api-budget FR-012: the check of GitHub settles what every page is
+/// told of the sign-in, and a check that could not run settles nothing.
+#[test]
+fn the_check_of_github_settles_the_sign_in_for_every_page() {
+    use gwt_core::github_sign_in::{problem, SignInProblem};
+    let home = tempfile::tempdir().unwrap();
+    let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+    let ledger = gwt_core::github_budget::BudgetLedger::global();
+    let settled = |change: Option<(&'static str, Answer)>| {
+        settle_github_sign_in(&with(change.as_slice()));
+        problem(&ledger)
+    };
+    let signed_out = Some(SignInProblem::SignedOut);
+    assert_eq!(settled(Some((GH_TOKEN, Ok((1, ""))))), signed_out);
+    let unreachable = Err(io::ErrorKind::TimedOut);
+    assert_eq!(settled(Some((GH_USER, unreachable))), signed_out);
+    let no_workflow = "HTTP/2.0 200 OK\nX-Oauth-Scopes: repo\n\n{\"login\":\"octo\"}";
+    assert_eq!(
+        settled(Some((GH_USER, Ok((0, no_workflow))))),
+        Some(SignInProblem::PermissionMissing {
+            missing: vec!["workflow".into()]
+        })
+    );
+    assert_eq!(settled(None), None);
+}
+
 #[test]
 fn a_fine_grained_token_is_not_called_missing_a_scope() {
     for answer in [

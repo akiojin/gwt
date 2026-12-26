@@ -73,6 +73,8 @@ export function createSplitSurfaces({
     if (active === "pm" && !activeWindowId) activeWindowId = windows.find(data => data.is_pm)?.id || null;
     const data = selectedWindow(windows);
     const missing = !HOSTED.includes(active) && !data;
+    // The agent on screen has gone, and none can be opened in its place.
+    if (missing && active === "agent" && isRead(catalog)) return void show("issues");
     draw({
       surface: active, catalogVersion: catalog.version,
       message: !missing ? "" : active === "pm" ? "PM is not running. Open PM from App tools." : `Opening ${SURFACES[active]}…`,

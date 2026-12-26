@@ -735,7 +735,12 @@ pub fn post_delivery_warning<C: IssueClient + ?Sized>(
 ) -> Result<Option<String>, ApiError> {
     let delivery = fetched_issue_owner_delivery(repo_path, snapshot.number.0);
     let confirmed = delivery.as_ref().is_ok_and(|changes| !changes.is_empty());
-    let warning = render_issue_delivery_warning(snapshot.number.0, "直接 close 前検査", delivery);
+    let warning = render_issue_delivery_warning(
+        snapshot.number.0,
+        "直接 close 前検査",
+        &gwt_git::integration_base_branch(repo_path),
+        delivery,
+    );
     if let Some(warning) = warning.as_deref().filter(|_| confirmed) {
         if !snapshot
             .comments
@@ -834,7 +839,10 @@ pub fn settlement_already_commented<'a>(
 
 /// Render the settlement comment. Narrative text is Japanese to match the
 /// project's Issue conventions; the marker keeps it machine-recognizable.
+///
+/// `base` is the branch the project delivers to.
 pub fn render_settlement_comment(
+    base: &str,
     issue_number: u64,
     pr_number: u64,
     merge_sha: Option<&str>,
@@ -847,7 +855,7 @@ pub fn render_settlement_comment(
     match action {
         MergedIssueSettlementAction::Close { .. } => {
             body.push_str(&format!(
-                "PR #{pr_number}（merge commit `{sha}`）が develop に merge されたため、gwt Issues が Issue #{issue_number} を close します。\n"
+                "PR #{pr_number}（merge commit `{sha}`）が {base} に merge されたため、gwt Issues が Issue #{issue_number} を close します。\n"
             ));
             body.push_str("\n受け入れ基準はすべて `[x]` で、PM が認定済みです。\n");
         }
@@ -919,6 +927,7 @@ pub fn issue_delivery_warning(repo_path: &Path, issue_number: u64, stage: &str) 
     render_issue_delivery_warning(
         issue_number,
         stage,
+        &gwt_git::integration_base_branch(repo_path),
         fetched_issue_owner_delivery(repo_path, issue_number),
     )
 }
@@ -1021,6 +1030,7 @@ pub fn undelivered_owner_refs(
 pub fn render_issue_delivery_warning(
     issue_number: u64,
     stage: &str,
+    base: &str,
     check: Result<Vec<String>, String>,
 ) -> Option<String> {
     let detail = match check {
@@ -1029,7 +1039,7 @@ pub fn render_issue_delivery_warning(
             "merge projection に `.gwt/` 以外の差分が残っています。\n\n{}\n\n競合や別 PR の等価実装でも差分が出るため、配信漏れとは断定していません。必要な変更の配信・移管・破棄の判断を確認してください。",
             changes.join("\n"),
         ),
-        Err(error) => format!("配信状態を確認できませんでした: {error}\n\n必要な変更が develop に配信済みか確認してください。"),
+        Err(error) => format!("配信状態を確認できませんでした: {error}\n\n必要な変更が {base} に配信済みか確認してください。"),
     };
     Some(format!("<!-- gwt-issue-close-delivery-warning v1 -->\n\n警告: Issue #{issue_number} の{stage}で、{detail}"))
 }
@@ -1060,11 +1070,13 @@ pub fn settle_merged_issue<C: IssueClient + OwnerRepositoryClient>(
         }
         Err(error) => return Err(OwnerMutationError::PreSubmit(error)),
     };
+    let base = gwt_git::integration_base_branch(repo_path);
     let wants_close = matches!(action, MergedIssueSettlementAction::Close { .. });
     if wants_close && snapshot.state == IssueState::Closed {
         // An earlier attempt of this close announced it, then stopped before
         // it marked the certification used.
-        let announced = render_settlement_comment(issue_number, pr_number, merge_sha, action);
+        let announced =
+            render_settlement_comment(&base, issue_number, pr_number, merge_sha, action);
         if snapshot
             .comments
             .iter()
@@ -1181,7 +1193,7 @@ pub fn settle_merged_issue<C: IssueClient + OwnerRepositoryClient>(
     let comment = if awaiting_certification {
         render_awaiting_certification_comment(issue_number, pr_number, merge_sha, action)
     } else {
-        render_settlement_comment(issue_number, pr_number, merge_sha, action)
+        render_settlement_comment(&base, issue_number, pr_number, merge_sha, action)
     };
     let commented = if already_commented
         && (rechecked_acceptance.is_none()
@@ -1410,7 +1422,7 @@ mod tests {
         let repo = delivery_repo();
         let _home = gwt_core::test_support::ScopedGwtHome::set(repo.path().join("home"));
         let close = MergedIssueSettlementAction::Close { delegated: false };
-        let announced = render_settlement_comment(42, 7, Some("abc"), &close);
+        let announced = render_settlement_comment("develop", 42, 7, Some("abc"), &close);
         for (comments, completed) in [(vec![], None), (vec![announced.as_str()], Some(true))] {
             certify(repo.path(), 42);
             seed_open_issue(&client, 42, comments);
@@ -1508,11 +1520,15 @@ mod tests {
     #[test]
     fn settlement_comment_names_gwt_issues_once() {
         let body = render_settlement_comment(
+            "trunk",
             42,
             7,
             Some("abc"),
             &MergedIssueSettlementAction::Close { delegated: false },
         );
+        assert!(body.contains("trunk に merge されたため"), "{body}");
+        let unknown = render_issue_delivery_warning(42, "精算前検査", "trunk", Err("x".into()));
+        assert!(unknown.unwrap().contains("変更が trunk に配信済みか"));
         assert!(body.contains("gwt Issues が Issue #42 を close します"));
         assert_eq!(
             body.lines()

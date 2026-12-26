@@ -21,6 +21,23 @@ const REMOTE_HEAD_REF: &str = "refs/remotes/origin/HEAD";
 /// Read only when `origin/HEAD` was never recorded in this clone.
 const CONVENTIONAL_DEFAULTS: [&str; 2] = ["refs/remotes/origin/main", "refs/remotes/origin/master"];
 
+/// The `git` arguments whose output [`integration_base_from_refs`] reads, for a
+/// caller that has to bound or observe the call itself.
+pub const INTEGRATION_BASE_REFS: [&str; 6] = [
+    "for-each-ref",
+    "--format=%(refname) %(symref)",
+    DEVELOP_REF,
+    REMOTE_HEAD_REF,
+    CONVENTIONAL_DEFAULTS[0],
+    CONVENTIONAL_DEFAULTS[1],
+];
+
+/// [`integration_base_branch`] from the output of [`INTEGRATION_BASE_REFS`].
+/// Ask [`chosen_base_branch`] first: the refs do not know what a person chose.
+pub fn integration_base_from_refs(for_each_ref_stdout: &str) -> String {
+    parse_integration_base(for_each_ref_stdout).unwrap_or_else(|| FALLBACK_BRANCH.to_string())
+}
+
 /// The integration branch name (without `origin/`), or `None` when the refs on
 /// disk do not say. Reads local refs only; it never fetches.
 ///
@@ -75,17 +92,6 @@ fn choice_file(repo_path: &Path) -> Option<PathBuf> {
     Some(gwt_core::repo_hash::repository_common_dir(&root)?.join(CHOICE_FILE))
 }
 
-/// The refs to compare a branch with, the first that exists wins. Reading them
-/// needs no more Git processes than before the choice existed.
-pub fn integration_base_candidates(repo_path: &Path) -> Vec<String> {
-    match chosen_base_branch(repo_path) {
-        Some(branch) => vec![format!("origin/{branch}")],
-        None => ["origin/develop", "origin/main", "origin/HEAD"]
-            .map(str::to_owned)
-            .to_vec(),
-    }
-}
-
 /// The branches of `origin` work can start from, from the refs on disk. gwt's
 /// own `work/*` branches are not among them.
 pub fn base_branch_choices(repo_path: &Path) -> Vec<String> {
@@ -120,18 +126,7 @@ pub fn offered_as_base(branch: &str) -> bool {
 /// What gwt takes by itself, without a choice.
 pub fn automatic_base_branch(repo_path: &Path) -> Option<String> {
     let root = crate::worktree::main_worktree_root(repo_path).ok()?;
-    let output = gwt_core::process::run_git_logged(
-        &[
-            "for-each-ref",
-            "--format=%(refname) %(symref)",
-            DEVELOP_REF,
-            REMOTE_HEAD_REF,
-            CONVENTIONAL_DEFAULTS[0],
-            CONVENTIONAL_DEFAULTS[1],
-        ],
-        Some(&root),
-    )
-    .ok()?;
+    let output = gwt_core::process::run_git_logged(&INTEGRATION_BASE_REFS, Some(&root)).ok()?;
     if !output.status.success() {
         return None;
     }
@@ -214,6 +209,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         assert_eq!(known_integration_base_branch(temp.path()), None);
         assert_eq!(integration_base_ref(temp.path()), "origin/develop");
+        assert_eq!(integration_base_from_refs(""), "develop");
     }
 
     // workspace-initialization FR-070 and AC-055.
@@ -265,7 +261,6 @@ mod tests {
         choose_base_branch(&worktree, Some("release/next")).unwrap();
         for place in [&repo, &worktree] {
             assert_eq!(integration_base_ref(place), "origin/release/next");
-            assert_eq!(integration_base_candidates(place), ["origin/release/next"]);
         }
         let prepare = || crate::WorktreeManager::new(&repo).prepare_start_work_base();
         assert_eq!(prepare().unwrap(), "origin/release/next");

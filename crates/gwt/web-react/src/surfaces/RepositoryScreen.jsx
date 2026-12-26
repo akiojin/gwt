@@ -15,14 +15,14 @@ const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
 // Every string this surface shows.
 const COPY = {
   title: "Branches",
-  lead: "The local branches and worktrees of this project on this computer. A work/issue-… branch is the place where one issue is worked on. An issue that has not started yet has at most a branch, and no worktree.",
+  lead: "The local branches and worktrees of this project on this computer. A work/issue-… branch is the place where one task is worked on. A task that has not started yet has at most a branch, and no worktree.",
   loading: "Reading the repository…",
   refresh: "Refresh",
   retry: "Try again",
   branches: {
     title: "Branches",
     lead: "↑ counts the commits that are not pushed yet, ↓ the commits that are not pulled yet. Choose a branch with a worktree to see its files below.",
-    head: ["Name", "Upstream", "Ahead / behind", "Issue", ""],
+    head: ["Name", "Upstream", "Ahead / behind", "Task", ""],
     noUpstream: "No upstream (not pushed yet)",
     gone: "Upstream is gone",
     noWorktree: "No worktree",
@@ -34,7 +34,7 @@ const COPY = {
     conversation: "Open conversation",
     updated: at => `Last commit ${at}`,
     view: name => `Show the files of ${name}`,
-    issue: number => `Open issue #${number}`,
+    issue: number => `Open task #${number}`,
   },
   github: {
     title: "On GitHub only",
@@ -50,6 +50,7 @@ const COPY = {
     title: "Worktrees",
     lead: "Where the work of finished tasks can be cleaned up. Merged only says that the branch is in the base branch. What is inside is checked before anything is deleted.",
     selectMerged: count => `Select ${count} merged`,
+    picked: count => `${count} selected`,
     clear: "Clear selection",
     cleanUp: count => `Clean up ${count}…`,
     checking: ({ done, total }) => `Checking ${Math.min(done + 1, total)} of ${total}…`,
@@ -61,12 +62,12 @@ const COPY = {
   },
   auto: {
     title: "When a task is completed",
-    lead: "What gwt does with the worktrees of a task once its issue is closed. It checks the same things as a cleanup by hand and keeps whatever it cannot prove safe to delete.",
+    lead: "What gwt does with the worktrees of a task once it is closed. It checks the same things as a cleanup by hand and keeps whatever it cannot prove safe to delete.",
     follow: device => `Follow this computer (${COPY.auto.modes[device].toLowerCase()})`,
     modes: { off: "Off", propose: "Only tell me", auto: "Clean up automatically" },
     unknown: "This project has no repository on origin, so it follows this computer.",
     confirmTitle: "Clean up without asking each time?",
-    confirm: "Once an issue is closed, gwt deletes its worktree and its local branch by itself. It keeps a worktree with uncommitted changes, commits that are not merged, files such as .env, or an agent at work, and it copies the task's own records first. Tasks that are already completed are left alone.",
+    confirm: "Once a task is closed, gwt deletes its worktree and its local branch by itself. It keeps a worktree with uncommitted changes, commits that are not merged, files such as .env, or an agent at work, and it copies the task's own records first. Tasks that are already completed are left alone.",
     confirmYes: "Turn on",
     cancel: "Cancel",
     saving: "Saving…",
@@ -291,7 +292,6 @@ function Worktrees({ view, side, actions, onView }) {
   const rows = view.view.worktrees;
   const copy = COPY.worktrees;
   const merged = rows.filter(row => row.branch && !row.kept).length;
-  const count = view.selected.length;
   return (
     <section className="repo-screen__section" aria-label={copy.title}>
       <div className="repo-screen__bar">
@@ -300,18 +300,9 @@ function Worktrees({ view, side, actions, onView }) {
           <p className="repo-screen__lead">{copy.lead}</p>
         </div>
         <div className="repo-screen__buttons">
-          {count ? (
-            <>
-              <button type="button" disabled={Boolean(view.checking)} onClick={actions.clearSelection}>{copy.clear}</button>
-              <button type="button" className="repo-screen__primary" data-repo-clean-up disabled={Boolean(view.checking) || view.loading} onClick={actions.check}>
-                {view.checking ? copy.checking(view.checking) : copy.cleanUp(count)}
-              </button>
-            </>
-          ) : merged ? <button type="button" data-repo-select-merged onClick={actions.selectMerged}>{copy.selectMerged(merged)}</button> : null}
+          {merged && !view.selected.length ? <button type="button" data-repo-select-merged onClick={actions.selectMerged}>{copy.selectMerged(merged)}</button> : null}
         </div>
       </div>
-      <p className="repo-screen__sr" role="status">{view.checking ? copy.checking(view.checking) : ""}</p>
-      {view.checkError ? <p className="repo-screen__error" role="alert">{view.checkError}</p> : null}
       {rows.length ? (
         <ul className="repo-screen__table">{firstRows(rows, view.showAll.worktrees).map(worktree => (
           <WorktreeRow side={side} key={worktree.path} worktree={worktree} view={view} actions={actions} onView={onView} />
@@ -320,6 +311,28 @@ function Worktrees({ view, side, actions, onView }) {
       <ShowAll rows={rows} open={view.showAll.worktrees} onOpen={() => actions.showAll("worktrees")} />
       <AutoCleanup view={view} actions={actions} />
     </section>
+  );
+}
+
+// What the ticked rows lead to. Rows are ticked in two lists, so this stays at
+// the foot of the screen, in sight from each of them.
+function Picked({ view, actions }) {
+  const copy = COPY.worktrees;
+  const count = view.selected.length;
+  return (
+    <>
+      <p className="repo-screen__sr" role="status">{view.checking ? copy.checking(view.checking) : ""}</p>
+      {count || view.checkError ? (
+        <div className="repo-screen__picked" data-repo-picked>
+          <span className="repo-screen__picked-count">{copy.picked(count)}</span>
+          <button type="button" disabled={!count || Boolean(view.checking)} onClick={actions.clearSelection}>{copy.clear}</button>
+          <button type="button" className="repo-screen__primary" data-repo-clean-up disabled={!count || Boolean(view.checking) || view.loading} onClick={actions.check}>
+            {view.checking ? copy.checking(view.checking) : copy.cleanUp(count)}
+          </button>
+          {view.checkError ? <p className="repo-screen__error" role="alert">{view.checkError}</p> : null}
+        </div>
+      ) : null}
+    </>
   );
 }
 
@@ -520,6 +533,7 @@ export function RepositoryScreen({ store, side, actions }) {
           <OnGithub view={view} actions={actions} />
           <Worktrees side={side} view={view} actions={actions} onView={onView} />
           <Files view={view} actions={actions} sectionRef={filesRef} viewerRef={viewerRef} />
+          <Picked view={view} actions={actions} />
         </>
       ) : null}
     </section>

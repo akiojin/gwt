@@ -132,6 +132,18 @@ fn clone_project_as_nested_bare_creates_workspace_home_without_default_worktree(
     assert_eq!(config.migrated_from, None);
 }
 
+/// A new computer has no folder for projects yet.
+#[test]
+fn clone_project_as_nested_bare_makes_the_folder_for_projects() {
+    let (_remote_temp, remote) = remote_repo("main", true);
+    let home = tempfile::tempdir().expect("home tempdir");
+    let parent = home.path().join("Workspace");
+
+    let outcome = clone_project_as_nested_bare(remote.to_str().unwrap(), &parent).expect("clone");
+
+    assert_eq!(outcome.workspace_home, parent.join("sample"));
+}
+
 #[test]
 fn clone_project_as_nested_bare_uses_default_branch_without_creating_develop() {
     // workspace-initialization FR-060 / FR-061 (AC-043). The hook proves that
@@ -192,6 +204,35 @@ fn clone_project_as_nested_bare_cleans_up_when_default_branch_is_unknown() {
         Vec::<String>::new(),
         "a failed clone leaves nothing behind"
     );
+}
+
+/// workspace-initialization FR-068 (AC-053). The host does not exist, so a
+/// regression fails by itself and reaches nobody.
+#[test]
+fn an_address_with_a_sign_in_is_refused_before_anything_is_made() {
+    let token = format!("ghp_{}", "a1".repeat(18));
+    for user in ["name:not-a-real-one", &token, &format!("{token}:")] {
+        let parent = tempfile::tempdir().expect("parent tempdir");
+        let url = format!("https://{user}@host.invalid/owner/sample.git");
+        let error = clone_project_as_nested_bare(&url, parent.path())
+            .expect_err("an address with a sign-in must be refused")
+            .to_string();
+        assert!(error.contains("password or a token"), "{error}");
+        assert!(!error.contains(user), "{error}");
+        assert_eq!(names_in(parent.path()), Vec::<String>::new());
+    }
+    // What hosts give as their ordinary addresses goes on to git.
+    for url in [
+        "https://name@host.invalid/owner/sample.git",
+        "ssh://git@host.invalid/owner/sample.git",
+        "https://host.invalid/@owner:team/sample.git",
+    ] {
+        let parent = tempfile::tempdir().expect("parent tempdir");
+        let error = clone_project_as_nested_bare(url, &parent.path().join("missing"))
+            .expect_err("the parent folder is missing")
+            .to_string();
+        assert!(error.contains("not a directory"), "{url}: {error}");
+    }
 }
 
 #[test]

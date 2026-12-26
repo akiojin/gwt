@@ -1,11 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { notesOf, taskOf } from "../task-sessions.js";
+import { notesOf, taskOf, withTokens } from "../task-sessions.js";
 
 const window = (id, extra = {}) => ({ id, session_id: `s-${id}`, agent_id: "claude", agent_name: "Mika", preset: "agent", status: "running", linked_issue_number: 7, ...extra });
-function sources({ windows = [], launches = [], agents, members = [], inbox = {}, runtimeStates = {}, haltDetails = {}, telemetry = {}, not_resumed = [] } = {}) {
+function sources({ windows = [], launches = [], agents, members = [], inbox = {}, status, runtimeStates = {}, haltDetails = {}, telemetry = {}, not_resumed = [] } = {}) {
   return { projectKey: "p", catalog: { appState: { tabs: [{ project_key: "p", workspace: { windows, launches, not_resumed } }, { project_key: "other", workspace: { windows: [window("x")] } }] }, runtimeStates, haltDetails, waitingDetails: {} },
-    activity: { agents: agents ?? windows.map(item => ({ window_id: item.id, session_id: item.session_id, issue_number: 7 })), snapshot: { project_key: "p" } }, roster: { members }, inbox, telemetry };
+    activity: { agents: agents ?? windows.map(item => ({ window_id: item.id, session_id: item.session_id, issue_number: 7 })), snapshot: { project_key: "p" } }, roster: { members }, inbox, telemetry, status };
 }
 const history = (id, started_at, extra = {}) => ({ session_id: id, issue_number: 7, provider: "codex", role: "implementation", started_at, ...extra });
 
@@ -128,8 +128,8 @@ test("a queued task names everything it waits for, until an agent is at work", (
   const start_waits = [{ code: "dependency", message: "Waiting for #5." }, { code: "retry_later", message: "It is tried again later.", until: "2026-12-25T03:00:00Z" }, { code: "slots_full" }];
   const waits = windows => taskOf(7, sources({ windows, inbox: { 7: { state: "queued", start_waits, issue: { state: "open" } } } })).waits;
   assert.equal(waits([]).length, 2);
-  assert.equal(waits([])[0], "Waiting for #5.");
-  assert.match(waits([])[1], /^It is tried again later\. Next try: /);
+  assert.deepEqual(waits([])[0], { text: "Waiting for #5.", help: null });
+  assert.match(waits([])[1].text, /^It is tried again later\. Next try: /);
   assert.deepEqual(waits([window("a")]), []);
 });
 
@@ -157,19 +157,24 @@ test("a task that was started again after a stop says nothing more of the stop",
 
 test("a session says what it used and what keeps its work open", () => {
   const given = { ...sources({ windows: [window("a")], telemetry: { by_window: { a: { kind: "bug_fix", branch: "work/7", ahead_of_base: 2, base_branch: "main", input_tokens: 12_300, output_tokens: 40,
-    tokens_per_minute: [0, 5, 0, 0], last_action: "status" } } } }),
+    tokens_per_minute: [0, 5, 0, 0], last_action: "status · 2020-01-02T03:04:00.123456789+00:00" } } } }),
     works: [{ managed_hook_health: { status: "ready" }, progress_summary: "The parser reads both forms.", next_action: "Run the import tests", works: [{ agents: [{ session_id: "s-a" }],
-      execution_diagnosis: { blocked_reason: "Waits for #5", verification_state: "failed", open_obligations: ["user_answer"],
+      execution_diagnosis: { blocked_reason: "Waits for #5", verification_state: "failed", open_obligations: ["user_answer", "pr"],
         available_recoveries: ["verify.plan", "verify.run", "execution.reopen", "workspace.update"] } }] }],
     status: { autonomous_issues: [{ issue_number: 7, attempts: 2, gate_hold: { reason: "Checks are running" } }] } };
   const [session] = taskOf(7, given).sessions, facts = Object.fromEntries(session.facts);
   assert.deepEqual([facts.Kind, facts.Branch, facts.Tokens, facts.Activity, facts["Last action"]],
-    ["Bug fix", "work/7 · 2 ahead of main", "12.3K in · 40 out", "Active 2 minutes ago", "status"]);
+    ["Bug fix", "work/7 · 2 ahead of main", "12.3K in · 40 out", "Active 2 minutes ago", facts["Last action"]]);
+  assert.match(facts["Last action"], /^Status at 2020-01-0\d \d\d:\d4$/);
   assert.deepEqual(session.open, [["Blocked by", "Waits for #5"], ["Verification state", "Failed"], ["Merge waits for", "Checks are running"],
-    ["Still open", "User answer"], ["What fixes it", "The agent runs the checks again. The agent goes on with the task"], ["Tries", "2 automatic tries"]]);
+    ["Still open", "User answer, Pull request"], ["What fixes it", "The agent runs the checks again. The agent goes on with the task"], ["Tries", "2 automatic tries"]]);
   assert.deepEqual(session.progress, [["Now", "The parser reads both forms."], ["Next", "Run the import tests"]]);
   const filled = { ...given, works: [{ ...given.works[0], progress_summary: "- Claude Code is running", next_action: "Check Board for latest updates" }] };
   assert.deepEqual(taskOf(7, filled).sessions[0].progress, [], "what gwt fills in is not what the agent said");
+  filled.works[0].progress_summary = "- Claude Code is running\n- Claude Code started work on Issue #7 Import (work/issue-7)\n- Claude Code is ready for the next instruction on Issue #7 Import (work/issue-7)";
+  assert.deepEqual(taskOf(7, filled).sessions[0].progress, []);
+  filled.works[0].progress_summary = "- ... 2 earlier updates omitted\n- Claude Code started work on Issue #7 Import (work/issue-7)\n- The parser reads one form.\n- The parser reads both forms.\n- Claude Code is ready for the next instruction on Issue #7 Import (work/issue-7)";
+  assert.deepEqual(taskOf(7, filled).sessions[0].progress, [["Now", "The parser reads both forms."]]);
   given.works[0].works[0].execution_diagnosis.blocked_reason = null;
   assert.equal(taskOf(7, given).sessions[0].open.some(([label]) => label === "What fixes it"), false, "nothing is broken, so nothing is to be fixed");
   assert.deepEqual(taskOf(7, sources({ windows: [window("a")] })).sessions[0].open, []);
@@ -194,6 +199,9 @@ test("an agent says why its check waits, since when, and how the last one ended"
   const waiting_since = "2020-01-02T03:04:00Z", at = /2020-01-0\d \d\d:\d4/, [fact, open] = said({ state: "waiting", waiting_since, wait_reason: "host_admission", limit_seconds: 300 });
   assert.match(fact, new RegExp(`^Waiting for its turn since ${at.source}$`));
   assert.match(open, new RegExp(`^Waits for its turn since ${at.source}: every check slot of this computer is taken\\. It waits up to 5 minutes\\.$`));
+  assert.match(said({ state: "waiting", waiting_since, wait_reason: "disk_space" })[1], /: this computer has too little free disk space for it\.$/);
+  const [asked] = taskOf(7, sources({ windows: [window("a")], agents: [{ window_id: "a", session_id: "s-a", issue_number: 7, verification: { state: "waiting" } }] })).sessions;
+  assert.deepEqual(asked.progress, [["Checks", "Waits for its turn."]], "the task itself says that it waits");
   assert.deepEqual(said({ state: "waiting" }), ["Waiting for its turn", "Waits for its turn."], "a wait that just began has no reason yet");
   assert.match(said({ state: "deferred", waiting_since, wait_reason: "worktree_claim", limit_seconds: 60 })[1],
     /^Its turn did not come within 1 minute, waiting since .*: another check runs in the same folder\. It has to run again\.$/);
@@ -232,4 +240,35 @@ test("what was put on record about a task is one line each, with its replies and
     { unsent: [{ entry_id: "ask", state: "held" }, { entry_id: "one", state: "queued" }, { entry_id: "two", state: "failed", error: "too_long" }] });
   assert.deepEqual([note, ...note.replies].map(part => part.unsent),
     ["Goes to GitHub once it is settled", "Not on GitHub yet", "GitHub did not take it", undefined]);
+});
+
+test("what a whole task used names the conversations nobody can measure (agent-seat-and-conversation AC-010)", () => {
+  const task = { sessions: [{ id: "now", facts: [["Tokens", "today"]] }, { id: "ended", facts: [["Model", "m"]] }, { id: "gone", facts: [] }] };
+  const read = (tokens, extra = {}) => withTokens(task, { requestId: null, error: "", tokens, ...extra });
+  const known = { input: 61_000, cached: 710_000, output: 2600, conversations: 5, unknown: 2, restarts: 2, read_again: 55_000, agents: {
+    now: { input: 1, cached: 0, output: 1, unknown: false }, ended: { input: 1000, cached: 2000, output: 30, unknown: true }, gone: { input: 0, cached: 0, output: 0, unknown: true } } };
+  const all = read(known);
+  assert.deepEqual(all.tokens.facts, [["Tokens", "61K in · 710K cached · 2.6K out"], ["Not all counted", "2 of 5 conversations used more than gwt can read."],
+    ["Read again", "55K to begin 2 more conversations"]]);
+  assert.deepEqual(all.sessions.map(session => session.facts.at(-1)), [["Tokens", "today"], ["Tokens", "1K in · 2K cached · 30 out, and more that is unknown"], ["Tokens", "Unknown"]]);
+  const nothing = { input: 0, cached: 0, output: 0, conversations: 0, unknown: 0, restarts: 0, read_again: 0, agents: {} };
+  assert.deepEqual(read({ ...nothing, conversations: 1, unknown: 1 }).tokens.facts, [["Tokens", "Unknown"]], "never a zero");
+  assert.deepEqual(read(nothing).tokens.facts, [["Tokens", "None yet"]]);
+  assert.deepEqual(read(null, { requestId: 4 }).tokens, { reading: true, error: "", facts: [] });
+  assert.equal(withTokens(task, null), task);
+});
+
+test("a task that waits again has its turn, and the tasks next to it (FR-068)", () => {
+  const issue = (number, extra = {}) => ({ state: "queued", issue: { number, state: "open", title: `Task ${number}` }, ...extra });
+  const inbox = { 4: issue(4), 5: issue(5), 6: issue(6), 7: issue(7), 8: issue(8) };
+  const at = (numbers, extra = {}) => taskOf(7, sources({ inbox, status: { terminal_queue: numbers.map(number => ({ number })) }, ...extra }));
+  const third = at([4, 5, 7, 8]);
+  assert.deepEqual([third.place.title, third.place.position, third.place.length], ["3 in line to start", 3, 4]);
+  assert.deepEqual(third.place.near.map(({ position, number, title, current }) => [position, number, title, current]), [[2, 5, "Task 5", false], [3, 7, "Task 7", true], [4, 8, "Task 8", false]]);
+  assert.match(third.waits[0].text, /once the tasks before it have started/);
+  const next = at([7]);
+  assert.deepEqual([next.place.title, next.place.near, next.waits[0].text], ["Next to start", [], "It starts as soon as a place is free."]);
+  assert.equal(at([4, 5]).place, null);
+  assert.equal(at([7], { windows: [window("a")] }).place, null, "an agent at work has no turn to wait for");
+  assert.equal(at([7], { inbox: { 7: issue(7, { state: "needs_human", error_message: "stuck" }) } }).place, null);
 });

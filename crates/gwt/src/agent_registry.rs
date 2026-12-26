@@ -5358,7 +5358,12 @@ fn read_project_generation(
         if gwt_core::operation_deadline::now() >= deadline {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
-                "Agent registry changed during read; retry the same operation",
+                if torn {
+                    "Agent registry changed during read; retry the same operation"
+                } else {
+                    // Nothing was written meanwhile: the time was used up before.
+                    "Reading the Agent registry ran out of time; retry the same operation"
+                },
             ));
         }
         if torn && stable.is_none() {
@@ -9954,6 +9959,24 @@ mod tests {
         set_unlocked_read_observer_for_test(None);
         assert_eq!(result.unwrap(), expected);
         assert_eq!(count.get(), 1);
+    }
+
+    /// Time used up before the read is not a change during it.
+    #[test]
+    fn a_read_out_of_time_does_not_blame_a_change() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(home.path());
+        let (root, path, _) = source();
+        ensure_active_for_project(&root).unwrap();
+        let _expired = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
+            gwt_core::operation_deadline::now(),
+        );
+        let error = read_project_with_cache(&path, &Mutex::default()).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert_eq!(
+            error.to_string(),
+            "Reading the Agent registry ran out of time; retry the same operation"
+        );
     }
 
     #[test]

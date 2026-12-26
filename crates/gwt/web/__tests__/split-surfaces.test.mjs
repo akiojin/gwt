@@ -246,6 +246,17 @@ test("PM uses its own window and retains its live DOM", async () => {
   assert.equal(pm.querySelector("textarea"), input);
 });
 
+test("an agent's window that ends leaves the task list, and asks for no window", async () => {
+  const { controller, model, flush, document, windows, opened } = await fixture();
+  controller.showWindow("a");
+  assert.equal(document.querySelector(".split-pane").dataset.surface, "agent");
+  windows.splice(windows.findIndex(data => data.id === "a"), 1);
+  model.update(state => ({ catalog: { version: state.catalog.version + 1 } }));
+  flush();
+  assert.equal(document.querySelector(".split-pane").dataset.surface, "issues");
+  assert.deepEqual(opened, []);
+});
+
 test("PM auxiliary selection survives sync and returns to the existing PM only after catalog removal", async () => {
   const { controller, model, flush, document, windows, elements, opened } = await fixture();
   const auxiliary = { id: "pm-settings", preset: "settings", surface_owner: "pm" };

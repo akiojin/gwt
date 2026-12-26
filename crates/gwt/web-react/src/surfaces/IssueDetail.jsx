@@ -1,10 +1,12 @@
 import { memo, useRef } from "react";
-import { IssueAction, IssueMenu } from "../components/IssueActions.jsx";
+import { IssueAction, IssueMenu, QueueAnyway, withTaskLinks } from "../components/IssueActions.jsx";
 import { IssueNotice, RenderGuard } from "../components/IssueNotice.jsx";
 import { explainedProps } from "../components/explained.js";
 import { MarkdownTree } from "../hosts/MarkdownTree.jsx";
 import { goToSection } from "../hosts/focus.js";
 import { useDraft } from "../hosts/useDraft.js";
+import { ProjectAutonomy } from "./ProjectAutonomy.jsx";
+import { Answered, Item, Question, Stop, StopState } from "./TaskConversation.jsx";
 
 // The Issue of one task, in the place of the list: one issue, and what can be done with it. The
 // model decides what is shown (`view`); this draws it and names the choice.
@@ -37,20 +39,16 @@ function ActionBand({ view, onRun }) {
   </div>;
 }
 
-function Facts({ facts }) {
-  return <dl>{facts.map(([term, text]) => [<dt key={`${term}:term`}>{term}</dt>, <dd key={`${term}:text`}>{text}</dd>])}</dl>;
+// Stopping a task asks and answers as on its conversation (FR-074).
+export function StopTask({ stop, number, onStop, onClose }) {
+  return <>
+    {stop.asking && <Stop number={number} actions={{ stop: onStop }} onClose={onClose} />}
+    {stop.state && !stop.asking && <StopState stop={stop.state} actions={{ stop: onStop }} />}
+  </>;
 }
 
-function Tiers({ tiers, actions }) {
-  return <section className="issue-detail-tier knowledge-section" aria-label={`Tier for task #${tiers.number}`}>
-    {tiers.running && <div className="knowledge-detail-subtitle">{tiers.running}</div>}
-    <div className="knowledge-detail-subtitle">{tiers.next}</div>
-    {tiers.hint && <p className="knowledge-detail-subtitle">{tiers.hint}</p>}
-    {tiers.chips.map(chip => <Badge key={chip.key} actions={actions} badge={chip} className="knowledge-monitor-chip" />)}
-    <button type="button" className="wizard-button is-compact" data-action="raise-issue-tier" {...explainedProps({ text: tiers.reason, key: `raise-issue-tier-${tiers.number}` })}
-      aria-label={`Raise one tier for task #${tiers.number}`} disabled={tiers.disabled} onClick={actions.raiseTier}>Raise one tier</button>
-    <p className="knowledge-detail-subtitle">{tiers.reason}</p>
-  </section>;
+function Facts({ facts }) {
+  return <dl>{facts.map(([term, text]) => [<dt key={`${term}:term`}>{term}</dt>, <dd key={`${term}:text`}>{text}</dd>])}</dl>;
 }
 
 const CLOSE_PREVIEW = { text: "Return to the list of tasks.", key: "close-preview" };
@@ -116,7 +114,6 @@ function Header({ view, actions }) {
       {status.pr && <span className="knowledge-row-secondary-item" data-key="pr">{status.pr}</span>}
       {status.labels.map(label => <span key={label} className="knowledge-chip">{label}</span>)}
     </div>
-    {view.tiers && <Tiers tiers={view.tiers} actions={actions} />}
     {view.queuedBy && <Provenance queuedBy={view.queuedBy} />}
     {view.priority && <>
       <div className="issue-detail-priority">{view.priority.label}</div>
@@ -126,9 +123,13 @@ function Header({ view, actions }) {
       </div>}
     </>}
     <ActionBand view={view} onRun={actions.run} />
+    {/* It stands empty before, so that what is written into it is read out. */}
+    <p className="issue-queue-feedback" role="status">{view.queueAnswer?.text}</p>
+    {view.queueAnswer?.held && <QueueAnyway onAdd={() => actions.changeQueue(view.queueAnswer.held)} />}
     <div className="issue-detail-home">
-      {home.answer && <CompactButton action="answer-on-home" primary onClick={actions.answerOnHome}>Answer on Home</CompactButton>}
+      {home.answer && <CompactButton action="answer-on-home" primary onClick={actions.answerOnHome}>Answer in Needs you</CompactButton>}
       <CompactButton action="ask-pm" onClick={actions.askPm}>Ask the PM about this</CompactButton>
+      {view.github && <ExternalLink className="wizard-button is-compact" data-action="open-on-github" href={view.github}>Open on GitHub</ExternalLink>}
       {home.close && <CompactButton action="close-issue" onClick={() => actions.edit("close")}>Close issue</CompactButton>}
     </div>
   </div>;
@@ -226,6 +227,22 @@ function Operations({ view, actions, onPastSessions }) {
     </Operation>
   </section>;
 }
+
+// How the task runs. Its values are the PM's to change.
+const HowItRuns = ({ rows, number, actions }) => (
+  <section className="knowledge-section issue-detail-operations" aria-label={`How task #${number} runs`} data-how-it-runs="">
+    <div className="knowledge-section-title">How it runs</div>
+    <div className="issue-detail-run">{rows.map(row => <div key={row.id} className="issue-detail-operation" data-run-fact={row.id}>
+      <div className="issue-detail-operation-copy">
+        <span className="issue-detail-operation-title">{row.title}</span>
+        {row.note && <span className="issue-detail-operation-status">{row.note}</span>}
+      </div>
+      {row.value && <span className="issue-detail-operation-value">{row.value}</span>}
+    </div>)}</div>
+    <p className="issue-detail-run-note">To change this, <button type="button" className="text-button" data-action="ask-for-change" onClick={actions.askForChange}>tell the PM</button>.{" "}
+      <button type="button" className="text-button" data-action="show-results" onClick={actions.showResults}>See the results so far</button></p>
+  </section>
+);
 
 function ThemeProgress({ theme, actions }) {
   return <Progress label="Theme progress" items={[]} done={theme.done} total={theme.total}>
@@ -352,6 +369,7 @@ function Body({ view, actions }) {
     {view.closed && <p className="issue-closed-note">This issue is closed. It is shown because you opened it.</p>}
     {view.agents.length > 0 && <Agents view={view} actions={actions} />}
     {view.pullRequest && <PullRequest view={view} />}
+    {view.run && <HowItRuns rows={view.run} number={view.number} actions={actions} />}
     <Operations view={view} actions={actions} onPastSessions={() => goToSection(related.current)} />
     {view.loading && <div className="knowledge-detail-empty">Loading detail</div>}
     {view.theme && <ThemeProgress theme={view.theme} actions={actions} />}
@@ -373,17 +391,23 @@ function Body({ view, actions }) {
   </div>;
 }
 
-// The tasks that a reason names can be opened from it.
-const withIssueLinks = (text, open) => text.split(/(#\d+)/).map((part, index) => index % 2
-  ? <button key={index} type="button" className="text-button" onClick={() => open(Number(part.slice(1)))}>{part}</button> : part);
+// The switch of the Tasks list, with the same question before it starts.
+function WayOut({ help, autonomy, actions }) {
+  const { kind, to, label, here } = help;
+  if (here?.run) return <span className="issue-place__run"><ProjectAutonomy {...autonomy} switchLabel="Run automatically" />Run automatically</span>;
+  if (kind === "link") return <a className="wizard-button is-compact" data-action="open-branch-settings" href={help.href} target="_blank" rel="noopener noreferrer">{label}</a>;
+  if (kind === "ask") return <CompactButton action="ask-for-help" onClick={() => actions.askForHelp(help.request)}>{label}</CompactButton>;
+  if (kind === "task") return <CompactButton action="way-out-task" onClick={() => actions.openIssue(help.number)}>{label}</CompactButton>;
+  return here?.message || to !== "tasks" ? <CompactButton action={`way-out-${here?.message ? "queue" : to}`} onClick={() => actions.helpWith(help)}>{here?.label ?? label}</CompactButton> : null;
+}
 
 function Place({ place, actions }) {
+  // Two reasons can lead to the same place.
+  const helps = place.waits.map(wait => wait.help).filter((help, index, all) => help && all.findIndex(item => item?.label === help.label) === index);
   return <section className="issue-place" aria-label="Where this task stands">
     <h4>{place.title}</h4>
-    <div className="issue-detail-wait" role="status">{place.waits.map(wait => <p key={wait}>{withIssueLinks(wait, actions.openIssue)}</p>)}</div>
-    {place.help && <div className="issue-place__help">{place.help.kind === "ask"
-      ? <CompactButton action="ask-for-criteria" onClick={actions.askForCriteria}>{place.help.label}</CompactButton>
-      : <a className="wizard-button is-compact" data-action="open-branch-settings" href={place.help.href} target="_blank" rel="noopener noreferrer">{place.help.label}</a>}</div>}
+    <div className="issue-detail-wait" role="status">{place.waits.map(wait => <p key={wait.text}>{withTaskLinks(wait.text, actions.openIssue)}</p>)}</div>
+    {helps.length > 0 && <div className="issue-place__help">{helps.map(help => <WayOut key={help.label} help={help} autonomy={place.autonomy} actions={actions} />)}</div>}
     {place.near.length > 0 && <ol>{place.near.map(({ number, title, position, current }) => <li key={number}>
       <button type="button" data-near-task={number} aria-current={current ? "true" : undefined} disabled={current} onClick={() => actions.openIssue(number)}>
         <span>{position}</span>{`#${number} ${title}`}</button></li>)}</ol>}
@@ -407,10 +431,25 @@ function StartNote({ note, number, actions }) {
   </details>;
 }
 
+// What is on record about a task that nobody worked on yet (FR-076): the
+// question that waits, answered here, then what was decided, asked and passed on.
+function OnRecord({ record, actions }) {
+  return <section className="issue-record" aria-label="On record about this task">
+    {record.question && <Question question={record.question} actions={actions} />}
+    {record.answered && !record.question && <Answered said={record.answered} actions={actions} />}
+    {record.notes.length > 0 && <>
+      <h4>On record</h4>
+      {record.notes.map(note => <Item key={note.id} item={{ kind: "note", note }} actions={actions} />)}
+    </>}
+  </section>;
+}
+
 function Issue({ view, actions }) {
   return <>
     <Header view={view} actions={actions} />
+    <StopTask stop={view.stop} number={view.number} onStop={actions.stop} onClose={actions.closeStop} />
     {view.place && <Place place={view.place} actions={actions} />}
+    {view.record && <OnRecord record={view.record} actions={actions.talk} />}
     {view.startNote && <StartNote note={view.startNote} number={view.number} actions={actions} />}
     {view.failure && <section className="issue-detail-failure" aria-label={`Task #${view.number} failure`}><Facts facts={view.failure} /></section>}
     <Progress label="Acceptance criteria" {...view.acceptance} />
