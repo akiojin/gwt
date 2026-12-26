@@ -1,0 +1,127 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { parseHTML } from "linkedom";
+
+import { conditionText, createPmOverview, createStandingInstructions } from "../pm-overview.js";
+import { createUiStateStore } from "../ui-state-store.js";
+import { settle } from "./settings-harness.mjs";
+import { shownIn, typeInto } from "./type-into.mjs";
+
+function page(create, more = {}) {
+  const { document, window } = parseHTML("<html><body><main></main></body></html>");
+  Object.assign(globalThis, { document, window, HTMLElement: window.HTMLElement, HTMLIFrameElement: window.HTMLIFrameElement ?? class {} });
+  const sent = [], replies = createUiStateStore(null), host = document.querySelector("main");
+  const section = create({ replies, send: message => { sent.push(message); }, ...more });
+  return {
+    host, sent, section, text: () => host.textContent,
+    named: label => host.querySelector(`[aria-label="${label}"]`),
+    button: name => [...host.querySelectorAll("button")].find(item => item.textContent === name),
+    answer: async view => {
+      const { kind, request_id } = sent.at(-1);
+      replies.update(() => ({ kind, request_id, ...view }));
+      await settle();
+    },
+  };
+}
+
+// settings-and-profiles FR-039.
+test("every Project Manager is listed with how it is and the way to it", async () => {
+  const went = [], listeners = new Set();
+  const { host, sent, section, text, named, button, answer } = page(createPmOverview, { projectKey: "a",
+    changes: listener => { listeners.add(listener); return () => listeners.delete(listener); },
+    open: { home: () => went.push("home"), chat: key => went.push(`chat ${key}`), fix: key => went.push(`fix ${key}`) } });
+  const release = section.mount(host);
+  assert.deepEqual(sent, [{ kind: "load_pm_overview", request_id: 1 }]);
+  await answer({ overall_on: false, projects: [
+    { project_key: "a", name: "Alpha", state: "running" },
+    { project_key: "b", name: "Beta", state: "waiting", detail: "Trust this folder?" },
+    { project_key: "c", name: "Gamma", state: "blocked", detail: "the tool is not installed.", next_step: "Install it." },
+  ] });
+  assert.match(text(), /Overall PM.*Not in use on this computer/);
+  assert.equal(button("Open Home"), undefined);
+  assert.match(text(), /AlphaRunning/);
+  assert.match(text(), /BetaWaiting for you in its terminal: Trust this folder\?/);
+  assert.match(text(), /GammaIt could not start: the tool is not installed\. Install it\./);
+  assert.equal(host.querySelectorAll('[data-kind="error"]').length, 1);
+  named("Open the chat with the PM of Beta").click();
+  named("Fix the PM of Gamma").click();
+
+  for (const listener of listeners) listener();
+  await settle();
+  assert.equal(sent.length, 2, "asked again when the list of projects changed");
+  assert.match(text(), /Alpha/, "what is known stays meanwhile");
+  await answer({ overall_on: true, overall: { project_key: "o", name: "Overall PM", state: "limit" }, projects: [] });
+  assert.match(text(), /At its limit\. It goes on when the limit resets\./);
+  button("Open Home").click();
+  assert.deepEqual(went, ["chat b", "fix c", "home"]);
+  release();
+  assert.equal(listeners.size, 0, "nothing is asked once the section is closed");
+});
+
+test("the project on screen is put right below, and a limit names its time", async () => {
+  const { host, section, named, answer } = page(createPmOverview, { projectKey: "a", changes: () => () => {}, open: {} });
+  section.mount(host);
+  await answer({ overall_on: true, projects: [{ project_key: "a", name: "Alpha", state: "blocked", detail: "x", next_step: "y" }] });
+  assert.equal(named("Fix the PM of Alpha"), null);
+  assert.equal(host.querySelector('[data-pm-row="overall"] [data-pm-state]').textContent, "Starting");
+  assert.match(conditionText({ state: "limit", returns_at: new Date(Date.now() + 60_000).toISOString() }), /It goes on (today|tomorrow) \d\d:\d\d\.$/);
+  assert.equal(conditionText({ state: "stopped" }), "Not running");
+});
+
+const item = (id, text, more = {}) => ({ id, text, added_at: "2026-12-26T01:00:00Z", in_settings: true, ...more });
+const lists = (every = [], own = [], told = []) => ({ lists: [
+  { scope: "every_project", items: every }, { scope: "overall_pm", items: told }, { scope: "project", items: own }] });
+
+// settings-and-profiles FR-040.
+test("an instruction for every project is added, kept while refused, and withdrawn", async () => {
+  const { host, sent, section, text, named, button, answer } = page(createStandingInstructions);
+  section.mount(host);
+  assert.deepEqual(sent, [{ kind: "standing_instructions", request_id: 1, action: "status" }]);
+  await answer(lists([], [item("p", "Only here")]));
+  assert.match(text(), /None yet/);
+  assert.doesNotMatch(text(), /Only here/);
+  const field = named("New standing instruction"), add = async () => {
+    host.querySelector("form").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+    await settle();
+  };
+  assert.ok(button("Add").disabled);
+  typeInto(field, "Report in Japanese");
+  await settle();
+  await add();
+  assert.deepEqual(sent.at(-1), { kind: "standing_instructions", request_id: 2, action: "add", scope: "every_project", text: "Report in Japanese" });
+  await answer({ ...lists(), error: "Not saved: the disk is full" });
+  assert.match(text(), /the disk is full/);
+  assert.equal(shownIn(field), "Report in Japanese", "the words stay until they are saved");
+  await add();
+  await answer(lists([item("e", "Report in Japanese")], [], [item("t", "Ask before a release", { in_settings: false, issues: [7], added_at: "2026-12-25T01:00:00Z" })]));
+  assert.equal(shownIn(field), "");
+  assert.match(text(), /Report in JapaneseAdded Dec 26.*Ask before a releaseSaid to the overall PM on Dec 25/);
+  named("Withdraw: Report in Japanese").click();
+  assert.deepEqual(sent.at(-1), { kind: "standing_instructions", request_id: 4, action: "withdraw", scope: "every_project", id: "e" });
+  await answer(lists([], [], [item("t", "Ask before a release", { in_settings: false, issues: [7] })]));
+
+  named("Withdraw: Ask before a release").click();
+  await settle();
+  assert.equal(sent.length, 4, "asked first when a task may start because of it");
+  assert.match(named("Withdraw this instruction?").textContent, /#7 may start by itself because of it/);
+  [...named("Withdraw this instruction?").querySelectorAll("button")].at(-1).click();
+  assert.deepEqual(sent.at(-1), { kind: "standing_instructions", request_id: 5, action: "withdraw", scope: "overall_pm", id: "t" });
+});
+
+test("a project shows its own, names the others, and changes nothing it cannot read", async () => {
+  const { host, sent, section, text, named, button, answer } = page(createStandingInstructions);
+  let opened = 0;
+  section.mount(host, { project: true, openOther: () => { opened += 1; } });
+  await answer(lists([item("e", "Everywhere")], [item("p", "Only here", { in_settings: false })]));
+  assert.match(text(), /1 more for every project is in gwt settings/);
+  assert.match(text(), /Only hereSaid to the PM on Dec 26/);
+  assert.doesNotMatch(text(), /Everywhere/);
+  button("gwt settings").click();
+  assert.equal(opened, 1);
+  section.refresh();
+  await answer({ lists: [{ scope: "every_project", items: [] }, { scope: "project", items: [], unreadable: true }] });
+  assert.match(text(), /could not be read/);
+  assert.doesNotMatch(text(), /None yet/);
+  assert.ok(named("New standing instruction").disabled);
+  assert.equal(sent.length, 2);
+});

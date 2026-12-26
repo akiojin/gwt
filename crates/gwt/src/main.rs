@@ -2491,6 +2491,7 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::DeveloperMode { .. }
             | FrontendEvent::UpdateMachineSettings { .. }
             | FrontendEvent::GetNotificationSettings
+            | FrontendEvent::MarkNotices { .. }
             | FrontendEvent::UpdateNotificationSettings { .. }
             | FrontendEvent::GetAutostartStatus
             | FrontendEvent::UpdateAutostart { .. }
@@ -2569,6 +2570,8 @@ enum UserEvent {
     ),
     MobileInput(Arc<gwt::mobile_connection::MobileInputRequest>),
     MobileResync(gwt::mobile_transport::MobileResync),
+    /// The person answered this PC's own window for one waiting phone.
+    MobilePhoneAnswer(String, Result<bool, String>),
     MobilePanel(
         gwt::mobile_host::panel::PanelAction,
         tokio::sync::mpsc::Sender<Result<gwt::mobile_host::panel::PanelView, String>>,
@@ -5956,6 +5959,7 @@ mod tests {
             project_route: Default::default(),
             project_aggregates: Default::default(),
             sent_side_list: None,
+            notices: Default::default(),
             next_project_aggregate_revision: 0,
             notification_coordinator: Default::default(),
             recent_projects: Vec::new(),
@@ -11367,6 +11371,7 @@ fn bootstrap_app(
         blocking_tasks,
     )?));
     let app = pending.0.as_mut().expect("created app");
+    app.notices = gwt::notices::NoticeList::open(gwt_core::paths::gwt_home().join("notices.json"));
     if let Some(router) = log_router {
         app.set_project_log_router(router);
     }
@@ -11389,6 +11394,10 @@ fn main() -> std::io::Result<()> {
             }
         };
         std::process::exit(exit_code.clamp(0, 255));
+    }
+    // Issue #6476: the window that lets a phone in, started by the running gwt.
+    if argv.get(1).map(String::as_str) == Some(gwt::mobile_host::consent::WINDOW_ARG) {
+        std::process::exit(gwt::mobile_host::consent::run_window());
     }
 
     // Issue #8121: the app re-reads the Works on every update and writes some
@@ -11634,6 +11643,7 @@ fn main() -> std::io::Result<()> {
         },
     )));
     let clients = ClientHub::default();
+    let clients = clients.collecting_notice_signals();
     let attachment_uploads = AttachmentUploadStore::in_system_temp();
     drop(
         runtime
@@ -12462,6 +12472,9 @@ fn main() -> std::io::Result<()> {
             }
             Event::UserEvent(UserEvent::MobilePanel(action, reply)) => {
                 let _ = reply.try_send(app.mobile_panel(action, &server.mobile_sessions()));
+            }
+            Event::UserEvent(UserEvent::MobilePhoneAnswer(request_id, answer)) => {
+                app.mobile_phone_answer(&request_id, answer);
             }
             Event::UserEvent(UserEvent::MobileResync(request)) => {
                 let events = app.mobile_resync_events(&request);

@@ -1,0 +1,326 @@
+use super::*;
+
+const PROJECT: &str = "0123456789abcdef";
+const OTHER: &str = "fedcba9876543210";
+
+fn at(seconds: i64) -> UtcTimestamp {
+    UtcTimestamp::from_timestamp(1_798_000_000 + seconds, 0).unwrap()
+}
+
+fn issues(level: &str, message: &str, issue_number: Option<u64>) -> NoticeSignal {
+    NoticeSignal::Issues {
+        project_key: Some(PROJECT.into()),
+        level: level.into(),
+        transition: None,
+        message: message.into(),
+        issue_number,
+    }
+}
+
+fn window(window_id: &str, status: WindowProcessStatus, detail: Option<&str>) -> NoticeSignal {
+    NoticeSignal::Window {
+        project_key: PROJECT.into(),
+        window_id: window_id.into(),
+        status,
+        ended: Some(WindowEnd {
+            detail: detail.map(str::to_owned),
+            retryable: false,
+        }),
+    }
+}
+
+fn observe(list: &mut NoticeList, signal: NoticeSignal, seconds: i64) {
+    list.observe(signal, at(seconds), |id| {
+        (id != "shell").then_some(NoticeAgent {
+            name: "Fix the login",
+            issue_number: Some(42),
+        })
+    });
+}
+
+fn open() -> Vec<String> {
+    vec![PROJECT.into(), OTHER.into()]
+}
+
+#[test]
+fn a_cause_is_one_row_with_its_count_and_the_page_agrees_on_causes() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../web/__tests__/fixtures/issue-notice-causes.json"
+    ))
+    .unwrap();
+    let texts = |value: &serde_json::Value| -> Vec<String> {
+        serde_json::from_value(value.clone()).unwrap()
+    };
+    let groups = fixture["same_cause"].as_array().unwrap();
+    let mut list = NoticeList::default();
+    let mut seconds = 0;
+    for group in groups {
+        for text in texts(group) {
+            seconds += 1;
+            observe(&mut list, issues("error", &text, None), seconds);
+        }
+    }
+    let counts: Vec<_> = list.rows().iter().map(|row| row.count).collect();
+    assert_eq!(
+        counts,
+        [1, 1, 2, 2, 2],
+        "one row for each cause, newest first"
+    );
+    let stall = &list.rows()[2];
+    assert_eq!(stall.times, [at(5), at(6)]);
+    assert!(
+        stall.details.as_deref().unwrap().contains("700ms"),
+        "the latest text"
+    );
+
+    for text in texts(&fixture["continued"]) {
+        observe(&mut list, issues("error", &text, None), 20);
+    }
+    assert_eq!(
+        list.rows().len(),
+        groups.len(),
+        "a scan that went on is no notice"
+    );
+    for text in texts(&fixture["stopped"]) {
+        observe(&mut list, issues("error", &text, None), 21);
+    }
+    assert_eq!(list.rows().len(), groups.len() + 2);
+    for (text, message) in fixture["messages"].as_object().unwrap() {
+        assert_eq!(&failure_message(text), message);
+    }
+
+    observe(
+        &mut list,
+        issues("warn", "Issue #7 steering requested (1): slow", Some(7)),
+        30,
+    );
+    observe(
+        &mut list,
+        issues("warn", "Issue #7 steering requested (2): slow", Some(7)),
+        31,
+    );
+    observe(
+        &mut list,
+        issues("info", "Issue #7 steering requested (2): slow", Some(7)),
+        32,
+    );
+    assert_eq!(list.rows()[1].count, 2);
+    assert_eq!(
+        list.rows()[1].message,
+        "Issue #7 steering requested (2): slow"
+    );
+    assert_eq!(list.rows()[0].count, 1, "another level is another row");
+}
+
+#[test]
+fn a_waiting_agent_is_a_decision_until_it_goes_on() {
+    let mut list = NoticeList::default();
+    observe(
+        &mut list,
+        window("shell", WindowProcessStatus::Waiting, None),
+        1,
+    );
+    assert!(list.rows().is_empty(), "a shell asks for nothing");
+    for seconds in 1..4 {
+        observe(
+            &mut list,
+            window("a", WindowProcessStatus::Waiting, None),
+            seconds,
+        );
+    }
+    let row = &list.rows()[0];
+    assert_eq!((list.rows().len(), row.count, row.unread), (1, 1, true));
+    assert_eq!(row.category, NotificationCategory::Decision);
+    assert_eq!(row.message, "Fix the login is waiting for your input.");
+    assert_eq!(
+        (row.issue_number, row.window_id.as_deref()),
+        (Some(42), Some("a"))
+    );
+
+    observe(
+        &mut list,
+        window("a", WindowProcessStatus::Running, None),
+        5,
+    );
+    assert!(list.rows()[0].resolved && !list.rows()[0].unread);
+    observe(
+        &mut list,
+        window("a", WindowProcessStatus::Waiting, None),
+        6,
+    );
+    let row = &list.rows()[0];
+    assert_eq!((row.count, row.unread, row.resolved), (2, true, false));
+}
+
+#[test]
+fn a_failure_keeps_its_details_out_of_the_file_and_an_old_window_cannot_clear_it() {
+    let mut list = NoticeList::default();
+    observe(
+        &mut list,
+        NoticeSignal::Window {
+            project_key: PROJECT.into(),
+            window_id: "a".into(),
+            status: WindowProcessStatus::Error,
+            ended: None,
+        },
+        0,
+    );
+    assert!(list.rows().is_empty(), "a saved state alone is no failure");
+    let failed = |id| window(id, WindowProcessStatus::Error, Some("exit 1: token"));
+    observe(&mut list, failed("a"), 1);
+    observe(&mut list, failed("a"), 2);
+    let row = &list.rows()[0];
+    assert_eq!(
+        (list.rows().len(), row.count, row.level.as_str()),
+        (1, 1, "error")
+    );
+    assert_eq!(row.details.as_deref(), Some("exit 1: token"));
+    let kept = serde_json::to_string(&list.saved()).unwrap();
+    assert!(!kept.contains("token") && kept.contains("\"had_details\":true"));
+
+    observe(
+        &mut list,
+        window("a", WindowProcessStatus::Running, None),
+        3,
+    );
+    assert!(list.rows().is_empty(), "the agent runs again");
+    observe(&mut list, failed("b"), 4);
+    observe(
+        &mut list,
+        window("a", WindowProcessStatus::Stopped, None),
+        5,
+    );
+    assert_eq!(list.rows().len(), 1, "an earlier window of the issue ended");
+    list.forget_window("a");
+    assert_eq!(list.rows().len(), 1);
+    list.forget_window("b");
+    assert!(list.rows().is_empty(), "its window was closed");
+}
+
+#[test]
+fn a_standing_failure_is_one_row_that_is_read_when_it_ends() {
+    let mut list = NoticeList::default();
+    let standing = |last_error: Option<&str>, blackout: Option<&str>| NoticeSignal::Standing {
+        project_key: PROJECT.into(),
+        last_error: last_error.map(str::to_owned),
+        blackout: blackout.map(str::to_owned),
+    };
+    let failure = "scan failed at readback stage: offline for 3s";
+    observe(&mut list, issues("error", failure, None), 1);
+    for seconds in 2..5 {
+        observe(
+            &mut list,
+            standing(Some(failure), Some("no agent")),
+            seconds,
+        );
+    }
+    assert_eq!(list.rows().len(), 2, "the status tells of the same failure");
+    assert!(list.rows().iter().all(|row| row.count == 1 && row.unread));
+    observe(&mut list, standing(None, None), 6);
+    assert!(list.rows().iter().all(|row| row.resolved && !row.unread));
+
+    observe(
+        &mut list,
+        issues("error", "control publish refused", None),
+        7,
+    );
+    observe(&mut list, standing(None, None), 8);
+    assert!(list.rows()[0].unread, "another failure is not over with it");
+}
+
+#[test]
+fn every_page_gets_the_list_once_and_then_only_what_changed() {
+    let mut list = NoticeList::default();
+    observe(&mut list, issues("done", "Issue #1 finished", Some(1)), 1);
+    let mut other = issues("info", "Issue registered", Some(2));
+    let NoticeSignal::Issues { project_key, .. } = &mut other else {
+        unreachable!()
+    };
+    *project_key = Some(OTHER.into());
+    observe(&mut list, other, 2);
+
+    let whole = list.change(open()).unwrap();
+    assert_eq!((whole.full, whole.notices.len()), (true, 2));
+    assert_eq!(whole.notices[1].category, NotificationCategory::Report);
+    assert_eq!(list.change(open()), None);
+    assert_eq!(list.whole_for_new_page(open).notices, whole.notices);
+
+    let ids = [whole.notices[0].id.clone(), "gone".to_owned()];
+    list.apply(&ids, NoticeAction::Read);
+    let read = list.change(open()).unwrap();
+    assert_eq!(
+        (read.full, read.notices.len(), read.notices[0].unread),
+        (false, 1, false)
+    );
+    list.apply(&ids, NoticeAction::Read);
+    assert_eq!(list.change(open()), None, "it was read already");
+
+    let closed = list.change(vec![PROJECT.into()]).unwrap();
+    assert_eq!(
+        closed.removed,
+        [ids[0].clone()],
+        "a closed project's rows wait"
+    );
+    assert_eq!(list.change(open()).unwrap().notices.len(), 1);
+    list.apply(&ids, NoticeAction::Dismiss);
+    assert_eq!(list.change(open()).unwrap().removed, [ids[0].clone()]);
+}
+
+#[test]
+fn a_busy_project_never_pushes_out_the_rows_of_another() {
+    let mut list = NoticeList::default();
+    observe(
+        &mut list,
+        NoticeSignal::Issues {
+            project_key: None,
+            level: "info".into(),
+            transition: None,
+            message: "Update ready".into(),
+            issue_number: None,
+        },
+        0,
+    );
+    for number in 1..=MAX_ROWS as u64 + 5 {
+        observe(
+            &mut list,
+            issues("info", "queued", Some(number)),
+            number as i64,
+        );
+    }
+    assert_eq!(list.rows().len(), MAX_ROWS + 1);
+    assert_eq!(list.dropped, 5);
+    let last = list.rows().last().unwrap();
+    assert_eq!(
+        (last.project_key.as_ref(), last.message.as_str()),
+        (None, "Update ready")
+    );
+}
+
+#[test]
+fn the_rows_come_back_after_a_restart_and_the_same_wait_is_not_new() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("notices.json");
+    let mut list = NoticeList::default();
+    observe(
+        &mut list,
+        window("a", WindowProcessStatus::Waiting, None),
+        1,
+    );
+    let row = list.rows()[0].clone();
+    save(&path, &list.saved()).unwrap();
+
+    let mut list = NoticeList::open(path.clone());
+    assert_eq!(list.rows(), std::slice::from_ref(&row));
+    let id = [row.id];
+    list.apply(&id, NoticeAction::Read);
+    observe(
+        &mut list,
+        window("a", WindowProcessStatus::Waiting, None),
+        9,
+    );
+    assert_eq!((list.rows()[0].count, list.rows()[0].unread), (1, false));
+
+    std::fs::write(&path, "not a list").unwrap();
+    assert!(NoticeList::open(path.clone()).rows().is_empty());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "not a list");
+}
