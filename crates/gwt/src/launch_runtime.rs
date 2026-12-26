@@ -312,9 +312,18 @@ fn resolve_launch_worktree_request_locked(
         .find(|worktree| worktree.branch.as_deref() == Some(branch_name))
         .map(|worktree| worktree.path.clone());
     if worktrees_have_stale_branch_entry(&worktrees, branch_name) {
-        manager
-            .prune()
+        // A worktree on a drive that is not connected now looks the same, so
+        // only this branch's own entry goes.
+        for stale in worktrees.iter().filter(|worktree| {
+            worktree.branch.as_deref() == Some(branch_name) && !usable_worktree_entry(worktree)
+        }) {
+            if stale.path.exists() {
+                manager.prune()
+            } else {
+                manager.forget_missing(&stale.path)
+            }
             .map_err(|err| format!("failed to prune stale worktrees: {err}"))?;
+        }
         worktrees = manager.list().map_err(|err| err.to_string())?;
         usable_worktree = usable_worktree_path_for_branch(&worktrees, branch_name);
         if let Some(existing_worktree) = usable_worktree
@@ -755,9 +764,6 @@ pub fn execute_orphan_intake_worktree_prune(
                 );
             }
         }
-    }
-    if removed > 0 {
-        let _ = manager.prune();
     }
     removed
 }

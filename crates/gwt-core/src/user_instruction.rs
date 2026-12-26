@@ -590,7 +590,7 @@ mod tests {
         let repo = home.path().join("repo");
         let intent = OperationIntent {
             operation: "discussion.create".into(),
-            params: serde_json::json!({"title":"Board", "body":"Content", "category":"General", "sync_board":true}),
+            params: serde_json::json!({"title":"Board", "body":"Content", "category":"General"}),
         };
         let one = pm_authorization::record_approval(
             &repo,

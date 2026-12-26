@@ -58,6 +58,8 @@ pub(crate) struct TerminalWindowObservation {
     pub(crate) eligibility: TerminalCloseEligibility,
     /// The seat had no work for long enough (agent-seat-and-conversation FR-024).
     pub(crate) without_work: bool,
+    /// The operator stopped the Issue and it is still open. `None` when unknown.
+    pub(crate) issue_stopped: Option<bool>,
 }
 
 /// A window whose terminal eligibility was first observed at `since`.
@@ -191,6 +193,7 @@ fn observe_terminal_windows_with_monitor_loader(
         .into_iter()
         .map(|snapshot| {
             let mut without_work = false;
+            let mut issue_stopped = None;
             let session_path = sessions_dir.join(format!("{}.toml", snapshot.session_id));
             let eligibility = match gwt_agent::Session::load(&session_path) {
                 // Issue #7035: a review window shares its Issue with the bound
@@ -216,6 +219,10 @@ fn observe_terminal_windows_with_monitor_loader(
                         snapshot.window_status,
                         monitor,
                     );
+                    issue_stopped = facts
+                        .monitor
+                        .as_ref()
+                        .map(|monitor| monitor.monitor_stopped && !monitor.issue_closed);
                     let eligibility = classify_terminal_window(&facts);
                     if let Some(now) = idle_seats_at {
                         let kept =
@@ -275,6 +282,7 @@ fn observe_terminal_windows_with_monitor_loader(
                 lifecycle_generation: snapshot.lifecycle_generation,
                 eligibility,
                 without_work,
+                issue_stopped,
             }
         })
         .collect()
@@ -486,6 +494,28 @@ impl AppRuntime {
         self.queue_remote_runtime_command(id, command, super::RemoteRuntimeCommandKind::ReleaseSeat)
     }
 
+    /// A stop closes the windows that were there when it was made. A window that
+    /// was opened afterwards was opened by a person, and it stays.
+    fn eligibility_after_a_stop(
+        &mut self,
+        observation: &TerminalWindowObservation,
+    ) -> TerminalCloseEligibility {
+        let launch = (
+            observation.session_id.clone(),
+            observation.lifecycle_generation,
+        );
+        if observation.issue_stopped == Some(false) {
+            self.windows_seen_before_a_stop
+                .insert(observation.window_id.clone(), launch);
+        } else if observation.eligibility
+            == TerminalCloseEligibility::Eligible(TerminalCloseReason::MonitorStopped)
+            && self.windows_seen_before_a_stop.get(&observation.window_id) != Some(&launch)
+        {
+            return TerminalCloseEligibility::Ineligible("opened_after_the_stop");
+        }
+        observation.eligibility
+    }
+
     /// Apply one scan's observations: start a grace candidate for each
     /// eligible window, reset it on eligibility loss or identity change, and
     /// drop candidates for windows the scan no longer saw.
@@ -528,7 +558,7 @@ impl AppRuntime {
             if observation.without_work {
                 events.extend(self.release_idle_seat_events(&observation));
             }
-            match observation.eligibility {
+            match self.eligibility_after_a_stop(&observation) {
                 TerminalCloseEligibility::Eligible(reason) => {
                     let identity_matches = self
                         .terminal_close_candidates

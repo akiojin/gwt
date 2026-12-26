@@ -94,6 +94,30 @@ impl RealOwnerFixture {
         }
     }
 
+    /// What the owners of this project said, for a failure to tell its reason.
+    fn owner_log(&self) -> String {
+        let mut said = fs::read_to_string(self.home.join("daemon.stderr")).unwrap_or_default();
+        let mut dirs = vec![self.home.join(".gwt")];
+        while let Some(dir) = dirs.pop() {
+            for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.to_string_lossy().contains("log") {
+                    let text = fs::read_to_string(&path).unwrap_or_default();
+                    for line in text
+                        .lines()
+                        .filter(|line| line.contains("gwt.owner.recovery"))
+                    {
+                        said.push_str(line);
+                        said.push('\n');
+                    }
+                }
+            }
+        }
+        said
+    }
+
     /// Start the owner that follows one that is gone.
     fn restart(&mut self, startup_intent: Option<gwt_core::daemon::DaemonStartIntent>) {
         (self.child, self.endpoint, self.deadline) =
@@ -855,8 +879,7 @@ impl HostedAgent {
                 .await
                 .unwrap_or_else(|error| {
                     // Why the owner no longer has the seat is in its own log.
-                    let log = fs::read_to_string(fixture.home.join("daemon.stderr"));
-                    panic!("{error}: {log:?}")
+                    panic!("{error}: {}", fixture.owner_log())
                 });
             if snapshot["screen"].as_str().unwrap().contains(text) {
                 break;
@@ -1098,7 +1121,17 @@ fn a_hosted_agent_that_cannot_report_to_the_next_owner_is_ended() {
         fixture.child.0.kill().unwrap();
         fixture.child.0.wait().unwrap();
         let address = agent.pane_url.strip_prefix("ws://").unwrap();
-        let _taken = std::net::TcpListener::bind(address.split('/').next().unwrap()).unwrap();
+        // Any other process on this machine can be given the port of the ended
+        // owner for a moment.
+        let _taken = loop {
+            match std::net::TcpListener::bind(address.split('/').next().unwrap()) {
+                Ok(listener) => break listener,
+                Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
+                    fixture.wait("the port of the ended owner").await;
+                }
+                Err(error) => panic!("{error}"),
+            }
+        };
         fixture.restart(None);
         while gwt::process::is_process_alive(agent.child_pid) || fixture.seats() > 0 {
             fixture.wait("the end of an unreachable agent").await;

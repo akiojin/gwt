@@ -656,6 +656,30 @@ async fn an_ended_access_that_cannot_be_saved_stops_everything_until_it_is() {
     line.authenticate(&second).await;
 }
 
+/// The access that could not be saved was ended once more, and saved, before
+/// the person turned phone connections on again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn phone_connections_come_back_after_the_ended_access_was_saved_another_way() {
+    let stage = stage(unix_now).await;
+    stage.pc.panel(json!({"action": "enable"})).unwrap();
+    let (phone, mut line) = stage.paired().await;
+    let end = json!({"action": "revoke", "device_id": phone.device_id});
+    stage.pc.refuse_writes(true);
+    let view = stage.pc.panel(end.clone()).unwrap();
+    assert_eq!(view["stopped"]["unsaved"], "ended_access");
+    line.ended().await;
+
+    stage.pc.refuse_writes(false);
+    stage.pc.panel(end).unwrap();
+    stage.pc.turn_on().await;
+    let view = stage.pc.panel(json!({"action": "status"})).unwrap();
+    assert_eq!(
+        (&view["enabled"], &view["stopped"]),
+        (&json!(true), &Value::Null)
+    );
+    assert!(stage.dial(&phone).await.is_err());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_phone_that_cannot_be_saved_is_not_allowed() {
     let stage = stage(unix_now).await;

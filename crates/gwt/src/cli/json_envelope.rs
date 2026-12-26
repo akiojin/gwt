@@ -972,6 +972,16 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 branches: optional_string_vec(params, "branches")?,
             })
         }
+        "worktree.saved_work" | "worktree.saved-work" => {
+            reject_unknown_params(params, &["branch", "limit"], "worktree.saved_work")?;
+            CliCommand::Worktree(crate::cli::worktree_gc::WorktreeCommand::SavedWork {
+                branch: optional_string(params, "branch")?,
+                limit: optional_u64(params, "limit")?
+                    .map_or(crate::cli::worktree_gc::SAVED_WORK_LIMIT, |limit| {
+                        limit.min(200) as usize
+                    }),
+            })
+        }
         "worktree.gc_build_artifacts" | "worktree.gc-build-artifacts" => {
             reject_unknown_params(
                 params,
@@ -1558,7 +1568,6 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         | "actions.release_policy.rollback"
         | "actions.diagnostic.policy.add"
         | "actions.diagnostic.policy.rollback"
-        | "board.config.set"
         | "repository.required_checks.update"
         | "repository.settings.set"
         | "repository.branch_protection.update"
@@ -1591,6 +1600,8 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         | "pane.restart.candidates"
         | "pm.loop_interval.set"
         | "pm.theme.delete"
+        | "project.base_branch.read"
+        | "project.base_branch.set"
         | "project.clone"
         | "project.container_use.read"
         | "project.container_use.set"
@@ -1631,7 +1642,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 .transpose()?;
             if lookup(params, "auto_apply_updates").is_some() {
                 return Err(CliParseError::InvalidJson(
-                    "unknown parameter auto_apply_updates; use JSON operation update.settings.set (also available in Settings > System)"
+                    "unknown parameter auto_apply_updates; use JSON operation update.settings.set (also available in Settings > General)"
                         .to_string(),
                 ));
             }
@@ -1690,6 +1701,9 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 update_drain,
             })
         }
+        "scheduler.timing" => CliCommand::Issue(IssueCommand::MonitorTiming {
+            project_root: optional_path(params, "project_root")?,
+        }),
         "scheduler.profiles" => CliCommand::Issue(IssueCommand::MonitorProfiles {
             project_root: optional_path(params, "project_root")?,
         }),
@@ -3323,6 +3337,12 @@ fn board_post(params: &Map<String, Value>) -> Result<CliCommand, CliParseError> 
             .map(|act| {
                 serde_json::from_value(act.clone())
                     .map_err(|error| CliParseError::InvalidJson(format!("discussion: {error}")))
+            })
+            .transpose()?,
+        conclusion: lookup(params, "conclusion")
+            .map(|act| {
+                serde_json::from_value(act.clone())
+                    .map_err(|error| CliParseError::InvalidJson(format!("conclusion: {error}")))
             })
             .transpose()?,
         broadcast: optional_bool(params, "broadcast")?.unwrap_or(false),
@@ -5424,6 +5444,7 @@ mod tests {
                 conflict: None,
                 unresolved_review_threads: None,
                 coderabbit_review_complete: None,
+                held_as_draft: None,
                 number: 4139,
                 title: "a PR".to_string(),
                 url: "https://example.com/pr/4139".to_string(),
@@ -6548,6 +6569,25 @@ mod tests {
         }
     }
 
+    #[test]
+    fn worktree_saved_work_reads_one_branch_or_all() {
+        use crate::cli::worktree_gc::{WorktreeCommand, SAVED_WORK_LIMIT};
+        for (params, branch, limit) in [
+            (json!({}), None, SAVED_WORK_LIMIT),
+            (json!({"branch": "work/a", "limit": 5}), Some("work/a"), 5),
+            (json!({"limit": 100_000}), None, 200),
+        ] {
+            match ok("worktree.saved_work", params) {
+                CliCommand::Worktree(WorktreeCommand::SavedWork {
+                    branch: named,
+                    limit: shown,
+                }) => assert_eq!((named.as_deref(), shown), (branch, limit)),
+                other => panic!("unexpected command: {other:?}"),
+            }
+        }
+        err("worktree.saved_work", json!({"delete": true}));
+    }
+
     /// Issue #7324: an unqualified `worktree.remove_merged` is a dry run.
     #[test]
     fn worktree_remove_merged_defaults_to_a_dry_run() {
@@ -7364,7 +7404,7 @@ mod tests {
                         error.contains("unknown parameter auto_apply_updates"),
                         "{error}"
                     );
-                    assert!(error.contains("Settings > System"), "{error}");
+                    assert!(error.contains("Settings > General"), "{error}");
                 }
             }
         }
@@ -8212,6 +8252,10 @@ mod tests {
             CliCommand::Issue(IssueCommand::MonitorQuestions { project_root: None })
         );
         assert_eq!(
+            ok("scheduler.timing", json!({})),
+            CliCommand::Issue(IssueCommand::MonitorTiming { project_root: None })
+        );
+        assert_eq!(
             ok(
                 "scheduler.question.answer",
                 json!({"handoff_id": "handoff-1", "answer": "Yes"})
@@ -8828,6 +8872,37 @@ mod tests {
                 json!({"kind": "status", "body": "b", "discussion": {"type": "unknown"}})
             ),
             CliParseError::InvalidJson(message) if message.starts_with("discussion:")
+        ));
+    }
+
+    #[test]
+    fn board_post_carries_a_conclusion_and_the_check_of_one() {
+        use gwt_core::coordination::{BoardConclusionAct, ConclusionCheck};
+        let act = |conclusion: serde_json::Value| {
+            let command = ok(
+                "board.post",
+                json!({"kind": "status", "body": "b", "conclusion": conclusion}),
+            );
+            let CliCommand::Board(BoardCommand::Post(command)) = command else {
+                panic!("board.post must stay a normal post");
+            };
+            command.conclusion.expect("the conclusion is carried")
+        };
+        assert!(matches!(
+            act(json!({"type": "propose", "evidence": ["crates/a.rs:10"]})),
+            BoardConclusionAct::Propose { ref open_points, .. } if open_points.is_empty()
+        ));
+        assert!(matches!(
+            act(json!({"type": "check", "conclusion_id": "c1", "result": "cannot_check"})),
+            BoardConclusionAct::Check { ref conclusion_id, result: ConclusionCheck::CannotCheck, .. }
+                if conclusion_id == "c1"
+        ));
+        assert!(matches!(
+            err(
+                "board.post",
+                json!({"kind": "status", "body": "b", "conclusion": {"type": "unknown"}})
+            ),
+            CliParseError::InvalidJson(message) if message.starts_with("conclusion:")
         ));
     }
 

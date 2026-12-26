@@ -125,3 +125,43 @@ fn a_person_offers_work_from_the_screen_and_hears_why_not() {
     assert!(refused.team.is_some(), "the list stays on screen");
     assert_eq!(refused.record.len(), 1);
 }
+
+/// FR-036: one press stops every project, and none of them starts again by it.
+#[test]
+fn one_switch_stops_the_questions_of_every_project() {
+    let home = tempfile::tempdir().unwrap();
+    let _home = ScopedGwtHome::set(home.path());
+    let projects = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+    let [here, other] = projects.each_ref().map(|project| project.path());
+    let press = |stopped| {
+        let request = Request::StopAllQuestions { stopped };
+        ask(here, request, Err("GitHub must not be asked".into()))
+    };
+    questions::set_stopped(other, true).unwrap();
+
+    let all = press(true);
+    assert_eq!(all.error, None);
+    assert!(all.all_questions_stopped && !all.questions_stopped);
+    assert!(questions::is_stopped(here) && questions::is_stopped(other));
+    // A project that lets its own go on stays stopped by the one for all.
+    let one = Request::StopQuestions { stopped: false };
+    ask(other, one, Err(String::new()));
+    assert!(questions::is_stopped(other));
+    questions::set_stopped(other, true).unwrap();
+
+    let on = press(false);
+    assert!(!on.all_questions_stopped);
+    assert!(!questions::is_stopped(here));
+    assert!(questions::is_stopped(other), "its own stop stays");
+    press(false);
+    let acts: Vec<_> = record_acts(&ask(
+        here,
+        Request::StopQuestions { stopped: false },
+        Err(String::new()),
+    ));
+    assert_eq!(acts, [Act::AllQuestionsResumed, Act::AllQuestionsStopped]);
+}
+
+fn record_acts(reply: &Reply) -> Vec<Act> {
+    reply.record.iter().map(|entry| entry.act).collect()
+}

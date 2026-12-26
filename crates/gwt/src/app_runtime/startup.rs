@@ -1499,8 +1499,26 @@ pub(super) fn reap_defunct_active_generations(
     protected_unknown_session_ids: &HashSet<String>,
     failure_log: GenerationReaperFailureLog,
 ) -> StartupGenerationReaperSummary {
+    reap_inspected_generations(
+        sessions_dir,
+        || gwt::cli::execution_state::inspect_startup_active_generation_ledgers(worktrees),
+        protected_exact_sessions,
+        protected_unknown_session_ids,
+        failure_log,
+    )
+}
+
+/// [`reap_defunct_active_generations`] for a caller with its own way to look
+/// at the owners.
+pub(super) fn reap_inspected_generations(
+    sessions_dir: &Path,
+    inspect: impl FnOnce() -> gwt::cli::execution_state::StartupActiveGenerationScan,
+    protected_exact_sessions: &[gwt_agent::SessionExecutionIdentity],
+    protected_unknown_session_ids: &HashSet<String>,
+    failure_log: GenerationReaperFailureLog,
+) -> StartupGenerationReaperSummary {
     let started_at = std::time::Instant::now();
-    let scan = gwt::cli::execution_state::inspect_startup_active_generation_ledgers(worktrees);
+    let scan = inspect();
     let mut summary = StartupGenerationReaperSummary {
         failures: scan.failures.len(),
         ..StartupGenerationReaperSummary::default()

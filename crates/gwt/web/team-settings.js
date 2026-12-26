@@ -51,14 +51,14 @@ export function createSection({ send, replies, kind, island: name, actions: acti
 // The mark beside the project's name (team-work-on-github FR-035): that work of
 // this project is shared through GitHub, or null when nothing is. A claim alone
 // is part of starting a task and gets no mark.
-export function sharingMark({ repository, visibility, board_shared: board, share_progress: progress, questions_stopped: stopped }) {
+export function sharingMark({ repository, visibility, board_shared: board, share_progress: progress, questions_stopped: here, all_questions_stopped: everywhere }) {
   const shared = [board && "the Board and questions between PMs", progress && "how far running work is"].filter(Boolean);
   if (!repository || !shared.length) return null;
-  const paused = Boolean(board && stopped);
+  const paused = Boolean(board && (here || everywhere));
   return {
     label: paused ? "Questions stopped" : "Shared through GitHub", paused,
     title: [`${repository} shares ${shared.join(", and ")}.`, visibility === "PUBLIC" && "Everybody can read it.",
-      paused && "Questions between PMs are stopped.", "Open the Team settings"].filter(Boolean).join(" "),
+      paused && `Questions between PMs are stopped${everywhere ? " in every project" : ""}.`, "Open the Team settings"].filter(Boolean).join(" "),
   };
 }
 
@@ -71,6 +71,7 @@ export const createTeamSettings = ({ send, replies, inProject = () => true, open
     actions: ask => ({
       shareProgress: enabled => ask("share_progress", { enabled }),
       stopQuestions: stopped => ask("stop_questions", { stopped }),
+      stopAllQuestions: stopped => ask("stop_all_questions", { stopped }),
       handOver: (issue, to, branch) => ask("change", { issue, change: { kind: "hand_over", to, ...(branch ? { branch } : {}) } }),
       withdraw: issue => ask("change", { issue, change: { kind: "withdraw" } }),
       decline: issue => ask("change", { issue, change: { kind: "decline" } }),

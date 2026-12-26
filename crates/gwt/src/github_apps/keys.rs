@@ -6,7 +6,7 @@ pub const SERVICE: &str = "gwt.github-app";
 pub const MODEL_KEY_SERVICE: &str = "gwt.model-key";
 
 const UNAVAILABLE: &str =
-    "This computer has no credential store that gwt can use, so agents cannot have their own GitHub App here.";
+    "This computer has no credential store that gwt can use, so gwt's GitHub App cannot be used here.";
 
 pub trait SecretStore {
     fn put(&self, name: &str, secret: &str) -> Result<(), String>;
@@ -50,6 +50,12 @@ impl OsSecretStore {
     pub const MODEL_KEYS: Self = Self {
         service: MODEL_KEY_SERVICE,
         unavailable: "This computer has no credential store that gwt can use, so an API key cannot be saved here.",
+    };
+
+    /// The tokens of added Copilot accounts, by account.
+    pub const COPILOT_TOKENS: Self = Self {
+        service: crate::account_homes::COPILOT_KEYCHAIN_SERVICE,
+        unavailable: "This computer has no credential store that gwt can use, so a Copilot account cannot be added here.",
     };
 
     fn ready(&self, name: &str) -> Result<(), String> {

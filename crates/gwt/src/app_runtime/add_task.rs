@@ -79,5 +79,10 @@ fn add(
         gwt::issue_cache::issue_cache_root_for_repo_path(project_root)
             .unwrap_or_else(|| gwt::issue_cache::issue_cache_root_for_repo_slug(&owner, &repo)),
     );
-    gwt::task_registration::add_task(client.as_ref(), &cache, task).map_err(|refusal| refusal.0)
+    let added = gwt::task_registration::add_task(client.as_ref(), &cache, task)
+        .map_err(|refusal| refusal.0)?;
+    if added.created {
+        gwt::work_results::record_created(project_root, added.number);
+    }
+    Ok(added)
 }

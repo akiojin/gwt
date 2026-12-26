@@ -18,7 +18,7 @@ use gwt_agent::{
     AgentId, LaunchConfig,
 };
 use gwt_ai::{
-    list_company_models, look_at_endpoint, ApiFormat, EndpointAddress, EndpointLook,
+    list_company_models, listed_models, look_at_endpoint, ApiFormat, EndpointAddress, EndpointLook,
     EndpointProblem,
 };
 use serde::{Deserialize, Serialize};
@@ -434,6 +434,32 @@ pub fn key_of(keys: &dyn SecretStore, server: &ModelServer) -> Result<Option<Str
             "The saved API key is no longer in this computer's credential store. Enter it again."
                 .into(),
         )),
+    }
+}
+
+/// Why work can't start on the server now, or `None` when it can. A server
+/// that is stopped is told here, before a tool starts and fails in its own
+/// words. One that is slow or gives no clear answer is left to the tool,
+/// and so is another company, whose service is not the person's to start.
+pub(crate) fn not_answering(server: &ModelServer, key: Option<&str>) -> Option<String> {
+    if server.company.is_some() {
+        return None;
+    }
+    let address = EndpointAddress::parse(&server.address).ok()?;
+    let ModelServer { name, .. } = server;
+    match listed_models(&address, key) {
+        Ok(models) => {
+            let mut now = server.clone();
+            now.models = models;
+            now.not_ready().map(|reason| reason.to_string())
+        }
+        Err(EndpointProblem::Unreachable) => Some(format!(
+            "The local model {name} does not answer. Start its server, then start this work again."
+        )),
+        Err(problem @ (EndpointProblem::KeyNeeded | EndpointProblem::KeyRefused)) => Some(format!(
+            "{problem} Change the key of the local model {name} in gwt's settings."
+        )),
+        Err(_) => None,
     }
 }
 

@@ -134,7 +134,6 @@ pub const OPERATIONS: &[Operation] = &[
     op("agent.tool.auto_update.set", &[], Change, Machine, &["enabled"]),
     op("agent.tool.list", &[], Read, Machine, &[]),
     op("agent.tool.maintain", &[], Change, Machine, &["agent_id", "action"]),
-    op("board.config.set", &[], Change, Project, &[]),
     op("board.config.show", &["board.config-show"], Read, Project, &[]),
     op("board.post", &[], Change, Project, &["body", "kind"]),
     op("board.show", &[], Read, Project, &[]),
@@ -323,6 +322,8 @@ pub const OPERATIONS: &[Operation] = &[
     op("pr.reviews", &[], Read, Project, &["number"]),
     op("pr.update_branch", &["pr.update-branch"], Change, Project, &["number"]),
     op("pr.view", &[], Read, Project, &["number"]),
+    op("project.base_branch.read", &[], Read, Project, &[]),
+    op("project.base_branch.set", &[], Change, Project, &["branch"]),
     op("project.clone", &[], Change, Machine, &["url", "parent_path"]),
     op("project.container_use.read", &[], Read, Project, &[]),
     op("project.container_use.set", &[], Change, Project, &["environment_id"]),
@@ -384,6 +385,7 @@ pub const OPERATIONS: &[Operation] = &[
     op("scheduler.start_gate.read", &[], Read, Project, &[]),
     op("scheduler.status", &[], Read, Project, &[]),
     op("scheduler.stop", &[], Change, Project, &["number", "reason"]),
+    op("scheduler.timing", &[], Read, Project, &[]),
     op("scheduler.verification.declare", &[], Change, Project, &["number", "criteria"]),
     op("scheduler.wait", &[], Change, Project, &["reason", "resume_condition"]),
     op("scheduler.wait.invalidate", &["scheduler.wait-invalidate"], Change, Project, &["number", "reason"]),
@@ -443,6 +445,7 @@ pub const OPERATIONS: &[Operation] = &[
     op("workspace.work_repair", &[], Change, Project, &["work_id"]),
     op("worktree.gc_build_artifacts", &["worktree.gc-build-artifacts"], Delete, Project, &[]),
     op("worktree.remove_merged", &["worktree.remove-merged"], Delete, Project, &[]),
+    op("worktree.saved_work", &["worktree.saved-work"], Read, Project, &[]),
 ];
 
 /// Canonical spellings only — the names worth suggesting.
@@ -820,6 +823,7 @@ mod tests {
             "scheduler.queue.list",
             "scheduler.schedule.read",
             "scheduler.switch.read",
+            "scheduler.timing",
             "release.status",
             "verify.lease.status",
             "verify.status",
@@ -1116,9 +1120,58 @@ mod tests {
             );
         }
         assert!(
-            index.contains("  worktree    2 operation(s); see gwtd --help worktree\n"),
+            index.contains("  worktree    3 operation(s); see gwtd --help worktree\n"),
             "{index}"
         );
+    }
+
+    /// core/scheduler AC-002: the PM starts an implementation agent by handing
+    /// the Issue to the scheduler; no other operation starts one.
+    #[test]
+    fn only_the_scheduler_offers_the_pm_a_start_of_an_implementation_agent() {
+        const STARTS: &[&str] = &[
+            "launch", "spawn", "start", "restart", "resume", "continue", "dispatch",
+        ];
+        const SEATS: &[&str] = &["agent", "pane", "window", "session", "worker"];
+        const OPENS: &[&str] = &["add", "create", "new", "open", "run"];
+        let has = |name: &str, words: &[&str]| {
+            name.split(['.', '_', '-'])
+                .any(|segment| words.contains(&segment))
+        };
+        let starting: BTreeSet<_> = OPERATIONS
+            .iter()
+            .filter(|operation| operation.class == Class::Change)
+            .map(|operation| operation.name)
+            .filter(|name| has(name, STARTS) || (has(name, SEATS) && has(name, OPENS)))
+            .collect();
+        // An operation that lands here must not start a new agent by itself:
+        // it asks the scheduler, or the scheduler is what it belongs to.
+        assert_eq!(
+            starting,
+            BTreeSet::from([
+                "actions.dispatch",     // a GitHub workflow
+                "build.start",          // the caller's own work
+                "daemon.start",         // gwt's own process
+                "execution.continue",   // the caller's own work
+                "pane.restart",         // the same agent, once the user approved
+                "plan.start",           // the caller's own work
+                "pm.agent.add",         // registers a name
+                "pm.auto_start.set",    // the PM itself
+                "pm.resume",            // the PM itself
+                "pm.theme.restart",     // a theme's state
+                "register.start",       // the caller's own work
+                "scheduler.launch_now", // the scheduler
+            ]),
+        );
+        // Nor may the PM press the buttons that start one for the user.
+        for operation in crate::host_operations::TABLE {
+            assert!(
+                !operation.event.contains("Launch") && !operation.event.contains("StartWork"),
+                "{} starts an agent outside the scheduler",
+                operation.name
+            );
+        }
+        assert!(find("scheduler.queue.push").is_some());
     }
 
     /// Aliases resolve, so they belong in the drift check, but suggesting one

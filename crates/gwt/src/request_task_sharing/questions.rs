@@ -58,7 +58,7 @@ pub struct QuestionsView {
     pub schema_version: u32,
     /// Whether questions can leave this machine at all.
     pub sharing: bool,
-    /// The person stopped the questions of this project.
+    /// The person stopped the questions, of this project or of all.
     pub stopped: bool,
     /// `PUBLIC` when everybody can read them.
     pub visibility: Option<String>,
@@ -104,19 +104,40 @@ fn stop_file(root: &Path) -> PathBuf {
     project_store(root).join("project-state/team-questions-stopped")
 }
 
-/// Whether the person stopped the questions of this project. Nothing leaves
-/// this machine then, not even what already waited to be sent.
+/// One for every project of this machine, whatever each project says itself.
+fn stop_all_file() -> PathBuf {
+    gwt_core::paths::gwt_home().join("team-questions-stopped")
+}
+
+/// Whether the person stopped the questions, of this project or of all. Nothing
+/// leaves this machine then, not even what already waited to be sent.
 pub(crate) fn is_stopped(root: &Path) -> bool {
+    all_are_stopped() || project_is_stopped(root)
+}
+
+pub(crate) fn project_is_stopped(root: &Path) -> bool {
     // What cannot be told does not go out.
     stop_file(root).try_exists().unwrap_or(true)
+}
+
+pub(crate) fn all_are_stopped() -> bool {
+    stop_all_file().try_exists().unwrap_or(true)
 }
 
 /// Only the screen calls this: no command of an agent starts them again. The
 /// file is there or not, so it survives a restart and is never half-written.
 pub(crate) fn set_stopped(root: &Path, stopped: bool) -> io::Result<()> {
-    let path = stop_file(root);
+    write_stop(stop_file(root), stopped)
+}
+
+/// As [`set_stopped`], for every project. What a project says itself stays.
+pub(crate) fn set_all_stopped(stopped: bool) -> io::Result<()> {
+    write_stop(stop_all_file(), stopped)
+}
+
+fn write_stop(path: PathBuf, stopped: bool) -> io::Result<()> {
     if stopped {
-        std::fs::create_dir_all(path.parent().expect("the project state folder"))?;
+        std::fs::create_dir_all(path.parent().expect("the folder of the stop"))?;
         return gwt_core::atomic_file::write_atomic(&path, b"stopped by the person\n");
     }
     match std::fs::remove_file(path) {
@@ -244,7 +265,7 @@ pub(crate) fn act(
     }
     if is_stopped(root) {
         return Err(
-            "the person stopped the questions of this project; only they start them again, in Project settings under Team"
+            "the person stopped the questions between Project Managers; only they start them again, in Project settings under Team"
                 .into(),
         );
     }

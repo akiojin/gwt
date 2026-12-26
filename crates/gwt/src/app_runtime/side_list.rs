@@ -181,6 +181,56 @@ impl AppRuntime {
         }
     }
 
+    /// Read, or with `change` choose, the branch this project's work starts
+    /// from (workspace-initialization FR-070). Git answers beside the event loop.
+    pub(super) fn project_base_branch_events(
+        &self,
+        context: &ProjectContext,
+        client_id: ClientId,
+        change: Option<Option<String>>,
+    ) -> Vec<OutboundEvent> {
+        // A task that runs was told where to deliver, and is checked against it.
+        let running = change.is_some()
+            && self
+                .project_autonomy_view(context)
+                .is_none_or(|view| view.active_agents > 0);
+        let answer = |root: &Path, error: Option<String>| BackendEvent::ProjectBaseBranch {
+            branch: gwt_git::known_integration_base_branch(root),
+            automatic: gwt_git::automatic_base_branch(root),
+            branches: gwt_git::base_branch_choices(root),
+            error,
+        };
+        let (root, client) = (context.project_root.clone(), client_id.clone());
+        let proxy = self.proxy.for_project(context.clone());
+        let started = self.blocking_tasks.try_spawn(move || {
+            let error = match change {
+                Some(_) if running => {
+                    Some("Tasks are running. Change the branch after they finish.".to_string())
+                }
+                Some(branch) => gwt_git::choose_base_branch(&root, branch.as_deref())
+                    .err()
+                    .map(|error| error.to_string()),
+                None => None,
+            };
+            proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
+                client,
+                answer(&root, error),
+            )]));
+        });
+        match started {
+            Ok(()) => Vec::new(),
+            Err(error) => vec![OutboundEvent::reply(
+                client_id,
+                BackendEvent::ProjectBaseBranch {
+                    branch: None,
+                    automatic: None,
+                    branches: Vec::new(),
+                    error: Some(error.to_string()),
+                },
+            )],
+        }
+    }
+
     fn save_project_mark(
         &mut self,
         key: &str,
@@ -288,24 +338,29 @@ impl AppRuntime {
                 .as_ref()
                 .and_then(|inbox| inbox.as_deref())
                 .unwrap_or_default();
+            // This runs on the event loop, and a project keeps hundreds of
+            // windows and Issues: each is looked up, never searched for.
+            let mut status_of = self.tab_window_status_reader(&tab.id);
+            let mut issues = HashMap::with_capacity(inbox.len());
+            for item in inbox {
+                issues.entry(item.issue.number).or_insert(item);
+            }
+            let mut rows = HashMap::new();
             for window in &tab.workspace.persisted().windows {
                 if !crate::runtime_support::window_is_agent_pane(window) {
                     continue;
                 }
                 let id = combined_window_id(&tab.id, &window.id);
-                let status = self.window_status(&id).unwrap_or(window.status);
-                if window.is_pm {
+                let status = status_of(&id).unwrap_or(window.status);
+                if self.window_is_pm(&tab.project_root, &id, window) {
                     pm_error |= status == WindowProcessStatus::Error;
                     continue;
                 }
                 let state = state_of(status);
                 let started = window.runtime_started_at_ms;
                 let number = window.linked_issue_number;
-                if let Some(task) = number.and_then(|number| {
-                    list.tasks[first..]
-                        .iter_mut()
-                        .find(|task| task.issue_number == Some(number))
-                }) {
+                if let Some(row) = number.and_then(|number| rows.get(&number)) {
+                    let task: &mut SideTaskView = &mut list.tasks[*row];
                     if state < task.state {
                         task.state = state;
                         task.window_id = Some(id);
@@ -313,8 +368,10 @@ impl AppRuntime {
                     task.started_at_ms = task.started_at_ms.max(started);
                     continue;
                 }
-                let issue =
-                    number.and_then(|number| inbox.iter().find(|item| item.issue.number == number));
+                if let Some(number) = number {
+                    rows.insert(number, list.tasks.len());
+                }
+                let issue = number.and_then(|number| issues.get(&number));
                 list.tasks.push(SideTaskView {
                     id: match number {
                         Some(number) => format!("{key}:{number}"),
@@ -334,22 +391,17 @@ impl AppRuntime {
                     window_id: Some(id),
                 });
             }
-            let at_work = list.tasks.len();
             for item in inbox {
                 let Some(state) = held_state(item) else {
                     continue;
                 };
-                let number = Some(item.issue.number);
-                if list.tasks[first..at_work]
-                    .iter()
-                    .any(|task| task.issue_number == number)
-                {
+                if rows.contains_key(&item.issue.number) {
                     continue;
                 }
                 list.tasks.push(SideTaskView {
                     id: format!("{key}:{}", item.issue.number),
                     project_key: key.to_string(),
-                    issue_number: number,
+                    issue_number: Some(item.issue.number),
                     title: item.issue.title.clone(),
                     state,
                     started_at_ms: None,
@@ -372,6 +424,7 @@ impl AppRuntime {
                     .count(),
                 error: tasks.iter().any(|task| task.state == SideTaskState::Error),
                 pm_error,
+                pm: self.pm_row(tab).map(|(row, _)| row.state),
                 disconnected: state
                     .and_then(|state| state.project_owner_health.as_ref())
                     .is_some_and(|health| health.state == ProjectOwnerHealthState::Wedged),
@@ -408,8 +461,7 @@ impl AppRuntime {
         line.filter_map(|(entry, position)| {
             let item = inbox
                 .iter()
-                .filter(waits)
-                .find(|item| item.issue.number == entry.number)?;
+                .find(|item| item.issue.number == entry.number && waits(item))?;
             Some(SideNextView {
                 issue_number: entry.number,
                 title: item.issue.title.clone(),

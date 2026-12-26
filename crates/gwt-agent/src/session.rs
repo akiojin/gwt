@@ -11,6 +11,7 @@ use std::{
 
 use fs2::FileExt;
 use gwt_core::{
+    file_version::FileVersion,
     operation_deadline::{self, NamedFileLock},
     timestamp::UtcTimestamp,
 };
@@ -401,6 +402,14 @@ pub struct ModelSubstitution {
     pub used: Option<String>,
 }
 
+fn saved_docker_lifecycle_intent<'de, D>(deserializer: D) -> Result<DockerLifecycleIntent, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    DockerLifecycleIntent::deserialize(deserializer)
+        .map(DockerLifecycleIntent::without_one_time_action)
+}
+
 /// Represents a single agent session.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Session {
@@ -479,7 +488,9 @@ pub struct Session {
     pub execution_account: Option<ExecutionAccount>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub account_switches: Vec<AccountSwitch>,
-    #[serde(default)]
+    /// Never a one-time `Restart` / `Recreate`, also when an older record on
+    /// disk still names one.
+    #[serde(default, deserialize_with = "saved_docker_lifecycle_intent")]
     pub docker_lifecycle_intent: DockerLifecycleIntent,
     #[serde(default)]
     pub linked_issue_number: Option<u64>,
@@ -644,6 +655,11 @@ pub struct SessionRuntimeState {
     /// that no identified tool call remains in flight.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_tool_calls: Option<BTreeSet<String>>,
+    /// Whether the last finished turn left something of the agent's going: a
+    /// command in the background, or a time at which it goes on by itself.
+    /// `None` when its CLI does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_work_going: Option<bool>,
     /// When the most recent managed hook event finished successfully,
     /// protocol output included (Issue #3541). `hook.health` compares it with
     /// the newest hook failure to tell "recovered" from "unresolved".
@@ -657,6 +673,41 @@ pub struct SessionRuntimeState {
     pub current_hook_event: Option<CurrentHookEventObservation>,
     #[serde(default)]
     pub pending_discussion: Option<PendingDiscussionResume>,
+}
+
+/// Whether gwt session `current` carries on what `earlier` was doing: both ran
+/// one conversation, or one was restored from the other, directly or through
+/// sessions in between.
+pub fn session_continues(sessions_dir: &Path, current: &str, earlier: &str) -> bool {
+    /// More restores in a row than a conversation has, against a loop.
+    const LONGEST_CHAIN: usize = 64;
+    let load = |id: &str| {
+        validate_session_id_path_component(id).ok()?;
+        Session::load(&sessions_dir.join(format!("{id}.toml"))).ok()
+    };
+    let Some(mut session) = load(current) else {
+        return false;
+    };
+    if load(earlier).is_some_and(|earlier| {
+        earlier.agent_id == session.agent_id
+            && earlier.exact_resume_session_id().is_some()
+            && earlier.exact_resume_session_id() == session.exact_resume_session_id()
+    }) {
+        return true;
+    }
+    for _ in 0..LONGEST_CHAIN {
+        let Some(source) = session.restore_source_session_id.take() else {
+            return false;
+        };
+        if source == earlier {
+            return true;
+        }
+        let Some(next) = load(&source) else {
+            return false;
+        };
+        session = next;
+    }
+    false
 }
 
 impl Session {
@@ -771,7 +822,7 @@ impl Session {
         session.codex_fast_mode = config.codex_fast_mode;
         session.runtime_target = config.runtime_target;
         session.docker_service = config.docker_service.clone();
-        session.docker_lifecycle_intent = config.docker_lifecycle_intent;
+        session.docker_lifecycle_intent = config.docker_lifecycle_intent.without_one_time_action();
         session.linked_issue_number = config.linked_issue_number;
         session.review_dispatch = config
             .env_vars
@@ -1199,7 +1250,7 @@ impl Session {
     /// `load` must not silently rewrite `launch_args`. Callers that need
     /// legacy migration applied should use [`Session::load_and_migrate`].
     pub fn load(path: &Path) -> std::io::Result<Self> {
-        let stamp = SessionFileStamp::read(path);
+        let stamp = FileVersion::read(path);
         if let Some(session) = stamp
             .as_ref()
             .and_then(|stamp| loaded_sessions().get(path, stamp))
@@ -1207,7 +1258,7 @@ impl Session {
             return Ok(session);
         }
         let session = Self::parse_file(path)?;
-        if let Some(stamp) = stamp.filter(SessionFileStamp::is_settled) {
+        if let Some(stamp) = stamp.filter(FileVersion::is_settled) {
             loaded_sessions().insert(path, stamp, session.clone());
         }
         Ok(session)
@@ -2241,6 +2292,7 @@ impl SessionRuntimeState {
             child_started_at: None,
             source_event: None,
             active_tool_calls: None,
+            left_work_going: None,
             last_completed_hook_event_at: None,
             last_completed_hook_outcome: None,
             current_hook_event: None,
@@ -3421,49 +3473,11 @@ fn hook_event_status(event: &str) -> Option<AgentStatus> {
     }
 }
 
-/// Which version of a Session file was read. Session files are replaced by
-/// rename; on Unix the inode and the change time also tell apart a rewrite
-/// that keeps the length and the modification time.
-#[derive(Clone, PartialEq, Eq)]
-struct SessionFileStamp {
-    modified: std::time::SystemTime,
-    len: u64,
-    #[cfg(unix)]
-    version: (u64, u64, i64, i64),
-}
-
-impl SessionFileStamp {
-    fn read(path: &Path) -> Option<Self> {
-        #[cfg(unix)]
-        use std::os::unix::fs::MetadataExt;
-        let metadata = std::fs::metadata(path).ok()?;
-        Some(Self {
-            modified: metadata.modified().ok()?,
-            len: metadata.len(),
-            #[cfg(unix)]
-            version: (
-                metadata.dev(),
-                metadata.ino(),
-                metadata.ctime(),
-                metadata.ctime_nsec(),
-            ),
-        })
-    }
-
-    /// A file written a moment ago can be written again under the same stamp,
-    /// on a filesystem with coarse timestamps.
-    fn is_settled(&self) -> bool {
-        self.modified
-            .elapsed()
-            .is_ok_and(|age| age >= Duration::from_secs(2))
-    }
-}
-
 /// Sessions as last parsed. The periodic readers of the live seats load the
 /// same few files several times every few seconds (Issue #8121). Every load
 /// compares the file's stamp again, so a write by any process is read.
 #[derive(Default)]
-struct LoadedSessions(std::collections::HashMap<PathBuf, (SessionFileStamp, Session)>);
+struct LoadedSessions(std::collections::HashMap<PathBuf, (FileVersion, Session)>);
 
 const LOADED_SESSIONS: usize = 256;
 
@@ -3476,14 +3490,14 @@ fn loaded_sessions() -> std::sync::MutexGuard<'static, LoadedSessions> {
 }
 
 impl LoadedSessions {
-    fn get(&self, path: &Path, stamp: &SessionFileStamp) -> Option<Session> {
+    fn get(&self, path: &Path, stamp: &FileVersion) -> Option<Session> {
         self.0
             .get(path)
             .filter(|(known, _)| known == stamp)
             .map(|(_, session)| session.clone())
     }
 
-    fn insert(&mut self, path: &Path, stamp: SessionFileStamp, session: Session) {
+    fn insert(&mut self, path: &Path, stamp: FileVersion, session: Session) {
         if self.0.len() >= LOADED_SESSIONS && !self.0.contains_key(path) {
             self.0.clear();
         }
@@ -3525,8 +3539,14 @@ mod tests {
             let loaded = Session::load(&path).unwrap();
             (loaded, SESSION_FILE_PARSES.with(std::cell::Cell::get))
         };
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() + Duration::from_secs(60))
+            .unwrap();
         assert_eq!(load().1, 1);
-        assert_eq!(load().1, 1, "a file written a moment ago");
+        assert_eq!(load().1, 1, "a file whose time may be written again");
         age(60);
         assert_eq!(load().1, 1);
         let (kept, parses) = load();
@@ -5302,7 +5322,8 @@ display_name = "Claude Code"
         assert_eq!(loaded.docker_service, Some("web".into()));
         assert_eq!(
             loaded.docker_lifecycle_intent,
-            DockerLifecycleIntent::Restart
+            DockerLifecycleIntent::Connect,
+            "a one-time Restart in an older record is not repeated"
         );
         assert_eq!(loaded.launch_command, "codex");
         assert_eq!(
@@ -7278,7 +7299,7 @@ display_name = "Claude Code"
         assert_eq!(session.docker_service.as_deref(), Some("app"));
         assert_eq!(
             session.docker_lifecycle_intent,
-            DockerLifecycleIntent::Restart
+            DockerLifecycleIntent::Connect
         );
         assert_eq!(session.linked_issue_number, Some(1921));
         assert_eq!(session.session_mode, crate::SessionMode::Continue);

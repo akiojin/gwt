@@ -458,6 +458,11 @@ pub trait IssueClient: Send + Sync {
         ))
     }
 
+    /// The open sub-issues of `parent`, one page.
+    fn list_open_sub_issues(&self, _parent: IssueNumber) -> Result<Vec<IssueNumber>, ApiError> {
+        Err(ApiError::Unexpected("list sub-issues unsupported".into()))
+    }
+
     /// Put `issue` under `parent` as a sub-issue. An Issue has one parent, so
     /// moving it from another one needs `replace_parent`. Never automatically
     /// retried.

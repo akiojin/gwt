@@ -10,16 +10,16 @@ globalThis.document ??= document;
 
 const settled = () => new Promise(resolve => setImmediate(resolve));
 function entry(first = {}) {
-  const store = createUiStateStore({ shown: true, error: "", recent: [], choosing: false, setup: null, ...first });
+  const store = createUiStateStore({ shown: true, error: "", recent: [], setup: null, ...first });
   const container = document.createElement("div"), done = [];
   document.body.appendChild(container);
   const island = mountIsland("project-entry", container, { store,
-    onChooseFolder: () => done.push("choose"), onClone: () => done.push("clone"), onOpen: path => done.push(["open", path]) });
+    onAdd: () => done.push("add"), onOpen: path => done.push(["open", path]) });
   return { store, done, find: selector => container.querySelector(selector), all: selector => [...container.querySelectorAll(selector)],
     set: change => store.update(state => ({ ...state, ...change })), close() { island.unmount(); container.remove(); } };
 }
 
-test("without a project, the page offers the recent ones, a folder and a clone", async () => {
+test("without a project, the page offers the recent ones and the screen that opens one", async () => {
   const page = entry();
   assert.equal(page.find("#project-picker").classList.contains("visible"), true);
   assert.match(page.find("#recent-project-list").textContent, /No recent projects/);
@@ -30,29 +30,16 @@ test("without a project, the page offers the recent ones, a folder and a clone",
   assert.equal(row.querySelector(".recent-project-meta").textContent, row.title);
   row.click();
   page.find("#picker-open-project").click();
-  page.find("#picker-clone-project").click();
-  const path = page.find("#project-picker [data-open-project-path]");
-  path.value = " /work/other ";
-  path.dispatchEvent(new window.Event("input", { bubbles: true }));
-  await settled();
-  page.find("#project-picker [data-open-project-submit]").click();
-  assert.deepEqual(page.done, [["open", "/work/gwt"], "choose", "clone", ["open", "/work/other"]]);
+  assert.deepEqual(page.done, [["open", "/work/gwt"], "add"]);
+  assert.equal(page.all("button").length, 3, "folders and clones are chosen on that screen only");
   page.close();
 });
 
-test("an error is announced as text, and what was typed stays through an update", async () => {
-  const page = entry();
-  const alert = page.find("#project-picker-error"), path = page.find("[data-open-project-path]");
+test("an error is announced as text", () => {
+  const page = entry(), alert = page.find("#project-picker-error");
   assert.deepEqual([alert.getAttribute("role"), alert.hidden], ["alert", true]);
-  path.value = "/half/typed";
-  path.dispatchEvent(new window.Event("input", { bubbles: true }));
-  await settled();
-  page.set({ error: "<i>No such folder</i>", choosing: true });
+  page.set({ error: "<i>No such folder</i>" });
   assert.deepEqual([alert.hidden, alert.textContent, alert.childElementCount], [false, "<i>No such folder</i>", 0]);
-  assert.ok(page.find("[data-open-project-path]") === path);
-  assert.equal(path.value, "/half/typed");
-  const choose = page.find("#picker-open-project");
-  assert.deepEqual([choose.textContent, choose.getAttribute("aria-busy")], ["Choosing folder…", "true"]);
   page.close();
 });
 
@@ -65,7 +52,7 @@ test("a folder gwt cannot work in is named, with a way out", () => {
   page.set({ setup: { kind: "non_repo", root: "/work/plain" } });
   assert.equal(page.find("#project-onboarding-title").textContent, "Project setup required");
   page.find("#onboarding-open-project").click();
-  assert.deepEqual(page.done, ["choose"]);
+  assert.deepEqual(page.done, ["add"]);
   page.set({ setup: null });
   assert.equal(page.find("#project-onboarding").classList.contains("visible"), false);
   page.close();

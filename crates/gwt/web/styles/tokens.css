@@ -53,10 +53,14 @@
 }
 
 :root[data-theme="dark"] {
+  /* The page, what stands beside and below it, a card on it, and what floats
+     above it (mock v4 canvas / rail / surface / raised). */
   --color-canvas: #0d0e10;
+  --color-rail: #0d0e10;
   --color-surface: #141518;
+  --color-raised: #1b1c20;
   --color-surface-elevated: #1b1c20;
-  --color-overlay: rgba(4, 7, 12, 0.72);
+  --color-overlay: var(--color-scrim);
   --color-scrim: rgba(0, 0, 0, 0.55);
 
   --color-text: #ededef;
@@ -126,6 +130,7 @@
   --space-10: 40px;
   --space-12: 48px;
   --space-16: 64px;
+  --radius-xs: 4px;
   --radius-sm: 6px;
   --radius-md: 8px;
   --radius-lg: 10px;
@@ -140,10 +145,14 @@
 }
 
 :root[data-theme="light"] {
+  /* The mock's #fafafa and #f4f4f5, darkened until a white card is told apart
+     from the page (operator-design-system FR-054). */
   --color-canvas: #f3f3f4;
+  --color-rail: #ededef;
   --color-surface: #ffffff;
+  --color-raised: #ffffff;
   --color-surface-elevated: #ebebed;
-  --color-overlay: rgba(20, 22, 26, 0.62);
+  --color-overlay: var(--color-scrim);
   --color-scrim: rgba(20, 22, 26, 0.45);
 
   --color-text: #18181b;
@@ -153,7 +162,7 @@
 
   --color-display-fg: #18181b;
 
-  --color-status-strip-bg: #ffffff;
+  --color-status-strip-bg: #ededef;
   --color-status-strip-fg: #18181b;
   --color-status-strip-divider: #dadade;
 
@@ -213,6 +222,7 @@
   --space-10: 40px;
   --space-12: 48px;
   --space-16: 64px;
+  --radius-xs: 4px;
   --radius-sm: 6px;
   --radius-md: 8px;
   --radius-lg: 10px;
@@ -241,7 +251,9 @@
   :root[data-theme="dark"],
   :root[data-theme="light"] {
     --color-canvas: Canvas;
+    --color-rail: Canvas;
     --color-surface: Canvas;
+    --color-raised: Canvas;
     --color-surface-elevated: Canvas;
     --color-overlay: Canvas;
     --color-scrim: Canvas;

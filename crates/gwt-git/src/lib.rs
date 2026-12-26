@@ -21,6 +21,7 @@ pub mod refs;
 pub mod release_status;
 pub mod repository;
 pub mod repository_writers;
+pub mod saved_work;
 pub mod worktree;
 mod worktree_inventory;
 
@@ -32,8 +33,9 @@ pub use branch::{
 pub use commit::CommitEntry;
 pub use diff::{FileEntry, FileStatus};
 pub use integration_base::{
+    automatic_base_branch, base_branch_choices, choose_base_branch, chosen_base_branch,
     integration_base_branch, integration_base_from_refs, integration_base_ref,
-    known_integration_base_branch, INTEGRATION_BASE_REFS,
+    known_integration_base_branch, offered_as_base, INTEGRATION_BASE_REFS,
 };
 pub use issue::{Issue, IssueCache};
 pub use merge_conflict::{

@@ -146,6 +146,16 @@ impl SchedulerUrgentQueue {
 }
 
 impl SchedulerPrefs {
+    /// The Issues the PM is told about as urgent. Their label is read on.
+    pub(crate) fn urgent_issues_to_watch(&self) -> Vec<u64> {
+        let queue = self
+            .terminal_queues
+            .get(&crate::process::current_hostname())
+            .cloned()
+            .unwrap_or_default();
+        self.urgent_projection(&queue).urgent_waiting_for_pm
+    }
+
     /// The queue as saved, with what the PM needs to know about urgent work.
     pub(crate) fn urgent_projection(
         &self,

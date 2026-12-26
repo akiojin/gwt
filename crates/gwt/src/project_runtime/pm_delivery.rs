@@ -1335,8 +1335,11 @@ pub fn open_escalation_prompt_section(project_root: &Path) -> String {
         pm_registry::PM_ESCALATION_PROMPT_PREFIX, count = open.len(), lines = lines.join(" || "))
 }
 
-pub fn has_open_board_escalations(project_root: &Path) -> bool {
-    !current_open_escalations(project_root).is_empty()
+pub fn open_board_escalation_ids(project_root: &Path) -> Vec<String> {
+    current_open_escalations(project_root)
+        .into_iter()
+        .map(|escalation| escalation.entry_id)
+        .collect()
 }
 
 pub fn pm_status_from_launch_prefs(

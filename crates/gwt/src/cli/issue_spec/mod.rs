@@ -933,20 +933,21 @@ fn write_structured_spec_section<E: CliEnv>(
         cache,
     );
     let structured = parse_structured_spec_json(raw_json)?;
-    let existing = ops.read_section(IssueNumber(number), &SectionName(section.clone()))?;
-    let title = extract_document_title(&existing).unwrap_or_else(|| {
-        ops.cache()
-            .load_entry(IssueNumber(number))
-            .map(|entry| normalize_spec_heading_from_title(&entry.snapshot.title))
-            .unwrap_or_else(|| "Specification".to_string())
-    });
-    let content = if replace {
-        render_structured_spec(&title, &structured)
-    } else {
-        merge_structured_spec(&existing, &structured)
-    };
-    let receipt =
-        ops.write_section(IssueNumber(number), &SectionName(section.clone()), &content)?;
+    let receipt = ops.rewrite_section(
+        IssueNumber(number),
+        &SectionName(section.clone()),
+        |existing, issue_title| {
+            let existing =
+                existing.ok_or_else(|| SpecOpsError::SectionNotFound(section.clone()))?;
+            Ok(if replace {
+                let title = extract_document_title(existing)
+                    .unwrap_or_else(|| normalize_spec_heading_from_title(issue_title));
+                render_structured_spec(&title, &structured)
+            } else {
+                merge_structured_spec(existing, &structured)
+            })
+        },
+    )?;
     super::intake_outcome::auto_record_issue_operation(
         env.repo_path(),
         "issue.spec.edit",

@@ -487,13 +487,16 @@ pub fn load_planning_receipts(
 /// The complete lines of the history. A line without its newline was cut off
 /// by a crash; the planning file still holds that receipt.
 fn read_history(path: &Path) -> io::Result<String> {
-    let mut history = match fs::read_to_string(planning_receipts_path(path)) {
+    let mut history = match fs::read(planning_receipts_path(path)) {
         Ok(history) => history,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(String::new()),
         Err(error) => return Err(error),
     };
-    history.truncate(history.rfind('\n').map_or(0, |end| end + 1));
-    Ok(history)
+    // The cut can go through a character, so it is taken off before the text is
+    // read.
+    let end = history.iter().rposition(|byte| *byte == b'\n');
+    history.truncate(end.map_or(0, |end| end + 1));
+    String::from_utf8(history).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
 /// Move the receipts that no longer fit into the history. The history is

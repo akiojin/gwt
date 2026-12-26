@@ -63,6 +63,37 @@ fn legacy_artifact_plan_reads_and_edits_through_canonical_sections() {
         .all(|comment| after.comments.contains(comment)));
 }
 
+/// A change made from the section keeps what another writer put there between
+/// the first read and the write.
+#[test]
+fn a_rewrite_starts_from_what_the_section_holds_under_the_lock() {
+    let tmp = TempDir::new().unwrap();
+    let cache = Cache::new(tmp.path().to_path_buf());
+    let client = FakeIssueClient::new();
+    seed_spec(&client, &cache, 1, "original", "tasks");
+    let ops = SpecOps::new(client, cache);
+    let number = IssueNumber(1);
+    assert_eq!(ops.read_section(number, &n("spec")).unwrap(), "original");
+    ops.write_section(number, &n("spec"), "original\nanother writer")
+        .unwrap();
+    ops.rewrite_section(number, &n("spec"), |current, _| {
+        Ok(format!("{}\nmine", current.unwrap()))
+    })
+    .unwrap();
+    assert_eq!(
+        ops.read_section(number, &n("spec")).unwrap(),
+        "original\nanother writer\nmine"
+    );
+    let refused = ops.rewrite_section(number, &n("spec"), |_, _| {
+        Err(SpecOpsError::Validation("no".into()))
+    });
+    assert!(refused.is_err());
+    assert_eq!(
+        ops.read_section(number, &n("spec")).unwrap(),
+        "original\nanother writer\nmine"
+    );
+}
+
 #[test]
 fn section_markers_are_rejected_before_any_write() {
     let tmp = TempDir::new().unwrap();

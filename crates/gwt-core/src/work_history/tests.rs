@@ -417,6 +417,28 @@ fn a_lost_ledger_or_corpus_drops_no_history() {
     assert_eq!(store.items().len(), 2);
 }
 
+/// A corpus that cannot be read for a moment is not replaced by an empty one.
+#[test]
+fn a_corpus_that_cannot_be_read_now_is_kept() {
+    let mut store = Store::new();
+    let kept = event("b1", WorkEventKind::Start, "work-b", 1);
+    store.origin("main", &[&kept]);
+    store.pass();
+    let dir = store.works.with_file_name(DIR);
+    let corpus = dir.join(CORPUS_FILE);
+    let aside = dir.join("aside");
+    fs::remove_file(dir.join(LEDGER_FILE)).unwrap();
+    fs::rename(&corpus, &aside).unwrap();
+    // Reading a directory fails, and not because nothing is there.
+    fs::create_dir(&corpus).unwrap();
+    assert!(WorkHistory::open(&store.works).is_err());
+    fs::remove_dir(&corpus).unwrap();
+    fs::rename(&aside, &corpus).unwrap();
+    store.pass();
+    assert_eq!(store.items().len(), 1);
+    assert_eq!(fs::read_to_string(&corpus).unwrap().lines().count(), 1);
+}
+
 /// AC-009: a line nobody can read hides neither its neighbours nor itself
 /// from a later version.
 #[test]

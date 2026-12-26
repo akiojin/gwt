@@ -244,6 +244,9 @@ fn source_stamp(common: &Path, gitdirs: &mut GitdirTargets) -> io::Result<Stamp>
 }
 
 fn watch(common: &Path, inventory: &Inventory, state: &mut State) {
+    // Issue #8428: macOS names the real path in its notifications, so a path
+    // through a symbolic link would never match them.
+    let common = &dunce::canonicalize(common).unwrap_or_else(|_| common.to_path_buf());
     let worktrees = common.join("worktrees");
     if state.watcher.is_none() {
         let root = common.to_path_buf();
@@ -348,10 +351,25 @@ mod tests {
     #[test]
     fn native_notifications_invalidate_the_inventory() {
         let common = tempfile::tempdir().unwrap();
+        notifications_reach(common.path());
+    }
+
+    /// Issue #8428: macOS keeps temporary folders behind a symbolic link.
+    #[cfg(unix)]
+    #[test]
+    fn native_notifications_reach_a_repository_behind_a_symbolic_link() {
+        let folder = tempfile::tempdir().unwrap();
+        fs::create_dir(folder.path().join("real")).unwrap();
+        let link = folder.path().join("link");
+        std::os::unix::fs::symlink(folder.path().join("real"), &link).unwrap();
+        notifications_reach(&link);
+    }
+
+    fn notifications_reach(common: &Path) {
         let inventory = Inventory::default();
         let mut state = State::default();
-        watch(common.path(), &inventory, &mut state);
-        fs::write(common.path().join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        watch(common, &inventory, &mut state);
+        fs::write(common.join("HEAD"), "ref: refs/heads/main\n").unwrap();
         // test-hygiene: allow-wall-clock-deadline AC-1 requires observing the real OS notification; this only bounds a stuck integration probe.
         let deadline = std::time::Instant::now() + gwt_core::deadline_budget::HANG_GUARD;
         while !inventory.dirty.load(Ordering::Acquire) {
@@ -362,10 +380,10 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(100));
         }
-        let worktrees = common.path().join("worktrees");
+        let worktrees = common.join("worktrees");
         fs::create_dir(&worktrees).unwrap();
         fs::create_dir(worktrees.join("linked")).unwrap();
-        watch(common.path(), &inventory, &mut state);
+        watch(common, &inventory, &mut state);
         assert!(state.watching_worktrees);
         inventory.dirty.store(false, Ordering::Release);
         fs::write(worktrees.join("linked/locked"), "").unwrap();

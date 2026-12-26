@@ -238,6 +238,20 @@ fn is_owner_output_event(event: &UserEvent) -> bool {
     }
 }
 
+/// Whether `event` only carries what a process wrote: terminal output or a
+/// line of gwt's own log. Neither starts, stops or renames anything.
+pub(crate) fn only_writes_to_a_terminal(event: &UserEvent) -> bool {
+    match event {
+        UserEvent::DrainAppEvents
+        | UserEvent::LogEntry { .. }
+        | UserEvent::DaemonRuntimeOutput { .. } => true,
+        #[cfg(test)]
+        UserEvent::RuntimeOutput { .. } => true,
+        UserEvent::ProjectCompletion { event, .. } => only_writes_to_a_terminal(event),
+        event => is_owner_output_event(event),
+    }
+}
+
 /// Whether two owner Output events belong to the same pane output stream.
 fn same_owner_output_stream(left: &UserEvent, right: &UserEvent) -> bool {
     use gwt::project_runtime::events::OwnerEvent;
@@ -1256,7 +1270,7 @@ mod developer_mode;
 mod first_run_setup;
 mod github_apps;
 mod team;
-use first_run_setup::SetupSave;
+use first_run_setup::{PutUnderGit, SetupSave};
 mod gui_slice;
 mod home_conversation;
 mod launch_errors;
@@ -1270,6 +1284,8 @@ pub(crate) mod pm;
 mod pm_chat;
 mod profile;
 pub(crate) mod project_execution_policy;
+mod start_by_hand;
+mod start_note;
 
 /// Work can start only with a launch list. A project that never saved one gets
 /// this computer's accounts, without asking anything.
@@ -1304,6 +1320,7 @@ mod session_history;
 mod side_list;
 mod task_notes;
 mod task_stop;
+mod task_tokens;
 pub(crate) use task_stop::TaskStopCompletion;
 pub(crate) mod terminal_convergence;
 mod title_sync;
@@ -2072,6 +2089,12 @@ pub(crate) struct ProjectRuntimeState {
     /// entry is consumed by native launch completion to project the owner's
     /// durable PM registration into the GUI's read-only cache.
     pub(crate) pending_pm_launches: HashMap<String, PathBuf>,
+    /// Windows of Project Managers that could not start. They show the reason
+    /// until the next start takes their place, and never pass for a task.
+    pub(crate) failed_pm_windows: HashSet<String>,
+    /// The Session registered as the Project Manager when the project was
+    /// opened. Its saved window is known by it before the PM starts again.
+    pub(crate) saved_pm_session: Option<String>,
     /// Restarts after a PM that could not be resumed. The registration, and
     /// the crash count with it, is released on that path (#8121).
     pub(crate) pm_fallback_restarts: pm::PmFallbackRestarts,
@@ -2124,6 +2147,9 @@ pub(crate) struct ProjectRuntimeState {
     pub(crate) launch_wizard: Option<LaunchWizardSession>,
 }
 
+const NO_ACCOUNT_FOR_TASKS: &str =
+    "No account on this computer can work on tasks yet. Add one in Tools and accounts, then turn this on.";
+
 pub(crate) fn initial_project_states(
     incarnations: &HashMap<String, ProjectIncarnation>,
 ) -> HashMap<gwt_core::repo_hash::ProjectKey, ProjectRuntimeState> {
@@ -2136,6 +2162,7 @@ pub(crate) fn initial_project_states(
                 generation: identity.generation,
                 project_root: identity.project_root.clone(),
             };
+            let saved_pm_session = pm::registered_session(&context.project_root);
             (
                 context.project_key.clone(),
                 ProjectRuntimeState {
@@ -2152,6 +2179,8 @@ pub(crate) fn initial_project_states(
                     close_project_nonces: HashMap::new(),
                     project_views: Default::default(),
                     pending_pm_launches: Default::default(),
+                    failed_pm_windows: Default::default(),
+                    saved_pm_session,
                     pm_fallback_restarts: Default::default(),
                     startup_pm_wait_until: None,
                     seat_wait: Default::default(),
@@ -2432,6 +2461,8 @@ pub struct AppRuntime {
     pub(crate) sent_side_list: Option<side_list::SideList>,
     /// The notices of every project (notification-toast-center FR-033).
     pub(crate) notices: gwt::notices::NoticeList,
+    /// Projects that were asked whether their older Board copy ended.
+    pub(crate) board_copies_looked_at: HashSet<String>,
     pub(crate) next_project_aggregate_revision: u64,
     pub(crate) notification_coordinator: gwt::project_notifications::NotificationCoordinator,
     pub(crate) tabs: Vec<ProjectTabRuntime>,
@@ -2532,6 +2563,9 @@ pub struct AppRuntime {
     /// pending window instead of spawning a duplicate. Entries clear on
     /// launch completion/failure or after a TTL.
     pub(crate) inflight_launches: HashMap<String, (String, std::time::Instant)>,
+    /// The start screen that waits for each permission check, by the marker
+    /// of that check in `inflight_launches`.
+    pub(crate) permission_check_wizards: HashMap<String, String>,
     /// How far each queued launch has come, kept until its agent runs.
     pub(crate) window_launches: HashMap<String, gwt::launch_stage::WindowLaunchView>,
     /// Agents gwt did not bring back, by Session, until they are started again.
@@ -2630,6 +2664,9 @@ pub struct AppRuntime {
     pub(crate) scheduler_review_dispatch_windows: HashSet<String>,
     pub(crate) terminal_close_candidates:
         HashMap<String, terminal_convergence::TerminalCloseCandidate>,
+    /// The launch (Session and lifecycle generation) each window had while its
+    /// Issue was not stopped.
+    pub(crate) windows_seen_before_a_stop: HashMap<String, (String, Option<u64>)>,
     /// One background terminal-convergence scan at a time.
     pub(crate) terminal_convergence_scan_in_flight: bool,
     /// When a scan last looked for seats without work.
@@ -2640,6 +2677,10 @@ pub struct AppRuntime {
     pub(crate) update_drain_host_blockers: Option<Vec<gwt::update_drain::UpdateBlocker>>,
     /// The GitHub limit the pages were last told about.
     pub(crate) github_limit: std::cell::RefCell<Option<gwt_core::github_budget::GithubRefusal>>,
+    /// What the pages were last told of the person's GitHub sign-in.
+    pub(crate) github_sign_in: std::cell::RefCell<Option<gwt_core::github_sign_in::SignInProblem>>,
+    /// The GitHub App that gets no token now, as the pages know it.
+    pub(crate) github_app_stop: std::cell::RefCell<gwt::github_apps::StopWatch>,
     /// Grace applied to terminal close candidates; refreshed from Agent
     /// settings by every observer scan.
     pub(crate) terminal_close_grace: std::time::Duration,
@@ -2853,6 +2894,7 @@ impl ProjectTabRuntime {
         workspace: gwt::PersistedWindowRegistry,
     ) -> Self {
         let migration_pending = tab.kind == gwt::ProjectKind::Git
+            && !gwt::overall_pm::is_home(&tab.project_root)
             && (tab.migration_pending && tab.project_root.join(".git").is_dir()
                 || !matches!(
                     gwt_core::migration::journal::leftover(&tab.project_root),
@@ -4410,7 +4452,7 @@ impl PreparedScheduledSchedulerScan {
             let root = &self.project_root;
             let gone = &self.gone_question_issues;
             self.pm_tick = gwt::pm_quiet::Tick::read(root, monitor, inbox, gone, &self.now, || {
-                pm::pm_has_standing_durable_work(root)
+                pm::pm_standing_durable_work(root)
             });
         }
         self
@@ -4905,23 +4947,26 @@ fn reap_scan_defunct_active_generations(
             hook();
         }
     }
-    let worktrees = match gwt::worktree_inventory::enumerate_worktrees(project_root, None) {
-        Ok(entries) => entries
-            .into_iter()
-            .map(|entry| entry.path)
-            .collect::<Vec<_>>(),
+    let list = || match gwt::worktree_inventory::worktree_paths(project_root) {
+        Ok(paths) => Some(paths),
         Err(error) => {
             tracing::warn!(
                 project_root = %project_root.display(),
                 %error,
                 "scan generation reaper worktree inventory failed; falling back to the project root"
             );
-            vec![project_root.to_path_buf()]
+            None
         }
     };
-    let summary = startup::reap_defunct_active_generations(
+    let summary = startup::reap_inspected_generations(
         &gwt_core::paths::gwt_sessions_dir(),
-        &worktrees,
+        || {
+            gwt::cli::execution_state::inspect_project_active_generation_ledgers(
+                project_root,
+                Instant::now(),
+                list,
+            )
+        },
         &[],
         restoring_session_ids,
         startup::GenerationReaperFailureLog::Debug,
@@ -5321,6 +5366,7 @@ impl AppRuntime {
             state.context.tab_id != tab_id || Some(&state.context) == context.as_ref()
         });
         if let Some(context) = context {
+            let saved_pm_session = pm::registered_session(&context.project_root);
             self.project_states
                 .entry(context.project_key.clone())
                 .or_insert_with(|| ProjectRuntimeState {
@@ -5337,6 +5383,8 @@ impl AppRuntime {
                     close_project_nonces: HashMap::new(),
                     project_views: Default::default(),
                     pending_pm_launches: Default::default(),
+                    failed_pm_windows: Default::default(),
+                    saved_pm_session,
                     pm_fallback_restarts: Default::default(),
                     startup_pm_wait_until: None,
                     seat_wait: Default::default(),
@@ -5691,6 +5739,7 @@ impl AppRuntime {
             project_aggregates: HashMap::new(),
             sent_side_list: None,
             notices: Default::default(),
+            board_copies_looked_at: Default::default(),
             next_project_aggregate_revision: 0,
             notification_coordinator: Default::default(),
             project_tab_incarnations,
@@ -5721,6 +5770,7 @@ impl AppRuntime {
             launch_wizard_cache,
             pending_workspace_resume_contexts: HashMap::new(),
             inflight_launches: HashMap::new(),
+            permission_check_wizards: HashMap::new(),
             window_launches: HashMap::new(),
             not_resumed: HashMap::new(),
             initial_launch_workers: HashMap::new(),
@@ -5773,6 +5823,7 @@ impl AppRuntime {
             decision_answer_sequence: 0,
             scheduler_review_dispatch_windows: HashSet::new(),
             terminal_close_candidates: HashMap::new(),
+            windows_seen_before_a_stop: HashMap::new(),
             terminal_convergence_scan_in_flight: false,
             idle_seats_checked_at: None,
             update_drain_scan_in_flight: false,
@@ -5780,6 +5831,8 @@ impl AppRuntime {
             project_marks: Default::default(),
             update_drain_host_blockers: None,
             github_limit: Default::default(),
+            github_sign_in: Default::default(),
+            github_app_stop: Default::default(),
             terminal_close_grace: std::time::Duration::from_secs(
                 gwt_config::agent_config::DEFAULT_TERMINAL_CLOSE_GRACE_SECS,
             ),
@@ -10338,6 +10391,19 @@ impl AppRuntime {
         self.github_limit.replace(refusal.clone()) != refusal
     }
 
+    /// Tell the pages when the person's GitHub sign-in ended or works again, or
+    /// when gwt's App stopped writing or writes again. It reads two small
+    /// records that gwt's own calls leave; GitHub is not asked.
+    fn github_sign_in_events(&self) -> Vec<OutboundEvent> {
+        let now =
+            gwt_core::github_sign_in::problem(&gwt_core::github_budget::BudgetLedger::global());
+        let app_changed = self.github_app_stop.borrow_mut().refresh();
+        if *self.github_sign_in.borrow() == now && !app_changed {
+            return Vec::new();
+        }
+        vec![self.hub_state_broadcast()]
+    }
+
     /// Whether a daemon's status tells of a GitHub limit the pages do not know,
     /// or of the end of one. The ledger is read only then: it settles statuses
     /// that several projects took at different moments.
@@ -10434,13 +10500,14 @@ impl AppRuntime {
         &mut self,
         project_root: &Path,
     ) -> Vec<OutboundEvent> {
+        let mut events = self.github_sign_in_events();
         let Some(inbox) = self
             .project_state_for_root(project_root)
             .and_then(|state| state.scheduler_inbox_cache.take())
         else {
-            return Vec::new();
+            return events;
         };
-        let events = self.pm_wake_events(project_root, &inbox);
+        events.extend(self.pm_wake_events(project_root, &inbox));
         if let Some(state) = self.project_state_for_root(project_root) {
             state
                 .scheduler_inbox_cache
@@ -12125,15 +12192,25 @@ impl AppRuntime {
 
     /// GitHub and the receipts are read off the event loop (SPEC
     /// bug-report-sheet); every request gets exactly one answer.
+    /// The way back to a page of this project, or to one that shows none.
+    pub(crate) fn proxy_for(&self, context: Option<&ProjectContext>) -> AppEventProxy {
+        context.map_or_else(
+            || self.proxy.clone(),
+            |context| self.proxy.for_project(context.clone()),
+        )
+    }
+
     fn spawn_bug_report(
         &self,
-        context: &ProjectContext,
+        context: Option<&ProjectContext>,
         client_id: ClientId,
         request_id: u64,
         request: gwt::cli::user_report::BugReportRequest,
     ) -> Vec<OutboundEvent> {
-        let proxy = self.proxy.for_project(context.clone());
-        let project_root = context.project_root.clone();
+        let proxy = self.proxy_for(context);
+        let project_root = context.map_or_else(gwt_core::paths::gwt_home, |context| {
+            context.project_root.clone()
+        });
         let worker_client = client_id.clone();
         let Err(error) = self.blocking_tasks.try_spawn(move || {
             let reply = gwt::cli::user_report::answer(&project_root, request);
@@ -12315,7 +12392,12 @@ impl AppRuntime {
             | FrontendEvent::LoadSessionHistory { .. }
             | FrontendEvent::LoadSessionWork { .. }
             | FrontendEvent::LoadTaskNotes { .. }
+            | FrontendEvent::LoadTaskTokens { .. }
             | FrontendEvent::ReplyToTaskNote { .. }
+            | FrontendEvent::LoadStartByHand { .. }
+            | FrontendEvent::StartByHand { .. }
+            | FrontendEvent::LoadStartNote { .. }
+            | FrontendEvent::SaveStartNote { .. }
             | FrontendEvent::LoadMergedChecks { .. }
             | FrontendEvent::ReportMergedCheck { .. }
             | FrontendEvent::StageSessionFiles { .. }
@@ -12405,6 +12487,7 @@ impl AppRuntime {
                 running,
                 automatic,
                 force_stop,
+                now,
             } => {
                 let Some(context) = self
                     .project_contexts()
@@ -12413,9 +12496,17 @@ impl AppRuntime {
                 else {
                     return Vec::new();
                 };
-                self.set_project_autonomy_events(
-                    &context, client_id, running, automatic, force_stop,
-                )
+                let mut events = self.set_project_autonomy_events(
+                    &context,
+                    client_id.clone(),
+                    running,
+                    automatic,
+                    force_stop,
+                );
+                if now && !running {
+                    events.extend(self.stop_all_tasks_events(&context, client_id));
+                }
+                events
             }
             FrontendEvent::RefreshOrphanDaemons => self.start_orphan_observation(client_id, None),
             FrontendEvent::LoadHomeConversation {
@@ -12442,12 +12533,23 @@ impl AppRuntime {
                 request_id,
             } => self.home_message_events(client_id, message_id, None, request_id),
             FrontendEvent::LoadToday { request_id } => self.today_events(client_id, request_id),
+            FrontendEvent::StartOverallPm {
+                request_id,
+                new_conversation,
+            } => self.start_overall_pm_events(client_id, request_id, new_conversation),
             FrontendEvent::HomePmSend {
                 project_key,
                 text,
                 request_id,
                 attachments,
-            } => self.home_pm_send_events(client_id, &project_key, &text, request_id, attachments),
+            } => self.home_pm_send_events(
+                client_id,
+                &project_key,
+                &text,
+                request_id,
+                attachments,
+                None,
+            ),
             FrontendEvent::HomeAnswerDecision {
                 project_key,
                 decision_id,
@@ -12503,11 +12605,32 @@ impl AppRuntime {
             FrontendEvent::SaveGitIdentity { name, email } => {
                 self.setup_check_events(client_id, Some((name, email)))
             }
+            FrontendEvent::FindProjectFolders => self.project_folders_events(client_id),
             FrontendEvent::InspectProject {
                 request_id,
                 repository,
                 path,
-            } => self.project_inspection_events(client_id, request_id, repository, path),
+                base_branch,
+            } => self.project_inspection_events(
+                client_id,
+                request_id,
+                repository,
+                path,
+                base_branch,
+                None,
+            ),
+            FrontendEvent::PutUnderGit {
+                request_id,
+                path,
+                github_name,
+            } => self.project_inspection_events(
+                client_id,
+                request_id,
+                None,
+                Some(path),
+                None,
+                Some(PutUnderGit { github_name }),
+            ),
             FrontendEvent::StartGithubSignIn { add_permission } => {
                 self.start_github_sign_in_events(&client_id, add_permission)
             }
@@ -12551,15 +12674,32 @@ impl AppRuntime {
                 url,
                 parent_path,
                 accounts,
-            } => self.clone_project_start_events(&client_id, &url, &parent_path, accounts),
+                base_branch,
+                stopped,
+            } => self.clone_project_start_events(
+                &client_id,
+                &url,
+                &parent_path,
+                project_tabs::OpeningChoices {
+                    accounts,
+                    base_branch,
+                    stopped,
+                },
+            ),
             FrontendEvent::ReopenRecentProject {
                 path,
                 request_id,
                 accounts,
+                base_branch,
+                stopped,
             } => self.open_project_path_with_request_events(
                 PathBuf::from(path),
                 request_id,
-                accounts,
+                project_tabs::OpeningChoices {
+                    accounts,
+                    base_branch,
+                    stopped,
+                },
             ),
             FrontendEvent::CheckForUpdates => self.check_for_updates_events(),
             FrontendEvent::ApplyUpdate => self.apply_pending_update_events(&client_id),
@@ -12681,15 +12821,25 @@ impl AppRuntime {
                     self.update_settings_event(None),
                 )]
             }
-            FrontendEvent::BugReport { request_id, .. } => vec![OutboundEvent::reply(
-                client_id,
-                BackendEvent::BugReport {
-                    request_id,
-                    reply: gwt::cli::user_report::BugReportReply::Failed {
-                        reason: "Open a project to report a gwt bug.".into(),
-                    },
-                },
-            )],
+            // Without a project, the reports are kept beside gwt's own data.
+            FrontendEvent::BugReport {
+                request_id,
+                request,
+            } => self.spawn_bug_report(None, client_id, request_id, request),
+            FrontendEvent::OpenReleaseNotes { id, focus_version } => {
+                self.release_notes_events(client_id, id, focus_version)
+            }
+            FrontendEvent::LoadPmOverview { request_id } => {
+                self.pm_overview_events(client_id, request_id)
+            }
+            FrontendEvent::StandingInstructions {
+                request_id,
+                request,
+            } => self.standing_instructions_events(None, client_id, request_id, request),
+            FrontendEvent::NativeNotificationPermission { ask } => {
+                self.native_notification_permission_events(None, &client_id, ask);
+                Vec::new()
+            }
             FrontendEvent::GetHookDoctor { request_id, .. }
             | FrontendEvent::UpdateUserHooks { request_id, .. } => vec![OutboundEvent::reply(
                 client_id,
@@ -12752,6 +12902,9 @@ impl AppRuntime {
                 request,
             } => self.developer_mode_events(client_id, request_id, request),
             FrontendEvent::GetMachineSettings => self.machine_settings_events(client_id, None),
+            FrontendEvent::LookAtProjectsFolder { folder } => {
+                self.projects_folder_look_events(client_id, folder)
+            }
             FrontendEvent::UpdateMachineSettings { change } => {
                 self.machine_settings_events(client_id, Some(change))
             }
@@ -12979,17 +13132,27 @@ impl AppRuntime {
             FrontendEvent::LoadPmOverview { request_id } => {
                 self.pm_overview_events(client_id, request_id)
             }
+            FrontendEvent::StartOverallPm {
+                request_id,
+                new_conversation,
+            } => self.start_overall_pm_events(client_id, request_id, new_conversation),
             FrontendEvent::StandingInstructions {
                 request_id,
                 request,
-            } => self.standing_instructions_events(context, client_id, request_id, request),
+            } => self.standing_instructions_events(Some(context), client_id, request_id, request),
             // Issue #7731: so does the first-run setup.
             FrontendEvent::GetFirstRunSetup { .. }
             | FrontendEvent::SaveFirstRunSetup { .. }
             | FrontendEvent::InspectProject { .. }
+            | FrontendEvent::FindProjectFolders
+            | FrontendEvent::PutUnderGit { .. }
             | FrontendEvent::StartFirstRunSetup { .. }
-            | FrontendEvent::StartToolSignIn { .. }
-            | FrontendEvent::StartGithubSignIn { .. } => Vec::new(),
+            | FrontendEvent::StartToolSignIn { .. } => Vec::new(),
+            // A project's page signs in to GitHub where it says that it has to
+            // (pm-conversation-home FR-035), and from its settings.
+            FrontendEvent::StartGithubSignIn { add_permission } => {
+                self.start_github_sign_in_events(&client_id, add_permission)
+            }
             // Settings shows the same checks (settings-and-profiles FR-032).
             FrontendEvent::GetSetupChecks => self.setup_check_events(client_id, None),
             FrontendEvent::SaveGitIdentity { name, email } => {
@@ -13055,7 +13218,7 @@ impl AppRuntime {
                 Vec::new()
             }
             FrontendEvent::NativeNotificationPermission { ask } => {
-                self.native_notification_permission_events(context, &client_id, ask);
+                self.native_notification_permission_events(Some(context), &client_id, ask);
                 Vec::new()
             }
             FrontendEvent::FrontendReady => {
@@ -13272,15 +13435,32 @@ impl AppRuntime {
                 url,
                 parent_path,
                 accounts,
-            } => self.clone_project_start_events(&client_id, &url, &parent_path, accounts),
+                base_branch,
+                stopped,
+            } => self.clone_project_start_events(
+                &client_id,
+                &url,
+                &parent_path,
+                project_tabs::OpeningChoices {
+                    accounts,
+                    base_branch,
+                    stopped,
+                },
+            ),
             FrontendEvent::ReopenRecentProject {
                 path,
                 request_id,
                 accounts,
+                base_branch,
+                stopped,
             } => self.open_project_path_with_request_events(
                 PathBuf::from(path),
                 request_id,
-                accounts,
+                project_tabs::OpeningChoices {
+                    accounts,
+                    base_branch,
+                    stopped,
+                },
             ),
             FrontendEvent::PreviewCloseProject { .. }
             | FrontendEvent::ConfirmCloseProject { .. }
@@ -13817,6 +13997,10 @@ impl AppRuntime {
             } => self.load_session_work_events(
                 context, client_id, request_id, session_id, work_id, before,
             ),
+            FrontendEvent::LoadTaskTokens {
+                request_id,
+                issue_number,
+            } => self.task_tokens_events(client_id, context, request_id, issue_number),
             FrontendEvent::LoadTaskNotes {
                 request_id,
                 issue_number,
@@ -13834,6 +14018,22 @@ impl AppRuntime {
                 note_id,
                 text,
             ),
+            FrontendEvent::LoadStartByHand {
+                request_id,
+                issue_number,
+            } => self.start_by_hand_choices_events(context, client_id, request_id, issue_number),
+            FrontendEvent::StartByHand { ask } => {
+                self.start_by_hand_events(context, &client_id, ask)
+            }
+            FrontendEvent::LoadStartNote {
+                request_id,
+                issue_number,
+            } => self.start_note_events(context, client_id, request_id, issue_number, None),
+            FrontendEvent::SaveStartNote {
+                request_id,
+                issue_number,
+                text,
+            } => self.start_note_events(context, client_id, request_id, issue_number, Some(text)),
             FrontendEvent::LoadMergedChecks {
                 request_id,
                 issue_number,
@@ -13859,6 +14059,7 @@ impl AppRuntime {
                     &words,
                     request_id,
                     Vec::new(),
+                    None,
                 ),
                 Err(error) => home_conversation::home_send_refusal(&client_id, request_id, &error),
             },
@@ -13962,6 +14163,7 @@ impl AppRuntime {
                 running,
                 automatic,
                 force_stop,
+                now,
             } => {
                 if project_key
                     .as_deref()
@@ -13970,7 +14172,17 @@ impl AppRuntime {
                     tracing::warn!(project_key = %context.project_key, "rejected project stop/start for another project");
                     return Vec::new();
                 }
-                self.set_project_autonomy_events(context, client_id, running, automatic, force_stop)
+                let mut events = self.set_project_autonomy_events(
+                    context,
+                    client_id.clone(),
+                    running,
+                    automatic,
+                    force_stop,
+                );
+                if now && !running {
+                    events.extend(self.stop_all_tasks_events(context, client_id));
+                }
+                events
             }
             FrontendEvent::SetSchedulerAutonomousMode { enabled } => {
                 let publication = self.publish_project_scheduler_control(
@@ -14008,6 +14220,12 @@ impl AppRuntime {
                 picture.as_deref(),
             ),
             FrontendEvent::ListProjectPictures => self.project_pictures_events(context, client_id),
+            FrontendEvent::GetProjectBaseBranch => {
+                self.project_base_branch_events(context, client_id, None)
+            }
+            FrontendEvent::SetProjectBaseBranch { branch } => {
+                self.project_base_branch_events(context, client_id, Some(branch))
+            }
             FrontendEvent::GetRepositoryLabels { refresh } => {
                 self.repository_labels_events(context, &client_id, refresh)
             }
@@ -14223,7 +14441,7 @@ impl AppRuntime {
             FrontendEvent::CloseWork {
                 work_id,
                 close_kind,
-            } => self.close_work(context, &work_id, &close_kind),
+            } => self.close_work(context, &client_id, &work_id, &close_kind),
             FrontendEvent::CancelUpdateDownload { version } => {
                 self.cancel_update_download_events(version)
             }
@@ -14404,7 +14622,7 @@ impl AppRuntime {
             FrontendEvent::BugReport {
                 request_id,
                 request,
-            } => self.spawn_bug_report(context, client_id, request_id, request),
+            } => self.spawn_bug_report(Some(context), client_id, request_id, request),
             FrontendEvent::UpdateUserHooks { request_id, change } => {
                 self.spawn_hook_doctor(context, client_id, request_id, false, Some(change))
             }
@@ -14476,6 +14694,9 @@ impl AppRuntime {
                 request,
             } => self.developer_mode_events(client_id, request_id, request),
             FrontendEvent::GetMachineSettings => self.machine_settings_events(client_id, None),
+            FrontendEvent::LookAtProjectsFolder { folder } => {
+                self.projects_folder_look_events(client_id, folder)
+            }
             FrontendEvent::UpdateMachineSettings { change } => {
                 self.machine_settings_events(client_id, Some(change))
             }
@@ -15108,10 +15329,7 @@ impl AppRuntime {
         }
         match fill_scheduler_launch_profiles(root) {
             Ok(true) => None,
-            Ok(false) => Some(
-                "No account on this computer can work on tasks yet. Add one in Tools and accounts, then turn this on."
-                    .to_string(),
-            ),
+            Ok(false) => Some(NO_ACCOUNT_FOR_TASKS.to_string()),
             Err(error) => Some(format!("The project could not start: {error}")),
         }
     }
@@ -15136,16 +15354,11 @@ impl AppRuntime {
         vec![
             OutboundEvent::reply(
                 client_id,
-                BackendEvent::SchedulerToast {
-                    host_notice: false,
-                    notification_transition: None,
-                    notification_transition_id: None,
-                    level: "error".to_string(),
+                BackendEvent::ProjectStartRefused {
+                    needs_account: message == NO_ACCOUNT_FOR_TASKS,
                     message,
-                    issue_number: None,
                 },
-            )
-            .with_error_project_root(project_root),
+            ),
             OutboundEvent::reply(
                 client_id,
                 BackendEvent::SchedulerStatus {
@@ -15286,7 +15499,10 @@ impl AppRuntime {
         events
     }
 
-    fn project_autonomy_view(&self, context: &ProjectContext) -> Option<gwt::ProjectAutonomyView> {
+    pub(super) fn project_autonomy_view(
+        &self,
+        context: &ProjectContext,
+    ) -> Option<gwt::ProjectAutonomyView> {
         let state = self.project_state(context)?;
         let cached = state
             .scheduler_status_cache
@@ -15367,6 +15583,8 @@ impl AppRuntime {
                     path: project.path.display().to_string(),
                     title: project.title.clone(),
                     kind: project.kind,
+                    opened_at: project.opened_at.clone(),
+                    folder_gone: self.recent_folder_is_gone(&project.path),
                     project_key: self
                         .recent_project_key(&project.path)
                         .map(ToString::to_string),
@@ -15377,6 +15595,11 @@ impl AppRuntime {
                 .borrow()
                 .clone()
                 .filter(|limit| limit.until > gwt_core::timestamp::UtcTimestamp::now()),
+            github_sign_in: gwt_core::github_sign_in::problem(
+                &gwt_core::github_budget::BudgetLedger::global(),
+            ),
+            // Read again on the next tick, which tells every page.
+            github_app_stop: self.github_app_stop.borrow().stopped.clone(),
         }
     }
 
@@ -15395,6 +15618,7 @@ impl AppRuntime {
 
     pub(crate) fn hub_state_broadcast(&self) -> OutboundEvent {
         let hub = self.hub_state_view();
+        self.github_sign_in.replace(hub.github_sign_in.clone());
         for project in &hub.projects {
             if let Some(state) = self.project_state_for_tab(&project.id) {
                 state.last_hub_autonomy.replace(project.autonomy.clone());
@@ -15422,6 +15646,8 @@ impl AppRuntime {
                     path: project.path.display().to_string(),
                     title: project.title.clone(),
                     kind: project.kind,
+                    opened_at: None,
+                    folder_gone: false,
                     project_key: None,
                 })
                 .collect(),
@@ -15486,11 +15712,7 @@ impl AppRuntime {
                     // SPEC-3431 FR-020: mark the resident PM window so the
                     // frontend can give it distinct chrome and target it from
                     // the PM launcher.
-                    window.is_pm =
-                        self.pm_session_for_root(&tab.project_root)
-                            .is_some_and(|pm_session| {
-                                window.session_id.as_deref() == Some(pm_session.as_str())
-                            });
+                    window.is_pm = self.window_is_pm(&tab.project_root, &window.id, &window);
                     // SPEC-3885 T-020: the live PTY runtime owns the agent's
                     // start time, so the Issue row's elapsed time survives a
                     // frontend reload. A window with no runtime reports none.
@@ -18411,6 +18633,12 @@ impl AppRuntime {
                     });
                     let genuine_restore_failure = !pure_owner_refusal;
                     let mut notification = if genuine_restore_failure {
+                        let detail = Self::restore_failure_detail(
+                            &error,
+                            restore_refusal
+                                .as_ref()
+                                .map(|refusal| refusal.code.as_str()),
+                        );
                         restore_feedback
                             .as_ref()
                             .and_then(|feedback| {
@@ -18422,7 +18650,7 @@ impl AppRuntime {
                                     source,
                                     feedback.origin,
                                     feedback.placeholder_existed,
-                                    Self::user_facing_launch_error_detail(&error),
+                                    detail,
                                 )
                             })
                             .unwrap_or_default()
@@ -18442,7 +18670,7 @@ impl AppRuntime {
                             code = restore_refusal
                                 .as_ref()
                                 .map_or("launch_error", |refusal| refusal.code.as_str()),
-                            detail = %Self::user_facing_launch_error_detail(&error),
+                            detail = %error,
                             "session restore launch failed"
                         );
                     }
@@ -18472,7 +18700,10 @@ impl AppRuntime {
                                 notification_transition: None,
                                 notification_transition_id: None,
                                 level: "info".into(),
-                                message: format!("Automatic restore skipped: {}", refusal.code),
+                                message: gwt::project_runtime::installation::not_started_again(
+                                    &refusal.code,
+                                )
+                                .into(),
                                 issue_number: restore_feedback
                                     .as_ref()
                                     .and_then(|feedback| feedback.source.as_ref())
