@@ -3020,6 +3020,16 @@ pub struct TaskDisagreement {
     pub stalled: bool,
 }
 
+/// An agent whose implementation is interrupted until it answered
+/// (agent-seat-and-conversation FR-042).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct PausedAgent {
+    pub session_id: String,
+    pub asked_by: String,
+    /// What the thread is about: its title, or how it begins.
+    pub about: String,
+}
+
 /// What an agent concluded about a task (multi-agent-discussion-mode FR-061).
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct TaskConclusion {
@@ -4872,6 +4882,9 @@ pub enum BackendEvent {
         /// The ones of `entries` that state a conclusion.
         #[serde(skip_serializing_if = "Vec::is_empty")]
         conclusions: Vec<TaskConclusion>,
+        /// Agents of the project that answer a discussion before they go on.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        paused: Vec<PausedAgent>,
         /// The ones of `entries` that are not on GitHub, while the Board is
         /// shared there.
         #[serde(skip_serializing_if = "Vec::is_empty")]
