@@ -1995,7 +1995,7 @@ fn resolve_repo_path<E: CliEnv>(env: &E, project_root: Option<String>) -> PathBu
         .unwrap_or_else(|| env.repo_path().to_path_buf())
 }
 
-fn message_receipts_path(repo: &Path) -> PathBuf {
+pub(crate) fn message_receipts_path(repo: &Path) -> PathBuf {
     peer_project_dir(repo).join("project-state/pm-delivery-receipts.jsonl")
 }
 

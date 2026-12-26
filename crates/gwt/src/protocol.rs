@@ -1019,6 +1019,7 @@ pub enum FrontendEvent {
     /// agent pane of the same project. Caller identity comes only from the
     /// authenticated WebSocket principal; the general self-only contract of
     /// [`FrontendEvent::PaneSendInput`] is unchanged for every other caller.
+    /// An empty `window_id` asks only whether the caller is that PM.
     PmPaneSendInput {
         operation_id: String,
         window_id: String,

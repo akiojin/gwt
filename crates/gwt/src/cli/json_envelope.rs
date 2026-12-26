@@ -2507,14 +2507,34 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                     "a message cannot replace itself; omit operation_id to send a new one".into(),
                 ));
             }
+            if let Some(issue) = optional_u64(params, "issue")? {
+                if issue == 0
+                    || lookup(params, "id").is_some()
+                    || lookup(params, "project_root").is_some()
+                {
+                    return Err(CliParseError::InvalidJson(
+                        "issue names an Issue of this project; it goes without id and project_root"
+                            .into(),
+                    ));
+                }
+                CliCommand::Pane(PaneCommand::PmSend {
+                    project_root: None,
+                    to: super::pane::PmMessageTarget::AgentOfIssue(issue),
+                    text: required_string(params, "text")?,
+                    operation_id,
+                    reply_timeout_secs: message_reply_timeout(params)?,
+                    replaces,
+                })
+            } else {
             CliCommand::Pane(PaneCommand::PmSend {
                 project_root: optional_string(params, "project_root")?,
-                id: required_string(params, "id")?,
+                to: super::pane::PmMessageTarget::Agent(required_string(params, "id")?),
                 text: required_string(params, "text")?,
                 operation_id,
                 reply_timeout_secs: message_reply_timeout(params)?,
                 replaces,
             })
+            }
         }
         "pm.message.read" => {
             reject_unknown_params(params, &["operation_id", "state", "limit"], "pm.message.read")?;
@@ -8078,7 +8098,7 @@ mod tests {
             ),
             CliCommand::Pane(PaneCommand::PmSend {
                 project_root: None,
-                id: "tab-1::agent-1".to_string(),
+                to: crate::cli::pane::PmMessageTarget::Agent("tab-1::agent-1".into()),
                 text: "please report status".to_string(),
                 operation_id: None,
                 reply_timeout_secs: None,
@@ -8198,7 +8218,22 @@ mod tests {
             reply_limit(json!({"reply_timeout_seconds": 120})),
             Some(Some(120))
         );
+        assert_eq!(
+            ok(
+                "pm.message.send",
+                json!({"issue": 7, "text": "rebase", "reply_required": true})
+            ),
+            CliCommand::Pane(PaneCommand::PmSend {
+                project_root: None,
+                to: crate::cli::pane::PmMessageTarget::AgentOfIssue(7),
+                text: "rebase".into(),
+                operation_id: None,
+                reply_timeout_secs: Some(900),
+                replaces: None,
+            })
+        );
         for refused in [
+            json!({"issue": 7}),
             json!({"reply_timeout_seconds": 1}),
             json!({"reply_required": false, "reply_timeout_seconds": 120}),
             json!({"replaces": "the last one"}),

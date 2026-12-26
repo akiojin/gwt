@@ -61,7 +61,7 @@ pub(crate) mod perf;
 pub mod permission_readiness;
 mod plan;
 mod pm;
-pub(crate) use pm::caller_is_registered_pm;
+pub(crate) use pm::{caller_is_registered_pm, message_receipts_path};
 pub mod pm_authorization;
 pub mod pm_overall;
 mod pr;
@@ -325,7 +325,7 @@ pub enum PaneCommand {
     /// authority; `project_root` selects a view as in `pm.status`.
     PmSend {
         project_root: Option<String>,
-        id: String,
+        to: pane::PmMessageTarget,
         text: String,
         operation_id: Option<String>,
         reply_timeout_secs: Option<u64>,
