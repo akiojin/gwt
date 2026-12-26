@@ -6203,7 +6203,7 @@ function ToolSettings({ environment }) {
     ] })
   ] });
 }
-const RUNS_ON = [["", "Not set"], ["Host", "This computer"], ["Docker", "Docker"]];
+const PLACES = { Host: "this computer", Docker: "Docker" };
 const WINDOWS_SHELLS = [
   ["", "Not set"],
   ["command_prompt", "Command Prompt"],
@@ -6217,11 +6217,13 @@ function WhereItRuns({ runtime, shellSupported, onSave }) {
   ] });
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { "aria-label": "Where it runs", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { children: "Where it runs" }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: "For the tasks that gwt starts by itself. When you start one by hand, you choose there." }),
-    select("Runs on", "runtime_target", RUNS_ON, false),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: "A project without a Docker setup runs on this computer itself. Not set keeps what each project saved earlier. Without a saved choice, tasks run on this computer in the default shell." }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: "For the tasks that gwt starts by itself. When you start one by hand, you choose there. Whether they run on this computer or in Docker is chosen for each project, in its settings." }),
+    runtime.runtime_target ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", "data-runs-on-earlier": "", children: `Saved here earlier: runs on ${PLACES[runtime.runtime_target] || runtime.runtime_target}. It still applies in the projects that have not chosen.` }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", onClick: () => onSave({ runtime_target: null }), children: "Clear saved place" })
+    ] }) : null,
     select("Windows shell", "windows_shell", WINDOWS_SHELLS, !shellSupported),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: shellSupported ? "Windows shell is used when a task runs on this computer itself." : "Windows shell can be changed only on Windows." })
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: shellSupported ? "Windows shell is used when a task runs on this computer itself. Not set keeps what each project saved earlier, or the default shell." : "Windows shell can be changed only on Windows." })
   ] });
 }
 function EnvironmentRuntime({ environment, model, onSave }) {
@@ -6414,7 +6416,10 @@ function Detail({ model, row, headingRef, actions }) {
         ] }) : null
       ] }),
       sharing.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: `${sharing.map((item) => item.toolName).join(", ")} ${sharing.length > 1 ? "use" : "uses"} the same plan. What is left goes down together.` }) : null,
-      account ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "exec-env__actions", children: account.canSignIn ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", disabled: model.saving, onClick: () => onSignIn(row), children: account.signedIn ? "Sign in again" : "Sign in" }) : null }) : null,
+      account ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "exec-env__actions", children: [
+        account.canSignIn ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", disabled: model.saving, onClick: () => onSignIn(row), children: account.signedIn ? "Sign in again" : "Sign in" }) : null,
+        place?.planPage ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { className: "wizard-button", href: place.planPage, target: "_blank", rel: "noopener noreferrer", "data-plan-page": true, children: place.kind === "api_key" ? "See its cost" : "Open the plan's page" }) : null
+      ] }) : null,
       place ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: "settings-toggle", children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { type: "checkbox", className: "settings-checkbox settings-switch", checked: place.on, disabled: place.onlyOne || model.saving, onChange: () => onUse(place.id, !place.on) }),
@@ -13766,6 +13771,7 @@ __export(ProjectExecutionEnvironments_exports, {
 module.exports = __toCommonJS(ProjectExecutionEnvironments_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
 var import_AccountChoice = require("src/components/AccountChoice.jsx");
+var import_SettingsControls = require("src/components/SettingsControls.jsx");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
 const selectModel = (state) => state;
 const TITLE = "Accounts this project uses";
@@ -13810,10 +13816,11 @@ function DockerFields({ entry, name, services, onSaveDocker }) {
   ] });
 }
 function ProjectExecutionEnvironments({ store, onChoose = () => {
+}, onRunOn = () => {
 }, onSaveDocker = () => {
 }, onManage = () => {
 } }) {
-  const { loaded = false, choice = null, docker = null, later = false, error = null } = (0, import_useStoreSelector.useStoreSelector)(store, selectModel) || {};
+  const { loaded = false, choice = null, place = null, docker = null, later = false, error = null } = (0, import_useStoreSelector.useStoreSelector)(store, selectModel) || {};
   const manage = /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "account-choice__link", "data-action": "environment-manage", onClick: onManage, children: "Tools and accounts" });
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "project-environments", "aria-label": TITLE, "data-project-accounts": true, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h3", { className: "settings-card-title", children: [
@@ -13835,6 +13842,25 @@ function ProjectExecutionEnvironments({ store, onChoose = () => {
         "."
       ] })
     ] }),
+    place ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { className: "settings-card-title", children: "Where tasks run" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "settings-card", children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "settings-row", children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "settings-row-text", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "settings-row-title", children: "Runs on" }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "settings-help", "data-runs-on-note": "", children: place.text })
+        ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+          import_SettingsControls.SettingsSelect,
+          {
+            "aria-label": "Runs on",
+            value: place.docker ? place.value : "Host",
+            disabled: !place.docker,
+            choices: [...place.docker && !place.value ? [["", "Choose…"]] : [], ["Host", "This computer"], ["Docker", "Docker"]],
+            onChoose: onRunOn
+          }
+        )
+      ] }) })
+    ] }) : null,
     docker ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { className: "settings-card-title", children: "Docker" }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "settings-card project-environments__choices", "aria-label": "Docker", children: docker.entries.map((entry) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { className: "project-environments__choice", "data-environment-id": entry.environment_id, children: [

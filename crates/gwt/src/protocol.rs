@@ -1766,6 +1766,11 @@ pub enum FrontendEvent {
         #[serde(default)]
         account_ids: Option<Vec<String>>,
     },
+    /// Where the tasks that gwt starts in the current project run
+    /// (runtime-environment-model FR-042).
+    SetProjectRunsOn {
+        target: gwt_agent::LaunchRuntimeTarget,
+    },
     /// Issue #4777: set the Docker service and lifecycle one entry of the
     /// current project's list starts its agents with. `null` clears a value;
     /// an absent value stays as it is saved.
@@ -3936,6 +3941,9 @@ pub struct ProjectExecutionEnvironmentsView {
     /// What is added to this computer later is used here too.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub takes_later: bool,
+    /// Where its tasks run, or nothing while its accounts differ in that.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runs_on: Option<gwt_agent::LaunchRuntimeTarget>,
     pub entries: Vec<ProjectExecutionEnvironmentView>,
     /// The services of the project's Docker setup, or none without one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

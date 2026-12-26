@@ -344,6 +344,13 @@ export function connectionRows(view, pools, environments) {
 // Who gives out the accounts of each tool.
 const MAKERS = { claude: "Anthropic", codex: "OpenAI", grok: "xAI", gh: "GitHub", agy: "Google", qwen: "Alibaba", muse: "Meta", zcode: "Z.ai" };
 
+// The maker's own page of what is left and what it costs. Only addresses the
+// makers name themselves; the others have none here.
+const PLAN_PAGES = {
+  claude: { sign_in: "https://claude.ai/settings/usage", api_key: "https://platform.claude.com/cost" },
+  codex: { sign_in: "https://chatgpt.com/codex/settings/usage" },
+};
+
 // Every account of this computer in the order of use, one row each, whatever
 // its tool or its maker (tools-and-accounts FR-020). `rows` are the rows of
 // `connectionRows`; a local model has none there.
@@ -368,6 +375,7 @@ export function accountColumn(view, rows) {
       maker: product.startsWith(maker) ? "" : maker, product, name: named || who, title: !named && (account.key_end || who === account.name) ? who : `${product} ${named || who}`, who, named, detail: named ? who : "",
       tools: toolsOf(view, account), usage: row.usage, state: row.state,
       canSignIn: row.state.kind === "signed_out" && Boolean(row.account?.canSignIn), signInTool: account.tool,
+      planPage: PLAN_PAGES[account.tool]?.[account.key_end ? "api_key" : "sign_in"] || null,
     }];
   });
   const lastOn = column.filter(row => !row.server && !off.has(row.id)).length === 1;

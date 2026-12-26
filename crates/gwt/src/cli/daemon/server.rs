@@ -4056,6 +4056,7 @@ enum SchedulerControl {
     /// Issue #7741: replace the project's available execution environments.
     ExecutionEnvironments(Vec<crate::scheduler::ProjectExecutionEnvironment>),
     EnvironmentChoice(crate::scheduler::ProjectEnvironmentChoice),
+    RunsOn(gwt_agent::LaunchRuntimeTarget),
     DeliveryLimits(crate::scheduler::DeliveryLimitsChange),
     /// SPEC-3431 FR-006: request one immediate scan without changing any
     /// state. This cannot authorize a second implementation session.
@@ -5387,6 +5388,10 @@ fn apply_routine_scheduler_control(
         }
         SchedulerControl::EnvironmentChoice(choice) => {
             monitor.set_environment_choice(choice);
+            true
+        }
+        SchedulerControl::RunsOn(target) => {
+            monitor.set_runs_on(target);
             true
         }
         SchedulerControl::DeliveryLimits(change) => monitor.set_delivery_limits(change).is_ok(),
@@ -8756,6 +8761,11 @@ fn decode_scheduler_control_in_repo(
                 return serde_json::from_value(choice.clone())
                     .ok()
                     .map(SchedulerControl::EnvironmentChoice);
+            }
+            if let Some(target) = payload.get("runs_on") {
+                return serde_json::from_value(target.clone())
+                    .ok()
+                    .map(SchedulerControl::RunsOn);
             }
             if let Some(change) = payload.get("delivery_limits") {
                 return serde_json::from_value(change.clone())

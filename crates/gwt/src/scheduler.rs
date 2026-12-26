@@ -1294,6 +1294,10 @@ pub struct SchedulerPrefs {
     /// sign-ins that were there when it chose. One that is not named is off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environments_known: Option<BTreeSet<String>>,
+    /// Where the tasks that gwt starts here run (runtime-environment-model
+    /// FR-042). Unset keeps what was saved on the environment or earlier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs_on: Option<gwt_agent::LaunchRuntimeTarget>,
     /// What this project changes about this computer's agents.
     #[serde(default, skip_serializing_if = "ProjectCrew::is_unset")]
     pub project_crew: ProjectCrew,
@@ -1673,6 +1677,7 @@ impl Default for SchedulerPrefs {
             project_crew: ProjectCrew::default(),
             sign_ins_off: BTreeSet::new(),
             environments_known: None,
+            runs_on: None,
             environments_off: None,
             legacy_git_launch_failure_migration_version:
                 LEGACY_GIT_LAUNCH_FAILURE_MIGRATION_VERSION,
@@ -6309,6 +6314,9 @@ pub struct SchedulerState {
     sign_ins_off: BTreeSet<String>,
     /// See [`SchedulerPrefs::environments_known`].
     environments_known: Option<BTreeSet<String>>,
+    /// See [`SchedulerPrefs::runs_on`].
+    #[serde(default)]
+    runs_on: Option<gwt_agent::LaunchRuntimeTarget>,
     #[serde(default)]
     environments_off: Option<BTreeSet<String>>,
     /// SPEC #3914 FR-001: the ordered launch candidate pool (see
@@ -10075,6 +10083,7 @@ impl SchedulerState {
             project_crew: ProjectCrew::default(),
             sign_ins_off: BTreeSet::new(),
             environments_known: None,
+            runs_on: None,
             environments_off: None,
             launch_profiles: Vec::new(),
             retired_tiers: RetiredTiers::default(),
@@ -10197,6 +10206,7 @@ impl SchedulerState {
         state.project_crew = prefs.project_crew;
         state.sign_ins_off = prefs.sign_ins_off;
         state.environments_known = prefs.environments_known;
+        state.runs_on = prefs.runs_on;
         state.environments_off = prefs.environments_off;
         state.last_scan_at = prefs.last_scan_at;
         state.last_scan_error = prefs.last_scan_error;
@@ -10394,6 +10404,7 @@ impl SchedulerState {
             project_crew: self.project_crew.clone(),
             sign_ins_off: self.sign_ins_off.clone(),
             environments_known: self.environments_known.clone(),
+            runs_on: self.runs_on,
             environments_off: self.environments_off.clone(),
             legacy_git_launch_failure_migration_version: self
                 .legacy_git_launch_failure_migration_version,
@@ -14342,6 +14353,7 @@ impl SchedulerState {
         self.project_crew = disk.project_crew.clone();
         self.sign_ins_off = disk.sign_ins_off.clone();
         self.environments_known = disk.environments_known.clone();
+        self.runs_on = disk.runs_on;
         self.environments_off = disk.environments_off.clone();
         self.allowed_labels = disk.allowed_labels.clone();
         let pending = disk.pending_allowed_labels_review();
