@@ -2529,6 +2529,9 @@ pub struct AppRuntime {
     /// pending window instead of spawning a duplicate. Entries clear on
     /// launch completion/failure or after a TTL.
     pub(crate) inflight_launches: HashMap<String, (String, std::time::Instant)>,
+    /// The start screen that waits for each permission check, by the marker
+    /// of that check in `inflight_launches`.
+    pub(crate) permission_check_wizards: HashMap<String, String>,
     /// How far each queued launch has come, kept until its agent runs.
     pub(crate) window_launches: HashMap<String, gwt::launch_stage::WindowLaunchView>,
     /// Agents gwt did not bring back, by Session, until they are started again.
@@ -5696,6 +5699,7 @@ impl AppRuntime {
             launch_wizard_cache,
             pending_workspace_resume_contexts: HashMap::new(),
             inflight_launches: HashMap::new(),
+            permission_check_wizards: HashMap::new(),
             window_launches: HashMap::new(),
             not_resumed: HashMap::new(),
             initial_launch_workers: HashMap::new(),
@@ -14163,7 +14167,7 @@ impl AppRuntime {
             FrontendEvent::CloseWork {
                 work_id,
                 close_kind,
-            } => self.close_work(context, &work_id, &close_kind),
+            } => self.close_work(context, &client_id, &work_id, &close_kind),
             FrontendEvent::CancelUpdateDownload { version } => {
                 self.cancel_update_download_events(version)
             }

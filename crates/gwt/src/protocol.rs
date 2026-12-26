@@ -2698,6 +2698,9 @@ pub struct ActiveWorkAgentView {
     pub session_id: String,
     pub window_id: Option<String>,
     pub agent_id: String,
+    /// The tool's own color. The page only shows it (SPEC #2133 FR-001).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_color: Option<gwt_agent::AgentColor>,
     pub display_name: String,
     #[serde(default)]
     pub agent_name: Option<String>,
@@ -2764,6 +2767,9 @@ pub struct WorkspaceHistorySessionView {
 pub struct WorkspaceHistoryAgentView {
     pub session_id: String,
     pub agent_id: Option<String>,
+    /// The tool's own color. The page only shows it (SPEC #2133 FR-001).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_color: Option<gwt_agent::AgentColor>,
     pub display_name: Option<String>,
     pub updated_at: String,
     /// Sessions (agent-tool conversation UUIDs) observed under this Work, in
@@ -4129,6 +4135,13 @@ pub enum BackendEvent {
         /// The recorded message, when it went to the overall PM.
         #[serde(skip_serializing_if = "Option::is_none")]
         message_id: Option<String>,
+    },
+    /// Client-scoped reply to [`FrontendEvent::CloseWork`]. `error` says in
+    /// plain words why the Work was not closed.
+    WorkCloseResult {
+        work_id: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
     },
     /// A refused window operation carries no child/PTY lifecycle evidence.
     WindowCommandError {
@@ -5687,6 +5700,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
     BackendEventPolicy::new(
+        "work_close_result",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
         "pane_send_result",
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
@@ -6276,6 +6294,7 @@ impl BackendEvent {
             BackendEvent::PaneSyncComplete { .. } => "pane_sync_complete",
             BackendEvent::TerminalStatus { .. } => "terminal_status",
             BackendEvent::PaneSendResult { .. } => "pane_send_result",
+            BackendEvent::WorkCloseResult { .. } => "work_close_result",
             BackendEvent::WindowCommandError { .. } => "window_command_error",
             BackendEvent::PaneNameResult { .. } => "pane_name_result",
             BackendEvent::PmMessageSendResult { .. } => "pm_message_send_result",
@@ -8193,6 +8212,7 @@ mod tests {
                     stuck: None,
                     session_id: "session-1".to_string(),
                     window_id: Some("tab-1::agent-1".to_string()),
+                    agent_color: None,
                     agent_id: "codex".to_string(),
                     display_name: "Codex".to_string(),
                     agent_name: None,

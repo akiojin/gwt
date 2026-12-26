@@ -62,6 +62,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         createLaunchPendingController,
         isStrongContinueWorkSuccess,
         launchTimeoutNotice,
+        workCloseNotice,
+        workClosePendingKey,
       } from "/launch-pending-controller.js";
       import { createConnectionOverlay } from "/connection-overlay.js";
       import { createChatNotices, noticeMark } from "/chat-notices.js";
@@ -3879,6 +3881,15 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         if (outcome) handleContinueWorkOutcome(outcome);
       });
 
+      const workCloseModel = createUiStateStore(null);
+      workCloseModel.subscribe(result => result, result => {
+        if (!result) return;
+        launchPending.settle(workClosePendingKey(result.work_id));
+        const id = `close-work-${result.work_id}`, notice = workCloseNotice(result);
+        if (notice) alertsToasts.push({ id, ...notice, dismissible: true, timeoutMs: 0 });
+        else alertsToasts.dismiss(id);
+      });
+
       function handleContinueWorkOutcome(event) {
         const exact = continueWorkDispatcher.handleOutcome(event);
         if (!exact) {
@@ -5248,6 +5259,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           case "session_files":
           case "merged_checks":
             taskReplyModel.update(() => event);
+            break;
+          case "work_close_result":
+            workCloseModel.update(() => ({ ...event }));
             break;
           case "continue_work_outcome":
             continueWorkOutcomeModel.update(() => ({ ...event }));

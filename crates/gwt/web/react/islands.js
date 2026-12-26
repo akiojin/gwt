@@ -6730,6 +6730,7 @@ var import_react_dom = require("react-dom");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
 var import_DecisionOptions = require("src/components/DecisionOptions.jsx");
 var import_TaskMark = require("src/components/TaskMark.jsx");
+var import_createFocusTrap = require("src/hosts/createFocusTrap.js");
 var import_focus = require("src/hosts/focus.js");
 var import_scroll = require("src/hosts/scroll.js");
 var import_time_labels = require("src/surfaces/time-labels.js");
@@ -7084,7 +7085,11 @@ function HomeConversation({ store, actions, drafts }) {
     };
     const document = dialogRef.current.ownerDocument;
     document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
+    const release = (0, import_createFocusTrap.createFocusTrap)(dialogRef.current, { document });
+    return () => {
+      release();
+      document.removeEventListener("keydown", onKeyDown);
+    };
   }, [removing]);
   const jumpTo = (id) => {
     const node = messageRefs.current.get(id);
@@ -8639,9 +8644,11 @@ function RelatedWork({ work, actions }) {
       "button",
       {
         type: "button",
-        className: `wizard-button is-compact${kind === "discarded" ? " destructive" : ""}`,
+        className: `wizard-button is-compact${kind === "discarded" ? " destructive" : ""}${work.close.pending ? " is-pending" : ""}`,
         "data-action": action,
         "data-work-id": work.id,
+        "aria-disabled": work.close.pending || void 0,
+        "aria-busy": work.close.pending || void 0,
         disabled: Boolean(work.close.blocked),
         title: work.close.blocked,
         "aria-label": work.close.blocked ? `${label} unavailable: ${work.close.blocked}` : void 0,
@@ -8943,9 +8950,11 @@ function Work({ work, actions }) {
         "button",
         {
           type: "button",
-          className: `wizard-button is-compact${tone}`,
+          className: `wizard-button is-compact${tone}${work.close.pending ? " is-pending" : ""}`,
           "data-action": action,
           disabled: Boolean(work.close.blocked),
+          "aria-disabled": work.close.pending || void 0,
+          "aria-busy": work.close.pending || void 0,
           title: work.close.blocked || void 0,
           "aria-label": work.close.blocked ? `${label} unavailable: ${work.close.blocked}` : void 0,
           onClick: () => actions.close(work.id, kind),
@@ -12586,6 +12595,7 @@ module.exports = __toCommonJS(ProjectAutonomy_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
 var import_react = require("react");
 var import_react_dom = require("react-dom");
+var import_createFocusTrap = require("src/hosts/createFocusTrap.js");
 var import_focus = require("src/hosts/focus.js");
 var import_ProjectExecutionStatus = require("src/surfaces/ProjectExecutionStatus.jsx");
 const COPY = {
@@ -12671,7 +12681,9 @@ function ProjectAutonomy({ autonomy, projectTitle = "", onSetRunning, switchLabe
     };
     const document = dialogRef.current.ownerDocument;
     document.addEventListener("keydown", onKeyDown);
+    const release = (0, import_createFocusTrap.createFocusTrap)(dialogRef.current, { document });
     return () => {
+      release();
       document.removeEventListener("keydown", onKeyDown);
       (0, import_focus.focusElement)(actionRef.current);
     };

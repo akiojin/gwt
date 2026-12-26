@@ -327,7 +327,8 @@ function RelatedWork({ work, actions }) {
     </div>
     {work.close && <div className="workspace-detail-work-actions">
       {[["close-work-done", "Done", "done"], ["close-work-discard", "Discard", "discarded"]].map(([action, label, kind]) =>
-        <button key={action} type="button" className={`wizard-button is-compact${kind === "discarded" ? " destructive" : ""}`} data-action={action} data-work-id={work.id}
+        <button key={action} type="button" className={`wizard-button is-compact${kind === "discarded" ? " destructive" : ""}${work.close.pending ? " is-pending" : ""}`} data-action={action} data-work-id={work.id}
+          aria-disabled={work.close.pending || undefined} aria-busy={work.close.pending || undefined}
           disabled={Boolean(work.close.blocked)} title={work.close.blocked} aria-label={work.close.blocked ? `${label} unavailable: ${work.close.blocked}` : undefined}
           onClick={() => actions.closeWork(work.id, kind)}>{label}</button>)}
     </div>}

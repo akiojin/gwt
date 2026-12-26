@@ -1,4 +1,4 @@
-import { createLaunchOperationId } from "./launch-pending-controller.js";
+import { createLaunchOperationId, workClosePendingKey } from "./launch-pending-controller.js";
 import { createDetachedIslandContainer, mountIsland, placeIslandContainer, removeIslandContainer } from "./react/islands.js";
 import { createUiStateStore } from "./ui-state-store.js";
 
@@ -560,19 +560,6 @@ function workspacesInListOrder(workspaces) {
     .map((entry) => entry.workspace);
 }
 
-// Map an agent name onto the established [data-agent-color] identity system
-// (SPEC-2133) so Work groups inherit --current-agent from existing CSS.
-function agentColorKeyword(work) {
-  const name = String(
-    (work && (work.display_name || work.agent_id)) || "",
-  ).toLowerCase();
-  if (name.includes("claude")) return "yellow";
-  if (name.includes("codex")) return "cyan";
-  if (name.includes("opencode")) return "green";
-  if (name.includes("copilot")) return "blue";
-  return "gray";
-}
-
 // SPEC-2359 US-83: launch-facing display abstracts remote/local — show plain
 // branch names ("feature-foo"). The launch payload keeps the raw ref; the
 // backend normalizes origin/ for continue-on-branch.
@@ -882,11 +869,11 @@ function workView(work, remoteOnly, isPending) {
   const id = String(work.id || "").trim(), lifecycle = String(work.lifecycle_state || "active").toLowerCase();
   const over = ["done", "discarded"].includes(lifecycle);
   return {
-    id, color: agentColorKeyword(shown[0]), title: work.work_summary || work.title || shown[0].display_name || "Work",
+    id, color: shown[0].agent_color || "gray", title: work.work_summary || work.title || shown[0].display_name || "Work",
     lifecycle: remoteOnly ? null : lifecycleOf(work.lifecycle_state),
     proceed: id && work.discarded !== true && lifecycle !== "discarded" ? { pending: isPending(`continue:${id}`) } : null,
     close: id && !over && (work.manual_close_allowed || work.close_blocked_reason)
-      ? { blocked: work.manual_close_allowed ? "" : closeBlockedText(work.close_blocked_reason) } : null,
+      ? { blocked: work.manual_close_allowed ? "" : closeBlockedText(work.close_blocked_reason), pending: isPending(workClosePendingKey(id)) } : null,
     // Of each agent only the newest conversation.
     agents: shown.map(agent => {
       const sessions = Array.isArray(agent.sessions) ? agent.sessions : [];
@@ -966,8 +953,11 @@ export function createIssueOtherSurface({ activeWorkspace, agentStatusLabel, get
       focusLogMessage: focusLogMessage ? ref => focusLogMessage(ref) : null,
       proceed(workId) { if (!isPending(`continue:${workId}`) && continueWork?.(workId)) renderWindows(); },
       close(workId, closeKind) {
+        if (isPending(workClosePendingKey(workId))) return;
         // Discarded work cannot be continued, so a stray press must not decide it.
         if (closeKind === "discarded" && !window.confirm("Discard this work? It cannot be continued afterwards.")) return;
+        // The answer settles it: the work leaves the list, or a notice says why not.
+        launchPending?.begin(workClosePendingKey(workId), "Close work");
         send({ kind: "close_work", work_id: workId, close_kind: closeKind });
       },
       resume(sessionId, conversation) {

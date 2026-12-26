@@ -174,7 +174,8 @@ function Work({ work, actions }) {
           ) : null}
           {work.close ? (
             <div className="workspace-detail-work-actions">{[["done", "Done", "close-work-done", ""], ["discarded", "Discard", "close-work-discard", " destructive"]].map(([kind, label, action, tone]) => (
-              <button key={kind} type="button" className={`wizard-button is-compact${tone}`} data-action={action} disabled={Boolean(work.close.blocked)}
+              <button key={kind} type="button" className={`wizard-button is-compact${tone}${work.close.pending ? " is-pending" : ""}`} data-action={action} disabled={Boolean(work.close.blocked)}
+                aria-disabled={work.close.pending || undefined} aria-busy={work.close.pending || undefined}
                 title={work.close.blocked || undefined} aria-label={work.close.blocked ? `${label} unavailable: ${work.close.blocked}` : undefined}
                 onClick={() => actions.close(work.id, kind)}>{label}</button>
             ))}</div>

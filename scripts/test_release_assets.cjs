@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
-const { execFileSync } = require("child_process");
+const { execFileSync, spawnSync } = require("child_process");
 
 const {
   binaryNameForPlatform,
@@ -232,36 +232,27 @@ run("repository does not expose gwt through npm package metadata", () => {
   }
 });
 
-run("frontend bundle check keeps the GUI front door explicit", () => {
-  const bundleScript = fs.readFileSync(
-    path.join(__dirname, "check-frontend-bundle.sh"),
-    "utf8"
-  );
-  // SPEC-2356 — the frontend bundle now also covers Operator Design System
-  // ESM modules (theme-manager / hotkey / operator-shell). The contract is
-  // expressed as required substrings so future modules can extend the chain
-  // without rewriting the test, while still keeping the legacy SPEC-2008
-  // surfaces (app, branch-cleanup-modal, migration-modal) wired up.
-  assert.ok(
-    bundleScript.includes("node --check") ||
-      bundleScript.includes("--check \"$1\""),
-    "check-frontend-bundle.sh must call node with --check"
-  );
-  for (const required of [
-    "crates/gwt/web/app.js",
-    "crates/gwt/web/branch-cleanup-modal.js",
-    "crates/gwt/web/migration-modal.js",
-    "crates/gwt/web/theme-manager.js",
-    "crates/gwt/web/theme-toggle.js",
-    "crates/gwt/web/hotkey.js",
-    "crates/gwt/web/operator-shell.js",
-    "crates/gwt/web/focus-trap.js",
-  ]) {
-    assert.ok(
-      bundleScript.includes(`node --check ${required}`) ||
-        bundleScript.includes(`node_check ${required}`),
-      `check-frontend-bundle.sh must include a node syntax check for "${required}"`
-    );
+run("frontend bundle check reads every module of the page", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "gwt-bundle-check-"));
+  try {
+    const web = path.join(root, "crates", "gwt", "web");
+    fs.mkdirSync(path.join(web, "react"), { recursive: true });
+    fs.mkdirSync(path.join(root, "scripts"));
+    const script = path.join(root, "scripts", "check-frontend-bundle.sh");
+    fs.copyFileSync(path.join(__dirname, "check-frontend-bundle.sh"), script);
+    const check = () => spawnSync("bash", [script], { encoding: "utf8" }).status;
+    fs.writeFileSync(path.join(web, "app.js"), "export const ready = true;\n");
+    fs.writeFileSync(path.join(web, "react", "islands.js"), "export {};\n");
+    assert.equal(check(), 0, "modules that parse pass");
+    // Nobody has to add a new module to a list first.
+    const added = path.join(web, "added-later.js");
+    fs.writeFileSync(added, "export const = 1;\n");
+    assert.notEqual(check(), 0, "a new module that does not parse fails");
+    fs.writeFileSync(added, "export {};\n");
+    fs.writeFileSync(path.join(web, "react", "islands.js"), "export const = 1;\n");
+    assert.notEqual(check(), 0, "the built React bundle is read too");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
   }
 });
 
