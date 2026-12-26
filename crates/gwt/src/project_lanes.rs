@@ -1,6 +1,6 @@
 //! One lane for each open project in the gwtd of the whole terminal (Issue
-//! #9051, SPEC core/terminal-gwtd). A lane reads its own project's scheduler
-//! settings when it is asked to, and one that gets no answer from its files
+//! #9051, SPEC core/terminal-gwtd). A lane puts its own project's tasks together
+//! from the records when it is asked to, and one that gets no answer from its files
 //! holds up no other project.
 //!
 //! Nothing uses what the lanes read yet. The gwtd of each project still does
@@ -21,6 +21,8 @@ use gwt_lanes::{
 use serde::{Deserialize, Serialize};
 use tokio::{sync::oneshot, time::Instant};
 
+use crate::project_task_list::TaskList;
+
 /// How long one look at all projects may take. A project that has not answered
 /// by then is reported as such.
 const LOOK_LIMIT: Duration = Duration::from_secs(3);
@@ -36,13 +38,9 @@ pub struct ProjectSight {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "sight", rename_all = "snake_case")]
 pub enum Sight {
-    /// The scheduler settings, as they are saved.
-    Read {
-        enabled: bool,
-        /// The Issues in this computer's queue, in their saved order.
-        waiting: Vec<u64>,
-    },
-    /// The settings are there and cannot be read.
+    /// The tasks and their order, put together from the records.
+    Read(TaskList),
+    /// The records are there and cannot be read.
     Unreadable { reason: String },
     /// No answer in time. The lane is still trying.
     NoAnswer,
@@ -256,19 +254,9 @@ impl Keeper for Reader {
 
     fn run(&mut self, Look: Look) -> Sight {
         let _environment = self.environment.install();
-        let path = crate::scheduler_prefs_path_for_repo_path(&self.project_root);
-        match crate::load_scheduler_prefs(&path) {
-            Ok(prefs) => Sight::Read {
-                enabled: prefs.enabled,
-                waiting: prefs
-                    .terminal_queues
-                    .get(&crate::process::current_hostname())
-                    .map(|queue| queue.entries.iter().map(|entry| entry.number).collect())
-                    .unwrap_or_default(),
-            },
-            Err(error) => Sight::Unreadable {
-                reason: error.to_string(),
-            },
+        match TaskList::from_records(&self.project_root) {
+            Ok(tasks) => Sight::Read(tasks),
+            Err(reason) => Sight::Unreadable { reason },
         }
     }
 }

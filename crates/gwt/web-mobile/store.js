@@ -4,6 +4,8 @@
 const NAME = "gwt-mobile";
 const STORE = "computers";
 const ONLY = "current";
+/// A computer whose person has not allowed this phone yet, as far as it knows.
+const ASKED = "asked";
 
 function open() {
   return new Promise((resolve, reject) => {
@@ -30,6 +32,10 @@ async function run(mode, act) {
 }
 
 export const loadComputer = () => run("readonly", store => store.get(ONLY));
+export const loadAsked = () => run("readonly", store => store.get(ASKED));
+export const forgetAsked = () => run("readwrite", store => store.delete(ASKED));
+/// Kept apart, so that a phone that is not allowed keeps its earlier computer.
+export const saveAsked = asked => run("readwrite", store => store.put(asked, ASKED));
 export const forgetComputer = () => run("readwrite", store => store.delete(ONLY));
 
 /// Keep what later connections need. The invitation of the first is spent.
