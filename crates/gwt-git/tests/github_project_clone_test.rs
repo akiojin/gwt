@@ -221,17 +221,18 @@ fn an_address_with_a_sign_in_is_refused_before_anything_is_made() {
         assert!(!error.contains(user), "{error}");
         assert_eq!(names_in(parent.path()), Vec::<String>::new());
     }
-    // What hosts give as their ordinary addresses goes on to git.
+    // What hosts give as their ordinary addresses passes this check.
     for url in [
         "https://name@host.invalid/owner/sample.git",
         "ssh://git@host.invalid/owner/sample.git",
         "https://host.invalid/@owner:team/sample.git",
     ] {
         let parent = tempfile::tempdir().expect("parent tempdir");
-        let error = clone_project_as_nested_bare(url, &parent.path().join("missing"))
-            .expect_err("the parent folder is missing")
+        std::fs::create_dir(parent.path().join("sample")).expect("existing target");
+        let error = clone_project_as_nested_bare(url, parent.path())
+            .expect_err("the project is already there")
             .to_string();
-        assert!(error.contains("not a directory"), "{url}: {error}");
+        assert!(error.contains("already exists"), "{url}: {error}");
     }
 }
 
