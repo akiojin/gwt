@@ -245,7 +245,7 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
       if (!agreed || !current()) return;
       showRepair(view, { message: "Saving registration…" });
       if (dispatch({ kind: "repair_pm_registration", project_key: projectKey, revision: event.revision, session_id: sessionId }) === "unavailable") {
-        showRepair(view, { message: "Disconnected. Reopen Repair PM registration after reconnecting.", error: true });
+        showRepair(view, { message: "Disconnected. Press Choose again after reconnecting.", error: true });
       }
     };
     showRepair(view, {
@@ -361,7 +361,7 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
           repairView = view;
           showRepair(view, { message: "Checking PM registration…" });
           if (dispatch({ kind: "get_pm_repair", project_key: projectKey }) === "unavailable") {
-            showRepair(view, { message: "Disconnected. Reopen Repair PM registration after reconnecting.", error: true });
+            showRepair(view, { message: "Disconnected. Press Choose again after reconnecting.", error: true });
           }
         },
       },

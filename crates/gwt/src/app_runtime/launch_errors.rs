@@ -37,6 +37,12 @@ const EXECUTION_BINDING_OWNER_MISMATCH_RECOVERY: &str = concat!(
     "or start a fresh launch for that owner."
 );
 
+/// What a launch that failed says about gwt's own clean-up after it.
+const CLEANUP_STATES: [&str; 2] = [
+    "; exact owner cleanup remains pending:",
+    "; PM reservation retained pending exact reconciliation:",
+];
+
 const MISSING_BINARY_INSTALL_HINTS: &[(&str, &str)] = &[
     (
         "claude",
@@ -256,7 +262,46 @@ impl AppRuntime {
         if detail.contains(gwt_agent::EXECUTION_BINDING_OWNER_MISMATCH) {
             return format!("{detail}{EXECUTION_BINDING_OWNER_MISMATCH_RECOVERY}");
         }
-        detail.to_string()
+        Self::without_internals(detail)
+    }
+
+    /// The failure without what only a developer reads: the state of gwt's own
+    /// clean-up after it, and the stack a tool written in JavaScript prints
+    /// when it breaks. The log keeps the whole text.
+    fn without_internals(detail: &str) -> String {
+        let failure = CLEANUP_STATES
+            .iter()
+            .filter_map(|state| detail.find(state))
+            .min()
+            .map_or(detail, |end| &detail[..end]);
+        let is_frame = |line: &str| line.starts_with("at ") && line.contains(':');
+        if !failure.lines().any(|line| is_frame(line.trim())) {
+            return failure.trim().to_string();
+        }
+        let mut kept: Vec<&str> = Vec::new();
+        let mut in_stack = false;
+        for line in failure.lines().map(str::trim) {
+            if is_frame(line) {
+                in_stack = true;
+                continue;
+            }
+            // What Node prints around the stack: the place, the source line,
+            // the mark under it, the fields of the error and its own version.
+            let around = in_stack && matches!(line, "}" | "{")
+                || line.starts_with("node:internal/")
+                || line.starts_with("throw ")
+                || line.starts_with("Node.js v")
+                || line.starts_with("code: '")
+                || line.starts_with("requireStack:")
+                || line.chars().all(|mark| mark == '^');
+            if !around {
+                kept.push(line);
+            }
+        }
+        if kept.is_empty() {
+            return failure.trim().to_string();
+        }
+        kept.join(" ")
     }
 
     fn missing_binary_install_hint(detail: &str) -> Option<&'static str> {
@@ -396,5 +441,34 @@ mod install_hint_tests {
         let detail =
             "OpenCode installed runner failed its health check. exit status 1; runner broken";
         assert_eq!(AppRuntime::user_facing_launch_error_detail(detail), detail);
+    }
+
+    #[test]
+    fn gwt_s_own_clean_up_is_not_part_of_the_reason() {
+        for state in super::CLEANUP_STATES {
+            let detail =
+                format!("Claude Code is signed out{state} cancelled launch cleanup requires it");
+            assert_eq!(
+                AppRuntime::user_facing_launch_error_detail(&detail),
+                "Claude Code is signed out"
+            );
+        }
+    }
+
+    #[test]
+    fn a_stack_of_the_tool_leaves_the_sentence_that_says_what_broke() {
+        let detail = "Claude Code installed runner failed its health check. node:internal/modules/cjs/loader:1143\n  throw err;\n  ^\n\nError: Cannot find module '/opt/claude/cli.js'\n    at Module._resolveFilename (node:internal/modules/cjs/loader:1140:15)\n    at node:internal/main/run_main_module:28:49 {\n  code: 'MODULE_NOT_FOUND',\n  requireStack: []\n}\n\nNode.js v20.11.0 Install it with `npm install` and relaunch.";
+        let user = AppRuntime::user_facing_launch_error_detail(detail);
+        assert!(user.contains("Error: Cannot find module"), "{user}");
+        assert!(user.starts_with("Claude Code installed runner"), "{user}");
+        for internal in [
+            "_resolveFilename",
+            "MODULE_NOT_FOUND",
+            "\n",
+            "^",
+            "throw err",
+        ] {
+            assert!(!user.contains(internal), "{internal}: {user}");
+        }
     }
 }

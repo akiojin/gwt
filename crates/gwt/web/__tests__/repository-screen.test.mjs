@@ -130,6 +130,20 @@ test("a row leads to its issue, its conversation, a start and its files", async 
   page.screen.dispose();
 });
 
+test("the PM's own branch is named as such, starts nothing and is not the first place shown", async () => {
+  const page = fixture();
+  await page.open({ ...VIEW,
+    branches: [branch("pm/resident", { pm: true, worktree: "/p/pm", kept: "The PM's own branch" }), ...VIEW.branches],
+    worktrees: [worktree("pm", "pm/resident", { pm: true, kept: "The PM works from this folder" }), ...VIEW.worktrees] });
+  assert.equal(page.sent.at(-1).worktree, "/p/develop");
+  assert.match(page.text('[data-repo-branch="pm/resident"]'), /The PM's own/);
+  assert.equal(page.find('[data-repo-branch="pm/resident"] [data-repo-start]'), null);
+  assert.match(page.text('[data-repo-worktree="pm/resident"]'), /The PM works from this folder/);
+  await page.click('[data-repo-branch="pm/resident"] .repo-screen__open');
+  assert.equal(page.sent.at(-1).worktree, "/p/pm", "its files can still be read");
+  page.screen.dispose();
+});
+
 test("a file asked for by another screen opens in its worktree, with its folders", async () => {
   const page = fixture();
   page.screen.element.hidden = true;

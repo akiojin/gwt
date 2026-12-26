@@ -417,6 +417,12 @@ pub(crate) fn is_owner_operation_pane_id(id: &str) -> bool {
 }
 
 fn normalize_loaded_workspace_state(state: &mut PersistedWindowRegistry) {
+    for window in &mut state.windows {
+        // Saved by an earlier version.
+        window
+            .purpose_title
+            .take_if(|title| crate::window_registry::names_no_work(title));
+    }
     state
         .windows
         .retain(|window| {
