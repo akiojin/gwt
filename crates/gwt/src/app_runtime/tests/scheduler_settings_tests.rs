@@ -2314,7 +2314,8 @@ fn a_stopped_github_app_reaches_every_page_once() {
     fs::create_dir_all(path.parent().expect("parent")).expect("create state folder");
     // `written` stands for a later moment than the writes before it.
     let write = |used: bool, stop: serde_json::Value, written: u64| {
-        let mut ledger = serde_json::to_value(gwt::github_apps::AppLedger::default()).expect("json");
+        let mut ledger =
+            serde_json::to_value(gwt::github_apps::AppLedger::default()).expect("json");
         ledger["apps"] = serde_json::json!([{
             "record_id": "r", "account": "octo", "repository": "octo/tool", "proposed_name": "gwt-octo",
             "app": { "app_id": 77, "name": "gwt-octo", "slug": "gwt-octo", "account": "octo" },
