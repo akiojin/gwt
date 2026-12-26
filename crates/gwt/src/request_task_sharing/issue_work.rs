@@ -16,7 +16,11 @@ use gwt_core::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{configured_remote, load, lock, save, SharingError, State};
+use super::{
+    configured_remote, load, lock,
+    record::{self, Act, Entry},
+    save, SharingError, State,
+};
 use crate::scheduler::{AutonomousPhase, IssueClosureState, MonitorInboxState, SchedulerState};
 
 const ITEM_PREFIX: &str = "issue-work:";
@@ -551,7 +555,31 @@ pub fn act(
     keep(&mut state, &copies, &me, now);
     save(project_root, &state)?;
     drop(guard);
+    let (act, with) = match action {
+        WorkAction::HandOver { to } => (Act::Offered, name_of(&state, to)),
+        WorkAction::Withdraw {} => (Act::Withdrawn, None),
+        WorkAction::Accept {} => (Act::TakenUp, None),
+        WorkAction::Decline {} => (Act::Declined, None),
+        WorkAction::TakeIn {} => (Act::TakenIn, None),
+    };
+    record::add(
+        project_root,
+        &Entry {
+            own_computers: true,
+            issue: Some(issue),
+            with,
+            ..Entry::here(act, record::Role::Pm)
+        },
+    );
     super::view(project_root)
+}
+
+fn name_of(state: &State, machine: &MachineId) -> Option<String> {
+    state
+        .others
+        .iter()
+        .find(|document| document.machine == *machine)
+        .map(|document| document.machine_name.clone())
 }
 
 /// The claim must be gone before the work is offered, or two machines would

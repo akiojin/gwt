@@ -203,3 +203,31 @@ test("Issue #5531: a resync reloads a lost read and keeps the draft and its pend
   t.mock.timers.tick(250);
   assert.equal(sends.at(-1).description, "unsaved");
 });
+
+test("a set names the projects that use it, in the list and before it is deleted", async (t) => {
+  const { pane, surface, sends } = await mountProfile(t, [API]);
+  const show = (names, count) => surface.applyProfileReceiveEvent({ kind: "profile_snapshot", id: "profile", snapshot: {
+    active_profile: "default", selected_profile: "review", os_env: [], profiles: [
+      { name: "default", description: "", env_vars: [], disabled_env: [], is_default: true, is_active: true, assigned_project_count: 0 },
+      { name: "review", description: "", env_vars: [API], disabled_env: [], assigned_projects: names, assigned_project_count: count },
+    ],
+  } });
+  const line = name => pane.querySelector(`[data-profile="${name}"] .profile-row-meta`).textContent;
+  show(["Atelier", "Shop"], 2);
+  assert.match(line("default"), /Not assigned to a project$/);
+  assert.match(line("review"), /Assigned to Atelier, Shop$/);
+  show(["Atelier"], 3);
+  assert.match(line("review"), /Assigned to Atelier and 2 more$/, "a project off the list is still counted");
+  show([], 1);
+  assert.match(line("review"), /Assigned to 1 project$/);
+  show(["A", "B", "C", "D", "E"], 5);
+  assert.match(line("review"), /Assigned to A, B, C and 2 more$/);
+
+  const asked = [];
+  window.confirm = text => { asked.push(text); return false; };
+  show(["Atelier", "Shop"], 3);
+  const before = sends.length;
+  pane.querySelector('[data-profile="review"] [data-action="delete-profile"]').click();
+  assert.match(asked[0], /Projects that use it \(Atelier, Shop and 1 more\) will have no set assigned\./);
+  assert.equal(sends.length, before);
+});

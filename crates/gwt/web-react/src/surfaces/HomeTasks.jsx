@@ -105,7 +105,7 @@ export function HomeTasks({ store, projects, actions, epoch }) {
       </div> : <p>{task?.error || 'Loading details…'}</p>}
       {mutation?.status === 'recorded' ? <p>Theme change recorded. Reload details to see the current state.</p> : null}
       {mutation?.error ? <p role="alert">{mutation.error}</p> : null}
-      <p>These actions change theme tracking only; they do not stop agents or modify Issues or pull requests.</p>
+      <p>These actions change theme tracking only; they do not stop agents or change tasks or pull requests.</p>
       <label>Reason <textarea value={reason} onInput={event => setReason(event.currentTarget.value)} /></label>
       <label>Evidence <textarea value={evidence} onInput={event => setEvidence(event.currentTarget.value)} /></label>
       <button type="button" className="wizard-button primary" disabled={!canComplete} onClick={() => actions.complete(reason, evidence)}>Mark complete</button>

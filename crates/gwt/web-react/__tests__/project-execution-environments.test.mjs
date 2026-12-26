@@ -65,7 +65,7 @@ test("the same accounts as this computer are named in its order, and choosing st
   const { document, chosen: saved, press, mode } = await mount(chosen(null));
   assert.equal(summary(document), "Same as this computer · 2 accounts", "one is not signed in");
   assert.deepEqual([...document.querySelectorAll(".account-choice__used li")].map(item => item.textContent),
-    ["OpenAI ChatGPT work@example.test", "Anthropic Claude work@example.test", "Anthropic Claude me@example.test"]);
+    ["OpenAI ChatGPT work@example.test · Sign-in needed", "Anthropic Claude work@example.test", "Anthropic Claude me@example.test"]);
   assert.equal(document.querySelectorAll('input[type="checkbox"]').length, 0);
   assert.equal(mode("Same as this computer").checked, true);
   await press(mode("Choose for this project"));
@@ -118,7 +118,7 @@ const dockerView = (services, change = () => {}) => {
   return { ...chosen(null), docker: { entries, services } };
 };
 const options = select => [...select.querySelectorAll("option")].map(option => [option.getAttribute("value"), option.textContent]);
-const DOCKER_HELP = "Docker service and lifecycle apply only when Issues starts an agent in Docker in this project. "
+const DOCKER_HELP = "Docker service and lifecycle apply only when the scheduler starts an agent in Docker in this project. "
   + "Launch Agent keeps its own choices. Choose a service to set its lifecycle. "
   + "Not set keeps what this project saved earlier, or the default service.";
 

@@ -222,6 +222,7 @@ button.task-talk__line:hover { background: var(--color-surface-elevated); }
 .task-talk__waits h2,
 .task-talk__question h2 { color: var(--color-text-strong); font-size: var(--type-md); font-weight: 600; }
 .task-talk__failure .wizard-button { justify-self: start; }
+.task-talk__waits > div { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-2); }
 .task-talk__question .need-card__body { padding: 0; }
 
 .task-talk__tools { display: flex; flex: none; justify-content: flex-end; gap: var(--space-3); padding: var(--space-1) var(--space-4); }

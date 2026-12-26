@@ -146,7 +146,7 @@ test("AC-3: a new machine finishes with a registered tool and a named Project Ma
   next().click();
   // Nobody is in the ledger, so the Project Manager is a new agent.
   assert.equal(setup().querySelectorAll('input[type="radio"]').length, 0);
-  assert.match(setup().textContent, /implementation, bug fixing, design and verification/);
+  assert.doesNotMatch(setup().textContent, /team member/, "gwt makes its own slots for work and does not speak of them");
   assert.equal(next().disabled, true);
   assert.equal(setup().querySelector("[data-setup-reason]").textContent, "Next becomes available once the new agent has a name.");
   const name = setup().querySelector("[data-setup-pm-name]");

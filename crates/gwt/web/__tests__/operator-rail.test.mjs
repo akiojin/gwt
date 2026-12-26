@@ -172,9 +172,9 @@ test("Issues status strip cell stays visible and requests the canonical Issue en
     const value = document.getElementById("op-strip-issue-monitor-value");
     assert.ok(cell, "expected Issues status cell in the strip");
     assert.ok(value, "expected Issues status value in the strip");
-    assert.equal(cell.getAttribute("aria-label"), "Open Issues: Off");
-    assert.match(cell.getAttribute("title"), /^Open Issues.*Auto-run: Off/);
-    assert.match(cell.getAttribute("title"), /starts agents on queued Issues automatically/, "Issue #8516: title says what Auto-run is");
+    assert.equal(cell.getAttribute("aria-label"), "Open Tasks: Off");
+    assert.match(cell.getAttribute("title"), /^Open Tasks.*Run automatically: Off/);
+    assert.match(cell.getAttribute("title"), /tasks start in the PM's order/, "Issue #8516: the title says what it is");
 
     const commands = [];
     document.addEventListener("op:command", (event) => {
@@ -191,8 +191,8 @@ test("Issues status strip cell stays visible and requests the canonical Issue en
 
     assert.equal(value.textContent, "Running · 3 queued · 1 of 2 active");
     assert.equal(cell.dataset.state, "launching");
-    assert.equal(cell.getAttribute("aria-label"), "Open Issues: Running · 3 queued · 1 of 2 active");
-    assert.match(cell.getAttribute("title"), /^Open Issues.*Running · 3 queued · 1 of 2 active.*starts agents on queued Issues automatically/,
+    assert.equal(cell.getAttribute("aria-label"), "Open Tasks: Running · 3 queued · 1 of 2 active");
+    assert.match(cell.getAttribute("title"), /^Open Tasks.*Running · 3 queued · 1 of 2 active.*tasks start in the PM's order/,
       "Issue #8516: the full value stays in title when the strip ellipsizes it");
     assert.equal(cell.classList.contains("op-status-strip__cell--alert"), false);
 
