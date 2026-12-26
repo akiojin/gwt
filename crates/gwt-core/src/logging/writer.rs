@@ -6,10 +6,12 @@
 //! dated filename directly. Use `current_log_file()` to compute it.
 
 use std::{
+    cell::RefCell,
     fs::{File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, Instant},
 };
 
 use crate::timestamp::UtcTimestamp;
@@ -105,7 +107,21 @@ struct BoundedDailyWriter {
     max_bytes: u64,
     partial_record: Vec<u8>,
     discarding_record: bool,
+    /// What the other days hold, as last listed for this active file.
+    other_days: RefCell<Option<OtherDays>>,
 }
+
+/// Every gwt process writes to the file of today alone, so the sum of the other
+/// days stands until the day changes. They can only be removed meanwhile, and
+/// that leaves more room (Issue #8121).
+struct OtherDays {
+    active: PathBuf,
+    bytes: u64,
+    listed_at: Instant,
+}
+
+/// How long the sum answers, should anything else write there.
+const OTHER_DAYS_STAND: Duration = Duration::from_secs(60);
 
 impl BoundedDailyWriter {
     fn new(log_dir: &Path, max_bytes: u64) -> io::Result<Self> {
@@ -116,6 +132,7 @@ impl BoundedDailyWriter {
             max_bytes,
             partial_record: Vec::new(),
             discarding_record: false,
+            other_days: RefCell::new(None),
         };
         // Apply the ceiling to logs left by previous versions before accepting
         // any new events, including an already oversized active daily file.
@@ -133,6 +150,19 @@ impl BoundedDailyWriter {
         })
     }
 
+    /// Whether the record fits beside the other days as they were last listed.
+    fn is_known_to_fit(&self, active: &Path, file: &File, incoming: u64) -> io::Result<bool> {
+        let other_days = self.other_days.borrow();
+        let Some(known) = other_days
+            .as_ref()
+            .filter(|known| known.active == active && known.listed_at.elapsed() < OTHER_DAYS_STAND)
+        else {
+            return Ok(false);
+        };
+        let held = known.bytes.saturating_add(file.metadata()?.len());
+        Ok(held.saturating_add(incoming) <= self.max_bytes)
+    }
+
     fn append_record(&self, record: &[u8]) -> io::Result<()> {
         // Do not use NamedFileLock or tracing here: logging about this lock
         // would recursively enter the subscriber. All cooperating GUI/gwtd
@@ -143,15 +173,23 @@ impl BoundedDailyWriter {
             let path = current_log_file(&self.log_dir);
             let mut file = open_log_file(&path)?;
             let recovery_newline = u64::from(!record.is_empty() && needs_tail_newline(&mut file)?);
-            super::housekeep::enforce_size_limit(
-                &self.log_dir,
-                &path,
-                &file,
-                self.max_bytes,
-                // If an otherwise valid record needs the whole budget, making
-                // room resets the old partial tail, so no recovery byte remains.
-                (record.len() as u64 + recovery_newline).min(self.max_bytes),
-            )?;
+            // If an otherwise valid record needs the whole budget, making
+            // room resets the old partial tail, so no recovery byte remains.
+            let incoming = (record.len() as u64 + recovery_newline).min(self.max_bytes);
+            if !self.is_known_to_fit(&path, &file, incoming)? {
+                let bytes = super::housekeep::enforce_size_limit(
+                    &self.log_dir,
+                    &path,
+                    &file,
+                    self.max_bytes,
+                    incoming,
+                )?;
+                self.other_days.replace(Some(OtherDays {
+                    active: path.clone(),
+                    bytes,
+                    listed_at: Instant::now(),
+                }));
+            }
             let repair_tail = !record.is_empty() && needs_tail_newline(&mut file)?;
             file.seek(SeekFrom::End(0))?;
             if repair_tail {
@@ -585,6 +623,28 @@ mod tests {
             let value: serde_json::Value = serde_json::from_str(line).unwrap();
             assert_eq!(value["n"], 49);
         }
+    }
+
+    /// Issue #8121: a working seat logs many times a second, so the other days
+    /// are listed when their sum may matter and not for every record.
+    #[test]
+    fn other_days_are_listed_again_only_when_room_runs_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let day = |date: &str| dir.path().join(format!("{LOG_FILE_BASENAME}.{date}"));
+        std::fs::write(day("2020-01-01"), [b'x'; 40]).unwrap();
+        let mut writer = BoundedDailyWriter::new(dir.path(), 100).unwrap();
+        writer.write_all(b"{\"n\":\"1\"}\n").unwrap();
+        std::fs::write(day("2020-01-02"), [b'x'; 40]).unwrap();
+        for _ in 0..5 {
+            writer.write_all(b"{\"n\":\"2\"}\n").unwrap();
+        }
+        assert!(day("2020-01-01").exists(), "still known to fit");
+        writer.write_all(b"{\"n\":\"3\"}\n").unwrap();
+        assert!(!day("2020-01-01").exists(), "the oldest day makes room");
+        writer.write_all(b"{\"n\":\"4\"}\n").unwrap();
+        assert!(!day("2020-01-02").exists(), "and then the next one");
+        let kept = std::fs::read_to_string(current_log_file(dir.path())).unwrap();
+        assert_eq!(kept.lines().count(), 8);
     }
 
     #[test]

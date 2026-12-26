@@ -4877,46 +4877,46 @@ fn roster_board_entries(project_root: &Path) -> gwt_core::error::Result<RosterBo
     Ok(history)
 }
 
-// Scope matches to this one roster. Recheck the directory identity on
-// every hit: a symlink or one of its ancestors can change during a read.
-#[cfg(unix)]
-fn roster_directory_identity(path: &Path) -> Option<(u64, u64, i64, i64)> {
-    use std::os::unix::fs::MetadataExt;
-    let meta = std::fs::metadata(path).ok()?;
-    meta.is_dir()
-        .then(|| (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()))
+/// Where the folders that Session records name lead, for the rosters of all
+/// projects. `None` is a folder that cannot be resolved.
+#[derive(Default)]
+struct RosterFolders {
+    since: Option<std::time::Instant>,
+    resolved: HashMap<PathBuf, Option<PathBuf>>,
 }
 
-fn roster_path_matcher<'a>(
-    root: &'a Path,
-    mut resolve: impl FnMut(&Path) -> std::io::Result<PathBuf> + 'a,
-) -> impl FnMut(&Path) -> bool + 'a {
-    #[cfg(unix)]
-    let mut known = HashMap::new();
-    move |path| {
-        #[cfg(unix)]
-        if let Some(&(identity, matched)) = known.get(path.as_os_str()) {
-            if roster_directory_identity(path) == Some(identity) {
-                return matched;
-            }
-            known.remove(path.as_os_str());
+/// Issue #8121: each open project compares every record on the machine, and most
+/// records name one of a few folders. A folder is resolved once for all of them
+/// and stands as long as the comparison it is for. The file system is asked
+/// without the lock, so that no project waits for another.
+fn roster_folder_is(root: &Path, path: &Path, folders: &Mutex<RosterFolders>) -> bool {
+    let known = {
+        let mut folders = lock_recover(folders);
+        if folders
+            .since
+            .is_none_or(|since| since.elapsed() >= ROSTER_SESSION_MATCHES_KEPT)
+        {
+            folders.since = Some(std::time::Instant::now());
+            folders.resolved.clear();
         }
-        let Ok(resolved) = resolve(path) else {
-            // Retain the original lexical fallback, but never cache a failure.
-            return path == root;
-        };
-        let matched = resolved == root;
-        #[cfg(unix)]
-        if let Some(identity) = roster_directory_identity(&resolved) {
-            known.insert(path.as_os_str().to_owned(), (identity, matched));
-        }
-        matched
-    }
+        folders.resolved.get(path).cloned()
+    };
+    let resolved = known.unwrap_or_else(|| {
+        #[cfg(test)]
+        ROSTER_FOLDERS_RESOLVED.with(|count| count.set(count.get() + 1));
+        let resolved = dunce::canonicalize(path).ok();
+        lock_recover(folders)
+            .resolved
+            .insert(path.to_owned(), resolved.clone());
+        resolved
+    });
+    resolved.as_deref().unwrap_or(path) == root
 }
 
 #[cfg(test)]
 thread_local! {
     static ROSTER_SESSIONS_COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static ROSTER_FOLDERS_RESOLVED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Which records one project's roster found to be its own.
@@ -4954,7 +4954,8 @@ fn roster_project_sessions<'a>(
             .remove(normalized_root)
             .filter(|kept| kept.repo_hash.as_deref() == repo_hash)
     };
-    let mut matches_root = roster_path_matcher(normalized_root, |path| dunce::canonicalize(path));
+    static FOLDERS: std::sync::OnceLock<Mutex<RosterFolders>> = std::sync::OnceLock::new();
+    let folders = FOLDERS.get_or_init(Default::default);
     let mut known = HashMap::with_capacity(sessions.len());
     let mut own = Vec::new();
     for session in sessions {
@@ -4967,11 +4968,13 @@ fn roster_project_sessions<'a>(
                     #[cfg(test)]
                     ROSTER_SESSIONS_COMPARED.with(|count| count.set(count.get() + 1));
                     repo_hash.is_some_and(|hash| session.repo_hash.as_deref() == Some(hash))
-                        || matches_root(
+                        || roster_folder_is(
+                            normalized_root,
                             session
                                 .project_state_root
                                 .as_deref()
                                 .unwrap_or(&session.worktree_path),
+                            folders,
                         )
                 },
                 |(_, matched)| matched,
@@ -7885,47 +7888,41 @@ mod bounded_cache_merge_tests {
         assert!(weak.upgrade().is_none());
     }
 
+    /// Issue #8121: each project resolved the folder of every record again.
     #[cfg(unix)]
     #[test]
-    fn roster_path_reuses_only_the_same_live_directory() {
-        use std::{cell::Cell, os::unix::fs::symlink};
+    fn roster_folders_are_resolved_once_for_all_projects() {
+        use std::os::unix::fs::symlink;
         let temp = tempfile::tempdir().unwrap();
-        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
-        let own = temp.path().join("own");
-        let other = temp.path().join("other");
-        let link = temp.path().join("alias");
+        let base = dunce::canonicalize(temp.path()).unwrap();
+        let [own, other, link] = ["own", "other", "alias"].map(|name| base.join(name));
         std::fs::create_dir(&own).unwrap();
         std::fs::create_dir(&other).unwrap();
-        let root = dunce::canonicalize(&own).unwrap();
-        let calls = Cell::new(0);
-        let mut matches = roster_path_matcher(&root, |path| {
-            calls.set(calls.get() + 1);
-            dunce::canonicalize(path)
-        });
-
-        assert!(!matches(&link));
         symlink(&own, &link).unwrap();
-        assert!(matches(&link));
-        assert!(matches(&link));
-        assert_eq!(calls.get(), 2, "one failure and one successful resolution");
+        let folders = Mutex::default();
+        let is = |root: &Path, path: &Path| {
+            let before = ROSTER_FOLDERS_RESOLVED.with(std::cell::Cell::get);
+            let matched = roster_folder_is(root, path, &folders);
+            let resolved = ROSTER_FOLDERS_RESOLVED.with(std::cell::Cell::get) - before;
+            (matched, resolved)
+        };
+        assert_eq!(is(&own, &link), (true, 1));
+        assert_eq!(is(&other, &link), (false, 0));
+        assert_eq!(is(&own, &own), (true, 1));
+        let gone = base.join("gone");
+        assert_eq!(is(&own, &gone), (false, 1));
+        assert_eq!(
+            is(&gone, &gone),
+            (true, 0),
+            "a folder that is gone is itself"
+        );
+
+        // A folder that leads elsewhere is seen with the next comparison.
         std::fs::remove_file(&link).unwrap();
         symlink(&other, &link).unwrap();
-        assert!(!matches(&link));
-        assert!(!matches(&other));
-        std::fs::remove_dir(&other).unwrap();
-        assert!(!matches(&link));
-        std::fs::remove_file(&link).unwrap();
-        symlink(&own, &link).unwrap();
-        assert!(matches(&link));
-        std::fs::remove_dir(&own).unwrap();
-        assert!(
-            !matches(&link),
-            "a vanished target cannot keep its cached match"
-        );
-        assert!(
-            matches(&root),
-            "unresolved paths keep the original lexical fallback"
-        );
+        lock_recover(&folders).since = None;
+        assert_eq!(is(&own, &link), (false, 1));
+        assert_eq!(is(&other, &link), (true, 0));
     }
 
     #[test]
@@ -7961,24 +7958,6 @@ mod bounded_cache_merge_tests {
         let own = vec![sessions[2].id.clone()];
         assert_eq!(compare(None, &sessions), (own.clone(), 1));
         assert_eq!(compare(Some("moved"), &sessions), (own, 3));
-    }
-
-    #[test]
-    fn roster_path_resolution_errors_are_retried() {
-        let temp = tempfile::tempdir().unwrap();
-        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path());
-        let root = dunce::canonicalize(temp.path()).unwrap();
-        let mut fail = true;
-        let mut matches = roster_path_matcher(&root, |_| {
-            if std::mem::take(&mut fail) {
-                Err(std::io::ErrorKind::PermissionDenied.into())
-            } else {
-                Ok(root.clone())
-            }
-        });
-        let alias = root.join("alias");
-        assert!(!matches(&alias));
-        assert!(matches(&alias));
     }
 
     #[test]

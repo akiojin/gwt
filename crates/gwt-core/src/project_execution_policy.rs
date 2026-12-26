@@ -120,8 +120,27 @@ fn resolve(repo: &Path) -> (String, PathBuf) {
 /// are deliberately not read here. Unreadable or inconsistent data is an error,
 /// so callers can distinguish Unknown from a valid unselected project.
 pub fn load(repo: &Path) -> io::Result<Policy> {
-    let (project_key, path) = resolve(repo);
-    load_path(&path, &project_key)
+    PolicyStore::of(repo).load()
+}
+
+/// Where the policy of one project is kept, for an owner that asks for it
+/// every second and stands for the same project as long as it lives.
+#[derive(Debug, Clone)]
+pub struct PolicyStore {
+    project_key: String,
+    path: PathBuf,
+}
+
+impl PolicyStore {
+    pub fn of(repo: &Path) -> Self {
+        let (project_key, path) = resolve(repo);
+        Self { project_key, path }
+    }
+
+    /// The policy as it is saved now.
+    pub fn load(&self) -> io::Result<Policy> {
+        load_path(&self.path, &self.project_key)
+    }
 }
 
 fn load_path(path: &Path, project_key: &str) -> io::Result<Policy> {
