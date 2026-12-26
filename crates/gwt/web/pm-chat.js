@@ -24,6 +24,8 @@ export function decisionItemFromQueue(item) {
     owner: item.owner || (item.issue != null ? `Issue #${item.issue}` : null),
     recommendation: item.recommendation ?? null,
     reason: item.reason ?? null,
+    against: item.against ?? null,
+    unknowns: item.unknowns ?? null,
     options: item.options?.length ? [...item.options] : null,
     detailText: item.detail_text ?? null,
     createdAt: item.created_at ?? null,
@@ -36,13 +38,16 @@ export function decisionItemFromQueue(item) {
 }
 
 // A decision reads as a PM message: what happened, the question, the
-// recommendation with its reason, and the impact, as prose (design item 226).
+// recommendation with its reason, what speaks against it, what is still
+// unknown, and the impact, as prose (design item 226).
 export function decisionMessageLines(item) {
   if (item.detailText) return [item.detailText];
   return [
     item.result && item.result !== item.question ? item.result : null,
     item.question,
     item.recommendation ? `I recommend: ${item.recommendation}.${item.reason ? ` ${item.reason}` : ''}` : null,
+    item.against ? `Speaks against it: ${item.against}` : null,
+    item.unknowns ? `Still unknown: ${item.unknowns}` : null,
     item.impact,
   ].filter(Boolean);
 }

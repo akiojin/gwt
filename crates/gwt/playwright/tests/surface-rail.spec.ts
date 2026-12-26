@@ -289,7 +289,8 @@ test.describe("Surface rail", () => {
         impact: "Only the list changes.", status: "open", created_at: at(12), deferred_seq: null, ...extra });
       const queue = {
         decisions: [
-          card("list", { question: "Where should the task list stand?", option_effects: ["The list stays on the left.", "The list moves into its own tab."] }),
+          card("list", { question: "Where should the task list stand?", option_effects: ["The list stays on the left.", "The list moves into its own tab."],
+            against: "Two of the five people asked look for it in its own tab first.", unknowns: "How it reads with more than 200 tasks. Nobody has tried it." }),
           card("undo", { issue: null, kind: "pm_decision", target: "pm-operation:scheduler.config", question: "Keep or undo the PM's `scheduler.config` changes?",
             materials: "Most tasks at once: 6 → 5", options: ["Keep — ratify what the PM did", "Undo — the PM rolls the change back"], recommendation: "Keep — ratify what the PM did" }),
         ],
@@ -302,6 +303,8 @@ test.describe("Surface rail", () => {
       const needs = page.locator(".needs-you");
       await expect(needs.locator(".need-card")).toHaveCount(2);
       await expect(needs.locator('[data-needs="changed"]')).toContainText("Most tasks at once: 6 → 5");
+      // SPEC decision-queue FR-031: both stand on the card, the details closed.
+      await expect(needs.locator('[data-home-topic$=":list"] .need-facts')).toHaveText(/Speaks against it.*its own tab first\..*Still unknown.*Nobody has tried it\./s);
       await expect(needs.locator('[data-needs="answered"]')).toContainText("Answer: Keep JSON");
       const back = needs.locator('[data-need-taken-back="gone"]');
       await back.getByRole("button").first().click();
