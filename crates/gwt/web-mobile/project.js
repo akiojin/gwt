@@ -86,6 +86,8 @@ export class ProjectScreen {
     Object.assign(this, { element, ask, openTerminal, kept, now });
     this.view = null;
     this.busy = new Set();
+    this.composing = false;
+    this.missed = false;
     this.build();
     // Until the PC sends the rest, and with a PC that never does.
     this.open("terminal");
@@ -105,6 +107,13 @@ export class ProjectScreen {
       this.tell();
     };
     this.questions = element("div", { className: "list" });
+    this.questions.addEventListener("compositionstart", () => (this.composing = true));
+    this.questions.addEventListener("compositionend", () => {
+      this.composing = false;
+      // Not at once: a tap on a button can end the conversion, and that button
+      // must still be there for it.
+      setTimeout(() => this.missed && this.drawQuestions());
+    });
     this.tasks = element("ul", { className: "tasks" });
     // The terminals draw themselves in here.
     this.terminal = element("section", { className: "pane", ariaLabel: "Terminal" });
@@ -203,6 +212,8 @@ export class ProjectScreen {
   async run(name, ask, done) {
     if (this.busy.has(name)) return;
     this.busy.add(name);
+    // The person's own press shows at once.
+    this.composing = false;
     this.note(name);
     this.redraw();
     try {
@@ -233,6 +244,9 @@ export class ProjectScreen {
 
   drawQuestions() {
     const { element, view } = this;
+    // A field that is replaced loses the words being converted in it.
+    this.missed = this.composing;
+    if (this.missed) return;
     const open = new Set(view.questions.map(({ id }) => id));
     for (const words of [this.kept.answers, this.kept.notes]) {
       for (const id of words.keys()) if (id !== "message" && !open.has(id)) words.delete(id);
@@ -291,6 +305,7 @@ export class ProjectScreen {
   }
 
   write(id) {
+    this.composing = false;
     this.kept.answers.set(id, "");
     this.drawQuestions();
     [...this.questions.querySelectorAll("textarea")].find(field => field.dataset.question === id)?.focus();
