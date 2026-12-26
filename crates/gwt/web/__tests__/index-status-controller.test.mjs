@@ -49,6 +49,7 @@ async function indexHealthFixture(t, scheduleFrame, saved = {}) {
     focusOrSpawnPreset: preset => { opened.push(preset); return 'issue-1'; },
     focusLogMessage: id => opened.push(`board:${id}`),
     openSpec: id => opened.push(`spec-screen:${id}`),
+    openMemory: words => opened.push(`memory:${words}`),
     showFile: ({ worktree, branch, path }) => opened.push(`${worktree}|${branch}|${path}`),
     knowledgeKindForPreset: preset => preset === 'spec' ? 'issue' : preset,
     requestKnowledgeDetail: (_, kind, number) => opened.push(`${kind}:${number}`),
@@ -332,25 +333,27 @@ test("Up and Down choose, Enter opens, and each kind of result opens its own scr
     { scope: 'reports', title: 'Report', target: { kind: 'report', board_entry_id: 'post' } },
     { scope: 'works', title: 'Unlinked work', target: { kind: 'work' } },
     { scope: 'files', title: 'src/main.rs', target: { kind: 'file', path: 'src/main.rs' } },
+    { scope: 'memory', title: 'Count PTYs', target: { kind: 'memory', heading: '## Count PTYs', date: '' } },
+    { scope: 'memory', title: 'Always ask', target: { kind: 'memory', heading: 'Always ask', date: '', user_instruction: { id: 'x' } } },
   ]);
   flush();
   press('ArrowUp');
   assert.equal(selected(), '0');
   press('Enter');
-  for (let index = 1; index < 8; index += 1) {
+  for (let index = 1; index < 10; index += 1) {
     press('ArrowDown');
     assert.equal(selected(), String(index));
     press('Enter');
-    if (index === 6) assert.equal(body.querySelector('[data-action="open-index-result"]'), null);
+    if (index === 6 || index === 9) assert.equal(body.querySelector('[data-action="open-index-result"]'), null);
   }
   press('ArrowDown');
-  assert.equal(selected(), '7');
+  assert.equal(selected(), '9');
   assert.deepEqual(opened, ['issue', 'issue:1', 'spec', 'issue:2',
     'spec-screen:logs', 'spec-screen:new', 'issue', 'issue:3', 'board:post',
     // Without an index status only the project's own folder is known.
-    '/repo||src/main.rs']);
+    '/repo||src/main.rs', 'memory:Count PTYs']);
   click('[data-result-index="0"]');
-  assert.equal(opened.length, 10, 'the first press chooses');
+  assert.equal(opened.length, 11, 'the first press chooses');
   click('[data-result-index="0"]');
   assert.equal(opened.at(-1), 'issue:1', 'a press on the chosen one opens it');
 });
@@ -389,7 +392,7 @@ test("in one column one press opens a result, or unfolds one that has no screen"
   Object.defineProperty(body.querySelector('.index-search-root'), 'clientWidth', { value: 390 });
   answer(submit('phone'), [
     { scope: 'board', title: 'Post', target: { kind: 'board', entry_id: 'post' } },
-    { scope: 'memory', title: 'Lesson', excerpt: 'Whole lesson', target: { kind: 'memory' } },
+    { scope: 'memory', title: 'Lesson', excerpt: 'Whole lesson', target: { kind: 'memory', user_instruction: { id: 'x' } } },
   ]);
   flush();
   click('[data-result-index="0"]');

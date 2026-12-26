@@ -9,8 +9,10 @@ use gwt::session_history::{
 use super::*;
 
 const UNREADABLE: &str = "This agent's record could not be read.";
+const NO_WORK_FOLDER: &str =
+    "This agent's work folder is gone, so a file can't be added. Send the text without it.";
 /// A pasted log is work for a file, not for a first message.
-const MAX_MESSAGE_BYTES: usize = 64 * 1024;
+pub(super) const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 
 impl AppRuntime {
     /// Read one saved Session of this project. The client names a Session it
@@ -120,6 +122,65 @@ impl AppRuntime {
         match spawn {
             Ok(()) => Vec::new(),
             Err(error) => vec![reply(Err(error.to_string()), session_id)],
+        }
+    }
+
+    /// Save uploaded files in the folder where this Session works (SPEC
+    /// task-conversation-screen FR-030). The message that goes with them takes
+    /// the way it takes without files.
+    pub(super) fn stage_session_files_events(
+        &self,
+        context: &ProjectContext,
+        client_id: ClientId,
+        request_id: u64,
+        session_id: String,
+        files: Vec<gwt::FileAttachment>,
+    ) -> Vec<OutboundEvent> {
+        let sessions_dir = self.sessions_dir.clone();
+        let uploads = self.attachment_uploads.clone();
+        let proxy = self.proxy.for_project(context.clone());
+        let project = context.clone();
+        let reply_session = session_id.clone();
+        let reply = move |prompt: Result<String, String>| {
+            let (prompt, error) = match prompt {
+                Ok(prompt) => (Some(prompt), None),
+                Err(error) => (None, Some(error)),
+            };
+            OutboundEvent::reply(
+                &client_id,
+                BackendEvent::SessionFiles {
+                    request_id,
+                    session_id: reply_session.clone(),
+                    prompt,
+                    error,
+                },
+            )
+        };
+        let worker_reply = reply.clone();
+        let spawn = self.blocking_tasks.try_spawn(move || {
+            let prompt = project_session(&sessions_dir, &project, &session_id)
+                .ok_or_else(|| UNREADABLE.to_owned())
+                .and_then(|session| {
+                    if files.is_empty() {
+                        return Err("Choose a file first.".into());
+                    }
+                    if !session.worktree_path.is_dir() {
+                        return Err(NO_WORK_FOLDER.into());
+                    }
+                    let stored = super::home_conversation::store_uploaded_files(
+                        &session.worktree_path,
+                        session.runtime_target,
+                        &uploads,
+                        &files,
+                    )?;
+                    let paths: Vec<_> = stored.into_iter().map(|(_, path)| path).collect();
+                    Ok(super::attachments::format_file_attachment_prompt(&paths))
+                });
+            proxy.send(UserEvent::Dispatch(vec![worker_reply(prompt)]));
+        });
+        match spawn {
+            Ok(()) => Vec::new(),
+            Err(error) => vec![reply(Err(error))],
         }
     }
 
