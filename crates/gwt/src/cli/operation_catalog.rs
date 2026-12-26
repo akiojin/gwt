@@ -149,6 +149,8 @@ pub const OPERATIONS: &[Operation] = &[
     op("concern.measure", &[], Change, Project, &["id", "cycle_id", "measurement", "owner_progress"]),
     op("concern.resolve", &[], Change, Project, &["id", "state"]),
     op("concern.update", &[], Change, Project, &["id"]),
+    op("container.change", &[], Change, Project, &["folder", "service", "action"]),
+    op("container.list", &[], Read, Project, &[]),
     op("daemon.start", &[], Change, Project, &[]),
     op("daemon.status", &[], Read, Project, &[]),
     op("daemon.stop_seats", &[], Change, Project, &[]),

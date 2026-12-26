@@ -34,6 +34,7 @@ pub mod cli;
 pub use cli::issue::validate_monitor_profiles_set;
 pub mod account_homes;
 mod account_switch;
+pub mod containers;
 pub mod conversation_move;
 pub(crate) mod conversation_renewal;
 pub mod custom_agents_dispatch;

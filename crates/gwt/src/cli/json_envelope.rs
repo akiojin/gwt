@@ -1553,6 +1553,8 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         | "agent.tool.auto_update.set"
         | "agent.tool.list"
         | "agent.tool.maintain"
+        | "container.change"
+        | "container.list"
         | "metrics.landed"
         | "pane.restart"
         | "pane.restart.candidates"
