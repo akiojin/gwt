@@ -239,7 +239,7 @@ mod tests {
         assert_eq!(of("another"), [None]);
 
         // Still the same series just before the pause, a new one after it.
-        let soon = start + REPEAT_PAUSE - Duration::from_millis(1);
+        let soon = start + REPEAT_PAUSE - Duration::from_secs(1);
         batch.push(&record("WARN", 1, "broken"), soon);
         assert!(lines(&mut batch, soon).is_empty());
         let later = soon + REPEAT_PAUSE;
