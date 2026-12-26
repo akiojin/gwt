@@ -24,6 +24,7 @@ use crate::cli::board::{BoardCommand, BoardPostCommand};
 use crate::cli::verification_lease::holder_activity::{HolderActivity, HolderProbe};
 use crate::cli::verification_lease::{self, DEFAULT_TTL_MINUTES};
 use crate::cli::CliEnv;
+use crate::protocol::AgentVerificationWaitReason as WaitReason;
 
 /// Default admission wait when `params.max_wait_secs` is absent.
 pub(crate) const DEFAULT_MAX_WAIT_SECS: u64 = 300;
@@ -595,37 +596,45 @@ fn sleep_until(deadline: Instant, poll: Duration) {
     std::thread::sleep(remaining.min(poll));
 }
 
-// Board bodies are copied into shared Work events. Only these fixed reasons
-// cross that boundary; detailed holder and target diagnostics stay local.
-enum BoardWaitReason {
-    WorktreeClaim,
-    CargoTarget,
-    HostAdmission,
-}
-
 /// One Board `status` post per admission, and only once the wait has
 /// outlived a poll: a wait nobody can see is the failure mode #3844 records.
+/// The attempt's own record follows every change of the reason, so that the
+/// screens show the current one.
+///
+/// Board bodies are copied into shared Work events. Only the fixed reasons
+/// cross that boundary; detailed holder and target diagnostics stay local.
 #[derive(Default)]
-struct BoardNotice {
+struct BoardNotice<'a> {
     posted: bool,
+    told: Option<WaitReason>,
+    on_wait: Option<&'a dyn Fn(WaitReason)>,
 }
 
-impl BoardNotice {
+impl BoardNotice<'_> {
     fn maybe_post<E: CliEnv>(
         &mut self,
         env: &mut E,
         elapsed: Duration,
         max_wait: Duration,
-        reason: BoardWaitReason,
+        reason: WaitReason,
     ) {
-        if self.posted || elapsed < BOARD_NOTICE_AFTER {
+        if elapsed < BOARD_NOTICE_AFTER {
+            return;
+        }
+        if self.told != Some(reason) {
+            self.told = Some(reason);
+            if let Some(on_wait) = self.on_wait {
+                on_wait(reason);
+            }
+        }
+        if self.posted {
             return;
         }
         self.posted = true;
         let reason = match reason {
-            BoardWaitReason::WorktreeClaim => "同じ worktree の検証予約を待機中",
-            BoardWaitReason::CargoTarget => "Cargo target は別の検証またはGCが使用中",
-            BoardWaitReason::HostAdmission => "ホストの検証枠を待機中",
+            WaitReason::WorktreeClaim => "同じ worktree の検証予約を待機中",
+            WaitReason::CargoTarget => "Cargo target は別の検証またはGCが使用中",
+            WaitReason::HostAdmission => "ホストの検証枠を待機中",
         };
         let body = format!(
             "現在の状態: verify.run は admission 待ちです（{}s 経過、上限 {}s）。\n\n\
@@ -659,7 +668,15 @@ pub(crate) fn admit<E: CliEnv>(
     max_wait: Duration,
     on_host_deferred: impl FnOnce(Option<&verification_lease::BuildArtifactGuard>) -> String,
 ) -> Result<Admission, VerificationError> {
-    admit_inner(env, worktree, command, max_wait, on_host_deferred, None)
+    admit_inner(
+        env,
+        worktree,
+        command,
+        max_wait,
+        on_host_deferred,
+        None,
+        None,
+    )
 }
 
 /// Admit only while this caller-owned attempt remains active. Target and
@@ -672,6 +689,7 @@ pub(crate) fn admit_for_attempt<E: CliEnv>(
     max_wait: Duration,
     on_host_deferred: impl FnOnce(Option<&verification_lease::BuildArtifactGuard>) -> String,
     attempt: &HeavyAttempt<'_>,
+    on_wait: &dyn Fn(WaitReason),
 ) -> Result<Admission, VerificationError> {
     admit_inner(
         env,
@@ -680,6 +698,7 @@ pub(crate) fn admit_for_attempt<E: CliEnv>(
         max_wait,
         on_host_deferred,
         Some(attempt),
+        Some(on_wait),
     )
 }
 
@@ -690,13 +709,17 @@ fn admit_inner<E: CliEnv>(
     max_wait: Duration,
     on_host_deferred: impl FnOnce(Option<&verification_lease::BuildArtifactGuard>) -> String,
     attempt: Option<&HeavyAttempt<'_>>,
+    on_wait: Option<&dyn Fn(WaitReason)>,
 ) -> Result<Admission, VerificationError> {
     check_cancellation(attempt)?;
     let key = verification_lease::verification_key(env)?;
     let coordinator = verification_lease::open_coordinator()?;
     let started = Instant::now();
     let deadline = started + max_wait;
-    let mut notice = BoardNotice::default();
+    let mut notice = BoardNotice {
+        on_wait,
+        ..Default::default()
+    };
     let poll = if attempt.is_some() {
         CANCELLABLE_POLL
     } else {
@@ -795,12 +818,7 @@ fn admit_inner<E: CliEnv>(
                 None,
             ));
         }
-        notice.maybe_post(
-            env,
-            started.elapsed(),
-            max_wait,
-            BoardWaitReason::WorktreeClaim,
-        );
+        notice.maybe_post(env, started.elapsed(), max_wait, WaitReason::WorktreeClaim);
         sleep_until(deadline, poll);
     };
     check_cancellation(attempt)?;
@@ -857,12 +875,7 @@ fn admit_inner<E: CliEnv>(
                             None,
                         ));
                     }
-                    notice.maybe_post(
-                        env,
-                        started.elapsed(),
-                        max_wait,
-                        BoardWaitReason::CargoTarget,
-                    );
+                    notice.maybe_post(env, started.elapsed(), max_wait, WaitReason::CargoTarget);
                     sleep_until(deadline, poll);
                 }
             }
@@ -992,12 +1005,7 @@ fn admit_inner<E: CliEnv>(
                     deferral.queue_position = queue_position;
                     return Err(VerificationError::Deferred(Box::new(deferral)));
                 }
-                notice.maybe_post(
-                    env,
-                    started.elapsed(),
-                    max_wait,
-                    BoardWaitReason::HostAdmission,
-                );
+                notice.maybe_post(env, started.elapsed(), max_wait, WaitReason::HostAdmission);
             }
             Err(CoordinatorError::Cancelled { attempt_id }) => {
                 return Err(cancelled(&attempt_id).into())
@@ -1085,7 +1093,7 @@ mod tests {
             &mut env,
             BOARD_NOTICE_AFTER,
             Duration::from_secs(DEFAULT_MAX_WAIT_SECS),
-            BoardWaitReason::HostAdmission,
+            WaitReason::HostAdmission,
         );
 
         let snapshot = gwt_core::coordination::rebuild_snapshot_from_segments(repo.path()).unwrap();
@@ -1098,6 +1106,39 @@ mod tests {
         assert!(summary.contains("admission 待ち"));
         assert!(summary.contains("\n\n理由: ホストの検証枠を待機中\n\n次:"));
         assert!(summary.contains("issue.monitor.wait"));
+    }
+
+    #[test]
+    fn a_wait_tells_each_change_of_its_reason_once() {
+        let repo = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(repo.path());
+        let mut env = crate::cli::TestEnv::new(repo.path().to_path_buf());
+        let told = std::cell::RefCell::new(Vec::new());
+        let tell = |reason| told.borrow_mut().push(reason);
+        let mut notice = BoardNotice {
+            on_wait: Some(&tell),
+            ..Default::default()
+        };
+        for (elapsed, reason) in [
+            (Duration::ZERO, WaitReason::WorktreeClaim),
+            (BOARD_NOTICE_AFTER, WaitReason::WorktreeClaim),
+            (BOARD_NOTICE_AFTER * 2, WaitReason::WorktreeClaim),
+            (BOARD_NOTICE_AFTER * 3, WaitReason::HostAdmission),
+            (BOARD_NOTICE_AFTER * 4, WaitReason::HostAdmission),
+        ] {
+            notice.maybe_post(&mut env, elapsed, Duration::from_secs(300), reason);
+        }
+        assert_eq!(
+            *told.borrow(),
+            [WaitReason::WorktreeClaim, WaitReason::HostAdmission],
+            "a wait shorter than one poll is not worth telling"
+        );
+        let snapshot = gwt_core::coordination::rebuild_snapshot_from_segments(repo.path()).unwrap();
+        assert_eq!(
+            snapshot.board.entries.len(),
+            1,
+            "the Board still gets one post per admission"
+        );
     }
 
     #[test]
@@ -2146,6 +2187,7 @@ mod tests {
                 id: "successor",
                 check_cancelled: &check,
             },
+            &|_| {},
         )
         .unwrap_err();
         assert!(error.to_string().contains("Cargo target"), "{error}");
@@ -2657,6 +2699,7 @@ mod tests {
                 String::new()
             },
             &attempt,
+            &|_| {},
         );
         assert!(result
             .unwrap_err()
