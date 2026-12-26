@@ -23305,10 +23305,13 @@ impl IssueMonitorState {
     /// SPEC #3590 AC-3: pending claims the Project policy withholds. The
     /// effect executor never submits them, so they are not live launches.
     fn policy_withheld_claim_count(&self) -> usize {
-        self.pending_claim_issue_numbers()
-            .into_iter()
-            .filter(|issue_number| self.claim_project_policy_hold(*issue_number).is_some())
-            .count()
+        // Every claim is checked against the policy of one repository.
+        gwt_core::repo_hash::with_repo_identity_memo(|_| {
+            self.pending_claim_issue_numbers()
+                .into_iter()
+                .filter(|issue_number| self.claim_project_policy_hold(*issue_number).is_some())
+                .count()
+        })
     }
 
     /// Pending claims that reserve a `max_active` slot: every pending claim
