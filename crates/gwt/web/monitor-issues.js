@@ -10,6 +10,35 @@ export function clockTime(value) {
     : `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${time}`;
 }
 
+// Every gate that keeps a queued issue from starting, one sentence each and in
+// the order they arrive, with when a gate lifts by itself (scheduler FR-072).
+export function startWaitLabel(wait) {
+  if (!wait?.message) return "";
+  const until = new Date(wait.until || "");
+  if (Number.isNaN(until.getTime())) return wait.message;
+  const time = until.toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  return `${wait.message} Next try: ${time}.`;
+}
+export const startWaitsOf = item => (Array.isArray(item?.start_waits) ? item.start_waits : []).filter(wait => wait?.message);
+
+// Why gwt gave a task up, without the scheduler's own wording around the cause,
+// and after how many tries when it ran out of them.
+export function givenUp(message) {
+  const said = text(message);
+  const spent = /^(?:autonomous (?:launch )?|window creation )?attempts exhausted \((\d+)\/\d+\)(?: with an unchanging failure)?:\s*(.*)$/is.exec(said);
+  if (spent) return { tries: Number(spent[1]), reason: spent[2].replace(/\.? After checking host load, retry with issue\.monitor\.requeue\.$/, ".").trim() };
+  const closed = /^closed without completing \((\d+)\/\d+ attempts used\)$/i.exec(said);
+  if (closed) return { tries: Number(closed[1]), reason: "Its window closed before the work was finished." };
+  return { tries: 0, reason: said.replace(/^stopped: /, "") };
+}
+
+// A task that waits for an answer goes on with the answer, not by being put
+// back: the question, or the change it asks to approve, would stay open.
+export function waitsForAnswer(status, number) {
+  const record = (status?.autonomous_issues || []).find(item => item?.issue_number === number);
+  return Boolean(record?.pending_question) || record?.needs_human_kind === "destructive_change_approval";
+}
+
 // What automatic work recorded about one issue: how often it was tried, and
 // what keeps its finished work from being merged.
 export function issueRecord(status, number) {

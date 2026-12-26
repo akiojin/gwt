@@ -53,7 +53,9 @@ async function openTask(page: any, scenario: string) {
       detail: "gwt stopped after 3 tries.", automatic: false, others: "Other tasks go on.", canRetry: true } });
     else if (scenario === "pair") model.show({ ...task, sessions: [agent("a", { role: "Work" }), agent("b", { name: "Ren", role: "Review", tool: "Codex", avatar: { kind: "initial", glyph: "R" }, state: "waiting", stateLabel: "Waiting" })],
       notes: [{ id: "n1", kind: "handover", title: "Ready for review", text: "The tabs work. Please look at the keyboard.", at: at[11], author: "Mika", replies: [] }],
-      question: { id: "q1", text: "Should a tab that is closed forget its lines?", options: ["Keep them", "Forget them"], recommended: 0 } });
+      question: { id: "q1", question: "Should a tab that is closed forget its lines?", lead: "", deferred: false, busy: false, facts: [], options: [
+        { value: "Keep them", label: "Keep them", effect: "The tab comes back as it was.", recommended: true },
+        { value: "Forget them", label: "Forget them", effect: "", recommended: false }] } });
     else model.show({ ...task, sessions: [agent("a")] });
   }, { scenario, at: Array.from({ length: 60 }, (_, minute) => at(minute)) });
   return page.locator("#task-under-test .task-talk");
@@ -105,6 +107,7 @@ for (const [name, viewport] of Object.entries(widths)) {
       await expect(screen.locator("[data-item]").first()).toBeVisible();
       await expect(screen.locator("[data-note=n1]")).toContainText("Handed over");
       await expect(screen.locator("[data-question]")).toBeInViewport();
+      await expect(screen.locator('[data-question] [data-home-option="0"]')).toContainText("The tab comes back as it was.");
       await screen.locator("[data-session=b]").click();
       await expect(screen.getByRole("textbox", { name: "Message to Ren" })).toBeVisible();
     });

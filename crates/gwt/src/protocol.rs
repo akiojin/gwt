@@ -525,6 +525,12 @@ pub enum FrontendEvent {
     UpdateNotificationSettings {
         settings: gwt_config::NotificationsConfig,
     },
+    /// notification-toast-center FR-036: a person read or dismissed rows of
+    /// [`BackendEvent::NoticeList`]. Every page hears the change.
+    MarkNotices {
+        ids: Vec<String>,
+        action: crate::notices::NoticeAction,
+    },
     RetryWorkspaceStateLoad,
     ProjectAggregateAck {
         revision: u64,
@@ -1313,6 +1319,41 @@ pub enum FrontendEvent {
         request_id: u64,
         issue_number: u64,
     },
+    /// Answer a thread of [`BackendEvent::TaskNotes`] as the user. The agents
+    /// that wrote in it are told.
+    ReplyToTaskNote {
+        request_id: u64,
+        issue_number: u64,
+        /// The post that is answered.
+        note_id: String,
+        text: String,
+    },
+    /// What delivered tasks still wait for: all of them, or one task's.
+    LoadMergedChecks {
+        request_id: u64,
+        #[serde(default)]
+        issue_number: Option<u64>,
+    },
+    /// The user made one of these checks. The words go to the Project Manager,
+    /// which certifies the criterion or adds a task for the fix; the reply is
+    /// [`BackendEvent::PaneSendResult`].
+    ReportMergedCheck {
+        request_id: u64,
+        issue_number: u64,
+        criterion_id: String,
+        /// The check as the user read it.
+        text: String,
+        works: bool,
+        #[serde(default)]
+        note: String,
+    },
+    /// Put uploaded files where the agent of this Session can read them. The
+    /// words that name them come back, for the message that goes with them.
+    StageSessionFiles {
+        request_id: u64,
+        session_id: String,
+        files: Vec<FileAttachment>,
+    },
     /// Go on from a finished task: `text` becomes a new Issue under the same
     /// theme, last in the queue.
     AddFollowUpTask {
@@ -1429,6 +1470,16 @@ pub enum FrontendEvent {
     /// GUI-only app-wide update preference shared by projects and the Hub.
     SetAutoApplyUpdates {
         enabled: bool,
+    },
+    /// When gwt may update by itself. Answered like the preference above.
+    SetUpdateHours {
+        hours: crate::update_settings::UpdateHours,
+    },
+    /// The mark of this project in the navigation; none goes back to the one
+    /// from its name. Answered by [`BackendEvent::ProjectMark`].
+    SetProjectMark {
+        #[serde(default)]
+        mark: Option<String>,
     },
     /// Read the current project's complete saved launch profile pool.
     #[serde(rename = "get_issue_monitor_profiles")]
@@ -2239,6 +2290,9 @@ pub struct ProjectOwnerHealthView {
 pub struct SideProjectView {
     pub project_key: String,
     pub title: String,
+    /// The mark a person chose; none is made from the title.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mark: Option<String>,
     /// Tasks at work, not agents: several agents can share one task.
     pub running: usize,
     pub error: bool,
@@ -2367,6 +2421,9 @@ pub struct HomeProjectConversationView {
     /// The PM waits for its provider's quota. Messages are kept until then.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pm_limit: Option<crate::pm_limit::PmLimit>,
+    /// Why the PM does not answer, when it is not the quota.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pm_hold: Option<crate::pm_hold::PmHold>,
     /// What was said to this PM meanwhile, oldest first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub held: Vec<crate::overall_pm::delivery::Held>,
@@ -2443,6 +2500,7 @@ impl HomeProjectConversationView {
             pm_window_id: None,
             pm_interrupted: false,
             pm_limit: None,
+            pm_hold: None,
             held: Vec::new(),
             waiting_count: queue.waiting_count,
             decisions: queue.items,
@@ -2776,6 +2834,15 @@ pub struct ActiveWorkspaceWorkView {
     pub execution_diagnosis: Option<WorkspaceExecutionDiagnosisView>,
     #[serde(default)]
     pub updated_at: String,
+}
+
+/// Two findings about a task that cannot both hold
+/// (multi-agent-discussion-mode FR-017).
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct TaskDisagreement {
+    pub entry_id: String,
+    /// Two round trips without new evidence (FR-060).
+    pub stalled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -3596,6 +3663,24 @@ pub enum BackendEvent {
         tasks: Vec<SideTaskView>,
         /// Ids of the tasks that are no longer listed.
         removed: Vec<String>,
+    },
+    /// Whether the mark of a project was saved. The mark itself comes with the
+    /// list above, to every page.
+    ProjectMark {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// The notices of the open projects and of this machine, for every page:
+    /// everything once, then only what changed (notification-toast-center
+    /// FR-034). The newest `latest_at` comes first.
+    NoticeList {
+        /// This is the whole list and replaces what the page has.
+        full: bool,
+        notices: Vec<crate::notices::Notice>,
+        /// Ids of the rows that are no longer listed.
+        removed: Vec<String>,
+        /// How many rows were dropped to make room.
+        dropped: u64,
     },
     /// Issue #4538 AC-1: a `/p/<hash>` client whose hash resolves to neither
     /// an open Project nor a Recent entry. Carries the hash only, never a path.
@@ -4460,6 +4545,9 @@ pub enum BackendEvent {
         /// What waits for the user's answer about this task.
         #[serde(skip_serializing_if = "Option::is_none")]
         question: Option<Box<gwt_core::decision_queue::DecisionItem>>,
+        /// The ones of `entries` that opened a disagreement nobody has ended.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        disagreements: Vec<TaskDisagreement>,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
@@ -4486,6 +4574,33 @@ pub enum BackendEvent {
     },
     /// The project's messages changed: a task on the screen reads its own again.
     TaskNotesChanged {},
+    /// Client-scoped reply to [`FrontendEvent::ReplyToTaskNote`]. The answer is
+    /// on record unless there is an `error`.
+    TaskNoteReply {
+        request_id: u64,
+        issue_number: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Client-scoped reply to [`FrontendEvent::LoadMergedChecks`].
+    MergedChecks {
+        request_id: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        issue_number: Option<u64>,
+        tasks: Vec<crate::merged_checks::MergedTaskView>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// Client-scoped reply to [`FrontendEvent::StageSessionFiles`].
+    SessionFiles {
+        request_id: u64,
+        session_id: String,
+        /// Goes after the words of the message.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        prompt: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// Client-scoped reply to [`FrontendEvent::ContinueSession`]. The text was
     /// taken unless the outcome is `refused`.
     SessionContinueResult {
@@ -4765,6 +4880,8 @@ pub enum BackendEvent {
         /// What to know about that folder, when it can cause trouble later.
         #[serde(skip_serializing_if = "Option::is_none")]
         projects_folder_note: Option<String>,
+        /// What gwt shows when it is opened.
+        open_screen: gwt_config::OpenScreen,
         /// None is Automatic: the login shell.
         terminal_shell: Option<String>,
         terminal_shells: Vec<String>,
@@ -5161,6 +5278,11 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
     // Each one builds on the one before it, so none may be dropped.
     BackendEventPolicy::new(
         "side_list",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::PreserveOrder,
+    ),
+    BackendEventPolicy::new(
+        "notice_list",
         BackendEventDeliveryClass::Snapshot,
         BackendEventBackpressurePolicy::PreserveOrder,
     ),
@@ -5590,9 +5712,24 @@ pub const BACKEND_EVENT_POLICIES: &[BackendEventPolicy] = &[
         BackendEventBackpressurePolicy::ClientScopedSnapshot,
     ),
     BackendEventPolicy::new(
+        "merged_checks",
+        BackendEventDeliveryClass::Snapshot,
+        BackendEventBackpressurePolicy::ClientScopedSnapshot,
+    ),
+    BackendEventPolicy::new(
         "task_notes_changed",
         BackendEventDeliveryClass::IdempotentLatest,
         BackendEventBackpressurePolicy::LatestWins,
+    ),
+    BackendEventPolicy::new(
+        "task_note_reply",
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
+    ),
+    BackendEventPolicy::new(
+        "session_files",
+        BackendEventDeliveryClass::Error,
+        BackendEventBackpressurePolicy::FailOpenError,
     ),
     BackendEventPolicy::new(
         "session_continue_result",
@@ -5838,6 +5975,7 @@ impl BackendEvent {
             BackendEvent::OrphanDaemonResult { .. } => "orphan_daemon_result",
             BackendEvent::HubState { .. } => "hub_state",
             BackendEvent::SideList { .. } => "side_list",
+            BackendEvent::NoticeList { .. } => "notice_list",
             BackendEvent::ProjectNotFound { .. } => "project_not_found",
             BackendEvent::WorkspaceState { .. } => "workspace_state",
             BackendEvent::LocalAgentActivity { .. } => "local_agent_activity",
@@ -5963,6 +6101,9 @@ impl BackendEvent {
             BackendEvent::SessionWork { .. } => "session_work",
             BackendEvent::TaskNotes { .. } => "task_notes",
             BackendEvent::TaskNotesChanged {} => "task_notes_changed",
+            BackendEvent::TaskNoteReply { .. } => "task_note_reply",
+            BackendEvent::MergedChecks { .. } => "merged_checks",
+            BackendEvent::SessionFiles { .. } => "session_files",
             BackendEvent::FollowUpTaskResult { .. } => "follow_up_task_result",
             BackendEvent::StopTaskResult { .. } => "stop_task_result",
             BackendEvent::SessionContinueResult { .. } => "session_continue_result",
@@ -6004,6 +6145,7 @@ impl BackendEvent {
             BackendEvent::UpdateRestartImpact { .. } => "update_restart_impact",
             BackendEvent::SystemSettings { .. } => "system_settings",
             BackendEvent::MachineSettings { .. } => "machine_settings",
+            BackendEvent::ProjectMark { .. } => "project_mark",
             BackendEvent::BoardAuthStatus { .. } => "board_auth_status",
             BackendEvent::ProjectBoardConfig { .. } => "project_board_config",
             BackendEvent::SystemSettingsUpdated { .. } => "system_settings_updated",

@@ -10,7 +10,9 @@ import { mountHubApp } from "../hub-app.js";
 
 const indexHtml = readFileSync(new URL("../index.html", import.meta.url), "utf8");
 const ALPHA = "0123456789abcdef", BETA = "fedcba9876543210";
-const at = minutes => new Date(Date.now() - minutes * 60_000).toISOString();
+// One moment for the whole file: what was made at the same minute keeps its order.
+const now = Date.now();
+const at = minutes => new Date(now - minutes * 60_000).toISOString();
 const decision = (id, question, extra = {}) => ({ id, question, materials: question, options: ["Yes", "No"],
   recommendation: "Yes", reason: null, impact: null, status: "open", created_at: at(20), deferred_seq: null, ...extra });
 const projectView = (key, title, decisions = [], messages = []) => ({ project_key: key, title, pm_available: true,
@@ -178,13 +180,106 @@ test("AC-023: an undecided message offers its candidates and can be cancelled", 
   const home = fixture();
   await home.load([projectView(ALPHA, "Alpha"), projectView(BETA, "Beta")], overall([
     owner("6", 2, "Make it larger", { candidates: [sentTo(ALPHA, "Alpha", "queued"), sentTo(BETA, "Beta", "queued")] })]));
-  assert.equal(home.document.querySelectorAll("[data-home-candidates] [data-home-move]").length, 2);
+  assert.equal(home.document.querySelectorAll("[data-home-candidates] > label").length, 2);
   await click(home.$("[data-home-cancel]"));
   const [cancel] = home.sent("home_message_cancel");
   assert.equal(cancel.message_id, "6");
   home.socket.deliver({ kind: "home_message_result", request_id: cancel.request_id, message_id: "6", ok: false, error: "late" });
   await settle();
   assert.match(home.$(".gwt-home__status--error").textContent, /was not made/);
+});
+
+test("AC-036: an undecided message goes to every project chosen, also one the PM did not name", async () => {
+  const home = fixture();
+  const GAMMA = "1111222233334444";
+  await home.load([projectView(ALPHA, "Alpha"), projectView(BETA, "Beta"), projectView(GAMMA, "Gamma")], overall([
+    owner("6", 2, "Update the year", { candidates: [sentTo(ALPHA, "Alpha", "queued", "Winter page"), sentTo(BETA, "Beta", "queued")] })]));
+  const pass = () => home.$("[data-home-pass]");
+  const choose = async key => { home.$(`[data-home-candidate="${key}"]`).click(); await settle(); };
+  assert.match(home.$("[data-home-candidates] > label").textContent, /Alpha.*Winter page/);
+  assert.equal(pass().disabled, true, "nothing is chosen for the person");
+  await choose(ALPHA);
+  assert.equal(pass().textContent, "Pass on");
+  await choose(GAMMA);
+  assert.equal(pass().textContent, "Pass on to 2 projects");
+  await click(pass());
+  assert.deepEqual(home.sent("home_message_move").map(({ message_id: id, project_keys: keys }) => [id, keys]), [["6", [ALPHA, GAMMA]]]);
+});
+
+test("AC-037: a passed message says why it is not read yet", async () => {
+  const home = fixture();
+  const GAMMA = "1111222233334444", DELTA = "5555666677778888", OMEGA = "9999000011112222";
+  const limit = { returns_at: new Date(Date.now() + 3_600_000).toISOString() };
+  await home.load([{ ...projectView(ALPHA, "Alpha"), pm_limit: limit }, projectView(BETA, "Beta"), projectView(GAMMA, "Gamma"), projectView(OMEGA, "Omega")],
+    overall([owner("5", 3, "Use the white photo", { sent_to: [sentTo(ALPHA, "Alpha", "queued"),
+      { ...sentTo(BETA, "Beta", "queued"), reason: "This project's PM is not running." }, sentTo(GAMMA, "Gamma", "queued"),
+      { ...sentTo(DELTA, "Delta", "unavailable"), reason: "The project is not open." }, sentTo(OMEGA, "Omega")] })]));
+  const rows = [...home.document.querySelectorAll(".gwt-home__route-item")].map(node => node.textContent);
+  assert.match(rows[0], /Alpha.*usage limit\. It reads this when the limit resets \(\S+ \d\d:\d\d\)/);
+  assert.match(rows[1], /Beta.*is not running/);
+  assert.match(rows[2], /Gamma.*finishes what it is on/);
+  assert.match(rows[3], /Delta.*Not passed on yet.*project is closed.*Open Projects/);
+  assert.equal(rows[4], "OmegaPassed on");
+  let opened = null;
+  home.document.defaultView.location.assign = url => { opened = url; };
+  await click(home.$(".gwt-home__route-target"));
+  assert.equal(opened, `/p/${ALPHA}?view=chat`);
+});
+
+test("AC-038: a decision in the chat says what each answer changes and opens its task", async () => {
+  const home = fixture();
+  const waiting = decision("d-1", "Publish on Friday?", { issue: 42, option_effects: ["Readers see it this week.", "It waits for the photos."] });
+  await home.load([projectView(ALPHA, "Alpha", [waiting])], undefined);
+  const options = [...home.document.querySelectorAll("[data-home-option]")];
+  assert.equal(options[0].textContent, "YesRecommendedReaders see it this week.");
+  assert.equal(options[1].textContent, "NoIt waits for the photos.");
+  await click(home.$("[data-home-own]"));
+  assert.match(home.$("[data-home-replychip]").textContent, /Publish on Friday\?/);
+  assert.equal(home.$('[data-home-task="42"]').getAttribute("aria-label"), "Open task #42");
+});
+
+test("AC-038: in All, an answer in one's own words goes to the decision's project", async () => {
+  const home = fixture();
+  const waiting = decision("d-1", "Publish on Friday?");
+  await home.load([projectView(ALPHA, "Alpha"), projectView(BETA, "Beta", [waiting])],
+    overall([fromPm("1", 10, "", { decision: { project_key: BETA, name: "Beta", decision: waiting } })]));
+  await click(home.$("[data-home-own]"));
+  await home.type("Only the first page");
+  assert.equal(home.$("[data-home-send]").disabled, false);
+  await home.submit();
+  const [answer] = home.sent("home_answer_decision");
+  assert.deepEqual([answer.project_key, answer.decision_id, answer.answer], [BETA, "d-1", "Only the first page"]);
+  assert.equal(home.sent("home_pm_send").length, 0);
+});
+
+test("AC-025: a channel tells the overall PM's hand-over from what was written there", async () => {
+  const home = fixture();
+  const said = (id, minutes, author) => ({ id, role: "user", text: "Use the white photo", timestamp: at(minutes), ...(author ? { author } : {}) });
+  await home.load([projectView(ALPHA, "Alpha", [], [said("m1", 9), said("m2", 4, "overall_pm")])], undefined);
+  const [own, passed] = home.messages();
+  assert.match(own.querySelector(".gwt-home__meta").textContent, /^You/);
+  assert.match(passed.querySelector(".gwt-home__meta").textContent, /^Overall Project Manager.*passed on your message/);
+  assert.ok(passed.classList.contains("gwt-home__msg--pm"));
+});
+
+test("AC-025: the names of sent files stay after a reload", async () => {
+  const token = "0123456789abcdef0123456789abcdef";
+  const files = `Files: ["/w/.gwt/drop-files/${token}-plan.pdf", "C:\\\\w\\\\.gwt\\\\drop-files\\\\${token}-a \\"b\\".png"]`;
+  const names = node => [...node.querySelectorAll(".gwt-home__attachments li")].map(item => item.textContent);
+  const channel = fixture();
+  await channel.load([projectView(ALPHA, "Alpha", [], [
+    { id: "m1", role: "user", text: `Follow these\n\n${files}`, timestamp: at(4) },
+    { id: "m2", role: "user", text: 'Read this\n\nFile: "/etc/hosts"', timestamp: at(3) },
+    { id: "m3", role: "user", text: 'Read this\n\nFile: "/tmp/drop-files/config.json"', timestamp: at(2) }])], undefined);
+  const [sent, typed, near] = channel.messages();
+  assert.equal(sent.querySelector("p:not(.gwt-home__meta)").textContent, "Follow these");
+  assert.deepEqual(names(sent), ["plan.pdf", 'a "b".png']);
+  assert.match(typed.textContent, /\/etc\/hosts/, "a path that gwt did not store stays as it was written");
+  assert.match(near.textContent, /\/tmp\/drop-files\/config\.json/);
+
+  const all = fixture();
+  await all.load([projectView(ALPHA, "Alpha")], overall([owner("5", 3, "Follow these", { attachments: [{ name: "plan.pdf" }] })]));
+  assert.deepEqual(names(all.messages()[0]), ["plan.pdf"]);
 });
 
 test("AC-024: a report links to the project PM's own message on that project's page", async () => {
@@ -222,4 +317,67 @@ test("a refused read keeps the chat with the overall PM", async () => {
   await settle();
   assert.match(home.$(".gwt-home__sub").textContent, /Overall Project Manager/);
   assert.match(home.messages()[0].textContent, /On track/);
+});
+
+// FR-040 to FR-042 (AC-039, AC-041).
+const later = new Date(Date.now() + 3_600_000).toISOString();
+const pmNotice = home => home.$('[data-chat-notice="pm"]');
+const hint = home => home.$(".gwt-home__composer-status").textContent;
+
+test("AC-039: at its usage limit a PM says when it answers, and what was sent is kept and can be cancelled", async () => {
+  const home = fixture();
+  const limited = held => ({ ...projectView(ALPHA, "Alpha"), pm_limit: { returns_at: later }, held });
+  await home.load([limited([])], undefined);
+  assert.match(pmNotice(home).textContent, /usage limit\. It answers \w+ \d.*What you send is kept/);
+  assert.equal(pmNotice(home).querySelector("button"), null, "it goes on by itself");
+  assert.match(hint(home), /You can send now\. The PM reads it \w+ \d/);
+  await home.type("Look at the footer");
+  assert.equal(home.$("[data-home-send]").disabled, false);
+  await home.submit();
+  home.socket.deliver({ kind: "pane_send_result", ok: true, message_id: "h-1", request_id: home.sent("home_pm_send")[0].request_id });
+  home.read({ projects: [limited([{ id: "h-1", at: at(0), text: "Look at the footer" }])] });
+  await settle();
+  const said = home.messages().filter(message => message.textContent.includes("Look at the footer"));
+  assert.equal(said.length, 1, "shown once");
+  assert.match(said[0].textContent, /Kept\. The PM reads it \w+ \d/);
+  assert.equal(home.$("[data-home-reply-waiting], .gwt-home__reply-waiting"), null, "nobody is replying");
+  await click(home.$("[data-home-held-cancel]"));
+  const cancel = home.sent("home_message_cancel")[0];
+  assert.equal(cancel.message_id, "h-1");
+  home.socket.deliver({ kind: "home_message_result", request_id: cancel.request_id, message_id: "h-1", ok: true });
+  await settle();
+  assert.equal(home.messages().filter(message => message.textContent.includes("Look at the footer")).length, 0);
+});
+
+test("AC-039: the overall PM tells its own limit in All", async () => {
+  const home = fixture();
+  await home.load([projectView(ALPHA, "Alpha")], overall([], { pm_limit: { returns_at: null } }));
+  assert.match(pmNotice(home).textContent, /overall Project Manager is at its usage limit\. It answers when the limit resets/);
+  assert.match(hint(home), /You can send now/);
+});
+
+test("AC-041: Home says why a project's PM does not answer and leads to the project", async () => {
+  const cases = [
+    [{ why: "stopped" }, /is not running/, false],
+    [{ why: "stopped", block: { kind: "launch_failed", reason: "claude was not found", required_operation: "x", restart_clears_it: true } }, /could not start.*claude was not found/, false],
+    [{ why: "asking", detail: "Approval needed" }, /in its terminal.*It says: Approval needed/, true],
+    [{ why: "no_account", detail: "no signed-in account for this tool." }, /no account.*No signed-in account for this tool\./, true],
+  ];
+  for (const [pm_hold, said, sendable] of cases) {
+    const home = fixture();
+    await home.load([{ ...projectView(ALPHA, "Alpha"), pm_hold }], undefined);
+    assert.match(pmNotice(home).textContent, said);
+    assert.deepEqual([...pmNotice(home).querySelectorAll("button")].map(button => button.dataset.noticeAction), ["open-project"]);
+    await home.type("Hello");
+    assert.equal(!home.$("[data-home-send]").disabled, sendable, pm_hold.why);
+    assert.notEqual(hint(home), "");
+    let opened = null;
+    home.document.defaultView.location.assign = url => { opened = url; };
+    await click(pmNotice(home).querySelector("button"));
+    assert.equal(opened, `/p/${ALPHA}`);
+  }
+  const home = fixture();
+  await home.load([{ ...projectView(ALPHA, "Alpha"), pm_hold: { why: "starting" } }], undefined);
+  assert.equal(pmNotice(home), null);
+  assert.match(hint(home), /is starting/);
 });

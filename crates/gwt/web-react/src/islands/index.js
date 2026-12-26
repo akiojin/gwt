@@ -23,12 +23,12 @@ import { AttachmentProgress, TerminalContextMenu } from "../surfaces/TerminalPar
 export { bindControlExplanations, setControlExplanation } from "../hosts/controlExplanations.js";
 export { createFocusTrap } from "../hosts/createFocusTrap.js";
 export { renderUiContent } from "../hosts/renderUiContent.js";
-export { focusElement, focusWithoutScroll, revealNotification } from "../hosts/focus.js";
+export { focusElement, focusWhenShown, focusWithoutScroll, revealNotification } from "../hosts/focus.js";
 export { restoreScrollAnchor, scrollIntoCenter, scrollToEnd, setScrollTop } from "../hosts/scroll.js";
 export { chooseFiles } from "../hosts/file-input.js";
 export { focusTerminal, moveTerminal, setPaneHidden, writeTerminal } from "../hosts/terminal.js";
 export { copyThroughSelection } from "../hosts/clipboard.js";
-export { createCanvas, createDialogShell, createPageMain, focusPage, loadPageModule, markPageRoute, markPageView, replacePage, setDocumentTheme, setPageIcon } from "../hosts/page.js";
+export { createCanvas, createDialogShell, createPageMain, focusPage, loadPageModule, markPageRoute, markPageView, replacePage, setDocumentTheme, setNavigationHidden, setPageIcon } from "../hosts/page.js";
 import { BugReport } from "../surfaces/BugReport.jsx";
 import { ReleaseNotesWindow } from "../surfaces/ReleaseNotesWindow.jsx";
 import { ProjectCloneModal } from "../surfaces/ProjectCloneModal.jsx";
@@ -53,6 +53,7 @@ import { AppFooter, AppHeader, AppHeaderContext, AppHeaderNav, AppSide, AppTabs,
 import { ProjectExecutionEnvironments } from "../surfaces/ProjectExecutionEnvironments.jsx";
 import { IssueWindow } from "../surfaces/IssueWindow.jsx";
 import { NewIssue } from "../surfaces/NewIssue.jsx";
+import { Guide } from "../surfaces/Guide.jsx";
 import { HotkeyReference } from "../surfaces/HotkeyReference.jsx";
 import { HubNotices, HubProjects } from "../surfaces/HubProjects.jsx";
 import { IssueOther } from "../surfaces/IssueOther.jsx";
@@ -100,6 +101,7 @@ const islands = Object.freeze({
   "profile-window": ProfileWindow,
   "issue-window": IssueWindow,
   "new-issue": NewIssue,
+  guide: Guide,
   "hotkey-reference": HotkeyReference,
   "workspace-window": WorkspaceWindow,
   "footer-info": FooterInfo,

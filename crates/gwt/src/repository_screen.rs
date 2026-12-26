@@ -1,17 +1,20 @@
 //! The Branches screen of a project: its local branches, its worktrees and a
 //! read-only look into their files (SPEC repository-browser-window
-//! FR-077 to FR-091, SPEC #7007).
+//! FR-077 to FR-097, SPEC #7007).
 //!
-//! Everything here reads, except the choice of the automatic cleanup. Cleaning
+//! Everything here reads, except the choice of the automatic cleanup and the
+//! check for new branches on GitHub, which fetches. Cleaning
 //! up goes through `worktree::on_request`, which judges each worktree again
 //! when it runs.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use crate::branch_cleanup::is_gwt_workspace_branch;
+use crate::branch_list::{self, RemoteStartWorkEligibility};
 use crate::cli::worktree_gc;
 use crate::worktree::cleanup::{self, AutoCleanup};
 
@@ -21,6 +24,8 @@ pub const REPOSITORY_SCREEN_ID: &str = "repository-screen";
 
 const TEXT_MAX_BYTES: u64 = 5 * 1024 * 1024;
 const DIRECTORY_MAX_ENTRIES: usize = 2000;
+/// A person waits for the answer of a check, so it does not wait for ever.
+const GITHUB_CHECK_LIMIT: Duration = Duration::from_secs(60);
 
 /// Folders at the top of a worktree that are never listed or read
 /// (SPEC file-tree-browser FR-005).
@@ -43,6 +48,8 @@ const DENIED_TOP_LEVEL: [&str; 12] = [
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum RepositoryRequest {
     Load,
+    /// Fetch from `origin` once, then read everything again.
+    CheckGithub,
     /// Judge what a cleanup of these branches would keep, without changing
     /// anything.
     CheckCleanup {
@@ -114,6 +121,10 @@ pub struct RepositoryView {
     /// The branch on `origin` a cleanup compares with.
     pub base: Option<String>,
     pub branches: Vec<RepositoryBranch>,
+    /// What `origin` has and this computer does not, newest first.
+    pub github: Vec<GithubBranch>,
+    /// When this computer last fetched. `None` when nothing tells.
+    pub github_checked_at: Option<String>,
     pub worktrees: Vec<RepositoryWorktree>,
     pub auto_cleanup: AutoCleanup,
 }
@@ -136,6 +147,19 @@ pub struct RepositoryBranch {
     /// Why a cleanup of the branch alone would keep it. A branch with a
     /// worktree goes with that worktree.
     pub kept: Option<String>,
+}
+
+/// A branch that is on `origin` only, as of the last fetch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GithubBranch {
+    /// Without `origin/`.
+    pub name: String,
+    /// Who wrote its latest commit, and when.
+    pub author: Option<String>,
+    pub updated: Option<String>,
+    pub issue: Option<u64>,
+    /// Everything in it is in the base branch.
+    pub merged: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -233,8 +257,15 @@ pub fn load(project_root: &Path, running: &[RunningAgent]) -> Result<RepositoryV
         });
     }
 
-    let branches = crate::list_branch_inventory(project_root)
-        .map_err(|error| error.to_string())?
+    // One reading tells the branches of this computer and those of `origin`.
+    let known = gwt_git::branch::list_branches(&git_root).map_err(|error| error.to_string())?;
+    let mut authors: HashMap<String, String> = known
+        .iter()
+        .filter_map(|branch| Some((branch.name.clone(), branch.last_commit_author.clone()?)))
+        .collect();
+    let entries = branch_list::adapt_branch_inventory(known);
+    let github = github_only(&entries, running, &mut authors, &merged);
+    let branches = entries
         .into_iter()
         .filter(|entry| entry.scope == crate::BranchScope::Local)
         .map(|entry| {
@@ -270,9 +301,98 @@ pub fn load(project_root: &Path, running: &[RunningAgent]) -> Result<RepositoryV
         path: folder.display().to_string(),
         base: base.map(ToString::to_string),
         branches,
+        github,
+        github_checked_at: last_fetch(&git_root),
         worktrees,
         auto_cleanup: cleanup::auto_cleanup(project_root),
     })
+}
+
+/// Ask `origin` for its branches, then read everything as `load` does.
+pub fn check_github(
+    project_root: &Path,
+    running: &[RunningAgent],
+) -> Result<RepositoryView, String> {
+    // From the repository itself, so its own record of the fetch is written.
+    let git_root =
+        gwt_git::worktree::main_worktree_root(project_root).map_err(|error| error.to_string())?;
+    let fetched = {
+        let _limit = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
+            gwt_core::operation_deadline::now() + GITHUB_CHECK_LIMIT,
+        );
+        gwt_git::WorktreeManager::new(&git_root).fetch_origin()
+    };
+    if let Err(error) = fetched {
+        tracing::warn!(%error, "GitHub could not be checked for branches");
+        return Err(
+            "GitHub could not be reached. Check the connection and the GitHub sign-in, then try again."
+                .to_string(),
+        );
+    }
+    load(project_root, running)
+}
+
+/// What a person reads when a branch they chose is not there anymore.
+pub fn branch_is_gone(branch: &str) -> String {
+    format!("{branch} is no longer on GitHub or on this computer. Refresh the Branches screen and choose another branch.")
+}
+
+/// Whether Git knows neither a local branch of this name nor one of `origin`.
+/// The list on the screen can be older than the last fetch.
+pub fn is_gone(project_root: &Path, branch: &str) -> bool {
+    let local = format!("refs/heads/{branch}");
+    let github = format!("refs/remotes/origin/{branch}");
+    gwt_git::list_existing_refs(
+        &worktree_gc::git_root_for(&canonical(project_root)),
+        &[&local, &github],
+    )
+    .is_ok_and(|known| known.is_empty())
+}
+
+/// The branches of `origin` that no local branch holds or tracks. `entries`
+/// are in order already.
+fn github_only(
+    entries: &[crate::BranchListEntry],
+    running: &[RunningAgent],
+    authors: &mut HashMap<String, String>,
+    merged: &HashSet<String>,
+) -> Vec<GithubBranch> {
+    let active = running
+        .iter()
+        .map(|running| running.branch.clone())
+        .collect();
+    let startable: HashSet<String> = branch_list::remote_start_work_eligibility(entries, &active)
+        .into_iter()
+        .filter(|(_, eligibility)| *eligibility == RemoteStartWorkEligibility::StartWork)
+        .map(|(name, _)| name)
+        .collect();
+    let tracked: HashSet<&str> = entries
+        .iter()
+        .filter_map(|entry| entry.upstream.as_deref())
+        .collect();
+    entries
+        .iter()
+        .filter(|entry| startable.contains(&entry.name) && !tracked.contains(entry.name.as_str()))
+        .filter_map(|entry| {
+            let name = entry.name.strip_prefix("origin/")?;
+            Some(GithubBranch {
+                name: name.to_string(),
+                author: authors.remove(&entry.name),
+                updated: entry.last_commit_date.clone(),
+                issue: issue_of_branch(name),
+                merged: merged.contains(&entry.name),
+            })
+        })
+        .collect()
+}
+
+/// When Git last fetched into this repository. Git empties the file when a
+/// fetch begins, so an empty one is a fetch that failed and tells no time.
+fn last_fetch(git_root: &Path) -> Option<String> {
+    let record = gwt_core::repo_hash::resolve_repository_common_dir(git_root)?.join("FETCH_HEAD");
+    let metadata = std::fs::metadata(record).ok()?;
+    let at = metadata.modified().ok().filter(|_| metadata.len() > 0)?;
+    Some(gwt_core::timestamp::UtcTimestamp::from(at).to_rfc3339())
 }
 
 fn keep_reason_of_branch(
@@ -302,6 +422,7 @@ fn agents_in(running: &[RunningAgent], branch: Option<&str>, root: &Path) -> Vec
         .collect()
 }
 
+/// Local branches by name, those of `origin` with `origin/` before it.
 fn merged_branches(git_root: &Path, base: &str) -> Result<HashSet<String>, String> {
     let merged = worktree_gc::git_stdout(
         git_root,
@@ -310,11 +431,15 @@ fn merged_branches(git_root: &Path, base: &str) -> Result<HashSet<String>, Strin
             "--format=%(refname)",
             &format!("--merged=refs/remotes/origin/{base}"),
             "refs/heads/",
+            "refs/remotes/origin/",
         ],
     )?;
     Ok(merged
         .lines()
-        .filter_map(|line| line.strip_prefix("refs/heads/"))
+        .filter_map(|line| {
+            line.strip_prefix("refs/heads/")
+                .or_else(|| line.strip_prefix("refs/remotes/"))
+        })
         .map(ToString::to_string)
         .collect())
 }

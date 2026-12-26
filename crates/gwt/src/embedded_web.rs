@@ -109,6 +109,7 @@ root_js_modules! {
     "theme-manager.js" => "createThemeManager",
     "theme-toggle.js" => "wireThemeToggle",
     "hotkey.js" => "createHotkeyManager",
+    "shortcuts.js" => "installShortcuts",
     "operator-shell.js" => "initOperatorShell",
     "focus-trap.js" => "createFocusTrap",
     // SPEC-1939 Phase 12 / T-IDX-106 — Settings.Index tab renderer.
@@ -150,6 +151,7 @@ root_js_modules! {
     // SPEC-2780 — release notes window with version selector.
     "release-notes-window.js" => "createReleaseNotesWindow",
     "bug-report.js" => "createBugReport",
+    "guide.js" => "createGuide",
     // SPEC developer-mode: Settings > Measurement. app.js imports it.
     "developer-mode.js" => "createDeveloperMode",
     // SPEC team-work-on-github: Project settings > Team. app.js imports it.
@@ -223,12 +225,17 @@ root_js_modules! {
     "task-conversation.js" => "createTaskConversation",
     "task-screen.js" => "createTaskScreen",
     "task-sessions.js" => "taskOf",
+    "task-answers.js" => "createTaskAnswers",
+    "composer-files.js" => "createComposerFiles",
     "project-chat.js" => "createProjectChat",
     "side-list.js" => "createSideList",
     "needs-you.js" => "needsYou",
     "chat-notices.js" => "createChatNotices",
+    "pm-notices.js" => "pmState",
     "tasks-view.js" => "tasksView",
     "finished-work.js" => "createFinishedWork",
+    // The notices of every project; hub-app.js imports it at top level.
+    "all-notices.js" => "createAllNotices",
     "home-tasks.js" => "createHomeTasks",
     "home-tasks-model.js" => "createHomeTasksModel",
     // Issue #7731 — host of the first-run setup. hub-app.js and

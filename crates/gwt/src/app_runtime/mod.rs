@@ -169,6 +169,7 @@ fn user_event_priority(event: &UserEvent) -> AppEventPriority {
         | UserEvent::MobileInput(_)
         | UserEvent::MobileResync(_)
         | UserEvent::MobilePanel(..)
+        | UserEvent::MobilePhoneAnswer(..)
         | UserEvent::AgentFrontend { .. }
         | UserEvent::PmConversationLoaded { .. }
         | UserEvent::MenuEvent(_)
@@ -1257,6 +1258,7 @@ mod home_conversation;
 mod home_sessions;
 mod launch_errors;
 mod loaders;
+mod merged_checks;
 mod migration;
 mod native_project_picker;
 pub(crate) mod overall_pm;
@@ -2362,6 +2364,8 @@ pub struct AppRuntime {
     pub(crate) project_aggregates: HashMap<gwt_core::repo_hash::ProjectKey, ProjectAggregateState>,
     /// The navigation's list as every connected page has it.
     pub(crate) sent_side_list: Option<side_list::SideList>,
+    /// The notices of every project (notification-toast-center FR-033).
+    pub(crate) notices: gwt::notices::NoticeList,
     pub(crate) next_project_aggregate_revision: u64,
     pub(crate) notification_coordinator: gwt::project_notifications::NotificationCoordinator,
     pub(crate) tabs: Vec<ProjectTabRuntime>,
@@ -2560,6 +2564,8 @@ pub struct AppRuntime {
     /// One background terminal-convergence scan at a time.
     pub(crate) terminal_convergence_scan_in_flight: bool,
     pub(crate) update_drain_scan_in_flight: bool,
+    pub(crate) update_hours: gwt::update_settings::UpdateHoursGate,
+    pub(crate) project_marks: std::cell::OnceCell<BTreeMap<String, String>>,
     pub(crate) update_drain_host_blockers: Option<Vec<gwt::update_drain::UpdateBlocker>>,
     /// The GitHub limit the pages were last told about.
     pub(crate) github_limit: std::cell::RefCell<Option<gwt_core::github_budget::GithubRefusal>>,
@@ -5610,6 +5616,7 @@ impl AppRuntime {
             project_states: initial_project_states(&project_tab_incarnations),
             project_aggregates: HashMap::new(),
             sent_side_list: None,
+            notices: Default::default(),
             next_project_aggregate_revision: 0,
             notification_coordinator: Default::default(),
             project_tab_incarnations,
@@ -5694,6 +5701,8 @@ impl AppRuntime {
             terminal_close_candidates: HashMap::new(),
             terminal_convergence_scan_in_flight: false,
             update_drain_scan_in_flight: false,
+            update_hours: Default::default(),
+            project_marks: Default::default(),
             update_drain_host_blockers: None,
             github_limit: Default::default(),
             terminal_close_grace: std::time::Duration::from_secs(
@@ -10953,10 +10962,24 @@ impl AppRuntime {
     /// a version whose apply already failed, is refused unattended and falls
     /// back to the manual button with a notice.
     pub(crate) fn update_staged_events(&mut self, version: &str) -> Vec<OutboundEvent> {
+        let refusal = Self::staged_update_refusal(version);
+        self.update_staged_events_at(version, refusal, gwt_core::timestamp::UtcTimestamp::now())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn update_staged_events_with(
+        &mut self,
+        version: &str,
+        refusal: Option<gwt::update_drain::UpdateAutoApplyRefusal>,
+    ) -> Vec<OutboundEvent> {
+        self.update_staged_events_at(version, refusal, gwt_core::timestamp::UtcTimestamp::now())
+    }
+
+    fn staged_update_refusal(version: &str) -> Option<gwt::update_drain::UpdateAutoApplyRefusal> {
         let last_failed_version = gwt_core::update::load_own_update_apply_result()
             .filter(|result| result.outcome == gwt_core::update::UpdateApplyOutcome::Failure)
             .map(|result| result.to_version);
-        let refusal = gwt::update_drain::auto_apply_refusal(
+        gwt::update_drain::auto_apply_refusal(
             gwt_core::update::load_pending_update_manifest().is_some_and(|manifest| {
                 std::env::current_exe().map_or(true, |exe| {
                     gwt_core::update::prepared_payload_requires_elevation(&manifest.payload, &exe)
@@ -10964,18 +10987,18 @@ impl AppRuntime {
             }),
             last_failed_version.as_deref(),
             version,
-        );
-        self.update_staged_events_with(version, refusal)
+        )
     }
 
     /// The drain rides the same `config_set` control the operator uses, so
     /// daemon and local fallback agree; nothing about launches in flight
     /// changes (#4037). Sends nothing to the event loop: the only automatic
     /// route to a restart is [`Self::update_drain_tick_events`] (#4076 AC-2).
-    pub(crate) fn update_staged_events_with(
+    fn update_staged_events_at(
         &mut self,
         version: &str,
         refusal: Option<gwt::update_drain::UpdateAutoApplyRefusal>,
+        now: gwt_core::timestamp::UtcTimestamp,
     ) -> Vec<OutboundEvent> {
         let automatic = self
             .update_download_in_flight
@@ -10988,7 +11011,7 @@ impl AppRuntime {
             return self
                 .release_update_auto_apply_events(version, UpdateAutoApplyRelease::Deferred);
         }
-        if automatic && !self.automatic_updates_enabled() {
+        if automatic && !(self.automatic_updates_enabled() && self.update_hours.is_open(now)) {
             return Vec::new();
         }
         let mut events = Vec::new();
@@ -11232,6 +11255,11 @@ impl AppRuntime {
         if contexts.is_empty() {
             return Vec::new();
         }
+        let opened = if self.update_hours.just_opened(now) {
+            self.update_hours_opened_events(now)
+        } else {
+            Vec::new()
+        };
         let (panes, worktrees) = self.capture_update_quiescence_inputs();
         let sessions_dir = self.sessions_dir.clone();
         let restoring_session_ids = self.restoring_session_ids();
@@ -11325,7 +11353,72 @@ impl AppRuntime {
             self.update_drain_scan_in_flight = false;
             tracing::warn!(%error, "failed to spawn update drain observer");
         }
-        Vec::new()
+        opened
+    }
+
+    /// The hours began: take up what waited for them. A release is announced
+    /// once, so one found outside the hours is downloaded from here, and one
+    /// that was downloaded before they ended holds new tasks again.
+    fn update_hours_opened_events(
+        &mut self,
+        now: gwt_core::timestamp::UtcTimestamp,
+    ) -> Vec<OutboundEvent> {
+        let Some(manifest) = gwt_core::update::load_pending_update_manifest() else {
+            if self.update_download_in_flight.is_none() {
+                self.start_automatic_update_download_at(now);
+            }
+            return Vec::new();
+        };
+        let current = gwt_core::update::effective_current_version();
+        if manifest.origin != gwt_core::update::PendingUpdateOrigin::Automatic
+            || manifest.auto_apply_deferred
+            || !gwt_core::update::pending_version_is_newer(&manifest.version, &current)
+        {
+            return Vec::new();
+        }
+        let refusal = Self::staged_update_refusal(&manifest.version);
+        self.update_staged_events_at(&manifest.version, refusal, now)
+    }
+
+    /// Release the hold of an automatic update whose hours ended. Agents may
+    /// start tasks again, and the update stays staged for the next hours.
+    fn update_hours_ended_events(
+        &mut self,
+        context: &ProjectContext,
+        version: &str,
+        config_token: &str,
+    ) -> Vec<OutboundEvent> {
+        let scheduled = self
+            .project_state(context)
+            .is_some_and(|state| state.update_auto_apply.is_scheduled_for(version));
+        let mut events =
+            match self.release_update_auto_apply_for_project(context, version, config_token) {
+                Ok(events) => events,
+                Err(error) => {
+                    return self.scheduler_control_error_events(
+                        Some(&context.project_root),
+                        None,
+                        error,
+                        "update-drain",
+                        None,
+                    )
+                }
+            };
+        if let Some(state) = self.project_state_mut(context) {
+            state.update_auto_apply.allow_again();
+        }
+        events.push(update_notice(
+            "info",
+            format!("Update v{version} waits until 23:00, when gwt may update again. New tasks start as usual."),
+        ));
+        if scheduled {
+            events.push(OutboundEvent::broadcast(BackendEvent::UpdateAutoApply {
+                version: version.to_string(),
+                phase: gwt::protocol::UpdateAutoApplyPhase::Cancelled,
+                grace_secs: None,
+            }));
+        }
+        events
     }
 
     pub(crate) fn update_drain_observed_events(
@@ -11465,6 +11558,9 @@ impl AppRuntime {
                         None,
                     )
                 });
+        }
+        if automatic && !self.update_hours.is_open(now) {
+            return self.update_hours_ended_events(context, &drain.version, &prefs.config_token());
         }
         let outcome = gwt::update_drain::update_quiescence(&observation.snapshot);
         let wait_reason = match &outcome {
@@ -12204,6 +12300,10 @@ impl AppRuntime {
             | FrontendEvent::LoadSessionHistory { .. }
             | FrontendEvent::LoadSessionWork { .. }
             | FrontendEvent::LoadTaskNotes { .. }
+            | FrontendEvent::ReplyToTaskNote { .. }
+            | FrontendEvent::LoadMergedChecks { .. }
+            | FrontendEvent::ReportMergedCheck { .. }
+            | FrontendEvent::StageSessionFiles { .. }
             | FrontendEvent::StopTask { .. }
             | FrontendEvent::AddFollowUpTask { .. }
             | FrontendEvent::ContinueSession { .. }
@@ -12467,6 +12567,9 @@ impl AppRuntime {
             FrontendEvent::SetAutoApplyUpdates { enabled } => {
                 self.set_global_auto_apply_updates_events(&client_id, enabled)
             }
+            FrontendEvent::SetUpdateHours { hours } => {
+                self.set_update_hours_events(&client_id, hours)
+            }
             FrontendEvent::OpenUpdateLog { log_path } => {
                 self.open_update_log_events(&client_id, log_path)
             }
@@ -12589,6 +12692,7 @@ impl AppRuntime {
             FrontendEvent::UpdateNotificationSettings { settings } => {
                 project_notifications::settings_events(client_id, Some(settings))
             }
+            FrontendEvent::MarkNotices { ids, action } => self.mark_notices(&ids, action),
             FrontendEvent::GetBoardAuthStatus => self.board_auth_status_events(client_id, None),
             FrontendEvent::BoardProviderSignIn { provider } => {
                 self.board_provider_sign_in_events(client_id, &provider)
@@ -13691,6 +13795,52 @@ impl AppRuntime {
                 request_id,
                 issue_number,
             } => self.load_task_notes_events(context, client_id, request_id, issue_number),
+            FrontendEvent::ReplyToTaskNote {
+                request_id,
+                issue_number,
+                note_id,
+                text,
+            } => self.reply_to_task_note_events(
+                context,
+                client_id,
+                request_id,
+                issue_number,
+                note_id,
+                text,
+            ),
+            FrontendEvent::LoadMergedChecks {
+                request_id,
+                issue_number,
+            } => self.merged_checks_events(context, client_id, request_id, issue_number),
+            FrontendEvent::ReportMergedCheck {
+                request_id,
+                issue_number,
+                criterion_id,
+                text,
+                works,
+                note,
+            } => match self.merged_check_report(
+                context,
+                issue_number,
+                &criterion_id,
+                &text,
+                works,
+                &note,
+            ) {
+                Ok(words) => self.home_pm_send_events(
+                    client_id,
+                    context.project_key.as_str(),
+                    &words,
+                    request_id,
+                    Vec::new(),
+                ),
+                Err(error) => home_conversation::home_send_refusal(&client_id, request_id, &error),
+            },
+            FrontendEvent::StageSessionFiles {
+                request_id,
+                session_id,
+                files,
+            } => self.stage_session_files_events(context, client_id, request_id, session_id, files),
             FrontendEvent::AddFollowUpTask {
                 request_id,
                 issue_number,
@@ -13730,7 +13880,7 @@ impl AppRuntime {
                 branch_name,
                 linked_issue_number,
             } if id == gwt::repository_screen::REPOSITORY_SCREEN_ID => self
-                .open_active_work_launch_wizard(
+                .open_branches_screen_launch_wizard(
                     context,
                     &client_id,
                     &branch_name,
@@ -13836,6 +13986,12 @@ impl AppRuntime {
             }
             FrontendEvent::SetAutoApplyUpdates { enabled } => {
                 self.set_global_auto_apply_updates_events(&client_id, enabled)
+            }
+            FrontendEvent::SetUpdateHours { hours } => {
+                self.set_update_hours_events(&client_id, hours)
+            }
+            FrontendEvent::SetProjectMark { mark } => {
+                self.set_project_mark_events(context, &client_id, mark.as_deref())
             }
             FrontendEvent::GetRepositoryLabels { refresh } => {
                 self.repository_labels_events(context, &client_id, refresh)
@@ -14208,6 +14364,7 @@ impl AppRuntime {
             FrontendEvent::UpdateNotificationSettings { settings } => {
                 project_notifications::settings_events(client_id, Some(settings))
             }
+            FrontendEvent::MarkNotices { ids, action } => self.mark_notices(&ids, action),
             FrontendEvent::GetBoardAuthStatus => self.board_auth_status_events(client_id, None),
             FrontendEvent::BoardProviderSignIn { provider } => {
                 self.board_provider_sign_in_events(client_id, &provider)
@@ -14292,6 +14449,7 @@ impl AppRuntime {
             },
         )];
         events.push(self.side_list_reply(client_id));
+        events.push(self.notice_list_reply(client_id));
         if let Some(state) = &self.pending_update {
             events.push(OutboundEvent::reply(
                 client_id,
@@ -15618,6 +15776,7 @@ impl AppRuntime {
         self.invalidate_launch_delivery_ack(window_id);
         self.pending_launch_completions.remove(window_id);
         self.window_pty_statuses.remove(window_id);
+        self.notices.forget_window(window_id);
         self.window_output_bytes.remove(window_id);
         self.pending_runtime_outputs.remove(window_id);
         self.remote_terminal_previews.remove(window_id);

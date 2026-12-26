@@ -457,6 +457,22 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::ResumeWorkspaceAgent { session_id, .. } => {
             FrontendUserActionLog::new("resume_workspace_agent", "workspace").target(session_id)
         }
+        FrontendEvent::ReplyToTaskNote { issue_number, .. } => {
+            FrontendUserActionLog::new("reply_to_task_note", "workspace")
+                .target(issue_number.to_string())
+        }
+        FrontendEvent::ReportMergedCheck {
+            issue_number,
+            works,
+            ..
+        } => FrontendUserActionLog::new("report_merged_check", "workspace")
+            .target(issue_number.to_string())
+            .mode(if *works { "works" } else { "fails" }),
+        FrontendEvent::StageSessionFiles {
+            session_id, files, ..
+        } => FrontendUserActionLog::new("stage_session_files", "workspace")
+            .target(session_id)
+            .mode(files.len().to_string()),
         FrontendEvent::ContinueSession {
             operation_id,
             session_id,
@@ -698,6 +714,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         FrontendEvent::UpdateNotificationSettings { .. } => {
             FrontendUserActionLog::new("update_notification_settings", "settings")
         }
+        FrontendEvent::MarkNotices { .. } => FrontendUserActionLog::new("mark_notices", "home"),
         FrontendEvent::GetUpdateSettings => {
             FrontendUserActionLog::new("get_update_settings", "update")
         }
@@ -886,6 +903,19 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
             FrontendUserActionLog::new("set_issue_monitor_autonomous_mode", "issue_monitor")
                 .mode(if *enabled { "on" } else { "off" })
         }
+        FrontendEvent::SetUpdateHours { hours } => {
+            FrontendUserActionLog::new("set_update_hours", "update").mode(match hours {
+                gwt::update_settings::UpdateHours::Any => "any",
+                gwt::update_settings::UpdateHours::Night => "night",
+            })
+        }
+        FrontendEvent::SetProjectMark { mark } => {
+            FrontendUserActionLog::new("set_project_mark", "project").mode(if mark.is_some() {
+                "own"
+            } else {
+                "automatic"
+            })
+        }
         FrontendEvent::SetAutoApplyUpdates { enabled } => {
             FrontendUserActionLog::new("set_auto_apply_updates", "update").mode(if *enabled {
                 "on"
@@ -1000,6 +1030,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         | FrontendEvent::LoadSessionHistory { .. }
         | FrontendEvent::LoadSessionWork { .. }
         | FrontendEvent::LoadTaskNotes { .. }
+        | FrontendEvent::LoadMergedChecks { .. }
         | FrontendEvent::LoadDecisionCounts { .. }
         | FrontendEvent::LoadPmOverview { .. }
         | FrontendEvent::LoadFinishedWork { .. }

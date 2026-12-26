@@ -1,5 +1,7 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { createTaskConversation } from "./task-conversation.js";
+import { createTaskAnswers, waitsForChecks } from "./task-answers.js";
+import { uploadAttachmentFile } from "./attachment-upload.js";
 import { notesOf, questionFrom, taskOf } from "./task-sessions.js";
 import { createDetachedIslandContainer, mountIsland, placeIslandContainer, removeIslandContainer } from "./react/islands.js";
 
@@ -11,21 +13,34 @@ import { createDetachedIslandContainer, mountIsland, placeIslandContainer, remov
 // agent's terminal into an element and returns how to give it back, and
 // `terminalActions` copies from it, attaches files to it and sends it keys.
 // `project` is the page's own key: a decision is answered in its queue.
-export function createTaskScreen({ document, read, project, sources = [], send, openTerminal, terminalActions, onStop, onOpen, onOpenIssue, onOpenDecisions, onBack }) {
+export function createTaskScreen({ document, read, project, sources = [], send, openTerminal, terminalActions, onStop, onOpen, onOpenIssue, onOpenTheme, onBack, upload = uploadAttachmentFile }) {
   const element = createDetachedIslandContainer(document);
-  const place = createUiStateStore({ number: null, title: "", shown: false });
+  const place = createUiStateStore({ number: null, loneWindow: null, title: "", shown: false });
   const talk = createTaskConversation({
     // The PM's window counts its own requests on this connection.
-    send, onStop, requestsAfter: 1_000_000_000,
+    send, onStop: stopTask, onPutBack: putBack, upload, requestsAfter: 1_000_000_000,
     onRetry: task => send({ kind: "issue_monitor_requeue", issue_number: task.number }),
-    onAnswer: answerQuestion,
+    onAnswer: answerQuestion, onTakeBack: takeBackAnswer,
+    onFollowUp: () => send({ kind: "list_issue_monitor" }),
   });
-  const props = { store: talk.store, actions: { ...talk.actions, ...terminalActions, openIssue: () => onOpenIssue(place.read().number), openDecisions: onOpenDecisions }, openTerminal, onBack };
+  const answers = createTaskAnswers({ send, onChange: () => draw(), requestsAfter: 2_000_000_000 });
+  const props = { store: talk.store, actions: { ...talk.actions, ...terminalActions,
+    replyTo: (noteId, text) => answers.reply(place.read().number, noteId, text),
+    reportCheck: (check, works, note) => answers.reportCheck(place.read().number, check, works, note),
+    openIssue: () => onOpenIssue(place.read().number), openTask: onOpenIssue, openTheme: onOpenTheme }, openTerminal, onBack };
   let island = null, drawn = null, wanted = null, onTerminal = false;
   // What was put on record about the task on the screen, read when it is shown
   // and again after the project's messages changed, one read at a time.
-  const nothing = number => ({ number, list: [], question: null });
+  const nothing = number => ({ number, list: [], question: null, said: null });
   let notes = nothing(null), answered = null, reading = null, changed = false, reads = 0;
+  // The row of the queue whose checks were read, while the task waits for them.
+  let checked = null;
+  const rowOf = number => read().inbox?.[number];
+  function followChecks(number, row) {
+    if (!waitsForChecks(row)) { checked = null; return null; }
+    if (checked !== row) { checked = row; answers.readChecks(number); }
+    return answers.checksOf(number);
+  }
   function readNotes() {
     const { number, shown } = place.read();
     if (!shown || number === null) return;
@@ -35,48 +50,101 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
     reading = send({ kind: "load_task_notes", request_id: id, issue_number: number }) === "unavailable" ? null : { id, number };
   }
   function receiveNotes(event) {
-    if (event.kind === "task_notes_changed") { readNotes(); return true; }
+    if (event.kind === "task_notes_changed") {
+      readNotes();
+      // The PM reports there what it certified.
+      if (checked && place.read().shown) answers.readChecks(place.read().number);
+      return true;
+    }
     if (reading?.id !== event.request_id) return false;
     const { number } = reading;
     reading = null;
     // A read that failed takes nothing away from what stands there.
     const before = notes.number === number ? notes : nothing(number), asked = event.question, entries = event.entries || [];
     const question = asked ? { ...questionFrom(asked), ...(before.question?.id === asked.id && answering(before.question)) } : event.error ? before.question : null;
-    notes = { number, list: event.error && !entries.length ? before.list : notesOf(number, entries), question: question?.id === answered ? null : question };
+    notes = { number, list: event.error && !entries.length ? before.list : notesOf(number, entries, event.disagreements), question: question?.id === answered ? null : question, said: question && question.id !== answered ? null : before.said };
     draw();
     if (changed) readNotes();
     return true;
   }
   // One answer is on its way at a time; what came of it stands at the question.
-  const answering = question => ({ status: question.status, error: question.error, requestId: question.requestId });
+  const answering = question => ({ busy: question.busy, status: question.status, error: question.error, requestId: question.requestId });
   const mark = state => { notes = { ...notes, question: { ...notes.question, ...state } }; draw(); };
-  function answerQuestion(question, index) {
-    if (notes.question?.id !== question.id || notes.question.status === "sending") return;
+  // `answer` is what is recorded; without one the question waits for later.
+  function answerQuestion(question, answer) {
+    if (notes.question?.id !== question.id || notes.question.busy) return;
     const requestId = ++reads;
-    const went = send({ kind: "answer_decision", id: project, request_id: requestId, decision_id: question.id, answer: `${index + 1}. ${question.options[index]}` });
-    mark(went === "sent" ? { status: "sending", error: null, requestId } : { status: "failed", error: "Not connected to gwt. Answer again when the connection is back." });
+    const went = send({ ...(answer ? { kind: "answer_decision", answer } : { kind: "defer_decision" }), id: project, request_id: requestId, decision_id: question.id });
+    mark(went === "sent" ? { reply: answer?.replace(/^\d+\. /, ""), busy: true, status: answer ? "Sending your answer…" : null, error: null, requestId }
+      : { busy: false, status: null, error: "Not connected to gwt. Answer again when the connection is back." });
+  }
+  const DISCONNECTED = "Not connected to gwt. Try again when the connection is back.";
+  // The last answer given here can be taken back; the question then waits again.
+  function takeBackAnswer(said) {
+    const requestId = ++reads;
+    const went = send({ kind: "reopen_decision", id: project, request_id: requestId, decision_id: said.id });
+    notes = { ...notes, said: { ...said, busy: went === "sent", requestId, error: went === "sent" ? "" : DISCONNECTED } };
+    draw();
   }
   function receiveAnswer(event) {
-    const mine = event.id === project && notes.question?.status === "sending" && event.request_id === notes.question.requestId;
-    if (mine && event.ok) {
-      answered = event.decision_id;
-      notes = { ...notes, question: null };
+    const { said } = notes;
+    if (event.action === "reopen" && event.id === project && said?.busy && event.request_id === said.requestId) {
+      if (event.ok) answered = null;
+      notes = { ...notes, said: event.ok ? null : { ...said, busy: false, error: event.error || "The answer could not be taken back." } };
       draw();
-    } else if (mine) mark({ status: "failed", error: event.error || "The answer was not recorded." });
+      readNotes();
+      return true;
+    }
+    const mine = event.id === project && notes.question?.busy && event.request_id === notes.question.requestId;
+    if (mine && event.ok && event.action === "defer") mark({ busy: false, status: null, error: null, deferred: true });
+    else if (mine && event.ok) {
+      const { id, question, kind, reply } = notes.question;
+      answered = event.decision_id;
+      // An approval has let its one step go ahead.
+      notes = { ...notes, question: null, said: kind === "Approval" ? null : { id, question, answer: reply, busy: false, error: "" } };
+      draw();
+    } else if (mine) mark({ busy: false, status: null, error: event.error || "The answer was not recorded." });
     // Answered somewhere else, it is not asked here any more either.
     readNotes();
     return mine;
   }
-  const taskFor = (number, title) => taskOf(number, { ...read(), title });
+  // A stop is asked for once and then followed in the scheduler's status.
+  let stopping = { number: null, requestId: null, error: "" };
+  const askStop = (number, options) => {
+    const requestId = ++reads;
+    const went = send({ kind: "stop_task", request_id: requestId, issue_number: number, ...options });
+    stopping = went === "sent" ? { number, requestId, error: "" } : { number, requestId: null, error: DISCONNECTED };
+    draw();
+  };
+  function stopTask(task, session, options) {
+    if (task.number) askStop(task.number, options);
+    else onStop(session.windowId);
+  }
+  function putBack(task) { send({ kind: "issue_monitor_queue_push", issue_numbers: [task.number] }); }
+  function receiveStop(event) {
+    if (stopping.requestId !== event.request_id) return false;
+    stopping = { number: event.issue_number, requestId: null, error: event.error || "" };
+    draw();
+    return true;
+  }
+  const stopFor = task => stopping.number !== task.number || task.stop?.state === "stopped" ? task.stop
+    : { state: "asked", line: "", detail: "", ...task.stop, busy: stopping.requestId !== null, error: stopping.error };
+  const taskFor = (number, { title, loneWindow } = {}) => taskOf(number, { ...read(), title, loneWindow });
   const draw = () => {
-    const { number, title, shown } = place.read();
-    if (!shown || number === null) return;
-    drawn = number;
-    const task = { ...taskFor(number, title), ...(notes.number === number ? { notes: notes.list, question: notes.question } : {}) };
+    const { number, loneWindow, title, shown } = place.read();
+    if (!shown || (number ?? loneWindow) === null) return;
+    const found = taskFor(number, { title, loneWindow });
+    // What an agent without an issue said stays when its window is closed.
+    if (loneWindow && !found.sessions.length) return;
+    drawn = number ?? loneWindow;
+    const task = { ...found, checks: followChecks(number, rowOf(number)), ...(notes.number === number ? { notes: notes.list, question: notes.question, answered: notes.said } : {}),
+      // The question stands in the conversation itself; answering it is what helps.
+      ...(found.failure?.held && notes.number === number && notes.question ? { failure: null } : {}), ...(number ? { stop: stopFor(found) } : {}) };
     talk.show(task);
     const session = task.sessions.find(({ windowId }) => windowId && windowId === wanted);
     wanted = null;
     if (session) talk.actions.select(session.id, onTerminal ? "terminal" : "conversation");
+    else if (onTerminal) talk.actions.openTab("terminal");
     onTerminal = false;
   };
   const stops = [place.subscribe(state => state, draw), place.subscribe(({ number, shown }) => shown ? number : null, readNotes), ...sources.map(source => source.subscribeFrame(state => state, draw))];
@@ -84,25 +152,30 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
     // Whether the task has something to show: an agent, or why none started.
     // With `windowId`, whether that window's agent is one of the task's.
     has(number, windowId = null) {
-      const task = taskFor(number);
-      return windowId ? task.sessions.some(session => session.windowId === windowId) : task.sessions.length > 0 || task.failure !== null;
+      const task = taskFor(number, { loneWindow: number === null ? windowId : null });
+      return windowId ? task.sessions.some(session => session.windowId === windowId) : task.sessions.length > 0 || task.failure !== null || waitsForChecks(rowOf(number));
     },
     // `title` is what the caller knows, for a task the queue does not hold.
     // `windowId` names the agent to begin with, when the task has several, and
     // `terminal` starts on that agent's terminal instead of the conversation.
+    // Without a number, that agent works on no issue and is a task by itself.
     open(number, { title = "", windowId = null, terminal = false } = {}) {
       wanted = windowId;
       onTerminal = terminal;
-      place.update(state => ({ ...state, number, title: title || (number === state.number ? state.title : "") }));
+      const loneWindow = number === null ? windowId : null;
+      place.update(state => ({ ...state, number, loneWindow,
+        title: title || (number === state.number && loneWindow === state.loneWindow ? state.title : "") }));
     },
     // `host` is where the screen stands, or null once another one takes its
     // place. A screen that left holds no terminal; what was written is kept.
     setHost(host) {
       if (Boolean(island) === Boolean(host)) return;
       if (host) {
+        checked = null;
         placeIslandContainer(element, host);
         // Nobody followed the conversation in the meantime.
-        if (drawn === place.read().number) talk.refresh();
+        const { number, loneWindow } = place.read();
+        if (drawn === (number ?? loneWindow)) talk.refresh();
         place.update(state => ({ ...state, shown: true }));
         island = mountIsland("task-conversation", element, props);
         onOpen();
@@ -113,15 +186,23 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
       island = null;
       removeIslandContainer(element);
     },
+    // The page read what `read` gives anew, without a source of its own.
+    redraw: draw,
     receive: event => ["task_notes", "task_notes_changed"].includes(event?.kind) ? receiveNotes(event)
-      : event?.kind === "decision_result" ? receiveAnswer(event) : talk.receive(event),
+      : event?.kind === "stop_task_result" ? receiveStop(event)
+      : event?.kind === "decision_result" ? receiveAnswer(event) : answers.receive(event) || talk.receive(event),
     // What was said while the connection was away is read again.
     connected() {
       // What was asked on the connection that went gets no reply any more, also
       // while another screen stands here.
       reading = null;
+      checked = null;
+      answers.lost();
+      talk.lost();
       // Whether an answer arrived before the connection went is read again.
-      if (notes.question?.status === "sending") mark({ status: null, error: null });
+      if (notes.question?.busy) mark({ busy: false, status: null, error: null });
+      if (notes.said?.busy) notes = { ...notes, said: { ...notes.said, busy: false } };
+      stopping = { number: null, requestId: null, error: "" };
       if (!island) return;
       talk.refresh();
       readNotes();

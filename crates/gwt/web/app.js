@@ -16,6 +16,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         HUB_PROJECTS_URL_PATH,
         HUB_OPEN_URL_PATH,
         HUB_URL_PATH,
+        HUB_TALK_URL_PATH,
         PROJECT_SCREENS,
         keepLastProject,
         parseFrontendRoute,
@@ -79,6 +80,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         projectNoticeName,
       } from "/agent-completion-notifications.js";
       import { createBugReport } from "/bug-report.js";
+      import { createGuide } from "/guide.js";
       import { createDeveloperMode } from "/developer-mode.js";
       import { createOwnComputers, createTeamSettings } from "/team-settings.js";
       import { createReleaseNotesWindow } from "/release-notes-window.js";
@@ -99,7 +101,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       import { createGithubApps } from "/github-apps.js";
       import { createToastStack } from "/toast-host.js";
       import { createProjectPageMetadata, projectAgentSummary } from "/project-page-metadata.js";
-      import { chooseFiles, focusTerminal, focusWithoutScroll, mountIsland, moveTerminal, placeIslandContainer, setPageIcon, writeTerminal } from "/react/islands.js";
+      import { chooseFiles, focusTerminal, focusWhenShown, focusWithoutScroll, mountIsland, moveTerminal, placeIslandContainer, setPageIcon, writeTerminal } from "/react/islands.js";
       import { createNotificationCenter } from "/notification-center.js";
       import { createNotificationStorage } from "/notification-storage.js";
       import { createNotificationSettings } from "/notification-settings.js";
@@ -259,7 +261,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           environments: () => openExecutionEnvironments(),
           bug: () => bugReport.open(),
           ...Object.fromEntries(["chat", "needs", "issues", "branches", "updates"]
-            .map(surface => [surface, () => openSurface(surface)])),
+            .map(surface => [surface, () => surface === "issues" ? openTasks() : openSurface(surface)])),
           settings: () => openSettingsScreen("machine"),
           "project-settings": () => openSettingsScreen("project"),
           specs: () => { projectSpecs.forgetIssue(); openSurface("specs"); },
@@ -979,7 +981,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         // Never replay an unacknowledged write after reconnect.
         if (["add_pool_account", "sign_in_pool_account", "save_copilot_account", "move_pool_account", "use_pool_account", "delete_pool_account",
               "resume_next_pool_account", "pool_account_login_input", "close_pool_account_login"].includes(message.kind) ||
-            ["confirm_close_project", "cancel_close_project", "preview_close_project", "project_view_ready", "restart_wedged_owner", "cancel_pm_request_task", "reopen_pm_request_task", "answer_decision", "defer_decision", "delete_theme", "edit_issue_subtask", "github_apps", "continue_session", "load_session_history", "load_session_work", "load_task_notes", "project_memory"].includes(message.kind) ||
+            ["confirm_close_project", "cancel_close_project", "preview_close_project", "project_memory", "project_view_ready", "restart_wedged_owner", "cancel_pm_request_task", "reopen_pm_request_task", "answer_decision", "defer_decision", "delete_theme", "edit_issue_subtask", "github_apps", "continue_session", "load_session_history", "load_session_work", "load_task_notes", "stop_task", "add_follow_up_task", "reopen_decision", "reply_to_task_note", "stage_session_files", "load_merged_checks", "report_merged_check"].includes(message.kind) ||
             message.kind === "repair_pm_registration" || message.kind === "bug_report" || message.kind === "developer_mode" || message.kind === "team" || message.kind === "own_machines" || (message.kind === "set_project_autonomy" && message.force_stop) ||
             (message.kind === "agent_switch" && message.action.kind !== "read") ||
             (message.kind === "agent_roster" && message.action.kind !== "read") || message.kind === "set_pm_launch_profile" || message.kind === "set_agent_execution_environments" ||
@@ -1058,6 +1060,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           window.confirm(`Apply update to v${version} now?\n\ngwt will restart automatically.`),
         openReleaseNotes: (version) => releaseNotesWindow.open(version || null),
         onStagedChange: () => releaseNotesWindow.refreshStaged(),
+        findTask: windowId => appChrome.taskInWindow(windowId),
+        openTask: task => openWaitingTask(task),
       });
 
       const { handlePayload: applyReleaseNotesPayload, handleError: applyReleaseNotesError, ...releaseNotesWindow } = createReleaseNotesWindow({
@@ -1070,6 +1074,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         beginUpdateDownloading: (version) =>
           updateCtaController.beginDownloadingFor(version),
       });
+
+      const guide = createGuide({ document });
 
       const { applyBugReportEvent, ...bugReport } = createBugReport({ document, send });
 
@@ -2633,11 +2639,21 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
 
       // A task opens on its own screen while an agent works or worked on it, or
       // none could start; else its agent's window or its Issue does.
+      // The Tasks tab starts with its list, whatever task was open on it.
+      function openTasks() {
+        showTaskList();
+        openSurface("issues");
+      }
+
       function openTask({ windowId, issue, name, terminal }) {
         // The agent shortcut lands in the terminal, ready to type.
         terminalToFocus = terminal ? windowId : null;
         if (issue && taskScreen?.has(issue)) {
           taskScreen.open(issue, { title: name, windowId, terminal });
+          openSurface("task");
+        } else if (!issue && windowId && taskScreen?.has(null, windowId)) {
+          // An agent that was started by hand is a task without an issue.
+          taskScreen.open(null, { title: name || windowDisplayTitle(workspaceWindowById(windowId)), windowId, terminal });
           openSurface("task");
         } else if (windowId && workspaceWindowById(windowId)) frameWindow(windowId);
         else if (issue) runIssueWindowHeaderAction("open-issue", { linked_issue_number: issue });
@@ -2660,10 +2676,17 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           hubSocket.send(JSON.stringify(message));
           return "sent";
         },
-        onOpenThemes: () => openSurface("issues"),
+        onOpenThemes: () => openTasks(),
         onOpenTask: (_key, issue) => openTask({ issue }),
         onAskPm: () => openSurface("chat"),
         onOpenNeeds: () => openSurface("needs"),
+        // What puts a PM right that does not answer (pm-conversation-home FR-042).
+        onPmAction: (id, { windowId }, { refused }) => {
+          if (id === "pm-terminal") requestWindowFrame(windowId, { terminal: true });
+          else if (id === "pm-accounts") openExecutionEnvironments();
+          else if (id === "pm-settings") openToolSettings("pm");
+          else if (id === "pm-start" && send({ kind: "restart_pm_agent" }) === "unavailable") refused("This page is not connected to gwt. Try again once it is.");
+        },
         onDecisionsChange: () => requestDecisionCounts(),
       }) : null;
 
@@ -3599,6 +3622,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // entries, the drawer chrome wiring, and the window-cleanup call
       // sites, wired through this factory.
       const {
+        isFinished,
         issueContextForNumber,
         schedulerModel,
         ensureKnowledgeBridgeState,
@@ -3610,6 +3634,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         resumeKnowledgeEventRefresh,
         scheduleKnowledgeSearch,
         requestKnowledgeDetail,
+        showTaskList,
         knowledgeDetailRequestMatches,
         renderKnowledgeBridge,
         renderAllKnowledgeBridgeWindows,
@@ -3625,6 +3650,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         applyPmReviewAttention,
         scheduleSchedulerProjectionRefresh,
         handleKnowledgeTransportChange,
+        showTasksView,
         refreshVisibleKnowledgeWindows,
       } = createKnowledgeKanbanSurface({
         send,
@@ -3635,6 +3661,14 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         projectAutonomy: projectAutonomyProps,
         openShell: () => openShell(),
         openWindow: id => openAgentWindow(id),
+        openLoneAgent: id => openTask({ windowId: id }),
+        agentModel: id => worksTelemetryModel.read().by_window?.[id]?.model,
+        // One press opens the task itself once someone worked on it.
+        openTask: (issue, { probe = false, terminal = false } = {}) => {
+          if (!taskScreen?.has(issue)) return false;
+          if (!probe) openTask({ issue, terminal });
+          return true;
+        },
         openReports: () => bugReport.open(),
         loadIssueThemes: () => loadIssueThemes(),
         currentProjectRoot: () => activeProjectTab()?.project_root,
@@ -3735,6 +3769,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         focusOrSpawnPreset,
         projectWindowContextById,
         openIssue: number => runIssueWindowHeaderAction("open-issue", { linked_issue_number: number }),
+        reportBug: () => bugReport.open(),
         copyText: text => writeClipboardText(text),
       });
 
@@ -4029,7 +4064,10 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       }, terminal => pmSettingsPanel.applyTerminal(JSON.parse(terminal)));
 
       const pmRestartRejection = createUiStateStore(null);
-      pmRestartRejection.subscribe(event => event, event => pmSettingsPanel.applyRestartRejected(event));
+      pmRestartRejection.subscribe(event => event, event => {
+        pmSettingsPanel.applyRestartRejected(event);
+        if (event?.project_key === routeProjectKey) projectChat?.pmStartRefused(event.message);
+      });
       const pmRepairModel = createUiStateStore(null);
       pmRepairModel.subscribe(event => event, event => pmSettingsPanel.applyRepair(event));
 
@@ -4365,6 +4403,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         applyUpdateApplyFailure,
         applyUpdateCheckLabel,
         applyMachineSettings,
+        applyProjectMark,
         applySetupChecks,
         applyIssueSettingsStatus,
         applyExecutionEnvironments,
@@ -4399,6 +4438,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         mountEnvironmentSets: mountProfileWindow,
         mountNotificationSettings: host => notificationSettings.mount(host),
         mountMessageStorage,
+        sideStore: appChrome.side,
         mountGithubApps: host => githubApps.mountApps(host),
         mountGithubIdentity: host => githubApps.mountIdentity(host),
         getThemeManager: () => window.__operatorShell?.themeManager,
@@ -5243,8 +5283,13 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           case "session_history":
           case "session_work":
           case "task_notes":
+          case "stop_task_result":
+          case "follow_up_task_result":
           case "task_notes_changed":
           case "session_continue_result":
+          case "task_note_reply":
+          case "session_files":
+          case "merged_checks":
             taskReplyModel.update(() => event);
             break;
           case "continue_work_outcome":
@@ -5375,6 +5420,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           case "system_settings_error":
             applyGlobalUpdateSettings(event);
             applySystemSettingsEvent(event);
+            break;
+          case "project_mark":
+            applyProjectMark(event);
             break;
           case "machine_settings":
             // The folder's own row says what became of it.
@@ -5604,7 +5652,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       agentsSurface = createAgentsSurface({ document, storage: createBrowserEnv(document, window).storage, rosterModel, scheduleModel, switchModel, activityModel: agentActivityModel, windowCatalogModel, supportedAgentsModel, customAgentsModel,
         onOpenIssue: number => runIssueWindowHeaderAction("open-issue", { linked_issue_number: number }),
         onSwitch: requestAgentSwitch,
-        onOpenSavedWork: () => openSurface("issues"),
+        onOpenSavedWork: () => openTasks(),
         onContinueSavedWork: (workId) => continueWorkDispatcher.dispatch(workId),
         isContinuePending: (workId) => launchPending.isPending(`continue:${workId}`),
         onReassign: requestAgentSchedule,
@@ -5663,7 +5711,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         onOpenIssue: number => runIssueWindowHeaderAction("open-issue", { linked_issue_number: number }),
         onOpenConversation: ({ messageId }) => projectChat?.openMessage(messageId),
         getProjectKey: activeProjectKey,
-        onHierarchyChange: renderAllKnowledgeBridgeWindows,
+        onHierarchyChange: () => { renderAllKnowledgeBridgeWindows(); taskScreen?.redraw(); },
         onClose: ({ deleted }) => {
           openSurface("issues");
           if (deleted) alertsToasts.push({ id: "theme-deleted", level: "info", title: `Theme #${deleted} was deleted`, message: "", timeoutMs: 4000 });
@@ -5706,15 +5754,16 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           projectKey: routeProjectKey, catalog: windowCatalogModel.read().catalog, activity: agentActivityModel.read(),
           roster: rosterModel.read(), telemetry: worksTelemetryModel.read(), inbox: schedulerModel.read().inboxByIssue,
           works: activeWorkProjectionModel.read()?.projection?.active_works, status: schedulerModel.read().status,
+          themeOf: projectThemes.parentTheme, finishedOf: isFinished,
         }),
         sources: [windowCatalogModel, agentActivityModel, rosterModel, worksTelemetryModel, schedulerModel, activeWorkProjectionModel],
         openTerminal: openTaskTerminal,
         terminalActions,
         onStop: stopAgentWindow,
-        onOpen: () => requestAgentRoster(),
+        onOpen: () => { requestAgentRoster(); projectThemes.loadHierarchy(); },
         onOpenIssue: issue => runIssueWindowHeaderAction("open-issue", { linked_issue_number: issue }),
-        onOpenDecisions: () => openSurface("needs"),
-        onBack: () => openSurface("issues"),
+        onOpenTheme: number => { openSurface("themes"); projectThemes.openTheme(number); },
+        onBack: () => openTasks(),
       });
       // A question that was asked or answered changes how many wait.
       decisionCountsModel.subscribe(state => state.own, () => taskScreen.receive({ kind: "task_notes_changed" }));
@@ -5809,7 +5858,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           for (const name of ["view", "message", "decision"]) url.searchParams.delete(name);
           window.history?.replaceState?.(null, "", `${url.pathname}${url.search}${url.hash}`);
           if (target === "agents") openSurface("agents");
-          else if (target === "index") focusOrSpawnPreset("index");
+          else if (target === "index") openSearch();
+          else if (target === "logs") focusOrSpawnPreset("logs");
+          else if (target === "terminals") openTasksView("split");
           else if (target === "notifications") notificationCenter.open();
           else if (target === "bug") bugReport.open();
           else if (target === "settings") openSettingsScreen("machine");
@@ -5989,6 +6040,24 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
 
       // The Tasks menu returns to a shell that is still running, which no other
       // entry lists; closing that shell makes the next press start a new one.
+      // A task an update waits for: here in this page, or on its project's own.
+      function openWaitingTask({ windowId, issue, projectKey, url }) {
+        if (windowId && workspaceWindowById(windowId)) requestWindowFrame(windowId);
+        else if (url && projectKey !== routeProjectKey) window.location.assign(url);
+        else if (issue) openTask({ issue });
+        else if (url) window.location.assign(url);
+      }
+
+      function openTasksView(view) {
+        showTasksView(view);
+        openSurface("issues");
+      }
+
+      function openSearch() {
+        focusOrSpawnPreset("index");
+        focusWhenShown(document, ".index-search-input");
+      }
+
       function openShell() {
         const running = (activeWorkspace().windows || []).findLast(data => data.preset === "shell" && ["starting", "running"].includes(data.status));
         if (running) openExistingSurfaceWindow(running);
@@ -6027,8 +6096,32 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             // explicit arm prevents an "unknown" diagnostic without stopping
             // other command-bus observers.
             return;
-          case "open-git":
-            focusOrSpawnPreset("work");
+          case "open-home":
+            window.location.assign(HUB_URL_PATH);
+            return;
+          case "talk-to-pm":
+            window.location.assign(HUB_TALK_URL_PATH);
+            return;
+          case "open-needs":
+            openSurface("needs");
+            return;
+          case "open-tasks":
+            openTasksView("list");
+            return;
+          case "open-terminals":
+            openTasksView("split");
+            return;
+          case "open-search":
+            openSearch();
+            return;
+          case "open-settings":
+            openSurface("settings");
+            return;
+          case "toggle-navigation":
+            appChrome.toggleNavigation();
+            for (const windowId of windowMap.keys()) {
+              if (splitSurfaces.containsWindow(windowId) || taskTerminalId === windowId) scheduleTerminalFit(windowId, true);
+            }
             return;
           case "open-logs":
             focusOrSpawnPreset("logs");
@@ -6059,6 +6152,12 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             tm.setTheme(cycle[tm.getPreference()] ?? "auto");
             return;
           }
+          case "report-bug":
+            bugReport.open();
+            return;
+          case "open-guide":
+            guide.open();
+            return;
           case "open-help":
             __op.toggleHotkeys();
             return;
@@ -6176,7 +6275,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // the host itself, including native and managed browsers that cannot
       // install the test bridge before load, open it through the same
       // openSurface.
-      window.__gwtSurfaceTestApi = Object.freeze({ open: surface => openSurface(surface), openWindow: id => frameWindow(id) });
+      window.__gwtSurfaceTestApi = Object.freeze({ open: surface => surface === "issues" ? openTasks() : openSurface(surface), openWindow: id => frameWindow(id) });
       frontendUnits.projectWorkspaceShell.renderAppState(appState);
       installPlaywrightTestBridge();
       frontendUnits.socketTransport.connect();
