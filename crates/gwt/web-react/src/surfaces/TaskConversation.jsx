@@ -447,7 +447,10 @@ function Terminal({ view, actions, openTerminal }) {
   return (
     <div className="task-talk__terminal">
       {view.unreadable ? <p className="task-talk__quiet" data-unreadable="">gwt cannot read {selected.tool}&apos;s conversation yet, so its terminal is shown as it is.</p> : null}
-      {view.question ? <p className="task-talk__quiet">{selected.name} waits for your answer. {view.tabs.length > 0 ? "It is in the conversation." : ""}</p> : null}
+      {!view.question ? null : view.tabs.length ? <section className="task-talk__asks" data-question={view.question.id} aria-label="Waiting for your answer">
+        <p><b>Waiting for your answer</b>{view.question.question}</p>
+        <button type="button" className="wizard-button primary is-compact" data-action="answer-in-conversation" onClick={() => actions.openTab("conversation")}>Answer in the conversation</button>
+      </section> : <Question question={view.question} actions={actions} />}
       {actions.copyOutput && (live || output.state === "ready") ? <div className="task-talk__tools" role="group" aria-label="Terminal actions">
         <button type="button" className="text-button" data-action="copy-output" title="Copy the selected text, or the lines on screen" onClick={() => actions.copyOutput(id)}>Copy</button>
         {live ? <button type="button" className="text-button" data-action="attach-files" title="Attach files to this agent" onClick={() => actions.attachFiles(id)}>Attach</button> : null}

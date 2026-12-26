@@ -548,3 +548,25 @@ test("a file dropped anywhere on the task's conversation goes to its message, an
   assert.equal(page.container.querySelector("[data-takes-files]"), null, "the terminal takes its own");
   page.close();
 });
+
+test("a question stands above the terminal, and is answered there when no conversation can be read", () => {
+  const question = { id: "d1", question: "Which tab comes first?", lead: "", balance: [], facts: [], options: [{ value: "Issue", label: "Issue", effect: "" }, { value: "Logs", label: "Logs", effect: "" }] };
+  const answers = [];
+  const page = screen(task([agent("a", { tool: "Grok Build" })], { question }), { onAnswer: (asked, answer) => answers.push([asked.id, answer]) });
+  page.history("a", [], { conversation: { availability: "unsupported" } });
+  assert.equal(page.container.querySelector("[data-task]").dataset.tab, "terminal");
+  assert.match(page.text("[data-question]")[0], /Which tab comes first\?/);
+  page.click('[data-home-option="1"]');
+  assert.deepEqual(answers, [["d1", "2. Logs"]]);
+  page.close();
+
+  const readable = screen(task([agent("a")], { question }));
+  readable.history("a", [words("m1", "assistant", "Done.", 1)]);
+  readable.click('[data-view="terminal"]');
+  assert.match(readable.text("[data-question]")[0], /Which tab comes first\?/);
+  assert.equal(readable.container.querySelector("[data-home-option]"), null, "it is answered in one place");
+  readable.click('[data-action="answer-in-conversation"]');
+  assert.equal(readable.container.querySelector("[data-task]").dataset.tab, "conversation");
+  assert.ok(readable.container.querySelector('[data-question] [data-home-option="1"]'));
+  readable.close();
+});
