@@ -7,7 +7,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use gwt_ai::{look_at_endpoint, ApiFormat, EndpointAddress, EndpointProblem};
+use gwt_ai::{listed_models, look_at_endpoint, ApiFormat, EndpointAddress, EndpointProblem};
 
 const LIST: &str = r#"{"object":"list","data":[{"id":"small"},{"id":"large"},{"id":"small"}]}"#;
 
@@ -161,6 +161,24 @@ fn the_key_goes_with_every_request_and_its_problems_have_their_own_reason() {
     assert_eq!(look(Some("  ")), Err(EndpointProblem::KeyNeeded));
     assert_eq!(look(Some("wrong")), Err(EndpointProblem::KeyRefused));
     assert_eq!(look(Some("two words")), Err(EndpointProblem::KeyFormat));
+}
+
+#[test]
+fn a_look_before_a_start_asks_for_the_list_alone() {
+    let server = Server::start(&[("/v1/models", "200 OK", LIST)], "404 Not Found");
+    let models = listed_models(&server.address, Some("sk-key")).unwrap();
+    assert_eq!(models.unwrap(), ["small", "large"]);
+    let asked = server.asked();
+    assert_eq!(asked.len(), 1);
+    assert!(asked[0].key.as_deref().unwrap().ends_with("sk-key"));
+
+    let guarded = Server::start(&[], "401 Unauthorized");
+    assert_eq!(
+        listed_models(&guarded.address, None),
+        Err(EndpointProblem::KeyNeeded)
+    );
+    let without_a_list = Server::start(&[], "404 Not Found");
+    assert_eq!(listed_models(&without_a_list.address, None), Ok(None));
 }
 
 #[test]
