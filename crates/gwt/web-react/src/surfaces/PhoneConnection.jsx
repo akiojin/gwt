@@ -80,7 +80,7 @@ function Pairing({ pairing, page, qr, now, actions }) {
           <Press onClick={() => actions.refuse(pairing.request_id)}>Decline</Press>
           {!pairing.asking && <Press primary onClick={() => actions.approve(pairing.request_id)}>Allow</Press>}
         </div>
-        {pairing.asking && <p role="status">Answer in the window gwt opened on this computer.</p>}
+        {pairing.asking && <p className="phone-left" role="status">Answer in the window gwt opened on this computer.</p>}
         {pairing.problem && <p className="phone-problem" role="alert">{pairing.problem}</p>}
       </>;
     case "failed":
