@@ -76,7 +76,7 @@ Write the result where the next task finds it:\n\
 
 #[cfg(test)]
 mod tests {
-    use gwt_core::test_support::{ScopedEnvVar, ScopedGwtHome};
+    use gwt_core::test_support::{ScopedEnvOverride, ScopedGwtHome};
     use serde_json::{json, Value};
 
     use super::*;
@@ -119,7 +119,7 @@ mod tests {
         let mut session = Session::new(&root, "work/issue-42", gwt_agent::AgentId::ClaudeCode);
         session.linked_issue_number = Some(42);
         session.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
-        let _session = ScopedEnvVar::set(gwt_agent::GWT_SESSION_ID_ENV, &session.id);
+        let _session = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, &session.id);
 
         let ask = |tool: &str, input: Value| {
             let event = json!({"tool_name": tool, "tool_input": input, "cwd": root});

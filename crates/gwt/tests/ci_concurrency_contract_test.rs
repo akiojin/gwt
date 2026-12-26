@@ -1287,6 +1287,7 @@ const SPECS_PATH_MENTIONS: &[&str] = &[
     "crates/gwt/playwright/tests/index-status.spec.ts",
     "crates/gwt/playwright/tests/project-specs.spec.ts",
     "crates/gwt/src/app_runtime/tests/project_specs_tests.rs",
+    "crates/gwt/src/cli/hook/design_source_guard.rs",
     "crates/gwt/src/cli/issue.rs",
     "crates/gwt/src/index_search.rs",
     "crates/gwt/src/issue_cache.rs",
