@@ -3675,6 +3675,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // entries, the drawer chrome wiring, and the window-cleanup call
       // sites, wired through this factory.
       const {
+        taskNotesChanged,
         isFinished,
         issueContextForNumber,
         schedulerModel,
@@ -3716,7 +3717,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         openWindow: id => openAgentWindow(id),
         openLoneAgent: id => openTask({ windowId: id }),
         taskStop: number => readTaskStop(number),
-        taskReplies: taskReplyModel,
+        taskReplies: taskReplyModel, projectKey: routeProjectKey,
         agentModel: id => worksTelemetryModel.read().by_window?.[id]?.model,
         // One press opens the task itself once someone worked on it.
         openTask: (issue, { probe = false, terminal = false } = {}) => {
@@ -5778,7 +5779,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         onBack: () => openTasks(),
       });
       // A question that was asked or answered changes how many wait.
-      decisionCountsModel.subscribe(state => state.own, () => taskScreen.receive({ kind: "task_notes_changed" }));
+      decisionCountsModel.subscribe(state => state.own, () => { taskScreen.receive({ kind: "task_notes_changed" }); taskNotesChanged(); });
       // The terminal moves here from its agent's window and goes back when the
       // screen is done with it. An ended agent shows what it left, read-only.
       function openTaskTerminal({ id, root, output }) {

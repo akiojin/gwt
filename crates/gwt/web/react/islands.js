@@ -9022,11 +9022,22 @@ function StartNote({ note, number, actions }) {
     ] })
   ] });
 }
+function OnRecord({ record, actions }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "issue-record", "aria-label": "On record about this task", children: [
+    record.question && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TaskConversation.Question, { question: record.question, actions }),
+    record.answered && !record.question && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TaskConversation.Answered, { said: record.answered, actions }),
+    record.notes.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h4", { children: "On record" }),
+      record.notes.map((note) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_TaskConversation.Item, { item: { kind: "note", note }, actions }, note.id))
+    ] })
+  ] });
+}
 function Issue({ view, actions }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Header, { view, actions }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(StopTask, { stop: view.stop, number: view.number, onStop: actions.stop, onClose: actions.closeStop }),
     view.place && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Place, { place: view.place, actions }),
+    view.record && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(OnRecord, { record: view.record, actions: actions.talk }),
     view.startNote && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(StartNote, { note: view.startNote, number: view.number, actions }),
     view.failure && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("section", { className: "issue-detail-failure", "aria-label": `Task #${view.number} failure`, children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Facts, { facts: view.failure }) }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Progress, { label: "Acceptance criteria", ...view.acceptance }),

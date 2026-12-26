@@ -362,6 +362,43 @@ test("what came of a queue change is said on the task where it was pressed, with
   assert.equal(said(), "", "another task does not say it");
 });
 
+test("a task nobody worked on yet shows its question, answered there, and what is on record (FR-075)", async t => {
+  const replies = createUiStateStore(null), begun = new Set([2]);
+  const page = await mount({ surface: { taskReplies: replies, projectKey: "p", openTask: number => begun.has(number) } });
+  t.after(page.close);
+  const entries = [issue(1, "needs_human"), issue(2)];
+  page.show(entries);
+  const pane = page.openDetail(entries[0]);
+  const asked = kind => page.sent.filter(message => message.kind === kind);
+  const reply = event => replies.update(() => event);
+  const notes = extra => reply({ kind: "task_notes", request_id: asked("load_task_notes").at(-1).request_id, issue_number: 1, entries: [], ...extra });
+  const post = (id, kind, extra = {}) => ({ id, kind, author: "agent", title: id, body: `about ${id}`, related_owners: ["#1"], created_at: "2026-12-25T01:00:00Z", ...extra });
+  const question = { id: "d1", issue: 1, question: "Which tab comes first?", options: ["Issue", "Logs"], recommendation: "Logs" };
+  assert.equal(asked("load_task_notes").length, 1);
+  assert.ok(page.action("answer-on-home"), "until the question is read, Needs you has it");
+  notes({ question, entries: [post("tabs", "decision"), post("split", "handoff"), post("colour", "question"),
+    post("end", "status", { parent_id: "colour", discussion: { question_id: "colour", ending: "withdrawn" } })] });
+  assert.match(pane.querySelector("[data-question]").textContent, /Which tab comes first\?/);
+  assert.equal(page.action("answer-on-home"), null);
+  assert.deepEqual([...pane.querySelectorAll("[data-note] b")].map(node => node.textContent), ["Decided", "Handed over", "Withdrawn"]);
+  pane.querySelector('[data-question] [data-home-answer], [data-question] .need-option, [data-question] button').click();
+  assert.equal(asked("answer_decision").length, 1);
+  assert.deepEqual({ ...asked("answer_decision")[0], request_id: 0, answer: "" }, { kind: "answer_decision", answer: "", id: "p", request_id: 0, decision_id: "d1" });
+  reply({ kind: "decision_result", id: "p", request_id: asked("answer_decision")[0].request_id, decision_id: "d1", action: "answer", ok: true });
+  assert.equal(pane.querySelector("[data-question]"), null);
+  assert.match(pane.querySelector("[data-answered]").textContent, /Your answer/);
+  notes({ question });
+  assert.equal(pane.querySelector("[data-question]"), null, "a read from before the answer does not ask it again");
+  pane.querySelector('[data-action="take-back"]').click();
+  reply({ kind: "decision_result", id: "p", request_id: asked("reopen_decision")[0].request_id, decision_id: "d1", action: "reopen", ok: true });
+  notes({ question });
+  assert.ok(pane.querySelector("[data-question]"));
+  const reads = asked("load_task_notes").length;
+  page.openDetail(entries[1]);
+  reply({ kind: "task_notes_changed" });
+  assert.equal(asked("load_task_notes").length, reads, "a task that began has all this in its conversation");
+});
+
 test("a project without issues says how work starts and leads to Home", async t => {
   let home = 0;
   const page = await mount({ surface: { openHome: () => { home += 1; } } });

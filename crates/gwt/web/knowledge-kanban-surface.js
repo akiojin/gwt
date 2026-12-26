@@ -844,6 +844,8 @@ export function createKnowledgeKanbanSurface({
   // What the scheduler holds of a stop of this task, in words.
   taskStop = () => null,
   taskReplies,
+  // The page's own project, whose questions are answered here.
+  projectKey = "",
   // The model that an agent's window was measured to run on.
   agentModel = () => null,
   openSpec = () => {},
@@ -1609,6 +1611,7 @@ export function createKnowledgeKanbanSurface({
       }
 
       function flushVisibleKnowledgeWindows() {
+        issueTalk.shown();
         for (const [windowId, state] of knowledgeBridgeStateMap) {
           if (!state.autoRefreshDirty || state.revisionPending || !state.refreshEnabled ||
               knowledgeAutoRefreshIsBusy(state) || !knowledgeWindowIsVisible(windowId)) continue;
@@ -2104,6 +2107,7 @@ export function createKnowledgeKanbanSurface({
           startNotes.disconnected();
           issueTalk.disconnected();
         }
+        else if (online) issueTalk.shown();
         knowledgeTransportOnline = online;
         // The answer went to the lost connection. gwt finds a task it already
         // added by its words, so the same button is the way on.
@@ -2785,7 +2789,7 @@ export function createKnowledgeKanbanSurface({
         }
       } });
 
-      const issueTalk = createIssueTalk({ send, repliesModel: taskReplies, onChange(number) {
+      const issueTalk = createIssueTalk({ send, project: projectKey, repliesModel: taskReplies, isShown: () => [...knowledgeBridgeStateMap.keys()].some(knowledgeWindowIsVisible), onChange(number) {
         for (const [windowId, state] of knowledgeBridgeStateMap) {
           if (state.drawing && (state.viewMode === "split" || state.selectedNumber === number)) renderKnowledgeBridge(windowId);
         }
@@ -3124,6 +3128,7 @@ export function createKnowledgeKanbanSurface({
           redraw();
         };
         return {
+          talk: issueTalk.actions,
           closePreview: () => closeIssuePreview(windowId, state()),
           openNotice: ({ key, message }) => showIssueNotice(key, message),
           renderFailed: message => issueRenderFailed(windowId, message),
@@ -3243,6 +3248,10 @@ export function createKnowledgeKanbanSurface({
         const wholePage = state.viewMode !== "split";
         const { view, context } = issueDetailView(windowId, state, { wholePage, notice });
         state.drawing.context = context;
+        // Once somebody worked on it, its conversation shows what is on record.
+        issueTalk.follow(view.issue && !view.begun && !view.hidden && wholePage ? view.issue.number : null);
+        if (view.issue) view.issue.record = issueTalk.recordOf(view.issue.number);
+        if (view.issue?.record?.question) view.issue.home.answer = false;
         return { detail: view, detailHidden: state.previewHidden, selected: wholePage && state.previewHidden ? null : state.selectedNumber };
       }
 
@@ -4131,6 +4140,7 @@ export function createKnowledgeKanbanSurface({
       }
 
       return {
+        taskNotesChanged: issueTalk.changed,
         isFinished,
         taskStates,
         schedulerModel,
