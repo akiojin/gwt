@@ -972,6 +972,16 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 branches: optional_string_vec(params, "branches")?,
             })
         }
+        "worktree.saved_work" | "worktree.saved-work" => {
+            reject_unknown_params(params, &["branch", "limit"], "worktree.saved_work")?;
+            CliCommand::Worktree(crate::cli::worktree_gc::WorktreeCommand::SavedWork {
+                branch: optional_string(params, "branch")?,
+                limit: optional_u64(params, "limit")?
+                    .map_or(crate::cli::worktree_gc::SAVED_WORK_LIMIT, |limit| {
+                        limit.min(200) as usize
+                    }),
+            })
+        }
         "worktree.gc_build_artifacts" | "worktree.gc-build-artifacts" => {
             reject_unknown_params(
                 params,
@@ -2507,8 +2517,9 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                             .into(),
                     ));
                 }
-                CliCommand::Pane(PaneCommand::PmSendToIssue {
-                    issue,
+                CliCommand::Pane(PaneCommand::PmSend {
+                    project_root: None,
+                    to: super::pane::PmMessageTarget::AgentOfIssue(issue),
                     text: required_string(params, "text")?,
                     operation_id,
                     reply_timeout_secs: message_reply_timeout(params)?,
@@ -2517,7 +2528,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
             } else {
             CliCommand::Pane(PaneCommand::PmSend {
                 project_root: optional_string(params, "project_root")?,
-                id: required_string(params, "id")?,
+                to: super::pane::PmMessageTarget::Agent(required_string(params, "id")?),
                 text: required_string(params, "text")?,
                 operation_id,
                 reply_timeout_secs: message_reply_timeout(params)?,
@@ -6569,6 +6580,25 @@ mod tests {
         }
     }
 
+    #[test]
+    fn worktree_saved_work_reads_one_branch_or_all() {
+        use crate::cli::worktree_gc::{WorktreeCommand, SAVED_WORK_LIMIT};
+        for (params, branch, limit) in [
+            (json!({}), None, SAVED_WORK_LIMIT),
+            (json!({"branch": "work/a", "limit": 5}), Some("work/a"), 5),
+            (json!({"limit": 100_000}), None, 200),
+        ] {
+            match ok("worktree.saved_work", params) {
+                CliCommand::Worktree(WorktreeCommand::SavedWork {
+                    branch: named,
+                    limit: shown,
+                }) => assert_eq!((named.as_deref(), shown), (branch, limit)),
+                other => panic!("unexpected command: {other:?}"),
+            }
+        }
+        err("worktree.saved_work", json!({"delete": true}));
+    }
+
     /// Issue #7324: an unqualified `worktree.remove_merged` is a dry run.
     #[test]
     fn worktree_remove_merged_defaults_to_a_dry_run() {
@@ -8192,8 +8222,9 @@ mod tests {
                 "pm.message.send",
                 json!({"issue": 7, "text": "rebase", "reply_required": true})
             ),
-            CliCommand::Pane(PaneCommand::PmSendToIssue {
-                issue: 7,
+            CliCommand::Pane(PaneCommand::PmSend {
+                project_root: None,
+                to: crate::cli::pane::PmMessageTarget::AgentOfIssue(7),
                 text: "rebase".into(),
                 operation_id: None,
                 reply_timeout_secs: Some(900),

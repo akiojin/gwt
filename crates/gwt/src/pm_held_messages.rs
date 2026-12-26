@@ -15,27 +15,44 @@ use crate::pm_registry::messages;
 pub(crate) fn issue_state(project_root: &Path, issue: u64) -> Option<IssueState> {
     let root = crate::issue_cache::issue_cache_root_for_repo_path_or_detached(project_root);
     gwt_github::Cache::new(root)
-        .load_entry(IssueNumber(issue))
-        .map(|entry| entry.snapshot.state)
+        // Of an Issue that closed, the cache may keep only this.
+        .load_meta(IssueNumber(issue))
+        .and_then(|meta| match meta.state.as_str() {
+            "open" => Some(IssueState::Open),
+            "closed" => Some(IssueState::Closed),
+            _ => None,
+        })
 }
 
 /// Give up what is kept for Issues that ended. The Issues scan calls it, and
-/// so does the hand-over.
-pub(crate) fn drop_ended(project_root: &Path) {
+/// so does the hand-over. `false`: they may still be kept.
+pub(crate) fn drop_ended(project_root: &Path) -> bool {
     let dropped = messages::drop_held_pm_messages(
         &crate::cli::message_receipts_path(project_root),
         |issue| issue_state(project_root, issue) == Some(IssueState::Closed),
         UtcTimestamp::now(),
     );
-    if let Err(error) = dropped {
+    if let Err(error) = &dropped {
         tracing::warn!(%error, "PM messages kept for ended Issues could not be given up");
     }
+    dropped.is_ok()
+}
+
+/// Whether this agent is shown what a hook adds at `event`. Claude Code and
+/// Codex show it at each of these. The others drop it at a tool, or put it
+/// aside for the next prompt, so they get a message with a prompt.
+fn shows_context(agent: &gwt_agent::AgentId, event: &str) -> bool {
+    event == "UserPromptSubmit"
+        || matches!(
+            agent,
+            gwt_agent::AgentId::ClaudeCode | gwt_agent::AgentId::Codex
+        )
 }
 
 /// What the PM said to this session's Issue while nobody was at work on it.
 /// Only the session that leads the Issue now takes it, and taking it spends
 /// it: ask only where the text will be shown.
-pub(crate) fn hand_over(worktree_root: &Path) -> Option<String> {
+pub(crate) fn hand_over(worktree_root: &Path, event: &str) -> Option<String> {
     let session_id = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV).ok()?;
     let receipts = crate::cli::message_receipts_path(worktree_root);
     // Nearly every hook finds nothing kept: it reads one folder.
@@ -47,13 +64,27 @@ pub(crate) fn hand_over(worktree_root: &Path) -> Option<String> {
     let issue = session
         .linked_issue_number
         .filter(|issue| kept.contains(issue))?;
+    // Another project may have an Issue of the same number.
+    if !shows_context(&session.agent_id, event)
+        || crate::cli::message_receipts_path(&session.worktree_path) != receipts
+    {
+        return None;
+    }
     crate::criteria_notice::leading_binding(&session)?;
-    drop_ended(worktree_root);
-    let taken = messages::take_held_pm_messages(&receipts, issue, &session.id, UtcTimestamp::now())
-        .unwrap_or_else(|error| {
-            tracing::warn!(%error, issue, "kept PM messages could not be handed over");
-            Vec::new()
-        });
+    if !drop_ended(worktree_root) {
+        return None;
+    }
+    let taken = messages::take_held_pm_messages(
+        &receipts,
+        issue,
+        &session.id,
+        || crate::criteria_notice::leading_binding(&session).is_some(),
+        UtcTimestamp::now(),
+    )
+    .unwrap_or_else(|error| {
+        tracing::warn!(%error, issue, "kept PM messages could not be handed over");
+        Vec::new()
+    });
     if taken.is_empty() {
         return None;
     }

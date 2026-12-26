@@ -582,51 +582,56 @@ async fn run_async(
         }
         PaneCommand::PmSend {
             project_root: explicit_project_root,
-            id,
+            to,
             text,
             operation_id,
             reply_timeout_secs,
             replaces,
         } => {
-            send_pm_pane_input(
-                ws_url,
-                explicit_project_root.as_deref(),
-                &id,
-                &text,
-                operation_id.as_deref(),
-                message_log.map(|receipt_path| PmMessageTracking {
-                    receipt_path,
-                    reply_timeout_secs,
-                    replaces: replaces.as_deref(),
-                }),
-            )
-            .await
-        }
-        PaneCommand::PmSendToIssue {
-            issue,
-            text,
-            operation_id,
-            reply_timeout_secs,
-            replaces,
-        } => {
-            let receipt_path = message_log.ok_or_else(|| {
-                "pm.message.send with issue requires this project's registered PM".to_string()
-            })?;
-            send_pm_message_to_issue(
-                ws_url,
-                project_root,
-                issue,
-                &text,
-                operation_id,
-                PmMessageTracking {
-                    receipt_path,
-                    reply_timeout_secs,
-                    replaces: replaces.as_deref(),
-                },
-            )
-            .await
+            let tracking = message_log.map(|receipt_path| PmMessageTracking {
+                receipt_path,
+                reply_timeout_secs,
+                replaces: replaces.as_deref(),
+            });
+            match to {
+                PmMessageTarget::Agent(id) => {
+                    send_pm_pane_input(
+                        ws_url,
+                        explicit_project_root.as_deref(),
+                        &id,
+                        &text,
+                        operation_id.as_deref(),
+                        tracking,
+                    )
+                    .await
+                }
+                PmMessageTarget::AgentOfIssue(issue) => {
+                    let tracking = tracking.ok_or_else(|| {
+                        "pm.message.send with issue requires this project's registered PM"
+                            .to_string()
+                    })?;
+                    send_pm_message_to_issue(
+                        ws_url,
+                        project_root,
+                        issue,
+                        &text,
+                        operation_id,
+                        tracking,
+                    )
+                    .await
+                }
+            }
         }
     }
+}
+
+/// Who `pm.message.send` is for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PmMessageTarget {
+    /// The agent of this pane.
+    Agent(String),
+    /// The agent at work on this Issue, or its next one (Issue #9163).
+    AgentOfIssue(u64),
 }
 
 /// Issue #9163: deliver to the agent at work on `issue`. When there is none,
@@ -659,6 +664,18 @@ async fn send_pm_message_to_issue(
             if message.held_for == Some(issue) {
                 return Ok(kept(&message));
             }
+            // It went to an agent then; what became of it is told from there.
+            if message.held_for.is_none() {
+                return send_pm_pane_input(
+                    ws_url,
+                    Some(project_root),
+                    &message.target_window_id,
+                    text,
+                    Some(operation_id),
+                    Some(tracking),
+                )
+                .await;
+            }
         }
     }
     match crate::pm_held_messages::issue_state(Path::new(project_root), issue) {
@@ -676,21 +693,26 @@ async fn send_pm_message_to_issue(
     }
     let windows = request_window_list(ws_url, project_root).await?;
     match agents_of_issue(&windows, issue).as_slice() {
-        [] => messages::hold_pm_message(
-            tracking.receipt_path,
-            issue,
-            &messages::PmMessageRequest {
-                operation_id: operation_id
-                    .unwrap_or_else(|| uuid::Uuid::new_v4().hyphenated().to_string()),
-                target_window_id: String::new(),
-                text: text.to_string(),
-                reply_timeout_secs: tracking.reply_timeout_secs,
-                replaces: tracking.replaces.map(str::to_string),
-            },
-            now,
-        )
-        .map(|message| kept(&message))
-        .map_err(refused),
+        [] => {
+            // A message in the log speaks with the PM's voice later on, so gwt
+            // vouches for the sender first, as it does for a live one.
+            prove_registered_pm(ws_url).await?;
+            messages::hold_pm_message(
+                tracking.receipt_path,
+                issue,
+                &messages::PmMessageRequest {
+                    operation_id: operation_id
+                        .unwrap_or_else(|| uuid::Uuid::new_v4().hyphenated().to_string()),
+                    target_window_id: String::new(),
+                    text: text.to_string(),
+                    reply_timeout_secs: tracking.reply_timeout_secs,
+                    replaces: tracking.replaces.map(str::to_string),
+                },
+                now,
+            )
+            .map(|message| kept(&message))
+            .map_err(refused)
+        }
         [window] => {
             send_pm_pane_input(
                 ws_url,
@@ -712,6 +734,36 @@ async fn send_pm_message_to_issue(
                 .join(", ")
         )),
     }
+}
+
+/// Ask the running gwt whether this connection is the project's PM. It knows
+/// that from the pane the connection was made for, not from what the caller
+/// says of itself. Nothing is sent to any pane.
+async fn prove_registered_pm(ws_url: &str) -> Result<(), String> {
+    let mut socket = connect_pane_websocket(ws_url).await?;
+    let operation_id = uuid::Uuid::new_v4().hyphenated().to_string();
+    send_frontend_event(
+        &mut socket,
+        json!({
+            "kind": "pm_pane_send_input",
+            "operation_id": operation_id,
+            "window_id": "",
+            "text": "\r",
+        }),
+    )
+    .await?;
+    let reply =
+        wait_for_pm_message_send_result(&mut socket, &operation_id, "", PM_MESSAGE_RESULT_DEADLINE)
+            .await?;
+    if reply.status == pm_registry::messages::PM_SENDER_IS_PM {
+        return Ok(());
+    }
+    Err(format!(
+        "pm.message.send refused: {}",
+        reply
+            .reason
+            .unwrap_or_else(|| "gwt did not recognize the project's PM".to_string())
+    ))
 }
 
 /// The live agents that work on `issue`; its reviewers do not.
