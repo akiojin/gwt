@@ -1588,11 +1588,6 @@ body {
   min-height: 28px;
 }
 
-.knowledge-row-action:disabled {
-  cursor: not-allowed;
-  opacity: 0.45;
-}
-
 /* SPEC #3885 T-004 (FR-006): the Issue row state. One primary badge carries the
  * state; at most two secondary items (a reason line or attribute chips) sit under
  * the title; at most two visible actions, the rest in the row's overflow menu. */
@@ -4491,10 +4486,6 @@ summary.profile-group-title:focus-visible {
   overflow-wrap: anywhere;
 }
 .migration-modal-hint { color: var(--color-text-muted); font-size: var(--type-xs); }
-#migration-modal .wizard-button:disabled {
-  cursor: not-allowed;
-  opacity: 0.55;
-}
 .migration-modal-phase-label {
   font-family: var(--font-display);
   font-weight: 600;
@@ -6687,7 +6678,7 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 .gwt-tools :is(p, ul) { margin: 0; }
 .gwt-tools .gwt-initial__more { padding-left: 14px; }
 .gwt-tools .gwt-initial__more > p { overflow-wrap: anywhere; white-space: pre-line; }
-.gwt-tools button:disabled { cursor: not-allowed; opacity: 0.55; }
+.gwt-tools button:not(.wizard-button):disabled { cursor: not-allowed; opacity: 0.55; }
 /* The buttons make room before a tool's name breaks inside a word. */
 .gwt-initial__check .gwt-initial__text { min-width: min-content; }
 .gwt-initial__check .gwt-initial__text b { overflow-wrap: break-word; }
@@ -7151,11 +7142,6 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
   flex-wrap: wrap;
   gap: var(--space-2);
   margin-top: var(--space-4);
-}
-
-.gwt-setup__buttons .wizard-button:disabled {
-  cursor: not-allowed;
-  opacity: 0.55;
 }
 
 :root[data-theme="dark"] .gwt-home { color-scheme: dark; }
