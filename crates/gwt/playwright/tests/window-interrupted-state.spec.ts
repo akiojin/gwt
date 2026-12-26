@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { agentTerminal, openAgent } from "./_helpers/agent-entry";
+import { tellNotices } from "./_helpers/notices";
 
 const interruptedBase = process.env.GWT_PLAYWRIGHT_BASE_URL;
 const interruptedAppUrl = interruptedBase ? new URL(new URL(APP_URL).pathname, interruptedBase).href : APP_URL;
@@ -135,6 +136,7 @@ test("operation failure preserves runtime state while a true PTY error still ren
   const error = events.find((event: any) => event.kind === "terminal_status" && event.status === "error");
   expect(error).toBeTruthy();
   await inject({ ...error, id: "agent-1" });
+  await tellNotices(page, { id: "failed", level: "error", title: "Agent error", message: "Codex hit an error.", details: error.detail, window_id: "agent-1" });
   await expect(agentWindow.locator(".status-label")).toHaveText("Error");
   await expect(agentWindow.locator(".status-chip")).toHaveAttribute("title", /actual PTY read failure/);
   // A toast leaves and a tooltip needs a mouse: the window itself says why.

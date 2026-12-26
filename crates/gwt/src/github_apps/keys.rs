@@ -3,6 +3,7 @@
 
 /// The service name of every App key in the credential store.
 pub const SERVICE: &str = "gwt.github-app";
+pub const MODEL_KEY_SERVICE: &str = "gwt.model-key";
 
 const UNAVAILABLE: &str =
     "This computer has no credential store that gwt can use, so agents cannot have their own GitHub App here.";
@@ -47,7 +48,7 @@ impl OsSecretStore {
     };
     /// The API keys of model servers (runtime-environment-model FR-035).
     pub const MODEL_KEYS: Self = Self {
-        service: "gwt.model-key",
+        service: MODEL_KEY_SERVICE,
         unavailable: "This computer has no credential store that gwt can use, so an API key cannot be saved here.",
     };
 

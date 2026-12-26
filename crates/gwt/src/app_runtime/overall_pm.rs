@@ -416,9 +416,8 @@ impl AppRuntime {
         gwt::pm_limit::from_status_detail(self.window_details.get(window)?)
     }
 
-    /// What the Home reply needs from the event loop, or nothing while the
-    /// overall PM is off.
-    pub(super) fn overall_home_request(&self, before: Option<String>) -> Option<HomeRequest> {
+    /// What the overall PM is doing and its window, or nothing while it is off.
+    pub(super) fn overall_pm_now(&self) -> Option<(PmState, Option<String>)> {
         if self.overall_pm.enabled != Some(true) {
             return None;
         }
@@ -426,11 +425,28 @@ impl AppRuntime {
             .overall_pm_tab()
             .and_then(|tab| self.pm_session_for_root(&tab.project_root))
             .and_then(|session| self.live_pm_window_id(session));
-        let status = window.as_deref().and_then(|id| self.window_status(id));
         let starting = self.overall_pm_tab().is_none_or(|tab| {
             self.project_state_for_root(&tab.project_root)
                 .is_some_and(|state| !state.pending_pm_launches.is_empty())
         });
+        let state = match window.as_deref().and_then(|id| self.window_status(id)) {
+            Some(WindowProcessStatus::Starting) => PmState::Starting,
+            Some(
+                WindowProcessStatus::Running
+                | WindowProcessStatus::Idle
+                | WindowProcessStatus::Waiting,
+            ) => PmState::Running,
+            _ if starting => PmState::Starting,
+            _ => PmState::Stopped,
+        };
+        Some((state, window))
+    }
+
+    /// What the Home reply needs from the event loop, or nothing while the
+    /// overall PM is off.
+    pub(super) fn overall_home_request(&self, before: Option<String>) -> Option<HomeRequest> {
+        let (pm_state, window) = self.overall_pm_now()?;
+        let status = window.as_deref().and_then(|id| self.window_status(id));
         Some(HomeRequest {
             projects: self
                 .listed_tabs()
@@ -445,16 +461,7 @@ impl AppRuntime {
                     })
                 })
                 .collect(),
-            pm_state: match status {
-                Some(WindowProcessStatus::Starting) => PmState::Starting,
-                Some(
-                    WindowProcessStatus::Running
-                    | WindowProcessStatus::Idle
-                    | WindowProcessStatus::Waiting,
-                ) => PmState::Running,
-                _ if starting => PmState::Starting,
-                _ => PmState::Stopped,
-            },
+            pm_state,
             pm_limit: window.as_deref().and_then(|id| self.window_quota_wait(id)),
             replying: status == Some(WindowProcessStatus::Running),
             before,
