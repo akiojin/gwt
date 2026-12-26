@@ -1254,7 +1254,7 @@ mod developer_mode;
 mod first_run_setup;
 mod github_apps;
 mod team;
-use first_run_setup::SetupSave;
+use first_run_setup::{PutUnderGit, SetupSave};
 mod gui_slice;
 mod home_conversation;
 mod launch_errors;
@@ -12478,7 +12478,27 @@ impl AppRuntime {
                 request_id,
                 repository,
                 path,
-            } => self.project_inspection_events(client_id, request_id, repository, path),
+                base_branch,
+            } => self.project_inspection_events(
+                client_id,
+                request_id,
+                repository,
+                path,
+                base_branch,
+                None,
+            ),
+            FrontendEvent::PutUnderGit {
+                request_id,
+                path,
+                github_name,
+            } => self.project_inspection_events(
+                client_id,
+                request_id,
+                None,
+                Some(path),
+                None,
+                Some(PutUnderGit { github_name }),
+            ),
             FrontendEvent::StartGithubSignIn { add_permission } => {
                 self.start_github_sign_in_events(&client_id, add_permission)
             }
@@ -12522,15 +12542,28 @@ impl AppRuntime {
                 url,
                 parent_path,
                 accounts,
-            } => self.clone_project_start_events(&client_id, &url, &parent_path, accounts),
+                base_branch,
+            } => self.clone_project_start_events(
+                &client_id,
+                &url,
+                &parent_path,
+                project_tabs::OpeningChoices {
+                    accounts,
+                    base_branch,
+                },
+            ),
             FrontendEvent::ReopenRecentProject {
                 path,
                 request_id,
                 accounts,
+                base_branch,
             } => self.open_project_path_with_request_events(
                 PathBuf::from(path),
                 request_id,
-                accounts,
+                project_tabs::OpeningChoices {
+                    accounts,
+                    base_branch,
+                },
             ),
             FrontendEvent::CheckForUpdates => self.check_for_updates_events(),
             FrontendEvent::ApplyUpdate => self.apply_pending_update_events(&client_id),
@@ -12958,6 +12991,7 @@ impl AppRuntime {
             FrontendEvent::GetFirstRunSetup { .. }
             | FrontendEvent::SaveFirstRunSetup { .. }
             | FrontendEvent::InspectProject { .. }
+            | FrontendEvent::PutUnderGit { .. }
             | FrontendEvent::StartFirstRunSetup { .. }
             | FrontendEvent::StartToolSignIn { .. }
             | FrontendEvent::StartGithubSignIn { .. } => Vec::new(),
@@ -13243,15 +13277,28 @@ impl AppRuntime {
                 url,
                 parent_path,
                 accounts,
-            } => self.clone_project_start_events(&client_id, &url, &parent_path, accounts),
+                base_branch,
+            } => self.clone_project_start_events(
+                &client_id,
+                &url,
+                &parent_path,
+                project_tabs::OpeningChoices {
+                    accounts,
+                    base_branch,
+                },
+            ),
             FrontendEvent::ReopenRecentProject {
                 path,
                 request_id,
                 accounts,
+                base_branch,
             } => self.open_project_path_with_request_events(
                 PathBuf::from(path),
                 request_id,
-                accounts,
+                project_tabs::OpeningChoices {
+                    accounts,
+                    base_branch,
+                },
             ),
             FrontendEvent::PreviewCloseProject { .. }
             | FrontendEvent::ConfirmCloseProject { .. }
@@ -13988,6 +14035,12 @@ impl AppRuntime {
                 picture.as_deref(),
             ),
             FrontendEvent::ListProjectPictures => self.project_pictures_events(context, client_id),
+            FrontendEvent::GetProjectBaseBranch => {
+                self.project_base_branch_events(context, client_id, None)
+            }
+            FrontendEvent::SetProjectBaseBranch { branch } => {
+                self.project_base_branch_events(context, client_id, Some(branch))
+            }
             FrontendEvent::GetRepositoryLabels { refresh } => {
                 self.repository_labels_events(context, &client_id, refresh)
             }
@@ -15266,7 +15319,7 @@ impl AppRuntime {
         events
     }
 
-    fn project_autonomy_view(&self, context: &ProjectContext) -> Option<gwt::ProjectAutonomyView> {
+    pub(super) fn project_autonomy_view(&self, context: &ProjectContext) -> Option<gwt::ProjectAutonomyView> {
         let state = self.project_state(context)?;
         let cached = state
             .scheduler_status_cache

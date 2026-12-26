@@ -169,6 +169,8 @@ export function createSettingsSurface({
   const projectMarkModel = createUiStateStore({ pending: false, error: "", saved: 0 });
   // The icons of this project's repository; null until they are asked for.
   const projectPicturesModel = createUiStateStore({ pictures: null, error: "" });
+  // The branch this project's work starts from, as the backend last said.
+  const projectBaseModel = createUiStateStore({ root: "", pending: false, error: "" });
   const globalUpdateModel = createUiStateStore({ auto_apply_updates: null, auto_apply_updates_effective: false, draft: null, loaded: false, drains: {} }, { scheduleFrame });
   const updateCheckModel = createUiStateStore({ label: "" });
   const supportedAgentsModel = createUiStateStore(NO_SUPPORTED_AGENTS, { scheduleFrame });
@@ -177,7 +179,7 @@ export function createSettingsSurface({
     system: systemSettingsModel, machine: machineSettingsModel, setup: setupChecksModel, issues: issueSettingsModel,
     update: globalUpdateModel, updateCheck: updateCheckModel, customAgents: customAgentsModel, customAgentEditor: customAgentEditorModel,
     agentBackends: agentBackendsModel, environmentSets: projectEnvironmentSetsModel, projectManager: projectAutonomyPmModel,
-    projectMark: projectMarkModel, projectPictures: projectPicturesModel, side: sideStore,
+    projectMark: projectMarkModel, projectPictures: projectPicturesModel, projectBase: projectBaseModel, side: sideStore,
   };
   // The open windows, by the element that holds them.
   const windows = new Map();
@@ -318,6 +320,17 @@ export function createSettingsSurface({
   }
   function applyProjectMark({ error }) {
     projectMarkModel.update(state => ({ pending: false, error: error || "", saved: state.saved + (error ? 0 : 1) }));
+  }
+
+  // The branch a project's work starts from; `change` holds the one to use, or
+  // null for the one gwt takes by itself.
+  function requestBaseBranch(root, change) {
+    projectBaseModel.update(state => ({ ...(state.root === root ? state : {}), root, pending: true, error: "" }));
+    const message = change === undefined ? { kind: "get_project_base_branch" } : { kind: "set_project_base_branch", branch: change };
+    if (projectSend(root)(message) === "unavailable") applyProjectBaseBranch({ ...projectBaseModel.read(), error: "gwt is not connected." });
+  }
+  function applyProjectBaseBranch({ branch = "", automatic = "", branches = [], error = "" }) {
+    projectBaseModel.update(({ root }) => ({ root, branch, automatic, branches, error, pending: false }));
   }
 
   function listProjectPictures(root) {
@@ -513,6 +526,8 @@ export function createSettingsSurface({
         setupChecksModel.update(state => ({ ...state, pending: false }));
         requestSetupChecks();
       }
+      const base = projectBaseModel.read();
+      if (base.pending) requestBaseBranch(base.root);
     }
   }
 
@@ -606,6 +621,7 @@ export function createSettingsSurface({
       setDeliveryLimits: change => projectSend(project.root)({ kind: "set_issue_monitor_delivery_limits", change }),
       openWork: () => openSettings({ section: "work" }),
       chooseEnvironmentSet: name => chooseEnvironmentSet(project.root, name),
+      chooseBaseBranch: branch => requestBaseBranch(project.root, branch),
       cleanMark,
       setProjectMark: chosen => setProjectMark(project.root, chosen),
       listPictures: () => listProjectPictures(project.root),
@@ -620,6 +636,7 @@ export function createSettingsSurface({
     if (section === "general" && !setupChecksModel.read().checks) requestSetupChecks();
     if (section === "issues" && project.root) {
       send({ kind: "get_project_environment_set" });
+      requestBaseBranch(project.root);
       projectHooks?.check();
       projectMemory?.check();
     }
@@ -708,6 +725,7 @@ export function createSettingsSurface({
     applyMachineSettings,
     applyProjectMark,
     applyProjectPictures,
+    applyProjectBaseBranch,
     applySetupChecks,
     applyAutostartStatus,
     applyAutostartError,

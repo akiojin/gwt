@@ -11426,6 +11426,7 @@ module.exports = __toCommonJS(OpenProject_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
 var import_react = require("react");
 var import_AccountChoice = require("src/components/AccountChoice.jsx");
+var import_SettingsControls = require("src/components/SettingsControls.jsx");
 var import_focus = require("src/hosts/focus.js");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
 const selectModel = (state) => state;
@@ -11454,12 +11455,41 @@ function Pick({ view, actions, titleRef }) {
     ] }) }, result.id)) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { className: "gwt-initial__row", children: view.none }) }) : null
   ] });
 }
+function Keep({ view, actions, disabled }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "account-choice gwt-open__keep", "data-open-keep": view.value, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "account-choice__modes", role: "radiogroup", "aria-label": view.label, children: view.ways.map((way) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { className: "account-choice__mode", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { type: "radio", name: "gwt-open-keep", value: way.id, checked: way.id === view.value, disabled, onChange: () => actions.keep(way.id) }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: way.title }),
+        " ",
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: way.text })
+      ] })
+    ] }, way.id)) }),
+    view.value === "github" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "gwt-open__form", children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("label", { children: [
+      view.name,
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+        "input",
+        {
+          type: "text",
+          "data-open-github-name": true,
+          autoComplete: "off",
+          spellCheck: false,
+          maxLength: 100,
+          disabled,
+          defaultValue: view.githubName,
+          onInput: (event) => actions.nameOnGithub(event.currentTarget.value)
+        }
+      )
+    ] }) }) : null
+  ] });
+}
 function Confirm({ view, actions, titleRef }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { tabIndex: -1, ref: titleRef, children: view.title }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-initial__lead", children: view.lead }),
     view.note ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-initial__notice", children: view.note }) : null,
     view.warning ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-initial__notice gwt-initial__error", role: "alert", "data-open-warning": true, children: view.warning }) : null,
+    view.keep ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Keep, { view: view.keep, actions, disabled: view.opening }) : null,
     view.rows.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "gwt-initial__list gwt-open__rows", children: view.rows.map((row) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { className: "gwt-initial__row", "data-open-row": row.id, children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "gwt-initial__text", children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: row.label }),
@@ -11467,15 +11497,27 @@ function Confirm({ view, actions, titleRef }) {
         row.note ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: row.note }) : null
       ] }),
       row.action ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", "aria-label": `${row.action}: ${row.label}`, "aria-expanded": row.choice ? row.open : void 0, disabled: view.opening || view.choosing, onClick: row.choice ? actions.showAccounts : actions.choose, children: row.action }) : null,
+      row.pick ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+        import_SettingsControls.SettingsSelect,
+        {
+          "aria-label": row.label,
+          "data-open-base": "",
+          value: row.pick.value,
+          disabled: view.opening || row.pick.busy,
+          choices: row.pick.names.map((name) => [name, name || "Choose…"]),
+          onChoose: actions.useBase
+        }
+      ) : null,
       row.open ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AccountChoice.AccountChoice, { choice: row.choice, disabled: view.opening, onChoose: actions.useAccounts }) : null
     ] }, row.id)) }) : null,
-    view.facts.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("details", { className: "gwt-open__facts", children: [
+    view.facts.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("details", { className: "gwt-open__facts", open: view.factsOpen || void 0, children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("summary", { children: view.factsTitle }),
+      view.factsNote ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-initial__lead", children: view.factsNote }) : null,
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dl", { children: view.facts.map((fact) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: fact.label }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dd", { children: fact.value })
       ] }, fact.label)) })
-    ] }) : null,
+    ] }, view.factsTitle) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-initial__nav", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", "data-setup-back": true, disabled: view.opening, onClick: actions.back, children: view.back }),
       view.again ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", "data-open-again": true, onClick: actions.again, children: view.again }) : null,
@@ -16590,7 +16632,37 @@ function DeliveryLimits({ limits, actions }) {
     ) })
   ] });
 }
-function HowWorkRuns({ project, state, pmPaused, reportsNote, actions, mounts }) {
+function BaseBranch({ store, root, actions }) {
+  const base = (0, import_useStoreSelector.useStoreSelector)(store, selectState);
+  if (base.root !== root) return null;
+  const { branch = "", automatic = "", branches = [], pending, error } = base;
+  const chosen = branch !== automatic ? branch : "", gone = chosen && !pending && !branches.includes(chosen);
+  const note = error || (gone ? `${chosen} is not on GitHub any more, so no new task can start. Choose another branch.` : "");
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+    import_SettingsRow.SettingsRow,
+    {
+      title: "Merge changes into",
+      help: "New tasks start from this branch and are merged back into it. You can change it while no task is running.",
+      details: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { className: "settings-help settings-row-attention", "data-project-base-note": "", role: "status", hidden: !note, children: note }),
+      children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+        import_SettingsControls.SettingsSelect,
+        {
+          "data-project-base": "",
+          "aria-label": "Merge changes into",
+          disabled: pending || !(branch || branches.length),
+          value: chosen,
+          choices: [
+            ["", pending && !branch ? "Loading…" : automatic ? `Automatic (${automatic})` : "Automatic"],
+            ...branches.filter((name) => name !== automatic).map((name) => [name, name]),
+            ...gone ? [[chosen, `${chosen} (not found)`]] : []
+          ],
+          onChoose: (name) => actions.chooseBaseBranch(name || null)
+        }
+      )
+    }
+  );
+}
+function HowWorkRuns({ project, base, state, pmPaused, reportsNote, actions, mounts }) {
   const { status } = state;
   const autonomy = (0, import_react.useMemo)(() => ({ status, pmPaused }), [status, pmPaused]);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { "data-settings-issues-controls": "", children: [
@@ -16614,6 +16686,7 @@ function HowWorkRuns({ project, state, pmPaused, reportsNote, actions, mounts })
       ) }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "At the same time", help: (0, import_settings_texts.projectCapacityNote)(status), "data-project-capacity": "", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsButton, { "data-action": "open-work-settings", onClick: actions.openWork, children: "Change the limit" }) }),
       status?.delivery_limits ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(DeliveryLimits, { limits: status.delivery_limits, actions }) : null,
+      project.root ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(BaseBranch, { store: base, root: project.root, actions }) : null,
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.SettingsRow, { title: "Folders of finished tasks", help: "Whether gwt cleans them up for this project. Until you choose, it does what gwt settings say.", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsButton, { "data-action": "open-branches", onClick: actions.openBranches, children: "Choose in Branches" }) })
     ] })
   ] });
@@ -16664,7 +16737,7 @@ function SettingsProject({ windowId, active, project, reportsNote, stores, actio
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     project.root ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Mark, { side: stores.side, store: stores.projectMark, pictures: stores.projectPictures, actions }) : null,
     project.root ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Place, { project, actions }) : null,
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(HowWorkRuns, { project, state, pmPaused: paused, reportsNote, actions, mounts }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(HowWorkRuns, { project, base: stores.projectBase, state, pmPaused: paused, reportsNote, actions, mounts }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_MountPoint.MountPoint, { mount: mounts.standingHere, active: active && Boolean(project.root) }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_MountPoint.MountPoint, { mount: mounts.githubIdentity, active: active && Boolean(project.root), keep: true }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_MountPoint.DrawnBy, { "data-settings-environments": "", start: mounts.environments, value: view }),

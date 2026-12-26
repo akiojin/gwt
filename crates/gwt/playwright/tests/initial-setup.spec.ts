@@ -131,9 +131,17 @@ async function openHub(page: Page, info: TestInfo, search = "", needsSetup = tru
         } });
         if (message.kind === "get_machine_settings") this.reply({ kind: "machine_settings", projects_folder: "/home/dev/Workspace" });
         if (message.kind === "start_first_run_setup") this.reply(view({ ...message.crew, created: true }, false));
-        if (message.kind === "inspect_project") {
+        if (message.kind === "inspect_project" && message.path?.endsWith("haiku-note")) {
+          this.reply({ kind: "project_inspected", request_id: message.request_id, inspection: { instructions: [], folder: { shape: "no_git", first_record: {
+            files: 14, more_left_out: 0, left_out: [{ path: ".env", why: "secret" }, { path: "photos/scan-of-the-first-notebook.tiff", why: "large" }, { path: "node_modules/", why: "made_again" }],
+          } } } });
+        } else if (message.kind === "put_under_git") {
+          this.reply({ kind: "project_inspected", request_id: message.request_id, inspection: { instructions: [], base_branch: "main",
+            ...(message.github_name && { repository: `example/${message.github_name}`, can_write: true, required_checks: 0, issues: { open: 0, more: false, outside: 0, unconfirmed: 0 } }),
+            folder: { shape: "checkout", uncommitted: 0, space: { needed_bytes: 4e8, free_bytes: 182e9 } } } });
+        } else if (message.kind === "inspect_project") {
           this.reply({ kind: "project_inspected", request_id: message.request_id, clone_parent: "/home/dev/Workspace", inspection: {
-            repository: "example/library-desk", can_write: true, base_branch: "main", required_checks: 2,
+            repository: "example/library-desk", can_write: true, base_branch: message.base_branch ?? "main", branches: ["main", "release/next"], required_checks: 2,
             issues: { open: 9, more: false, outside: 0, unconfirmed: 0 }, instructions: ["AGENTS.md"],
           } });
         }
@@ -225,6 +233,12 @@ test.describe("Opening a project", () => {
     await picture(page, info, "open-confirm");
     await expect(open.getByRole("button", { name: "Start" })).toBeEnabled();
 
+    // workspace-initialization FR-070: another branch is looked at before Start.
+    const base = open.getByRole("combobox", { name: "Starts from" });
+    await base.selectOption("release/next");
+    await expect(base).toHaveValue("release/next");
+    await expect(open.getByRole("button", { name: "Start" })).toBeEnabled();
+
     // tools-and-accounts FR-032: which accounts it uses, before it opens.
     const accounts = open.locator('[data-open-row="accounts"]');
     await expect(accounts).toContainText("Same as this computer · 2 accounts");
@@ -243,6 +257,27 @@ test.describe("Opening a project", () => {
     await open.getByRole("button", { name: "Start" }).click();
     const started = await page.evaluate(() => (window as any).__sent.findLast((message: any) => message.kind === "clone_project_start"));
     expect(started.accounts).toEqual(["claude", "claude-2"]);
+    expect(started.base_branch).toBe("release/next");
+  });
+
+  // workspace-initialization FR-058 and AC-058.
+  test("FR-031: a folder without Git is kept where the person chooses", async ({ page }, info) => {
+    await openHub(page, info, "?view=open&from=folder", false);
+    const open = page.locator("[data-open-project]");
+    await open.getByRole("textbox").fill("/home/dev/haiku-note");
+    await open.getByRole("textbox").press("Enter");
+    await expect(open.getByRole("heading", { name: "haiku-note is not under Git yet" })).toBeVisible();
+    await expect(open.getByText("It may hold a password or a key")).toBeVisible();
+    await picture(page, info, "open-no-git");
+    await open.getByRole("radio", { name: /^Only on this computer/ }).check();
+    await expect(open.getByRole("textbox")).toHaveCount(0);
+    await open.getByRole("radio", { name: /^Also on GitHub/ }).check();
+    await expect(open.getByRole("textbox", { name: "Name on GitHub" })).toHaveValue("haiku-note");
+    await open.getByRole("button", { name: "Create and continue" }).click();
+    await expect(open.getByRole("heading", { name: "haiku-note is ready to start" })).toBeVisible();
+    const sent = await page.evaluate(() => (window as any).__sent.filter((message: any) => message.kind === "put_under_git"));
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ path: "/home/dev/haiku-note", github_name: "haiku-note" });
   });
 });
 

@@ -2608,6 +2608,7 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::GetSetupChecks
             | FrontendEvent::SaveGitIdentity { .. }
             | FrontendEvent::InspectProject { .. }
+            | FrontendEvent::PutUnderGit { .. }
             | FrontendEvent::StartFirstRunSetup { .. }
             | FrontendEvent::StartToolSignIn { .. }
             | FrontendEvent::StartGithubSignIn { .. }
@@ -4756,6 +4757,7 @@ mod tests {
                 path: "/tmp/repo".to_string(),
                 request_id: None,
                 accounts: None,
+                base_branch: None,
             }
         ));
 
@@ -8363,6 +8365,7 @@ mod tests {
                     path: scratch.display().to_string(),
                     request_id: None,
                     accounts: None,
+                    base_branch: None,
                 },
             )
             .is_empty());

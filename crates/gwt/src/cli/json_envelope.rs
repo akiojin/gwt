@@ -1591,6 +1591,8 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
         | "pane.restart.candidates"
         | "pm.loop_interval.set"
         | "pm.theme.delete"
+        | "project.base_branch.read"
+        | "project.base_branch.set"
         | "project.clone"
         | "project.environment_set.read"
         | "project.environment_set.set"

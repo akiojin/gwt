@@ -4431,6 +4431,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         applyMachineSettings,
         applyProjectMark,
         applyProjectPictures,
+        applyProjectBaseBranch,
         applySetupChecks,
         applyIssueSettingsStatus,
         applyExecutionEnvironments,
@@ -5390,6 +5391,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             break;
           case "project_mark":
             applyProjectMark(event);
+            break;
+          case "project_base_branch":
+            applyProjectBaseBranch(event);
             break;
           case "project_pictures":
             applyProjectPictures(event);
