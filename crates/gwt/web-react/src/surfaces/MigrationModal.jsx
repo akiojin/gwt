@@ -1,17 +1,17 @@
 import { useModalDialog } from "../hosts/useModalDialog.js";
 
 const PHASE_LABELS = {
-  confirm: "Preparing",
-  validate: "Validating workspace",
-  backup: "Creating backup",
-  bareify: "Building bare repository",
-  worktrees: "Setting up worktrees",
-  submodules: "Restoring submodules",
-  tracking: "Restoring upstream tracking",
+  confirm: "Getting ready",
+  validate: "Checking the folder",
+  backup: "Saving a copy",
+  bareify: "Moving Git's records",
+  worktrees: "Making a folder for each branch",
+  submodules: "Setting up the submodules again",
+  tracking: "Connecting the branches to the remote again",
   cleanup: "Cleaning up",
   done: "Done",
-  error: "Error",
-  rolled_back: "Rolled back",
+  error: "Changing the layout",
+  rolled_back: "Putting everything back",
 };
 
 function describePhase(phase) {
@@ -22,11 +22,11 @@ function describePhase(phase) {
 function describeRecovery(recovery) {
   switch (recovery) {
     case "untouched":
-      return "No changes were made to your repository.";
+      return "Nothing changed in the folder.";
     case "rolled_back":
-      return "All partial changes were rolled back. The original layout was restored.";
+      return "Everything was put back as it was.";
     case "partial":
-      return "Some changes could not be rolled back automatically. Inspect the migration backup directory before continuing.";
+      return "Some of it could not be put back. Look at the copy in .gwt-migration-backup/ before you go on.";
     default:
       return "";
   }
@@ -36,22 +36,22 @@ function describeRecovery(recovery) {
 // The unlock command as a person can paste it into a terminal in the project.
 const unlockCommand = path => `git worktree unlock "${path.replaceAll(/["\\$`]/g, "\\$&")}"`;
 
-export function MigrationModal({ model: m, modalEl, dialogEl, onMigrate, onClose }) {
+export function MigrationModal({ model: m, modalEl, dialogEl, onMigrate, onLeave, onClose }) {
   useModalDialog(modalEl, dialogEl, m);
   if (!m?.open) return null;
   if (m.stage === "running") return <>
-    <h2>Migrating repository</h2>
+    <h2>Changing how the folder is laid out</h2>
     <div className="migration-modal-subtitle">{m.projectRoot}</div>
     <div className="migration-modal-phase-label" id="migration-modal-phase-label">{describePhase(m.phase)}</div>
     <progress className="migration-modal-progress" max={100} value={Number.isFinite(m.percent) ? m.percent : 0}
       aria-labelledby="migration-modal-phase-label" />
-    <div className="migration-modal-hint">A backup is being kept under .gwt-migration-backup/ until the run succeeds.</div>
+    <div className="migration-modal-hint">Keep gwt open. The copy in .gwt-migration-backup/ stays until this is done.</div>
   </>;
   if (m.stage === "error") {
     const recovery = describeRecovery(m.recovery);
     return <>
-      <h2>Migration failed</h2>
-      <div className="migration-modal-subtitle">Phase: {describePhase(m.phase)}</div>
+      <h2>The layout could not change</h2>
+      <div className="migration-modal-subtitle">While: {describePhase(m.phase)}</div>
       <div className="migration-modal-error-message">{m.message}</div>
       {recovery && <div className="migration-modal-recovery">{recovery}</div>}
       <div className="modal-footer">
@@ -60,25 +60,27 @@ export function MigrationModal({ model: m, modalEl, dialogEl, onMigrate, onClose
     </>;
   }
 
-  // SPEC-1934 FR-032: confirmation is accept-only, even for a locked checkout.
+  // SPEC-1934 FR-032 / FR-064: nothing goes on without the change. "Not now"
+  // only leaves the project's page, and the next visit asks again.
   const locked = m.lockedWorktrees || [];
   return <>
-    <h2>Migrate to Bare + Worktree layout</h2>
+    <h2>Change how this folder is laid out</h2>
     <div className="migration-modal-subtitle">{m.projectRoot}</div>
-    <p className="migration-modal-body">gwt manages each project as &lt;project&gt;.git/ + &lt;branch&gt;/. This repository is currently a Normal Git checkout. Migrate to keep it consistent with the rest of your workspace.</p>
+    <p className="migration-modal-body">Each agent works in a folder of its own, so that agents do not change each other's files. For that, gwt moves Git's records into one folder in here, and the files of each branch into a folder named after the branch.</p>
     {(m.branch || m.hasDirty || m.hasSubmodules) && <ul className="migration-modal-details">
-      {m.branch && <li>Active branch: {m.branch}</li>}
-      {m.hasDirty && <li>Uncommitted changes detected — they will be evacuated and restored.</li>}
-      {m.hasSubmodules && <li>Submodules detected — `git submodule update --init --recursive` will run after the migration.</li>}
+      {m.branch && <li>Your files move into the folder “{m.branch}”. Open that one in your editor afterwards.</li>}
+      {m.hasDirty && <li>Changes that are not committed are kept as they are.</li>}
+      {m.hasSubmodules && <li>The submodules are set up again after the change.</li>}
     </ul>}
-    {locked.length > 0 && <section className="migration-modal-locked" aria-label="Locked worktrees">
-      <p className="blocked">{locked.length === 1 ? "A worktree is locked" : `${locked.length} worktrees are locked`}. Migration cannot start until {locked.length === 1 ? "it is" : "they are"} unlocked.</p>
+    {locked.length > 0 && <section className="migration-modal-locked" aria-label="Locked work folders">
+      <p className="blocked">Git has locked {locked.length === 1 ? "a work folder" : `${locked.length} work folders`}. The layout cannot change until {locked.length === 1 ? "it is" : "they are"} unlocked.</p>
       <p>Run {locked.length === 1 ? "this command" : "these commands"} in a terminal in the project folder, then reload this page.</p>
       <pre>{locked.map(unlockCommand).join("\n")}</pre>
     </section>}
-    <p className="migration-modal-hint">A full snapshot will be saved to .gwt-migration-backup/ before any change. On any failure the original layout is restored automatically.</p>
+    <p className="migration-modal-hint">gwt first saves a full copy in .gwt-migration-backup/, and puts everything back by itself if a step fails. Until the layout changes, no agent starts in this project.</p>
     <div className="modal-footer">
-      <button type="button" className="wizard-button primary" disabled={locked.length > 0} onClick={onMigrate}>Migrate</button>
+      <button type="button" className="wizard-button" onClick={onLeave}>Not now</button>
+      <button type="button" className="wizard-button primary" disabled={locked.length > 0} onClick={onMigrate}>Change the layout</button>
     </div>
   </>;
 }

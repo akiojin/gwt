@@ -50,7 +50,7 @@ test("Issue #5333: Issues naming across Issues, Settings and notifications (isol
   await capture("settings");
 
   await tellNotices(page, { id: "stall", level: "error", issue_number: 5333, details: "Issues scan stalled; last scan at 2026-11-10T00:00:00Z",
-    message: "The Issues scan stalled. Issue information may be out of date. Check Issues before starting more work." });
+    message: "gwt has not checked the tasks for a while. The task list may be out of date." });
   await page.locator("#op-notifications-button").click();
   await expect(page.locator("#notification-center")).toBeVisible();
   await expect(page.locator("#notification-center")).toContainText("Issues");
@@ -524,7 +524,7 @@ test.describe("notification center (real browser, SPEC #3206 v2)", () => {
         send.call(this, data);
       };
     });
-    await tellNotices(page, { id: "update", project_key: null, level: "error", message: "An Issues request failed.",
+    await tellNotices(page, { id: "update", project_key: null, level: "error", message: "Something gwt did for the tasks failed. Open the details to see what went wrong.",
       details: "Update to v9.99.0 failed: still running v9.98.0 (attempt 1). Click the version label to open Release Notes and retry." });
     await page.locator("#op-notifications-button").click();
     const drawer = page.locator("#notification-center");
@@ -726,7 +726,7 @@ test.describe("notification center (real browser, SPEC #3206 v2)", () => {
 
     const cause = "issue #3785: gh issue list: github_rate_limited (retry)";
     const failure = { id: "scan", level: "error", state: "issues_failure" as const, details: cause,
-      message: "The Issues scan failed. Issue information may be out of date. Check Issues before starting more work." };
+      message: "gwt could not check the tasks. The task list may be out of date. gwt tries again by itself." };
     await inject(page, status(cause));
     await tellNotices(page, failure);
     const bell = page.locator("#op-notifications-button");
@@ -746,7 +746,7 @@ test.describe("notification center (real browser, SPEC #3206 v2)", () => {
     await expect(row).toHaveAttribute("data-level", "error");
     const summary = row.locator(".notification-center__title");
     await expect(summary).toBeVisible();
-    await expect(summary).toContainText(/scan failed.*out of date.*Check Issues/);
+    await expect(summary).toContainText(/could not check the tasks.*out of date/);
     await expect(summary).not.toContainText("github_rate_limited");
     const details = row.locator(".notification-center__details");
     await expect(details).toBeHidden();

@@ -11,7 +11,7 @@ const HOSTED = ["chat", "needs", "task", "agents", "environments", "themes", "sp
 // inactive live views stay connected in an inert cache so view lifecycle
 // checks keep their state alive.
 export function createSplitSurfaces({
-  document, windowCatalogModel, getWindows, getElement, openSurface, onChange, onLayout, sendKey = () => {},
+  document, windowCatalogModel, getWindows, getElement, isRead = () => true, openSurface, onChange, onLayout, sendKey = () => {},
   onAgentsHost = () => {}, onEnvironmentsHost = () => {}, onThemesHost = () => {}, onSpecsHost = () => {}, onUpdatesHost = () => {},
   onBranchesHost = () => {}, onNotificationsHost = () => {}, onChatHost = () => {}, onTaskHost = () => {},
 }) {
@@ -77,7 +77,8 @@ export function createSplitSurfaces({
       surface: active, catalogVersion: catalog.version,
       message: !missing ? "" : active === "pm" ? "PM is not running. Open PM from App tools." : `Opening ${SURFACES[active]}…`,
     });
-    if (missing && active !== "pm" && !requested.has(active)) {
+    // Before the project is read, a window that is there looks missing too.
+    if (missing && active !== "pm" && !requested.has(active) && isRead(catalog)) {
       requested.set(active, new Set(windows.filter(data => matchesSurface(data, active)).map(data => data.id)));
       openSurface(active);
     }

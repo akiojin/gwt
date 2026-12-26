@@ -133,8 +133,11 @@ impl AppRuntime {
         self.register_project_log_scope(tab_id);
         let _ = self.persist();
 
+        let migrated = self
+            .project_context(tab_id)
+            .expect("migrated project context");
         // Deliver completion before the snapshot switches the client's project key.
-        vec![
+        let mut events = vec![
             OutboundEvent::project(
                 context.project_key.clone(),
                 BackendEvent::MigrationDone {
@@ -146,16 +149,22 @@ impl AppRuntime {
                 context.project_key.clone(),
                 BackendEvent::WorkspaceState {
                     workspace: self
-                        .project_state_view(
-                            &self
-                                .project_context(tab_id)
-                                .expect("migrated project context"),
-                        )
+                        .project_state_view(&migrated)
                         .expect("migrated project state"),
                 },
             ),
-            self.hub_state_broadcast(),
-        ]
+        ];
+        // Opening the project could not start its PM while this was pending.
+        if self.project_execution_admission(&migrated, &[]).is_ok() {
+            events.extend(
+                self.ensure_pm_agent_for_tab(
+                    &migrated.tab_id,
+                    super::pm::PmEnsureTrigger::Automatic,
+                ),
+            );
+        }
+        events.push(self.hub_state_broadcast());
+        events
     }
 
     /// SPEC-1934 US-6.6: migration failed. Drop the pending flag (the

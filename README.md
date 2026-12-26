@@ -326,8 +326,8 @@ the tray menu:
 - **Projects** — opens a project URL from the open projects followed by Recent,
   with running and error counts. The tray icon shows an error badge while an
   open project has an agent error.
-- **Open Project…** — opens the Hub and starts its folder picker directly.
-- **Clone from GitHub…** — opens the Hub with its Clone Project dialog.
+- **Open Project…** — opens **Open a project** and starts its folder picker directly.
+- **Clone from GitHub…** — opens **Open a project** with GitHub chosen.
 - **Quit** — gracefully shuts the tray icon, embedded server, and
   GUI-managed project daemons and their PTY children down, including background
   Continue work. A daemon shared with another connected GUI or started
@@ -361,9 +361,8 @@ chosen its own; a new agent joins the ledger when the Project Manager first
 starts in a project. Opening a project is optional. Every step can be opened
 again from **Settings → System → Review first-run setup**.
 
-**Projects** in the header opens the project list: Open Folder, Clone from
-GitHub, Recent projects, and the currently open projects, with a search by
-name. `http://127.0.0.1:<port>/?view=projects` opens it directly. Every project
+**Projects** in the header opens the project list: the currently open
+projects, the closed ones, and **Open a project…**, with a search by name. `http://127.0.0.1:<port>/?view=projects` opens it directly. Every project
 has its own URL, `http://127.0.0.1:<port>/p/<project-hash>`, and project links
 open in a new browser tab, so one browser tab shows one project. Different
 projects keep their windows and launch dialogs separate; two browser tabs on
@@ -390,7 +389,7 @@ unknown).
 
 - **Home** (`/`) — the conversation with the Project Manager, described above.
   It shows no project contents.
-- **Projects** — Open Folder…, Clone from GitHub…, a search box, and the
+- **Projects** — **Open a project…**, a search box, and the
   **Open**, **Recent**, and **Projects awaiting shutdown** lists. A project
   opens in a new browser tab.
 - **Project page** (`/p/<project-hash>`) — the rail selects **Themes**,
@@ -2542,17 +2541,16 @@ For isolation and repeatable agent sessions, gwt can manage each project as a
 ```
 
 `gwt` auto-creates this layout when you choose `Clone from GitHub…` from
-the Hub or system tray. The clone modal accepts a GitHub HTTPS/SSH URL or lets you search
-repositories through `gh search repos`, then asks for a destination parent
-folder. The new project is created at `<parent>/<project>/`, with a bare
+the system tray, or GitHub or URL in **Open a project**. Search repositories
+through `gh search repos` or paste a GitHub HTTPS/SSH URL. gwt looks inside
+first and shows what it found, where the copy goes, and what starts; nothing
+changes until you press **Start**. The new project is created at `<parent>/<project>/`, with a bare
 `<project>.git/` repository and an initial worktree on `develop` when it
 exists, otherwise on the remote default branch.
 
-Clone reserves a browser tab when you submit and opens the project's URL there
-after success, keeping the Hub available. If popups are blocked or you close
-that tab, use the completion link in the Hub. Failure closes the reserved tab
-and shows the reason. If the repository is already registered in Open or
-Recent, cloning is refused and **Open existing project** opens its existing URL.
+After the copy, the same tab goes to the project. A failure shows its reason
+and keeps what you chose. If the repository is already registered in Open or
+Recent, copying is refused and **Open it** goes to its existing URL.
 
 Existing Normal Git repositories (`.git/` directly under the project
 directory) are recognised so a migration to the Nested Bare + Worktree layout
@@ -2561,11 +2559,12 @@ can be run on demand. The migration safely backs up the original tree to
 and rolls back automatically if any phase fails. Tracking work is captured in
 [GitHub Issue #1934 (SPEC-1934)](https://github.com/akiojin/gwt/issues/1934).
 
-To migrate an existing Normal Git project, open it from gwt's project
-picker (or via `Reopen Recent`). gwt detects the layout and shows a
-Migrate confirmation modal.
+To migrate an existing Normal Git project, open it from **Open a project** or
+the project list. gwt detects the layout and asks before it changes anything.
+**Not now** leaves the folder as it is and goes back to the list; gwt asks
+again the next time you open the project, and no agent starts there until then.
 
-Choose **Migrate** to run the migration now. Progress is streamed phase by
+Choose **Change the layout** to run the migration now. Progress is streamed phase by
 phase (Validate -> Backup -> Bareify -> Worktrees -> Submodules -> Tracking ->
 Cleanup -> Done). On success the project tab reloads onto the new branch
 worktree without restarting the app.

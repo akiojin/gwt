@@ -633,7 +633,7 @@ function homeView(state, route) {
 }
 
 export function createHomeConversation({
-  document, window: win, send, onPmChange = () => {}, onProjectsChange = () => {}, onOpenFolder = () => {}, onClone = () => {},
+  document, window: win, send, onPmChange = () => {}, onProjectsChange = () => {}, onAddProject = () => {},
   onOpenProjects = () => {}, onOpenTasks = () => {}, onAskPm = () => {}, scheduleFrame, notices = null, onNoticeAction = () => {},
   onOpenTask = (key, issue) => win.location.assign(projectSessionUrlPath(key, { issue })), projectKey = null,
 }) {
@@ -824,9 +824,7 @@ export function createHomeConversation({
     deleteTopic(id) {
       state.update(current => ({ ...current, hidden: [...current.hidden.filter(other => other !== id), id] }));
     },
-    openFolder: () => onOpenFolder(),
-    importFromGitHub: () => onClone("search"),
-    clone: () => onClone("url"),
+    addProject: source => onAddProject(source),
     openProjects: () => onOpenProjects(),
     openTasks: () => onOpenTasks(),
   };

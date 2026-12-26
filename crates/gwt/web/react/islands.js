@@ -6199,7 +6199,6 @@ function FirstRunSetup({ store, actions }) {
           )
         ) : null })
       ] }) }),
-      pm.note ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-setup__note", children: pm.note }) : null,
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Buttons, { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
         "button",
         {
@@ -6732,12 +6731,13 @@ const COPY = {
   sendReply: "Reply",
   project: "Send to project",
   chooseProject: "Choose a project…",
+  noProject: "Open a project first. Its Project Manager reads what you write here.",
   needProject: "Choose the project this is for, or name it with @Project name.",
   noPm: (project) => `No Project Manager is running for ${project}. Open the project to start one.`,
   guide: {
     github: { label: "Import from GitHub", hint: "Pick a repository and it becomes a project." },
     folder: { label: "Open a folder", hint: "Use a folder on this computer as a project." },
-    clone: { label: "Clone from a URL", hint: "Paste a Git URL to clone and open it." }
+    url: { label: "Clone from a URL", hint: "Paste the address of a GitHub repository." }
   },
   projects: "Open Projects",
   passedTo: "Passed to",
@@ -7030,7 +7030,7 @@ function HomeConversation({ store, actions, drafts }) {
   const answering = Boolean(composer.replyTo && !composer.replyTo.message);
   const target = answering ? { key: composer.replyTo.projectKey } : composer.replyTo ? projects.find((project) => project.key === composer.replyTo.projectKey) ?? null : mentioned ?? projects.find((project) => project.key === chosenProject) ?? (projects.length === 1 ? projects[0] : null);
   const needsProject = !composer.replyTo && !target && projects.length > 1 && draft.trim() !== "";
-  const pmHint = answering || !target ? "" : target.hint || (target.pmAvailable ? "" : COPY.noPm(target.title));
+  const pmHint = answering ? "" : !projects.length ? draft.trim() && !view.overall ? COPY.noProject : "" : !target ? "" : target.hint || (target.pmAvailable ? "" : COPY.noPm(target.title));
   const reachable = answering || Boolean(target?.pmAvailable && target.sendable);
   const canSend = Boolean(draft.trim()) && Boolean(target) && !view.busy && reachable && !uploading;
   const canAttach = !answering && !view.busy && !uploading;
@@ -7185,7 +7185,7 @@ function HomeConversation({ store, actions, drafts }) {
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-home__meta-name", children: view.pm.name })
         ] }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: view.greeting }),
-        view.guide ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "gwt-home__guide", children: [["github", actions.importFromGitHub], ["folder", actions.openFolder], ["clone", actions.clone]].map(([id, run]) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: "gwt-home__entry", "data-home-entry": id, onClick: run, children: [
+        view.guide ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "gwt-home__guide", children: ["github", "folder", "url"].map((id) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: "gwt-home__entry", "data-home-entry": id, onClick: () => actions.addProject(id), children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: COPY.guide[id].label }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("small", { children: COPY.guide[id].hint })
         ] }, id)) }) : null,
@@ -7719,12 +7719,11 @@ __export(HubProjects_exports, {
 module.exports = __toCommonJS(HubProjects_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
-var import_OpenProjectPath = require("src/surfaces/OpenProjectPath.jsx");
 var import_ProjectAutonomy = require("src/surfaces/ProjectAutonomy.jsx");
 var import_TaskMark = require("src/components/TaskMark.jsx");
 const selectState = (state) => state;
 function HubNotices({ store }) {
-  const { offline, opened, error } = (0, import_useStoreSelector.useStoreSelector)(store, selectState);
+  const { offline, opened, error, needs } = (0, import_useStoreSelector.useStoreSelector)(store, selectState);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-hub__offline", role: "status", hidden: !offline, children: offline }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-hub__notice", role: "status", hidden: !opened, children: opened ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
@@ -7735,6 +7734,7 @@ function HubNotices({ store }) {
       ] }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { className: "gwt-hub__notice-link", href: opened.href, "data-project-key": opened.key, children: "Go to the project" })
     ] }) : null }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-hub__notice", role: "status", "data-hub-needs-project": "", hidden: !needs, children: needs }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-hub__error", role: "alert", hidden: !error, children: error })
   ] });
 }
@@ -7818,7 +7818,7 @@ function Section({ id, title, list, copy, hidden, items, empty, row, children })
   ] });
 }
 function HubProjects({ store, side, now, actions }) {
-  const { shown, open, closed, orphans, search, choosing } = (0, import_useStoreSelector.useStoreSelector)(store, selectState);
+  const { shown, open, closed, orphans, search } = (0, import_useStoreSelector.useStoreSelector)(store, selectState);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "gwt-hub", "data-hub-projects": "", "aria-labelledby": "gwt-hub-title", hidden: !shown, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { className: "gwt-hub__header", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h1", { className: "gwt-hub__title", id: "gwt-hub-title", children: "Projects" }),
@@ -7877,12 +7877,7 @@ function HubProjects({ store, side, now, actions }) {
     ),
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "gwt-hub__section gwt-hub__add", "data-hub-add": "", "aria-labelledby": "gwt-hub-add-title", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { className: "gwt-hub__section-title", id: "gwt-hub-add-title", children: "Add a project" }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-hub__actions", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button primary", "data-hub-action": "open-project", onClick: actions.openProject, children: "Open a project…" }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", "data-hub-action": "open-folder", "aria-busy": choosing, onClick: actions.chooseFolder, children: choosing ? "Choosing folder…" : "Open Folder…" }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", "data-hub-action": "clone", onClick: actions.clone, children: "Clone from GitHub…" })
-      ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_OpenProjectPath.OpenProjectPathForm, { onOpen: actions.openPath })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "gwt-hub__actions", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button primary", "data-hub-action": "open-project", onClick: actions.openProject, children: "Open a project…" }) })
     ] })
   ] });
 }
@@ -10390,17 +10385,17 @@ module.exports = __toCommonJS(MigrationModal_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
 var import_useModalDialog = require("src/hosts/useModalDialog.js");
 const PHASE_LABELS = {
-  confirm: "Preparing",
-  validate: "Validating workspace",
-  backup: "Creating backup",
-  bareify: "Building bare repository",
-  worktrees: "Setting up worktrees",
-  submodules: "Restoring submodules",
-  tracking: "Restoring upstream tracking",
+  confirm: "Getting ready",
+  validate: "Checking the folder",
+  backup: "Saving a copy",
+  bareify: "Moving Git's records",
+  worktrees: "Making a folder for each branch",
+  submodules: "Setting up the submodules again",
+  tracking: "Connecting the branches to the remote again",
   cleanup: "Cleaning up",
   done: "Done",
-  error: "Error",
-  rolled_back: "Rolled back"
+  error: "Changing the layout",
+  rolled_back: "Putting everything back"
 };
 function describePhase(phase) {
   if (!phase) return PHASE_LABELS.confirm;
@@ -10409,21 +10404,21 @@ function describePhase(phase) {
 function describeRecovery(recovery) {
   switch (recovery) {
     case "untouched":
-      return "No changes were made to your repository.";
+      return "Nothing changed in the folder.";
     case "rolled_back":
-      return "All partial changes were rolled back. The original layout was restored.";
+      return "Everything was put back as it was.";
     case "partial":
-      return "Some changes could not be rolled back automatically. Inspect the migration backup directory before continuing.";
+      return "Some of it could not be put back. Look at the copy in .gwt-migration-backup/ before you go on.";
     default:
       return "";
   }
 }
 const unlockCommand = (path) => `git worktree unlock "${path.replaceAll(/["\\$`]/g, "\\$&")}"`;
-function MigrationModal({ model: m, modalEl, dialogEl, onMigrate, onClose }) {
+function MigrationModal({ model: m, modalEl, dialogEl, onMigrate, onLeave, onClose }) {
   (0, import_useModalDialog.useModalDialog)(modalEl, dialogEl, m);
   if (!m?.open) return null;
   if (m.stage === "running") return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: "Migrating repository" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: "Changing how the folder is laid out" }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "migration-modal-subtitle", children: m.projectRoot }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "migration-modal-phase-label", id: "migration-modal-phase-label", children: describePhase(m.phase) }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
@@ -10435,14 +10430,14 @@ function MigrationModal({ model: m, modalEl, dialogEl, onMigrate, onClose }) {
         "aria-labelledby": "migration-modal-phase-label"
       }
     ),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "migration-modal-hint", children: "A backup is being kept under .gwt-migration-backup/ until the run succeeds." })
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "migration-modal-hint", children: "Keep gwt open. The copy in .gwt-migration-backup/ stays until this is done." })
   ] });
   if (m.stage === "error") {
     const recovery = describeRecovery(m.recovery);
     return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: "Migration failed" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: "The layout could not change" }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "migration-modal-subtitle", children: [
-        "Phase: ",
+        "While: ",
         describePhase(m.phase)
       ] }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "migration-modal-error-message", children: m.message }),
@@ -10452,21 +10447,23 @@ function MigrationModal({ model: m, modalEl, dialogEl, onMigrate, onClose }) {
   }
   const locked = m.lockedWorktrees || [];
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: "Migrate to Bare + Worktree layout" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: "Change how this folder is laid out" }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "migration-modal-subtitle", children: m.projectRoot }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "migration-modal-body", children: "gwt manages each project as <project>.git/ + <branch>/. This repository is currently a Normal Git checkout. Migrate to keep it consistent with the rest of your workspace." }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "migration-modal-body", children: "Each agent works in a folder of its own, so that agents do not change each other's files. For that, gwt moves Git's records into one folder in here, and the files of each branch into a folder named after the branch." }),
     (m.branch || m.hasDirty || m.hasSubmodules) && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("ul", { className: "migration-modal-details", children: [
       m.branch && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { children: [
-        "Active branch: ",
-        m.branch
+        "Your files move into the folder “",
+        m.branch,
+        "”. Open that one in your editor afterwards."
       ] }),
-      m.hasDirty && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: "Uncommitted changes detected — they will be evacuated and restored." }),
-      m.hasSubmodules && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: "Submodules detected — `git submodule update --init --recursive` will run after the migration." })
+      m.hasDirty && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: "Changes that are not committed are kept as they are." }),
+      m.hasSubmodules && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: "The submodules are set up again after the change." })
     ] }),
-    locked.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "migration-modal-locked", "aria-label": "Locked worktrees", children: [
+    locked.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "migration-modal-locked", "aria-label": "Locked work folders", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "blocked", children: [
-        locked.length === 1 ? "A worktree is locked" : `${locked.length} worktrees are locked`,
-        ". Migration cannot start until ",
+        "Git has locked ",
+        locked.length === 1 ? "a work folder" : `${locked.length} work folders`,
+        ". The layout cannot change until ",
         locked.length === 1 ? "it is" : "they are",
         " unlocked."
       ] }),
@@ -10477,8 +10474,11 @@ function MigrationModal({ model: m, modalEl, dialogEl, onMigrate, onClose }) {
       ] }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("pre", { children: locked.map(unlockCommand).join("\n") })
     ] }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "migration-modal-hint", children: "A full snapshot will be saved to .gwt-migration-backup/ before any change. On any failure the original layout is restored automatically." }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "modal-footer", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button primary", disabled: locked.length > 0, onClick: onMigrate, children: "Migrate" }) })
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "migration-modal-hint", children: "gwt first saves a full copy in .gwt-migration-backup/, and puts everything back by itself if a step fails. Until the layout changes, no agent starts in this project." }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "modal-footer", children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", onClick: onLeave, children: "Not now" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button primary", disabled: locked.length > 0, onClick: onMigrate, children: "Change the layout" })
+    ] })
   ] });
 }
 });
@@ -14324,6 +14324,7 @@ const COPY = {
   stopsAutomatic: "Automatic updates turn off, so that gwt does not update again by itself. You can turn them on again on this screen.",
   goBack: (version) => `Go back to ${version}`,
   changes: "What changed",
+  builders: "Changes for the people who build gwt",
   changesLead: "Open a version to read the details.",
   loading: "Loading release notes…",
   changelog: "Open the full changelog",
@@ -14522,13 +14523,27 @@ function ReleaseAction({ version, currentVersion, blocked, apply, confirm }) {
     }
   );
 }
+const FOR_USERS = ["features", "bug fixes", "performance", "revert"];
+function byReader({ sections }) {
+  const rank = (section) => FOR_USERS.indexOf(String(section.heading || "").trim().toLowerCase());
+  const users = sections.filter((section) => !section.heading || rank(section) >= 0).sort((left, right) => rank(left) - rank(right));
+  return { users, builders: sections.filter((section) => !users.includes(section)) };
+}
+function Section({ section }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { children: [
+    section.heading ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { children: section.heading }) : null,
+    section.content ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_MarkdownTree.MarkdownTree, { nodes: section.content.nodes }) : section.items?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { children: section.items.map((item, i) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: item }, i)) }) : null
+  ] });
+}
 function countsOf(entry) {
-  return entry.sections.filter((section) => section.items?.length).map((section) => `${section.heading || "Changes"} ${section.items.length}`).join(" · ");
+  const { users, builders } = byReader(entry);
+  return [...users, ...builders].filter((section) => section.items?.length).map((section) => `${section.heading || "Changes"} ${section.items.length}`).join(" · ");
 }
 const Release = (0, import_react.memo)(function Release2({ entry, open, focus, currentVersion, blocked, toggle, apply, confirm }) {
   const row = (0, import_react.useRef)(null);
   const comparison = compareVersions(entry.version, currentVersion);
   const detailId = `release-${entry.version}`;
+  const { users, builders } = byReader(entry);
   (0, import_react.useEffect)(() => {
     if (focus) (0, import_focus.revealBlock)(row.current);
   }, [focus]);
@@ -14552,10 +14567,11 @@ const Release = (0, import_react.memo)(function Release2({ entry, open, focus, c
       }
     ),
     open ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-updates__detail", id: detailId, children: [
-      entry.sections.map((section, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { children: [
-        section.heading ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { children: section.heading }) : null,
-        section.content ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_MarkdownTree.MarkdownTree, { nodes: section.content.nodes }) : section.items?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { children: section.items.map((item, i) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: item }, i)) }) : null
-      ] }, index)),
+      users.map((section, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Section, { section }, index)),
+      builders.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("details", { className: "gwt-updates__builders", open: !users.length, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("summary", { children: COPY.builders }),
+        builders.map((section, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Section, { section }, index))
+      ] }) : null,
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ReleaseAction, { version: entry.version, currentVersion, blocked, apply, confirm })
     ] }) : null
   ] });

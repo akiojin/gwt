@@ -21,6 +21,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         keepLastProject,
         parseFrontendRoute,
         projectUrlPath,
+        readLastPlace,
         renderRouteNotFound,
         routeWebSocketUrl,
         projectSessionUrlPath,
@@ -1999,6 +2000,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       let initialSurfaceSelected = false;
       let requestedSession = null;
       // Issue #4777: fixed surfaces share the rail and one host.
+      const projectIsRead = catalog =>
+        Boolean(catalog.appState.tabs.find(tab => tab.id === catalog.appState.active_tab_id)?.workspace.loaded);
+
       function openSurface(surface) {
         windowCatalogModel.update(state => state.pendingSurface ? { ...state, pendingSurface: null } : state);
         if (splitSurfaces?.show(surface)) {
@@ -4197,6 +4201,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         cloneProjectDialog,
         migrationModal,
         migrationDialog,
+        onAddProject: () => window.location.assign(HUB_OPEN_URL_PATH),
+        onLeaveProject: () => window.location.assign(HUB_PROJECTS_URL_PATH),
         isModalOpen: () =>
           wizardModal.matches(".open") ||
           branchCleanupModal?.matches(".open") ||
@@ -5699,6 +5705,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
 
         windowCatalogModel,
         getWindows: catalog => catalogActiveWindows(catalog).map(windowWithSettingsSection),
+        isRead: projectIsRead,
         getElement: (id) => windowMap.get(id),
         onAgentsHost: setRosterHost,
         onEnvironmentsHost: setEnvironmentsHost,
@@ -5796,7 +5803,14 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           if (initialSurfaceTabId !== null) initialSurfaceSelected = false;
           initialSurfaceTabId = tabId;
         }
-        const pending = windowCatalogModel.read().pendingSurface;
+        let pending = windowCatalogModel.read().pendingSurface;
+        if (pending && pending.tabId === null) {
+          // The address named this screen before the project was read.
+          if (!projectIsRead(catalog)) return;
+          pending = { ...pending, tabId };
+          windowCatalogModel.update(state => ({ ...state, pendingSurface: pending }));
+          if (!presetWindow(catalog, pending.preset, pending.surfaceOwner)) requestPresetWindow(pending);
+        }
         if (pending && pending.tabId === catalog.appState.active_tab_id) {
           const target = catalogActiveWindows(catalog).find(data => data.preset === pending.preset
             && (data.surface_owner || null) === pending.surfaceOwner);
@@ -5806,6 +5820,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             requestWindowFrame(target.id);
             return;
           }
+          if (!initialSurfaceSelected) return;
         }
         if (!tabId || initialSurfaceSelected) return;
         const windows = catalogActiveWindows(catalog);
@@ -5830,6 +5845,13 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         const ownerId = latest?.placement?.issue_window_id || latest?.placement?.board_id;
         const initial = windows.find(data => data.id === catalog.focusedId)
           || windows.find(data => data.id === ownerId) || latest;
+        // The PM is talked to in the PM tab. Its terminal opens by itself only
+        // for the browser that was looking at it.
+        const place = readLastPlace(window), atTerminal = place.projectKey === routeProjectKey && place.screen === "pm";
+        if (projectChat && (!initial || (initial.is_pm && !atTerminal))) {
+          if (projectIsRead(catalog)) openSurface("chat");
+          return;
+        }
         if (initial && windowMap.has(initial.id)) {
           initialSurfaceSelected = true;
           frameWindow(initial.id, { notifyFocus: false });
@@ -5968,25 +5990,34 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
 
       function focusOrSpawnPreset(preset, { surfaceOwner = null } = {}) {
         preset = normalizeSurfacePreset(preset);
-        const allWindows = activeWorkspace().windows || [];
-        const existing = isSingletonSurfacePreset(preset)
-          ? allWindows.find((w) => normalizeSurfacePreset(w.preset) === preset
-            && (w.surface_owner || null) === surfaceOwner)
-          : null;
+        const { catalog } = windowCatalogModel.read();
+        const read = projectIsRead(catalog);
+        const existing = read ? presetWindow(catalog, preset, surfaceOwner) : null;
         if (existing) {
           openExistingSurfaceWindow(existing);
           return existing.id;
         }
+        // Until the project is read nobody knows whether the window is there,
+        // so the request waits (tabId null) and never adds a second one.
+        const pendingSurface = { preset, surfaceOwner, tabId: read ? catalog.appState.active_tab_id : null };
+        windowCatalogModel.update(state => ({ ...state, pendingSurface }));
+        if (read) requestPresetWindow(pendingSurface);
+        return null;
+      }
+
+      function presetWindow(catalog, preset, surfaceOwner) {
+        if (!isSingletonSurfacePreset(preset)) return null;
+        return catalogActiveWindows(catalog).find(w => normalizeSurfacePreset(w.preset) === preset
+          && (w.surface_owner || null) === surfaceOwner) || null;
+      }
+
+      function requestPresetWindow({ preset, surfaceOwner }) {
         const message = {
           kind: "create_window",
           preset,
         };
         if (surfaceOwner) message.surface_owner = surfaceOwner;
-        windowCatalogModel.update(state => ({ ...state, pendingSurface: {
-          preset, surfaceOwner, tabId: state.catalog.appState.active_tab_id,
-        } }));
         frontendUnits.socketTransport.send(message);
-        return null;
       }
 
       document.addEventListener("op:command", (event) => {

@@ -827,7 +827,7 @@ test("Issue #5415 failed initial startup requeues once and releases its Active s
   await expect(inGroup(page, "queued", 5)).toBeVisible();
   await expect(inGroup(page, "active", 5)).toHaveCount(0);
   await expect(row(page, 5)).toHaveCount(1);
-  await tellNotices(page, { id: "timeout", level: "error", issue_number: 5, message: "An Issues request failed.", details: diagnosis });
+  await tellNotices(page, { id: "timeout", level: "error", issue_number: 5, message: "Something gwt did for the tasks failed. Open the details to see what went wrong.", details: diagnosis });
   await page.locator("#op-notifications-button").click();
   await expect(page.locator("#notification-center")).toContainText(diagnosis);
 });
