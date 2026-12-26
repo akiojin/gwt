@@ -494,7 +494,7 @@ pub(super) fn run_with_data<E: CliEnv>(
             env,
             project_root.as_deref(),
             None,
-            &reason,
+            (monitor_stop_actor(), &reason),
             remove_from_queue,
             crate::IssueMonitorStopTarget {
                 issue_number: number,
@@ -2023,6 +2023,16 @@ fn verify_switch_ack_host_proof(
     Ok(())
 }
 
+/// Only a person or this project's registered PM reaches a stop
+/// ([`guard_scheduling_authority`]); the PM runs inside a Session.
+fn monitor_stop_actor() -> crate::issue_monitor::TaskStopActor {
+    if super::pm::ambient_session_id().is_some() {
+        crate::issue_monitor::TaskStopActor::ProjectManager
+    } else {
+        crate::issue_monitor::TaskStopActor::Person
+    }
+}
+
 /// Issue #9165: the stop waits for the seat's own save. The answer says that the
 /// seat was asked, not that it ended; `issue.monitor.switch.read` shows the
 /// state and, once saved, the commit.
@@ -2041,6 +2051,8 @@ fn run_monitor_stop_after_save<E: CliEnv>(
         crate::issue_monitor::AgentSwitchStop {
             reason,
             project_deadline_ms: None,
+            by: Some(monitor_stop_actor()),
+            next: crate::issue_monitor::TaskStopNext::Hold,
         },
     )
     .map_err(|error| io_as_api_error(io::Error::other(error)))?;
@@ -4037,7 +4049,7 @@ fn run_monitor_stop<E: CliEnv>(
     env: &mut E,
     project_root: Option<&std::path::Path>,
     project_deadline_ms: Option<i64>,
-    reason: &str,
+    (by, reason): (crate::issue_monitor::TaskStopActor, &str),
     remove_from_queue: bool,
     target: crate::IssueMonitorStopTarget,
     out: &mut String,
@@ -4244,6 +4256,17 @@ fn run_monitor_stop<E: CliEnv>(
             }
             let outcome = monitor.stop_only_with_settlement(&target, reason, &now, settlement);
             let mut runtime_stop_request = None;
+            if matches!(outcome, crate::IssueMonitorStopOutcome::Stopped { .. }) {
+                monitor.record_task_stop(
+                    number,
+                    crate::issue_monitor::TaskStopRecord {
+                        by,
+                        at: now.clone(),
+                        reason: crate::issue_monitor::stop_reason(Some(reason)),
+                        saved_commit: None,
+                    },
+                );
+            }
             if !matches!(outcome, crate::IssueMonitorStopOutcome::Mismatch(_)) {
                 runtime_stop_request = captured_runtime_stop_request.clone();
                 if remove_from_queue {
@@ -4383,7 +4406,10 @@ pub fn force_stop_project_launch(
         &mut env,
         Some(project_root),
         Some(force.deadline_ms),
-        "Force stopped by user after project drain deadline",
+        (
+            crate::issue_monitor::TaskStopActor::Person,
+            "Force stopped by user after project drain deadline",
+        ),
         false,
         force.target,
         &mut out,
@@ -4397,12 +4423,95 @@ pub fn force_stop_project_launch(
     Ok(())
 }
 
+/// issue-monitor-autonomous-mode FR-175: stop one task as a person asked on its
+/// screen. `false` when no launch of the scheduler runs it, so its windows are
+/// all there is to stop.
+///
+/// Inspects processes and may read GitHub, so it never runs on the GUI event
+/// loop.
+pub fn stop_task_launch(
+    project_root: &Path,
+    issue_number: u64,
+    how: crate::issue_monitor::TaskStopHow,
+    next: crate::issue_monitor::TaskStopNext,
+    reason: Option<&str>,
+) -> Result<bool, String> {
+    use crate::issue_monitor::{TaskStopActor, TaskStopHow, TaskStopNext};
+    let load = || {
+        crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(
+            project_root,
+        ))
+        .map_err(|error| error.to_string())
+    };
+    let monitor = crate::IssueMonitorState::with_prefs(Default::default(), load()?);
+    let identity = monitor.launch_identity(issue_number);
+    if !identity.active {
+        return Ok(false);
+    }
+    let reason = crate::issue_monitor::stop_reason(reason)
+        .unwrap_or_else(|| crate::issue_monitor::STOPPED_WITHOUT_REASON.to_string());
+    if how == TaskStopHow::AfterSave {
+        return crate::issue_monitor::request_save_before_stop(
+            project_root,
+            &gwt_core::paths::gwt_sessions_dir(),
+            issue_number,
+            crate::issue_monitor::AgentSwitchStop {
+                reason,
+                project_deadline_ms: None,
+                by: Some(TaskStopActor::Person),
+                next,
+            },
+        )
+        .map(|_| true);
+    }
+    let target = crate::IssueMonitorStopTarget {
+        issue_number,
+        claim_id: identity.claim_id,
+        delivery_id: identity.delivery_id,
+        window_id: identity.window_id,
+    };
+    if next == TaskStopNext::QueueFront {
+        return stop_launch_into_queue(project_root, &target, |monitor, now| {
+            monitor.stop_to_queue_front(&target, now)
+        })
+        .map_err(|error| error.to_string());
+    }
+    let mut env = crate::cli::DefaultCliEnv::new_for_hooks_at(project_root.to_path_buf());
+    let mut out = String::new();
+    match run_monitor_stop(
+        &mut env,
+        Some(project_root),
+        None,
+        (TaskStopActor::Person, &reason),
+        true,
+        target,
+        &mut out,
+    ) {
+        Ok(0) => Ok(true),
+        Ok(_) => Err("The task changed before it could stop. Look at it again.".into()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
 /// issue-monitor-autonomous-mode FR-091: stop one running launch of the queue
 /// because the machine is about to run out of memory. Its owning host stops the
 /// exact captured runtime; `false` when there is nothing to stop.
 pub(crate) fn suspend_launch_for_memory(
     project_root: &Path,
     target: &crate::IssueMonitorStopTarget,
+) -> io::Result<bool> {
+    stop_launch_into_queue(project_root, target, |monitor, now| {
+        monitor.suspend_for_memory(target, now)
+    })
+}
+
+/// Stop one running launch and leave its Issue in the queue, as `stop` places
+/// it. Its owning host stops the exact captured runtime; `false` when there is
+/// nothing to stop.
+fn stop_launch_into_queue(
+    project_root: &Path,
+    target: &crate::IssueMonitorStopTarget,
+    stop: impl Fn(&mut crate::IssueMonitorState, &str) -> crate::IssueMonitorStopOutcome,
 ) -> io::Result<bool> {
     let number = target.issue_number;
     let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
@@ -4434,7 +4543,7 @@ pub(crate) fn suspend_launch_for_memory(
                 || identity.delivery_id != target.delivery_id
                 || identity.window_id != target.window_id
                 || !matches!(
-                    monitor.suspend_for_memory(target, &now),
+                    stop(&mut monitor, &now),
                     crate::IssueMonitorStopOutcome::Stopped { .. }
                 )
             {
