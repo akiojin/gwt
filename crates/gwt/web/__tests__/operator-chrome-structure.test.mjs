@@ -1758,6 +1758,10 @@ test("Hotkey overlay manages focus on open / close (modal dialog a11y)", () => {
   toggleHotkeys();
   overlay.dispatchEvent(new window.Event("click", { bubbles: true }));
   assert.equal(overlay.hasAttribute("data-open"), false, "a press beside the card closes it");
+  // A phone has no Escape key and hardly any room beside the card.
+  toggleHotkeys();
+  card.querySelector("[data-sheet-close]").dispatchEvent(new window.Event("click", { bubbles: true }));
+  assert.deepEqual([overlay.hasAttribute("data-open"), focused.at(-1)], [false, "trigger"]);
 });
 
 test("op-drawer scaffold honors prefers-reduced-motion (parity with legacy is-drawer modal)", () => {

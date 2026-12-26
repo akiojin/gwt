@@ -3001,14 +3001,53 @@ button.op-runtime-health-detail__process {
   overflow: auto;
 }
 
-.op-hotkey-card__title {
+.op-hotkey-card__head {
   grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.op-hotkey-card__title {
   font-family: var(--font-display);
   font-weight: 600;
   letter-spacing: var(--tracking-normal);
   font-size: var(--type-lg);
-  margin: 0 0 var(--space-2) 0;
+  margin: 0;
   color: var(--color-display-fg);
+}
+
+/* The × of every sheet (components/SheetClose.jsx). */
+.sheet-close {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--color-text-muted);
+  cursor: pointer;
+}
+
+.sheet-close:hover:enabled { background: var(--color-neutral-soft); color: var(--color-text); }
+.sheet-close:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: -2px; }
+.sheet-close:disabled { opacity: 0.5; cursor: default; }
+
+.sheet-close svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+}
+
+@media (max-width: 860px) {
+  .sheet-close { width: 44px; height: 44px; margin: -7px; }
 }
 
 .op-hotkey-card__group {
