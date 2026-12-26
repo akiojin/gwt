@@ -2255,6 +2255,31 @@ body {
   font-size: var(--type-xs);
 }
 
+/* On a narrow screen the question goes below its switch, across the row. */
+@media (max-width: 720px) {
+  .settings-row:has(> .settings-row-text > .settings-ask) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--space-0-5) var(--space-4);
+  }
+
+  .settings-row:has(> .settings-row-text > .settings-ask) > .settings-row-text {
+    display: contents;
+  }
+
+  .settings-row:has(> .settings-row-text > .settings-ask) > .settings-row-text > :not(.settings-ask) {
+    grid-column: 1;
+  }
+
+  .settings-row:has(> .settings-row-text > .settings-ask) > .settings-row-text > .settings-ask {
+    grid-column: 1 / -1;
+  }
+
+  .settings-row:has(> .settings-row-text > .settings-ask) > .settings-row-control {
+    grid-area: 1 / 2 / span 2;
+  }
+}
+
 /* FR-040: a new instruction, under the ones there are. */
 .settings-card > .settings-help,
 .settings-card > .settings-status,
@@ -2303,6 +2328,10 @@ body {
   overflow-wrap: anywhere;
   color: var(--color-text-muted);
   font-size: var(--type-xs);
+}
+
+.settings-root .settings-help a {
+  color: var(--color-link);
 }
 
 .settings-root :is(.settings-scope, .settings-help) .text-button {
