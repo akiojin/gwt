@@ -84,6 +84,7 @@ pub mod monitor_issue_state;
 pub mod native_app;
 pub mod native_notification_permission;
 pub mod native_notifications;
+pub mod notices;
 pub mod overall_pm;
 #[doc(hidden)]
 pub mod perf;
@@ -91,6 +92,7 @@ pub mod persistence;
 pub mod pm_activity;
 pub mod pm_conversation;
 pub mod pm_current;
+pub mod pm_hold;
 pub mod pm_limit;
 pub mod pm_planning;
 pub mod pm_policy;

@@ -45,8 +45,8 @@ test("every machine setting has one place", () => {
   surface.applySystemSettingsEvent({ kind: "system_settings", agent_resource: { preset: "custom" } });
   show(body);
   const titles = id => rowTitles(panel(body, id));
-  assert.deepEqual(titles("general"), ["Theme", "Output Language", "Terminal shell", "Settings folder",
-    "Auto-apply updates", "Keyboard shortcuts", "Review first-run setup", "GitHub", "Git", "Agent tools"]);
+  assert.deepEqual(titles("general"), ["Theme", "Output Language", "When gwt opens", "Terminal shell", "Settings folder",
+    "Auto-apply updates", "Keyboard shortcuts", "How to use gwt", "Report a gwt bug", "Review first-run setup", "GitHub", "Git", "Agent tools"]);
   assert.deepEqual(titles("pm"), []);
   assert.deepEqual(titles("work"), ["Tasks at once", "Do less while this computer is busy", "Speed", "Use speeds that cost extra", "Folders of finished tasks", "Isolate agent process trees", "Resource preset", "Agent process priority",
     "CPU limit per agent (%, Windows)", "Build parallelism per agent (jobs)", "Trust gwt-managed Codex hooks"]);
@@ -589,4 +589,18 @@ test("app.js consumes #about hash by opening the About GWT version surface", () 
     /releaseNotesWindow\.openAbout\(versionState\.current\s*\|\|\s*null\)/,
     "expected #about to open the About GWT version surface",
   );
+});
+
+test("what gwt shows when it opens is Home until the last screen is chosen", () => {
+  const { surface, show, body, sent, flush } = createSettings();
+  show(body);
+  assert.equal(machine(body, "open-screen").disabled, true, "not known yet");
+  surface.applyMachineSettings(MACHINE);
+  flush();
+  assert.equal(chosen(machine(body, "open-screen")), "home");
+  choose(machine(body, "open-screen"), "last");
+  assert.deepEqual(sent.at(-1), { kind: "update_machine_settings", open_screen: "last" });
+  surface.applyMachineSettings({ ...MACHINE, open_screen: "last" });
+  flush();
+  assert.equal(chosen(machine(body, "open-screen")), "last");
 });

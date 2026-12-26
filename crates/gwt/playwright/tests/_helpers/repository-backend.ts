@@ -1,5 +1,5 @@
 /* A stub backend for the Branches screen (SPEC repository-browser-window
- * FR-077 to FR-093). Installed in the page before the app loads, so it may only
+ * FR-077 to FR-097). Installed in the page before the app loads, so it may only
  * use what it is given.
  */
 export type RepositoryFixture = {
@@ -37,6 +37,12 @@ export const REPOSITORY: RepositoryFixture = {
       worktree("work/issue-131", "work/issue-131-login-timeout"),
       worktree("work/issue-120", "work/issue-120-old-report", { kept: "Its folder is missing", readable: false }),
     ],
+    github: [
+      { name: "work/issue-151-monthly-report-with-a-long-name-from-another-computer", author: "Aki Mori", updated: "2026-12-24 09:12:00 +0900", issue: 151, merged: false },
+      { name: "feature/dark-theme", author: "Ren Sato", updated: "2026-12-11 16:40:00 +0900", issue: null, merged: false },
+      { name: "fix/typo", author: "Ren Sato", updated: "2026-11-30 11:05:00 +0900", issue: null, merged: true },
+    ],
+    github_checked_at: "2026-12-26T05:02:00Z",
     auto_cleanup: { device: "off", project: null, repository_known: true, recent: [] },
   },
   files: {
@@ -92,6 +98,10 @@ export function installRepositoryBackend({ fixture, appOrigin, theme }: { fixtur
       if (message.kind === "repository") {
         const reply = (body: object) => this.emit({ kind: "repository", request_id: message.request_id, ...body });
         if (message.action === "load") reply({ reply: "view", view });
+        if (message.action === "check_github") {
+          view.github = [{ name: "hotfix/pushed-just-now", author: "Aki Mori", updated: "2026-12-26 14:10:00 +0900", issue: null, merged: false }, ...view.github];
+          reply({ reply: "view", view });
+        }
         if (message.action === "list_files") reply({ reply: "files", entries: fixture.files[message.directory] ?? [], truncated: false });
         if (message.action === "read_file") reply({ reply: "file", content: fixture.contents[message.path] });
         if (message.action === "set_auto_cleanup") {

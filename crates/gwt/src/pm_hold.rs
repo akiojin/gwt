@@ -1,0 +1,98 @@
+//! Why a Project Manager does not answer, when it is not its provider's quota
+//! ([`crate::pm_limit`]). The chat says so, with the button that puts it right,
+//! instead of showing a PM that is silent.
+
+use serde::Serialize;
+
+use crate::pm_registry::{PmStartBlock, PmStartBlockKind};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "why", rename_all = "snake_case")]
+pub enum PmHold {
+    /// Its terminal is on the way.
+    Starting,
+    /// No terminal runs it.
+    Stopped {
+        /// Why the last start was refused, if one was.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        block: Option<HoldBlock>,
+    },
+    /// Something in its terminal waits for the person's answer.
+    Asking {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
+    /// No account of its tool can carry this conversation on.
+    NoAccount { detail: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HoldBlock {
+    pub kind: PmStartBlockKind,
+    pub reason: String,
+    /// What the person has to do.
+    pub required_operation: String,
+    pub restart_clears_it: bool,
+}
+
+impl From<PmStartBlock> for HoldBlock {
+    fn from(block: PmStartBlock) -> Self {
+        Self {
+            kind: block.kind,
+            reason: block.reason,
+            required_operation: block.required_operation,
+            restart_clears_it: block.restart_clears_it,
+        }
+    }
+}
+
+/// Read a window that waits, and not for its quota.
+pub fn of_waiting_window(detail: Option<&str>) -> PmHold {
+    let detail = detail.map(str::trim).filter(|detail| !detail.is_empty());
+    if detail == Some(crate::pm_limit::RESUMING_ELSEWHERE) {
+        return PmHold::Starting;
+    }
+    match detail.and_then(|detail| detail.strip_prefix(crate::pm_limit::WAITING_TO_RESUME)) {
+        Some(rest) => PmHold::NoAccount {
+            detail: rest.replacen(')', ".", 1).replace("..", "."),
+        },
+        None => PmHold::Asking {
+            detail: detail.map(str::to_owned),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_waiting_window_asks_or_has_no_account_to_go_on_with() {
+        let no_account = |detail: &str| PmHold::NoAccount {
+            detail: detail.into(),
+        };
+        for (detail, hold) in [
+            (None, PmHold::Asking { detail: None }),
+            (Some(" "), PmHold::Asking { detail: None }),
+            (Some("Resuming with another account"), PmHold::Starting),
+            (
+                Some("Approval needed"),
+                PmHold::Asking {
+                    detail: Some("Approval needed".into()),
+                },
+            ),
+            (
+                Some("Waiting to resume (no signed-in account for this tool)"),
+                no_account("no signed-in account for this tool."),
+            ),
+            (
+                Some(
+                    "Waiting to resume (other tools only). Start a new conversation to use: Codex.",
+                ),
+                no_account("other tools only. Start a new conversation to use: Codex."),
+            ),
+        ] {
+            assert_eq!(of_waiting_window(detail), hold, "{detail:?}");
+        }
+    }
+}
