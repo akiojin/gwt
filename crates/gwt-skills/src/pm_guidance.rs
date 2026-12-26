@@ -1645,9 +1645,9 @@ body cannot hold `plan` / `tasks` sections.
   by JSON operations; legacy frontend inputs and saved values are ignored and
   never persisted. `effective_launch_profile` says a switch is
   in force and why: `refused_provider`, `refused_at`, the `refusal` wording,
-  and the candidate launches use instead. Holds never admit timed probes or
-  use usage readings to infer recovery. When all candidates are held and at
-  least one reset is known, wait for the earliest reset and resume automatically.
+  and the candidate launches use instead. Holds never use usage
+  readings to infer recovery. When all candidates are held and at least one
+  reset is known, wait for the earliest reset and resume automatically.
   `provider_usage` is where you confirm it: one row per provider with
   `state`, `windows[*].used_percent`, and `fetched_at`. A row whose `state`
   is `not_observed`, `stale`, `disabled`, `no_data`, or `unavailable` carries
@@ -1655,7 +1655,9 @@ body cannot hold `plan` / `tasks` sections.
   gwt window is open — so never read a missing reading as a healthy account.
   `needs_human_fleet` with kind `launch_candidates_exhausted` means every
   candidate refused and every reset is unknown: report it immediately, like
-  `agent_blackout`, with the providers and resets its `reason` lists.
+  `agent_blackout`, with the providers its `reason` lists. gwt tries one of
+  them again by itself after 30 minutes, then at doubling intervals up to 4
+  hours; `reason` names the next one and its time.
   An element that names only `agent_id` keeps the settings already saved for
   that provider (model / reasoning / version / permissions / Docker / shell),
   so a plain reorder changes nothing else; a provider that is new to the pool

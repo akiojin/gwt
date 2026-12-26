@@ -549,6 +549,8 @@ pub(crate) struct CandidateSnapshot {
     pub deferred: Option<u64>,
     /// Queued numbers GitHub answered do not exist.
     pub absent: BTreeSet<u64>,
+    /// Open Issues whose evidence cannot be used right now.
+    pub unread: BTreeSet<u64>,
 }
 
 impl CandidateSnapshot {
@@ -668,6 +670,12 @@ impl CandidateSnapshot {
                 result.rows.insert(*number, row.clone());
             }
         }
+        result.unread = set
+            .rows
+            .iter()
+            .filter(|(number, row)| row.open && !result.rows.contains_key(number))
+            .map(|(number, _)| *number)
+            .collect();
         result
     }
 
@@ -772,6 +780,7 @@ impl CandidateSnapshot {
         for number in &self.absent {
             monitor.record_absent_issue(*number);
         }
+        monitor.observe_unread_dependencies(&self.unread);
         loaded
     }
 
