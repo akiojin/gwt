@@ -246,7 +246,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   const environmentDefinitions = createUiStateStore({ view: null, refusal: null, look: null });
   const poolLoginEvents = createUiStateStore(null);
   const environments = createExecutionEnvironments({
-    document: doc, projectUrl: projectUrlPath, usageModel, supportedAgents, getAccountUsage, send,
+    document: doc, projectUrl: projectUrlPath, taskUrl: (key, issue) => projectSessionUrlPath(key, { issue }), usageModel, supportedAgents, getAccountUsage, send,
     definitionsModel: environmentDefinitions,
     loginEventModel: poolLoginEvents,
     openLoginTerminal: (element, onData) => openLoginTerminal(doc, element, onData),

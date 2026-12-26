@@ -1260,6 +1260,22 @@ pub fn adopt_signed_in_accounts() -> io::Result<Store> {
 
 /// The definitions as the project at `root` uses them: without the sign-ins it
 /// turned off. Nothing is removed from this computer.
+impl Store {
+    /// The account a conversation goes on with when a person asks for another
+    /// one: the first of the same tool that is signed in.
+    pub fn account_after_asking(
+        &self,
+        current: &str,
+        signed_in: impl Fn(&Account) -> bool,
+    ) -> Option<&str> {
+        let tool = &self.accounts.iter().find(|item| item.id == current)?.tool;
+        self.accounts
+            .iter()
+            .find(|item| item.id != current && item.tool == *tool && signed_in(item))
+            .map(|item| item.id.as_str())
+    }
+}
+
 pub fn load_for_project(root: &Path) -> io::Result<Store> {
     load()?.for_project(root)
 }

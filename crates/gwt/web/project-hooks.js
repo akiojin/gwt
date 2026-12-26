@@ -69,6 +69,7 @@ export function createProjectHooks({ send, projectRoot, confirm }) {
       const { timing, script, pending } = store.read();
       if (script.trim() && !pending) ask({ kind: "update_user_hooks", change: { action: "register", timing, script: script.trim() } }, { changeError: NOT_SENT });
     },
+    turn: (timing, script, on) => ask({ kind: "update_user_hooks", change: { action: "switch", timing, script, on } }, { changeError: NOT_SENT }),
     unregister: (timing, script) => {
       if (confirm(`Stop starting "${script}"? New sessions do not start it any more. The file stays.`)) {
         ask({ kind: "update_user_hooks", change: { action: "remove", timing, script } }, { changeError: NOT_SENT });
