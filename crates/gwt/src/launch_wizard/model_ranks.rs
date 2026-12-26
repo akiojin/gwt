@@ -173,20 +173,6 @@ pub(crate) fn rank_record(
     })
 }
 
-/// The table as the Agent roster shows it: level id to model name, `None`
-/// where the tool does not offer the level. Empty for a tool with no row.
-pub(crate) fn level_models(tool: &str) -> std::collections::BTreeMap<String, Option<String>> {
-    LEVELS
-        .iter()
-        .zip(["level_1", "level_2", "level_3"])
-        .filter_map(|(level, id)| match model_for(tool, *level) {
-            RankedModel::ToolChooses => None,
-            RankedModel::Model(model) => Some((id.to_string(), Some(model))),
-            RankedModel::Unavailable { .. } => Some((id.to_string(), None)),
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -218,7 +204,6 @@ mod tests {
         );
         for tool in ["agy", "opencode", "my-codex-wrapper", ""] {
             assert_eq!(models(tool), vec![RankedModel::ToolChooses; 3], "{tool}");
-            assert!(level_models(tool).is_empty(), "{tool}");
         }
     }
 
@@ -334,11 +319,6 @@ mod tests {
             rank_record("claude", Proficiency::Level3, Some("sonnet")),
             None,
             "a lower model saved by the user stands in for nothing"
-        );
-        assert_eq!(level_models("codex")["level_3"], None);
-        assert_eq!(
-            level_models("codex")["level_1"].as_deref(),
-            Some("gpt-7-terra")
         );
     }
 }

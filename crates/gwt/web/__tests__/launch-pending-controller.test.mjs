@@ -457,3 +457,39 @@ test("Continue work outcome presentation distinguishes strong success, fallback,
     },
   );
 });
+
+test("a Resume that was accepted and then failed is told, once", () => {
+  const launchPending = createLaunchPendingController({
+    setTimeoutFn: () => 1,
+    clearTimeoutFn: () => {},
+  });
+  const dispatcher = createContinueWorkDispatcher({ launchPending, send: () => {} });
+  const outcome = (operationId, kind) => ({
+    kind: "continue_work_outcome",
+    operation_id: operationId,
+    work_id: "work-1",
+    outcome: kind,
+  });
+  const accept = (operationId) => {
+    launchPending.begin("session:session-1", "Resume", operationId);
+    launchPending.settleAck({
+      kind: "workspace_resume_agent_started",
+      operation_id: operationId,
+      session_id: "session-1",
+    });
+    assert.equal(launchPending.isPending("session:session-1"), false);
+  };
+
+  accept("resume-1");
+  const failed = outcome("resume-1", "failed");
+  assert.equal(dispatcher.handleOutcome(failed), failed);
+  assert.equal(dispatcher.handleOutcome(failed), null, "told once");
+
+  accept("resume-2");
+  const unknown = outcome("resume-2", "conflict_unknown");
+  assert.equal(dispatcher.handleOutcome(unknown), unknown);
+
+  accept("resume-3");
+  assert.equal(dispatcher.handleOutcome(outcome("resume-3", "continued_conversation")), null);
+  assert.equal(dispatcher.handleOutcome(outcome("somebody-else", "failed")), null);
+});
