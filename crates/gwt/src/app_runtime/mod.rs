@@ -984,6 +984,7 @@ pub(crate) enum RemoteRuntimeCommandKind {
     },
     Resize,
     Stop,
+    ReleaseSeat,
     SwitchExecutionAccount,
     AttachmentInput(Box<attachments::AttachmentOperation>),
 }
@@ -2527,6 +2528,8 @@ pub struct AppRuntime {
     /// Issue #7664: tabs whose PM launch was refused for a transient machine
     /// capacity reason. The scheduled tick re-runs their automatic ensure.
     pub(crate) pending_pm_launch_retry_tabs: Vec<String>,
+    /// Projects whose PM did not start because its tool is not installed.
+    pub(crate) pm_tabs_without_a_tool: Vec<String>,
     /// Issue #7702: FrontendReady owner snapshots that did not fit in this
     /// event-loop slice. A fresh budget emits them on `GuiSliceContinue`.
     pub(crate) pending_frontend_ready_snapshots: Vec<gui_slice::PendingFrontendSnapshots>,
@@ -2604,6 +2607,8 @@ pub struct AppRuntime {
         HashMap<String, terminal_convergence::TerminalCloseCandidate>,
     /// One background terminal-convergence scan at a time.
     pub(crate) terminal_convergence_scan_in_flight: bool,
+    /// When a scan last looked for seats without work.
+    pub(crate) idle_seats_checked_at: Option<Instant>,
     pub(crate) update_drain_scan_in_flight: bool,
     pub(crate) update_hours: gwt::update_settings::UpdateHoursGate,
     pub(crate) project_marks: std::cell::OnceCell<BTreeMap<String, String>>,
@@ -4368,8 +4373,21 @@ pub(crate) struct PreparedScheduledSchedulerScan {
     monitor: Option<gwt::SchedulerState>,
     status: Option<gwt::SchedulerStatusView>,
     error: Option<String>,
-    standing_durable_work: bool,
+    pm_tick: gwt::pm_quiet::Tick,
     gone_question_issues: std::collections::BTreeSet<u64>,
+}
+
+impl PreparedScheduledSchedulerScan {
+    fn with_pm_tick(mut self, inbox: Option<Vec<gwt::SchedulerInboxItem>>) -> Self {
+        if let Some(monitor) = &self.monitor {
+            let root = &self.project_root;
+            let gone = &self.gone_question_issues;
+            self.pm_tick = gwt::pm_quiet::Tick::read(root, monitor, inbox, gone, &self.now, || {
+                pm::pm_has_standing_durable_work(root)
+            });
+        }
+        self
+    }
 }
 
 /// Metadata fence for scheduled-scan projections, which publish observational
@@ -5677,6 +5695,7 @@ impl AppRuntime {
             project_open_started: None,
             pending_startup_pm_tabs: Vec::new(),
             pending_pm_launch_retry_tabs: Vec::new(),
+            pm_tabs_without_a_tool: Vec::new(),
             pending_frontend_ready_snapshots: Vec::new(),
             gui_slice_continue_queued: false,
             deferred_scheduler_launches: None,
@@ -5723,6 +5742,7 @@ impl AppRuntime {
             scheduler_review_dispatch_windows: HashSet::new(),
             terminal_close_candidates: HashMap::new(),
             terminal_convergence_scan_in_flight: false,
+            idle_seats_checked_at: None,
             update_drain_scan_in_flight: false,
             update_hours: Default::default(),
             project_marks: Default::default(),
@@ -9843,6 +9863,7 @@ impl AppRuntime {
         let cache = self.launch_wizard_cache.clone();
         let quiescence = self.capture_update_quiescence_inputs();
         let pending_stop = self.pending_stop_revision(&project_root);
+        let inbox = self.inbox_for_pm_tick(&project_root);
         if let Err(error) = self.blocking_tasks.try_spawn(move || {
             let prepared = Self::prepare_scheduled_scheduler_scan(
                 project_root,
@@ -9852,7 +9873,8 @@ impl AppRuntime {
                 &cache,
                 quiescence,
                 pending_stop,
-            );
+            )
+            .with_pm_tick(inbox);
             proxy.send(UserEvent::SchedulerScheduledScanPrepared(Box::new(
                 prepared,
             )));
@@ -9938,7 +9960,6 @@ impl AppRuntime {
                 }
                 status
             });
-        let standing_durable_work = pm::pm_has_standing_durable_work(&project_root);
         let gone_question_issues = gwt::decision_premises::gone(
             &project_root,
             monitor.as_ref().map_or(&[], |monitor| &monitor.inbox),
@@ -9956,9 +9977,18 @@ impl AppRuntime {
             monitor,
             status,
             error,
-            standing_durable_work,
+            pm_tick: Default::default(),
             gone_question_issues,
         }
+    }
+
+    /// The Issues as the daemon published them last, for a PM that is woken
+    /// only when something changed.
+    fn inbox_for_pm_tick(&self, project_root: &Path) -> Option<Vec<gwt::SchedulerInboxItem>> {
+        gwt::overall_pm::enabled()
+            .then(|| self.project_state_for_root(project_root))
+            .flatten()
+            .and_then(|state| state.scheduler_inbox_cache.borrow().clone())
     }
 
     pub(crate) fn scheduler_scheduled_scan_prepared_events(
@@ -9975,7 +10005,7 @@ impl AppRuntime {
             monitor,
             status,
             error,
-            standing_durable_work,
+            pm_tick,
             gone_question_issues,
         } = prepared;
         let Some(context) = self
@@ -10055,7 +10085,7 @@ impl AppRuntime {
                 &project_root,
                 &monitor,
                 &now,
-                standing_durable_work,
+                &pm_tick,
             ));
             return events;
         };
@@ -10108,7 +10138,7 @@ impl AppRuntime {
             &project_root,
             &monitor,
             &now,
-            standing_durable_work,
+            &pm_tick,
         ));
         self.remember_scheduler_status(Some(&project_root), &status);
         events.push(OutboundEvent::project(
@@ -10143,7 +10173,8 @@ impl AppRuntime {
             &self.launch_wizard_cache,
             self.capture_update_quiescence_inputs(),
             self.pending_stop_revision(project_root),
-        );
+        )
+        .with_pm_tick(self.inbox_for_pm_tick(project_root));
         self.scheduler_scheduled_scan_prepared_events(prepared)
     }
 
@@ -14665,7 +14696,12 @@ impl AppRuntime {
             .filter(|window| window.preset.is_agent_terminal())
             .filter_map(|window| {
                 let id = combined_window_id(&context.tab_id, &window.id);
-                status_for(&id).map(|status| (id, status))
+                status_for(&id).map(|status| {
+                    (
+                        id,
+                        gwt::idle_seats::status_for_attention(status, window.released),
+                    )
+                })
             })
             .collect()
     }
@@ -15844,6 +15880,7 @@ impl AppRuntime {
                 let combined = combined_window_id(&tab.id, &window.id);
                 if crate::runtime_support::window_is_agent_pane(window) {
                     let detail = match self.restored_window_session(window) {
+                        Some(_) if window.released => gwt::idle_seats::RELEASED_DETAIL,
                         Some(session) if session.interrupted_repeatedly() => {
                             gwt::project_runtime::installation::INTERRUPTED_REPEATEDLY_DETAIL
                         }
@@ -16625,7 +16662,16 @@ impl AppRuntime {
         };
         self.set_window_status(&address.tab_id, &address.raw_id, status);
         self.observe_pm_agent_idle_transition(id, status);
-        self.observe_notification_transition_at(id, status, Instant::now());
+        let released = self
+            .addressed_window(&address)
+            .is_some_and(|window| window.released);
+        self.observe_notification_transition_at(
+            id,
+            gwt::idle_seats::status_for_attention(status, released),
+            Instant::now(),
+        );
+        let detail =
+            detail.or_else(|| released.then(|| gwt::idle_seats::RELEASED_DETAIL.to_string()));
         match detail.as_ref() {
             Some(detail) => {
                 self.window_details.insert(id.to_string(), detail.clone());
@@ -16956,6 +17002,7 @@ impl AppRuntime {
                 incarnation,
                 error,
                 explicit_stop,
+                released,
                 final_screen,
             } => {
                 let alias = self.window_id_for_owner_pane(context, identity, &id, incarnation);
@@ -17027,13 +17074,16 @@ impl AppRuntime {
                     self.rescan_work_branches(&context.project_root);
                 }
                 self.schedule_sign_in_removal();
+                if released {
+                    self.mark_seat_released(&id);
+                }
                 let mut events = Vec::new();
                 if let Some(snapshot) = final_snapshot {
                     self.pending_runtime_outputs.remove(&id);
                     events.push(snapshot);
                 }
                 let status_events = self.apply_owner_status_projection(&id, status, detail);
-                if explicit_stop {
+                if explicit_stop || released {
                     // Retain the transcript before the status projection's
                     // empty census can remove its live Works entry.
                     events.push(self.workspace_state_broadcast(context));
@@ -17962,6 +18012,14 @@ impl AppRuntime {
         };
         let mut pm_restart_retry = None;
         let mut pm_restore_retry = None;
+        // Without its tool a new PM never ran: its pane holds nothing to keep,
+        // and one more would stay after every start of gwt
+        // (clean-environment-bootstrap AC-004).
+        let pm_that_never_ran = (pm_failure
+            .is_some_and(|detail| Self::missing_tool(detail).is_some())
+            && restore_feedback.is_none()
+            && !pending_pm_restart_resume)
+            .then(|| window_id.clone());
         if let Some(detail) = pm_failure {
             // An RPC error can leave the exact launch in cleanup. Only the
             // worker's ACK (including proof it never sent the request) permits
@@ -17973,7 +18031,7 @@ impl AppRuntime {
                     .is_ok_and(|ack| matches!(ack.acknowledgement, Some(Ok(()))))
             {
                 self.report_pm_launch_failure(&context, &window_id, detail);
-            } else if pending_pm_restart_resume {
+            } else if pending_pm_restart_resume && Self::missing_tool(detail).is_none() {
                 if let Some(state) = self.project_state_mut(&context) {
                     state.pending_pm_launches.remove(&window_id);
                 }
@@ -18431,6 +18489,9 @@ impl AppRuntime {
         } else if let Some(trigger) = pm_restore_retry {
             wizard_events.extend(self.ensure_pm_agent_for_tab(&context.tab_id, trigger));
         } else if pm_launch {
+            if let Some(window_id) = pm_that_never_ran {
+                wizard_events.extend(self.close_window_events(&window_id));
+            }
             // Publish the final state after pane installation as well as on
             // failure. A pending status reply must not outlive this launch.
             wizard_events.extend(self.pm_status_broadcast_events(&context));

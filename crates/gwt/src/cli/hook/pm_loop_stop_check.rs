@@ -544,7 +544,10 @@ fn handle_at(
                 || !status.needs_human.is_empty()
                 || !status.assignment_waits.is_empty()
                 || status.inbox.iter().any(|row| row.error_message.is_some());
-            (unconsumed, Some(pm_cycle_snapshot_fingerprint(&status)))
+            (
+                unconsumed,
+                Some(crate::pm_quiet::snapshot_fingerprint(&status)),
+            )
         })
         .unwrap_or((false, None));
     let mut state = pm_registry::load_pm_loop_state(&state_path).unwrap_or_default();
@@ -649,6 +652,11 @@ fn handle_at(
             return HookOutput::Silent;
         }
     };
+    // common-pm-per-terminal FR-026: gwt wakes the PM when something changed.
+    if crate::overall_pm::enabled() {
+        end_own_chain(&state);
+        return HookOutput::Silent;
+    }
     let refresh_context = refresh_context
         .map(|context| format!(" Worktree status: {context}."))
         .unwrap_or_default();
@@ -758,32 +766,6 @@ fn handle_at(
             HookOutput::Silent
         }
     }
-}
-
-/// SPEC #4093 FR-008 (Issue #3879): what a PM cycle can act on, reduced to a
-/// fingerprint. Two cycles with the same fingerprint saw the same launches,
-/// escalations, holds, queue, and inbox states, so the second learned nothing.
-fn pm_cycle_snapshot_fingerprint(status: &crate::SchedulerAgentStatus) -> String {
-    let mut lines: Vec<String> = Vec::new();
-    lines.push(format!("queue={}", status.queue.len()));
-    lines.push(format!("active={:?}", status.active_launches));
-    lines.push(format!("needs_human={:?}", status.needs_human));
-    for wait in &status.assignment_waits {
-        lines.push(format!("assign={}@{}", wait.issue_number, wait.since));
-    }
-    for hold in &status.provider_quota_holds {
-        lines.push(format!("hold={}@{}", hold.provider, hold.reset_at));
-    }
-    for row in &status.inbox {
-        lines.push(format!(
-            "inbox={}:{:?}:{}:{}",
-            row.issue_number,
-            row.state,
-            row.error_message.is_some(),
-            row.launched_window_id.as_deref().unwrap_or("")
-        ));
-    }
-    pm_registry::pm_delivery_prompt_sha256(&lines.join("\n"))
 }
 
 #[cfg(test)]
@@ -1427,6 +1409,22 @@ mod tests {
         assert!(reason.contains("background task"));
         assert!(reason.contains("do not wait for it"));
         assert!(reason.contains("immediately reconcile a fresh `issue.monitor.status` snapshot"));
+    }
+
+    /// common-pm-per-terminal FR-026: with the overall PM in use a finished
+    /// turn stays finished; gwt wakes the PM when something changed.
+    #[test]
+    fn with_the_overall_pm_a_finished_turn_starts_no_other() {
+        let (_env_lock, home, _repo, worktree) = pm_fixture();
+        let _guard = set_fixture_gwt_home(&home);
+        let stop = |now| handle_at(&worktree, now, false, Some(FIXTURE_PM_SESSION));
+        crate::overall_pm::set_enabled(true).unwrap();
+        assert_eq!(stop("2026-08-08T00:00:00Z"), HookOutput::Silent);
+        crate::overall_pm::set_enabled(false).unwrap();
+        assert!(matches!(
+            stop("2026-08-08T00:05:00Z"),
+            HookOutput::StopBlock { .. }
+        ));
     }
 
     /// Issue #3632 AC-1/AC-6: the forced continuation is the highest-frequency
