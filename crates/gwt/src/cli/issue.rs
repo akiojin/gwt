@@ -146,6 +146,7 @@ pub(super) fn run_with_data<E: CliEnv>(
         IssueCommand::View { number, refresh } => {
             let entry = load_or_refresh_issue(env, IssueNumber(number), refresh)?;
             render_issue(out, &entry.snapshot);
+            crate::criteria_notice::shown(env.repo_path(), &entry);
             let snapshot = &entry.snapshot;
             *data = Some(serde_json::json!({
                 "number": snapshot.number.0,
@@ -181,6 +182,7 @@ pub(super) fn run_with_data<E: CliEnv>(
             let body =
                 crate::session_launch::stamp_github_body(&body, env.github_writer().as_ref());
             let snapshot = env.client().create_issue(&title, &body, &labels)?;
+            crate::work_results::record_created(env.repo_path(), snapshot.number.0);
             super::intake_outcome::auto_record_issue_operation(
                 env.repo_path(),
                 "issue.create",
@@ -212,7 +214,11 @@ pub(super) fn run_with_data<E: CliEnv>(
             let reused = registered.is_some();
             let snapshot = match registered {
                 Some(snapshot) => snapshot,
-                None => env.client().create_issue(&title, &body, &labels)?,
+                None => {
+                    let snapshot = env.client().create_issue(&title, &body, &labels)?;
+                    crate::work_results::record_created(env.repo_path(), snapshot.number.0);
+                    snapshot
+                }
             };
             let lineage_error = if caller_is_pm {
                 owner_check
@@ -619,6 +625,14 @@ pub(super) fn run_with_data<E: CliEnv>(
         )?,
         IssueCommand::MonitorProfiles { project_root } => {
             run_monitor_profiles(env, project_root.as_deref(), out)?
+        }
+        IssueCommand::MonitorTiming { project_root } => {
+            let project_root = scheduler_project_root(env, project_root.as_deref())?;
+            let timing =
+                crate::work_results::timing::task_timing(&project_root).map_err(io_as_api_error)?;
+            out.push_str(&serde_json::to_string(&timing).map_err(super::serde_as_api_error)?);
+            out.push('\n');
+            0
         }
         IssueCommand::MonitorProfilesSet {
             project_root,
@@ -1051,6 +1065,7 @@ fn run_monitor_status<E: CliEnv>(
     attach_verification_capacity(&mut status);
     attach_disk_space(&project_root, &mut status);
     attach_build_artifact_gc(&project_root, &mut status);
+    crate::criteria_notice::attach(&project_root, &mut status);
     attach_pm_wake_stall(&project_root, &mut status);
     attach_memory_pressure(&mut status);
     attach_spotlight(&mut status);
@@ -2766,7 +2781,7 @@ const QUEUE_PUSH_REFUSAL_CLOSED: &str = "issue_closed";
 /// Scheduler FR-040: the Issue only groups other Issues.
 const QUEUE_PUSH_REFUSAL_GROUPS_ISSUES: &str = crate::scheduler::GROUPS_ISSUES;
 
-/// A client fixed to another cwd cannot supply upstream author evidence for
+/// A client fixed to another repository cannot supply upstream author evidence for
 /// the requested project. Ordinary projects keep their existing local path.
 fn monitor_client_source_repository<E: CliEnv>(
     env: &E,
@@ -2777,7 +2792,7 @@ fn monitor_client_source_repository<E: CliEnv>(
         && target.1.eq_ignore_ascii_case("gwt")
         && env.repo_path() != project_root
     {
-        let client = crate::scheduler_worker::github_remote_owner_and_repo(env.repo_path()).ok()?;
+        let client = env.client_repository()?;
         if !target.0.eq_ignore_ascii_case(&client.0) || !target.1.eq_ignore_ascii_case(&client.1) {
             tracing::warn!("Issues target/client repository mismatch; refusing source evidence");
             return None;
@@ -2919,20 +2934,40 @@ fn run_monitor_queue_remove<E: CliEnv>(
     )?;
     let path = crate::scheduler_prefs_path_for_repo_path(&root);
     let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
-    let (prefs, _) = crate::try_mutate_scheduler_prefs(&path, |prefs| {
+    use std::collections::BTreeSet;
+    let (prefs, results) = crate::try_mutate_scheduler_prefs(&path, |prefs| {
         check_expected_queue_order(prefs, expected_queue_order)?;
         let mut monitor =
             crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
+        let mut hosts = BTreeSet::from([crate::process::current_hostname()]);
         if all_terminals {
+            hosts.extend(prefs.terminal_queues.keys().cloned());
             monitor.terminal_queue_remove_all_terminals(numbers, &now);
         } else {
             monitor.terminal_queue_remove(numbers, &now);
         }
+        // Issue #9042: said per host from the queue as it was, so a number
+        // that waits on another host is not taken for a removed one.
+        let results = hosts
+            .into_iter()
+            .map(|host| {
+                let queued = |number: &u64| {
+                    prefs.terminal_queues.get(&host).is_some_and(|queue| {
+                        queue.entries.iter().any(|entry| entry.number == *number)
+                    })
+                };
+                let (removed, not_queued): (BTreeSet<_>, BTreeSet<_>) =
+                    numbers.iter().copied().partition(queued);
+                serde_json::json!({"host": host, "removed": removed, "not_queued": not_queued})
+            })
+            .collect::<Vec<_>>();
         *prefs = monitor.prefs();
-        Ok(())
+        Ok(results)
     })
     .map_err(io_as_api_error)?;
-    out.push_str(&serde_json::to_string(&prefs.terminal_queues).expect("queue serializes"));
+    let mut response = serde_json::json!(prefs.terminal_queues);
+    response["results"] = results.into();
+    out.push_str(&serde_json::to_string(&response).expect("queue serializes"));
     out.push('\n');
     Ok(0)
 }
@@ -14689,6 +14724,67 @@ mod tests {
         assert!(queued_numbers(&repo).is_empty());
     }
 
+    /// Issue #9042: the answer tells what was taken out of which host's queue
+    /// from what never waited there, and keeps the queues where they were.
+    #[test]
+    fn issue_9042_queue_remove_says_which_numbers_were_not_queued() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tmp = TempDir::new().unwrap();
+        let _home = ScopedGwtHome::set(tmp.path().join("home"));
+        let _person =
+            gwt_core::test_support::ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let env = crate::cli::TestEnv::new(repo.clone());
+        let host = crate::process::current_hostname();
+        let queue = |numbers: &[u64]| crate::scheduler::SchedulerTerminalQueue {
+            entries: numbers
+                .iter()
+                .map(|number| crate::scheduler::SchedulerTerminalQueueEntry {
+                    number: *number,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        let prefs = crate::SchedulerPrefs {
+            terminal_queues: [
+                (host.clone(), queue(&[1, 2])),
+                ("other-host".to_string(), queue(&[2, 3])),
+            ]
+            .into(),
+            ..Default::default()
+        };
+        crate::save_scheduler_prefs(&path, &prefs).unwrap();
+        let remove = |numbers: &[u64], all: bool| -> serde_json::Value {
+            let mut out = String::new();
+            run_monitor_queue_remove(&env, None, None, numbers, all, &mut out).unwrap();
+            serde_json::from_str(&out).unwrap()
+        };
+
+        let answer = remove(&[3, 1, 3], false);
+        assert_eq!(
+            answer["results"],
+            serde_json::json!([{"host": host, "removed": [1], "not_queued": [3]}])
+        );
+        assert_eq!(answer[&host]["entries"][0]["number"], 2);
+        assert_eq!(answer["other-host"]["entries"][1]["number"], 3);
+
+        let answer = remove(&[9], false);
+        assert_eq!(answer["results"][0]["removed"], serde_json::json!([]));
+        assert_eq!(answer["results"][0]["not_queued"], serde_json::json!([9]));
+
+        let mut hosts = vec![
+            serde_json::json!({"host": host, "removed": [2], "not_queued": [3]}),
+            serde_json::json!({"host": "other-host", "removed": [2, 3], "not_queued": []}),
+        ];
+        hosts.sort_by_key(|row| row["host"].as_str().unwrap().to_string());
+        assert_eq!(remove(&[2, 3], true)["results"], serde_json::json!(hosts));
+    }
+
     /// Issue #9149: one rule for every operation that decides what runs. An
     /// agent that is not this project's PM changes neither settings nor GitHub.
     #[test]
@@ -16532,6 +16628,7 @@ mod tests {
             launch_failures: None,
             candidate_pool_degradation: None,
             stall_reason: None,
+            not_ready_count: None,
             gui_action: None,
             slot_occupancy: None,
             idle_windows: Vec::new(),
@@ -16640,6 +16737,7 @@ mod tests {
             launch_failures: None,
             candidate_pool_degradation: None,
             stall_reason: None,
+            not_ready_count: None,
             gui_action: None,
             slot_occupancy: None,
             idle_windows: Vec::new(),
@@ -16800,6 +16898,7 @@ mod tests {
                 launch_failures: None,
                 candidate_pool_degradation: None,
                 stall_reason: None,
+                not_ready_count: None,
                 gui_action: None,
                 slot_occupancy: None,
                 idle_windows: Vec::new(),
@@ -16894,6 +16993,7 @@ mod tests {
             launch_failures: None,
             candidate_pool_degradation: None,
             stall_reason: None,
+            not_ready_count: None,
             gui_action: None,
             slot_occupancy: None,
             idle_windows: Vec::new(),
@@ -21803,6 +21903,7 @@ command = "my-agent-cli"
             launch_failures: None,
             candidate_pool_degradation: None,
             stall_reason: None,
+            not_ready_count: None,
             gui_action: None,
             slot_occupancy: None,
             issue_cache: None,

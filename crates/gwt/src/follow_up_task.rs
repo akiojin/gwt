@@ -58,7 +58,11 @@ pub fn add_follow_up_task(
     let body = format!("## Purpose\n\n{text}\n\nFollows up #{finished}.\n");
     let issue = match find_registered_issue(client, &title, &body).map_err(refused)? {
         Some(issue) => issue,
-        None => client.create_issue(&title, &body, &[]).map_err(refused)?,
+        None => {
+            let issue = client.create_issue(&title, &body, &[]).map_err(refused)?;
+            crate::work_results::record_created(project_root, issue.number.0);
+            issue
+        }
     };
     // From here on the task exists: what fails is said, not returned.
     let number = issue.number.0;
@@ -174,6 +178,13 @@ mod tests {
         assert!(long.ends_with('…'));
     }
 
+    fn prefs_have_queue_time(root: &Path, issue: u64) -> bool {
+        crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(root))
+            .unwrap()
+            .queued_here_at(issue)
+            .is_some_and(|at| gwt_core::timestamp::UtcTimestamp::parse_rfc3339(&at).is_some())
+    }
+
     /// SPEC gui/task-conversation-screen AC-024.
     #[test]
     fn words_in_a_finished_task_make_one_task_under_its_theme_at_the_end() {
@@ -236,5 +247,11 @@ mod tests {
             .map(|entry| entry.number)
             .collect();
         assert_eq!(queue, [other, number]);
+        assert!(prefs_have_queue_time(&root, number));
+        let added = std::fs::read_to_string(
+            crate::scheduler_prefs_path_for_repo_path(&root).with_file_name("work-results.jsonl"),
+        )
+        .unwrap();
+        assert_eq!(added.matches("\"created\"").count(), 1, "{added}");
     }
 }
