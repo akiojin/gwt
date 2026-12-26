@@ -11,11 +11,18 @@ const ENDPOINT = "/internal/mobile/panel";
 const WAITING_MS = 1_000;
 const MOVING = new Set(["preparing", "approve_at_github", "scan", "waiting"]);
 
+const request = action => ({
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify(action),
+  cache: "no-store",
+});
+
 export function createPhoneConnection({ window, project }) {
   const model = createUiStateStore({ view: null, qr: null, error: "", now: 0 });
   let shown = 0;
   let timer = null;
-  let request = 0;
+  let latest = 0;
   let drawn = null;
 
   // The code holds a key: it stays in this closure and reaches the page only
@@ -31,23 +38,18 @@ export function createPhoneConnection({ window, project }) {
   }
 
   async function act(action) {
-    const mine = (request += 1);
+    const mine = (latest += 1);
     window.clearTimeout(timer);
     let answer;
     try {
-      const response = await window.fetch(ENDPOINT, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(action),
-        cache: "no-store",
-      });
+      const response = await window.fetch(ENDPOINT, request(action));
       const body = await response.json().catch(() => ({}));
       answer = response.ok ? { view: body } : { error: body.error || "gwt could not do this. Try again." };
     } catch {
       answer = { error: "Not connected to gwt. Try again once the connection is back." };
     }
     // A later press already asked for something newer.
-    if (mine !== request) return;
+    if (mine !== latest) return;
     if (answer.view) accept(answer.view);
     else update({ error: answer.error });
     if (shown && moving()) timer = window.setTimeout(() => act({ action: "status" }), WAITING_MS);
@@ -80,7 +82,11 @@ export function createPhoneConnection({ window, project }) {
       const island = mountIsland("phone-connection", host, { store: model, actions });
       shown += 1;
       act({ action: "status" });
+      // Closing the tab leaves the code too.
+      const left = () => moving() && window.fetch(ENDPOINT, { ...request({ action: "cancel_pairing" }), keepalive: true });
+      window.addEventListener("pagehide", left);
       return () => {
+        window.removeEventListener("pagehide", left);
         shown -= 1;
         island.unmount();
         removeIslandContainer(host);

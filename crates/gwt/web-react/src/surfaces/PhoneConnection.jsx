@@ -78,8 +78,10 @@ function Pairing({ pairing, page, qr, now, actions }) {
         <Help>The phone will see this project’s terminals and can type into them.</Help>
         <div className="phone-actions">
           <Press onClick={() => actions.refuse(pairing.request_id)}>Decline</Press>
-          <Press primary onClick={() => actions.approve(pairing.request_id)}>Allow</Press>
+          {!pairing.asking && <Press primary onClick={() => actions.approve(pairing.request_id)}>Allow</Press>}
         </div>
+        {pairing.asking && <p role="status">Answer in the window gwt opened on this computer.</p>}
+        {pairing.problem && <p className="phone-problem" role="alert">{pairing.problem}</p>}
       </>;
     case "failed":
       return <><h4>The phone was not added</h4><Help>{pairing.reason}</Help><Press primary onClick={() => actions.pair()}>Try again</Press></>;
@@ -88,9 +90,20 @@ function Pairing({ pairing, page, qr, now, actions }) {
   }
 }
 
+function Phones({ devices, link, actions }) {
+  const allowed = devices.filter(device => !device.revoked);
+  return <>
+    <h4>Allowed phones ({allowed.length})</h4>
+    {allowed.map(device => <Guarded key={device.device_id} title={device.name} help={`Access ends on ${day(device.expires_at)}.`}
+      question="End this phone’s access? It is cut off at once and needs a new code to connect again."
+      label="End access" keep="Keep" onConfirm={() => actions.endAccess(device.device_id)} />)}
+    {allowed.length === 0 && <Help>None yet.</Help>}
+    {link.revocations_left > 0 && <Help>A phone’s access has ended here. gwt is still withdrawing its key at GitHub and tries again by itself, also each time you open this.</Help>}
+  </>;
+}
+
 function Connections({ view, qr, now, actions }) {
   const { link, pairing } = view;
-  const devices = view.devices.filter(device => !device.revoked);
   const idle = pairing.stage === "none" || pairing.stage === "paired";
   return <>
     {link.github_problem && <p className="phone-problem" role="status">{link.github_problem}. New connections wait until this is solved; phones already connected keep working.</p>}
@@ -100,12 +113,7 @@ function Connections({ view, qr, now, actions }) {
     {!idle && <div className="phone-pairing" role="group" aria-label="Add a phone">
       <Pairing pairing={pairing} page={view.page} qr={qr} now={now} actions={actions} />
     </div>}
-    <h4>Allowed phones ({devices.length})</h4>
-    {devices.map(device => <Guarded key={device.device_id} title={device.name} help={`Access ends on ${day(device.expires_at)}.`}
-      question="End this phone’s access? It is cut off at once and needs a new code to connect again."
-      label="End access" keep="Keep" onConfirm={() => actions.endAccess(device.device_id)} />)}
-    {devices.length === 0 && <Help>None yet.</Help>}
-    {link.revocations_left > 0 && <Help>A phone’s access has ended here. gwt is still withdrawing its key at GitHub and tries again by itself.</Help>}
+    <Phones devices={view.devices} link={link} actions={actions} />
     {link.last_failure && <Help>Last connection that did not work: {link.last_failure}.</Help>}
     {link.repository && <Row title="GitHub repository" help={`${link.repository}, private. Your phone and this computer use it to find each other.`}>
       <Outside href={`https://github.com/${link.repository}`}>Open on GitHub</Outside>
@@ -122,9 +130,10 @@ export function PhoneConnection({ store, actions }) {
     {error && <p className="phone-problem" role="alert">{error}</p>}
     {!view ? !error && <Help>Loading…</Help>
       : !view.available ? <Row title="Connect from your phone" help="Not available in this version of gwt yet." />
-      : !view.enabled ? <Row title="Connect from your phone" help="Off. Your phone connects directly to this computer, also from outside your home. GitHub is not asked until you turn this on.">
+      : !view.enabled ? <><Row title="Connect from your phone" help="Off. Your phone connects directly to this computer, also from outside your home. GitHub is not asked until you turn this on.">
           <Press primary onClick={actions.turnOn}>Turn on</Press>
         </Row>
+        {view.devices.length > 0 && <Phones devices={view.devices} link={view.link} actions={actions} />}</>
       : <Connections view={view} qr={qr} now={now} actions={actions} />}
   </div>;
 }

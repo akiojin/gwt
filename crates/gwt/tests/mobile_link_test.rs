@@ -890,6 +890,37 @@ async fn mailboxes_are_put_away_one_by_one() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn phones_stay_listed_while_turned_off() {
+    let stage = stage(unix_now).await;
+    let view = stage.pc.panel(json!({"action": "status"})).unwrap();
+    assert_eq!(view["devices"], json!([]), "never turned on");
+    stage.pc.panel(json!({"action": "enable"})).unwrap();
+    let (phone, mut line) = stage.paired().await;
+    let view = stage.pc.panel(json!({"action": "disable"})).unwrap();
+    assert_eq!(view["enabled"], false);
+    assert_eq!(view["devices"][0]["name"], "Test phone");
+    line.ended().await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    // GitHub is away at first: opening the settings again finishes it.
+    stage.github.lock().down = true;
+    let view = stage
+        .pc
+        .panel(json!({"action": "revoke", "device_id": phone.device_id}))
+        .unwrap();
+    assert_eq!(view["devices"][0]["revoked"], true);
+    assert_eq!(view["link"]["revocations_left"], 1);
+    stage.github.lock().down = false;
+    stage
+        .view(|view| (view["link"]["revocations_left"] == 0).then_some(()))
+        .await;
+    assert!(stage.github.lock().revoked.contains(&phone.code.token));
+    stage.pc.turn_off_and_on().await;
+    let view = stage.pc.panel(json!({"action": "status"})).unwrap();
+    assert_eq!(view["devices"][0]["revoked"], true);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_phone_is_put_away_when_its_time_is_over() {
     static AHEAD: AtomicU64 = AtomicU64::new(0);
     fn now() -> u64 {
