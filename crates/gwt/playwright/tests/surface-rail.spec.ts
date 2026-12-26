@@ -10,6 +10,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { agentTerminal, openAgent, openTasks } from "./_helpers/agent-entry";
 import { chooseInNavigation } from "./_helpers/navigation";
+import { MACHINE_SETTINGS, openSettingsTab } from "./_helpers/settings";
 import { openPmSettings, openPmTerminal } from "./_helpers/pm-settings";
 
 // browser-check supplies an isolated checkout server; fixture mode remains
@@ -499,7 +500,7 @@ test.describe("Surface rail", () => {
         agent_options: [{ id: "claude", name: "Claude Code" }, { id: "codex", name: "Codex" }],
       });
     });
-    await chooseInNavigation(page, '.project-screens [data-surface="settings"]');
+    await chooseInNavigation(page, MACHINE_SETTINGS);
     const settings = page.locator('.workspace-window[data-preset="settings"]');
     const firstTab = settings.getByRole("tab", { name: "General", exact: true });
     await settings.getByRole("tab", { name: "PM", exact: true }).click();
@@ -755,14 +756,17 @@ test.describe("Surface rail", () => {
       await installPhoneConnection(page);
       await installSurfaceRailBackend(page);
       await page.goto(surfaceAppUrl);
-      await chooseInNavigation(page, ".project-screens [data-surface='settings']");
       const settings = page.locator(".settings-root:visible");
-      const tabs = settings.locator(".settings-tabs [role='tab']");
-      await expect(tabs).toHaveCount(settingsPanelIds.length);
-      expect(await tabs.evaluateAll(nodes => nodes.map(node => node.getAttribute("data-settings-tab"))))
-        .toEqual(settingsPanelIds);
+      const tabs = settings.locator(".settings-tab-group:not([hidden]) [role='tab']");
+      const ids = () => tabs.evaluateAll(nodes => nodes.map(node => node.getAttribute("data-settings-tab")));
+      await chooseInNavigation(page, ".project-screens [data-surface='settings']");
+      await expect(tabs).toHaveCount(2);
+      expect(await ids()).toEqual(settingsPanelIds.slice(10));
+      await chooseInNavigation(page, MACHINE_SETTINGS);
+      await expect(tabs).toHaveCount(10);
+      expect(await ids()).toEqual(settingsPanelIds.slice(0, 10));
       const heights = () => tabs.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().height));
-      const desktopHeights = settingsPanelIds.map((_, index) => index < 7 ? 40 : 34);
+      const desktopHeights = settingsPanelIds.slice(0, 10).map((_, index) => index < 7 ? 40 : 34);
       expect(await heights()).toEqual(desktopHeights);
       await page.setViewportSize({ width: 601, height: 900 });
       expect(await heights(), "601px retains desktop tab heights").toEqual(desktopHeights);
@@ -810,7 +814,7 @@ test.describe("Surface rail", () => {
       await page.evaluate(() => (window as any).__surfaceRailSocket().emit({ kind: "custom_agent_list", agents: [{
         id: "fixture-cli", display_name: "Fixture CLI", command: "fixture-command", default_args: [],
         mode_args: { normal: [], continue: [], resume: [] }, skip_permissions_args: [], env: {} }] }));
-      await tabs.filter({ hasText: "Custom Agents" }).click();
+      await openSettingsTab(settings, "custom-agents");
       await expect(settings.locator(".icon-button:visible")).not.toHaveCount(0);
       await tabs.filter({ hasText: "System" }).click();
       await expect(settings.getByRole("button", { name: "Show QR code" })).toBeVisible();
@@ -833,7 +837,7 @@ test.describe("Surface rail", () => {
       };
       const desktop: string[] = [];
       for (let index = 0; index < settingsPanelIds.length; index++) {
-        await tabs.nth(index).click();
+        await openSettingsTab(settings, settingsPanelIds[index]);
         await answered(index);
         desktop.push(...(await targets()).map(target => `${index}:${target.name}:${target.minHeight}`));
       }
@@ -841,7 +845,7 @@ test.describe("Surface rail", () => {
       await page.setViewportSize({ width: 601, height: 900 });
       const at601: string[] = [];
       for (let index = 0; index < settingsPanelIds.length; index++) {
-        await tabs.nth(index).click();
+        await openSettingsTab(settings, settingsPanelIds[index]);
         await answered(index);
         at601.push(...(await targets()).map(target => `${index}:${target.name}:${target.minHeight}`));
       }
@@ -849,7 +853,7 @@ test.describe("Surface rail", () => {
       for (const width of [320, 390]) {
         await page.setViewportSize({ width, height: 844 });
         for (let index = 0; index < settingsPanelIds.length; index++) {
-          await tabs.nth(index).tap();
+          await openSettingsTab(settings, settingsPanelIds[index]);
           await answered(index);
           const panel = (await tabs.nth(index).textContent())!.trim();
           for (const target of await targets()) {
@@ -863,7 +867,7 @@ test.describe("Surface rail", () => {
             .map(label => getComputedStyle(label).minHeight));
           expect(captions, `${panel} caption labels keep their own height`).not.toContain("44px");
         }
-        await settings.getByRole("tab", { name: "System", exact: true }).tap();
+        await openSettingsTab(settings, "system");
         await page.screenshot({ path: info.outputPath(`settings-form-${width}.png`) });
       }
       const trust = settings.locator('input[type="checkbox"][id$="settings-system-codex-hooks"]');

@@ -739,6 +739,16 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
                 gwt::user_hooks::UserHookChange::Remove { .. } => "remove",
             })
         }
+        // The text of a memory never enters the action log.
+        FrontendEvent::ProjectMemory { change, .. } => {
+            use gwt_core::project_memory::MemoryChange;
+            FrontendUserActionLog::new("project_memory", "settings").mode(match change {
+                None => "list",
+                Some(MemoryChange::Edit { .. }) => "edit",
+                Some(MemoryChange::Forget { .. }) => "forget",
+                Some(MemoryChange::Restore(_)) => "restore",
+            })
+        }
         FrontendEvent::GetBoardAuthStatus => {
             FrontendUserActionLog::new("get_board_auth_status", "settings")
         }
@@ -781,6 +791,9 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         }
         FrontendEvent::OwnMachines { request, .. } => {
             FrontendUserActionLog::new("own_machines", "settings").mode(request.name())
+        }
+        FrontendEvent::StandingInstructions { request, .. } => {
+            FrontendUserActionLog::new("standing_instructions", "settings").mode(request.name())
         }
         FrontendEvent::GetMachineSettings => {
             FrontendUserActionLog::new("get_machine_settings", "settings")
@@ -1002,6 +1015,7 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
         | FrontendEvent::LoadTaskNotes { .. }
         | FrontendEvent::LoadMergedChecks { .. }
         | FrontendEvent::LoadDecisionCounts { .. }
+        | FrontendEvent::LoadPmOverview { .. }
         | FrontendEvent::LoadFinishedWork { .. }
         | FrontendEvent::LoadThemes { .. }
         | FrontendEvent::Repository { .. }

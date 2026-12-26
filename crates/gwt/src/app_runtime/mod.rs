@@ -1273,6 +1273,8 @@ fn scheduler_has_launch_profile(project_root: &Path) -> bool {
         .ok()
         .is_some_and(|prefs| !prefs.launch_profile_pool().is_empty())
 }
+mod pm_overview;
+mod project_memory;
 mod project_notifications;
 mod project_route;
 mod project_specs;
@@ -12856,6 +12858,13 @@ impl AppRuntime {
             FrontendEvent::LoadDecisionCounts { request_id } => {
                 self.decision_counts_events(client_id, request_id)
             }
+            FrontendEvent::LoadPmOverview { request_id } => {
+                self.pm_overview_events(client_id, request_id)
+            }
+            FrontendEvent::StandingInstructions {
+                request_id,
+                request,
+            } => self.standing_instructions_events(context, client_id, request_id, request),
             // Issue #7731: so does the first-run setup.
             FrontendEvent::GetFirstRunSetup { .. }
             | FrontendEvent::SaveFirstRunSetup { .. }
@@ -14164,6 +14173,12 @@ impl AppRuntime {
             FrontendEvent::LoadSpecs { request_id, spec } => {
                 self.project_spec_events(client_id, context, request_id, spec)
             }
+            FrontendEvent::ProjectMemory {
+                request_id,
+                query,
+                limit,
+                change,
+            } => self.project_memory_events(client_id, context, request_id, query, limit, change),
             FrontendEvent::LoadLandedMetric { request_id } => {
                 self.landed_metric_events(context, request_id)
             }
