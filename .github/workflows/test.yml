@@ -478,7 +478,7 @@ jobs:
       cancel-in-progress: ${{ needs.source-sync.outputs.cancel_running == 'true' }}
     runs-on: ubuntu-latest
     # The step budgets below are the operative limits; this cap covers their sum.
-    timeout-minutes: 95
+    timeout-minutes: 107
     steps:
       - uses: actions/checkout@v7
       - name: Snapshot real HOME project stores
@@ -548,6 +548,11 @@ jobs:
             --reporter="line,$GITHUB_WORKSPACE/crates/gwt/src/cli/verification_record/headed_e2e_reporter.cjs"
           node -e 'const assert = require("node:assert/strict"); const report = require(process.argv[1]); for (const [key, expected] of Object.entries({chromium_dark_passed: 1, chromium_light_passed: 1, failed: 0, status: "passed"})) assert.equal(report[key], expected, key);' "$GWT_HEADED_E2E_REPORT"
         timeout-minutes: 10
+      # A whole task with stand-ins for the PM, the agents and GitHub: what
+      # stops between two parts shows in no test of one part.
+      - name: Walk a task from the request to the report
+        run: node --test crates/gwt/tests/rehearsal/flows.test.mjs
+        timeout-minutes: 12
       # Issue #7662: the trace and the fixture's attached backend logs
       # (owner gwt.log, daemon stderr) are the only evidence of where a
       # Linux-only launch stalled.
