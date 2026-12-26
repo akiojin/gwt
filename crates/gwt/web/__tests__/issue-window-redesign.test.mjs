@@ -66,6 +66,7 @@ async function makeFixture(options = {}) {
     windowMap,
     workspaceWindowById: (id) => (id === windowData.id ? windowData : null),
     getWorkspaceWindows: () => [windowData, ...(options.windows || [])],
+    ...(options.issueThemes ? { issueThemes: options.issueThemes, taskAddedModel: options.taskAddedModel } : {}),
     pendingIndexOpenTargetsByPreset: new Map(),
     knowledgeKindForPreset: () => "issue",
     focusWindowLocally() {},
@@ -153,7 +154,7 @@ test("AC-23: reading from GitHub again says when it was last read", async (t) =>
 
 test("Issue #5321: only a current failure is offered; waiting and stopped history are not", async (t) => {
   const page = await makeFixture();
-  const { surface, reported } = page;
+  const { surface } = page;
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));
   for (const [status, key] of [
     [{ enabled: false, state: "disabled", last_error: "old error", agent_blackout: "old blackout" }, ""],
@@ -166,71 +167,62 @@ test("Issue #5321: only a current failure is offered; waiting and stopped histor
     surface.applySchedulerStatus({ ...STATUS, agent_blackout: null, last_error: null, quota_hold: null, ...status });
     assert.equal(failureShown(page), key);
   }
-  assert.ok(reported.some(item => item.details === "old error"), "history remains in notifications");
 });
 
 // --- T-033 / AC-24 ---------------------------------------------------------
 
-test("AC-24: + New opens a modal-primitive popover that registers and launches", async (t) => {
-  const { body, document, sent, surface } = await makeFixture();
+test("AC-24: + Task adds a task with its words, its theme and its place in the queue", async (t) => {
+  const taskAddedModel = createUiStateStore({ reply: {} });
+  const answer = reply => taskAddedModel.update(() => ({ reply }));
+  const { body, document, sent, surface } = await makeFixture({
+    taskAddedModel, issueThemes: () => ({ themes: [{ number: 70, title: "Refresh", status: "in_progress", issues: [] }, { number: 71, title: "Old", status: "stopped", issues: [] }],
+      truncated: false, completedToday: null }),
+  });
   t.after(() => surface.clearKnowledgeBridgeState("win-1"));
   body.querySelector('[data-action="issue-new"]').click();
 
   const backdrop = document.querySelector(".modal-backdrop.issue-new-popover");
-  assert.ok(backdrop, "the popover is a .modal-backdrop");
   assert.ok(backdrop.classList.contains("open"));
   const dialog = backdrop.querySelector(".modal-shell");
   assert.equal(dialog.getAttribute("role"), "dialog");
   assert.equal(dialog.getAttribute("aria-modal"), "true");
   assert.ok(dialog.getAttribute("aria-labelledby"));
-  assert.ok(dialog.querySelector(".modal-header"));
-  assert.ok(dialog.querySelector(".modal-body"));
-  assert.ok(dialog.querySelector(".modal-footer"));
+  for (const part of [".modal-header", ".modal-body", ".modal-footer"]) assert.ok(dialog.querySelector(part), part);
+  const field = name => dialog.querySelector(`[data-role="issue-new-${name}"]`);
+  const submit = () => dialog[Object.keys(dialog).find(key => key.startsWith("__reactProps$"))].onSubmit({ preventDefault() {} });
+  const asked = () => sent.filter(message => message.kind === "add_task");
 
-  const title = dialog.querySelector('[data-role="issue-new-title"]');
-  // Issue #7729 AC-1: auto-merge is the PR-side mark, not a registration option.
-  assert.equal(dialog.querySelector('[data-role="issue-new-auto-merge"]'), null);
-  assert.equal(dialog.querySelector('input[type="checkbox"]'), null);
-  assert.doesNotMatch(dialog.textContent, /auto-merge/i);
+  // An empty title sends nothing. Only open themes take tasks.
+  submit();
+  assert.deepEqual(asked(), []);
+  assert.deepEqual([...field("theme").querySelectorAll("option")].map(option => option.textContent), ["None", "Refresh"]);
 
-  // An empty title sends nothing.
-  const before = sent.length;
-  dialog.querySelector('[data-action="issue-new-register"]').click();
-  assert.equal(sent.length, before);
+  typeInto(field("title"), "  Search the logs  ");
+  typeInto(field("body"), "Find a word.");
+  field("theme")[Object.keys(field("theme")).find(key => key.startsWith("__reactProps$"))].onChange({ target: { value: "70" } });
+  submit();
+  assert.deepEqual(asked(), [{ kind: "add_task", request_id: 1, title: "Search the logs", body: "Find a word.", theme: 70, queue: true }]);
+  // A second press while GitHub answers adds no second task.
+  submit();
+  assert.equal(asked().length, 1);
+  assert.ok(backdrop.classList.contains("open"), "it waits for the answer");
 
-  typeInto(title, "  Investigate flaky release gate  ");
-  dialog.querySelector('[data-action="issue-new-register-launch"]').click();
-  assert.deepEqual(sent.at(-1), {
-    kind: "quick_register_issue",
-    title: "Investigate flaky release gate",
-    launch: true,
-  });
-  assert.equal(backdrop.classList.contains("open"), false, "the popover closes");
+  answer({ kind: "task_added", request_id: 1, error: "Theme #70 is closed, so no Issue was put under it." });
+  assert.match(dialog.querySelector("[role=alert]").textContent, /is closed/);
+  assert.equal(field("body").value, "Find a word.", "a refusal loses nothing");
+  submit();
+  answer({ kind: "task_added", request_id: 1, task: { number: 11, title: "Old answer", warnings: [] } });
+  assert.ok(backdrop.classList.contains("open"), "an answer to an older request changes nothing");
+  answer({ kind: "task_added", request_id: 2, task: { number: 12, title: "Search the logs", theme: 70, warnings: ["A warning."] } });
+  assert.equal(backdrop.classList.contains("open"), false);
+  assert.equal(body.querySelector(".issue-queue-feedback").textContent, "Added #12 to “Refresh”. A warning.");
 
   body.querySelector('[data-action="issue-new"]').click();
-  assert.equal(title.value, "", "the popover reopens empty");
-  typeInto(title, "Plain register");
-  dialog.querySelector('[data-action="issue-new-register"]').click();
-  assert.deepEqual(sent.at(-1), {
-    kind: "quick_register_issue",
-    title: "Plain register",
-    launch: false,
-  });
-
-  surface.applyIssueRegistrationResult({ level: "error", message: "Issue registration failed", issue_number: null });
+  assert.equal(field("title").value, "", "the dialog opens empty again");
+  typeInto(field("title"), "Half written");
+  dialog.querySelector('[data-action="issue-new-cancel"]').click();
   body.querySelector('[data-action="issue-new"]').click();
-  assert.equal(title.value, "Plain register", "a refused registration gives the title back");
-  dialog.querySelector('[data-action="issue-new-register"]').click();
-  surface.applyIssueRegistrationResult({ level: "info", message: "Issue registered", issue_number: 12 });
-  body.querySelector('[data-action="issue-new"]').click();
-  assert.equal(title.value, "", "a registered title is not offered again");
-
-  typeInto(title, "Slow refusal");
-  dialog.querySelector('[data-action="issue-new-register"]').click();
-  body.querySelector('[data-action="issue-new"]').click();
-  assert.equal(title.value, "");
-  surface.applyIssueRegistrationResult({ level: "error", message: "Issue registration failed", issue_number: null });
-  assert.equal(title.value, "Slow refusal", "a refusal that arrives later still gives the title back");
+  assert.equal(field("title").value, "Half written", "closing it by mistake loses nothing");
 });
 
 // --- T-034 / AC-24 ---------------------------------------------------------
@@ -247,14 +239,9 @@ test("AC-24: a monitor error offers its center item without adding a row", async
     state: "error",
     last_error: "issue #3785: scan failed\nstack line",
   });
+  assert.deepEqual(reported, [], "gwt keeps the notice of it");
   assert.equal(failureShown(page), monitorDiagnostic({ message: "issue #3785: scan failed\nstack line" }).key);
   assert.equal(root.childElementCount, childCount, "no row is added to the screen");
-  assert.deepEqual(reported.at(-1), {
-    key: monitorDiagnostic({ message: "issue #3785: scan failed\nstack line" }).key,
-    title: "Issues",
-    message: "The Issues scan failed. Issue information may be out of date. Check Issues before starting more work.",
-    details: "issue #3785: scan failed\nstack line",
-  });
 });
 
 test("AC-24: a fleet outage is announced through the button and the center, not a banner row", async (t) => {
@@ -264,13 +251,8 @@ test("AC-24: a fleet outage is announced through the button and the center, not 
   const outage = "No implementation agent has been running for 1800s while 9 issue(s) were runnable";
 
   surface.applySchedulerStatus({ ...STATUS, agent_blackout: outage });
+  assert.deepEqual(reported, [], "gwt keeps the notice of it");
   assert.equal(failureShown(page), "issue-monitor:agent_blackout");
-  assert.deepEqual(reported.at(-1), {
-    key: "issue-monitor:agent_blackout",
-    title: "Issues",
-    message: "No implementation agent is running. Ready issues are waiting. Check your accounts and Tasks at once in Settings.",
-    details: outage,
-  });
 
   surface.applySchedulerStatus(STATUS);
   assert.equal(failureShown(page), "");
@@ -891,7 +873,7 @@ test("Issue #4499: running profile is separate from next-tier overrides in both 
 test("Issues list bursts render once while controls and notifications stay synchronous", async (t) => {
   const frames = new Set();
   let renders = 0;
-  const { body, surface, state, reported, resolved } = await makeFixture({ surface: {
+  const { body, surface, state, resolved } = await makeFixture({ surface: {
     scheduleFrame(run) { frames.add(run); return () => frames.delete(run); },
     renderOtherWork() { renders++; },
   } });
@@ -912,7 +894,6 @@ test("Issues list bursts render once while controls and notifications stay synch
   assert.equal(surface.schedulerModel.read().status.queue_len, 49);
   assert.equal(surface.schedulerModel.read().inboxByIssue[11].state, "launched");
   assert.equal(before.status.queue_len, 0, "previous snapshots remain immutable");
-  assert.ok(reported.some(error => error.details === "Transient error"), "transient errors are not coalesced away");
   assert.ok(resolved.includes(monitorDiagnostic({ message: "Transient error" }).key), "error recovery stays synchronous");
   assert.equal(surface.schedulerModel.read().counts.queue, 49, "the shared counts stay current");
   assert.equal(renders, 0, "Issues receipts wait for the shared frame before rendering the list");

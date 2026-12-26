@@ -10,6 +10,7 @@ import {
   withLiveGwtBackendLock,
 } from "./_helpers/live-gwt";
 import { clearNotifications } from "./_helpers/notifications";
+import { tellNotices } from "./_helpers/notices";
 
 const BASE = process.env.GWT_PLAYWRIGHT_BASE_URL ?? "";
 
@@ -184,12 +185,11 @@ test.describe("retired automatic restore sources", () => {
         await expect(drawer).toBeVisible();
         const skipped = drawer.locator(".notification-center__item")
           .filter({ hasText: "Automatic restore skipped: landed_worktree" });
-        await expect(skipped).toHaveCount(generation === 1 ? 1 : 0);
-        if (generation === 1) {
-          await expect(skipped).toHaveAttribute("data-level", "info");
-          await expect(skipped.locator(".notification-center__count"))
-            .toHaveText(`×${sources.length}`);
-        }
+        // gwt keeps the row across its restart; nothing is added to it.
+        await expect(skipped).toHaveCount(1);
+        await expect(skipped).toHaveAttribute("data-level", "info");
+        await expect(skipped.locator(".notification-center__count"))
+          .toHaveText(`×${sources.length}`);
         await expect(drawer.locator('.notification-center__item[data-level="error"]')).toHaveCount(0);
         await expect(page.locator("#wizard-modal")).toBeHidden();
         const observations = await page.evaluate(() => ({
@@ -242,10 +242,7 @@ test("Codex config failures retain cause, file, and recovery in launch error sur
     await gotoLiveGwt(page, BASE);
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
     const drawer = page.locator("#notification-center");
-    await page.evaluate(message => window.dispatchEvent(new CustomEvent("__gwt_test_inject", {
-      detail: { kind: "issue_monitor_toast", level: "error", message,
-        issue_number: 4153, notification_transition: null },
-    })), diagnostic);
+    await tellNotices(page, { id: "config", level: "error", issue_number: 4153, message: "An Issues request failed.", details: diagnostic });
     await page.locator("#op-notifications-button").click();
     const row = drawer.locator(".notification-center__item").filter({ hasText: "codex_config_preflight:" });
     await expect(row).toHaveCount(1);
@@ -299,14 +296,7 @@ test("automatic restore errors stay in Notifications while manual errors open a 
     await page.locator("#op-notifications-button").click();
 
     const restoreError = "Unable to restore saved Agent: configured executable is unavailable.";
-    await page.evaluate(message => {
-      window.dispatchEvent(new CustomEvent("__gwt_test_inject", {
-        detail: {
-          kind: "issue_monitor_toast", level: "error", message,
-          issue_number: null, notification_transition: null,
-        },
-      }));
-    }, restoreError);
+    await tellNotices(page, { id: "restore", level: "error", message: "An Issues request failed.", details: restoreError });
     await expect(bell).toHaveAttribute("data-unread", "1");
     await expect(bell.locator(".app-head__error")).toBeVisible();
     await expect(wizard).toBeHidden();
@@ -378,14 +368,7 @@ test("Issues fresh-session notifications retain each native conversation fallbac
       "Issues started a fresh session because native conversation is already held by window holder-window",
     ];
     for (const [index, message] of messages.entries()) {
-      await page.evaluate(message => {
-        window.dispatchEvent(new CustomEvent("__gwt_test_inject", {
-          detail: {
-            kind: "issue_monitor_toast", level: "warn", message,
-            issue_number: 4222, notification_transition: null,
-          },
-        }));
-      }, message);
+      await tellNotices(page, { id: `fresh-${index}`, level: "warn", issue_number: 4222, message });
       await expect(bell).toHaveAttribute("data-unread", String(index + 1));
     }
 
@@ -434,14 +417,7 @@ test("degraded resume warnings retain the reason and Start Work recovery without
 
     const reason = "injected resume capability installation failure";
     const warning = `Resume degraded to unbound (no execution authority). Reason: ${reason}. Input remains available. Use Start Work / Launch to obtain execution authority before delivering changes.`;
-    await page.evaluate(message => {
-      window.dispatchEvent(new CustomEvent("__gwt_test_inject", {
-        detail: {
-          kind: "issue_monitor_toast", level: "warn", message,
-          issue_number: 3626, notification_transition: null,
-        },
-      }));
-    }, warning);
+    await tellNotices(page, { id: "degraded", level: "warn", issue_number: 3626, message: warning });
     await expect(bell).toHaveAttribute("data-unread", "1");
     await expect(page.locator(".modal-backdrop:visible")).toHaveCount(0);
     await expect(page.locator("#wizard-modal")).toBeHidden();

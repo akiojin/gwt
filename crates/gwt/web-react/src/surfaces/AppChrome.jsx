@@ -57,6 +57,8 @@ function Entry({ entry, onActivate }) {
       ) : null}
       <span className="app-head__label">{entry.label}</span>
       {entry.mark ? <TaskMark state={entry.mark} /> : null}
+      {entry.state ? <span className="app-head__project-state app-head__state" data-state={entry.state.tone}>{entry.state.label}</span> : null}
+      {entry.pill ? <span className="app-head__pill">{entry.pill}</span> : null}
       {entry.count === undefined ? null : (
         <span className="app-head__count" hidden={!entry.count}>{entry.count}</span>
       )}
@@ -145,23 +147,25 @@ function TaskRow({ task, onFollow }) {
   );
 }
 
+function ProjectRow({ project, onFollow, ...link }) {
+  return (
+    <a className="side-row" href={project.url} title={project.name} {...link}
+      aria-current={project.current ? "page" : undefined} onClick={event => onFollow(project, event)}>
+      <ProjectIcon project={project} />
+      <span className="side-row__name">{project.name}</span>
+      <TaskMark state={project.mark} label={project.note} />
+      <Badge project={project} />
+    </a>
+  );
+}
+
 // The open projects and the tasks at work, the same on every page. They have a
 // store of their own, so a changed row redraws nothing else of the frame.
 function SideProjects({ store, onFollow }) {
   const projects = useStoreSelector(store, selectProjects);
   return (
     <ul className="side-list" data-side-projects aria-label="Projects">
-      {projects.map(project => (
-        <li key={project.key}>
-          <a className="side-row" href={project.url} data-side-project={project.key} title={project.name}
-            aria-current={project.current ? "page" : undefined} onClick={event => onFollow(project, event)}>
-            <ProjectIcon project={project} />
-            <span className="side-row__name">{project.name}</span>
-            <TaskMark state={project.mark} label={project.note} />
-            <Badge project={project} />
-          </a>
-        </li>
-      ))}
+      {projects.map(project => <li key={project.key}><ProjectRow project={project} onFollow={onFollow} data-side-project={project.key} /></li>)}
     </ul>
   );
 }
@@ -320,6 +324,55 @@ export function AppTabs({ store, onChoose }) {
 const selectBrand = state => state.brand;
 const selectProject = state => state.project;
 const selectSharing = state => state.sharing;
+const selectSwitchLabel = state => state.switchLabel;
+
+// On a phone the navigation is a sheet, so the project's name switches the
+// project: the same rows as in the navigation, in a menu of their own.
+function ProjectSwitch({ name, label, side, onChoose, onFollow }) {
+  const projects = useStoreSelector(side, selectProjects);
+  const [open, setOpen] = useState(false);
+  const button = useRef(null), menu = useRef(null);
+  useEffect(() => {
+    if (!open) return undefined;
+    const document = button.current.ownerDocument;
+    const onPress = event => {
+      if (!button.current?.contains(event.target) && !menu.current?.contains(event.target)) setOpen(false);
+    };
+    const onKeyDown = event => {
+      if (event.key !== "Escape") return;
+      setOpen(false);
+      focusElement(button.current);
+    };
+    document.addEventListener("click", onPress);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("click", onPress);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open]);
+  const follow = (project, event) => { setOpen(false); onFollow(project, event); };
+  return (
+    <div className="project-switch">
+      <button type="button" className="project-switch__button" data-project-switch ref={button} aria-label={`${label}: ${name}`}
+        aria-expanded={open} aria-controls="project-switch-menu" onClick={() => setOpen(!open)}>
+        <span className="app-head__project-name">{name}</span>
+        <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d={open ? "M4 10l4-4 4 4" : "M4 6l4 4 4-4"} /></svg>
+      </button>
+      <nav className="project-switch__menu" id="project-switch-menu" ref={menu} aria-label={label} hidden={!open}>
+        <ul className="side-list">
+          {projects.map(project => <li key={project.key}><ProjectRow project={project} onFollow={follow} data-switch-project={project.key} /></li>)}
+          <li>
+            <button type="button" className="side-row" data-switch-open onClick={() => { setOpen(false); onChoose("open"); }}>
+              <svg className="app-head__icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">{ICONS.open.map(path => <path key={path} d={path} />)}</svg>
+              <span className="side-row__name">Open a project</span>
+            </button>
+          </li>
+        </ul>
+      </nav>
+    </div>
+  );
+}
+
 const selectShowNavigation = state => state.showNavigation;
 
 // Brings back a navigation that was hidden to give the page its width.
@@ -348,30 +401,32 @@ function Sharing({ store, onChoose }) {
 
 // The project of a project page, with its state as a shape and a word, not
 // colour alone.
-export function AppHeaderContext({ store, onChoose, onToggleNavigation }) {
+export function AppHeaderContext({ store, side, onChoose, onFollow, onToggleNavigation }) {
   const project = useStoreSelector(store, selectProject);
+  const label = useStoreSelector(store, selectSwitchLabel);
   const show = <ShowNavigation store={store} onToggleNavigation={onToggleNavigation} />;
   return project ? (
     <>
-    {show}
-    <span className="app-head__project">
-      <span className="app-head__project-name" title={project.name}>{project.name}</span>
-      {project.state ? (
-        <span className="app-head__project-state" data-state={project.state}>{project.label}</span>
-      ) : null}
-    </span>
-    <Sharing store={store} onChoose={onChoose} />
+      {show}
+      <ProjectSwitch name={project.name} label={label} side={side} onChoose={onChoose} onFollow={onFollow} />
+      <span className="app-head__project">
+        <span className="app-head__project-name" title={project.name}>{project.name}</span>
+        {project.state ? (
+          <span className="app-head__project-state" data-state={project.state}>{project.label}</span>
+        ) : null}
+      </span>
+      <Sharing store={store} onChoose={onChoose} />
     </>
   ) : show;
 }
 
 // The whole header, for pages that do not ship its skeleton in their HTML.
-export function AppHeader({ store, onChoose, onToggleNavigation }) {
+export function AppHeader({ store, side, onChoose, onFollow, onToggleNavigation }) {
   const brand = useStoreSelector(store, selectBrand);
   return (
     <header className="app-head">
       <span className="app-head__brand">{brand}</span>
-      <AppHeaderContext store={store} onChoose={onChoose} onToggleNavigation={onToggleNavigation} />
+      <AppHeaderContext store={store} side={side} onChoose={onChoose} onFollow={onFollow} onToggleNavigation={onToggleNavigation} />
       <div className="app-head__row">
         <AppHeaderNav store={store} onChoose={onChoose} />
       </div>

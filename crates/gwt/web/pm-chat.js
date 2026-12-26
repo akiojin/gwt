@@ -34,6 +34,8 @@ export function decisionItemFromQueue(item) {
     effects: item.option_effects || [],
     // gwtd asks the user to allow one exact operation.
     confirms: item.confirms != null,
+    // How it ended before the user took that back, the oldest first.
+    earlier: item.earlier || [],
   };
 }
 
