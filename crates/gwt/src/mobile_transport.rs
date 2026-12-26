@@ -521,6 +521,10 @@ pub struct MobileReadPump {
     pending: Option<(MobileReadDelivery, usize)>,
     /// The newest Project projection, sent before anything queued.
     projection: Option<MobileReadDelivery>,
+    /// The projection the phone has or is about to get.
+    sent_projection: Option<String>,
+    /// The Project's terminals may have changed since the last projection.
+    outdated: bool,
     /// Pane sizes, sent before the output drawn at them, and outcomes of asks.
     grids: Vec<MobileReadDelivery>,
     /// The newest talk, questions and tasks, when they changed.
@@ -543,6 +547,8 @@ impl MobileReadPump {
             project,
             pending: None,
             projection: None,
+            sent_projection: None,
+            outdated: false,
             grids: Vec::new(),
             view: None,
             sent_view: None,
@@ -615,6 +621,10 @@ impl MobileReadPump {
             if self.take_outcome(&payload) {
                 continue;
             }
+            if payload.starts_with(WORKSPACE_STATE) {
+                self.outdated = true;
+                continue;
+            }
             let snapshot_id = format!("queue-{}", self.next_snapshot);
             self.next_snapshot += 1;
             if let Ok(delivery) = MobileReadDelivery::from_queued_terminal(
@@ -629,9 +639,25 @@ impl MobileReadPump {
         }
     }
 
-    /// Replace the waiting Project projection. A tab of another Project, or
-    /// one too large to send, is ignored.
-    fn push_projection(&mut self, tab: &ProjectTabView, allows_pane: impl Fn(&str) -> bool) {
+    /// Replace the waiting Project projection, unless the phone has the same
+    /// one. A tab of another Project, or one too large to send, is ignored.
+    /// True when it names a terminal that the one before did not.
+    fn push_projection(
+        &mut self,
+        tab: &ProjectTabView,
+        allows_pane: impl Fn(&str) -> bool,
+    ) -> bool {
+        let shown = build_mobile_snapshot(
+            env!("CARGO_PKG_VERSION"),
+            tab,
+            &self.project,
+            &self.project,
+            &allows_pane,
+        )
+        .and_then(|event| serde_json::to_string(&event).ok());
+        if shown.is_none() || shown == self.sent_projection {
+            return false;
+        }
         let snapshot_id = format!("project-{}", self.next_snapshot);
         self.next_snapshot += 1;
         if let Ok(delivery) = MobileReadDelivery::new(
@@ -642,13 +668,18 @@ impl MobileReadPump {
             &self.project,
             allows_pane,
         ) {
+            let mut opened = false;
             for pane in &delivery.pane_ids {
+                opened |= !self.sized.contains_key(pane);
                 self.sized.entry(pane.clone()).or_default();
             }
             self.sized
                 .retain(|pane, _| delivery.pane_ids.contains(pane));
             self.projection = Some(delivery);
+            self.sent_projection = shown;
+            return opened;
         }
+        false
     }
 
     /// Replace the waiting view, unless the phone has the same one.
@@ -748,6 +779,10 @@ impl MobileReadPump {
         std::mem::take(&mut self.repair_panes)
     }
 }
+
+/// How a queued event starts that says the open windows changed. It is only a
+/// sign to ask the runtime again: what it carries never reaches the phone.
+const WORKSPACE_STATE: &str = r#"{"kind":"workspace_state""#;
 
 /// The terminal events of the `BackendEvent` wire admitted from a queue payload.
 #[derive(Deserialize)]
@@ -1016,13 +1051,14 @@ pub enum MobileSessionEnd {
     TooMuchInput,
 }
 
-/// A mobile client that needs its whole screen: the runtime replies with the
-/// Project's current tab and queues a terminal snapshot of each of its panes.
+/// A mobile client that needs the Project's current tab. The runtime replies
+/// with it and, when `screens` is set, queues a terminal snapshot of each pane.
 /// It names no authority; the session checks what it may send.
 #[derive(Clone, Debug)]
 pub struct MobileResync {
     pub client_id: String,
     pub project: ProjectKey,
+    pub screens: bool,
     pub reply: mpsc::Sender<ProjectTabView>,
 }
 
@@ -1030,8 +1066,8 @@ pub struct MobileResync {
 /// client is registered on `hub` for its Project: queued terminal events go
 /// to the data channel through `MobileReadPump`, and admitted terminal input
 /// goes to `submit_input`. Every turn first rechecks the read authorization.
-/// `request_resync` is called once at the start, whenever the phone asks, and
-/// when dropped output must be repaired. `request_project` is called for each
+/// `request_resync` is called once at the start, whenever the phone asks,
+/// when dropped output must be repaired, and when the open windows changed. `request_project` is called for each
 /// admitted ask, and every few seconds for the Project's talk, questions and
 /// tasks once the phone asked for them. On return the client is unregistered
 /// and the peer closed.
@@ -1053,7 +1089,9 @@ pub async fn drive_peer(
         client_id,
         project,
     } = session;
-    let queue = hub.register_scoped(client_id.clone(), ClientScope::Project(project.clone()));
+    // A phone in a pocket shows nothing: it must not count as an open page,
+    // or the PC would keep its own notices back.
+    let queue = hub.register_operation(client_id.clone(), ClientScope::Project(project.clone()));
     let end = match hub.capture_project_binding(&client_id) {
         Some(client) => {
             run_session(
@@ -1574,6 +1612,7 @@ async fn run_session(
     let mut datagram = vec![0; DATAGRAM_BYTES];
     let (tabs, mut projected) = mpsc::channel(1);
     let mut resync = true;
+    let mut with_screens = false;
     let mut resynced_at = None;
     let mut renewal: Option<(String, Instant)> = None;
     let places = Arc::new(Semaphore::new(INPUTS_AT_ONCE));
@@ -1607,17 +1646,24 @@ async fn run_session(
             }
         }
         if let Ok(tab) = projected.try_recv() {
-            pump.push_projection(&tab, &allows_pane);
+            resync |= pump.push_projection(&tab, &allows_pane) && !with_screens;
         }
         pump.push_grids(|pane| hub.pane_grid(project, pane));
         resync |= !pump.take_repair_panes().is_empty();
         // A phone or a slow link must not make the runtime project endlessly.
-        if resync && resynced_at.is_none_or(|at: Instant| at.elapsed() >= RESYNC_INTERVAL) {
-            resync = false;
+        if (resync || pump.outdated)
+            && resynced_at.is_none_or(|at: Instant| at.elapsed() >= RESYNC_INTERVAL)
+        {
+            with_screens = std::mem::take(&mut resync);
+            pump.outdated = false;
+            if with_screens {
+                pump.sent_projection = None;
+            }
             resynced_at = Some(Instant::now());
             request_resync(MobileResync {
                 client_id: client_id.to_owned(),
                 project: project.clone(),
+                screens: with_screens,
                 reply: tabs.clone(),
             });
         }
@@ -1741,7 +1787,9 @@ async fn run_session(
                 }
             }
             _ = queue.wait_ready() => {}
-            Some(tab) = projected.recv() => pump.push_projection(&tab, &allows_pane),
+            Some(tab) = projected.recv() => {
+                resync |= pump.push_projection(&tab, &allows_pane) && !with_screens;
+            }
             received = async { view.as_mut().expect("a view is awaited").recv().await }, if view.is_some() => {
                 view = None;
                 if let Some(received) = received {

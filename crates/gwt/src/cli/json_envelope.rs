@@ -5444,6 +5444,7 @@ mod tests {
                 conflict: None,
                 unresolved_review_threads: None,
                 coderabbit_review_complete: None,
+                held_as_draft: None,
                 number: 4139,
                 title: "a PR".to_string(),
                 url: "https://example.com/pr/4139".to_string(),
