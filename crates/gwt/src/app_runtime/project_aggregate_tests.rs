@@ -112,7 +112,10 @@ fn remote_operation_failure_preserves_lifecycle_and_recovers_after_reattach() {
     let mut wire = Vec::new();
     for (kind, operation) in [
         (
-            RemoteRuntimeCommandKind::Input { reply_client: None, request_id: None },
+            RemoteRuntimeCommandKind::Input {
+                reply_client: None,
+                request_id: None,
+            },
             "input",
         ),
         (RemoteRuntimeCommandKind::Resize, "resize"),
@@ -137,7 +140,9 @@ fn remote_operation_failure_preserves_lifecycle_and_recovers_after_reattach() {
     }
     let ack = runtime.handle_remote_runtime_command_complete(completion(
         RemoteRuntimeCommandKind::Input {
-            reply_client: Some("origin".into()), request_id: None },
+            reply_client: Some("origin".into()),
+            request_id: None,
+        },
     ));
     assert!(matches!(&ack[0].target, DispatchTarget::Client(client) if client == "origin"));
     assert!(matches!(
@@ -288,7 +293,8 @@ fn remote_command_recovers_after_owner_identity_switch_and_health_recovery() {
                 },
             );
         }
-        let events = runtime.pane_send_input_to_window_events("origin".into(), &id, "recover\n", Some(74));
+        let events =
+            runtime.pane_send_input_to_window_events("origin".into(), &id, "recover\n", Some(74));
         assert!(
             events.is_empty(),
             "owner drift must defer, not refuse: {events:?}"
@@ -310,7 +316,11 @@ fn remote_command_recovers_after_owner_identity_switch_and_health_recovery() {
                 .iter()
                 .filter(|event| matches!(
                     event.event,
-                    BackendEvent::PaneSendResult { ok: true, request_id: Some(74), .. }
+                    BackendEvent::PaneSendResult {
+                        ok: true,
+                        request_id: Some(74),
+                        ..
+                    }
                 ))
                 .count(),
             1
@@ -351,19 +361,28 @@ fn remote_command_owner_recovery_expires_with_reason_and_attempts() {
     assert!(runtime
         .pane_send_input_to_window_events("origin".into(), &id, "expire\n", None)
         .is_empty());
-    assert!(runtime.queue_remote_runtime_command(
-        &id,
-        gwt::project_runtime::events::OwnerCommand::Resize {
-            id: String::new(),
-            incarnation: runtime.runtimes[&id].incarnation,
-            cols: 90,
-            rows: 30,
-        },
-        RemoteRuntimeCommandKind::Resize,
-    ).is_empty());
+    assert!(runtime
+        .queue_remote_runtime_command(
+            &id,
+            gwt::project_runtime::events::OwnerCommand::Resize {
+                id: String::new(),
+                incarnation: runtime.runtimes[&id].incarnation,
+                cols: 90,
+                rows: 30,
+            },
+            RemoteRuntimeCommandKind::Resize,
+        )
+        .is_empty());
     let start = Instant::now();
     // Commands are queued independently and need not have equal wait times.
-    runtime.runtimes.get_mut(&id).unwrap().pending_owner_commands.front_mut().unwrap().queued_at -= Duration::from_secs(1);
+    runtime
+        .runtimes
+        .get_mut(&id)
+        .unwrap()
+        .pending_owner_commands
+        .front_mut()
+        .unwrap()
+        .queued_at -= Duration::from_secs(1);
     assert!(runtime.next_runtime_output_deadline().is_some());
     // Drive the existing event-loop clock directly; no wall-clock sleep.
     let events = runtime.flush_runtime_output_batches(start + Duration::from_secs(11));
@@ -376,26 +395,49 @@ fn remote_command_owner_recovery_expires_with_reason_and_attempts() {
             _ => None,
         })
         .expect("expired command outcome");
-    let resize_error = events.iter().find_map(|event| match &event.event {
-        BackendEvent::WindowCommandError { operation, message, .. } if operation == "resize" => Some(message),
-        _ => None,
-    }).expect("expired resize outcome");
+    let resize_error = events
+        .iter()
+        .find_map(|event| match &event.event {
+            BackendEvent::WindowCommandError {
+                operation, message, ..
+            } if operation == "resize" => Some(message),
+            _ => None,
+        })
+        .expect("expired resize outcome");
     for error in [error, resize_error] {
-        assert!(error.contains("background process connection is interrupted"), "{error}");
-        assert!(error.contains("background process connection changed"), "{error}");
+        assert!(
+            error.contains("background process connection is interrupted"),
+            "{error}"
+        );
+        assert!(
+            error.contains("background process connection changed"),
+            "{error}"
+        );
         assert!(error.contains("target window is unavailable"), "{error}");
-        assert!(!error.contains("Some(") && !error.contains("Degraded"), "{error}");
+        assert!(
+            !error.contains("Some(") && !error.contains("Degraded"),
+            "{error}"
+        );
         assert!(error.contains("not delivered to the window"), "{error}");
-        assert!(error.contains("Reopen the window and check its state"), "{error}");
+        assert!(
+            error.contains("Reopen the window and check its state"),
+            "{error}"
+        );
         assert!(error.contains("Automatic recovery"), "{error}");
         assert!(error.contains("ms") && error.contains("attempt"), "{error}");
-        assert!(!error.contains("Refresh") && !error.contains("try again"), "{error}");
+        assert!(
+            !error.contains("Refresh") && !error.contains("try again"),
+            "{error}"
+        );
     }
     assert!(
         !runtime.pane_has_unsent_user_input(&id),
         "expired input must clear its speculative busy hint"
     );
-    let wire = events.iter().map(|event| serde_json::to_value(&event.event).unwrap()).collect::<Vec<_>>();
+    let wire = events
+        .iter()
+        .map(|event| serde_json::to_value(&event.event).unwrap())
+        .collect::<Vec<_>>();
     println!("ISSUE7523_EVENTS={}", serde_json::to_string(&wire).unwrap());
 }
 
@@ -804,10 +846,10 @@ fn project_notification_monitor_replay_is_suppressed_and_close_revokes_native() 
     );
     let event = OutboundEvent::project(
         context.project_key.clone(),
-        BackendEvent::IssueMonitorToast {
+        BackendEvent::SchedulerToast {
             host_notice: false,
             notification_transition: Some(
-                gwt::issue_monitor::MonitorNotificationTransition::NeedsHuman,
+                gwt::scheduler::MonitorNotificationTransition::NeedsHuman,
             ),
             notification_transition_id: Some("source-transition".into()),
             level: "error".into(),
@@ -984,11 +1026,11 @@ fn project_owner_health_is_project_scoped_and_rejects_stale_context() {
         .is_none());
     let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
     assert!(runtime
-        .issue_monitor_window_snapshot_for_tab("b", &now)
+        .scheduler_window_snapshot_for_tab("b", &now)
         .is_some());
     assert!(
         runtime
-            .issue_monitor_window_snapshot_for_tab("a", &now)
+            .scheduler_window_snapshot_for_tab("a", &now)
             .is_none(),
         "a native-managed project's GUI must not publish a second physical canvas, even when degraded"
     );
@@ -1097,12 +1139,15 @@ fn project_owner_health_is_project_scoped_and_rejects_stale_context() {
     let timing = capture_tracing_events(|| {
         assert!(runtime.flush_runtime_output_batches(deadline).iter().any(|event| matches!(&event.event, BackendEvent::TerminalPreview { text, .. } if text == "owner screen")));
     });
-    assert!(timing.iter().any(|event| {
-        event.target == "gwt.frontend.timing"
-            && event.fields.get("marker").map(String::as_str)
-                == Some("issue_5379_runtime_output_batch")
-            && event.fields.contains_key("elapsed_ms")
-    }), "authoritative owner batches must remain independently measurable");
+    assert!(
+        timing.iter().any(|event| {
+            event.target == "gwt.frontend.timing"
+                && event.fields.get("marker").map(String::as_str)
+                    == Some("issue_5379_runtime_output_batch")
+                && event.fields.contains_key("elapsed_ms")
+        }),
+        "authoritative owner batches must remain independently measurable"
+    );
     let status = gwt::project_runtime::events::OwnerEvent::Status {
         id: "owner-pane-a".into(),
         incarnation: 7,
@@ -1524,10 +1569,18 @@ fn repair_snapshot_forwards_output_held_while_it_was_in_flight() {
     assert_eq!(queued_snapshot_requests(&runtime), 1);
     // The pane keeps writing while the snapshot (captured at 6) is in flight.
     for (seq, data) in [(7, &b"seven"[..]), (8, &b"eight"[..])] {
-        let held = runtime.handle_project_owner_event(&a, 2, &identity, repair_output(seq, seq - 1, data));
-        assert!(forwarded_outputs(&held).is_empty(), "output stays behind the pending snapshot");
+        let held =
+            runtime.handle_project_owner_event(&a, 2, &identity, repair_output(seq, seq - 1, data));
+        assert!(
+            forwarded_outputs(&held).is_empty(),
+            "output stays behind the pending snapshot"
+        );
     }
-    assert_eq!(queued_snapshot_requests(&runtime), 1, "one shared repair request");
+    assert_eq!(
+        queued_snapshot_requests(&runtime),
+        1,
+        "one shared repair request"
+    );
     let repaired = runtime.handle_project_owner_snapshot(repair_snapshot(&a, &identity, 6));
     let snapshot_at = repaired
         .iter()
@@ -1538,7 +1591,10 @@ fn repair_snapshot_forwards_output_held_while_it_was_in_flight() {
         .iter()
         .position(|event| matches!(event.event, BackendEvent::TerminalOutput { .. }))
         .expect("held output follows the snapshot");
-    assert!(snapshot_at < output_at, "held output never overtakes the snapshot");
+    assert!(
+        snapshot_at < output_at,
+        "held output never overtakes the snapshot"
+    );
     let forwarded: Vec<u8> = forwarded_outputs(&repaired)
         .into_iter()
         .flat_map(|(_, data)| data)
@@ -1568,7 +1624,11 @@ fn repair_snapshot_still_follows_up_when_held_output_cannot_continue_it() {
         .iter()
         .any(|event| matches!(event.event, BackendEvent::TerminalSnapshot { .. })));
     assert!(forwarded_outputs(&repaired).is_empty());
-    assert_eq!(queued_snapshot_requests(&runtime), 2, "a broken chain repairs again");
+    assert_eq!(
+        queued_snapshot_requests(&runtime),
+        2,
+        "a broken chain repairs again"
+    );
 
     // Held output beyond one PTY batch is not retained; the repair follows up.
     let (mut runtime, a, identity) = remote_repair_fixture(temp.path());
@@ -1578,5 +1638,9 @@ fn repair_snapshot_still_follows_up_when_held_output_cannot_continue_it() {
     runtime.handle_project_owner_event(&a, 2, &identity, repair_output(8, 7, b"eight"));
     let repaired = runtime.handle_project_owner_snapshot(repair_snapshot(&a, &identity, 6));
     assert!(forwarded_outputs(&repaired).is_empty());
-    assert_eq!(queued_snapshot_requests(&runtime), 2, "overflow repairs again");
+    assert_eq!(
+        queued_snapshot_requests(&runtime),
+        2,
+        "overflow repairs again"
+    );
 }

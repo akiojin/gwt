@@ -22,7 +22,7 @@ export function projectAgentSummary(aggregate = {}) {
   });
 }
 
-function normalizedIssueMonitorQuotaHold(status) {
+function normalizedSchedulerQuotaHold(status) {
   const quotaHold = status?.quota_hold;
   if (!quotaHold || typeof quotaHold !== "object" || Array.isArray(quotaHold)) {
     return null;
@@ -36,7 +36,7 @@ function normalizedIssueMonitorQuotaHold(status) {
 
 export function monitorPresentation(status = {}) {
   const enabled = Boolean(status.enabled);
-  const quotaHold = normalizedIssueMonitorQuotaHold(status);
+  const quotaHold = normalizedSchedulerQuotaHold(status);
   const rawState = String(status.state || (enabled ? "idle" : "disabled"));
   let state = enabled ? rawState : "disabled";
   const quotaHoldEligible = [

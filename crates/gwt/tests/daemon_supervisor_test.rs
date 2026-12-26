@@ -189,10 +189,10 @@ fn ensure_running_reuses_the_project_authority_before_its_local_endpoint() {
         .join("projects")
         .join(&caller_scope.repo_hash)
         .join("project-state/issue-monitor.json");
-    gwt::save_issue_monitor_prefs(&prefs_path, &gwt::IssueMonitorPrefs::default()).unwrap();
-    let (_, _lease) = gwt::establish_issue_monitor_authority_fence(
+    gwt::save_scheduler_prefs(&prefs_path, &gwt::SchedulerPrefs::default()).unwrap();
+    let (_, _lease) = gwt::establish_scheduler_authority_fence(
         &prefs_path,
-        &gwt::IssueMonitorAuthorityFence::current_process(),
+        &gwt::SchedulerAuthorityFence::current_process(),
         always_alive,
     )
     .unwrap();
@@ -226,13 +226,13 @@ fn free_v2_authority_lease_recovers_without_retiring_a_reused_pid() {
         .join("projects")
         .join(&scope.repo_hash)
         .join("project-state/issue-monitor.json");
-    gwt::save_issue_monitor_prefs(&prefs_path, &gwt::IssueMonitorPrefs::default()).unwrap();
-    gwt::persist_issue_monitor_authority_fence(
+    gwt::save_scheduler_prefs(&prefs_path, &gwt::SchedulerPrefs::default()).unwrap();
+    gwt::persist_scheduler_authority_fence(
         &prefs_path,
-        &gwt::IssueMonitorAuthorityFence::current_process(),
+        &gwt::SchedulerAuthorityFence::current_process(),
     )
     .unwrap();
-    let fence_path = gwt::issue_monitor_authority_fence_path(&prefs_path);
+    let fence_path = gwt::scheduler_authority_fence_path(&prefs_path);
     let original_fence = std::fs::read(&fence_path).unwrap();
     let original_prefs = std::fs::read(&prefs_path).unwrap();
 
@@ -280,18 +280,18 @@ fn held_lease_with_stale_descriptor_cannot_retire_an_unverified_pid() {
         .join("projects")
         .join(&scope.repo_hash)
         .join("project-state/issue-monitor.json");
-    gwt::save_issue_monitor_prefs(&prefs_path, &gwt::IssueMonitorPrefs::default()).unwrap();
-    let (_, _new_owner_lease) = gwt::establish_issue_monitor_authority_fence(
+    gwt::save_scheduler_prefs(&prefs_path, &gwt::SchedulerPrefs::default()).unwrap();
+    let (_, _new_owner_lease) = gwt::establish_scheduler_authority_fence(
         &prefs_path,
-        &gwt::IssueMonitorAuthorityFence::current_process(),
+        &gwt::SchedulerAuthorityFence::current_process(),
         always_alive,
     )
     .unwrap();
     // A new starter holds the lease, while the old process's fence and
     // descriptor still name a PID now reused by an unrelated process.
-    gwt::persist_issue_monitor_authority_fence(
+    gwt::persist_scheduler_authority_fence(
         &prefs_path,
-        &gwt::IssueMonitorAuthorityFence::current_process(),
+        &gwt::SchedulerAuthorityFence::current_process(),
     )
     .unwrap();
     let calls = Arc::new(AtomicUsize::new(0));
@@ -433,10 +433,10 @@ fn a_contended_prefs_lock_bounds_the_supervisor_authority_probe() {
         .join("projects")
         .join(&scope.repo_hash)
         .join("project-state/issue-monitor.json");
-    gwt::save_issue_monitor_prefs(&prefs_path, &gwt::IssueMonitorPrefs::default()).unwrap();
-    gwt::persist_issue_monitor_authority_fence(
+    gwt::save_scheduler_prefs(&prefs_path, &gwt::SchedulerPrefs::default()).unwrap();
+    gwt::persist_scheduler_authority_fence(
         &prefs_path,
-        &gwt::IssueMonitorAuthorityFence::current_process(),
+        &gwt::SchedulerAuthorityFence::current_process(),
     )
     .unwrap();
     let lock = std::fs::OpenOptions::new()

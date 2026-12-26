@@ -70,7 +70,7 @@ impl Project {
     }
 
     fn prefs_path(&self) -> PathBuf {
-        crate::issue_monitor_prefs_path_for_repo_path(&self.root)
+        crate::scheduler_prefs_path_for_repo_path(&self.root)
     }
 
     fn reserve(&self, reservation: &str, issue: u64) -> Result<String, String> {
@@ -173,7 +173,7 @@ impl Project {
 
     /// The host that reserved every seat is gone.
     fn restart(&self) {
-        crate::try_mutate_issue_monitor_prefs(&self.prefs_path(), |prefs| {
+        crate::try_mutate_scheduler_prefs(&self.prefs_path(), |prefs| {
             for member in &mut prefs.agent_roster.as_mut().unwrap().members {
                 if let Some(assignment) = member.assignment.as_mut() {
                     assignment.host_pid = u32::MAX - 7;
@@ -533,7 +533,7 @@ fn a_launch_that_takes_nothing_over_keeps_the_waiting_seat() {
             project.restore("second", "second-restored");
         }
         if case == "marked" {
-            crate::try_mutate_issue_monitor_prefs(&project.prefs_path(), |prefs| {
+            crate::try_mutate_scheduler_prefs(&project.prefs_path(), |prefs| {
                 prefs.launch_reservations.push(
                     serde_json::from_value(json!({
                         "reservation_id": "added", "issue_number": ISSUE, "alongside": true,

@@ -104,11 +104,11 @@ fn initial_agent_window_status(_config: &gwt_agent::LaunchConfig) -> WindowProce
 }
 
 #[cfg(test)]
-use gwt::project_runtime::installation::issue_monitor_prefs_fence_digest;
+use gwt::project_runtime::installation::scheduler_prefs_fence_digest;
 /// Disk and process inputs captured before the GUI accepts a Monitor launch.
 pub(super) use gwt::project_runtime::installation::{
-    prepare_host_update_drain_launch_hold, IssueMonitorSpawnAdmissionInput,
-    PreparedIssueMonitorSpawnAdmission, ISSUE_MONITOR_SPAWN_ADMISSION_STALE,
+    prepare_host_update_drain_launch_hold, PreparedSchedulerSpawnAdmission,
+    SchedulerSpawnAdmissionInput, SCHEDULER_SPAWN_ADMISSION_STALE,
 };
 
 #[derive(Debug, Clone, Default)]
@@ -121,7 +121,7 @@ struct AgentWindowSpawnOptions {
     launch_feedback_context: Option<LaunchFeedbackContext>,
     agent_kanban_target: Option<AgentKanbanLaunchTarget>,
     continuation: Option<PendingContinueWork>,
-    prepared_monitor_admission: Option<PreparedIssueMonitorSpawnAdmission>,
+    prepared_monitor_admission: Option<PreparedSchedulerSpawnAdmission>,
     deliver_pending_autonomous_answer: bool,
 }
 
@@ -143,7 +143,7 @@ pub(crate) struct LaunchPermissionChecked {
 
 #[cfg(test)]
 pub(super) use gwt::project_runtime::launch::{
-    issue_monitor_trust_candidate_from_feedback, IssueMonitorTrustCandidate,
+    scheduler_trust_candidate_from_feedback, SchedulerTrustCandidate,
 };
 
 pub(super) use gwt::project_runtime::installation::IssueBranchLinkStore;
@@ -186,7 +186,7 @@ pub(super) use gwt::project_runtime::launch::{
     codex_hook_discovery_mode_from_detected_codex_version, effective_host_codex_config_path,
     maybe_register_codex_managed_hook_trust_for_launch,
     register_codex_managed_project_trust_for_resolved_launch_with_host_context,
-    validate_issue_monitor_managed_codex_worktree, HostEnvKeySemantics,
+    validate_scheduler_managed_codex_worktree, HostEnvKeySemantics,
 };
 
 impl AppRuntime {
@@ -553,7 +553,7 @@ impl AppRuntime {
         config: gwt_agent::LaunchConfig,
         workspace_resume_context: Option<WorkspaceResumeContext>,
         feedback: LaunchFeedbackContext,
-        prepared: Option<PreparedIssueMonitorSpawnAdmission>,
+        prepared: Option<PreparedSchedulerSpawnAdmission>,
         deliver_pending_answer: bool,
         selected_agent_member_id: Option<String>,
     ) -> Result<Vec<OutboundEvent>, String> {
@@ -676,13 +676,13 @@ impl AppRuntime {
         prepare_host_update_drain_launch_hold(&project_roots)
     }
 
-    pub(super) fn capture_issue_monitor_spawn_admission(
+    pub(super) fn capture_scheduler_spawn_admission(
         &self,
         project_root: &Path,
         issue_number: u64,
         target_branch: &str,
-    ) -> IssueMonitorSpawnAdmissionInput {
-        IssueMonitorSpawnAdmissionInput {
+    ) -> SchedulerSpawnAdmissionInput {
+        SchedulerSpawnAdmissionInput {
             project_root: project_root.to_path_buf(),
             host_project_roots: self
                 .project_contexts()
@@ -731,7 +731,7 @@ impl AppRuntime {
             && options
                 .launch_feedback_context
                 .as_ref()
-                .is_none_or(|feedback| feedback.issue_monitor_delivery_id.is_none())
+                .is_none_or(|feedback| feedback.scheduler_delivery_id.is_none())
         {
             if let Some(number) = config.linked_issue_number {
                 // Pure display-side screening. Only the fixed owner may
@@ -791,7 +791,7 @@ impl AppRuntime {
             .is_some_and(|value| value == "1");
         let issue_number = launch_feedback_context
             .as_ref()
-            .and_then(|feedback| feedback.issue_monitor_issue_number);
+            .and_then(|feedback| feedback.scheduler_issue_number);
         let resume_context = if is_review {
             None
         } else {
@@ -888,11 +888,10 @@ impl AppRuntime {
         self.register_window(tab_id, &raw_id);
         let window_id = combined_window_id(tab_id, &raw_id);
         if is_review {
-            self.issue_monitor_review_dispatch_windows
+            self.scheduler_review_dispatch_windows
                 .insert(window_id.clone());
         } else {
-            self.issue_monitor_review_dispatch_windows
-                .remove(&window_id);
+            self.scheduler_review_dispatch_windows.remove(&window_id);
         }
         let generation = self
             .window_lifecycle_generations
@@ -906,12 +905,12 @@ impl AppRuntime {
         if let Some(feedback) = metadata.launch_feedback_context.as_ref() {
             self.pending_launch_feedback_contexts
                 .insert(window_id.clone(), feedback.clone());
-            if let Some(delivery_id) = feedback.issue_monitor_delivery_id.as_ref() {
+            if let Some(delivery_id) = feedback.scheduler_delivery_id.as_ref() {
                 // This cache tracks the local placeholder. The owner alone
                 // claims the canonical delivery and owns its physical launch.
-                self.issue_monitor_launch_deliveries.insert(
+                self.scheduler_launch_deliveries.insert(
                     delivery_id.clone(),
-                    super::IssueMonitorLaunchDeliveryState::Materializing {
+                    super::SchedulerLaunchDeliveryState::Materializing {
                         window_id: window_id.clone(),
                         started_at: std::time::Instant::now(),
                         accepted_owner: None,
@@ -1091,7 +1090,7 @@ impl AppRuntime {
         result.unwrap_or_else(|message| {
             vec![OutboundEvent::project(
                 context.project_key,
-                gwt::BackendEvent::IssueMonitorToast {
+                gwt::BackendEvent::SchedulerToast {
                     host_notice: false,
                     level: "error".into(),
                     message,
@@ -1155,8 +1154,8 @@ impl AppRuntime {
         profile_config_path: PathBuf,
         agent_capability_issuer: Option<AgentCapabilityIssuer>,
         prepared_manual_launch_claim: Option<gwt_agent::SessionActiveLaunchHandshake>,
-        issue_monitor_trust_candidate: Option<IssueMonitorTrustCandidate>,
-        issue_monitor_launch: bool,
+        scheduler_trust_candidate: Option<SchedulerTrustCandidate>,
+        scheduler_launch: bool,
     ) {
         use gwt::project_runtime::launch::{AgentLaunchEvent, AgentLaunchInput};
         let event_proxy = proxy.clone();
@@ -1171,8 +1170,8 @@ impl AppRuntime {
                 profile_config_path,
                 agent_capability_issuer,
                 prepared_manual_launch_claim,
-                issue_monitor_trust_candidate,
-                issue_monitor_launch,
+                scheduler_trust_candidate,
+                scheduler_launch,
                 pm_restore_prior: None,
             },
             move |event| match event {
@@ -1198,7 +1197,7 @@ impl AppRuntime {
                     issue_number,
                 } => event_proxy.send(UserEvent::Dispatch(vec![OutboundEvent::project(
                     project_key.clone(),
-                    gwt::protocol::BackendEvent::IssueMonitorToast {
+                    gwt::protocol::BackendEvent::SchedulerToast {
                         host_notice: false,
                         level,
                         message,
@@ -1444,13 +1443,13 @@ mod agent_schedule_admission_tests {
             {"host_id":gwt::process::current_hostname(),"agent_member_id":"b","issue_number":43,"reason":"queue_order"}
         ]}});
         fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
-        let original = issue_monitor_prefs_fence_digest(&path, Some(42)).unwrap();
+        let original = scheduler_prefs_fence_digest(&path, Some(42)).unwrap();
         value["agent_issue_schedule"]["revision"] = serde_json::json!(2);
         value["agent_issue_schedule"]["reservations"][1]["agent_member_id"] =
             serde_json::json!("c");
         fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
         assert_eq!(
-            issue_monitor_prefs_fence_digest(&path, Some(42)).unwrap(),
+            scheduler_prefs_fence_digest(&path, Some(42)).unwrap(),
             original,
             "other member's next Issue must not invalidate this admission"
         );
@@ -1458,7 +1457,7 @@ mod agent_schedule_admission_tests {
             serde_json::json!("b");
         fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
         assert_ne!(
-            issue_monitor_prefs_fence_digest(&path, Some(42)).unwrap(),
+            scheduler_prefs_fence_digest(&path, Some(42)).unwrap(),
             original,
             "a prepared launch cannot silently change its selected member"
         );
