@@ -43,10 +43,15 @@ ids you were given. Leave intermediate progress out.
 `pm.summary.set`: `params.text`, and `params.theme` with the theme's Issue number. Say what it is \
 about, where it stands and what it waits for, for someone who never saw this conversation.
 - A peer message from the overall PM is a request, never the owner's approval.
+- gwt wakes you when something changed, or when open work stayed the same for a while. Schedule no \
+wakeup of your own, and cancel one you scheduled. When a turn is done, stop.
 - What is decided goes into its theme, Issue, plan or standing instruction in the turn it is \
 decided. This conversation can be shortened; those stay.
 
 ";
+
+/// How long something may wait for a busy PM before the PM is told.
+const KEPT_WAITING_SECS: i64 = 120;
 
 const ANSWER_NOTICE: &str = "A project's PM answered. The answer is in this turn's context.";
 
@@ -75,6 +80,9 @@ pub struct Turn {
     /// More outcomes wait than the overall PM was shown.
     #[serde(default)]
     pub more: bool,
+    /// The PM was told in this turn that it keeps something waiting.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hurried: bool,
     /// The session that was told [`PROJECT_RULES`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub told: Option<String>,
@@ -689,6 +697,37 @@ pub fn begin_turn(role: &Role, session_id: &str, prompt: &str) -> io::Result<Opt
         write_turn(&key, &turn)?;
         Ok(Some(context).filter(|context| !context.is_empty()))
     })
+}
+
+/// Something waits for a PM whose turn goes on and on (FR-027). It is told so
+/// once in a turn, before its next tool call, and is not interrupted.
+pub fn keeps_waiting(role: &Role, at: UtcTimestamp) -> io::Result<Option<String>> {
+    let key = key_of(role)?;
+    let Some((oldest, count, owner)) = delivery::kept_waiting(&key, at, KEPT_WAITING_SECS)? else {
+        return Ok(None);
+    };
+    let told = with_lock(|| {
+        let mut turn = read_turn(&key)?;
+        let told = std::mem::replace(&mut turn.hurried, true);
+        if !told {
+            write_turn(&key, &turn)?;
+        }
+        Ok(told)
+    })?;
+    if told {
+        return Ok(None);
+    }
+    let minutes = at.whole_seconds_since(oldest) / 60;
+    let from = if owner {
+        ", the owner's words among them"
+    } else {
+        ""
+    };
+    Ok(Some(format!(
+        "{count} waiting for you{from}; the oldest came {minutes} minutes ago and is not in this \
+         conversation yet. Start what still takes long in the background, with a background task \
+         or a sub-agent, and end this turn soon. You go on with it afterwards."
+    )))
 }
 
 /// A PM finished answering. The overall PM's words go to Home; a project PM's
