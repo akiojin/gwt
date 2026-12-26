@@ -5,6 +5,7 @@ import { basename, isAbsolute, join, relative } from "node:path";
 import { expect, test } from "@playwright/test";
 import { gotoLiveGwt, withLiveGwtBackendLock } from "./_helpers/live-gwt";
 import { chooseInNavigation } from "./_helpers/navigation";
+import { openSettingsTab } from "./_helpers/settings";
 
 const BASE = process.env.GWT_PLAYWRIGHT_BASE_URL ?? "";
 const HOME = process.env.GWT_PLAYWRIGHT_CHECK_HOME ?? "";
@@ -67,12 +68,12 @@ test.describe("Issue #5601 web cleanup (isolated live checkout)", () => {
       await chooseInNavigation(page, '.project-screens [data-surface="settings"]');
       const settings = page.locator('.workspace-window[data-preset="settings"]');
       await expect(settings).toBeVisible({ timeout: 30_000 });
-      await settings.getByRole("tab", { name: "General", exact: true }).click();
+      await openSettingsTab(settings, "general");
       await expect(settings.getByRole("tab", { name: "General", exact: true })).toHaveAttribute("aria-selected", "true");
       await expect(settings.locator('[data-settings-panel="general"]')).toBeVisible();
       await expect(settings.getByLabel("Output Language", { exact: true })).toBeEnabled({ timeout: 30_000 });
       await info.attach(`${phase}-settings-${theme}`, { body: await page.screenshot(), contentType: "image/png" });
-      await settings.getByRole("tab", { name: "This project", exact: true }).click();
+      await openSettingsTab(settings, "issues");
       await expect(settings.getByRole("tab", { name: "This project", exact: true })).toHaveAttribute("aria-selected", "true");
       await expect(settings.locator('[data-settings-panel="issues"]')).toBeVisible();
       await chooseInNavigation(page, '.project-screens [data-surface="agents"]');

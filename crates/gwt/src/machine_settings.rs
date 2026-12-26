@@ -13,7 +13,7 @@
 
 use std::path::{Path, PathBuf};
 
-use gwt_config::{PerfConfig, Settings};
+use gwt_config::{PerfConfig, Settings, WorktreeCleanupMode};
 use serde::{Deserialize, Serialize};
 
 use crate::{agent_names::TraitSpeed, protocol::BackendEvent};
@@ -53,6 +53,11 @@ pub struct MachineSettingsChange {
     /// press gets here: no Project Manager operation takes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paid_speed_allowed: Option<bool>,
+    /// What happens to the worktree of a completed task, for every project
+    /// without a choice of its own (worktree-cleanup FR-022). Only the
+    /// person's own press gets here: no Project Manager operation takes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_cleanup: Option<WorktreeCleanupMode>,
     /// The person has read that agents are no longer registered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registration_notice_read: Option<bool>,
@@ -278,6 +283,9 @@ pub fn apply_change(
         if let Some(days) = change.measurement_retention_days {
             settings.perf.retention_days = days;
         }
+        if let Some(mode) = change.worktree_cleanup {
+            settings.worktree_cleanup.mode = mode;
+        }
         Ok(settings.perf.clone())
     })
     .map_err(|error| MachineSettingsError::Storage(error.to_string()))
@@ -360,6 +368,7 @@ fn snapshot(
         terminal_shells: shells,
         measurement_enabled: settings.perf.enabled,
         measurement_retention_days: settings.perf.retention_days,
+        worktree_cleanup: settings.worktree_cleanup.mode,
         error: error.or(load_error).map(|error| error.to_string()),
     }
 }
@@ -446,6 +455,41 @@ mod tests {
         assert_eq!(
             Settings::load_from_path(&path).unwrap().terminal.shell,
             None
+        );
+    }
+
+    /// worktree-cleanup FR-022: off until the person chooses, and a project's
+    /// own choice stays.
+    #[test]
+    fn the_cleanup_of_this_computer_leaves_the_choice_of_a_project() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let path = home.path().join("config.toml");
+        let mode = |event| match event {
+            BackendEvent::MachineSettings {
+                worktree_cleanup,
+                error: None,
+                ..
+            } => worktree_cleanup,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(mode(get_event(&path, None)), WorktreeCleanupMode::Off);
+        assert!(!path.exists(), "looking writes nothing");
+        std::fs::write(
+            &path,
+            "debug = true\n[worktree_cleanup.projects]\n\"owner/kept\" = \"off\"\n",
+        )
+        .unwrap();
+        let change = serde_json::from_value(serde_json::json!({"worktree_cleanup": "auto"}));
+        assert_eq!(
+            mode(update_event(&path, None, &change.unwrap())),
+            WorktreeCleanupMode::Auto
+        );
+        let saved = Settings::load_from_path(&path).unwrap();
+        assert!(saved.debug);
+        assert_eq!(
+            saved.worktree_cleanup.mode_for(Some("owner/kept")),
+            WorktreeCleanupMode::Off
         );
     }
 

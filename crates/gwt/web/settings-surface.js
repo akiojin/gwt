@@ -28,6 +28,12 @@ const SETUP_STEPS = SETUP_REVIEW_STEPS.map(({ step, label }) => ({ step, label, 
 // Links of earlier versions to a section that is part of another one now.
 const MOVED_SECTIONS = { agents: "issues", hooks: "issues" };
 
+// FR-038: the settings of this computer and those of the open project are two
+// screens of one window. What each shows first:
+const FIRST_SECTIONS = { machine: "general", project: "issues" };
+const PROJECT_SECTIONS = ["issues", "team"];
+export const settingsScreen = section => (PROJECT_SECTIONS.includes(section) ? "project" : "machine");
+
 // Empty input = automatic (null). A non-integer or value below 1 is
 // invalid (undefined) and is rejected before anything is sent.
 function parseOptionalPositiveInteger(raw) {
@@ -88,6 +94,7 @@ export function createSettingsSurface({
   developerMode = null,
   teamSettings = null,
   ownComputers = null,
+  copyText = async text => { await document.defaultView.navigator.clipboard.writeText(text); return true; },
   scheduleFrame,
 }) {
   // Secrets in the environment of an agent are taken out by the backend before
@@ -136,6 +143,7 @@ export function createSettingsSurface({
     lowerWhenBusy: true,
     speed: "",
     paidSpeedAllowed: false,
+    worktreeCleanup: "off",
     earlierPersonalities: [],
     draft: {},
   }, { scheduleFrame });
@@ -274,6 +282,7 @@ export function createSettingsSurface({
       lowerWhenBusy: event.lower_when_busy !== false,
       speed: event.speed || "normal",
       paidSpeedAllowed: event.paid_speed_allowed === true,
+      worktreeCleanup: event.worktree_cleanup || "off",
       earlierPersonalities: event.earlier_personalities || [],
       draft: {},
     }));
@@ -511,16 +520,18 @@ export function createSettingsSurface({
 
   function createActions(body, windowData, project) {
     return {
-      openSection: section => openSection(body, section),
+      openSection: (section, focus) => openSection(body, section, focus),
+      openScreen: screen => openSection(body, windows.get(body)?.last[screen], true),
       pressed: () => {
         focusWindowLocally(windowData.id);
         send({ kind: "focus_window", id: windowData.id });
       },
       openShortcuts: () => command("open-help"),
       openTerminal: () => command("spawn-shell"),
+      openBranches: () => command("open-branches"),
       openLogs: () => focusOrSpawnPreset("logs"),
       manageTools: onOpenTools,
-      copyText: text => document.defaultView.navigator.clipboard?.writeText(text),
+      copyText,
       checkForUpdates: () => send({ kind: "check_for_updates" }),
       openUpdateLog: path => send({ kind: "open_update_log", ...(path && { log_path: path }) }),
       setAutoApplyUpdates, checkSetup: requestSetupChecks, saveMachine, setAutostart, setAgentResource,
@@ -562,7 +573,8 @@ export function createSettingsSurface({
   function openSection(body, name, focus = false) {
     const opened = windows.get(body), target = MOVED_SECTIONS[name] || name;
     if (!opened) return;
-    opened.section.update(state => ({ target, focus: state.focus + (focus ? 1 : 0) }));
+    opened.last[settingsScreen(target)] = target;
+    opened.section.update(state => ({ target, screen: settingsScreen(target), focus: state.focus + (focus ? 1 : 0) }));
     sectionOpened(body, opened, target);
   }
 
@@ -573,14 +585,15 @@ export function createSettingsSurface({
     const project = { root, name: open?.name || open?.title || root.split(/[\\/]/).pop() || "No project" };
     const surfaceOwner = windowData.surface_owner || null, asked = pendingSections.get(surfaceOwner);
     pendingSections.delete(surfaceOwner);
-    const target = MOVED_SECTIONS[asked] || asked || "general";
-    const section = createUiStateStore({ target, focus: asked ? 1 : 0 });
+    const target = MOVED_SECTIONS[asked?.target] || asked?.target || "general";
+    const section = createUiStateStore({ target, screen: settingsScreen(target), focus: asked?.focus ? 1 : 0 });
     const container = createIslandContainer(body);
-    const opened = { id: windowData.id, project, surfaceOwner, section, container };
+    const opened = { id: windowData.id, project, surfaceOwner, section, container,
+      last: { ...FIRST_SECTIONS, [settingsScreen(target)]: target } };
     windows.set(body, opened);
     requestSettingsSnapshots();
     opened.island = mountIsland("settings-window", container, {
-      windowId: windowData.id, title: windowData.title || "Settings", project, surfaceOwner, section, stores,
+      windowId: windowData.id, project, surfaceOwner, section, stores,
       theme: getThemeManager?.(), setupSteps: SETUP_STEPS, reportsNote: AUTOMATIC_REPORTS_NOTE,
       actions: createActions(body, windowData, project), mounts: createMounts(windowData, project),
     });
@@ -595,6 +608,16 @@ export function createSettingsSurface({
     removeIslandContainer(opened.container);
   }
 
+  const settingsWindow = (root, surfaceOwner) =>
+    [...openWindows()].find(([, opened]) => opened.project.root === root && opened.surfaceOwner === surfaceOwner)?.[0];
+
+  // The navigation opens one of the two screens where it was left.
+  function chooseSettingsScreen(screen) {
+    const existing = settingsWindow(activeProjectTab()?.project_root || "", null);
+    if (existing) openSection(existing, windows.get(existing).last[screen]);
+    else pendingSections.set(null, { target: FIRST_SECTIONS[screen] });
+  }
+
   function openSettings({ section, target = section || "general", project_root: asked, surface_owner: owner } = {}) {
     if (target === "supported-agents") {
       onOpenTools();
@@ -605,8 +628,8 @@ export function createSettingsSurface({
       return;
     }
     const root = asked || activeProjectTab()?.project_root || "", surfaceOwner = owner === "pm" ? "pm" : null;
-    const existing = [...openWindows()].find(([, opened]) => opened.project.root === root && opened.surfaceOwner === surfaceOwner)?.[0];
-    if (!existing) pendingSections.set(surfaceOwner, target);
+    const existing = settingsWindow(root, surfaceOwner);
+    if (!existing) pendingSections.set(surfaceOwner, { target, focus: true });
     focusOrSpawnPreset("settings", { surfaceOwner });
     if (!existing) return;
     openSection(existing, target, true);
@@ -636,6 +659,7 @@ export function createSettingsSurface({
     requestSupportedAgentRefresh,
     resyncSettings,
     renderSettingsWindow,
+    chooseSettingsScreen,
     disposeSettingsBody,
   };
 }
