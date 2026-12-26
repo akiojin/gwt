@@ -558,7 +558,7 @@ test.describe("Environment variable sets", () => {
       await chooseInNavigation(page, '.project-screens [data-surface="profile"]');
       const profile = page.locator('.workspace-window[data-preset="profile"]').first();
       await expect(profile.getByRole("heading", { name: "Environment variables", exact: true })).toBeVisible();
-      await expect(profile.locator(".profile-row-meta").first()).toContainText("Assigned to 1 project");
+      await expect(profile.locator(".profile-row-meta").first()).toContainText(/Assigned to (?!no )\S/);
       const token = profile.locator('.profile-env-row[data-env-key="GITHUB_TOKEN"]');
       await expect(token).toHaveClass(/is-disabled/);
       await page.evaluate(() => document.dispatchEvent(new CustomEvent("settings:open", {

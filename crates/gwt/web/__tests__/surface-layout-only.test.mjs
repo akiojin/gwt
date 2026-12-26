@@ -35,7 +35,7 @@ test("initial navigation honors pending choices and containment owners", () => {
   const flags = app.match(/      let initialSurfaceTabId = null;\n      let initialSurfaceSelected = false;\n      let requestedSession = null;\n/)?.[0];
   const start = app.indexOf("      windowCatalogModel.subscribe(model => model.catalog, catalog => {");
   const end = app.indexOf("      // SPEC-2356 — keyboard equivalent", start);
-  const openStart = app.indexOf("      function openSurface(surface) {");
+  const openStart = app.indexOf("      const projectIsRead = catalog =>");
   const openEnd = app.indexOf("      // Every window entry point", openStart);
   const renderStart = app.indexOf("      function mergeProjectCatalog(state) {");
   const renderEnd = app.indexOf("      let initialSurfaceTabId = null;", renderStart);
@@ -57,9 +57,12 @@ test("initial navigation honors pending choices and containment owners", () => {
     .find(tab => tab.id === catalog.appState.active_tab_id)?.workspace.windows || [];
   let selected = null;
   let closes = 0;
+  const asked = [], place = { projectKey: "project-A", screen: "issues" };
   const { openSurface, renderAppState, receiveHubState } = new Function("environment", `
     const { windowCatalogModel, catalogActiveWindows, windowMap, requestWindowFrame, frameWindow,
-      splitSurfaces } = environment;
+      splitSurfaces, requestPresetWindow, place } = environment;
+    const window = null, readLastPlace = () => place;
+    const projectChat = {}, presetWindow = (catalog, preset, owner) => catalogActiveWindows(catalog).find(data => data.preset === preset && (data.surface_owner || null) === owner) || null;
     let appState = { active_tab_id: null, tabs: [] };
     let hubCatalog = null;
     const routeProjectKey = "project-A";
@@ -80,7 +83,8 @@ test("initial navigation honors pending choices and containment owners", () => {
     const emptyWorkspace = () => ({ windows: [] }), renderWorkspace = () => {};
     const deriveCurrentProjectWorkspaceIds = () => [], syncCurrentProjectWorkspaceIds = () => {};
     const publishWindowCatalog = () => windowCatalogModel.update(state => ({ ...state, catalog: {
-      appState, focusedId: null, version: state.catalog.version + 1,
+      appState: { ...appState, tabs: appState.tabs.map(tab => ({ ...tab, workspace: { windows: [], ...tab.workspace, loaded: Boolean(tab.workspace) } })) },
+      focusedId: null, version: state.catalog.version + 1,
     } }));
     ${flags}${app.slice(openStart, openEnd)}${app.slice(renderStart, renderEnd)}${app.slice(start, end)}
     return { openSurface, renderAppState, receiveHubState };
@@ -90,7 +94,7 @@ test("initial navigation honors pending choices and containment owners", () => {
     splitSurfaces: {
       show: surface => { selected = surface; return true; },
       close: () => { closes += 1; selected = null; },
-    } });
+    }, requestPresetWindow: ({ preset }) => asked.push(preset), place });
   const firstProject = { id: "A", project_key: "project-A", workspace: { windows: [
     { id: "restored-board", preset: "board", z_index: 10 },
   ] } };
@@ -131,4 +135,31 @@ test("initial navigation honors pending choices and containment owners", () => {
   receiveHubState({ projects: [firstProject], recent_projects: [] });
   assert.equal(closes, 3, "a project switch produced by the merged Hub catalog must also close the previous surface");
   assert.deepEqual(routed, ["restored-board", "requested-log", "issues-2", "restored-board"]);
+
+  // A screen that the address named waits for the project's windows.
+  const reopen = (windows, pendingSurface = null) => {
+    receiveHubState({ projects: [], recent_projects: [] });
+    routed.length = asked.length = 0;
+    model.update(state => ({ ...state, pendingSurface }));
+    receiveHubState({ projects: [{ id: "A", project_key: "project-A" }], recent_projects: [] });
+    renderAppState({ active_tab_id: "A", tabs: [{ ...firstProject, workspace: { windows } }] });
+  };
+  const pm = { id: "restored-pm", preset: "claude", is_pm: true, z_index: 10 }, log = { id: "requested-log", preset: "logs", z_index: 1 };
+  const named = { tabId: null, preset: "logs", surfaceOwner: null };
+  reopen([log, pm], named);
+  assert.deepEqual([routed, asked], [["requested-log"], []], "the one that is there opens");
+  reopen([pm], named);
+  assert.deepEqual([routed, asked], [[], ["logs"]], "it is asked for once, and nothing else opens meanwhile");
+  assert.equal(selected, null);
+  // The browser that was looking at the PM's terminal goes back to it.
+  place.screen = "pm";
+  reopen([pm]);
+  assert.deepEqual([routed, selected], [["restored-pm"], null]);
+  place.screen = "issues";
+  // Nothing was named: the project opens where its PM is talked to.
+  for (const windows of [[], [pm]]) {
+    reopen(windows);
+    assert.equal(selected, "chat");
+    assert.deepEqual(routed, []);
+  }
 });

@@ -15,6 +15,12 @@ pub(crate) fn current_settings() -> gwt_config::Settings {
     gwt_config::Settings::load_from_path(&path).unwrap_or_default()
 }
 
+/// The branches `protected_branches` in `~/.gwt/config.toml` names. No clean-up
+/// deletes them, whatever their content is.
+pub(crate) fn protected_by_settings() -> std::collections::HashSet<String> {
+    current_settings().protected_branches.into_iter().collect()
+}
+
 /// Called by the Issues scan on every pass, on its worker thread. Reads the
 /// settings once; each piece of work runs on a thread of its own.
 pub fn maintain(project_root: &std::path::Path, monitor: &crate::SchedulerState) {

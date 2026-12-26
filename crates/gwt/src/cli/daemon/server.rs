@@ -2193,11 +2193,15 @@ fn run_scheduler_working_set_pass(
     };
     let mut state = crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs);
     state.refresh_agent_capacity(project_root);
-    let targets = state.monitor_working_set_targets(&crate::process::current_hostname());
+    let repository = format!("{owner}/{repo}");
+    let absent = crate::issue_cache::load_monitor_working_set(&cache_root, &repository)
+        .map(|set| set.absent)
+        .unwrap_or_default();
+    let targets = state.monitor_working_set_targets(&crate::process::current_hostname(), &absent);
     let pass = crate::issue_cache::refresh_monitor_working_set(
         project_root,
         &cache_root,
-        &format!("{owner}/{repo}"),
+        &repository,
         &state.prefs(),
         &targets,
         &mut |_| scheduler_working_set_wake(project_root).notify_one(),
@@ -4013,6 +4017,8 @@ enum SchedulerControl {
     TerminalQueuePush(Vec<u64>),
     /// SPEC #3165 TQ-9: remove Issues from this terminal's explicit queue.
     TerminalQueueRemove(Vec<u64>),
+    /// Take over the queue saved under another name of a computer.
+    TerminalQueueAdopt(String),
     TerminalQueueMove {
         issue_number: u64,
         position: usize,
@@ -5326,6 +5332,13 @@ fn apply_routine_scheduler_control(
             monitor.terminal_queue_push(
                 &issue_numbers,
                 "operator",
+                &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+            );
+            true
+        }
+        SchedulerControl::TerminalQueueAdopt(terminal) => {
+            monitor.adopt_terminal_queue(
+                &terminal,
                 &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
             );
             true
@@ -8692,6 +8705,11 @@ fn decode_scheduler_control_in_repo(
                     .collect::<Option<Vec<_>>>()?;
                 return Some(SchedulerControl::TerminalQueuePush(issue_numbers));
             }
+            if let Some(adopt) = payload.get("terminal_queue_adopt") {
+                return Some(SchedulerControl::TerminalQueueAdopt(
+                    adopt.get("terminal")?.as_str()?.to_string(),
+                ));
+            }
             if let Some(move_entry) = payload.get("terminal_queue_move") {
                 return Some(SchedulerControl::TerminalQueueMove {
                     issue_number: move_entry.get("issue_number")?.as_u64()?,
@@ -9255,8 +9273,10 @@ fn try_commit_scheduler_scan(
                         return Ok(Err(ScanDiscard::WorkingSetUnavailable));
                     };
                     let now = gwt_core::timestamp::UtcTimestamp::now();
-                    let targets =
-                        scanned.monitor_working_set_targets(&crate::process::current_hostname());
+                    let targets = scanned.monitor_working_set_targets(
+                        &crate::process::current_hostname(),
+                        &set.absent,
+                    );
                     let current = crate::scheduler_worker::CandidateSnapshot::select(
                         Some(&set),
                         &targets,
@@ -11059,6 +11079,11 @@ fn scan_scheduler_from_source(
                     tracing::warn!(%error, "Issues retained the last known physical census")
                 }
             }
+        }
+        // A hook of the seat itself asks for a save, and only the GUI looks for
+        // such requests by itself. The owner may have no GUI.
+        if let Some(owner) = native_owner.filter(|_| disk.waits_to_ask_a_seat()) {
+            owner.drive_agent_switch();
         }
         monitor.rebase_daemon_driver_prefs(&disk);
     }
@@ -20119,6 +20144,10 @@ exit 0
                 .is_some(),
             "Kanban control reaches daemon"
         );
+        assert_eq!(
+            decoded(serde_json::json!({"terminal_queue_adopt":{"terminal":"old-mac"}})),
+            Some(SchedulerControl::TerminalQueueAdopt("old-mac".into()))
+        );
         assert!(
             decoded(serde_json::json!({"terminal_queue_auto_refill":{"enabled":true,"limit":5}}))
                 .is_none(),
@@ -21304,6 +21333,61 @@ exit 0
             error,
             "Git origin remote is not a GitHub URL: https://example.com/owner/repo.git"
         );
+    }
+
+    /// agent-seat-and-conversation FR-037: a hook of the seat asks for a save,
+    /// and without a window nobody else tells the owner.
+    #[test]
+    fn a_scan_has_the_owner_ask_the_seat_that_waits_for_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let root = temp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&root);
+        let ask = |stage: &str| {
+            let mut prefs = crate::SchedulerPrefs::default();
+            prefs.agent_switch_intents.insert(
+                "renew".into(),
+                serde_json::from_value(serde_json::json!({
+                    "request": { "operation_id": "renew", "member_id": "member",
+                        "expected_roster_revision": 1, "disposition": "save_and_return" },
+                    "source": { "assignment": { "reservation_id": "reservation",
+                            "session_id": "session", "issue_number": 41, "spec_number": null,
+                            "delivery_id": "delivery", "host_id": "host",
+                            "host_pid": 1, "host_started_at": 1 },
+                        "window_id": "window", "claim_id": "claim",
+                        "confirmation": { "window_id": "window", "claim_id": "claim",
+                            "delivery_id": "delivery", "confirmed_at": "2026-12-26T00:00:00Z" } },
+                    "stage": stage
+                }))
+                .unwrap(),
+            );
+            crate::save_scheduler_prefs(&prefs_path, &prefs).unwrap();
+            let (owner, sent) = crate::project_runtime::owner::OwnerHandle::without_owner();
+            // The folder has no remote, so the scan ends right after.
+            let _ = super::scan_scheduler_from_source(
+                RuntimeScope::new(
+                    "abcdef0123456789",
+                    "feedfacecafebeef",
+                    root.clone(),
+                    RuntimeTarget::Host,
+                )
+                .unwrap(),
+                test_monitor_with_prefs(Default::default(), prefs),
+                false,
+                Some(&owner),
+                false,
+            );
+            let asked = sent.try_iter().any(|message| {
+                matches!(
+                    message,
+                    crate::project_runtime::owner::OwnerMessage::DriveAgentSwitch
+                )
+            });
+            asked
+        };
+        assert!(ask("requested"));
+        assert!(!ask("failed"));
     }
 
     #[test]
