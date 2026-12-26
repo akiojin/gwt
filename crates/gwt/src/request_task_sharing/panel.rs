@@ -4,13 +4,13 @@
 use std::path::Path;
 
 use gwt_core::{coordination::PERSON_QUESTION_REPLIES, timestamp::UtcTimestamp};
-use gwt_github::{Cache, IssueClient};
+use gwt_github::{Cache, FetchResult, IssueClient, IssueNumber};
 use serde::{Deserialize, Serialize};
 
 use super::{
     questions::{self, QuestionView},
     record::{self, Act, Entry},
-    team::{self, TeamView},
+    team::{self, TeamAction, TeamView},
 };
 use crate::board_discussions;
 
@@ -28,6 +28,11 @@ pub enum Request {
     StopQuestions {
         stopped: bool,
     },
+    /// Offer stopped work, take the offer back or say no to one.
+    Change {
+        issue: u64,
+        change: TeamAction,
+    },
 }
 
 impl Request {
@@ -37,6 +42,7 @@ impl Request {
             Self::Sharing => "sharing",
             Self::ShareProgress { .. } => "share_progress",
             Self::StopQuestions { .. } => "stop_questions",
+            Self::Change { .. } => "change",
         }
     }
 }
@@ -55,7 +61,8 @@ pub struct Reply {
     pub questions: Vec<QuestionView>,
     /// The latest acts of both sides, newest first.
     pub record: Vec<Entry>,
-    /// Only in the answer to [`Request::Status`].
+    /// Only in the answers that asked GitHub: [`Request::Status`] and
+    /// [`Request::Change`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub team: Option<TeamView>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -87,7 +94,7 @@ fn answer_with<C: IssueClient>(
         Err(error) => errors.push(format!("The setting was not saved: {error}")),
     };
     match request {
-        Request::Status | Request::Sharing => {}
+        Request::Status | Request::Sharing | Request::Change { .. } => {}
         Request::ShareProgress { enabled } => {
             let act = if *enabled {
                 Act::ProgressShown
@@ -125,12 +132,19 @@ fn answer_with<C: IssueClient>(
         return reply;
     }
     let mut me = None;
-    if let (Request::Status, Some(repository)) = (request, &repository) {
+    let asks_github = matches!(request, Request::Status | Request::Change { .. });
+    if let (true, Some(repository)) = (asks_github, &repository) {
         match client(repository) {
             Ok(client) => {
                 me = questions::person(&client);
                 let cache = crate::issue_cache::issue_cache_root_for_repo_path_or_detached(root);
-                match team::read(&Cache::new(cache), &client, UtcTimestamp::now()) {
+                let cache = Cache::new(cache);
+                if let Request::Change { issue, change } = request {
+                    if let Err(error) = change_offer(root, &client, &cache, *issue, change) {
+                        errors.push(format!("#{issue} did not change: {error}."));
+                    }
+                }
+                match team::read(&cache, &client, UtcTimestamp::now()) {
                     Ok(view) => {
                         record::notice(root, &view);
                         reply.team = Some(view);
@@ -151,6 +165,24 @@ fn answer_with<C: IssueClient>(
     }
     reply.error = (!errors.is_empty()).then(|| errors.join(" "));
     reply
+}
+
+fn change_offer<C: IssueClient>(
+    root: &Path,
+    client: &C,
+    cache: &Cache,
+    issue: u64,
+    change: &TeamAction,
+) -> Result<(), String> {
+    let person = record::Role::Person;
+    team::act(root, client, issue, change, person, UtcTimestamp::now())?;
+    // The list starts from the copies here, which do not hold a new offer yet.
+    if let Ok(FetchResult::Updated(now)) = client.fetch(IssueNumber(issue), None) {
+        if let Err(error) = cache.write_snapshot(&now) {
+            tracing::warn!(%error, issue, "the offer shows up after the next sync");
+        }
+    }
+    Ok(())
 }
 
 fn shares_progress() -> bool {

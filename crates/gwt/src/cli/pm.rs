@@ -619,6 +619,7 @@ pub(super) fn run<E: CliEnv>(
                 env.client(),
                 issue,
                 &action,
+                crate::request_task_sharing::record::Role::Pm,
                 gwt_core::timestamp::UtcTimestamp::now(),
             )
             .map_err(|error| refused(&error))?;

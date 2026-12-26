@@ -61,6 +61,45 @@ test("GitHub is asked once when the tab opens, and who works on what is named", 
   assert.equal(sent.length, 1, "nothing polls");
 });
 
+test("work is offered, taken back and refused from the screen", async () => {
+  const opened = [];
+  const { host, sent, text, labelled, answer } = setUp({ create: deps => createTeamSettings({ ...deps, openTask: issue => opened.push(issue) }) });
+  const button = name => [...host.querySelectorAll("button")].find(({ textContent }) => textContent === name);
+  const [offer] = TEAM.hand_overs;
+  const withOffer = change => ({ team: { ...TEAM, hand_overs: [{ ...offer, ...change }] } });
+  await answer(withOffer({ to_this_person: true }));
+  assert.match(text(), /To take it, start the task/);
+  button("Open the task").click();
+  assert.deepEqual(opened, [9], "taking it is starting the task");
+  button("Say no").click();
+  assert.deepEqual(sent.at(-1), { kind: "team", request_id: 2, action: "change", issue: 9, change: { kind: "decline" } });
+  await answer(withOffer({ to_this_person: true, declined: true }));
+  assert.equal(button("Say no"), undefined);
+
+  await answer(withOffer({ to_this_person: false, from_this_machine: true }));
+  button("Take back").click();
+  assert.deepEqual(sent.at(-1).change, { kind: "withdraw" });
+  await answer(withOffer({ to_this_person: null }));
+  assert.match(text(), /did not say whether that is you/);
+  assert.equal(button("Take back"), undefined);
+
+  const press = () => host.querySelector(".team-offer").dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }));
+  const asked = sent.length;
+  press();
+  assert.equal(sent.length, asked, "an empty form asks nothing");
+  labelled("Issue number").value = "#12";
+  labelled("GitHub account").value = "@mio";
+  press();
+  assert.deepEqual(sent.at(-1), { kind: "team", request_id: asked + 1, action: "change", issue: 12, change: { kind: "hand_over", to: "mio" } });
+  labelled("Branch to go on from").value = "work/issue-12";
+  await answer({ team: TEAM, error: "#12 did not change: mio works on the Issue." });
+  assert.equal(labelled("Issue number").value, "#12", "what was typed stays with the reason");
+  press();
+  assert.equal(sent.at(-1).change.branch, "work/issue-12");
+  await answer({ team: TEAM });
+  assert.equal(labelled("Issue number").value, "", "the next offer starts empty");
+});
+
 test("a switch keeps the people on screen and shows what gwt saved", async () => {
   const { sent, text, labelled, answer } = setUp();
   await answer({ team: TEAM });
@@ -178,7 +217,7 @@ test("the other computers, one that cannot be read and a failed exchange are all
   assert.match(ownComputers({ delivery: "unavailable" }).text(), /Not connected to gwt.*The state is not known/);
 });
 
-// SPEC team-work-on-github FR-034 (AC-023).
+// SPEC team-work-on-github FR-035 (AC-024).
 test("the mark says what is shared, and is absent when only claims are", () => {
   const sent = [];
   createTeamSettings({ send: message => sent.push(message), replies: createUiStateStore(null) }).askSharing();

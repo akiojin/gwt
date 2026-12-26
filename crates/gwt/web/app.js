@@ -4341,7 +4341,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       const developerModeReplyModel = createUiStateStore(null);
       const developerMode = createDeveloperMode({ send, replies: developerModeReplyModel });
       const teamReplyModel = createUiStateStore(null);
-      const teamSettings = createTeamSettings({ send, replies: teamReplyModel, inProject: () => Boolean(socketProjectKey) });
+      const teamSettings = createTeamSettings({ send, replies: teamReplyModel, inProject: () => Boolean(socketProjectKey), openTask: issue => openTask({ issue }) });
       teamReplyModel.subscribe(reply => reply, reply => { if (reply && (reply.repository || !reply.error)) appChrome.setSharing(sharingMark(reply)); });
       const pmOverviewReplyModel = createUiStateStore(null);
       const pmOverview = createPmOverview({ send, replies: pmOverviewReplyModel, projectKey: routeProjectKey,

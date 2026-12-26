@@ -152,8 +152,8 @@ fn offered_work_is_listed_until_the_offer_ends() {
         to: "sota".into(),
         branch: None,
     };
-    act(home.path(), &client, 7, &hand_over, now).unwrap();
-    let again = act(home.path(), &client, 7, &hand_over, now).unwrap_err();
+    act(home.path(), &client, 7, &hand_over, record::Role::Pm, now).unwrap();
+    let again = act(home.path(), &client, 7, &hand_over, record::Role::Pm, now).unwrap_err();
     assert!(again.contains("already offered to sota"), "{again}");
 
     let listed = || {
@@ -180,7 +180,15 @@ fn offered_work_is_listed_until_the_offer_ends() {
     assert_eq!(listed().hand_overs[0].to_this_person, None);
     client.sign_in("mio");
 
-    act(home.path(), &client, 7, &TeamAction::Withdraw {}, now).unwrap();
+    act(
+        home.path(),
+        &client,
+        7,
+        &TeamAction::Withdraw {},
+        record::Role::Pm,
+        now,
+    )
+    .unwrap();
     assert!(listed().hand_overs.is_empty());
     let mut acts: Vec<_> = record::read(home.path(), &|_| None)
         .unwrap()

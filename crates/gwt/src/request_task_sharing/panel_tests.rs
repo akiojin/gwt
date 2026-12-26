@@ -73,3 +73,55 @@ fn what_is_known_here_is_shown_while_github_cannot_be_asked() {
     });
     assert_eq!((local.repository, local.error), (None, None));
 }
+
+/// FR-034: what a person presses is written like what their PM writes, shows
+/// at once and stands in the record as theirs.
+#[test]
+fn a_person_offers_work_from_the_screen_and_hears_why_not() {
+    let home = tempfile::tempdir().unwrap();
+    let _home = ScopedGwtHome::set(home.path());
+    let project = tempfile::tempdir().unwrap();
+    let client = || {
+        let client = FakeIssueClient::new();
+        client.sign_in("mio");
+        client.seed(gwt_github::IssueSnapshot {
+            number: IssueNumber(7),
+            author_login: None,
+            title: "Relay".into(),
+            body: String::new(),
+            labels: Vec::new(),
+            state: gwt_github::IssueState::Open,
+            updated_at: gwt_github::UpdatedAt::new("t1"),
+            comments: Vec::new(),
+        });
+        client
+    };
+    let request: Request = serde_json::from_value(serde_json::json!({
+        "action": "change", "issue": 7,
+        "change": {"kind": "hand_over", "to": "sota"},
+    }))
+    .unwrap();
+    let offered = ask(project.path(), request, Ok(client()));
+    assert_eq!(offered.error, None);
+    let team = offered.team.unwrap();
+    let [offer] = team.hand_overs.as_slice() else {
+        panic!("{team:?}");
+    };
+    assert_eq!((offer.issue, offer.to.as_str()), (7, "sota"));
+    assert!(offer.from_this_machine);
+    let written = &offered.record[0];
+    assert_eq!(
+        (written.act, written.role, written.issue),
+        (Act::Offered, record::Role::Person, Some(7))
+    );
+
+    let decline = Request::Change {
+        issue: 7,
+        change: TeamAction::Decline {},
+    };
+    let refused = ask(project.path(), decline, Ok(client()));
+    let error = refused.error.unwrap();
+    assert!(error.contains("#7") && error.contains("nothing is offered to you"));
+    assert!(refused.team.is_some(), "the list stays on screen");
+    assert_eq!(refused.record.len(), 1);
+}

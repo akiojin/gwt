@@ -223,7 +223,7 @@ pub(crate) fn read<C: IssueClient + ?Sized>(
 }
 
 /// What a person can do with work on an Issue of the repository.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TeamAction {
     /// Offer stopped work to a GitHub account. It takes the work by starting
@@ -246,6 +246,7 @@ pub(crate) fn act<C: IssueClient + ?Sized>(
     client: &C,
     issue: u64,
     action: &TeamAction,
+    role: record::Role,
     now: UtcTimestamp,
 ) -> Result<(), String> {
     let number = IssueNumber(issue);
@@ -294,7 +295,7 @@ pub(crate) fn act<C: IssueClient + ?Sized>(
             at: now,
             issue: Some(issue),
             with,
-            ..Entry::here(act, record::Role::Pm)
+            ..Entry::here(act, role)
         },
     );
     Ok(())

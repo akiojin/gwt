@@ -334,7 +334,7 @@ test.describe("Surface rail", () => {
     });
   }
 
-  // SPEC team-work-on-github FR-034 (AC-023).
+  // SPEC team-work-on-github FR-035 (AC-024).
   for (const width of [1440, 390]) {
     test(`a mark says that the project is shared and opens Team at ${width}px`, async ({ page }, testInfo) => {
       const errors: string[] = [];

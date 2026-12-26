@@ -48,7 +48,7 @@ export function createSection({ send, replies, kind, island: name, actions: acti
   });
 }
 
-// The mark beside the project's name (team-work-on-github FR-034): that work of
+// The mark beside the project's name (team-work-on-github FR-035): that work of
 // this project is shared through GitHub, or null when nothing is. A claim alone
 // is part of starting a task and gets no mark.
 export function sharingMark({ repository, visibility, board_shared: board, share_progress: progress, questions_stopped: stopped }) {
@@ -63,7 +63,7 @@ export function sharingMark({ repository, visibility, board_shared: board, share
 }
 
 // `inProject` says whether the connection belongs to a project.
-export const createTeamSettings = ({ send, replies, inProject = () => true }) => {
+export const createTeamSettings = ({ send, replies, inProject = () => true, openTask = () => {} }) => {
   const section = createSection({
     send, replies, kind: "team", island: "team-settings",
     // A switch is answered without asking GitHub again.
@@ -71,6 +71,10 @@ export const createTeamSettings = ({ send, replies, inProject = () => true }) =>
     actions: ask => ({
       shareProgress: enabled => ask("share_progress", { enabled }),
       stopQuestions: stopped => ask("stop_questions", { stopped }),
+      handOver: (issue, to, branch) => ask("change", { issue, change: { kind: "hand_over", to, ...(branch ? { branch } : {}) } }),
+      withdraw: issue => ask("change", { issue, change: { kind: "withdraw" } }),
+      decline: issue => ask("change", { issue, change: { kind: "decline" } }),
+      openTask,
     }),
   });
   return Object.freeze({
