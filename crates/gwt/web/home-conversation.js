@@ -56,7 +56,7 @@ const COPY = {
   deferred: "Kept waiting. Nothing was decided.",
   delivered: project => `Delivered to the Project Manager of ${project}.`,
   notConfirmed: "Delivery was not confirmed. The request may have reached the project. Check the project before trying again.",
-  disconnected: "Home is not connected. The request was not sent. Reconnect, then try again.",
+  disconnected: "gwt cannot be reached right now, so this was not sent. It connects again by itself. Then try again.",
   refused: "Not sent: The Project Manager did not accept the message. Open the project and check the conversation before trying again.",
   noManager: "Not sent: No Project Manager is running for this project. Open the project, then try again.",
   closed: "This decision is no longer open. Your answer was not recorded. Check the outcome in the project.",
@@ -144,6 +144,8 @@ const EMPTY_STATE = Object.freeze({
   all: null,
   // The PM was asked to start from this chat, or why that was refused.
   pmStart: null,
+  // The connection was lost. Before the first one, the chat only loads.
+  offline: false,
   // The files of the message being written, and why the last one was refused.
   files: [], filesError: "",
   // Which earlier answers a project's page shows. The queue finds them.
@@ -510,7 +512,7 @@ function homeConversationView(state, route) {
     composer: {
       replyTo: replyTo && { id: replyTo.id, subject: replyTo.subject, projectKey: replyTo.projectKey, project: replyTo.project, message: Boolean(replyTo.message) },
       projects,
-      files: state.files, filesError: state.filesError,
+      offline: state.offline, files: state.files, filesError: state.filesError,
       status: pending?.fromComposer ? COPY.sending : "",
       error: state.failure && !state.failure.topicId ? state.failure.message : "",
       // Counts the composer messages confirmed delivered, so the surface
@@ -976,6 +978,7 @@ export function createHomeConversation({
 
   // The catalog that follows a connection starts the first read.
   function connected() {
+    state.update(current => (current.offline ? { ...current, offline: false } : current));
     if (!refreshTimer) refreshTimer = win.setInterval(() => {
       state.update(current => {
         const now = Date.now();
@@ -991,7 +994,7 @@ export function createHomeConversation({
     if (refreshTimer) win.clearInterval(refreshTimer);
     refreshTimer = null;
     state.update(current => {
-      const next = current.pending ? withUnconfirmed(current, current.pending.requestId) : current;
+      const next = { ...(current.pending ? withUnconfirmed(current, current.pending.requestId) : current), offline: true };
       if (!next.sent.some(receipt => receipt.waitingForReply)) return next;
       return { ...next, sent: next.sent.map(receipt => ({ ...receipt, waitingForReply: false })) };
     });

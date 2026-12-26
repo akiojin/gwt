@@ -6834,6 +6834,7 @@ const COPY = {
   draftReplyMessage: "Write your reply…",
   send: "Send",
   sendReply: "Reply",
+  offline: "gwt cannot be reached, so this cannot be sent yet. What you wrote stays here and can go once it is back.",
   adding: "The message can go once its files are added.",
   project: "Send to project",
   chooseProject: "Choose a project…",
@@ -7188,7 +7189,7 @@ function HomeConversation({ store, actions, drafts }) {
   const reachable = answering || Boolean(target?.pmAvailable && target.sendable);
   const files = answering ? [] : composer.files;
   const written = Boolean(draft.trim() || files.length);
-  const canSend = written && files.every((file) => file.state === "ready") && Boolean(target) && !view.busy && reachable;
+  const canSend = written && files.every((file) => file.state === "ready") && Boolean(target) && !view.busy && reachable && !composer.offline;
   const drop = (0, import_useFileDrop.useFileDrop)(actions.addFiles);
   const submit = (event) => {
     event?.preventDefault();
@@ -7442,7 +7443,7 @@ function HomeConversation({ store, actions, drafts }) {
         ) : null,
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "submit", className: "wizard-button primary", "data-home-send": true, disabled: !canSend, children: composer.replyTo ? COPY.sendReply : COPY.send })
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-home__composer-status", "aria-live": "polite", children: composer.filesError || composer.status || composer.error || (files.some((file) => file.state === "adding") ? COPY.adding : "") || (needsProject ? COPY.needProject : pmHint) })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-home__composer-status", "aria-live": "polite", children: (composer.offline && written ? COPY.offline : "") || composer.filesError || composer.status || composer.error || (files.some((file) => file.state === "adding") ? COPY.adding : "") || (needsProject ? COPY.needProject : pmHint) })
     ] }),
     removing ? (0, import_react_dom.createPortal)(
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "modal-backdrop open", "data-home-remove-dialog": true, children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "modal-shell", role: "dialog", "aria-modal": "true", "aria-labelledby": "gwt-home-remove-title", ref: dialogRef, children: [

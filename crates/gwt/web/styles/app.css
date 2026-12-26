@@ -7584,6 +7584,16 @@ button.gwt-home__quote:hover { color: var(--color-text); }
   font: inherit;
 }
 
+/* An iPhone zooms in on a field with smaller letters. */
+@media (max-width: 760px), (hover: none) and (pointer: coarse) {
+  .gwt-home__draft,
+  .gwt-home__project,
+  .need-own textarea,
+  .task-talk textarea {
+    font-size: max(16px, var(--type-md));
+  }
+}
+
 .gwt-home__replychip {
   display: flex;
   align-items: center;

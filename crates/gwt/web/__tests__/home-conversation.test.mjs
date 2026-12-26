@@ -837,3 +837,24 @@ test("where a person types by touch, Enter is a new line and the button sends", 
   assert.equal(enter({ shiftKey: true }), false);
   assert.equal(enter({ keyCode: 229 }), false, "the end of a conversion is no Enter");
 });
+
+// pm-conversation-home FR-059 (AC-059).
+test("while gwt cannot be reached, what is written stays and cannot be sent", async () => {
+  const { app, home, load, sockets, timers } = fixture();
+  load([alpha], [project(alpha, [])]);
+  handlers(home().querySelector(".gwt-home__draft")).onChange({ target: { value: "Look at the footer" } });
+  await settle();
+  const send = () => home().querySelector("[data-home-send]");
+  const said = () => home().querySelector(".gwt-home__composer-status").textContent;
+  assert.equal(send().disabled, false);
+  sockets[0].close();
+  sockets[0].handlers.close();
+  await settle();
+  assert.equal(send().disabled, true);
+  assert.match(said(), /cannot be reached.*What you wrote stays here/);
+  assert.doesNotMatch(said(), /[Rr]econnect/, "there is no such button");
+  timers.at(-1)();
+  sockets.at(-1).open();
+  await settle();
+  assert.deepEqual([send().disabled, said(), handlers(home().querySelector(".gwt-home__draft")).value], [false, "", "Look at the footer"]);
+});
