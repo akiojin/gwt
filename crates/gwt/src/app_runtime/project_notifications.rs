@@ -179,6 +179,7 @@ impl AppRuntime {
         let mut events = self.refresh_project_aggregates();
         events.extend(self.side_list_change());
         self.observe_notices(clients.take_notice_signals());
+        self.tell_ended_board_copies();
         events.extend(self.notice_change());
         let mut native = Vec::new();
         let mut settings = None;
@@ -238,6 +239,24 @@ impl AppRuntime {
             }
         }
         (events, native)
+    }
+
+    /// Each open project is looked at once in this run of gwt; what was told
+    /// is remembered on the disk (board-remote-discussion-sync FR-038).
+    fn tell_ended_board_copies(&mut self) {
+        let mut ended = Vec::new();
+        for context in self.project_contexts() {
+            let key = context.project_key.to_string();
+            if !self.board_copies_looked_at.insert(key.clone()) {
+                continue;
+            }
+            if let Some(message) =
+                gwt::board_discussion_sync::take_ended_notice(&context.project_root)
+            {
+                ended.push(NoticeSignal::project_info(key, message));
+            }
+        }
+        self.observe_notices(ended);
     }
 
     fn observe_notices(&mut self, signals: Vec<NoticeSignal>) {
