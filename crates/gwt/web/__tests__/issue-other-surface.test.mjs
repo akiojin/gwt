@@ -330,7 +330,7 @@ test("Workspace list does not expose Kanban D&D lifecycle affordances", () => {
   assert.deepEqual(rowIdsInList(fixture), ["work-running", "work-paused"]);
 });
 
-test("Workspace list row Launch Agent opens the launch wizard without changing selection", () => {
+test("Workspace list row Launch Agent opens Start by hand without changing selection", () => {
   const fixture = createFixture();
   const sent = [];
   const surface = createSurface(
@@ -353,7 +353,7 @@ test("Workspace list row Launch Agent opens the launch wizard without changing s
       ],
       unassigned_agents: [],
     },
-    { send: (message) => sent.push(message) },
+    { send: (message) => sent.push(message), startByHand: options => sent.push(options) },
   );
 
   surface.renderInto(fixture.body, fixture.windowData.id);
@@ -364,13 +364,7 @@ test("Workspace list row Launch Agent opens the launch wizard without changing s
   assert.ok(rowLaunch, "row must expose a compact Launch Agent action");
   rowLaunch.click();
 
-  assert.deepEqual(sent, [
-    {
-      kind: "open_launch_wizard",
-      id: fixture.windowData.id,
-      branch_name: "work/launchable",
-    },
-  ]);
+  assert.deepEqual(sent, [{ branch: "work/launchable" }]);
   assert.equal(
     fixture.body
       .querySelector('.workspace-overview-row[data-workspace-id="work-launch"]')
@@ -2010,7 +2004,7 @@ function rowIdsInList(fixture) {
 // actionable — the detail offers a Launch control that opens the launch
 // wizard prefilled with the Workspace's branch (a new Work joining this
 // Workspace), instead of a dead "No Work yet" placeholder.
-test("sessionless Workspace offers a Launch control that opens the launch wizard for its branch", () => {
+test("sessionless Workspace offers a Launch control that opens Start by hand for its branch", () => {
   const fixture = createFixture();
   const sent = [];
   const surface = createSurface(
@@ -2034,7 +2028,7 @@ test("sessionless Workspace offers a Launch control that opens the launch wizard
       ],
       agents: [],
     },
-    { send: (message) => sent.push(message) },
+    { send: (message) => sent.push(message), startByHand: options => sent.push(options) },
   );
 
   surface.renderInto(fixture.body, fixture.windowData.id);
@@ -2042,10 +2036,7 @@ test("sessionless Workspace offers a Launch control that opens the launch wizard
   const launch = fixture.body.querySelector('[data-action="launch-workspace"]');
   assert.ok(launch, "sessionless Workspace detail must offer a Launch control");
   launch.click();
-  assert.equal(sent.length, 1);
-  assert.equal(sent[0].kind, "open_launch_wizard");
-  assert.equal(sent[0].id, fixture.windowData.id);
-  assert.equal(sent[0].branch_name, "work/foo");
+  assert.deepEqual(sent, [{ branch: "work/foo" }]);
 });
 
 // W-21: Launch is a branch operation. A backfilled row whose title IS the
@@ -2477,7 +2468,7 @@ test("Workspace with existing Works still offers a Launch control", () => {
       ],
       agents: [],
     },
-    { send: (message) => sent.push(message) },
+    { send: (message) => sent.push(message), startByHand: options => sent.push(options) },
   );
 
   surface.renderInto(fixture.body, fixture.windowData.id);
@@ -2485,8 +2476,7 @@ test("Workspace with existing Works still offers a Launch control", () => {
   const launch = fixture.body.querySelector('[data-action="launch-workspace"]');
   assert.ok(launch, "Launch control must exist even when Works are present");
   launch.click();
-  assert.equal(sent.at(-1)?.kind, "open_launch_wizard");
-  assert.equal(sent.at(-1)?.branch_name, "develop");
+  assert.deepEqual(sent.at(-1), { branch: "develop" });
 
   const actions = fixture.body.querySelector('[data-section="branch-context"]');
   assert.ok(actions, "branch context must exist");
@@ -2892,7 +2882,7 @@ test("done-equivalent Workspace presents as derived Done, not Paused", () => {
 });
 
 // SPEC-2359 W16-3 (FR-390): a fetched-remote-only Workspace shows a Remote
-// badge; the Launch Agent header action still opens the launch wizard with
+// badge; the Launch Agent header action still opens "Start by hand" with
 // the branch prefilled (worktree materializes on demand) and rendering the
 // badge sends nothing.
 test("remote-only Workspace shows the Remote badge and keeps the prefilled Launch", () => {
@@ -2920,7 +2910,7 @@ test("remote-only Workspace shows the Remote badge and keeps the prefilled Launc
       ],
       agents: [],
     },
-    { send: (message) => sent.push(message) },
+    { send: (message) => sent.push(message), startByHand: options => sent.push(options) },
   );
 
   surface.renderInto(fixture.body, fixture.windowData.id);
@@ -2942,15 +2932,14 @@ test("remote-only Workspace shows the Remote badge and keeps the prefilled Launc
   const launch = fixture.body.querySelector('[data-action="launch-workspace"]');
   assert.ok(launch, "Launch Agent stays available for remote-only rows");
   launch.click();
-  assert.equal(sent.at(-1)?.kind, "open_launch_wizard");
-  assert.equal(sent.at(-1)?.branch_name, "work/fetched");
+  assert.deepEqual(sent.at(-1), { branch: "work/fetched" });
 });
 
 // SPEC-2359 US-83 (UX revision 2026-06-24): eligible existing remote branches
 // the user can start work on are NOT a separate "Start work on a branch"
 // section — they fold into the same Workspace list as ordinary rows carrying
 // the shared "Remote" tag. A branch already represented by a real Workspace is
-// de-duped away; the row's ▶ continues on the branch via open_launch_wizard.
+// de-duped away; the row's ▶ opens the sheet "Start by hand" on the branch.
 test("eligible remote branches render as unified Workspace rows tagged Remote", () => {
   const fixture = createFixture();
   const sent = [];
@@ -2975,7 +2964,7 @@ test("eligible remote branches render as unified Workspace rows tagged Remote", 
       ],
       agents: [],
     },
-    { send: (message) => sent.push(message) },
+    { send: (message) => sent.push(message), startByHand: options => sent.push(options) },
   );
 
   surface.renderInto(fixture.body, fixture.windowData.id);
@@ -3036,12 +3025,10 @@ test("eligible remote branches render as unified Workspace rows tagged Remote", 
     "startable remote rows do not show a (misleading) Paused lifecycle badge",
   );
 
-  // ▶ continues on the branch via open_launch_wizard; the backend normalizes
-  // the (already stripped) name to continue-on-branch.
+  // ▶ opens the sheet "Start by hand" on the branch.
   sent.length = 0;
   remoteRow.querySelector('[data-action="launch-workspace-row"]').click();
-  assert.equal(sent.at(-1)?.kind, "open_launch_wizard");
-  assert.equal(sent.at(-1)?.branch_name, "feature-foo");
+  assert.deepEqual(sent.at(-1), { branch: "feature-foo" });
 });
 
 // SPEC-2359 US-83: a startable remote branch has no Work yet, so its detail

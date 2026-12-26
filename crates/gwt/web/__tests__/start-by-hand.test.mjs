@@ -1,0 +1,157 @@
+// "Start by hand": one sheet for every start a person makes (launch-wizard FR-192).
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { parseHTML } from "linkedom";
+import { createStartByHand } from "../start-by-hand.js";
+import { startableTasks } from "../tasks-view.js";
+
+const TASKS = [{ number: 12, title: "Fix the sign-in" }, { number: 15, title: "Sort the list" }];
+const CHOICES = { tools: [{ tool: null, name: "gwt picks" }, { tool: "claude", name: "Claude Code" },
+  { tool: "codex", name: "Codex", unavailable: "At its limit until 18:00" }, { tool: "muse", name: "Muse Code", note: "gwt's safety hooks do not run in Muse Code." }],
+local_branches: ["feature/kept"], remote_branches: ["feature/theirs"], docker: true };
+const drawn = () => new Promise(resolve => setImmediate(resolve));
+
+async function sheet({ tasks = TASKS, room = null, choices = CHOICES, open = {} } = {}) {
+  const { document, window } = parseHTML("<!doctype html><html><body><button id='opener'>Start by hand</button></body></html>");
+  Object.assign(globalThis, { document, window, HTMLElement: window.HTMLElement, HTMLIFrameElement: window.HTMLIFrameElement ?? class {} });
+  const harness = { sent: [], acted: [], searches: [], opened: [], project: "/one", room, sendResult: "sent" };
+  const start = createStartByHand({ document, send: message => harness.sent.push(message),
+    sendAction: action => { harness.acted.push(action); return harness.sendResult; },
+    waitingTasks: () => [...tasks], room: () => harness.room, requestWorkAdvisory: request => harness.searches.push(request),
+    similarWork: { opens: found => Boolean(found.target), open: found => harness.opened.push(found.title) }, currentProject: () => harness.project });
+  const props = node => node[Object.keys(node).find(key => key.startsWith("__reactProps"))];
+  const find = selector => document.querySelector(`.start-by-hand ${selector}`);
+  Object.assign(harness, { start, find, text: () => document.querySelector(".start-by-hand").textContent,
+    async open(options) { start.open(options); if (choices) harness.answer(choices); await drawn(); },
+    answer: event => start.applyChoices({ request_id: harness.sent.findLast(message => message.kind === "load_start_by_hand").request_id, ...event }),
+    async press(name) { const node = find(`[data-start-action="${name}"]`); assert.ok(node, name); if (!node.disabled) node.click(); await drawn(); },
+    async target(id) { find(`[data-start-target="${id}"]`).click(); await drawn(); },
+    async set(field, value) { props(find(`[data-start-field="${field}"]`)).onChange({ target: { value } }); await drawn(); },
+    async wizard(state) { const taken = start.applyWizard(state && { one_go: true, ...state }); await drawn(); return taken; },
+    starts: () => harness.sent.filter(message => message.kind === "start_by_hand") });
+  if (open) await harness.open(open);
+  return harness;
+}
+
+test("one press starts the chosen task, and the sheet closes once the work began", async () => {
+  const page = await sheet();
+  assert.equal(page.find('[data-start-field="task"]').querySelectorAll("option").length, 2);
+  assert.match(page.text(), /Codex · At its limit until 18:00/);
+  await page.set("tool", "claude");
+  await page.set("branch", "feature/theirs");
+  await page.set("place", "docker");
+  await page.press("start");
+  assert.deepEqual(page.starts(), [{ kind: "start_by_hand", target: "task", issue_number: 12, request: "", tool: "claude", branch: "feature/theirs", docker: true }]);
+  assert.ok(page.find('[data-start-action="start"]').disabled, "a second press sends nothing");
+  await page.wizard(null);
+  assert.ok(page.find("h2"), "an answer to something older does not close it");
+  assert.equal(await page.wizard({ runtime_resolution_pending: true, runtime_resolution_message: "Looking at the branch" }), true);
+  assert.match(page.text(), /Looking at the branch/);
+  await page.wizard({ launch_materialization_pending: true, launch_materialization_message: "Preparing the folder" });
+  assert.ok(page.find('[data-start-action="cancel"]').disabled);
+  await page.wizard(null);
+  assert.ok(!page.find("h2"));
+});
+
+test("a reason to wait stands beside the button", async () => {
+  const none = await sheet({ tasks: [] });
+  assert.match(none.text(), /No task is waiting to start\./);
+  assert.ok(none.find('[data-start-action="start"]').disabled);
+  await none.target("one_off");
+  assert.match(none.text(), /Write what the agent should do\./);
+  await none.set("request", "Look at the updates");
+  assert.ok(!none.find('[data-start-action="start"]').disabled);
+
+  const full = await sheet({ room: { active: 3, max: 3 } });
+  assert.match(full.text(), /3 tasks already run, and no more than 3 run at once/);
+  assert.ok(full.find('[data-start-action="start"]').disabled);
+  await full.target("terminal");
+  assert.ok(!full.find('[data-start-action="start"]').disabled, "a terminal takes no place");
+  assert.ok(!full.find('[data-start-field="tool"]'));
+  await full.press("start");
+  assert.deepEqual(full.starts(), [{ kind: "start_by_hand", target: "terminal", issue_number: null, request: "", tool: null, branch: null, docker: false }]);
+});
+
+test("the sheet opens on what its button stood beside", async () => {
+  const branch = await sheet({ open: { branch: "feature/gone" } });
+  assert.equal(branch.find('[data-start-target="one_off"]').getAttribute("aria-pressed"), "true");
+  assert.ok([...branch.find('[data-start-field="branch"]').querySelectorAll("option")].some(option => option.value === "feature/gone"));
+  await branch.set("request", "Finish it");
+  await branch.press("start");
+  assert.equal(branch.starts()[0].branch, "feature/gone");
+
+  const task = await sheet({ open: { issue: 99 } });
+  await task.press("start");
+  assert.equal(task.starts()[0].issue_number, 99);
+});
+
+test("a start that failed says why and can be made again", async () => {
+  const page = await sheet();
+  await page.press("start");
+  assert.equal(page.start.applyOpenError({ title: "Launch Agent", message: "x" }), false);
+  assert.equal(page.start.applyOpenError({ title: "Start by hand", message: "Change the layout first." }), true);
+  await drawn();
+  assert.match(page.find('[role="alert"]').textContent, /Change the layout first\./);
+  await page.press("start");
+  await page.wizard({ error: "This branch does not say how to run in Docker." });
+  assert.match(page.find('[role="alert"]').textContent, /does not say how to run in Docker/);
+  await page.press("start");
+  assert.equal(page.starts().length, 3);
+  await page.wizard({ error: "Again" });
+  await page.press("cancel");
+  assert.deepEqual(page.acted, [{ kind: "cancel" }], "what gwt still holds is called off");
+  assert.ok(!page.find("h2"));
+});
+
+test("work that an agent holds is stopped or shown, once", async () => {
+  const holder = { fingerprint: "f", holder_window_id: "w", holder_summary: "Codex · work/issue-12", stop_available: true, move_available: false, move_unavailable_reason: "It runs elsewhere." };
+  const page = await sheet({ open: null });
+  assert.equal(await page.wizard({ holder_decision: holder, linked_issue_number: 12 }), true);
+  assert.match(page.text(), /An agent already works on this\./);
+  assert.match(page.text(), /It runs elsewhere\./);
+  assert.ok(page.find('[data-start-action="show"]').disabled);
+  page.sendResult = "unavailable";
+  await page.press("replace");
+  assert.match(page.text(), /gwt is not connected/);
+  page.sendResult = "sent";
+  await page.press("replace");
+  await page.press("replace");
+  assert.deepEqual(page.acted.slice(1), [{ kind: "stop_and_start_successor", fingerprint: "f", window_id: "w" }]);
+});
+
+test("similar work can be looked at, and the words come back", async () => {
+  const page = await sheet({ open: { branch: "feature/kept" } });
+  await page.set("request", "Look at the updates");
+  await new Promise(resolve => setTimeout(resolve, 320));
+  const [search] = page.searches;
+  assert.equal(search.query, "Look at the updates");
+  assert.equal(page.start.applyAdvisory({ id: "launch-wizard", request_id: search.request_id }), false);
+  page.start.applyAdvisory({ id: search.id, request_id: search.request_id, results: [{ scope: "issues", title: "#3 Updates", target: { issue_number: 3 } }, { scope: "works", title: "Old" }] });
+  await drawn();
+  assert.equal(page.find(".start-similar").querySelectorAll("button").length, 1);
+  page.find(".start-similar button").click();
+  await drawn();
+  assert.deepEqual(page.opened, ["#3 Updates"]);
+  assert.ok(!page.find("h2"));
+  await page.open({});
+  assert.equal(page.find("textarea").value, "Look at the updates");
+  page.project = "/two";
+  page.start.escape({ preventDefault() {} });
+  await page.open({});
+  assert.equal(page.find("textarea"), null);
+});
+
+test("a wizard of another kind is left to its own screen, and an old answer changes nothing", async () => {
+  const page = await sheet({ choices: null });
+  assert.equal(page.start.applyWizard({ title: "Launch Agent" }), false);
+  page.start.applyChoices({ request_id: -1, tools: [], docker: true });
+  await drawn();
+  assert.match(page.text(), /Reading the branches…/);
+  page.start.connected();
+  assert.equal(page.sent.filter(message => message.kind === "load_start_by_hand").length, 2, "it is asked again after a lost connection");
+});
+
+test("the waiting tasks stand in the order they would start", () => {
+  const task = (number, group, position) => ({ number, title: `T${number}`, group, position });
+  assert.deepEqual(startableTasks([task(1, "backlog"), task(2, "queued", 2), task(3, "active"), task(4, "queued", 1)]).map(item => item.number), [4, 2, 1]);
+});

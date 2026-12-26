@@ -2059,8 +2059,8 @@ fn embedded_web_knowledge_bridge_surface_uses_cache_backed_contract() {
         "expected knowledge bridge detail selection event in embedded html",
     );
     assert!(
-        html.contains("open_issue_launch_wizard"),
-        "expected issue launch wizard event in embedded html",
+        html.contains("createStartByHand({"),
+        "a task must open the sheet that starts it by hand",
     );
     assert!(
         html.contains("Refreshing cached work items"),
@@ -2535,14 +2535,12 @@ fn embedded_web_launch_wizard_actions_flow_through_named_transport() {
         )
         .expect("valid regex");
 
+    let start_by_hand = root_js_module_source("/start-by-hand.js");
     assert!(
-        html.contains("function openIssueLaunchWizard(windowId, issueNumber)"),
-        "expected issue-launch entrypoint helper in embedded html",
-    );
-    assert!(
-        html.contains("kind: \"open_issue_launch_wizard\"")
-            && html.contains("issue_number: issueNumber"),
-        "expected issue launch wizard entrypoint to send the canonical frontend event payload",
+        start_by_hand.contains("kind: \"start_by_hand\"")
+            && !html.contains("kind: \"open_issue_launch_wizard\"")
+            && !html.contains("kind: \"open_launch_wizard\""),
+        "every start by hand must go through the one sheet",
     );
     assert!(
             submit_action.is_match(html),
@@ -2720,14 +2718,14 @@ fn embedded_web_frontend_units_receive_and_bootstrap_through_named_surfaces() {
                 "launchWizardStateModel.subscribe(state => state, state => "
             )
             .expect("shared launch wizard state subscription")
-            .contains("if (state) applyLaunchWizardStateEvent(state);"),
+            .contains("applyLaunchWizardStateEvent(state);"),
         "expected launch wizard state events to render through the wizard surface unit",
     );
     assert!(
         wizard_open_error_delegate.is_match(html)
             && html.contains("const launchWizardOpenErrorModel = createUiStateStore(null);")
             && wizard_open_error_subscription
-                .contains("if (error) applyLaunchWizardOpenErrorEvent(error);"),
+                .contains("applyLaunchWizardOpenErrorEvent(error);"),
         "expected launch wizard open errors to render through shared state and the wizard surface unit",
     );
 }

@@ -915,7 +915,7 @@ function agentView(agent, agentStatusLabel) {
 }
 
 export function createIssueOtherSurface({ confirm, activeWorkspace, agentStatusLabel, getActiveWorkProjection, openWorkspaceCleanup, send, windowMap,
-  focusLogMessage, launchPending, continueWork, onChanged }) {
+  focusLogMessage, launchPending, continueWork, onChanged, startByHand = null }) {
   // One list for each Issues window: what is selected in it, and its island.
   const windows = new Map();
   const isPending = key => Boolean(launchPending?.isPending(key));
@@ -948,7 +948,7 @@ export function createIssueOtherSurface({ confirm, activeWorkspace, agentStatusL
         entry.state.update(state => ({ ...state, selectedId }));
         present(entry);
       },
-      launch(branch) { send({ kind: "open_launch_wizard", id: windowId, branch_name: branch }); },
+      launch(branch) { startByHand?.({ branch }); },
       cleanUp(id) { openWorkspaceCleanup?.(itemOf(id).cleanup_candidate, windowId); },
       cleanUpReady() { openWorkspaceCleanup?.(entry.items.filter(item => item.cleanup_candidate).map(item => item.cleanup_candidate), windowId); },
       focusLogMessage: focusLogMessage ? ref => focusLogMessage(ref) : null,

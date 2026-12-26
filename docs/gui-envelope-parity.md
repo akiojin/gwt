@@ -171,6 +171,8 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `LoadSessionWork` | 読み取り | — | セッションの会話で、1 行に畳んだ作業の中身を表示用に読む。 |
 | `LoadTaskNotes` | 一部対応 | `board.show` | タスクの会話に並べる記録と、答えを待つ問いを表示用に読む。問いは `decision.list` でも読める。 |
 | `ReplyToTaskNote` | 一部対応 | `board.post` | 記録のスレッドに返事を残す点が対応する。利用者の言葉として残し、そのスレッドに書いた担当へ知らせるのは画面の経路だけである。 |
+| `LoadStartByHand` | 読み取り | — | 「手で始める」で選べるツール、ブランチ、動かす場所を読む。 |
+| `StartByHand` | 人だけ | — | 「手で始める」の1枚に書いた内容で、担当か端末を始める。PM はタスクを順番に入れて始める。 |
 | `LoadStartNote` | 読み取り | — | まだ始まっていないタスクに、利用者が残した一言を読む。 |
 | `SaveStartNote` | 人だけ | — | 始まる時に担当へ渡す一言を、この端末に残す。空にすると取り消す。GitHub には書かない。 |
 | `LoadMergedChecks` | 読み取り | — | 取り込んだ後に確かめる物を、タスクごとに、確かめる人と一緒に読む。 |

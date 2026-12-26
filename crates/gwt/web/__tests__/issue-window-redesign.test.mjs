@@ -72,7 +72,7 @@ async function makeFixture(options = {}) {
     focusWindowLocally() {},
     sendWindowFocus() {},
     focusOrSpawnPreset() {},
-    openIssueLaunchWizard() {},
+    startByHand() {},
     launchPending: {},
     reportSurfaceError: (error) => reported.push(error),
     resolveSurfaceError: (key) => resolved.push(key),
