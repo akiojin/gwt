@@ -119,6 +119,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `HomeMessageMove` | 人だけ | — | 利用者が、全体の PM へ送った発言の渡し先を直す。利用者の選択なので、PM の操作（`pm.forward`）とは分ける。 |
 | `HomeMessageCancel` | 人だけ | — | 利用者が、全体の PM へ送った発言を取り消す。元の発言は記録に残る。 |
 | `LoadToday` | 読み取り | — | 開いている全プロジェクトの、今日終わったタスクと今日取り込んだPRの件数を、プロジェクトの一覧へ返す。 |
+| `FindProjectFolders` | 読み取り | — | プロジェクトを開く画面のために、置き場所と今のプロジェクトの隣にある、Git のフォルダーの名前と日付を読む。何も変えない。 |
 | `LookAtProjectsFolder` | 読み取り | — | プロジェクトを置く場所として書いたフォルダーが使えるか、困ることが無いかを、保存する前に見る。何も作らない。 |
 | `HomeAnswerDecision` | 対応 | `decision.answer` | ホームからプロジェクトを指定して、そのプロジェクトの判断キューの判断へ回答する。PM が動いていなくても記録され、gwtd が待機セッションへ配送する。 |
 | `HomeDeferDecision` | 対応 | `decision.defer` | ホームから、判断を判断待ちのままキューの末尾へ回す。件数は変わらない。 |
@@ -173,7 +174,6 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `LoadSessionHistory` | 読み取り | — | 終わった担当の記録、会話、最後の端末の出力を表示用に読む。 |
 | `LoadSessionWork` | 読み取り | — | セッションの会話で、1 行に畳んだ作業の中身を表示用に読む。 |
 | `LoadTaskNotes` | 一部対応 | `board.show` | タスクの会話に並べる記録と、答えを待つ問いを表示用に読む。問いは `decision.list` でも読める。 |
-| `LoadTaskTokens` | 読み取り | — | 1 つのタスクで、担当した全員がこれまでに使ったトークンを表示用に読む。 |
 | `ReplyToTaskNote` | 一部対応 | `board.post` | 記録のスレッドに返事を残す点が対応する。利用者の言葉として残し、そのスレッドに書いた担当へ知らせるのは画面の経路だけである。 |
 | `LoadStartByHand` | 読み取り | — | 「手で始める」で選べるツール、ブランチ、動かす場所を読む。 |
 | `StartByHand` | 人だけ | — | 「手で始める」の1枚に書いた内容で、担当か端末を始める。PM はタスクを順番に入れて始める。 |

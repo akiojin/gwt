@@ -555,6 +555,10 @@ test("Issue #5321 responsive summary and on-demand preview", async ({ page }, in
   await page.setViewportSize({ width: 900, height: 1000 });
   await openView(page, '[data-issue-view="split"]');
   await expect(root).toHaveAttribute("data-view-mode", "split");
+  // Side by side has no Issue beside it until one is opened.
+  await expect(detail).toBeHidden();
+  await openTaskIssue(page.locator(".surface-knowledge"), 1);
+  await expect(detail).toBeVisible();
   const splitList = (await pane.boundingBox())!;
   const splitDetail = (await detail.boundingBox())!;
   expect(splitList.x + splitList.width, "narrow Split keeps its interactive list beside the detail pane").toBeLessThanOrEqual(splitDetail.x + 1);
