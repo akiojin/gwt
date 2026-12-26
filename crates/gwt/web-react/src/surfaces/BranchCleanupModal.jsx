@@ -2,7 +2,7 @@ import { useModalDialog } from "../hosts/useModalDialog.js";
 import { Sheet } from "./Sheet.jsx";
 
 const labels = { pending: "Queued", running: "Running", done: "Done", failed: "Failed" };
-const risks = { remote_tracking: "remote-tracking", unmerged: "unmerged", protected_base: "protected base (remote kept)" };
+const risks = { remote_tracking: "remote-tracking", unmerged: "Its work is not in the base branch", protected_base: "protected base (remote kept)" };
 
 function mergeTargetText(target) {
   if (!target) return "";
@@ -17,7 +17,8 @@ function mergeTargetText(target) {
 function resultSummary(results) {
   const counts = { success: 0, partial: 0, failed: 0 };
   for (const { status } of results || []) counts[status] = (counts[status] || 0) + 1;
-  return `success ${counts.success} · partial ${counts.partial} · failed ${counts.failed}`;
+  return [[counts.success, "cleaned up"], [counts.partial, "partly cleaned up"], [counts.failed, "failed"]]
+    .filter(([count]) => count > 0).map(([count, word]) => `${count} ${word}`).join(", ");
 }
 
 const Close = ({ onCancel, primary = false }) =>
@@ -66,7 +67,7 @@ function Results({ model, onCancel }) {
     <div className="branch-cleanup-list">
       {model.results?.map(({ branch, execution_branch, status, message }) =>
         <BranchItem key={branch} branch={branch} execution={execution_branch} status={status}
-          tone={status === "partial" ? "risky" : status === "failed" ? "blocked" : "safe"} copy={message} />)}
+          tone={status === "partial" ? "risky" : status === "failed" ? "failed" : "safe"} copy={message} />)}
     </div>
   </Sheet>;
 }
@@ -101,7 +102,7 @@ function Confirm({ selectedEntries, model, onCancel, onSubmit,
       {selectedEntries.map(({ name, cleanup }) =>
         <BranchItem key={name} branch={name} execution={cleanup.execution_branch}
           status={cleanup.availability} tone={cleanup.availability}
-          copy={mergeTargetText(cleanup.merge_target) || "not merged"} risks={cleanup.risks?.map(risk => risks[risk] || "warning")} />)}
+          copy={mergeTargetText(cleanup.merge_target) || "Not merged"} risks={cleanup.risks?.map(risk => risks[risk] || "warning")} />)}
     </div>
     <Kept kept={model.kept} />
     {supportsRemote && <label className="branch-cleanup-toggle-row">

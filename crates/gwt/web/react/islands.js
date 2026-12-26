@@ -4795,7 +4795,7 @@ var import_jsx_runtime = require("react/jsx-runtime");
 var import_useModalDialog = require("src/hosts/useModalDialog.js");
 var import_Sheet = require("src/surfaces/Sheet.jsx");
 const labels = { pending: "Queued", running: "Running", done: "Done", failed: "Failed" };
-const risks = { remote_tracking: "remote-tracking", unmerged: "unmerged", protected_base: "protected base (remote kept)" };
+const risks = { remote_tracking: "remote-tracking", unmerged: "Its work is not in the base branch", protected_base: "protected base (remote kept)" };
 function mergeTargetText(target) {
   if (!target) return "";
   if (target.kind === "gone") return "upstream is gone";
@@ -4808,7 +4808,7 @@ function mergeTargetText(target) {
 function resultSummary(results) {
   const counts = { success: 0, partial: 0, failed: 0 };
   for (const { status } of results || []) counts[status] = (counts[status] || 0) + 1;
-  return `success ${counts.success} · partial ${counts.partial} · failed ${counts.failed}`;
+  return [[counts.success, "cleaned up"], [counts.partial, "partly cleaned up"], [counts.failed, "failed"]].filter(([count]) => count > 0).map(([count, word]) => `${count} ${word}`).join(", ");
 }
 const Close = ({ onCancel, primary = false }) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: primary ? "wizard-button primary" : "wizard-button", onClick: onCancel, children: "Close" });
 function Running({ model, selectedEntries, onCancel }) {
@@ -4854,7 +4854,7 @@ function Results({ model, onCancel }) {
         branch,
         execution: execution_branch,
         status,
-        tone: status === "partial" ? "risky" : status === "failed" ? "blocked" : "safe",
+        tone: status === "partial" ? "risky" : status === "failed" ? "failed" : "safe",
         copy: message
       },
       branch
@@ -4903,7 +4903,7 @@ function Confirm({
         execution: cleanup.execution_branch,
         status: cleanup.availability,
         tone: cleanup.availability,
-        copy: mergeTargetText(cleanup.merge_target) || "not merged",
+        copy: mergeTargetText(cleanup.merge_target) || "Not merged",
         risks: cleanup.risks?.map((risk) => risks[risk] || "warning")
       },
       name

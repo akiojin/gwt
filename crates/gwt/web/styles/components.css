@@ -4264,9 +4264,7 @@ button.workspace-board-ref:focus-visible {
 /* SPEC-3038 US-5 — modal titles speak the Mission Control display voice so
    every dialog (Add window / Launch Agent / pickers / confirms) opens with
    the same typographic signature. */
-:root[data-theme] .modal-shell h2,
-:root[data-theme] .project-picker-title,
-:root[data-theme] .project-onboarding-title {
+:root[data-theme] .modal-shell h2 {
   font-family: var(--font-display);
   font-weight: 600;
   letter-spacing: var(--tracking-normal);
@@ -4302,26 +4300,6 @@ button.workspace-board-ref:focus-visible {
 :root[data-theme] .status-chip.exited { color: var(--color-state-idle); border-color: var(--color-state-idle); }
 :root[data-theme] .status-chip.interrupted { color: var(--color-state-blocked); border-color: var(--color-state-blocked); }
 
-/* Project picker / onboarding cards */
-:root[data-theme] .project-picker,
-:root[data-theme] .project-onboarding {
-  background: var(--color-overlay);
-}
-:root[data-theme] .project-picker-card,
-:root[data-theme] .project-onboarding-card {
-  background: var(--color-surface-elevated);
-  color: var(--color-text);
-  border: 1px solid var(--color-border-strong);
-  box-shadow: var(--shadow-2);
-}
-:root[data-theme] .project-picker-title,
-:root[data-theme] .project-onboarding-title {
-  font-family: var(--font-display);
-  font-weight: 600;
-  letter-spacing: var(--tracking-normal);
-  color: var(--color-display-fg);
-}
-
 /* Connection dot */
 
 /* ============================================================
@@ -4340,21 +4318,6 @@ button.workspace-board-ref:focus-visible {
   content: "";
   position: absolute;
   width: 0;
-}
-
-:root[data-theme] .project-picker-title::before,
-:root[data-theme] .project-onboarding-title::before {
-  content: "⌜ ";
-  color: var(--color-border-strong);
-  font-family: var(--font-mono);
-  margin-right: var(--space-1);
-}
-:root[data-theme] .project-picker-title::after,
-:root[data-theme] .project-onboarding-title::after {
-  content: " ⌟";
-  color: var(--color-border-strong);
-  font-family: var(--font-mono);
-  margin-left: var(--space-1);
 }
 
 :root[data-theme] .wizard-title::before {
