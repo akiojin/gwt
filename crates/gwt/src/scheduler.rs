@@ -4957,10 +4957,6 @@ pub struct SchedulerAgentStatus {
     /// Issue #7845 AC-3: open sub-issues the inbox did not admit, and why.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sub_issue_exclusions: Vec<SchedulerSubIssueExclusion>,
-    /// Issue #9044: Issues that left the inbox while the scan could not ask
-    /// GitHub why. The next scan asks; until then they are no fault.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub unconfirmed_removals: Vec<u64>,
     /// Issue #4413 AC-1: where these numbers came from. See
     /// [`SchedulerStatusSource`]; absent in pre-#4413 publications, which
     /// only a live monitor could have written.
@@ -6187,10 +6183,6 @@ pub struct SchedulerState {
     /// Issue #7845 AC-3: open sub-issues the last scan left out of the inbox.
     #[serde(skip)]
     sub_issue_exclusions: Vec<SchedulerSubIssueExclusion>,
-    /// Issue #9044: rows that left the inbox before gwt could ask why. The next
-    /// scans ask about them first; only then is one a fault or settled.
-    #[serde(skip)]
-    unconfirmed_removals: BTreeMap<u64, SchedulerIssue>,
     pub config: SchedulerConfig,
     #[serde(default)]
     max_active_agents_mode: SchedulerMaxActiveMode,
@@ -9990,7 +9982,6 @@ impl SchedulerState {
             label_excluded_issues: BTreeSet::new(),
             issue_parents: BTreeMap::new(),
             sub_issue_exclusions: Vec::new(),
-            unconfirmed_removals: BTreeMap::new(),
             priority_order: Vec::new(),
             priority_launch_now: None,
             priority_reason_note: None,
@@ -18203,7 +18194,6 @@ impl SchedulerState {
             verification_capacity: None,
             max_active_agents_scope: machine_max_active_scope(),
             sub_issue_exclusions: self.sub_issue_exclusions.clone(),
-            unconfirmed_removals: self.unconfirmed_removals.keys().copied().collect(),
             // Issue #4413: this is the live driver talking about itself. Only
             // a reader that failed to reach one may downgrade the provenance.
             source: SchedulerStatusSource::Daemon,
@@ -31759,20 +31749,9 @@ pub fn scan_scheduler_candidates_for_project_tab_with_provenance(
     if let Some(diagnosis) = drive_diagnosis {
         monitor.last_error = Some(diagnosis);
     }
-    // Issue #9044: what an earlier scan could not ask about is asked first.
-    let mut waiting = std::mem::take(&mut monitor.unconfirmed_removals);
-    waiting.retain(|number, _| monitor.inbox_item(*number).is_none());
-    if source != SchedulerCandidateSource::Live {
-        monitor.unconfirmed_removals = std::mem::take(&mut waiting);
-    }
     if monitor.inbox.len() >= previous_inbox.len() {
-        previous_inbox.retain(|number, _| monitor.inbox_item(*number).is_some());
-        if waiting.is_empty() {
-            return summary;
-        }
+        return summary;
     }
-    let asked_first = waiting.keys().copied().collect::<Vec<_>>();
-    previous_inbox.extend(waiting);
     let previous_count = previous_inbox.len();
     // Identify the observation before filtering expected removals. Proposal and
     // commit scans (including different drivers and times) share this ID.
@@ -31801,74 +31780,50 @@ pub fn scan_scheduler_candidates_for_project_tab_with_provenance(
     // readback; unreadable/Open rows remain faults rather than disappearing.
     let mut remote = None;
     let mut probes = 0;
-    let mut unconfirmed = BTreeMap::new();
-    let mut remains_unexplained = |number: &u64, issue: &SchedulerIssue| {
-        if monitor.inbox_item(*number).is_some() {
-            return true;
-        }
-        if monitor.label_excluded_issues.contains(number)
-            || delabelled_observations.contains(number)
-            || issues.iter().any(|observed| {
-                observed.number == *number && observed.state == SchedulerIssueState::Closed
-            })
-        {
-            return false;
-        }
-        if source != SchedulerCandidateSource::Live {
-            return true;
-        }
-        if probes >= crate::scheduler_worker::SCHEDULER_TARGETED_REFRESH_LIMIT
-            || !crate::scheduler_worker::readback_fan_out_has_budget()
-        {
-            unconfirmed.insert(*number, issue.clone());
-            return false;
-        }
-        probes += 1;
-        let Some((owner, repo)) = remote
-            .get_or_insert_with(|| {
-                crate::scheduler_worker::github_remote_owner_and_repo(project_root).ok()
-            })
-            .as_ref()
-        else {
-            return true;
-        };
-        // Issue #8651 (FR-8651-1): each re-query has its own bounded budget
-        // and leaves the launch reserve, like every other scan readback.
-        match crate::scheduler_worker::run_budgeted_readback_stage(
-            crate::scheduler_worker::SchedulerScanStage::CandidateReconciliation,
-            || {
-                crate::scheduler_worker::try_refresh_scheduler_candidate(
-                    project_root,
-                    owner,
-                    repo,
-                    issue,
-                )
-            },
-        ) {
-            Ok(refreshed) => refreshed.state != SchedulerIssueState::Closed,
-            Err(error) => !error
-                .to_string()
-                .contains(crate::issue_cache::IS_A_PULL_REQUEST),
-        }
-    };
     crate::scheduler_worker::time_candidate_reconciliation_step("missing-requery", || {
-        let settled = asked_first
-            .iter()
-            .filter(|number| !remains_unexplained(number, &previous_inbox[number]))
-            .copied()
-            .collect::<BTreeSet<_>>();
         previous_inbox.retain(|number, issue| {
-            !settled.contains(number)
-                && (asked_first.contains(number) || remains_unexplained(number, issue))
+            if monitor.inbox_item(*number).is_some() {
+                return true;
+            }
+            if monitor.label_excluded_issues.contains(number)
+                || delabelled_observations.contains(number)
+                || issues.iter().any(|observed| {
+                    observed.number == *number && observed.state == SchedulerIssueState::Closed
+                })
+            {
+                return false;
+            }
+            if source != SchedulerCandidateSource::Live
+                || probes >= crate::scheduler_worker::SCHEDULER_TARGETED_REFRESH_LIMIT
+                || !crate::scheduler_worker::readback_fan_out_has_budget()
+            {
+                return true;
+            }
+            probes += 1;
+            let Some((owner, repo)) = remote
+                .get_or_insert_with(|| {
+                    crate::scheduler_worker::github_remote_owner_and_repo(project_root).ok()
+                })
+                .as_ref()
+            else {
+                return true;
+            };
+            // Issue #8651 (FR-8651-1): each re-query has its own bounded budget
+            // and leaves the launch reserve, like every other scan readback.
+            !crate::scheduler_worker::run_budgeted_readback_stage(
+                crate::scheduler_worker::SchedulerScanStage::CandidateReconciliation,
+                || {
+                    crate::scheduler_worker::try_refresh_scheduler_candidate(
+                        project_root,
+                        owner,
+                        repo,
+                        issue,
+                    )
+                },
+            )
+            .is_ok_and(|refreshed| refreshed.state == SchedulerIssueState::Closed)
         });
     });
-    if !unconfirmed.is_empty() {
-        tracing::info!(
-            issues = ?unconfirmed.keys().collect::<Vec<_>>(),
-            "Issues left the inbox; the next scan asks GitHub why"
-        );
-    }
-    monitor.unconfirmed_removals.extend(unconfirmed);
     let removed = previous_inbox
         .into_keys()
         .filter(|number| monitor.inbox_item(*number).is_none())
@@ -33536,7 +33491,6 @@ mod tests {
                 assignment_waits: Vec::new(),
                 max_active_agents_scope: machine_max_active_scope(),
                 sub_issue_exclusions: Vec::new(),
-                unconfirmed_removals: Vec::new(),
                 source: SchedulerStatusSource::Daemon,
                 active_launches_incomplete: false,
                 queue: Vec::new(),

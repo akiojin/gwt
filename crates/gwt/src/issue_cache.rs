@@ -878,28 +878,12 @@ fn listed_snapshot_needs_no_write(
 /// Refresh exactly one Issue snapshot, including comments required by
 /// comment-resident SPEC sections. This deliberately leaves the full-cache
 /// freshness marker untouched because no repository-wide enumeration occurred.
-/// How a read says that the number it was given is no Issue (Issue #9044).
-pub(crate) const IS_A_PULL_REQUEST: &str = "is a pull request, not an Issue";
-
-/// `gh issue view` answers for a pull request too; only its address tells.
-fn names_a_pull_request(json: &str) -> bool {
-    serde_json::from_str::<Value>(json).is_ok_and(|fields| {
-        fields["url"]
-            .as_str()
-            .is_some_and(|url| url.contains("/pull/"))
-    })
-}
-
 pub fn refresh_issue_cache_entry_from_remote(
     repo_path: &Path,
     cache_root: &Path,
     number: IssueNumber,
 ) -> Result<(), String> {
-    let json = fetch_issue_json(repo_path, number)?;
-    if names_a_pull_request(&json) {
-        return Err(format!("#{} {IS_A_PULL_REQUEST}", number.0));
-    }
-    let snapshot = parse_issue_snapshot(&json, number)?;
+    let snapshot = fetch_issue_snapshot(repo_path, number)?;
     let cache = Cache::new(cache_root.to_path_buf());
     cache
         .write_snapshot(&snapshot)
@@ -1262,7 +1246,7 @@ fn fetch_issue_json(repo_path: &Path, number: IssueNumber) -> Result<String, Str
             "view",
             &number.0.to_string(),
             "--json",
-            "number,title,body,labels,state,updatedAt,author,comments,url",
+            "number,title,body,labels,state,updatedAt,author,comments",
         ],
         &format!("gh issue view #{number}", number = number.0),
     )
@@ -4049,7 +4033,7 @@ exit 1\n",
         );
         assert_eq!(
             fs::read_to_string(&invocation_log).expect("read invocation log"),
-            "issue view 42 --json number,title,body,labels,state,updatedAt,author,comments,url\n"
+            "issue view 42 --json number,title,body,labels,state,updatedAt,author,comments\n"
         );
         let entry = Cache::new(cache_root)
             .load_entry(IssueNumber(42))
