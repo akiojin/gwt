@@ -203,6 +203,7 @@ function setupView(state) {
   }));
   return {
     brand: COPY.brand,
+    computer: state.computer || "",
     status: state.connected ? "" : COPY.offline,
     error: state.error,
     title: state.checks ? COPY.title : COPY.checking,
@@ -441,5 +442,6 @@ export function createInitialSetup({ document, send, events, onHome, openLoginTe
   return {
     element, applyView, connected, connectionLost,
     leave: closeLogin,
+    setComputer: computer => set({ computer }),
   };
 }

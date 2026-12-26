@@ -52,7 +52,7 @@ Issues, SPECs, search, and Board context rather than from branch management.
   without a Docker setup runs on the host. A project with a Docker setup also
   chooses a Docker service and lifecycle for each of its tools in
   Settings → This project; they apply only when Issues starts an agent in
-  Docker there. Speed is one setting for this computer, in Settings → Work.
+  Docker there. Speed is one setting for this computer, in Settings → Tasks.
   A model saved on an environment earlier is used instead of the one gwt picks
   until you clear it on that environment's edit screen. It applies only when
   Issues starts an agent there, or when Launch Agent starts an Issue. A new session that starts undelivered work on an Issue runs without
@@ -359,7 +359,7 @@ serves as Project Manager: an agent already in the ledger, or a new agent you
 name. That agent becomes the Project Manager of each project that has not
 chosen its own; a new agent joins the ledger when the Project Manager first
 starts in a project. Opening a project is optional. Every step can be opened
-again from **Settings → System → Review first-run setup**.
+again from **Settings → General → Review first-run setup**.
 
 **Projects** in the header opens the project list: the currently open
 projects, the closed ones, and **Open a project…**, with a search by name. `http://127.0.0.1:<port>/?view=projects` opens it directly. Every project
@@ -406,10 +406,10 @@ unknown).
   times, and limit state. **Tools** installs and updates the tools themselves;
   adding an account does not install a tool.
 - **Settings** — **Application settings** (System, Custom Agents, Agent
-  Backends, Usage & Limits) and **Project settings** (This project, Team) for
+  Backends) and **Project settings** (This project, Team) for
   the open project.
 
-Autostart lives in **Settings > System > Launch GWT at login**. Enabling it
+Autostart lives in **Settings > Phone & system > Launch GWT at login**. Enabling it
 installs an OS-native per-user entry (macOS LaunchAgent / Windows HKCU Run /
 Linux XDG autostart) via the `auto-launch` crate, so `gwt` resumes at the next
 OS login as a tray-resident process. The browser is not opened automatically.
@@ -1155,14 +1155,14 @@ those messages in the project's Logs. The Work Item Knowledge Bridge uses the lo
 index rather than rendering direct GitHub API responses in the frontend.
 
 You do not register agents. When a task starts, gwt picks a tool and an account that has room, in the order of your accounts.
-**Settings → Work** holds how many tasks run at once on this computer, for all projects together, and the one speed of the Project Manager and of every task.
+**Settings → Tasks** holds how many tasks run at once on this computer, for all projects together, and the one speed of the Project Manager and of every task.
 A continuation prefers the tool and account its session had.
 Docker service, shell and routing settings remain project-specific.
 Launch Agent uses its current form and asks to skip permission prompts when the tool can; Auto uses tier settings. A new session that starts undelivered work on an Issue runs without permission prompts, and is refused with a tool that cannot skip them. Running Sessions and exact resumed conversations retain their recorded settings.
 A new Launch Agent on an Issue is planned in three stages after you choose **Configure and start**: **Issue & tool** (gwt chooses the tool that has room, unless you pick one of the project's tools), **Launch plan** (tool, account, branch, where the session runs, permissions) and **Confirm**. gwt picks the model for the work. Resuming, starting with the last settings, opening an existing branch and **Open a shell** stay on the first screen. A launch without an Issue keeps the settings form.
 On a computer where agents were registered in an earlier version, Home says once that registration is gone. The names those
 agents had stay in the history, running work goes on, and what was written about how each agent should work can be read and
-copied in **Settings → Work**; new work does not get it.
+copied in **Settings → Tasks**; new work does not get it.
 
 On Windows Host launches, Launch Agent lets you choose Command Prompt, Windows
 PowerShell, or PowerShell 7. Docker launches continue to use the container
@@ -1222,7 +1222,7 @@ Use **Issues settings** to open **Settings → Project → This project**.
 **How work runs** holds **Run automatically** and **Work without asking**. The PM decides what runs next. Issues and Settings have independent views; moving between them
 preserves Issue search/selection and unfinished settings edits.
 Auto-apply updates is in **System**.
-Project settings does not edit how many tasks run at once: that is one number for the computer, in **Settings → Work**.
+Project settings does not edit how many tasks run at once: that is one number for the computer, in **Settings → Tasks**.
 Machine safety limits still govern new launches, and changing registration does
 not stop existing agents. Only the PM and
 people add Issues to the queue. An empty queue starts no new work; already-running work continues.
@@ -1872,7 +1872,7 @@ is already saved keeps its `source_id` and stays one pending request.
 
 Request Tasks can be shared between your own machines. It is off by default.
 Create an empty private repository (any git remote only you can read works) and
-enter the same address on every machine in **Settings > System > My computers**.
+enter the same address on every machine in **Settings > Phone & system > My computers**.
 The address is saved once it has answered; the section also shows the other
 machines, what went wrong last and how to turn sharing off. What was sent stays
 in the repository. The same setting in `~/.gwt/config.toml`:
@@ -2766,7 +2766,7 @@ an entry removes its copied policy on the next refresh.
 - The list of agent terminals opens from **Monitor** in the rail; **Side by side** there shows terminals next to each other. It lists each local live agent once, with its latest terminal output. It shows the last three lines; open the terminal to read more. Select or scroll the output without opening a terminal. When the session identifies a single Work, select **Board** to see its posts, earlier handoffs and General messages. Use **Load earlier entries** for older posts or **All** for the whole project. Click the row background, or use Enter or Space, to use the same native terminal. **Back to Works** returns to the list; the arrows switch between current agents. Esc and other terminal keys go to the agent.
 - Use **Agent history** in the project rail for assignment plans and session history. Agents are not registered: Home says so once on a computer that had registered ones.
 - **Switch to next issue** waits for current activity to finish, then asks the agent to save and push a coherent checkpoint before the same agent starts the selected issue. The current task stays open when activity or saved state cannot be confirmed. Use **Cancel switch** before stopping begins; after a launch failure, **Continue saved work** uses the saved task's normal continuation flow. A Host restart discards an unexecuted switch request.
-- **Settings → Work** holds **Tasks at once**, one number for this computer that all projects share, and whether fewer start while the computer is busy. It also holds the one **speed** (Normal / Fast / Fastest) of the Project Manager and of every task, on Claude Code and Codex. A speed that is paid on top of the plan is used only after you allow it there.
+- **Settings → Tasks** holds **Tasks at once**, one number for this computer that all projects share, and whether fewer start while the computer is busy. It also holds the one **speed** (Normal / Fast / Fastest) of the Project Manager and of every task, on Claude Code and Codex. A speed that is paid on top of the plan is used only after you allow it there.
 - When another model stands in for the requested one, **Works** and **Agent history** name both, as in `opus (instead of fable)`. gwt never answers a prompt about usage credits: the agent waits until you answer it in the terminal.
 - **Agent history** in the sidebar lists every session in the project, the Project Manager's included, with its issue, execution environment, model, reasoning and result. It names the project and its GitHub repository; when the repository cannot be read, only the project is named. The issue of a session recorded in a different repository, such as before the folder's remote changed, is marked **another repository** and does not open this project's issue of the same number. The **Past** tab does the same. Model and reasoning are those recorded when the session started; **Tool default** means none was chosen. **Execution environment** is the one the project uses for that tool now. **Planned assignments** lists the issue each agent starts next, as the assignment plan has it.
 - A registered PM can send the `pm.agent.add` JSON operation with `name` and `agent_id` to add one member and receive its ID. Projects that use saved member profiles can select that ID with `scheduler.profiles.set`.

@@ -64,6 +64,8 @@ pub enum RepositoryRequest {
         worktree: String,
         path: String,
     },
+    /// What happens to the worktrees of completed tasks in this project.
+    AutoCleanup,
     /// Choose what happens to the worktrees of completed tasks in this
     /// project. No mode: what the computer is set to.
     SetAutoCleanup {
@@ -460,6 +462,10 @@ fn place(folder: &Path, root: &Path, listed: &Path) -> String {
         Ok(relative) if !relative.as_os_str().is_empty() => slashed(relative),
         _ => listed.display().to_string(),
     }
+}
+
+pub fn auto_cleanup(project_root: &Path) -> AutoCleanup {
+    cleanup::auto_cleanup(project_root)
 }
 
 /// Save the choice and answer with what applies now.

@@ -871,10 +871,8 @@ test("issue #5646: Restart now previews typed impact and requires an explicit co
   }
   const modal = fixture.document.getElementById("update-modal");
   assert.equal(modal.dataset.state, "restart-confirm");
-  assert.match(modal.textContent, /Running \/ Starting agents: 2/);
-  assert.match(modal.textContent, /Pending claims: 1/);
-  assert.match(modal.textContent, /Verification leases: 1/);
-  assert.match(modal.textContent, /Affected tasks: #42, #43/);
+  assert.match(modal.textContent, /Now: 2 agents, 1 task about to start, 1 check of finished work\./);
+  assert.match(modal.textContent, /Tasks: #42, #43\./);
   assert.equal(focused.at(-1), modal.querySelector("[data-update-modal-wait-for-idle]"));
   assert.equal(fixture.sent.some((event) => event.kind === "apply_update_restart_now"), false);
   assert.ok(modal.classList.contains("modal-backdrop"));
@@ -918,11 +916,11 @@ test("agents in a seat host are announced as continuing, and only real losses as
   assert.deepEqual([some.restart, some.wait], [false, true]);
 
   const claimed = preview({ blocking: [agent, claim], continuing_agents: 1 });
-  assert.match(claimed.text, /The agents keep working.*Pending claims and verification are interrupted/);
+  assert.match(claimed.text, /The agents keep working.*Tasks about to start and checks are interrupted/);
   assert.deepEqual([claimed.restart, claimed.wait], [false, true]);
 
   const none = preview({ blocking: [agent], continuing_agents: 0 });
-  assert.match(none.text, /Restart now stops these agents/);
+  assert.match(none.text, /Restart now stops them\./);
   assert.deepEqual([none.restart, none.wait], [false, true]);
 });
 
@@ -1377,7 +1375,7 @@ test("issue #3906: clicking the draining CTA offers Apply now anyway through app
   assert.equal(modal.dataset.state, "ready");
   const anyway = modal.querySelector("[data-update-modal-restart-now]");
   assert.equal(anyway.textContent, "Apply now anyway");
-  assert.match(modal.textContent, /letting its agents finish/);
+  assert.match(modal.textContent, /gwt starts no new tasks/);
   anyway.click();
   assert.equal(fixture.sent.at(-1).kind, "get_update_restart_impact");
   controller.handleUpdateRestartImpact({ request_id: fixture.sent.at(-1).request_id, blocking: [], issue_numbers: [] });
@@ -1412,14 +1410,14 @@ test("issue #4376: the draining CTA names its blockers and the modal offers Stop
   assert.equal(cta.textContent, "Update v9.99.0 pending — draining 2 agents (12 min)");
   assert.equal(
     cta.title,
-    "Update v9.99.0 pending — draining 2 agents (12 min). Waiting for: work/issue-4376 (running), claim for #42. New launches are held; agents are never stopped. Click to apply now anyway or stop waiting.",
+    "Update v9.99.0 pending — draining 2 agents (12 min). Waiting for: work/issue-4376 (running), task #42, which is about to start. New launches are held; agents are never stopped. Click to apply now anyway or stop waiting.",
   );
 
   cta.click();
   const modal = fixture.document.getElementById("update-modal");
   assert.equal(modal.dataset.state, "ready");
   assert.equal(modal.dataset.variant, "anyway");
-  assert.match(modal.textContent, /Waiting for: work\/issue-4376 \(running\), claim for #42/);
+  assert.match(modal.textContent, /Waiting for: work\/issue-4376 \(running\), task #42, which is about to start/);
   assert.equal(modal.querySelector("[data-update-modal-later]"), null, "Later is not offered while draining");
   const stopWaiting = modal.querySelector("[data-update-modal-stop-waiting]");
   assert.equal(stopWaiting.textContent, "Stop waiting");
@@ -1476,7 +1474,7 @@ test("issue #7250: scheduled auto-apply shows a countdown and a dedicated cancel
   controller.handleUpdateAutoApply({ version: "9.91.0", phase: "postponed" });
   cta = fixture.document.getElementById("update-cta");
   assert.equal(cta.dataset.status, "draining");
-  assert.equal(cta.textContent, "Update v9.91.0 pending — waiting for the host to go quiet");
+  assert.equal(cta.textContent, "Update v9.91.0 pending — waiting until nothing is running");
 
   controller.handleUpdateAutoApply({ version: "9.91.0", phase: "applying" });
   cta = fixture.document.getElementById("update-cta");

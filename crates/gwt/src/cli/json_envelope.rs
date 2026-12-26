@@ -1633,7 +1633,7 @@ fn parse(input: &str) -> Result<ParsedEnvelope, CliParseError> {
                 .transpose()?;
             if lookup(params, "auto_apply_updates").is_some() {
                 return Err(CliParseError::InvalidJson(
-                    "unknown parameter auto_apply_updates; use JSON operation update.settings.set (also available in Settings > System)"
+                    "unknown parameter auto_apply_updates; use JSON operation update.settings.set (also available in Settings > General)"
                         .to_string(),
                 ));
             }
@@ -7372,7 +7372,7 @@ mod tests {
                         error.contains("unknown parameter auto_apply_updates"),
                         "{error}"
                     );
-                    assert!(error.contains("Settings > System"), "{error}");
+                    assert!(error.contains("Settings > General"), "{error}");
                 }
             }
         }
