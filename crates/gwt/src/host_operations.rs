@@ -371,6 +371,16 @@ pub const TABLE: &[HostOperation] = &[
         snapshot: None,
         effect: "Stops this gwt download and discards what was downloaded.",
     },
+    HostOperation {
+        name: "update.hours.set",
+        event: "SetUpdateHours",
+        access: Access::Confirm,
+        reach: Reach::Project,
+        params: &["hours"],
+        replies: &["update_settings", "system_settings_error"],
+        snapshot: None,
+        effect: "Changes when gwt updates by itself: at any time, or only from 23:00 to 6:00.",
+    },
     read(
         "update.restart_impact",
         "GetUpdateRestartImpact",
@@ -1065,6 +1075,7 @@ mod tests {
             "update.apply_when_idle" | "update.download" | "update.download.cancel" => {
                 json!({"version":"9.190.0"})
             }
+            "update.hours.set" => json!({"hours":"night"}),
             _ => json!({}),
         }
     }

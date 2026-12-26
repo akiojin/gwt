@@ -175,6 +175,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `GetHookDoctor` | 対応 | `hook.doctor` | プロジェクトの hook を診断し、明示された場合に修復する。 |
 | `UpdateUserHooks` | 一部対応 | `hook.doctor` | 登録済みフックの監査結果は同じ診断で読める。スクリプトの登録と削除は、利用者が画面で明示した操作に限る。 |
 | `SetAutoApplyUpdates` | 対応 | `update.settings.set` | アプリ全体の自動更新適用を変更する。envelope は既存の承認契約を使う。 |
+| `SetUpdateHours` | 対応 | `update.hours.set` | 自動の更新をいつ行うか（いつでも、夜の23時から6時だけ）を変更する。利用者の確認が要る。 |
 | `BugReport` | 一部対応 | `feedback.create`, `feedback.status`, `feedback.retry` | 不具合の報告を書く、公開される中身を見る、送る、送った後の状態を見る。GUI は利用者が全文を見てから送る。 |
 | `GetIssueMonitorProfiles` | 対応 | `scheduler.profiles` | 保存済みの Issues 起動プロファイルを取得する。 |
 | `IssueMonitorProfilesSet` | 対応 | `scheduler.profiles.set` | Issues が使う起動プロファイル群を更新する。 |

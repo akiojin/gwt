@@ -70,6 +70,7 @@ pub const HOST_OPERATIONS: &[(&str, bool)] = &[
     ("update.auto_apply.cancel", false),
     ("update.download", true),
     ("update.download.cancel", false),
+    ("update.hours.set", true),
     ("usage.claude_account.set", true),
     ("usage.refresh", false),
 ];
