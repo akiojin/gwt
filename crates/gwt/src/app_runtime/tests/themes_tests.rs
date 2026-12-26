@@ -230,7 +230,7 @@ fn a_task_is_added_under_its_theme_and_then_queued() {
     assert_eq!(reply["request_id"], 4);
     assert_eq!(reply["task"]["number"], 2);
     assert_eq!(reply["task"]["theme"], 1);
-    assert_eq!(follow_ups, ["IssueMonitorQueuePush { issue_numbers: [2] }"]);
+    assert_eq!(follow_ups, ["SchedulerQueuePush { issue_numbers: [2] }"]);
 
     let (_, follow_ups) =
         add(serde_json::json!({"kind": "add_task", "request_id": 5, "title": "Later"}));
