@@ -182,6 +182,13 @@ pub struct CriteriaChange {
     pub reworded: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub removed: Vec<String>,
+    /// When the agent at work was told, and when it read the criteria as they
+    /// are now (Issue #9153). Projected by `scheduler.status`, never stored
+    /// here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub told_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_at: Option<String>,
 }
 
 impl CriteriaChange {
@@ -222,6 +229,8 @@ impl AcceptanceSnapshot {
             added: Vec::new(),
             reworded: Vec::new(),
             removed: Vec::new(),
+            told_at: None,
+            read_at: None,
         };
         for (id, words) in &current.criterion_texts {
             match text(before, id) {
