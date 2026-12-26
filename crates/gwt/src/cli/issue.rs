@@ -2417,10 +2417,23 @@ fn run_monitor_queue_push<E: CliEnv>(
             continue;
         }
         if let Some(reason) = snapshot.as_ref().and_then(|snapshot| {
-            crate::scheduler::grouping_issue_refusal(
-                &monitor_issue_from_snapshot(*number, Some(snapshot)),
-                &[],
-            )
+            use crate::scheduler::grouping_issue_refusal;
+            let issue = monitor_issue_from_snapshot(*number, Some(snapshot));
+            grouping_issue_refusal(&issue, &[]).or_else(|| {
+                // Only one without work of its own is asked about, so an
+                // ordinary Issue costs no request more. The scan of the daemon
+                // reads no sub-issues, so this is where they are seen.
+                grouping_issue_refusal(&issue, &[*number])?;
+                let children = env
+                    .client()
+                    .list_open_sub_issues(IssueNumber(*number))
+                    .inspect_err(|error| {
+                        tracing::warn!(issue = *number, %error, "the sub-issues of a queued Issue are not known");
+                    })
+                    .ok()?;
+                let children: Vec<_> = children.iter().map(|child| child.0).collect();
+                grouping_issue_refusal(&issue, &children)
+            })
         }) {
             outcomes.push(QueuePushOutcome {
                 number: *number,
@@ -15028,6 +15041,61 @@ mod tests {
                 before
             );
         }
+    }
+
+    /// The same for a parent without the theme's label: its open sub-issues say
+    /// it, and only an Issue without work of its own is asked about.
+    #[test]
+    fn queue_push_refuses_a_parent_without_work_of_its_own() {
+        let tmp = TempDir::new().expect("tempdir");
+        let _home = ScopedGwtHome::set(tmp.path().join("home"));
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo).expect("repo dir");
+        init_monitor_test_repository(&repo, "https://github.com/example/repo.git");
+        let mut env = crate::cli::TestEnv::new(repo.clone());
+        let seed = |number, body: &str, state| {
+            env.client.seed(gwt_github::IssueSnapshot {
+                author_login: None,
+                number: IssueNumber(number),
+                title: format!("Issue {number}"),
+                body: body.into(),
+                labels: Vec::new(),
+                state,
+                updated_at: UpdatedAt::new("2026-12-24T09:00:00Z"),
+                comments: Vec::new(),
+            })
+        };
+        let criteria = "## Acceptance Criteria\n- [ ] AC-1: it works\n";
+        seed(4900, "Collects the work on the login.", IssueState::Open);
+        seed(4901, criteria, IssueState::Open);
+        seed(4902, criteria, IssueState::Closed);
+        seed(
+            4903,
+            "A parent whose sub-issues are done.",
+            IssueState::Open,
+        );
+        seed(4904, criteria, IssueState::Closed);
+        for (parent, child) in [(4900, 4901), (4900, 4902), (4903, 4904)] {
+            env.client
+                .add_sub_issue(IssueNumber(parent), IssueNumber(child), false)
+                .unwrap();
+        }
+
+        let (_, payload) = run_queue_push(&mut env, vec![4900, 4901, 4903], false);
+
+        assert_eq!(payload["accepted"], serde_json::json!([4901, 4903]));
+        let refusal = payload["results"][0].to_string();
+        assert!(refusal.contains("groups_issues"), "{refusal}");
+        assert!(refusal.contains("queue #4901 instead"), "{refusal}");
+        let asked = env.client.call_log();
+        assert_eq!(
+            asked
+                .iter()
+                .filter(|call| call.contains("list_open_sub_issues"))
+                .count(),
+            2,
+            "{asked:?}"
+        );
     }
 
     /// A closed Issue is refused before a claim is written on it.

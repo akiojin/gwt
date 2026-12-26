@@ -902,6 +902,15 @@ fn gh_repo_cwd(repo_path: &Path) -> PathBuf {
         .unwrap_or_else(|| repo_path.to_path_buf())
 }
 
+/// What a kept answer belongs to: the checkout, and the repository it reads.
+fn gh_repo_scope(cwd: &Path) -> String {
+    let checkout = cwd.to_string_lossy();
+    match gwt_git::pr_status::origin_github_repository(cwd) {
+        Some(repository) => format!("{checkout}\n{repository}"),
+        None => checkout.into_owned(),
+    }
+}
+
 /// Whether the indexed Issue source contains any document, without reading body payloads.
 /// Match the fingerprint reader's admission rules so a UUID cannot bypass its empty-source guard.
 pub(crate) fn issue_cache_has_source_documents(cache_root: &Path) -> Result<bool, String> {
@@ -1044,7 +1053,7 @@ fn run_gh_issue_command_with_gate(
         // SPEC #4093 FR-003: a list page that did not change costs nothing.
         ["api", path, "--include"] => gwt_core::github_conditional::read_if_changed(
             &gwt_core::github_conditional::store_dir(),
-            &gh_repo_cwd(repo_path).to_string_lossy(),
+            &gh_repo_scope(&gh_repo_cwd(repo_path)),
             path,
             |args| run_gh_issue_reply(gate, repo_path, args, label),
         )?,
@@ -1099,7 +1108,9 @@ fn run_gh_issue_reply(
     let output = capture_gh_blocking(
         gh_executable(),
         args,
-        SpawnOptions::new(label).current_dir(&cwd),
+        // A checkout of a fork has the parent project as another remote, which
+        // `gh` would read instead: the numbers there are other Issues.
+        gwt_git::pr_status::project_gh_options(label, &cwd),
     )
     .map_err(|err| format!("{label}: {err}"))?;
 
@@ -1226,6 +1237,14 @@ pub(crate) fn fetch_monitor_snapshot(
 ) -> Result<IssueSnapshot, String> {
     let json = fetch_issue_json(repo_path, number)?;
     let fields: Value = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+    // `gh issue view` also answers for a pull request. A merged one is no Issue
+    // that anything can wait for.
+    if fields["state"].as_str() == Some("MERGED") {
+        return Err(format!(
+            "could not resolve to an Issue: #{} is a merged pull request",
+            number.0
+        ));
+    }
     if fields["number"].as_u64() != Some(number.0)
         || !matches!(fields["state"].as_str(), Some("OPEN" | "CLOSED"))
         || !fields["updatedAt"].is_string()
@@ -1902,7 +1921,13 @@ pub(crate) fn refresh_monitor_working_set_with(
                             }
                         }
                         None => {
-                            if let Some(scope) = target_scope(number) {
+                            // The label tells the PM (scheduler FR-003), which
+                            // nobody queued yet.
+                            let urgent = snapshot.state == gwt_github::IssueState::Open
+                                && has_label(&snapshot.labels, "urgent");
+                            let scope = target_scope(number)
+                                .or(urgent.then_some(MonitorWorkingSetScope::Named));
+                            if let Some(scope) = scope {
                                 set.rows.insert(
                                     number,
                                     MonitorWorkingSetRow::from_snapshot(
@@ -2125,6 +2150,44 @@ fn publish_pass(
     Ok(())
 }
 
+fn has_label(labels: &[String], wanted: &str) -> bool {
+    labels
+        .iter()
+        .any(|label| label.eq_ignore_ascii_case(wanted))
+}
+
+/// The Issues that start together with the one in `row`.
+pub(crate) fn bundled_with(row: &MonitorWorkingSetRow) -> Vec<u64> {
+    crate::scheduler::parse_scheduler_dependencies(&row.body, row.number).bundle_with
+}
+
+/// The Issues that decide about the held ones, or that the PM is told about.
+/// They are observations, never admissions.
+fn read_beside_the_targets(
+    previous: Option<&MonitorWorkingSet>,
+    targets: &MonitorWorkingSetTargets,
+    prefs: &crate::SchedulerPrefs,
+) -> Vec<u64> {
+    let mut named = crate::scheduler_worker::saved_switch_blockers(prefs)
+        .into_iter()
+        .collect::<Vec<u64>>();
+    let held = |number: &u64| previous.and_then(|set| set.rows.get(number));
+    for row in targets.head.iter().filter_map(held) {
+        named.extend(
+            crate::scheduler::parse_scheduler_dependencies(&row.body, row.number).blocked_by,
+        );
+    }
+    // The members of a bundle start with their primary (FR-089), which needs
+    // their bodies and whether they are still open.
+    for row in targets.head.iter().chain(&targets.active).filter_map(held) {
+        named.extend(bundled_with(row));
+    }
+    // What was seen as urgent and is not queued is read on, so that the label
+    // coming off, or the Issue closing, ends its wait for the PM.
+    named.extend(prefs.urgent_issues_to_watch());
+    named
+}
+
 /// One production reader pass for `repo_path` (FR-8651-5).
 pub fn refresh_monitor_working_set(
     repo_path: &Path,
@@ -2134,18 +2197,8 @@ pub fn refresh_monitor_working_set(
     targets: &MonitorWorkingSetTargets,
     on_publish: &mut dyn FnMut(u64),
 ) -> Result<MonitorWorkingSetPass, String> {
-    // Dependencies outside the frontier are observations, never admissions.
-    let mut named = crate::scheduler_worker::saved_switch_blockers(prefs);
-    if let Some(previous) = load_monitor_working_set(cache_root, repository) {
-        for number in &targets.head {
-            if let Some(row) = previous.rows.get(number) {
-                named.extend(
-                    crate::scheduler::parse_scheduler_dependencies(&row.body, *number).blocked_by,
-                );
-            }
-        }
-    }
-    for number in named {
+    let previous = load_monitor_working_set(cache_root, repository);
+    for number in read_beside_the_targets(previous.as_ref(), targets, prefs) {
         if !targets.head.contains(&number) && !targets.active.contains(&number) {
             request_monitor_working_set_issue(cache_root, number).map_err(|e| e.to_string())?;
         }
@@ -2983,7 +3036,79 @@ mod tests {
             set.rows.get_mut(&7).unwrap().open = false;
             assert!(!ready.current_for(&set, &prefs, 7, at(T0)));
             assert!(select(&set).confirmed.is_empty());
+
+            // FR-089: a primary does not start without the Issues of its
+            // bundle, so it waits until each was read or is known to be gone.
+            let mut primary = make(7);
+            primary.body = "Bundle-with: #43 #44".into();
+            let launch = primary.evidence.launch.as_mut().unwrap();
+            launch.value.issue.body = Some(primary.body.clone());
+            set.rows.insert(7, primary);
+            set.absent.insert(44);
+            assert_eq!(
+                read_beside_the_targets(Some(&set), &targets, &prefs),
+                vec![43, 44]
+            );
+            let waiting = select(&set);
+            assert_eq!(waiting.deferred, Some(7));
+            assert!(waiting.confirmed.is_empty(), "no overtaking");
+            let mut member = make(43);
+            member.scope = MonitorWorkingSetScope::Named;
+            set.rows.insert(43, member);
+            let read = select(&set);
+            assert!(read.confirmed.contains(&7));
+            assert!(read.rows.contains_key(&43), "the scan sees its body");
         }
+
+        /// Scheduler FR-003: the label tells the PM about an Issue that nobody
+        /// queued, and is read on until it comes off or the Issue closes.
+        #[test]
+        fn an_urgent_issue_that_is_not_queued_is_read_for_the_pm() {
+            let temp = tempdir().unwrap();
+            let cache_root = temp.path();
+            held_set(cache_root);
+            run_pass(
+                cache_root,
+                &held_targets(),
+                at("2026-12-16T10:10:00Z"),
+                &mut |_| {
+                    Ok(page(vec![
+                        rest_row(50, "2026-12-16T10:05:00Z", &["bug", "Urgent"], false),
+                        rest_row(51, "2026-12-16T10:05:00Z", &["bug"], false),
+                    ]))
+                },
+                &mut no_issue_reads,
+                &mut |_| {},
+            )
+            .unwrap();
+            let set = load_monitor_working_set(cache_root, REPO).unwrap();
+            assert_eq!(set.rows[&50].scope, MonitorWorkingSetScope::Named);
+            assert!(!set.rows.contains_key(&51));
+
+            let mut monitor = crate::SchedulerState::with_prefs(
+                crate::SchedulerConfig::default(),
+                Default::default(),
+            );
+            let issue = crate::SchedulerIssue {
+                author_login: None,
+                number: 50,
+                title: "Issue 50".into(),
+                body: Some(String::new()),
+                labels: vec!["urgent".into()],
+                updated_at: Some(T0.into()),
+                url: None,
+                state: crate::SchedulerIssueState::Open,
+                readiness: crate::SchedulerReadiness::NotApplicable,
+            };
+            monitor.observe_urgent_issue(&issue, T0);
+            let watched = |monitor: &crate::SchedulerState| {
+                read_beside_the_targets(None, &held_targets(), &monitor.prefs())
+            };
+            assert_eq!(watched(&monitor), vec![50]);
+            monitor.terminal_queue_push(&[50], "pm", T0);
+            assert!(watched(&monitor).is_empty(), "the queue reads it now");
+        }
+
         #[test]
         fn evidence_requires_a_known_revision_and_nonnegative_age() {
             let observed = MonitorWorkingSetObserved {
@@ -3761,6 +3886,7 @@ exit /b 1\r\n",
         let fake_gh = repo_path.join("fake-gh");
         let script = format!(
             "#!/bin/sh\n\
+echo \"$GH_REPO\" >> \"$0.repositories\"\n\
 if [ \"$1 $2\" = \"issue list\" ] || [ \"$1\" = \"api\" ]; then\n\
   printf 'HTTP/2.0 200 OK\\n\\r\\n'\n\
   cat <<'JSON'\n\
@@ -3785,12 +3911,24 @@ exit 1\n",
             .current_dir(&repo_path)
             .status()
             .expect("git init");
+        // `gh` alone would read the parent of a fork.
+        for (name, repository) in [("upstream", "parent"), ("origin", "someone")] {
+            let url = format!("https://github.com/{repository}/project.git");
+            let added = gwt_core::process::hidden_command("git")
+                .args(["remote", "add", name, &url])
+                .current_dir(&repo_path)
+                .status();
+            assert!(added.expect("git remote").success());
+        }
 
         let _gh = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
 
         let result = sync_issue_cache_from_remote(&repo_path, &cache_root);
 
         result.expect("sync should succeed when body header marks the issue as a spec");
+        let read = fs::read_to_string(repo_path.join("fake-gh.repositories")).unwrap();
+        assert!(read.lines().count() >= 3, "{read}");
+        assert!(read.lines().all(|line| line == "someone/project"), "{read}");
 
         let cache = Cache::new(cache_root);
         let entry = cache

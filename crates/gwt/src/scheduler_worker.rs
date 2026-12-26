@@ -631,6 +631,19 @@ impl CandidateSnapshot {
                 result.deferred = Some(*number);
                 break;
             };
+            // A primary starts once every Issue of its bundle was read, or is
+            // known not to be there (FR-089): it would start without them.
+            let unread = |member: &u64| {
+                !set.absent.contains(member)
+                    && !set
+                        .rows
+                        .get(member)
+                        .is_some_and(|row| Self::valid(row, *member, prefs, &version, now))
+            };
+            if row.open && crate::issue_cache::bundled_with(row).iter().any(unread) {
+                result.deferred = Some(*number);
+                break;
+            }
             result.rows.insert(*number, row.clone());
             if row.open
                 && row
