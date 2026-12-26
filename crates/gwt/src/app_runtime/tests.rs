@@ -2853,6 +2853,7 @@ fn scheduler_autonomous_record(
         acceptance_snapshot: None,
         criteria_change: None,
         review_criteria: None,
+        bundle_reviews: Vec::new(),
         retry_not_before: None,
         retry_hold_reason: None,
         retry_hold_provider: None,
@@ -3858,6 +3859,7 @@ fn scheduler_final_spawn_preserves_live_wait_and_exempts_review() {
                 linked_issue_kind: gwt::LinkedIssueKind::Issue,
                 slice: None,
                 design: None,
+                bundle: Vec::new(),
             }));
         }
         if case == "review" || case == "restored_review" {

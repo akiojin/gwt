@@ -4658,6 +4658,39 @@ fn autonomous_issue_with_criteria(
     Ok(issue)
 }
 
+/// FR-091: what the review of a primary must also cover, one entry for each
+/// bundled Issue. An Issue that cannot be read holds the review back, because
+/// a verdict without it would merge work nobody judged.
+fn bundled_reviews(
+    members: &[u64],
+    issues: &[SchedulerIssue],
+    repo_slug: &str,
+    repo_path: &Path,
+) -> Result<Vec<crate::BundledReview>, SchedulerScanFailure> {
+    let readable =
+        |issue: &SchedulerIssue| !issue.body.as_deref().unwrap_or_default().trim().is_empty();
+    let mut reviews = Vec::new();
+    for &number in members {
+        let known = issues
+            .iter()
+            .find(|issue| issue.number == number)
+            .filter(|issue| readable(issue));
+        let review = match known {
+            Some(issue) => crate::BundledReview::of(issue),
+            None => {
+                let (owner, repo) = repo_slug.split_once('/').unwrap_or_default();
+                let issue = try_refresh_scheduler_candidate_number(repo_path, owner, repo, number)?;
+                if !readable(&issue) {
+                    return Err(unread_acceptance_criteria(number));
+                }
+                crate::BundledReview::of(&issue)
+            }
+        };
+        reviews.extend(review);
+    }
+    Ok(reviews)
+}
+
 /// Advance one in-flight autonomous issue by a single step. Every remote
 /// readback here runs under its own budget ([`run_budgeted_readback_stage`]), so
 /// a slow candidate cannot spend the budget the next candidate needs. The
@@ -4812,6 +4845,18 @@ fn advance_one_autonomous_issue(
                         })?,
                         None => None,
                     };
+                    // FR-091: the pull request delivers the whole bundle, so
+                    // the review passes only when every Issue of it does.
+                    let bundle = bundled_reviews(
+                        &monitor.bundle_members(issue_number),
+                        issues,
+                        repo_slug,
+                        repo_path,
+                    )?;
+                    for (id, text) in bundle.iter().flat_map(crate::BundledReview::named_criteria) {
+                        required_criteria.push(id.clone());
+                        criterion_texts.push((id, text));
+                    }
                     if design.is_some() {
                         required_criteria.push(crate::design_catalog::REVIEW_CRITERION.into());
                         criterion_texts.push((
@@ -4834,6 +4879,7 @@ fn advance_one_autonomous_issue(
                             linked_issue_kind,
                             slice,
                             design,
+                            bundle,
                         },
                         now,
                     ) {
@@ -12114,6 +12160,151 @@ exit 0
             3,
             "initial dispatch, resumed dispatch and explicit scan each read live"
         );
+    }
+
+    /// FR-091: one pull request delivers a bundle, so its review passes only
+    /// when it covers every Issue of the bundle, and each of them keeps the
+    /// review of its own criteria for its own certification.
+    #[test]
+    fn the_review_of_a_bundle_judges_every_issue_of_it() {
+        let _env_lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let _home = gwt_core::test_support::ScopedGwtHome::set(tmp.path());
+        let container_root = tmp.path().join("workspace");
+        std::fs::create_dir_all(&container_root).expect("create container root");
+        let bare_repo = container_root.join("repo.git");
+        assert!(gwt_core::process::hidden_command("git")
+            .args(["init", "--bare", bare_repo.to_str().unwrap()])
+            .output()
+            .expect("git init --bare")
+            .status
+            .success());
+        let fake_gh = write_bare_repo_bound_fake_gh(
+            &tmp.path().join("bin"),
+            &tmp.path().join("gh-calls.log"),
+        );
+        let _gh = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH", &fake_gh);
+
+        let row = |number: u64, body: &str| SchedulerIssue {
+            body: Some(body.to_string()),
+            ..issue(number)
+        };
+        let issues = [
+            row(
+                42,
+                "Bundle-with: #43 #44 #45\n\n## Acceptance Criteria\n- [ ] AC-1: returns 200\n",
+            ),
+            row(
+                43,
+                "## Acceptance Criteria\n- [ ] AC-1: saves\n- [ ] AC-2: [release-verification] on a Mac\n",
+            ),
+            row(44, "Rename the button."),
+            row(
+                45,
+                "## Acceptance Criteria\n- [ ] AC-1: [release-verification] on a Mac\n",
+            ),
+        ];
+        let start = || {
+            let mut monitor = test_monitor_with_prefs(
+                SchedulerConfig::default(),
+                crate::SchedulerPrefs {
+                    enabled: true,
+                    autonomous_mode: true,
+                    max_active_agents: 3,
+                    max_active_agents_mode: crate::scheduler::SchedulerMaxActiveMode::Manual,
+                    ..crate::SchedulerPrefs::default()
+                },
+            );
+            monitor.set_wait_project_root(&container_root);
+            monitor.terminal_queue_push(&[42], "test", "2026-07-02T00:00:00Z");
+            crate::scan_scheduler_candidates(&mut monitor, &issues, "2026-07-28T00:00:00Z");
+            monitor.complete_active_launch_at(42, "tab-1::impl-42", "2026-07-28T00:00:00Z");
+            monitor.set_autonomous_phase(42, crate::AutonomousPhase::Implementing);
+            monitor
+        };
+        let scan = |monitor: &mut SchedulerState, issues: &[SchedulerIssue]| {
+            let branch = monitor
+                .inbox_item(42)
+                .and_then(|item| item.launch_plan.as_ref())
+                .map(|plan| plan.branch_name.clone())
+                .expect("launch plan branch");
+            advance_one_autonomous_issue(
+                monitor,
+                issues,
+                "owner/repo",
+                &container_root,
+                "develop",
+                Some(&std::collections::HashMap::from([(branch, 7_u64)])),
+                b"secret",
+                42,
+                "2026-07-28T00:10:00Z",
+            )
+        };
+        let verdict = |ids: &[&str]| {
+            let criteria = ids
+                .iter()
+                .map(|id| serde_json::json!({"id": id, "verdict": "pass"}))
+                .collect::<Vec<_>>();
+            serde_json::json!({
+                "schema": crate::scheduler_review::REVIEW_VERDICT_SCHEMA,
+                "overall": "pass", "criteria": criteria,
+            })
+            .to_string()
+        };
+
+        // An Issue of the bundle that cannot be read holds the review back.
+        let mut monitor = start();
+        scan(&mut monitor, &issues[..2]).expect_err("#44 could not be read");
+        assert!(monitor.take_pending_review_dispatches().is_empty());
+        assert_eq!(
+            monitor.autonomous_record(42).map(|record| record.phase),
+            Some(crate::AutonomousPhase::Implementing)
+        );
+
+        let passed = |number| {
+            crate::scheduler_settlement::passed_reviews(&container_root, number)
+                .unwrap()
+                .into_iter()
+                .map(|review| (review.pr_number, review.reviewed_sha, review.criteria))
+                .collect::<Vec<_>>()
+        };
+        for (ids, expected) in [
+            (&["AC-1"][..], false),
+            (&["AC-1", "#43 AC-1", "#44"][..], true),
+        ] {
+            let mut monitor = start();
+            scan(&mut monitor, &issues).expect("the review starts");
+            let dispatches = monitor.take_pending_review_dispatches();
+            assert_eq!(
+                dispatches[0].required_criteria,
+                ["AC-1", "#43 AC-1", "#44"],
+                "what is confirmed after the merge is not asked of the review"
+            );
+            let asked = dispatches[0].criteria_for_prompt();
+            assert_eq!(asked[1], "#43 AC-1: saves");
+            assert!(asked[2].starts_with("#44: read Issue #44"), "{asked:?}");
+            assert_eq!(
+                monitor.apply_review_verdict(42, "abc123", &verdict(ids)),
+                Some(expected)
+            );
+            let saved = |text: &str| {
+                expected
+                    .then(|| {
+                        (
+                            7,
+                            "abc123".to_string(),
+                            vec![("AC-1".to_string(), text.to_string())],
+                        )
+                    })
+                    .into_iter()
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(passed(42), saved("returns 200"));
+            assert_eq!(passed(43), saved("saves"));
+            assert!(passed(44).is_empty() && passed(45).is_empty());
+        }
     }
 
     /// Issue #7697 AC-7: the working-set scan drops the row of an Issue whose

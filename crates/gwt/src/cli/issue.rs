@@ -7237,6 +7237,7 @@ fn run_monitor_review_merged_evidence<E: CliEnv>(
         },
         slice: None,
         design: None,
+        bundle: Vec::new(),
     };
     let body = crate::session_launch::stamp_github_body(
         &crate::scheduler::merged_evidence_authorization_text(

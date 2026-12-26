@@ -87,6 +87,64 @@ pub(super) fn issue_list(numbers: &[u64]) -> String {
         .join(", ")
 }
 
+/// FR-091: one bundled Issue as the independent review of the primary's pull
+/// request judges it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BundledReview {
+    pub issue_number: u64,
+    /// `(id, text)` of its criteria a reviewer can judge, with its own ids.
+    /// Empty when the Issue as a whole is the one criterion.
+    pub criteria: Vec<(String, String)>,
+}
+
+impl BundledReview {
+    /// `None` when every criterion of the Issue is confirmed after the merge,
+    /// so that no review of the source can judge it.
+    pub fn of(issue: &SchedulerIssue) -> Option<Self> {
+        let body = issue.body.as_deref().unwrap_or_default();
+        // The acceptance of a SPEC spans many pull requests.
+        let criteria = if scheduler_linked_issue_kind(issue) == LinkedIssueKind::Spec {
+            Vec::new()
+        } else {
+            let snapshot = crate::scheduler_gate::classify_acceptance_criteria(body).snapshot();
+            let required = snapshot.review_required_ids();
+            if required.is_empty() && !snapshot.ids.is_empty() {
+                return None;
+            }
+            let texts = snapshot.criterion_texts.unwrap_or_default();
+            required
+                .into_iter()
+                .map(|id| {
+                    let text = texts
+                        .iter()
+                        .find(|(known, _)| *known == id)
+                        .map_or_else(String::new, |(_, text)| text.clone());
+                    (id, text)
+                })
+                .collect()
+        };
+        Some(Self {
+            issue_number: issue.number,
+            criteria,
+        })
+    }
+
+    /// The criteria as the review of the primary names them: `#43 AC-1`.
+    pub fn named_criteria(&self) -> Vec<(String, String)> {
+        let number = self.issue_number;
+        if self.criteria.is_empty() {
+            return vec![(
+                format!("#{number}"),
+                format!("read Issue #{number}, which this pull request also covers. The pull request delivers what it asks for, or the part of it that the pull request body names"),
+            )];
+        }
+        self.criteria
+            .iter()
+            .map(|(id, text)| (format!("#{number} {id}"), text.clone()))
+            .collect()
+    }
+}
+
 impl SchedulerState {
     /// Every member with the primary it is bundled with. Primaries are taken
     /// in ascending order, so of two Issues that name each other the lower one

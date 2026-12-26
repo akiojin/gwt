@@ -99,7 +99,7 @@ mod stuck;
 mod tiers;
 pub use bundle::{
     append_scheduler_delivery_notes, scheduler_launch_delivery_notes,
-    scheduler_pending_launch_bundle, SchedulerLaunchDeliveryNotes,
+    scheduler_pending_launch_bundle, BundledReview, SchedulerLaunchDeliveryNotes,
 };
 pub use delivery_limits::{DeliveryLimits, DeliveryLimitsChange, DeliveryLimitsView};
 mod start_gate;
@@ -7009,6 +7009,10 @@ pub struct AutonomousIssueRecord {
     /// `None` judges the review by `acceptance_snapshot`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review_criteria: Option<Vec<String>>,
+    /// FR-091: the bundled Issues the in-flight review also judges, with the
+    /// criteria of each. Their ids are in `review_criteria`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bundle_reviews: Vec<BundledReview>,
     /// SPEC #3200 T-043/FR-029: earliest RFC3339 time the issue may relaunch
     /// after a transient retry was scheduled (bounded backoff). `None` ⇒ ready.
     #[serde(default)]
@@ -7627,6 +7631,10 @@ pub struct AutonomousReviewDispatch {
     /// `required_criteria`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub design: Option<crate::design_catalog::DesignBrief>,
+    /// FR-091: the bundled Issues this review also judges. Their criteria are
+    /// among `required_criteria`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bundle: Vec<BundledReview>,
 }
 
 impl AutonomousReviewDispatch {
@@ -7977,6 +7985,7 @@ impl AutonomousIssueRecord {
             acceptance_snapshot: None,
             criteria_change: None,
             review_criteria: None,
+            bundle_reviews: Vec::new(),
             retry_not_before: None,
             retry_hold_reason: None,
             retry_hold_provider: None,
@@ -21667,8 +21676,10 @@ impl SchedulerState {
         self.begin_review(issue_number, pr_number, dispatch.reviewed_sha.clone());
         let record = self.autonomous_record_mut(issue_number);
         record.review_dispatch_hold = None;
-        record.review_criteria = (dispatch.slice.is_some() || dispatch.design.is_some())
-            .then(|| dispatch.required_criteria.clone());
+        record.review_criteria =
+            (dispatch.slice.is_some() || dispatch.design.is_some() || !dispatch.bundle.is_empty())
+                .then(|| dispatch.required_criteria.clone());
+        record.bundle_reviews.clone_from(&dispatch.bundle);
         // Issue #4815 AC-2: the ladder belongs to one SHA; a dispatch for a
         // new head starts clean.
         if record
@@ -22045,29 +22056,41 @@ impl SchedulerState {
         ) else {
             return true;
         };
-        let criteria = record
+        let Some(pr_number) = record.pr_number else {
+            return true;
+        };
+        let own = record
             .acceptance_snapshot
             .iter()
             .flat_map(|snapshot| snapshot.criterion_texts.iter().flatten())
             .filter(|(id, _)| judged.contains(id))
             .cloned()
             .collect::<Vec<_>>();
-        let Some(pr_number) = record.pr_number.filter(|_| !criteria.is_empty()) else {
-            return true;
-        };
-        let kept = crate::scheduler_settlement::record_passed_review(
-            root,
-            issue_number,
-            crate::scheduler_settlement::PassedReview {
-                pr_number,
-                reviewed_sha: reviewed_sha.to_string(),
-                criteria,
-            },
-        );
-        if let Err(error) = &kept {
-            tracing::warn!(issue_number, %error, "the passed independent review was not saved");
+        // FR-091: each bundled Issue is certified by itself, so each keeps the
+        // review of its own criteria.
+        let bundled = record
+            .bundle_reviews
+            .iter()
+            .map(|bundled| (bundled.issue_number, bundled.criteria.clone()));
+        let mut kept = true;
+        for (issue_number, criteria) in std::iter::once((issue_number, own)).chain(bundled) {
+            if criteria.is_empty() {
+                continue;
+            }
+            if let Err(error) = crate::scheduler_settlement::record_passed_review(
+                root,
+                issue_number,
+                crate::scheduler_settlement::PassedReview {
+                    pr_number,
+                    reviewed_sha: reviewed_sha.to_string(),
+                    criteria,
+                },
+            ) {
+                tracing::warn!(issue_number, %error, "the passed independent review was not saved");
+                kept = false;
+            }
         }
-        kept.is_ok()
+        kept
     }
 
     /// Whether the verdict passed, and whether its proof is saved.
@@ -33468,6 +33491,7 @@ mod tests {
                 linked_issue_kind: LinkedIssueKind::Issue,
                 slice: None,
                 design: None,
+                bundle: Vec::new(),
             });
             assert!(
                 monitor.take_pending_review_dispatches().is_empty(),
@@ -35865,6 +35889,7 @@ mod tests {
             acceptance_snapshot: None,
             criteria_change: None,
             review_criteria: None,
+            bundle_reviews: Vec::new(),
             retry_not_before: None,
             retry_hold_reason: None,
             retry_hold_provider: None,
@@ -36003,6 +36028,7 @@ mod tests {
             acceptance_snapshot: None,
             criteria_change: None,
             review_criteria: None,
+            bundle_reviews: Vec::new(),
             retry_not_before: None,
             retry_hold_reason: None,
             retry_hold_provider: None,
@@ -36087,6 +36113,7 @@ mod tests {
                 acceptance_snapshot: None,
                 criteria_change: None,
                 review_criteria: None,
+                bundle_reviews: Vec::new(),
                 retry_not_before: None,
                 retry_hold_reason: None,
                 retry_hold_provider: None,
@@ -36171,6 +36198,7 @@ mod tests {
             acceptance_snapshot: None,
             criteria_change: None,
             review_criteria: None,
+            bundle_reviews: Vec::new(),
             retry_not_before: None,
             retry_hold_reason: None,
             retry_hold_provider: None,
@@ -36244,6 +36272,7 @@ mod tests {
             acceptance_snapshot: None,
             criteria_change: None,
             review_criteria: None,
+            bundle_reviews: Vec::new(),
             retry_not_before: None,
             retry_hold_reason: None,
             retry_hold_provider: None,
@@ -36320,6 +36349,7 @@ mod tests {
             linked_issue_kind: LinkedIssueKind::Issue,
             slice: None,
             design: None,
+            bundle: Vec::new(),
         });
         let disk = SchedulerPrefs {
             enabled: true,
@@ -65870,6 +65900,7 @@ mod tests {
             linked_issue_kind: LinkedIssueKind::Issue,
             slice: None,
             design: None,
+            bundle: Vec::new(),
         }
     }
 
