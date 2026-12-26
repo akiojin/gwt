@@ -78,6 +78,8 @@ impl AccountSwitchState {
 
 pub(crate) struct AccountPoolProbe {
     signed_in: Vec<String>,
+    /// The model of the conversation, when an account was left out for it.
+    missing_model: Option<String>,
     other_environments: Vec<String>,
 }
 
@@ -436,6 +438,7 @@ impl OwnerState {
         let tool = source.agent_id.command().to_owned();
         let root = self.root.clone();
         let source_id = source.id.clone();
+        let model = source.model.clone();
         let allow_fresh_start = request.reason == AccountSwitchReason::RateLimit
             && self
                 .runtimes
@@ -485,7 +488,15 @@ impl OwnerState {
         self.input_jobs += 1;
         super::spawn_owner_worker(move || {
             let pool = crate::execution_environments::load_for_project(&root).map(|store| {
+                let without_model = accounts_without_model(
+                    &store.accounts,
+                    &tool,
+                    &current,
+                    model.as_deref(),
+                    models_of_account,
+                );
                 AccountPoolProbe {
+                    missing_model: model.filter(|_| !without_model.is_empty()),
                     other_environments: if list_other_tools {
                         other_environment_names(&store, &root, &tool, &source_id)
                     } else {
@@ -496,7 +507,10 @@ impl OwnerState {
                         &tool,
                         &current,
                         reason,
-                        |account| crate::account_homes::pool_sign_in(account).is_some(),
+                        |account| {
+                            !without_model.contains(&account.id)
+                                && crate::account_homes::pool_sign_in(account).is_some()
+                        },
                         crate::account_homes::is_billed_by_api_key,
                     ),
                 }
@@ -577,10 +591,11 @@ impl OwnerState {
             && !request.account_deleted
         {
             state.request = None;
-            self.account_switch_notice(
-                id,
-                "There is no other signed-in account available to resume.",
+            let notice = pool.missing_model.map_or_else(
+                || "There is no other signed-in account available to resume.".to_owned(),
+                |model| format!("No other signed-in account can run {model}."),
             );
+            self.account_switch_notice(id, &notice);
             return;
         }
         let reset = request
@@ -824,6 +839,45 @@ fn switch_candidates(
         .collect()
 }
 
+/// The accounts that can't run the model a conversation started with, so that a
+/// move never fails or goes on with a lesser one. Only what an account lists
+/// says so: a model missing from the list of its own account is one the lists
+/// don't cover.
+fn accounts_without_model(
+    accounts: &[Account],
+    tool: &str,
+    current: &str,
+    model: Option<&str>,
+    models_of: impl Fn(&Account) -> Option<Vec<String>>,
+) -> Vec<String> {
+    let Some(model) = model else {
+        return Vec::new();
+    };
+    let lacks = |account: &Account| {
+        models_of(account).is_some_and(|models| !models.iter().any(|listed| listed == model))
+    };
+    let of_tool = || accounts.iter().filter(|account| account.tool == tool);
+    if of_tool().any(|account| account.id == current && lacks(account)) {
+        return Vec::new();
+    }
+    of_tool()
+        .filter(|account| account.id != current && lacks(account))
+        .map(|account| account.id.clone())
+        .collect()
+}
+
+/// Codex keeps the list of each account in its home. No other tool says which
+/// models an account may use before it is asked for one.
+fn models_of_account(account: &Account) -> Option<Vec<String>> {
+    if account.tool != gwt_agent::AgentId::Codex.command() {
+        return None;
+    }
+    crate::launch_wizard::codex_models::listed_models(
+        account.credential_home.as_deref().map(std::path::Path::new),
+    )
+    .filter(|models| !models.is_empty())
+}
+
 fn other_environment_names(
     store: &crate::execution_environments::Store,
     root: &std::path::Path,
@@ -926,6 +980,74 @@ mod tests {
         assert_eq!(next(&accounts, "key").as_deref(), Some("plan-2"));
         assert_eq!(candidates(&accounts, "key", RateLimit).len(), 3);
         assert_eq!(candidates(&accounts, "plan-1", Manual).len(), 3);
+    }
+
+    #[test]
+    fn a_switch_goes_only_to_an_account_that_runs_the_same_model() {
+        let homes = tempfile::tempdir().unwrap();
+        let account = |id: &str, models: Option<&[&str]>| {
+            let home = homes.path().join(id);
+            std::fs::create_dir_all(&home).unwrap();
+            if let Some(models) = models {
+                let models: Vec<_> = models
+                    .iter()
+                    .map(|slug| serde_json::json!({"slug": slug, "visibility": "hide"}))
+                    .collect();
+                std::fs::write(
+                    home.join("models_cache.json"),
+                    serde_json::json!({"models": models}).to_string(),
+                )
+                .unwrap();
+            }
+            super::Account {
+                id: id.into(),
+                tool: "codex".into(),
+                name: id.into(),
+                credential_home: Some(home.display().to_string()),
+                added_at: None,
+                origin: None,
+                sign_in_identity: None,
+                api_key_end: None,
+            }
+        };
+        let accounts = [
+            account("pro", Some(&["large", "small"])),
+            account("free", Some(&["small"])),
+            account("new", None),
+            account("team", Some(&["large"])),
+        ];
+        let without = |current: &str, model| {
+            super::accounts_without_model(
+                &accounts,
+                "codex",
+                current,
+                model,
+                super::models_of_account,
+            )
+        };
+        assert_eq!(without("pro", Some("large")), ["free"]);
+        assert_eq!(without("pro", Some("small")), ["team"]);
+        // The lists don't know this model, or the tool picks it itself.
+        assert!(without("pro", Some("experimental")).is_empty());
+        assert!(without("pro", None).is_empty());
+
+        // AC-021: nothing goes to the account without the model, and the work
+        // goes on where it was once that account has room again.
+        let reset = "2026-12-26T05:00:00Z".parse().unwrap();
+        let mut attempt = super::PoolSwitchAttempt::default();
+        attempt.record_limit("pro", Some(reset));
+        let pool: Vec<_> = accounts[..2]
+            .iter()
+            .map(|account| account.id.as_str())
+            .filter(|id| {
+                !without("pro", Some("large"))
+                    .iter()
+                    .any(|other| other == id)
+            })
+            .collect();
+        let next = |now: &str| attempt.next_account(pool.clone(), "pro", now.parse().unwrap());
+        assert_eq!(next("2026-12-26T04:59:00Z"), None);
+        assert_eq!(next("2026-12-26T05:00:00Z"), Some("pro"));
     }
 
     #[test]
