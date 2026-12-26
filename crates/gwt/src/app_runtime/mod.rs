@@ -13995,17 +13995,20 @@ impl AppRuntime {
                     client_id,
                     SchedulerLaneControl::DeliveryLimits(change),
                 ),
-                Err(message) => self.scheduler_project_notification(
-                    Some(&context.project_root),
-                    BackendEvent::SchedulerToast {
-                        host_notice: false,
-                        notification_transition: None,
-                        notification_transition_id: None,
-                        level: "error".to_string(),
-                        message,
-                        issue_number: None,
-                    },
-                ),
+                Err(message) => self
+                    .scheduler_project_notification(
+                        Some(&context.project_root),
+                        BackendEvent::SchedulerToast {
+                            host_notice: false,
+                            notification_transition: None,
+                            notification_transition_id: None,
+                            level: "error".to_string(),
+                            message,
+                            issue_number: None,
+                        },
+                    )
+                    .into_iter()
+                    .collect(),
             },
             FrontendEvent::SetSchedulerMaxActiveAgents { max_active_agents } => self
                 .enqueue_scheduler_lane_control(
