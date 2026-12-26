@@ -245,7 +245,9 @@ operation is refused on permission, immutability, or authority grounds
 (for example `execution.reopen` on a completed record, or
 `workspace.ensure` with a mismatched authority), and when you settle the
 execution with `execution.blocked`, whose `params.reason` becomes the
-escalation and whose optional `params.waits_for` is that kind. Add the context gwt could not know; do not post a second
+escalation and whose optional `params.waits_for` is that kind. When the
+project's design is what stops you, pass `params.design_items` too: the ids
+from its design catalog, or `[]` when no item covers it. Add the context gwt could not know; do not post a second
 escalation for the same operation.
 
 When the blocker clears, close the escalation explicitly - nothing else
@@ -864,7 +866,9 @@ Board は流れ、pane は閉じれば transcript ごと消えるためです。
 immutability / authority 由来で operation が拒否された場合（例: 完了済み
 record への `execution.reopen`、authority 不整合の `workspace.ensure`）と、
 `execution.blocked` で execution を終端させた場合（`params.reason` が
-escalation 本文になります。`params.waits_for` で種類を渡せます）。gwt が知り得ない文脈を補足し、同じ operation
+escalation 本文になります。`params.waits_for` で種類を渡せます。プロジェクトの設計の決まりが理由で
+止まる時は、`params.design_items` に、妨げになった項目の番号の一覧も渡します。
+当てはまる項目が無ければ `[]` です）。gwt が知り得ない文脈を補足し、同じ operation
 について二重に起票しないでください。
 
 blocker が解消したら、必ず明示的に escalation を閉じます（他の投稿では

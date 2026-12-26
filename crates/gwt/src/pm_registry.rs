@@ -97,6 +97,18 @@ pub const PM_PERIODIC_WAKE_INSTRUCTION: &str =
      `issue.monitor.status` snapshot and inventory open PRs with `pr.list` \
      (stale / SUPERSEDED / owner-Issue-closed rows: digest escalations, never auto-close).";
 
+/// For open work that stayed the same, while the overall PM is in use.
+pub const PM_STILL_WAKE_INSTRUCTION: &str =
+    "[gwt] Open Issues have not moved for a while: read a fresh `issue.monitor.status` \
+     snapshot, find why each one stands still, and take its next step or tell the user the \
+     reason and the next step. Do not repeat what you already reported.";
+
+/// Around the names of planned work whose day has come (FR-061).
+pub const PM_DUE_WAKE_PREFIX: &str = "[gwt] Planned work is due: ";
+pub const PM_DUE_WAKE_SUFFIX: &str =
+    ". Read `pm.plan.status`, tell the user what is due and what you do about it, then save its \
+     next `next_run` with `pm.plan.apply`.";
+
 /// Keep saved request reconciliation visible in wakes and forced PM cycles.
 pub const PM_REQUEST_TASK_WAKE_CLAUSE: &str =
     "Read `pm.request_tasks.read`; absent or unreadable is unresolved.";
@@ -5456,6 +5468,10 @@ pub fn observed_pm_wake_stall(repo_path: &Path, pm_alive: bool, now: &str) -> Op
     }
     let recorded = load_pm_wake_stall(&pm_wake_stall_path_for_repo_path(repo_path))
         .filter(|stall| parse(&stall.since).is_some_and(|at| at >= since.0));
+    // With the overall PM in use, no wake can also mean that nothing changed.
+    if recorded.is_none() && crate::overall_pm::enabled() {
+        return None;
+    }
     Some(PmWakeStall {
         since: since.1,
         reason: recorded
