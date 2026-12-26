@@ -10083,6 +10083,7 @@ function LogDetail({ entry }) {
   const date = new Date(entry.timestamp || NaN);
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "logs-entry-more", children: [
     !Number.isNaN(date.getTime()) && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("time", { className: "logs-detail-meta", dateTime: entry.timestamp, children: full.format(date) }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "logs-detail-meta", children: entry.source || "gwt" }),
     entry.detail && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("pre", { className: "logs-detail-block", children: entry.detail }),
     hasFields(entry) && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("pre", { className: "logs-detail-block", children: JSON.stringify(entry.fields, null, 2) })
   ] });
@@ -10095,7 +10096,7 @@ const LogRow = (0, import_react.memo)(function LogRow2({ entry, open, severity, 
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: "logs-entry-main", "aria-expanded": open, onClick: () => onSelect(entry), children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "logs-entry-time", children: logTimeLabel(entry.timestamp) }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "logs-severity", children: severityLabel(entry) }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "logs-entry-source", children: entry.source || "gwt" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "logs-entry-source", title: entry.source || "gwt", children: entry.source || "gwt" }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "logs-entry-text", children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "logs-entry-message", children: entry.message || "(empty log event)" }),
         command && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "logs-entry-command", children: command }),
