@@ -851,9 +851,10 @@ pub fn migrate_legacy_workspace_state(
         save_workspace_state(&path, &workspace)?;
     }
 
-    save_session_state(session_path, &session_state)?;
-    std::fs::remove_file(legacy_path)?;
-    Ok(())
+    // The old file stays, so an older gwt still finds the state it knows
+    // (SPEC project-data-directory FR-027). It is not read again: a saved
+    // session state ends this migration above.
+    save_session_state(session_path, &session_state)
 }
 
 pub fn project_title_from_path(path: &Path) -> String {
@@ -2291,7 +2292,7 @@ mod tests {
         let workspace_two = load_workspace_state(&workspace_state_path(&project_two)).expect("two");
         assert_eq!(workspace_one.next_z_index, 3);
         assert_eq!(workspace_two.next_z_index, 5);
-        assert!(!legacy_path.exists());
+        assert!(legacy_path.exists(), "an older gwt can still be started");
     }
 
     #[test]
@@ -2330,7 +2331,7 @@ mod tests {
         let workspace =
             load_workspace_state(&workspace_state_path(&project_root)).expect("workspace");
         assert_eq!(workspace.next_z_index, 2);
-        assert!(!legacy_path.exists());
+        assert!(legacy_path.exists(), "an older gwt can still be started");
     }
 
     #[test]
@@ -2388,7 +2389,7 @@ mod tests {
         let workspace =
             load_workspace_state(&workspace_state_path(&project_root)).expect("workspace");
         assert_eq!(workspace, existing);
-        assert!(!legacy_path.exists());
+        assert!(legacy_path.exists(), "an older gwt can still be started");
     }
 
     #[test]
