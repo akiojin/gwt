@@ -169,6 +169,31 @@ test("the Tasks screen says how many tasks wait for the PM's decision and since 
   assert.equal(note().getAttribute("data-stopped"), "true");
 });
 
+test("AC-067: a stuck task says what it waits for, in its row and in its Issue", async t => {
+  const works = [{ id: "w-7", status_category: "blocked", agents: [{ session_id: "s-7", stuck: { kind: "external", reason: "The vendor has not answered." } }] },
+    { id: "w-8", status_category: "blocked", agents: [{ session_id: "s-8", stuck: { kind: null, reason: "Written before kinds." } }] }];
+  const page = await mount({ surface: { getActiveWorkProjection: () => ({ active_works: works }) } });
+  t.after(page.close);
+  const work = id => ({ related_work_refs: [{ id }] });
+  const claimed = issue(4, "blocked_by_claim", { blocked_by_owner: "other-mac", stuck: { kind: "conflict", reason: "Another gwt works on this task: other-mac." } });
+  page.show([claimed, issue(5, "blocked_by_dependency", { exclusion_reason: "Waiting for #4.", stuck: { kind: "dependency", reason: "Waits until #4 is done." } }),
+    issue(6, "needs_human", { error_message: "Which format?", stuck: { kind: "decision", reason: "Which format?" } }),
+    issue(7, null, work("w-7")), issue(8, null, work("w-8")), issue(9, "awaiting_verification", { stuck: { kind: "weather", reason: "Rain" } }), issue(10, "awaiting_measurement")]);
+  const said = number => { const row = page.body.querySelector(`[data-issue-number="${number}"]`);
+    return [row.querySelector(".task-row__state").textContent, ...["stuck", "elsewhere", "reason"].map(key => row.querySelector(`small [data-key="${key}"]`)?.textContent ?? "")]; };
+  assert.deepEqual([4, 5, 6, 7, 8, 9, 10].map(said), [
+    ["Stuck", "Waits for other work", "", "Another gwt works on this task: other-mac."],
+    ["Stuck", "Waits for another task", "", "Waiting for #4."],
+    ["Needs you", "", "", "Needs your attention"],
+    ["Stuck", "Waits for someone outside the project", "", "The vendor has not answered."],
+    ["Stuck", "", "", "Written before kinds."],
+    ["Stuck", "", "", "Rain"],
+    ["Stuck", "", "", "Awaiting measurement"],
+  ]);
+  assert.equal(page.openDetail(claimed).querySelector('.issue-detail-status [data-key="reason"]').textContent,
+    "Waits for other work: Another gwt works on this task: other-mac.");
+});
+
 test("AC-049: an issue in the queue says why it does not start, and says nothing when nothing holds it", async t => {
   let started = true;
   const page = await mount({ surface: { projectAutonomy: () => ({ autonomy: { monitor_enabled: started, pm_paused: !started, active_agents: 0 } }), formatResume: value => ({ text: `today ${value.slice(11, 16)}`, title: value }) } });
