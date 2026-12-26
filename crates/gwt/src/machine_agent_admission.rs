@@ -5,7 +5,7 @@ use std::{fs, path::Path, time::Duration};
 use gwt_core::operation_deadline::{NamedFileLock, ScopedOperationDeadline};
 
 use crate::{
-    issue_monitor::IssueMonitorMaxActiveMode,
+    scheduler::SchedulerMaxActiveMode,
     session_inventory::{
         MachineSessionInventory, MachineSessionRole, SessionObservationUncertainty,
     },
@@ -85,7 +85,7 @@ fn with_inventory<T>(
     // authoritative setting only after obtaining the machine-wide spawn fence.
     let policy = crate::machine_agent_settings::ensure_migrated()
         .map_err(|error| format!("Machine agent admission cannot read its policy: {error}; repair machine agent settings before retrying"))?;
-    let manual = policy.mode == IssueMonitorMaxActiveMode::Manual;
+    let manual = policy.mode == SchedulerMaxActiveMode::Manual;
     if manual && policy.manual_limit.is_none() {
         return Err("Machine agent Manual limit is unavailable".into());
     }
@@ -165,7 +165,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        issue_monitor::IssueMonitorMaxActiveChangeSource,
+        scheduler::SchedulerMaxActiveChangeSource,
         session_inventory::{
             MachineSessionObservation, MachineSessionRole, SessionObservation,
             SessionObservationUncertainty,
@@ -198,12 +198,8 @@ mod tests {
     }
 
     fn manual(limit: usize) {
-        crate::machine_agent_settings::set(
-            Some(limit),
-            IssueMonitorMaxActiveChangeSource::Gui,
-            "now",
-        )
-        .unwrap();
+        crate::machine_agent_settings::set(Some(limit), SchedulerMaxActiveChangeSource::Gui, "now")
+            .unwrap();
     }
 
     fn assert_admission_locked() {
@@ -508,7 +504,7 @@ mod tests {
                 && refusal.contains("Auto"),
             "{refusal}"
         );
-        crate::machine_agent_settings::set(None, IssueMonitorMaxActiveChangeSource::Gui, "now")
+        crate::machine_agent_settings::set(None, SchedulerMaxActiveChangeSource::Gui, "now")
             .unwrap();
         assert_eq!(
             with_inventory(

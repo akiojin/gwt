@@ -3,7 +3,7 @@ fn main() {
 
     #[cfg(all(target_os = "macos", not(test)))]
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
-        let source = "src/issue_monitor/switch_checkpoint/process_info.c";
+        let source = "src/scheduler/switch_checkpoint/process_info.c";
         println!("cargo:rerun-if-changed={source}");
         cc::Build::new()
             .file(source)

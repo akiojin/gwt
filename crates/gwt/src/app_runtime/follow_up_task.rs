@@ -13,7 +13,7 @@ impl AppRuntime {
         issue_number: u64,
         text: String,
     ) -> Vec<OutboundEvent> {
-        self.invalidate_issue_monitor_list(&context.project_root);
+        self.invalidate_scheduler_list(&context.project_root);
         let project_root = context.project_root.clone();
         let client_factory = Arc::clone(&self.issue_client_factory);
         let proxy = self.proxy.for_project(context.clone());
@@ -57,7 +57,7 @@ fn follow_up(
     issue_number: u64,
     text: &str,
 ) -> Result<gwt::follow_up_task::FollowUpTask, String> {
-    let (owner, repo) = gwt::issue_monitor_worker::github_remote_owner_and_repo(project_root)
+    let (owner, repo) = gwt::scheduler_worker::github_remote_owner_and_repo(project_root)
         .map_err(|error| format!("This project has no GitHub repository: {error}"))?;
     let client = client_factory(&owner, &repo).map_err(|error| error.to_string())?;
     let cache = gwt_github::Cache::new(

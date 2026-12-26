@@ -159,12 +159,12 @@ pub struct OwnerMonitorLaunchRejection {
     /// prove the exact unclaimed delivery and absence of live/pending work.
     #[serde(default)]
     pub preparation_exhausted: bool,
-    pub expected_delivery: Option<Box<crate::issue_monitor::PendingIssueMonitorLaunchDelivery>>,
-    pub expected_profile: Option<crate::IssueMonitorLaunchProfile>,
+    pub expected_delivery: Option<Box<crate::scheduler::PendingSchedulerLaunchDelivery>>,
+    pub expected_profile: Option<crate::SchedulerLaunchProfile>,
     /// Original saved head and pool; only a pre-command answer refusal uses this readset.
     pub expected_profile_readset: Option<(
-        Option<crate::IssueMonitorLaunchProfile>,
-        Vec<crate::IssueMonitorLaunchProfile>,
+        Option<crate::SchedulerLaunchProfile>,
+        Vec<crate::SchedulerLaunchProfile>,
     )>,
     pub expected_handoff: Option<Box<crate::autonomous_handoff::AutonomousQuestionHandoff>>,
     pub expected_session: Option<Box<gwt_agent::Session>>,
@@ -254,7 +254,7 @@ pub enum OwnerCommand {
         delivery_id: Option<String>,
     },
     AgentSwitch {
-        action: Box<crate::issue_monitor::AgentSwitchAction>,
+        action: Box<crate::scheduler::AgentSwitchAction>,
     },
     DriveAgentSwitch,
     Health,
@@ -378,7 +378,7 @@ pub struct OwnerFinalScreen {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum OwnerEvent {
     AgentSwitch {
-        snapshot: crate::issue_monitor::AgentSwitchSnapshot,
+        snapshot: crate::scheduler::AgentSwitchSnapshot,
     },
     ProjectExecutionStatus {
         status: crate::protocol::ProjectExecutionStatusView,

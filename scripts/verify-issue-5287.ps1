@@ -1,6 +1,6 @@
 param(
     [string]$TestFilter = 'Issue #5287',
-    [string[]]$TestFiles = @('issue-queue-kanban.spec.ts', 'issue-monitor-board-availability.spec.ts'),
+    [string[]]$TestFiles = @('issue-queue-kanban.spec.ts', 'scheduler-board-availability.spec.ts'),
     [Parameter(ValueFromRemainingArguments = $true)][string[]]$PlaywrightArgs
 )
 $ErrorActionPreference = 'Stop'

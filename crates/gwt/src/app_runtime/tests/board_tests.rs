@@ -1314,7 +1314,7 @@ fn app_runtime_knowledge_load_joins_latest_project_monitor_snapshot() {
 
     let mut held = pm_wake_inbox_item(44, gwt::MonitorInboxState::SourceExcluded);
     held.exclusion_reason = Some("Excluded by label: hold".to_string());
-    let mut monitor = test_monitor(gwt::IssueMonitorConfig::default());
+    let mut monitor = test_monitor(gwt::SchedulerConfig::default());
     monitor.terminal_queue_push(&[42, 43], "operator", "2026-07-28T00:00:00Z");
     monitor.inbox = vec![
         pm_wake_inbox_item(42, gwt::MonitorInboxState::Queued),
@@ -1322,7 +1322,7 @@ fn app_runtime_knowledge_load_joins_latest_project_monitor_snapshot() {
         pm_wake_inbox_item(43, gwt::MonitorInboxState::Queued),
         held,
     ];
-    let _ = runtime.issue_monitor_snapshot_events_for(None, Some(&repo), monitor);
+    let _ = runtime.scheduler_snapshot_events_for(None, Some(&repo), monitor);
 
     let window_id = combined_window_id("tab-1", "issue-1");
     assert!(runtime

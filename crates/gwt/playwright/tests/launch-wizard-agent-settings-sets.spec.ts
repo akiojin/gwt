@@ -9,7 +9,7 @@
  * (chromium-dark / chromium-light projects). The backend half — what each
  * action does to the sets and what the save writes — is covered by the
  * app_runtime tests and, against a real backend, by
- * issue-monitor-agent-settings-sets-live.spec.ts.
+ * scheduler-agent-settings-sets-live.spec.ts.
  */
 import { expect, test } from "@playwright/test";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
