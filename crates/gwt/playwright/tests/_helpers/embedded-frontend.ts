@@ -44,6 +44,7 @@ const ROOT_MODULES = new Set([
   "composer-files.js",
   "side-list.js",
   "screen-history.js",
+  "project-picture.js",
   "project-list-now.js",
   "all-notices.js",
   "notice-list.js",

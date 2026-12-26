@@ -272,6 +272,11 @@ test("an account says which projects use it, and a deletion which ones it stops"
   assert.equal(document.querySelector('[data-project="b"] a').getAttribute("href"), "/p/b?view=settings");
   await click(button("Delete"));
   assert.match(document.querySelector("[data-only-in]").textContent, /^beta uses only this account/);
+
+  const off = await mount({ accounts: [codex()] }, { definitions: { ...definitions, accounts_off: ["codex"] }, view: detail("codex"), extra: { projectAccounts } });
+  assert.deepEqual([...off.document.querySelectorAll("[data-project]")].map(item => item.querySelector("span > span").textContent), [
+    "Same as this computer, but the account is turned off on this computer", "Chosen, but the account is turned off on this computer",
+    "Chosen, but the account is turned off on this computer", "Not chosen, so it is not used"]);
 });
 
 test("Claude usage collection is switched from the detail", async () => {

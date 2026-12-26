@@ -105,6 +105,19 @@ impl AcceptanceCriteria {
             && external
     }
 
+    /// Whether `reason` came from [`Self::rejection_reason`]. A persisted row
+    /// keeps only the words, and the screen says the same in its own.
+    pub fn is_rejection_reason(reason: &str) -> bool {
+        [
+            "no acceptance criteria heading found",
+            "acceptance criteria heading `",
+            "`AC-N:` checklist items were found only",
+            "no machine-checkable acceptance criteria",
+        ]
+        .iter()
+        .any(|start| reason.starts_with(start))
+    }
+
     /// Actionable rejection reason naming the missing element (Issue #3930
     /// AC-2), or `None` when the criteria are machine-checkable.
     pub fn rejection_reason(&self) -> Option<String> {

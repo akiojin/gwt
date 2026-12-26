@@ -30,7 +30,7 @@ use axum::{
 use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
     sync::{
@@ -1268,6 +1268,7 @@ type ClientHubDispatchHook = Arc<dyn Fn() + Send + Sync>;
 /// client cannot size a terminal, so it draws at this one.
 type PaneGrids = HashMap<(gwt_core::repo_hash::ProjectKey, String), (u16, u16)>;
 const MAX_PANE_GRIDS: usize = 1024;
+const MAX_LATE_PAGES: usize = 256;
 
 #[derive(Clone, Default)]
 pub struct ClientHub {
@@ -1277,6 +1278,9 @@ pub struct ClientHub {
     /// What the pages heard that a notice may come of. Only the gwt
     /// application collects it.
     notice_signals: Option<Arc<Mutex<crate::notices::NoticeSignals>>>,
+    /// The project pages of late, newest last. How something ended still
+    /// belongs to the project when the page that asked for it is gone.
+    late_pages: Arc<Mutex<VecDeque<(String, gwt_core::repo_hash::ProjectKey)>>>,
     #[cfg(test)]
     before_dispatch_enqueue: Arc<Mutex<Option<ClientHubDispatchHook>>>,
 }
@@ -1477,11 +1481,31 @@ impl ClientHub {
             .clients
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let page = clients.get(client_id).filter(|page| page.browser)?;
-        match &page.scope {
-            ClientScope::Project(key) => Some(key.clone()),
-            ClientScope::Hub => None,
+        if let Some(page) = clients.get(client_id) {
+            return match &page.scope {
+                ClientScope::Project(key) if page.browser => Some(key.clone()),
+                _ => None,
+            };
         }
+        drop(clients);
+        self.late_pages
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .rev()
+            .find(|(id, _)| id == client_id)
+            .map(|(_, key)| key.clone())
+    }
+
+    fn remember_page(&self, client_id: &str, key: &gwt_core::repo_hash::ProjectKey) {
+        let mut pages = self
+            .late_pages
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if pages.len() >= MAX_LATE_PAGES {
+            pages.pop_front();
+        }
+        pages.push_back((client_id.to_owned(), key.clone()));
     }
 
     fn register_with_broadcasts(
@@ -1492,6 +1516,11 @@ impl ClientHub {
         scope: ClientScope,
     ) -> Arc<ClientQueue> {
         let queue = Arc::new(ClientQueue::default());
+        if let (true, true, ClientScope::Project(key)) =
+            (browser, self.notice_signals.is_some(), &scope)
+        {
+            self.remember_page(&client_id, key);
+        }
         if browser {
             self.browser_generation.fetch_add(1, Ordering::Relaxed);
         }

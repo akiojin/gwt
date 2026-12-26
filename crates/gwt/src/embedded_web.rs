@@ -230,6 +230,7 @@ root_js_modules! {
     "project-chat.js" => "createProjectChat",
     "side-list.js" => "createSideList",
     "screen-history.js" => "createScreenHistory",
+    "project-picture.js" => "drawPicture",
     // hub-app.js imports it at top level.
     "project-list-now.js" => "createProjectListNow",
     "needs-you.js" => "needsYou",

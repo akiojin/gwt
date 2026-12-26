@@ -33,6 +33,7 @@ pub mod named_pipe;
 pub mod operation_deadline;
 pub mod pane_health;
 pub mod paths;
+pub mod per_key;
 pub mod pm_authorization;
 pub mod pm_peer;
 pub mod pm_report;

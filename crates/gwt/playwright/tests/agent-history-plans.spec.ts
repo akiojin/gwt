@@ -95,7 +95,7 @@ test.describe("Agent history and planned assignments", () => {
     await surface(page).getByRole("tab", { name: "Past" }).click();
     const past = surface(page).locator(".roster-past");
     await expect(past.locator("[data-history-scope]")).toHaveText("Project Alpha · acme/alpha");
-    await expect(past.locator('td[data-label="Issues"]')).toHaveText("#7048, #7048 (another repository)");
+    await expect(past.locator('td[data-label="Tasks"]')).toHaveText("#7048, #7048 (another repository)");
     await page.screenshot({ path: info.outputPath("past-scope-400.png") });
   });
 });

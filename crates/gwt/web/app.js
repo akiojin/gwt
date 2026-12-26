@@ -94,6 +94,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       import { createPhoneConnection } from "/phone-connection.js";
       import { createGithubApps } from "/github-apps.js";
       import { createToastStack } from "/toast-host.js";
+      import { readImage } from "/project-picture.js";
       import { createProjectPageMetadata, projectAgentSummary } from "/project-page-metadata.js";
       import { chooseFiles, focusTerminal, focusWhenShown, focusWithoutScroll, mountIsland, moveTerminal, placeIslandContainer, setPageIcon, writeTerminal } from "/react/islands.js";
       import { createNotificationCenter } from "/notification-center.js";
@@ -1175,7 +1176,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           executionEnvironments.connectionLost();
           finishedWork.disconnected();
           projectsFolder.connectionLost();
-        } else if (rosterShown) {
+        } else {
+          // The chat tells of the chosen accounts that nothing can start with
+          // (tools-and-accounts FR-033), whatever screen is open.
           send({ kind: "get_execution_environments" });
         }
         if (connected) executionEnvironments.refreshVisibleAccounts();
@@ -1734,15 +1737,15 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
           logs: "Logs",
           agent_kanban: "Agent Kanban",
           // SPEC-3671 FR-014: these three presets share the Knowledge surface but
-          // are different faces. Collapsing them to one "Issue" label made an open
+          // are different faces. Collapsing them to one label made an open
           // window's title unable to say which face it was.
-          issue: "Issue",
-          issue_monitor: "Issues",
+          issue: "Tasks",
+          issue_monitor: "Scheduler",
           spec: "SPEC",
           // SPEC-3671 FR-015: the wire preset is `work` (`workspace` is only a
           // legacy deserialization alias), and the surface lists Works.
-          work: "Issue",
-          workspace: "Issue",
+          work: "Tasks",
+          workspace: "Tasks",
         };
         return labels[preset] || presetLabel(preset);
       }
@@ -4394,6 +4397,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         applyUpdateCheckLabel,
         applyMachineSettings,
         applyProjectMark,
+        applyProjectPictures,
         applySetupChecks,
         applyIssueSettingsStatus,
         applyExecutionEnvironments,
@@ -4726,8 +4730,11 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
 
       const { update: applyProjectAggregate, ...projectPageMetadata } = createProjectPageMetadata({
         document, window, send, showIcon: (href, data) => setPageIcon(document, href, data),
+        readImage: address => readImage(window, address),
       });
       projectAgentSummaryModel = projectPageMetadata.summary;
+      appChrome.side.subscribe(({ projects }) => projects.find(project => project.current)?.picture ?? null,
+        picture => projectPageMetadata.setPicture(picture));
       // SPEC #5016 AC-HS1: the Issues model and the Work projection feed
       // the one derived operator summary; the strip, the tab title and the Works
       // heading read only that summary.
@@ -5347,6 +5354,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             break;
           case "project_mark":
             applyProjectMark(event);
+            break;
+          case "project_pictures":
+            applyProjectPictures(event);
             break;
           case "machine_settings":
             // The folder's own row says what became of it.

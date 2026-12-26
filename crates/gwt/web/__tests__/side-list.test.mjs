@@ -103,3 +103,11 @@ test("the mark of a project stands beside its tasks, and says whether a person c
   assert.deepEqual(projects.map(row => [row.icon, row.wideIcon, row.ownIcon]), [["GX", true, true], ["B", false, false]]);
   assert.deepEqual([tasks[0].icon, tasks[0].wideIcon], ["GX", true]);
 });
+
+test("a chosen image stands for the project and its tasks, with the letters behind it", () => {
+  const side = createSideList();
+  side.receive(whole([project(A, "gwt", { picture: "/project-pictures/1.png" }), project(B, "bt")], [task("t", "running")]));
+  const { projects, tasks } = side.store.read();
+  assert.deepEqual(projects.map(row => [row.icon, row.picture, row.ownIcon]), [["G", "/project-pictures/1.png", true], ["B", null, false]]);
+  assert.deepEqual([tasks[0].icon, tasks[0].picture], ["G", "/project-pictures/1.png"]);
+});

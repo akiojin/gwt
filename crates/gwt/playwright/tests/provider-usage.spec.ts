@@ -373,8 +373,8 @@ test.describe("Execution environment definitions", () => {
     await chooseInNavigation(page, '[data-destination="environments"]');
     await surface(page).getByRole("button", { name: "Details for Claude Code 1" }).click();
     await surface(page).getByText("Advanced", { exact: true }).click();
-    await expect(surface(page)).toContainText("Saved options apply only when Issues starts an agent here, or when you assign an agent to an Issue in Launch Agent.");
-    await expect(surface(page)).toContainText("Saved here earlier: Model opus, Skip permissions, Fast mode. The saved model is used instead of an agent's own Model. Skip permissions counts only when Issues starts an agent here. An agent's own Speed overrides Fast mode.");
+    await expect(surface(page)).toContainText("Saved options apply only when the scheduler starts an agent here, or when you assign an agent to an Issue in Launch Agent.");
+    await expect(surface(page)).toContainText("Saved here earlier: Model opus, Skip permissions, Fast mode. The saved model is used instead of an agent's own Model. Skip permissions counts only when the scheduler starts an agent here. An agent's own Speed overrides Fast mode.");
     await page.screenshot({ path: info.outputPath("environment-saved-earlier.png"), fullPage: true });
     await surface(page).getByRole("button", { name: "Clear saved options" }).click();
     await expect(surface(page).getByRole("status")).toHaveText("Saved");

@@ -23,7 +23,7 @@ export function connectionText({ last_success: success, last_error: error }) {
 }
 
 export function computerText({ requests, work, changed_at: changed }) {
-  return `${plural(requests.length, "request")} · ${work.length} working on Issues · last change ${when(changed)}`;
+  return `${plural(requests.length, "request")} · ${work.length} working on tasks · last change ${when(changed)}`;
 }
 
 const REQUEST_STATES = { pending: "Queued", in_progress: "In progress", waiting: "Waiting", completed: "Completed", cancelled: "Cancelled" };
@@ -48,7 +48,7 @@ function Contents({ name, requests, work }) {
         {request.next ? <Help>{`${request.status === "waiting" ? "Why it waits" : "Next"}: ${request.next}`}</Help> : null}
         {request.change_waiting ? <Help>A change asked from here has no answer yet.</Help> : null}
       </Line>)}</ul> : null}
-    {work.length ? <ul aria-label="Work on Issues">{work.map(item =>
+    {work.length ? <ul aria-label="Work on tasks">{work.map(item =>
       <Line key={item.issue} title={`#${item.issue} ${item.title}`} state={WORK_STATES[item.state] || item.state}>
         {item.doing ? <Help>{item.doing}</Help> : null}
       </Line>)}</ul> : null}

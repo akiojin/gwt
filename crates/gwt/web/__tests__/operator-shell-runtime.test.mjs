@@ -920,11 +920,11 @@ test("Issue #3884 AC-3: RUNNING cell breaks out inline-terminal agents", async (
 
   applyTelemetryCounts(document, { running: 6, running_inline: 5 });
   assert.equal(document.getElementById("op-strip-running")?.textContent, "6");
-  assert.equal(inline()?.textContent, "5 in Issues");
+  assert.equal(inline()?.textContent, "5 in Tasks");
   assert.equal(inline()?.hidden, false);
   assert.match(
     runningCell()?.title || "",
-    /5 of 6 running agents are inline terminals in the Issue window/,
+    /5 of 6 running agents are shown inside Tasks/,
     "hover explains where the agents are",
   );
 

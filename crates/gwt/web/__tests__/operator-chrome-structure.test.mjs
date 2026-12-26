@@ -239,7 +239,7 @@ test("SPEC-3038 Command Rail retires the legacy sidebar entirely", () => {
 
 // SPEC-3245 Stage E: the deprecated Intake launch entry is removed while the
 // normal Workspace route stays available.
-test("command rail omits deprecated launch entries while preserving Open Issues", () => {
+test("command rail omits deprecated launch entries while preserving Open Tasks", () => {
   assert.equal(
     document.querySelector('[data-cmd="start-work"]'),
     null,
@@ -258,7 +258,7 @@ test("command rail omits deprecated launch entries while preserving Open Issues"
   assert.match(
     appSource,
     /case "open-branches":/,
-    "Open Issues command route must remain available",
+    "Open Tasks command route must remain available",
   );
 });
 
@@ -3102,7 +3102,7 @@ test("Status strip stays on one line, ellipsizes long values and hides secondary
   for (const id of ["op-strip-idle", "op-strip-branches", "op-strip-clock"]) {
     assert.ok(document.getElementById(id).closest(".op-status-strip__cell").classList.contains("op-status-strip__cell--secondary"), id);
   }
-  assert.match(document.getElementById("op-strip-issue-monitor").getAttribute("title"), /starts agents on queued Issues automatically/);
+  assert.match(document.getElementById("op-strip-issue-monitor").getAttribute("title"), /starts agents on queued tasks automatically/);
 });
 
 test("a failed attachment's message wraps instead of being cut off", () => {

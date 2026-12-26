@@ -158,7 +158,7 @@ export function HistoryPlans({ store, onAssign, onOpenIssue }) {
               <thead>
                 <tr>
                   <th scope="col">Agent</th>
-                  <th scope="col">Issue</th>
+                  <th scope="col">Task</th>
                   <th scope="col">Tool and account</th>
                   <th scope="col">Model</th>
                   <th scope="col">Reasoning</th>
@@ -269,7 +269,7 @@ function MemberStats({ member, number }) {
   ));
 }
 
-const PAST_COLUMNS = ["Agent", "Kind", "Issues", "Period", "Posts"];
+const PAST_COLUMNS = ["Agent", "Kind", "Tasks", "Period", "Posts"];
 
 function PastContributors({ contributors, complete, projectName, repository, date, number }) {
   const stats = [

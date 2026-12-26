@@ -206,6 +206,26 @@ test("the accounts a project uses are chosen before it opens", () => {
   assert.deepEqual(start(), ["codex"], "the earlier choice comes back");
 });
 
+test("a project does not open on other accounts when the chosen ones are gone", () => {
+  const { find, type, answer, socket, press } = fixture("?view=open&from=folder");
+  const deliver = view => socket.deliver({ kind: "execution_environments", view });
+  deliver(computer);
+  type("/home/dev/client-work");
+  answer(found);
+  press('[data-open-row="accounts"] button');
+  const row = () => find('[data-open-row="accounts"]');
+  row().querySelectorAll('input[type="radio"]')[1].click();
+  for (const id of ["claude", "claude-2"]) row().querySelector(`label[data-account="${id}"] input`).click();
+  // The one that was chosen is deleted, and one or more others stay.
+  for (const accounts of [computer.accounts.slice(0, 2), computer.accounts.slice(0, 1)]) {
+    deliver({ ...computer, accounts, environments: computer.environments.slice(0, 1) });
+    assert.equal(find("[data-open-start]").disabled, true);
+    assert.match(find("[data-open-warning]").textContent, /accounts you chose for this project are gone/);
+  }
+  row().querySelectorAll('input[type="radio"]')[0].click();
+  assert.equal(find("[data-open-start]").disabled, false);
+});
+
 test("nothing is asked with a single account, or for a project that chose before", () => {
   const { find, type, answer, socket } = fixture("?view=open&from=folder");
   socket.deliver({ kind: "execution_environments", view: { ...computer, accounts: computer.accounts.slice(2), environments: computer.environments.slice(1) } });
