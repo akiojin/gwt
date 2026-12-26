@@ -48,19 +48,41 @@ export function createSection({ send, replies, kind, island: name, actions: acti
   });
 }
 
-export const createTeamSettings = ({ send, replies, openTask = () => {} }) => createSection({
-  send, replies, kind: "team", island: "team-settings",
-  // A switch is answered without asking GitHub again.
-  keep: (view, before) => ({ ...view, team: view.team ?? before?.team ?? null }),
-  actions: ask => ({
-    shareProgress: enabled => ask("share_progress", { enabled }),
-    stopQuestions: stopped => ask("stop_questions", { stopped }),
-    handOver: (issue, to, branch) => ask("change", { issue, change: { kind: "hand_over", to, ...(branch ? { branch } : {}) } }),
-    withdraw: issue => ask("change", { issue, change: { kind: "withdraw" } }),
-    decline: issue => ask("change", { issue, change: { kind: "decline" } }),
-    openTask,
-  }),
-});
+// The mark beside the project's name (team-work-on-github FR-035): that work of
+// this project is shared through GitHub, or null when nothing is. A claim alone
+// is part of starting a task and gets no mark.
+export function sharingMark({ repository, visibility, board_shared: board, share_progress: progress, questions_stopped: stopped }) {
+  const shared = [board && "the Board and questions between PMs", progress && "how far running work is"].filter(Boolean);
+  if (!repository || !shared.length) return null;
+  const paused = Boolean(board && stopped);
+  return {
+    label: paused ? "Questions stopped" : "Shared through GitHub", paused,
+    title: [`${repository} shares ${shared.join(", and ")}.`, visibility === "PUBLIC" && "Everybody can read it.",
+      paused && "Questions between PMs are stopped.", "Open the Team settings"].filter(Boolean).join(" "),
+  };
+}
+
+// `inProject` says whether the connection belongs to a project.
+export const createTeamSettings = ({ send, replies, inProject = () => true, openTask = () => {} }) => {
+  const section = createSection({
+    send, replies, kind: "team", island: "team-settings",
+    // A switch is answered without asking GitHub again.
+    keep: (view, before) => ({ ...view, team: view.team ?? before?.team ?? null }),
+    actions: ask => ({
+      shareProgress: enabled => ask("share_progress", { enabled }),
+      stopQuestions: stopped => ask("stop_questions", { stopped }),
+      handOver: (issue, to, branch) => ask("change", { issue, change: { kind: "hand_over", to, ...(branch ? { branch } : {}) } }),
+      withdraw: issue => ask("change", { issue, change: { kind: "withdraw" } }),
+      decline: issue => ask("change", { issue, change: { kind: "decline" } }),
+      openTask,
+    }),
+  });
+  return Object.freeze({
+    ...section,
+    // Asked once per connection. Id 0 is no answer to the settings themselves.
+    askSharing: () => { if (inProject()) send({ kind: "team", request_id: 0, action: "sharing" }); },
+  });
+};
 
 export const createOwnComputers = ({ send, replies }) => createSection({
   send, replies, kind: "own_machines", island: "own-computers",

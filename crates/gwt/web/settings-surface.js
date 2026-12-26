@@ -487,6 +487,7 @@ export function createSettingsSurface({
   }
 
   function resyncSettings() {
+    teamSettings?.askSharing();
     if (openWindows().size) {
       requestSettingsSnapshots(true);
       // The answer to a check sent before the connection dropped is lost.

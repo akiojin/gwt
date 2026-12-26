@@ -49,6 +49,14 @@ export function waitsForAnswer(status, number) {
   return Boolean(record?.pending_question) || record?.needs_human_kind === "destructive_change_approval";
 }
 
+// What a finished PR still waits for, in words where the scheduler's own do not
+// say who has to act (pr-management FR-006).
+const HOLDS = {
+  "review: changes requested on GitHub": "a reviewer, who asked for changes on GitHub",
+  "checking: GitHub has not said whether the PR can merge": "GitHub, which is still checking whether it can be merged",
+};
+const holdText = reason => text(reason).split("; ").map(part => HOLDS[part] ?? part).join("; ");
+
 // What automatic work recorded about one issue: how often it was tried, and
 // what keeps its finished work from being merged.
 export function issueRecord(status, number) {
@@ -56,7 +64,7 @@ export function issueRecord(status, number) {
   if (!record) return null;
   const hold = record.gate_hold, since = clockTime(hold?.since);
   return { attempts: Number.isInteger(record.attempts) ? record.attempts : 0,
-    gate: text(hold?.reason) && `${text(hold.reason)}${since ? ` (since ${since})` : ""}`,
+    gate: text(hold?.reason) && `${holdText(hold.reason)}${since ? ` (since ${since})` : ""}`,
     review: (record.review_failure?.findings || []).map(text).filter(Boolean).join("; ")
       || (record.review_failure?.criteria?.length ? `${record.review_failure.criteria.length} criteria not met` : "") || text(record.review_dispatch_hold?.reason) };
 }

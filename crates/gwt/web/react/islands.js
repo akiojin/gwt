@@ -4655,6 +4655,7 @@ function AppTabs({ store, onChoose }) {
 }
 const selectBrand = (state) => state.brand;
 const selectProject = (state) => state.project;
+const selectSharing = (state) => state.sharing;
 const selectSwitchLabel = (state) => state.switchLabel;
 function ProjectSwitch({ name, label, side, onChoose, onFollow }) {
   const projects = (0, import_useStoreSelector.useStoreSelector)(side, selectProjects);
@@ -4720,6 +4721,29 @@ function ShowNavigation({ store, onToggleNavigation }) {
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M9 5v14" })
   ] }) }) : null;
 }
+function Sharing({ store, onChoose }) {
+  const sharing = (0, import_useStoreSelector.useStoreSelector)(store, selectSharing);
+  return sharing ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
+    "button",
+    {
+      type: "button",
+      className: "app-head__sharing",
+      "data-project-sharing": sharing.paused ? "paused" : "on",
+      title: sharing.title,
+      "aria-label": `${sharing.label}. ${sharing.title}`,
+      onClick: () => onChoose("team"),
+      children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("svg", { className: "app-head__icon", viewBox: "0 0 24 24", "aria-hidden": "true", focusable: "false", children: [
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z" }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M2.5 20a6.5 6.5 0 0 1 13 0" }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M16 4.5a3.5 3.5 0 0 1 0 6.5" }),
+          /* @__PURE__ */ (0, import_jsx_runtime.jsx)("path", { d: "M18 14.5a6.5 6.5 0 0 1 3.5 5.5" })
+        ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "app-head__sharing-label", children: sharing.label })
+      ]
+    }
+  ) : null;
+}
 function AppHeaderContext({ store, side, onChoose, onFollow, onToggleNavigation }) {
   const project = (0, import_useStoreSelector.useStoreSelector)(store, selectProject);
   const label = (0, import_useStoreSelector.useStoreSelector)(store, selectSwitchLabel);
@@ -4730,7 +4754,8 @@ function AppHeaderContext({ store, side, onChoose, onFollow, onToggleNavigation 
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "app-head__project", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "app-head__project-name", title: project.name, children: project.name }),
       project.state ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "app-head__project-state", "data-state": project.state, children: project.label }) : null
-    ] })
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Sharing, { store, onChoose })
   ] }) : show;
 }
 function AppHeader({ store, side, onChoose, onFollow, onToggleNavigation }) {
@@ -14131,8 +14156,10 @@ const COPY = {
     draining: (version) => `${version} waits for agents to finish`,
     scheduled: (version) => `${version} is about to be installed`,
     applying: (version) => version ? `Updating to ${version}…` : "Updating…",
-    error: "Update failed"
+    error: "Update failed",
+    osRestart: (version) => `${version} is installed`
   },
+  osRestart: (version) => `Restart Windows to start using ${version}. gwt does not restart Windows by itself.`,
   nextStart: "Updates when gwt next opens",
   checked: (time) => `Last checked: ${time}`,
   auto: "Update automatically",
@@ -14199,6 +14226,7 @@ function Icon({ name }) {
 function statusOf(overview) {
   const { phase, version, check, checking, noAsset, checkedAt } = overview;
   if (checking) return { icon: "refresh", text: COPY.phase.checking };
+  if (overview.awaitingOsRestart) return { icon: "clock", tone: "accent", text: COPY.phase.osRestart(overview.awaitingOsRestart) };
   if (phase === "error") return { icon: "alert", tone: "error", text: COPY.phase.error };
   if (phase !== "idle" && typeof COPY.phase[phase] === "function") {
     return { icon: phase === "draining" || phase === "scheduled" ? "clock" : "up", tone: "accent", text: COPY.phase[phase](version) };
@@ -14210,7 +14238,7 @@ function statusOf(overview) {
 }
 function Actions({ overview, nextStart, actions }) {
   const { phase, version, checking } = overview;
-  if (phase === "scheduled") return null;
+  if (phase === "scheduled" || overview.awaitingOsRestart) return null;
   if (phase === "idle" || !version) {
     return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: "gwt-updates__button", "data-updates-check": true, disabled: checking, onClick: actions.check, children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Icon, { name: "refresh" }),
@@ -14244,7 +14272,8 @@ function WaitingFor({ rows, open }) {
   }) });
 }
 function Notices({ overview, actions }) {
-  const { phase, check, error, failure, noAsset, readyReason, waitingFor = [], remainingSeconds, cancelling, checking } = overview;
+  const { phase, check, error, failure, noAsset, readyReason, waitingFor = [], remainingSeconds, cancelling, checking, awaitingOsRestart } = overview;
+  if (awaitingOsRestart) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Notice, { icon: "refresh", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { "data-updates-os-restart": true, children: COPY.osRestart(awaitingOsRestart) }) });
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     phase === "scheduled" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(Notice, { icon: "clock", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { "data-updates-countdown": true, children: cancelling || remainingSeconds == null ? COPY.skipping : COPY.countdown(remainingSeconds) }),
@@ -14346,7 +14375,7 @@ function DowngradeConfirm({ version, stopsAutomatic, cancel, apply }) {
     }
   ) });
 }
-function ReleaseAction({ version, currentVersion, apply, confirm }) {
+function ReleaseAction({ version, currentVersion, blocked, apply, confirm }) {
   if (!currentVersion) return null;
   const comparison = compareVersions(version, currentVersion);
   const disabled = comparison === null || comparison === 0;
@@ -14356,7 +14385,7 @@ function ReleaseAction({ version, currentVersion, apply, confirm }) {
     {
       type: "button",
       className: `release-notes-update-action is-${disabled ? "current" : action.toLowerCase()}`,
-      disabled,
+      disabled: disabled || blocked,
       onClick: () => comparison === -1 ? confirm(version) : apply(version),
       children: comparison === 0 ? "Current version" : disabled ? "Unavailable" : `${action} to v${version}`
     }
@@ -14365,7 +14394,7 @@ function ReleaseAction({ version, currentVersion, apply, confirm }) {
 function countsOf(entry) {
   return entry.sections.filter((section) => section.items?.length).map((section) => `${section.heading || "Changes"} ${section.items.length}`).join(" · ");
 }
-const Release = (0, import_react.memo)(function Release2({ entry, open, focus, currentVersion, toggle, apply, confirm }) {
+const Release = (0, import_react.memo)(function Release2({ entry, open, focus, currentVersion, blocked, toggle, apply, confirm }) {
   const row = (0, import_react.useRef)(null);
   const comparison = compareVersions(entry.version, currentVersion);
   const detailId = `release-${entry.version}`;
@@ -14396,7 +14425,7 @@ const Release = (0, import_react.memo)(function Release2({ entry, open, focus, c
         section.heading ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { children: section.heading }) : null,
         section.content ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_MarkdownTree.MarkdownTree, { nodes: section.content.nodes }) : section.items?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { children: section.items.map((item, i) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: item }, i)) }) : null
       ] }, index)),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ReleaseAction, { version: entry.version, currentVersion, apply, confirm })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ReleaseAction, { version: entry.version, currentVersion, blocked, apply, confirm })
     ] }) : null
   ] });
 });
@@ -14430,7 +14459,7 @@ function History({ rows, currentVersion, busy, apply, confirm }) {
     }) })
   ] });
 }
-const Changes = (0, import_react.memo)(function Changes2({ notes, currentVersion, toggle, apply, confirm }) {
+const Changes = (0, import_react.memo)(function Changes2({ notes, currentVersion, blocked, toggle, apply, confirm }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "gwt-updates__changes", "aria-labelledby": "gwt-updates-changes", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { id: "gwt-updates-changes", children: COPY.changes }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-updates__meta", children: COPY.changesLead }),
@@ -14447,6 +14476,7 @@ const Changes = (0, import_react.memo)(function Changes2({ notes, currentVersion
         open: notes.open.includes(entry.version),
         focus: notes.focus?.version === entry.version ? notes.focus.serial : null,
         currentVersion,
+        blocked,
         toggle,
         apply,
         confirm
@@ -14466,8 +14496,8 @@ function ReleaseNotesWindow({ notes, overview, currentVersion, checkedAt, histor
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "gwt-updates__meta", children: COPY.lead })
       ] }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(VersionCard, { overview, currentVersion, checkedAt, actions }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(History, { rows: history, currentVersion, busy: overview.phase === "applying", apply: actions.apply, confirm: setDowngrade }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Changes, { notes, currentVersion, toggle: actions.toggle, apply: actions.apply, confirm: setDowngrade })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(History, { rows: history, currentVersion, busy: overview.phase === "applying" || Boolean(overview.awaitingOsRestart), apply: actions.apply, confirm: setDowngrade }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Changes, { notes, currentVersion, blocked: Boolean(overview.awaitingOsRestart), toggle: actions.toggle, apply: actions.apply, confirm: setDowngrade })
     ] }),
     downgrade ? (0, import_react_dom.createPortal)(
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
@@ -15487,6 +15517,7 @@ function UpdateState({ store, projectRoot, onOpenLog }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: `Saved: ${saved == null ? "Default (Off)" : saved ? "On" : "Off"} · Effective: ${state.auto_apply_updates_effective ? "On" : "Off"}` }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { "data-update-last-apply-result": "true", role: result?.outcome === "failure" ? "alert" : void 0, children: (0, import_settings_texts.lastUpdateText)(result) }),
+    state.awaiting_os_restart ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { "data-update-os-restart": "true", role: "status", children: `v${state.awaiting_os_restart} is installed. Restart Windows to start using it.` }) : null,
     error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { "data-update-last-apply-error": "true", role: "alert", children: `Last apply error: ${error.stage || "Update"} — ${error.reason || "Unknown reason"} · ${error.at}` }) : null,
     error || result?.outcome === "failure" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
       "button",

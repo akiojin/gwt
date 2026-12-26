@@ -19,6 +19,8 @@ use crate::board_discussions;
 pub enum Request {
     /// Everything, the others' work as GitHub has it now included.
     Status,
+    /// Only what is shared at all, for the mark beside the project's name.
+    Sharing,
     ShareProgress {
         enabled: bool,
     },
@@ -37,6 +39,7 @@ impl Request {
     pub fn name(&self) -> &'static str {
         match self {
             Self::Status => "status",
+            Self::Sharing => "sharing",
             Self::ShareProgress { .. } => "share_progress",
             Self::StopQuestions { .. } => "stop_questions",
             Self::Change { .. } => "change",
@@ -91,7 +94,7 @@ fn answer_with<C: IssueClient>(
         Err(error) => errors.push(format!("The setting was not saved: {error}")),
     };
     match request {
-        Request::Status | Request::Change { .. } => {}
+        Request::Status | Request::Sharing | Request::Change { .. } => {}
         Request::ShareProgress { enabled } => {
             let act = if *enabled {
                 Act::ProgressShown
@@ -124,6 +127,9 @@ fn answer_with<C: IssueClient>(
     if let Some(sharing) = board_discussions::sharing(root) {
         reply.board_shared = true;
         reply.visibility = sharing.visibility;
+    }
+    if *request == Request::Sharing {
+        return reply;
     }
     let mut me = None;
     let asks_github = matches!(request, Request::Status | Request::Change { .. });

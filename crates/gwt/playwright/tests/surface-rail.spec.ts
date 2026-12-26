@@ -334,6 +334,28 @@ test.describe("Surface rail", () => {
     });
   }
 
+  // SPEC team-work-on-github FR-035 (AC-024).
+  for (const width of [1440, 390]) {
+    test(`a mark says that the project is shared and opens Team at ${width}px`, async ({ page }, testInfo) => {
+      const errors: string[] = [];
+      page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
+      page.on("pageerror", error => errors.push(String(error)));
+      await page.setViewportSize({ width, height: 900 });
+      await installSurfaceAssets(page);
+      await installSurfaceRailBackend(page);
+      await page.addInitScript(() => { (window as any).__projectShared = true; });
+      await page.goto(surfaceAppUrl);
+      const mark = page.locator("[data-project-sharing]");
+      await expect(mark).toHaveAttribute("data-project-sharing", "on");
+      await expect(mark).toHaveAccessibleName(/Shared through GitHub/);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+      await page.screenshot({ path: testInfo.outputPath(`project-shared-${width}.png`) });
+      await mark.click();
+      await expect(page.getByRole("switch", { name: "Stop the questions" })).toBeVisible();
+      expect(errors).toEqual([]);
+    });
+  }
+
   // SPEC pm-conversation-home FR-042 (AC-041).
   for (const width of [1440, 390]) {
     test(`the PM tab says why the PM does not answer and puts it right at ${width}px`, async ({ page }, testInfo) => {
@@ -1329,7 +1351,8 @@ async function installSurfaceRailBackend(page: Page, groupedSettings = false, ow
         // Their controls are drawn from gwt's answer.
         const asked = message as any;
         if (asked.kind === "team") this.emit({ kind: "team", request_id: asked.request_id, repository: "octo/app", visibility: "PRIVATE",
-          board_shared: true, share_progress: false, questions_stopped: false, reply_limit: 6, questions: [] });
+          // The mark beside the project's name has a test of its own.
+          board_shared: asked.action !== "sharing" || Boolean((window as any).__projectShared), share_progress: false, questions_stopped: false, reply_limit: 6, questions: [] });
         if (asked.kind === "own_machines") this.emit({ kind: "own_machines", request_id: asked.request_id, address: null,
           this_computer: "desk", computers: [], unreadable: [], waiting: 0, last_success: null, last_error: null });
         if (message.kind === "close_window") {
