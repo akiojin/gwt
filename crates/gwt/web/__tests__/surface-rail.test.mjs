@@ -31,19 +31,18 @@ test("surfaceForPreset folds every window preset into one of the four surfaces",
     index: "issues",
     work: "issues",
     workspace: "issues",
-    agent: "works",
-    claude: "works",
-    codex: "works",
+    agent: "agent",
+    claude: "agent",
+    codex: "agent",
     shell: "settings",
     console: "settings",
-    board: "board",
     settings: "settings",
     branches: "issues",
     profile: "settings",
     logs: "settings",
     file_tree: "settings",
     pr: "issues",
-    memo: "board",
+    memo: "settings",
   };
   for (const [preset, surface] of Object.entries(cases)) {
     assert.equal(surfaceForPreset(preset), surface, `preset ${preset}`);
@@ -56,8 +55,7 @@ test("surfaceForPreset folds every window preset into one of the four surfaces",
 test("surfaceForWindow puts the PM apart from the agents by its role marker", async () => {
   const { surfaceForWindow } = await importSurfaceRail();
   assert.equal(surfaceForWindow({ preset: "claude", is_pm: true }), "pm");
-  assert.equal(surfaceForWindow({ preset: "claude", is_pm: false }), "works");
-  assert.equal(surfaceForWindow({ preset: "board" }), "board");
+  assert.equal(surfaceForWindow({ preset: "claude", is_pm: false }), "agent");
   assert.equal(surfaceForWindow({ preset: "settings", settingsSection: "issues" }), "settings");
   assert.equal(surfaceForWindow({ preset: "settings", settingsSection: "system" }), "settings");
   assert.equal(surfaceForWindow(null), null);
@@ -67,7 +65,7 @@ test("surface ownership retains authoritative roles and only routes the dedicate
   const { surfaceForWindow } = await importSurfaceRail();
   assert.equal(surfaceForWindow({ preset: "shell", is_pm: true, surface_owner: "agents" }), "pm");
   for (const preset of ["agent", "claude", "codex"]) {
-    assert.equal(surfaceForWindow({ preset, surface_owner: "pm", agent_name: null }), "works");
+    assert.equal(surfaceForWindow({ preset, surface_owner: "pm", agent_name: null }), "agent");
   }
   assert.equal(surfaceForWindow({ preset: "settings", surface_owner: "pm", settingsSection: "issues" }), "pm");
   assert.equal(surfaceForWindow({ preset: "settings", settingsSection: "issues" }), "settings", "legacy settings section stays a configuration route");

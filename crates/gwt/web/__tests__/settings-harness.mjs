@@ -14,7 +14,7 @@ export function createSettings({ onSend, project = { project_root: "/projects/A"
     send, scheduleFrame: run => { frames.add(run); return () => frames.delete(run); },
     focusWindowLocally: none, activeProjectTab: () => project, focusOrSpawnPreset: (...args) => focused.push(args),
     renderUsagePanel: none, mountPmSettings: none, mountProjectsFolder: none, renderProjectEnvironments: none, mountEnvironmentSets: none,
-    mountNotificationSettings: none, mountGithubApps: none, mountGithubIdentity: none, ...deps,
+    mountNotificationSettings: none, mountMessageStorage: none, mountGithubApps: none, mountGithubIdentity: none, ...deps,
   });
   const show = (body, id = "settings", more = {}) => { surface.renderSettingsWindow(body, { id, title: "Settings", ...more }); return body; };
   return {

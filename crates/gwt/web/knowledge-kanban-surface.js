@@ -3,7 +3,7 @@ import { AUTOMATIC_REPORTS_NOTE } from "./control-explanations.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, createIslandContainer, focusElement, mountIsland, placeIslandContainer, projectAutonomyState } from "./react/islands.js";
 import { createFinishedWork, finishedView, resultsView } from "./finished-work.js";
-import { TASK_GROUPS, runNote, selectionView, tasksView } from "./tasks-view.js";
+import { TASK_GROUPS, looseWork, runNote, selectionView, tasksView } from "./tasks-view.js";
 import { monitorDiagnostic } from "./agent-completion-notifications.js";
 // The Issues window: its cached entries, search and detail requests, the
 // scheduler controls, and what the window shows. It is drawn by IssueWindow.jsx.
@@ -761,9 +761,11 @@ export function createKnowledgeKanbanSurface({
   // The project's themes as `project-themes.js` derived them.
   issueThemes = () => ({ themes: [], truncated: false, completedToday: null }),
   finishedWork = createFinishedWork({ send: () => {} }),
+  todayTokens = () => null,
   // The one project stop/start: what `ProjectAutonomy` needs.
   projectAutonomy = () => ({ autonomy: null }),
   openShell = null,
+  openWindow,
   openReports = () => {},
   specsForIssue = () => [],
   currentProjectRoot = () => undefined,
@@ -789,7 +791,6 @@ export function createKnowledgeKanbanSurface({
   // runtime factory is the shared one from app.js; `readOnly` keeps every input
   // path unattached. `windowizeIssuePreviewWindow` performs the Agents handoff.
   createTerminalRuntime,
-  isAgentsSurfaceMounted = () => false,
   windowDisplayTitle,
   windowRoleBadgeLabel,
   windowizeIssuePreviewWindow,
@@ -823,8 +824,6 @@ export function createKnowledgeKanbanSurface({
   askProjectManager = () => {},
   openTheme = () => {},
   openSpec = () => {},
-  // The label of the agent in a window: its name and how its avatar is drawn.
-  agentForWindow = () => null,
   // (iso) => { text, title }: a time as the other screens write it.
   formatTime = value => ({ text: value, title: value }),
   formatResume = value => ({ text: `at ${value}`, title: value }),
@@ -2674,8 +2673,7 @@ export function createKnowledgeKanbanSurface({
         };
       }
 
-      // The Monitor may hold the terminal while it is open.
-      const issueTerminalView = target => ({ key: `${target.id}:${target.session_id || ""}`, here: !isAgentsSurfaceMounted() });
+      const issueTerminalView = target => ({ key: `${target.id}:${target.session_id || ""}` });
 
       function issuePairActions(windowId, state) {
         return {
@@ -2772,16 +2770,9 @@ export function createKnowledgeKanbanSurface({
           || element?.querySelector(".knowledge-search"));
       }
 
-      const issueAgentName = target => agentForWindow(target)?.name || windowDisplayTitle?.(target);
-
       function issueDetailAgent(target) {
-        const agent = agentForWindow(target);
-        const avatarName = agent?.name || windowRoleBadgeLabel?.(target) || "Agent";
-        const avatar = agent?.avatar || { glyph: Array.from(avatarName)[0] };
         return {
-          windowId: target.id, avatarName, imageUrl: avatar.imageUrl, glyph: avatar.glyph,
-          name: issueAgentName(target) || target.id,
-          // The tool belongs to the run on this issue, not to the agent.
+          windowId: target.id, name: windowDisplayTitle?.(target) || target.id,
           tool: `This run uses ${windowRoleBadgeLabel?.(target) || target.agent_id || "an unknown tool"}`,
           activity: String(windowActivityDetail?.(target) || "").trim(),
           status: issuePreviewStatusView(target),
@@ -2937,7 +2928,7 @@ export function createKnowledgeKanbanSurface({
         const editable = !entry.is_spec && detail.state?.toLowerCase() !== "closed" && !state.detailLoading && !state.error;
         const view = {
           closing: closing ? { busy, error: issueEditError(state, number, "close"),
-            agents: agents.map(target => issueAgentName(target) || target.title || "The agent").join(", ") } : null,
+            agents: agents.map(target => windowDisplayTitle?.(target) || target.title || "The agent").join(", ") } : null,
           closed: detail.state?.toLowerCase() === "closed",
           agents: agents.map(issueDetailAgent),
           pullRequest: work?.pr_number ? { number: work.pr_number, url: String(work.pr_url || "").trim(),
@@ -2989,7 +2980,7 @@ export function createKnowledgeKanbanSurface({
               : { id: "windowize-issue-preview", label: "Windowize", aria: "Windowize agent preview" },
           } };
         }
-        if (known && surfaceWindow) return { tiers, reason: "Shown in Monitor. Use Focus window to view the agent output.",
+        if (known && surfaceWindow) return { tiers, reason: "Shown in its own window. Use Focus window to view the agent output.",
           focus: issueRowActionView("focus-surface-window", context) };
         const column = known ? issueQueueColumnForEntry(entry, windowId) : null;
         return { tiers, reason: column === "queued" ? "Waiting in queue. No agent has started."
@@ -3249,11 +3240,11 @@ export function createKnowledgeKanbanSurface({
         "launch-agent": Object.freeze({ label: "Launch agent", aria: "Launch an agent for" }),
         "windowize-issue-preview": Object.freeze({
           label: "Windowize",
-          aria: "Open the agent terminal in a Monitor terminal for",
+          aria: "Open the agent terminal in its own window for",
         }),
         "focus-surface-window": Object.freeze({
           label: "Focus window",
-          aria: "Focus the Monitor terminal for",
+          aria: "Focus the agent window for",
         }),
         // SPEC #3885 FR-015: the only place an agent can be stopped from.
         "stop-agent": Object.freeze({
@@ -3469,6 +3460,9 @@ export function createKnowledgeKanbanSurface({
         };
       }
 
+      const windowIssue = data => agentActivityModel?.read().agents?.find(agent => agent.window_id === data.id)?.issue_number
+        ?? data.linked_issue_number ?? data.placement?.issue_number;
+
       function issueScreenView(windowId, state) {
         const windows = issueProjectWindows(windowId);
         const all = filteredIssueEntries(state);
@@ -3481,10 +3475,11 @@ export function createKnowledgeKanbanSurface({
         const queue = canonicalQueuedKnowledgeEntries(state).map(entry => entry.number);
         const themes = issueThemes(), { status, statusObserved } = issueMonitorModel.read();
         const split = state.viewMode === "split";
+        const loose = looseWork({ windows, filter: state.issueListFilter, query: state.query, toolOf: data => windowRoleBadgeLabel?.(data) || data.agent_id, issueOf: windowIssue });
         const list = tasksView({ tasks, themes: themes.themes, filter: state.issueListFilter, query: state.query, closed: all.length - entries.length,
           picked: state.queueSelection, folds: state.taskFolds, shown: state.tasksShown,
           ready: !state.loading && !state.error, searchGap: state.semanticGap });
-        return { ...list, split, results: state.viewMode === "results" ? resultsView(finishedWork.store.read()) : null,
+        return { ...list, loose, empty: loose.agents.length || loose.terminals.length ? null : list.empty, split, results: state.viewMode === "results" ? resultsView(finishedWork.store.read(), { tokens: todayTokens(), verification: issueMonitorModel.read().status?.verification_capacity }) : null,
           finished: state.issueListFilter === "finished" ? finishedView(finishedWork.store.read(), { query: state.query }) : null, query: state.query, autonomy: projectAutonomy(),
           run: issueRunView(queue.length, tasks.filter(task => task.group === "active" && !task.idle).length),
           selection: selectionView({ tasks, picked: state.queueSelection, queue }), feedback: state.queueFeedback || "",
@@ -3502,7 +3497,8 @@ export function createKnowledgeKanbanSurface({
         const openNotice = (key, report) => { if (key && !openSurfaceNotice(key)) { report(); openSurfaceNotice(key); } };
         return {
           open: number => requestKnowledgeDetail(windowId, state.kind, number),
-          openTheme, openShell, openReports,
+          openTheme, openShell, openReports, openWindow,
+          closeWindow: id => send({ kind: "close_window", id }),
           create: () => openNewIssue(),
           openSettings: () => document.dispatchEvent(new document.defaultView.CustomEvent("settings:open", { detail: { section: "issues" } })),
           openCapacity: () => {
@@ -3605,7 +3601,7 @@ export function createKnowledgeKanbanSurface({
             if (windowCatalogModel) {
               state.monitorSubscriptions.push(windowCatalogModel.subscribeFrame(model =>
                 JSON.stringify(model.catalog.appState.tabs.flatMap(tab => tab.workspace?.windows || [])
-                  .map(windowData => [windowData.id, windowData.session_id, windowData.linked_issue_number,
+                  .map(windowData => [windowData.id, windowData.session_id, windowData.linked_issue_number, windowData.purpose_title,
                     windowData.placement?.kind === "issue_preview" ? windowData.placement.issue_number : null,
                     Object.hasOwn(model.catalog.runtimeStates, windowData.id)
                       ? model.catalog.runtimeStates[windowData.id] : windowData.status])), () => {

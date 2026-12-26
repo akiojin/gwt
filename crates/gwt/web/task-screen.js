@@ -21,7 +21,7 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
     onAnswer: answerQuestion,
   });
   const props = { store: talk.store, actions: { ...talk.actions, ...terminalActions, openIssue: () => onOpenIssue(place.read().number), openDecisions: onOpenDecisions }, openTerminal, onBack };
-  let island = null, drawn = null, wanted = null;
+  let island = null, drawn = null, wanted = null, onTerminal = false;
   // What was put on record about the task on the screen, read when it is shown
   // and again after the project's messages changed, one read at a time.
   const nothing = number => ({ number, list: [], question: null });
@@ -76,7 +76,8 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
     talk.show(task);
     const session = task.sessions.find(({ windowId }) => windowId && windowId === wanted);
     wanted = null;
-    if (session) talk.actions.select(session.id);
+    if (session) talk.actions.select(session.id, onTerminal ? "terminal" : "conversation");
+    onTerminal = false;
   };
   const stops = [place.subscribe(state => state, draw), place.subscribe(({ number, shown }) => shown ? number : null, readNotes), ...sources.map(source => source.subscribeFrame(state => state, draw))];
   return {
@@ -87,9 +88,11 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
       return windowId ? task.sessions.some(session => session.windowId === windowId) : task.sessions.length > 0 || task.failure !== null;
     },
     // `title` is what the caller knows, for a task the queue does not hold.
-    // `windowId` names the agent to begin with, when the task has several.
-    open(number, { title = "", windowId = null } = {}) {
+    // `windowId` names the agent to begin with, when the task has several, and
+    // `terminal` starts on that agent's terminal instead of the conversation.
+    open(number, { title = "", windowId = null, terminal = false } = {}) {
       wanted = windowId;
+      onTerminal = terminal;
       place.update(state => ({ ...state, number, title: title || (number === state.number ? state.title : "") }));
     },
     // `host` is where the screen stands, or null once another one takes its

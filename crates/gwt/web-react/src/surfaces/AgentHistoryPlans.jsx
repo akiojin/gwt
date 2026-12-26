@@ -274,7 +274,7 @@ function PastContributors({ contributors, complete, projectName, repository, dat
         ))}
       </div>
       <HistoryScope projectName={projectName} repository={repository} />
-      <p className="roster-description">Previous contributors recorded in sessions and Board. Times are in your local time.</p>
+      <p className="roster-description">Previous contributors recorded in sessions and messages. Times are in your local time.</p>
       <table>
         <thead><tr>{PAST_COLUMNS.map(label => <th key={label}>{label}</th>)}</tr></thead>
         <tbody>
@@ -364,7 +364,7 @@ function MemberRowContent({ name, avatar, purpose, state, onWork, ...assignments
         </div>
       </div>
       <Work className={onWork ? "roster-state roster-current" : "roster-state"} hidden={!state}
-        title={onWork ? "Open current work in Monitor" : undefined} {...workProps}>{state}</Work>
+        title={onWork ? "Open its task" : undefined} {...workProps}>{state}</Work>
     </>
   );
 }
@@ -372,7 +372,7 @@ function MemberRowContent({ name, avatar, purpose, state, onWork, ...assignments
 function ProjectAssignments({ summaries, currentSession, onOpen }) {
   return summaries.map(summary => {
     const project = summary.project_name || "Unknown project";
-    const title = currentSession === summary.session_id ? "Open current work in Monitor" : "Select this member";
+    const title = currentSession === summary.session_id ? "Open its task" : "Select this member";
     return (
       <button key={JSON.stringify([summary.project_key, summary.session_id])} type="button"
         className="roster-assignment" data-assignment-project={summary.project_key}
@@ -393,7 +393,7 @@ export function AgentHistoryPlans({ store, onAssign, onOpenIssue, rowContents = 
       {assignment && createPortal(<MemberStats {...assignment} />, assignment.statsHost)}
       {assignment?.current && createPortal(<CurrentWork {...assignment} />, assignment.currentHost, assignment.detailKey)}
       {assignment?.current && createPortal(
-        <button type="button" className="roster-open" onClick={assignment.onOpen}>Open terminal in Monitor</button>,
+        <button type="button" className="roster-open" onClick={assignment.onOpen}>Open its session</button>,
         assignment.actionsHost, `terminal:${assignment.detailKey}`)}
       {assignment?.activityUnavailable && createPortal(
         <p className="roster-description">Activity unavailable</p>, assignment.activityHost)}

@@ -147,7 +147,7 @@ test.describe("Operator chrome smoke", () => {
       await expect(page.locator(`.project-screens [data-surface="${surface}"]`)).toBeVisible();
     }
     await page.locator("[data-project-more]").click();
-    for (const surface of ["works", "logs", "index", "profile"]) {
+    for (const surface of ["logs", "index", "profile"]) {
       await expect(page.locator(`#project-more [data-surface="${surface}"]`)).toBeVisible();
     }
   });
@@ -180,7 +180,7 @@ test.describe("Operator chrome reduced-motion", () => {
 
   test("the frame renders identically under prefers-reduced-motion", async ({ page }) => {
     await expect(page.locator(".workspace-tools")).toBeVisible();
-    await expect(page.locator('[data-surface="issues"]')).toBeVisible();
+    await expect(page.locator('.project-screens [data-surface="issues"]')).toBeVisible();
     await expect(page.locator("[data-project-more]")).toBeVisible();
   });
 });

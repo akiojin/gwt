@@ -89,7 +89,7 @@ test("AC-021: Home opens on All and offers three places without a summary panel"
   await home.load([projectView(ALPHA, "Alpha"), projectView(BETA, "Beta")], overall([fromPm("1", 5, "Both are on track.")]));
   assert.deepEqual([...home.document.querySelectorAll(".gwt-places__nav button")].map(node => node.textContent), ["All", "Channels", "Sessions"]);
   assert.equal(home.$('[data-home-open="all"]').getAttribute("aria-current"), "page");
-  assert.equal(home.$(".gwt-home__name").textContent, "Tsumugi");
+  assert.equal(home.$(".gwt-home__name").textContent, "Project Manager");
   assert.match(home.$(".gwt-home__sub").textContent, /Overall Project Manager/);
   assert.equal(home.$(".gwt-home__composer select"), null);
 });
@@ -195,11 +195,11 @@ test("AC-021: Sessions lists the work of every project and adds no request", asy
   await home.load([projectView(ALPHA, "Alpha"), projectView(BETA, "Beta")], overall([]));
   await click(home.$('[data-home-open="sessions"]'));
   home.socket.deliver({ kind: "home_sessions", request_id: home.sent("load_home_sessions")[0].request_id, unreadable: [], sessions: [
-    { project_key: ALPHA, project_name: "Alpha", issue_number: 12, title: "Fix the map", theme: "Rainy days", agent: { name: "Aoi" }, state: "waiting", window_id: "w::1", updated_at: at(1) },
-    { project_key: BETA, project_name: "Beta", issue_number: 31, title: "Resize photos", theme: null, agent: { name: "Ren" }, state: "stopped", window_id: null, updated_at: at(9) }] });
+    { project_key: ALPHA, project_name: "Alpha", issue_number: 12, title: "Fix the map", theme: "Rainy days", tool: "Codex", state: "waiting", window_id: "w::1", updated_at: at(1) },
+    { project_key: BETA, project_name: "Beta", issue_number: 31, title: "Resize photos", theme: null, tool: "Claude Code", state: "stopped", window_id: null, updated_at: at(9) }] });
   await settle();
   const rows = [...home.document.querySelectorAll("[data-home-session]")];
-  assert.match(rows[0].textContent, /#12 Fix the map.*Alpha · Rainy days.*Aoi.*Waiting.*Needs you/);
+  assert.match(rows[0].textContent, /#12 Fix the map.*Alpha · Rainy days.*Codex.*Waiting.*Needs you/);
   assert.equal(rows[0].getAttribute("href"), `/p/${ALPHA}?issue=12&window=w%3A%3A1`);
   assert.equal(rows[1].getAttribute("href"), `/p/${BETA}?issue=31`);
   const before = home.socket.sent.length;

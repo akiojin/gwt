@@ -1,54 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleModel, createLandedMetricModel } from "../agent-activity-model.js";
-
-test("Landed metrics reject foreign, late and disconnected responses and expire conservatively", () => {
-  let mono = 1000, wall = 10000, project = "project", timer;
-  const sent = [], ids = ["one", "two", "three"];
-  const metric = createLandedMetricModel({
-    projectKey: () => project, now: () => mono, wallNow: () => wall,
-    requestId: () => ids.shift(), send: message => { sent.push(message); return "sent"; },
-    setTimer: (callback, delay) => { timer = { callback, delay }; return timer; },
-    clearTimer: () => {},
-  });
-  assert.equal(metric.request(), true);
-  assert.equal(metric.apply({ project_key: "other", request_id: "one", count: 3, valid_for_ms: 1000 }), false);
-  assert.equal(metric.apply({ project_key: "project", request_id: "old", count: 3, valid_for_ms: 1000 }), false);
-  mono += 200; wall += 200;
-  assert.equal(metric.apply({ project_key: "project", request_id: "one", count: 0, valid_for_ms: 1000 }), true);
-  assert.equal(metric.model.read().count, 0);
-  assert.equal(timer.delay, 800, "subtract the full request/response duration");
-  mono += 800; wall += 800; timer.callback();
-  assert.equal(metric.model.read().count, null);
-  assert.equal(metric.request(), true);
-  metric.clear();
-  assert.equal(metric.apply({ project_key: "project", request_id: "two", count: 2, valid_for_ms: 1000 }), false);
-  assert.equal(metric.request(), true);
-  project = "another";
-  assert.equal(metric.apply({ project_key: "project", request_id: "three", count: 2, valid_for_ms: 1000 }), false);
-  assert.equal(metric.model.read().count, null);
-});
-
-test("Landed expiry preserves a newer request and send failures remain unknown", () => {
-  let mono = 0, wall = 10000, timer, calls = 0;
-  const metric = createLandedMetricModel({
-    projectKey: () => "project", now: () => mono, wallNow: () => wall,
-    requestId: () => String(++calls), send: () => "sent",
-    setTimer: callback => { timer = callback; return callback; }, clearTimer: () => {},
-  });
-  metric.request();
-  assert.equal(metric.apply({ project_key: "project", request_id: "1", count: 1, valid_for_ms: 1000 }), true);
-  mono = 900; wall += 900;
-  metric.request();
-  mono = 1000; wall += 100; timer();
-  assert.equal(metric.model.read().count, null);
-  assert.equal(metric.apply({ project_key: "project", request_id: "2", count: 2, valid_for_ms: 1000 }), true);
-  assert.equal(metric.model.read().count, 2);
-  const unavailable = createLandedMetricModel({ projectKey: () => "project", requestId: () => "x",
-    now: () => 0, wallNow: () => 0, send: () => { throw new Error("closed"); } });
-  assert.equal(unavailable.request(), false);
-  assert.equal(unavailable.model.read().count, null);
-});
+import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleModel } from "../agent-activity-model.js";
 
 test("plans accept only canonical project revisions and keep the current plan until readback", () => {
   const { model, applyAgentScheduleSnapshot, applyAgentScheduleError,
@@ -134,8 +86,6 @@ test("Works telemetry sums measured project conversations once, preserves missin
       { agents: [{ session_id: "s1" }], execution_diagnosis: { verification_state: "passed" } },
     ] }] };
   const result = selectWorksTelemetry(params);
-  assert.equal(result.today.input_tokens, 20);
-  assert.equal(result.today.cache_tokens, 10);
   assert.equal(result.by_window.w1.cache_tokens, 10);
   const claude = { ...usage, provider: "claude_code", cache_creation_tokens: 3,
     model: "claude-sonnet-4-5",
@@ -144,62 +94,17 @@ test("Works telemetry sums measured project conversations once, preserves missin
   assert.equal(claudeResult.by_window.w1.cache_tokens, 13);
   assert.equal(claudeResult.by_window.w1.model, "claude-sonnet-4-5", "missing Session model cannot erase measured provider model");
   assert.equal(claudeResult.by_window.w1.branch, "pm/resident");
-  assert.equal(claudeResult.today.cache_tokens, 13);
   const incompleteClaude = selectWorksTelemetry({ ...params, sessions: [{ ...usage, provider: "claude_code" }] });
   assert.equal(incompleteClaude.by_window.w1.cache_tokens, null);
-  assert.equal(incompleteClaude.today.cache_tokens, null);
-  assert.equal(result.today.output_tokens, 0);
-  assert.equal(Object.hasOwn(result.today, "cost_usd"), false);
-  assert.equal(Object.hasOwn(result.today, "landed_pr_count"), false);
-  assert.ok(result.availability, "Works must explain the availability of Today and Fleet");
-  assert.equal(result.availability.today.state, "measured");
-  assert.equal(result.availability.fleet.state, "measured");
+  assert.deepEqual(result.today_tokens, { input: 20, output: 0, cached: 10 });
+  assert.equal(selectWorksTelemetry({ ...params, sessions: [usage, { ...usage, provider_session_id: "history", telemetry: null }] }).today_tokens.input, null, "a part of the day is not its total");
   assert.equal(result.by_window.w1.verification, "Passed");
   assert.equal(result.by_window.w1.context_remaining_percent, null, "estimated context is never presented as reported");
-  assert.equal(result.fleet_tokens_per_minute.at(-1), 0);
-  assert.equal(selectWorksTelemetry({ ...params, sessions: [{ ...usage, telemetry: null }] }).today.input_tokens, null);
-  assert.equal(selectWorksTelemetry({ ...params, sessions: [usage, usage] }).today.input_tokens, 20);
   assert.equal(selectWorksTelemetry({ ...params, sessions: [{ ...usage, state: { kind: "no_data" }, telemetry: null }] }).by_window.w1.input_tokens, null);
   const noData = { ...usage, state: { kind: "no_data" }, telemetry: null };
   assert.equal(claudeResult.by_window.w1.substituted_for, null);
   assert.equal(selectWorksTelemetry({ ...params, sessions: [{ ...noData, substituted_for: "astra" }] }).by_window.w1.substituted_for, "astra",
     "a downgrade is known before the first measured turn");
-  const absent = selectWorksTelemetry({ ...params, sessions: [noData] });
-  assert.equal(absent.availability.today.state, "no_data");
-  assert.equal(absent.availability.fleet.state, "no_data");
-  const partial = selectWorksTelemetry({ ...params, sessions: [usage, { ...noData, provider_session_id: "history" }] });
-  assert.equal(partial.today.input_tokens, null, "a partial subtotal must not become a Today total");
-  assert.equal(partial.availability.today.state, "partial");
-  const failed = selectWorksTelemetry({ ...params, sessions: [{ ...noData, state: { kind: "unavailable", reason: "Transcript cannot be read" } }] });
-  assert.equal(failed.availability.today.state, "unavailable");
-  assert.match(failed.availability.today.detail, /Transcript cannot be read/);
-  assert.equal(failed.availability.fleet.state, "unavailable");
-  const incomplete = selectWorksTelemetry({ ...params, sessions: [{ ...usage, telemetry: { ...usage.telemetry,
-    quality: "partial", today_input_tokens: null, today_output_tokens: null,
-    minute_buckets: usage.telemetry.minute_buckets.map(bucket => ({ ...bucket, tokens: null })) } }] });
-  assert.equal(incomplete.availability.today.state, "partial");
-  assert.equal(incomplete.availability.fleet.state, "partial");
-  assert.ok(incomplete.fleet_tokens_per_minute.every(value => value === null));
-});
-
-test("Fleet averages five completed minutes with timestamp-aligned coverage", async () => {
-  const { selectWorksTelemetry } = await import("../agent-activity-model.js");
-  const session = (name, offset, spike) => ({
-    session_id: name, provider: "codex", project_path: "/repo", active: true, state: { kind: "ok" },
-    telemetry: { minute_buckets: Array.from({ length: 30 }, (_, index) =>
-      usageMinute(index + offset, index === 29 ? 1000 : index + offset === 28 ? spike : 10)) },
-  });
-  const first = session("one", 0, 50), second = session("two", 0, 100);
-  const agents = [first, second].map(row => ({ window_id: row.session_id, session_id: row.session_id }));
-  const fleet = (...sessions) => selectWorksTelemetry({ sessions, projectRoot: "/repo", agents }).fleet_tokens_per_minute;
-  assert.equal(fleet(first, second).length, 25);
-  assert.deepEqual(fleet(first, second).slice(-2), [20, 46]);
-  assert.deepEqual(fleet(first, session("two", 1, 100)).slice(-3), [20, 46, null],
-    "the previous shared minute stays measured across unequal observation boundaries");
-  const missing = session("two", 0, 100);
-  missing.telemetry.minute_buckets[27].tokens = null;
-  assert.deepEqual(fleet(first, missing).slice(-3), [20, null, null]);
-  assert.ok(fleet(first).every(value => value === null));
 });
 
 const agent = (id, issue_number = null, is_pm = false) => ({

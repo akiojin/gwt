@@ -54,7 +54,7 @@ function UpdateCheck({ store }) {
 function Language({ id, store, onChoose }) {
   const { language } = useStoreSelector(store, selectState);
   return <SettingsRow title="Output Language" labelFor={id}
-    help="Used for narrative outputs (Work summaries and Board post bodies). Settings UI text and gwtd subcommands stay English.">
+    help="Used for narrative outputs (work summaries and messages between agents). Settings UI text and gwtd subcommands stay English.">
     <SettingsSelect id={id} value={language || "auto"} choices={LANGUAGES} onChoose={onChoose} />
   </SettingsRow>;
 }

@@ -21,7 +21,7 @@ const GROUPS = [
     ["work", "Work", SettingsWork],
     // Nothing of an environment variable is read before the tab opens.
     ["environment", "Environment variables", ({ active, mounts }) => <MountPoint className="react-island" mount={mounts.environmentSets} active={active} keep />],
-    ["board", "Notifications & Board", SettingsBoard],
+    ["board", "Notifications & messages", SettingsBoard],
     ["metrics", "Measurement", SettingsMeasurement],
     ["system", "System", SettingsSystem],
   ] },

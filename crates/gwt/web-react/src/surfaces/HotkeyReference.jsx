@@ -3,7 +3,7 @@ import { useFocusTrap } from "../hosts/useFocusTrap.js";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 
 const GROUPS = [
-  ["Navigation", [["Board surface", "⌘ B"], ["Issue surface", "⌘ G"], ["Logs surface", "⌘ L"]]],
+  ["Navigation", [["Issue surface", "⌘ G"], ["Logs surface", "⌘ L"]]],
   ["Help", [["This card", "⌘ ?"], ["Close overlay", "Esc"]]],
 ];
 const selectOpen = state => state.open;

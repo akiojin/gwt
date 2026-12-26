@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { APP_URL, APP_PROJECT_KEY, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { liveGwtProjectUrl } from "./_helpers/live-gwt";
-import { openWorks } from "./_helpers/works-entry";
+import { openAgent } from "./_helpers/agent-entry";
 
 const liveBase = process.env.GWT_PLAYWRIGHT_BASE_URL;
 const appUrl = liveBase
@@ -93,9 +93,7 @@ test("disconnected terminal typing is discarded with a persistent retype notice"
     };
   });
   await page.goto(appUrl);
-  await openWorks(page);
-  await page.locator('.work-row[data-window-id="agent-1"] .work-open').click();
-  const tile = page.locator(".works-surface .works-terminal[data-window-id='agent-1']");
+  const tile = await openAgent(page, "agent-1");
   await expect(tile).toBeVisible();
   const terminal = tile.locator(".xterm-helper-textarea");
   await expect(terminal).toBeAttached();
@@ -120,11 +118,9 @@ test("disconnected terminal typing is discarded with a persistent retype notice"
   await expect(page.locator(".connection-overlay")).toHaveCount(0);
   expect(await received()).toBe("before");
 
-  // Now deliver close for exactly the captured sockets, revoking Works input.
+  // Now deliver close for exactly the captured sockets, revoking its input.
   await page.evaluate(() => window.__disconnectFixture.notifyDisconnect());
-  const terminalStatus = page.locator(".works-surface .works-full-meta");
   await page.clock.runFor(1600);
-  await expect(terminalStatus).toContainText("Input unavailable");
   const overlay = page.locator(".react-island .connection-overlay");
   await expect(overlay).toBeVisible();
   await expect(overlay).toHaveRole("alert");
@@ -136,9 +132,8 @@ test("disconnected terminal typing is discarded with a persistent retype notice"
   await expect(notice).toContainText("Connection restored");
   await expect(notice).toContainText("Input typed while disconnected was discarded and was not resent. Retype it when ready.");
   expect(await received()).toBe("before");
-  // The fresh same-session census restores input in the retained Works terminal.
+  // The fresh same-session census restores input in the retained terminal.
   await expect(tile).toBeVisible();
-  await expect(terminalStatus).toContainText("Interactive");
   await terminal.focus();
   await page.keyboard.type("after");
   await expect.poll(received).toBe("beforeafter");

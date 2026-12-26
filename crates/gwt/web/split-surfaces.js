@@ -1,21 +1,21 @@
 import { surfaceForWindow } from "./surface-rail.js";
 
-const SURFACES = { chat: "PM", needs: "Needs you", themes: "Themes", task: "Task", issues: "Issues", works: "Monitor", agents: "Agent history", board: "Board", specs: "Specs", settings: "Settings", environments: "Environments", branches: "Branches", updates: "gwt updates", notifications: "Notifications" };
-const PRESETS = { issues: "issue", board: "board", settings: "settings" };
+const SURFACES = { chat: "PM", needs: "Needs you", themes: "Themes", task: "Task", issues: "Issues", agent: "Agent", agents: "Agent history", specs: "Specs", settings: "Settings", environments: "Environments", branches: "Branches", updates: "gwt updates", notifications: "Notifications" };
+const PRESETS = { issues: "issue", settings: "settings" };
 // Surfaces the app hosts itself instead of a backend window.
-const HOSTED = ["chat", "needs", "task", "agents", "works", "environments", "themes", "specs", "branches", "updates", "notifications"];
+const HOSTED = ["chat", "needs", "task", "agents", "environments", "themes", "specs", "branches", "updates", "notifications"];
 
 // A client-local layout: one pane shows one surface (#7007 dropped the second
 // pane). It moves live views, never clones terminals or persists geometry;
 // inactive live views stay connected in an inert cache so view lifecycle
 // checks keep their state alive.
 export function createSplitSurfaces({
-  document, windowCatalogModel, getWindows, getElement, openSurface, onChange, onLayout,
-  onAgentsHost = () => {}, onWorksHost = () => {}, onEnvironmentsHost = () => {}, onThemesHost = () => {}, onSpecsHost = () => {}, onUpdatesHost = () => {},
-  onBranchesHost = () => {}, onNotificationsHost = () => {}, onChatHost = () => {}, onTaskHost = () => {},
+  document, windowCatalogModel, getWindows, getElement, openSurface, onChange, onLayout, sendKey = () => {},
+  onAgentsHost = () => {}, onEnvironmentsHost = () => {}, onThemesHost = () => {}, onSpecsHost = () => {}, onUpdatesHost = () => {},
+  onBranchesHost = () => {}, onNotificationsHost = () => {}, onChatHost = () => {}, onTaskHost = () => {}, onKeysHost = () => {},
 }) {
   const host = document.getElementById("split-surfaces");
-  const hosts = { chat: host => onChatHost("chat", host), needs: host => onChatHost("needs", host), task: onTaskHost, agents: onAgentsHost, works: onWorksHost, environments: onEnvironmentsHost, themes: onThemesHost, specs: onSpecsHost, branches: onBranchesHost, updates: onUpdatesHost, notifications: onNotificationsHost };
+  const hosts = { chat: host => onChatHost("chat", host), needs: host => onChatHost("needs", host), task: onTaskHost, agents: onAgentsHost, environments: onEnvironmentsHost, themes: onThemesHost, specs: onSpecsHost, branches: onBranchesHost, updates: onUpdatesHost, notifications: onNotificationsHost };
   let active = null;
   let activeWindowId = null;
   let renderedCatalog = null;
@@ -31,12 +31,15 @@ export function createSplitSurfaces({
   pane.setAttribute("aria-label", "Main pane");
   pane.innerHTML = `
     <div class="split-pane__body"></div>
+    <div class="split-pane__keys" role="group" aria-label="Keys"></div>
     <p class="split-pane__empty" hidden></p>`;
   const body = pane.querySelector(".split-pane__body");
   const empty = pane.querySelector(".split-pane__empty");
   const changed = () => { if (active) onChange(active); };
   pane.addEventListener("pointerdown", changed);
   pane.addEventListener("focusin", changed);
+  // Shown under a window's terminal while it is typed into by touch.
+  onKeysHost(pane.querySelector(".split-pane__keys"), data => { if (mounted) sendKey(mounted.id, data); });
   host.append(parking, pane);
   host.hidden = false;
   host.parentElement.classList.add("has-surface-layout");

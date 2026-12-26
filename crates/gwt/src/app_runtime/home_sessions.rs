@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use gwt::{protocol::HomePmView, HomeIssueView, HomeSessionView, MonitorInboxState};
+use gwt::{HomeIssueView, HomeSessionView, MonitorInboxState};
 
 use super::*;
 
@@ -54,6 +54,15 @@ fn lock(known: &KnownThemes) -> std::sync::MutexGuard<'_, HashMap<PathBuf, Proje
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// How the tool is written on the screens: "Codex" for `codex`.
+fn tool_name(agent_id: &str) -> String {
+    gwt_agent::builtin_agent_descriptors()
+        .iter()
+        .find(|tool| tool.command == agent_id)
+        .map_or(agent_id, |tool| tool.display_name)
+        .to_string()
+}
+
 fn stopped(state: MonitorInboxState) -> bool {
     matches!(
         state,
@@ -71,17 +80,12 @@ impl AppRuntime {
         client_id: ClientId,
         request_id: u64,
     ) -> Vec<OutboundEvent> {
-        let (mut sessions, stopped, next, roots) = self.home_work();
+        let (sessions, stopped, next, roots) = self.home_work();
         let known = Arc::clone(&self.known_themes);
         let client_factory = Arc::clone(&self.issue_client_factory);
         let proxy = self.proxy.clone();
         let reply_client = client_id.clone();
         let spawn = self.blocking_tasks.try_spawn(move || {
-            if let Ok(roster) = gwt::agent_registry::SessionMemberSnapshot::load() {
-                for session in &mut sessions {
-                    session.agent.avatar = roster.avatar_of(&session.agent.name);
-                }
-            }
             proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
                 &reply_client,
                 BackendEvent::HomeSessions {
@@ -160,14 +164,11 @@ impl AppRuntime {
                             .clone()
                             .unwrap_or_else(|| window.title.clone()),
                         theme: theme(number),
-                        agent: HomePmView {
-                            name: window
-                                .agent_name
-                                .clone()
-                                .or_else(|| window.agent_id.clone())
-                                .unwrap_or_default(),
-                            avatar: Default::default(),
-                        },
+                        tool: window
+                            .agent_id
+                            .as_deref()
+                            .map(tool_name)
+                            .unwrap_or_default(),
                         state: self.window_status(&id).unwrap_or(window.status),
                         window_id: Some(id),
                         updated_at: (started > 0)

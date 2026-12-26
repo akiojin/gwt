@@ -64,7 +64,7 @@ The last option removes the cycle without new projection or worker machinery.
   protected input, ordinary revision, cursor responses and the new regression.
 - Node regressions: 174 passed across `terminal-viewport-reflow`,
   `terminal-output-buffer`, `socket-project-scope`, `terminal-wheel-scroll`,
-  `issue-preview-pane` and `works-surface`.
+  `issue-preview-pane` and the former Works surface.
 - `cargo test -p gwt --bin gwt app_runtime::tests::runtime_contract_tests:: -- --test-threads=1`:
   29 passed. The FIFO regressions cover exact ACK sequencing, preservation across
   healthy inventory, unrelated/mobile ACKs, failed tails, worker admission

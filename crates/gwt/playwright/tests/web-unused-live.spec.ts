@@ -63,7 +63,7 @@ test.describe("Issue #5601 web cleanup (isolated live checkout)", () => {
 
       const rail = page.locator(".project-screens");
       const entry = (surface: string) => rail.locator(`[data-surface="${surface}"]`);
-      await expect(rail.locator("[data-surface]")).toHaveText(["PM", /^Needs you/, "Tasks", "Themes", "Monitor", "Agent history", "Board", "Specs", "Search", "Branches", "Logs", "Env vars", "Settings"]);
+      await expect(rail.locator("[data-surface]")).toHaveText(["PM", /^Needs you/, "Tasks", "Agent history", "Specs", "Search", "Branches", "Logs", "Env vars", "Settings"]);
       await chooseInNavigation(page, '.project-screens [data-surface="settings"]');
       const settings = page.locator('.workspace-window[data-preset="settings"]');
       await expect(settings).toBeVisible({ timeout: 30_000 });

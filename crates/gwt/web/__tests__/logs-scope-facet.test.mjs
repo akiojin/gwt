@@ -13,8 +13,8 @@ import { dirname, resolve } from "node:path";
 import { parseHTML } from "linkedom";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const boardLogsSurfaceSource = readFileSync(
-  resolve(here, "../board-logs-surface.js"),
+const logsSurfaceSource = readFileSync(
+  resolve(here, "../logs-surface.js"),
   "utf8",
 );
 const appCssSource = readFileSync(
@@ -22,11 +22,8 @@ const appCssSource = readFileSync(
   "utf8",
 );
 
-async function importBoardLogsSurface() {
-  const source = boardLogsSurfaceSource.replace(
-    'from "/board-surface.js"',
-    `from "${pathToFileURL(resolve(here, "../board-surface.js")).href}"`,
-  ).replace('from "/ui-state-store.js"',
+async function importLogsSurface() {
+  const source = logsSurfaceSource.replace('from "/ui-state-store.js"',
     `from "${pathToFileURL(resolve(here, "../ui-state-store.js")).href}"`).replace('from "/react/islands.js"',
     `from "${pathToFileURL(resolve(here, "../react/islands.js")).href}"`);
   return import(
@@ -41,7 +38,7 @@ function createNode(document, tag, className, text) {
   return node;
 }
 
-function createFixture(createBoardLogsSurface, options = {}) {
+function createFixture(createLogsSurface, options = {}) {
   const { document, window } = parseHTML(`
     <html>
       <body>
@@ -70,24 +67,15 @@ function createFixture(createBoardLogsSurface, options = {}) {
   const sent = [];
   let activeProjectScope = "project-alpha";
   let windowProjectScope = "project-alpha";
-  const surface = createBoardLogsSurface({
+  const surface = createLogsSurface({
     send(message) {
       sent.push(message);
     },
-    createNode: (tag, className, text) =>
-      createNode(document, tag, className, text),
-    createKnowledgeMarkdownBody() {
-      return document.createElement("div");
-    },
     windowMap: new Map([["logs-1", windowElement]]),
     focusWindowLocally() {},
-    pushAlertToast() {},
     sendWindowFocus() {},
     focusOrSpawnPreset() {},
-    activeWorkspace: () => ({ windows: [] }),
-    activeProjectTab: () => ({ project_scope: activeProjectScope }),
     projectWindowContextById: () => ({ tab: { project_scope: windowProjectScope } }),
-    getActiveWorkProjection: () => null,
     ...options,
   });
   return {
@@ -109,8 +97,8 @@ function chooseScope(body, window, scope) {
 }
 
 test("Logs process selector reflects the model and changes the visible entries", async () => {
-  const { createBoardLogsSurface } = await importBoardLogsSurface();
-  const { surface, body, window } = createFixture(createBoardLogsSurface);
+  const { createLogsSurface } = await importLogsSurface();
+  const { surface, body, window } = createFixture(createLogsSurface);
   const state = surface.ensureLogState("logs-1");
   state.processKind = "git";
   state.entries = ["git", "gh"].map(kind => ({
@@ -130,8 +118,8 @@ test("Logs process selector reflects the model and changes the visible entries",
 });
 
 test("Logs scope selector exposes Project and Global and sends its state in load requests", async () => {
-  const { createBoardLogsSurface } = await importBoardLogsSurface();
-  const { body, sent, surface, window } = createFixture(createBoardLogsSurface);
+  const { createLogsSurface } = await importLogsSurface();
+  const { body, sent, surface, window } = createFixture(createLogsSurface);
 
   surface.mountLogsWindow({ id: "logs-1", preset: "logs" }, body);
 
@@ -151,7 +139,7 @@ test("Logs scope selector exposes Project and Global and sends its state in load
   assert.equal(sent[0]?.id, "logs-1");
   assert.equal(sent[0]?.scope, "project");
 
-  surface.applyBoardLogsReceiveEvent({
+  surface.applyLogsReceiveEvent({
     kind: "log_entries",
     id: "logs-1",
     entries: [],
@@ -165,8 +153,8 @@ test("Logs scope selector exposes Project and Global and sends its state in load
 });
 
 test("Project and Global modes accept mutually exclusive live log scopes", async () => {
-  const { createBoardLogsSurface } = await importBoardLogsSurface();
-  const { surface } = createFixture(createBoardLogsSurface);
+  const { createLogsSurface } = await importLogsSurface();
+  const { surface } = createFixture(createLogsSurface);
   const projectState = surface.ensureLogState("logs-project");
   const globalState = surface.ensureLogState("logs-global");
   projectState.scope = "project";
@@ -193,7 +181,7 @@ test("Project and Global modes accept mutually exclusive live log scopes", async
   };
 
   for (const entry of [projectEntry, otherProjectEntry, globalEntry]) {
-    surface.applyBoardLogsReceiveEvent({ kind: "log_entry_appended", entry });
+    surface.applyLogsReceiveEvent({ kind: "log_entry_appended", entry });
   }
 
   assert.deepEqual(
@@ -209,14 +197,14 @@ test("Project and Global modes accept mutually exclusive live log scopes", async
   projectEntry.fields.nested.value = "mutated";
   assert.equal(projectState.entries[0].fields.nested.value, "original",
     "live receipts must detach nested payload data");
-  surface.applyBoardLogsReceiveEvent({ kind: "log_entry_appended", entry: globalEntry });
+  surface.applyLogsReceiveEvent({ kind: "log_entry_appended", entry: globalEntry });
   assert.equal(globalState.entries.length, 2, "equal-valued live receipts still append");
 
   surface.requestLogs("logs-project");
   const pendingScope = projectState.pendingScope;
   projectState.error = "retained error";
   projectState.selectedEntryId = projectEntry.id;
-  surface.applyBoardLogsReceiveEvent({ kind: "log_entry_appended", entry: projectEntry });
+  surface.applyLogsReceiveEvent({ kind: "log_entry_appended", entry: projectEntry });
   assert.equal(projectState.loading, true, "live receipts do not settle snapshot requests");
   assert.equal(projectState.pendingScope, pendingScope);
   assert.equal(projectState.error, "retained error");
@@ -224,9 +212,9 @@ test("Project and Global modes accept mutually exclusive live log scopes", async
 });
 
 test("a Project reload refreshes the window scope after project migration", async () => {
-  const { createBoardLogsSurface } = await importBoardLogsSurface();
+  const { createLogsSurface } = await importLogsSurface();
   const { body, sent, surface, setWindowProjectScope } = createFixture(
-    createBoardLogsSurface,
+    createLogsSurface,
   );
   surface.mountLogsWindow({ id: "logs-1", preset: "logs" }, body);
   const state = surface.ensureLogState("logs-1");
@@ -241,13 +229,13 @@ test("a Project reload refreshes the window scope after project migration", asyn
 
 for (const responseKind of ["log_entries", "log_error"]) {
   test(`scope changes during an in-flight request discard stale ${responseKind} and reload`, async () => {
-    const { createBoardLogsSurface } = await importBoardLogsSurface();
-    const { body, sent, surface, window } = createFixture(createBoardLogsSurface);
+    const { createLogsSurface } = await importLogsSurface();
+    const { body, sent, surface, window } = createFixture(createLogsSurface);
     surface.mountLogsWindow({ id: "logs-1", preset: "logs" }, body);
     chooseScope(body, window, "global");
     assert.equal(sent.length, 1, "keep one request in flight");
 
-    surface.applyBoardLogsReceiveEvent({
+    surface.applyLogsReceiveEvent({
       kind: responseKind, id: "logs-1", message: "stale project error",
       entries: [{ id: 1, project_scope: "project-alpha", severity: "info", message: "stale project snapshot" }],
     });
@@ -258,7 +246,7 @@ for (const responseKind of ["log_entries", "log_error"]) {
     assert.equal(state.error, "");
     assert.equal(state.loading, true);
 
-    surface.applyBoardLogsReceiveEvent({ kind: "log_entries", id: "logs-1", entries: [] });
+    surface.applyLogsReceiveEvent({ kind: "log_entries", id: "logs-1", entries: [] });
     assert.equal(state.loading, false);
     if (responseKind === "log_error") {
       const message = '<img src=x onerror="window.unexpected = true">';
@@ -269,7 +257,7 @@ for (const responseKind of ["log_entries", "log_error"]) {
       const entries = state.entries;
       for (let receipt = 0; receipt < 2; receipt++) {
         surface.requestLogs("logs-1");
-        surface.applyBoardLogsReceiveEvent({ kind: "log_error", id: "logs-1", message });
+        surface.applyLogsReceiveEvent({ kind: "log_error", id: "logs-1", message });
         assert.equal(state.loading, false);
         assert.equal(state.error, message, "same-valued errors still settle each request");
         assert.equal(body.querySelector(".logs-status").textContent, message);
@@ -280,7 +268,7 @@ for (const responseKind of ["log_entries", "log_error"]) {
         assert.equal(body.querySelector(".logs-search-input"), search);
         assert.equal(search.value, "retained query");
       }
-      surface.applyBoardLogsReceiveEvent({ kind: "log_entries", id: "logs-1", entries });
+      surface.applyLogsReceiveEvent({ kind: "log_entries", id: "logs-1", entries });
       assert.equal(state.error, "");
       assert.equal(body.querySelector(".logs-status").textContent, "1 visible / 1 total");
     }
@@ -288,22 +276,22 @@ for (const responseKind of ["log_entries", "log_error"]) {
 }
 
 test("pending Project reload uses its owning window scope after another tab becomes active", async () => {
-  const { createBoardLogsSurface } = await importBoardLogsSurface();
-  const { body, sent, surface, window, setActiveProjectScope } = createFixture(createBoardLogsSurface);
+  const { createLogsSurface } = await importLogsSurface();
+  const { body, sent, surface, window, setActiveProjectScope } = createFixture(createLogsSurface);
   surface.mountLogsWindow({ id: "logs-1", preset: "logs" }, body);
-  surface.applyBoardLogsReceiveEvent({ kind: "log_entries", id: "logs-1", entries: [] });
+  surface.applyLogsReceiveEvent({ kind: "log_entries", id: "logs-1", entries: [] });
   for (const scope of ["global", "project"]) {
     chooseScope(body, window, scope);
   }
   setActiveProjectScope("project-beta");
-  surface.applyBoardLogsReceiveEvent({ kind: "log_entries", id: "logs-1", entries: [] });
+  surface.applyLogsReceiveEvent({ kind: "log_entries", id: "logs-1", entries: [] });
   assert.equal(sent.at(-1).scope, "project");
   assert.equal(surface.ensureLogState("logs-1").projectScope, "project-alpha");
 });
 
 test("scope composes with severity, query, and process filters", async () => {
-  const { createBoardLogsSurface } = await importBoardLogsSurface();
-  const { body, surface } = createFixture(createBoardLogsSurface);
+  const { createLogsSurface } = await importLogsSurface();
+  const { body, surface } = createFixture(createLogsSurface);
   surface.mountLogsWindow({ id: "logs-1", preset: "logs" }, body);
   const state = surface.ensureLogState("logs-1");
   state.scope = "project";
@@ -320,7 +308,7 @@ test("scope composes with severity, query, and process filters", async () => {
     fields: { kind: "git" },
     ...overrides,
   });
-  surface.applyBoardLogsReceiveEvent({
+  surface.applyLogsReceiveEvent({
     kind: "log_entries",
     id: "logs-1",
     entries: [
@@ -348,13 +336,13 @@ test("Logs chrome is backed by Operator tokens", () => {
 });
 
 test("Logs snapshots and live appends retain the latest 1000 entries without extending the payload", async () => {
-  const { createBoardLogsSurface } = await importBoardLogsSurface();
-  const { surface } = createFixture(createBoardLogsSurface);
+  const { createLogsSurface } = await importLogsSurface();
+  const { surface } = createFixture(createLogsSurface);
   const entries = Array.from({ length: 1002 }, (_, id) => ({
     id, project_scope: "project-alpha", severity: "info", message: `log-${id}`,
   }));
   entries.at(-1).fields = { context: { label: "original" } };
-  surface.applyBoardLogsReceiveEvent({ kind: "log_entries", id: "logs-1", entries });
+  surface.applyLogsReceiveEvent({ kind: "log_entries", id: "logs-1", entries });
   const state = surface.ensureLogState("logs-1");
   assert.equal(state.entries.length, 1000);
   assert.deepEqual(state.entries.map(entry => entry.id), entries.slice(2).map(entry => entry.id));
@@ -363,7 +351,7 @@ test("Logs snapshots and live appends retain the latest 1000 entries without ext
   assert.equal(state.entries.at(-1).message, "log-1001");
   assert.equal(state.entries.at(-1).fields.context.label, "original");
 
-  surface.applyBoardLogsReceiveEvent({
+  surface.applyLogsReceiveEvent({
     kind: "log_entry_appended",
     entry: { ...entries[0], id: 1002, message: "latest" },
   });
@@ -377,15 +365,15 @@ test("Logs snapshots and live appends retain the latest 1000 entries without ext
 // Issue #8121: a startup burst of live log events rebuilt the whole 1,000-row
 // timeline once per event and blocked the page for seconds.
 test("a burst of live log entries renders the timeline once per frame", async () => {
-  const { createBoardLogsSurface } = await importBoardLogsSurface();
+  const { createLogsSurface } = await importLogsSurface();
   const frames = [];
-  const { body, surface } = createFixture(createBoardLogsSurface, {
+  const { body, surface } = createFixture(createLogsSurface, {
     scheduleFrame: callback => { frames.push(callback); return () => {}; },
   });
   surface.mountLogsWindow({ id: "logs-1", preset: "logs" }, body);
-  surface.applyBoardLogsReceiveEvent({ kind: "log_entries", id: "logs-1", entries: [] });
+  surface.applyLogsReceiveEvent({ kind: "log_entries", id: "logs-1", entries: [] });
   for (let id = 1; id <= 50; id += 1) {
-    surface.applyBoardLogsReceiveEvent({ kind: "log_entry_appended", entry: {
+    surface.applyLogsReceiveEvent({ kind: "log_entry_appended", entry: {
       id, project_scope: "project-alpha", severity: "info", source: "gwt", message: `event ${id}`,
     } });
   }
@@ -395,7 +383,7 @@ test("a burst of live log entries renders the timeline once per frame", async ()
   frames.shift()();
   assert.equal(body.querySelectorAll(".logs-entry").length, 50);
   const previousFirst = body.querySelector(".logs-entry");
-  surface.applyBoardLogsReceiveEvent({ kind: "log_entry_appended", entry: {
+  surface.applyLogsReceiveEvent({ kind: "log_entry_appended", entry: {
     id: 51, project_scope: "project-alpha", severity: "info", source: "gwt", message: "event 51",
   } });
   assert.equal(frames.length, 1, "a later entry schedules the next frame");
@@ -406,23 +394,21 @@ test("a burst of live log entries renders the timeline once per frame", async ()
 
 // Issue #5016 AC-14: the transport drops live Logs appends under queue
 // pressure and then sends one `log_stream_gap`. The surface must re-read the
-// Logs slice for every open Logs window and must not reload unrelated Board
-// slices. A window whose load is still in flight re-reads once it settles.
-test("log_stream_gap re-reads every open Logs slice and leaves Board alone", async () => {
-  const { createBoardLogsSurface } = await importBoardLogsSurface();
-  const { body, sent, surface } = createFixture(createBoardLogsSurface);
+// Logs slice for every open Logs window. A window whose load is still in flight re-reads once it settles.
+test("log_stream_gap re-reads every open Logs slice", async () => {
+  const { createLogsSurface } = await importLogsSurface();
+  const { body, sent, surface } = createFixture(createLogsSurface);
 
   surface.mountLogsWindow({ id: "logs-1", preset: "logs" }, body);
-  surface.applyBoardLogsReceiveEvent({ kind: "log_entries", id: "logs-1", entries: [] });
+  surface.applyLogsReceiveEvent({ kind: "log_entries", id: "logs-1", entries: [] });
   const inFlight = surface.ensureLogState("logs-2");
   inFlight.scope = "global";
   surface.requestLogs("logs-2");
-  surface.ensureBoardState("board-1");
   sent.length = 0;
 
   const requests = () => sent.map((message) => [message.kind, message.id, message.scope]);
   for (let gap = 0; gap < 5; gap += 1) {
-    surface.applyBoardLogsReceiveEvent({ kind: "log_stream_gap" });
+    surface.applyLogsReceiveEvent({ kind: "log_stream_gap" });
   }
   assert.deepEqual(requests(), [["load_logs", "logs-1", "project"]],
     "repeated gaps never stack a second read on one that is in flight");
@@ -430,7 +416,7 @@ test("log_stream_gap re-reads every open Logs slice and leaves Board alone", asy
 
   const recovered = [{ id: "recovered", severity: "info", source: "gwt", message: "recovered" }];
   for (const id of ["logs-1", "logs-2"]) {
-    surface.applyBoardLogsReceiveEvent({ kind: "log_entries", id, entries: recovered });
+    surface.applyLogsReceiveEvent({ kind: "log_entries", id, entries: recovered });
     assert.deepEqual(surface.ensureLogState(id).entries.map((entry) => entry.id), ["recovered"]);
   }
   assert.deepEqual(requests().slice(1), [
@@ -438,18 +424,18 @@ test("log_stream_gap re-reads every open Logs slice and leaves Board alone", asy
     ["load_logs", "logs-2", "global"],
   ], "gaps during a read cost one more read after it settles");
   for (const id of ["logs-1", "logs-2"]) {
-    surface.applyBoardLogsReceiveEvent({ kind: "log_entries", id, entries: recovered });
+    surface.applyLogsReceiveEvent({ kind: "log_entries", id, entries: recovered });
     assert.equal(surface.ensureLogState(id).loading, false);
   }
   assert.equal(sent.length, 3, "recovery settles instead of looping");
 });
 
 test("log_stream_gap keeps unread alerts and counts the ones it recovers", async () => {
-  const { createBoardLogsSurface } = await importBoardLogsSurface();
-  const { body, surface } = createFixture(createBoardLogsSurface);
+  const { createLogsSurface } = await importLogsSurface();
+  const { body, surface } = createFixture(createLogsSurface);
   surface.mountLogsWindow({ id: "logs-1", preset: "logs" }, body);
   const state = surface.ensureLogState("logs-1");
-  const receive = (event) => surface.applyBoardLogsReceiveEvent(event);
+  const receive = (event) => surface.applyLogsReceiveEvent(event);
   const entry = (id, severity, second) => ({
     id, severity, source: "gwt", message: `event ${second}`, project_scope: "project-alpha",
     timestamp: `2026-12-23T00:00:${String(second).padStart(2, "0")}Z`,
@@ -480,20 +466,20 @@ test("log_stream_gap keeps unread alerts and counts the ones it recovers", async
 });
 
 test("log_stream_gap during a scope change still discards the old scope reply", async () => {
-  const { createBoardLogsSurface } = await importBoardLogsSurface();
-  const { body, sent, surface, window } = createFixture(createBoardLogsSurface);
+  const { createLogsSurface } = await importLogsSurface();
+  const { body, sent, surface, window } = createFixture(createLogsSurface);
   surface.mountLogsWindow({ id: "logs-1", preset: "logs" }, body);
   chooseScope(body, window, "global");
-  surface.applyBoardLogsReceiveEvent({ kind: "log_stream_gap" });
+  surface.applyLogsReceiveEvent({ kind: "log_stream_gap" });
 
-  surface.applyBoardLogsReceiveEvent({ kind: "log_entries", id: "logs-1",
+  surface.applyLogsReceiveEvent({ kind: "log_entries", id: "logs-1",
     entries: [{ id: 1, project_scope: "project-alpha", severity: "info", message: "old scope" }] });
   const state = surface.ensureLogState("logs-1");
   assert.deepEqual(state.entries, []);
   assert.equal(state.loading, true);
   assert.equal(sent.at(-1).scope, "global");
   const requested = sent.length;
-  surface.applyBoardLogsReceiveEvent({ kind: "log_entries", id: "logs-1", entries: [] });
+  surface.applyLogsReceiveEvent({ kind: "log_entries", id: "logs-1", entries: [] });
   assert.equal(sent.length, requested, "the new scope read already covers the gap");
   assert.equal(state.loading, false);
 });
@@ -501,11 +487,11 @@ test("log_stream_gap during a scope change still discards the old scope reply", 
 // Issue #5016 T-LGRD: only a settled baseline can tell recovered alerts from
 // old ones, and a read the user asked for wins over the automatic one.
 async function logsGapFixture() {
-  const { createBoardLogsSurface } = await importBoardLogsSurface();
-  const fixture = createFixture(createBoardLogsSurface);
+  const { createLogsSurface } = await importLogsSurface();
+  const fixture = createFixture(createLogsSurface);
   fixture.surface.mountLogsWindow({ id: "logs-1", preset: "logs" }, fixture.body);
   const receive = (kind, fields = {}) =>
-    fixture.surface.applyBoardLogsReceiveEvent({ kind, id: "logs-1", ...fields });
+    fixture.surface.applyLogsReceiveEvent({ kind, id: "logs-1", ...fields });
   const alert = (id) => ({
     id, severity: "error", source: "gwt", message: `alert ${id}`, project_scope: "project-alpha",
     timestamp: `2026-12-23T00:00:0${id}Z`,
@@ -680,10 +666,10 @@ test("a gap while the window context is missing keeps the alerts unread", async 
 
 // SPEC logs-window FR-014..FR-021.
 async function recordsFixture(options) {
-  const { createBoardLogsSurface } = await importBoardLogsSurface();
-  const fixture = createFixture(createBoardLogsSurface, { scheduleFrame: (callback) => callback(), ...options });
+  const { createLogsSurface } = await importLogsSurface();
+  const fixture = createFixture(createLogsSurface, { scheduleFrame: (callback) => callback(), ...options });
   fixture.surface.mountLogsWindow({ id: "logs-1", preset: "logs" }, fixture.body);
-  const receive = (kind, fields = {}) => fixture.surface.applyBoardLogsReceiveEvent({ kind, id: "logs-1", ...fields });
+  const receive = (kind, fields = {}) => fixture.surface.applyLogsReceiveEvent({ kind, id: "logs-1", ...fields });
   const record = (id, severity, fields = {}, extra = {}) => ({ id, severity, source: "gwt", message: `record ${id}`,
     project_scope: "project-alpha", timestamp: `2026-12-23T00:00:0${id}Z`, fields, ...extra });
   const click = (selector) => fixture.body.querySelector(selector)
@@ -808,4 +794,37 @@ test("messages between agents stand among the project's records, never unread an
   receive("log_entries", { entries: [] });
   assert.deepEqual(rows(), []);
   assert.ok(!body.querySelector('.logs-process-kind-select option[value="messages"]'));
+});
+
+test("a link to one message opens it in the Logs, whatever the list showed", async () => {
+  const shown = [];
+  const { receive, record, body, state, surface } = await recordsFixture({ focusOrSpawnPreset: (preset) => shown.push(preset) });
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 40));
+  const messages = ["a", "b"].map((id, index) => ({ id, created_at: `2026-12-23T00:00:0${index}Z`, author: "Aster", kind: "status", body: `Message ${id}` }));
+  receive("log_entries", { entries: [record(1, "info")] });
+  // The Logs were just opened by the link: the message arrives after it.
+  surface.focusLogMessage("a");
+  assert.deepEqual(shown, ["logs"]);
+  receive("log_messages", { messages });
+  await settled();
+  assert.equal(body.querySelector(".logs-entry.selected").dataset.logId, "message-a");
+  state.severity = "error";
+  surface.focusLogMessage("b");
+  await settled();
+  assert.equal(state.severity, "debug");
+  assert.equal(body.querySelector(".logs-entry.selected").dataset.logId, "message-b");
+  // gwt's own logs hold no messages, so the project's are read again first.
+  surface.renderLogs("logs-1");
+  body.querySelector('[data-log-scope="global"]').click();
+  receive("log_entries", { entries: [] });
+  surface.focusLogMessage("a");
+  assert.equal(state.scope, "project");
+  receive("log_entries", { entries: [] });
+  receive("log_messages", { messages });
+  await settled();
+  assert.equal(body.querySelector(".logs-entry.selected").dataset.logId, "message-a");
+  // One that is no longer kept here opens the list as it is.
+  surface.focusLogMessage("gone");
+  await settled();
+  assert.equal(body.querySelector(".logs-entry.selected").dataset.logId, "message-a");
 });

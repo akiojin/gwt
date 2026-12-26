@@ -11,6 +11,8 @@
 //   the Profile surface, mounted when their section opens for the first time.
 // - mountNotificationSettings(host): this computer's notifications, mounted
 //   when their section opens for the first time. Returns the mounted island.
+// - mountMessageStorage(host): where the open project keeps the messages
+//   between its agents, mounted the same way.
 // - mountPmSettings(host): the Project Manager's state and rules. Returns what ends it.
 // - projectHooks: the person's scripts for this project (project-hooks.js).
 // - mountProjectsFolder(host): where new projects go. Returns the mounted island.
@@ -71,6 +73,7 @@ export function createSettingsSurface({
   renderProjectEnvironments,
   mountEnvironmentSets,
   mountNotificationSettings,
+  mountMessageStorage,
   getThemeManager = null,
   projectEnvironmentSetsModel = createUiStateStore({}),
   // Issue #7728: the PM half of the project stop/start state.
@@ -471,6 +474,7 @@ export function createSettingsSurface({
       projectManager: host => mountPmSettings(host),
       environmentSets: host => mountEnvironmentSets(windowData, host),
       notifications: host => released(mountNotificationSettings(host)),
+      messageStorage: host => released(mountMessageStorage(host)),
       developerMode: developerMode && (host => developerMode.mount(host)),
       phone: phoneConnection && (host => phoneConnection.mount(host)),
       ownComputers: ownComputers && (host => ownComputers.mount(host)),

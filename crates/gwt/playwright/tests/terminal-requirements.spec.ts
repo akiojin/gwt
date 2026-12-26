@@ -10,7 +10,7 @@
  */
 import { expect, test, type Page } from "@playwright/test";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
-import { openWorks } from "./_helpers/works-entry";
+import { openAgent } from "./_helpers/agent-entry";
 
 async function openTerminal(page: Page, theme: string) {
   await page.addInitScript(value => localStorage.setItem("gwt:ui:theme", value), theme);
@@ -81,9 +81,7 @@ async function openTerminal(page: Page, theme: string) {
     };
   });
   await page.goto(APP_URL);
-  await openWorks(page);
-  await page.locator('.work-row[data-window-id="agent-1"] .work-open').click();
-  const tile = page.locator(".works-surface .works-terminal[data-window-id='agent-1']");
+  const tile = await openAgent(page, "agent-1");
   await expect(tile.locator(".xterm-rows")).toBeAttached();
   return tile;
 }
@@ -146,7 +144,7 @@ test("(2) scrolling does not get heavier as output accumulates", async ({ page }
   // One measurement: scroll up through the history a fixed number of
   // steps and back to the bottom, and time it end to end in the page.
   const scrollCost = () => page.evaluate(async () => {
-      const target = document.querySelector(".works-surface .works-terminal[data-window-id='agent-1'] .xterm-screen")!;
+      const target = document.querySelector(".split-pane__body > .workspace-window[data-id='agent-1'] .xterm-screen")!;
       const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
       const started = performance.now();
       for (const delta of [...Array(40).fill(-120), ...Array(40).fill(120)]) {

@@ -111,13 +111,13 @@ export function SettingsWork({ id, project, stores, actions }) {
   </>;
 }
 
-// Slack and Teams are no longer offered as the Board's place. A computer that
-// still keeps it there sees that, and can bring it back here.
-function BoardPlace({ store, onKeepHere }) {
+// Slack and Teams are no longer offered for the messages. A computer that still
+// keeps them there sees that, and can bring them back here.
+function MessagePlace({ store, onKeepHere }) {
   const remote = { slack: "Slack", teams: "Teams" }[useStoreSelector(store, selectState).boardProvider];
   return <SettingsRow title="Stored in" help={remote
-    ? `The Board is still kept in ${remote}, which gwt no longer offers. The saved ${remote} settings stay as they are.` : "Posts are kept on this computer."}>
-    {remote ? <SettingsButton data-action="board-keep-here" onClick={onKeepHere}>Keep the Board on this computer</SettingsButton> : null}
+    ? `The messages are still kept in ${remote}, which gwt no longer offers. The saved ${remote} settings stay as they are.` : "The messages are kept on this computer."}>
+    {remote ? <SettingsButton data-action="board-keep-here" onClick={onKeepHere}>Keep them on this computer</SettingsButton> : null}
   </SettingsRow>;
 }
 
@@ -125,8 +125,11 @@ function BoardPlace({ store, onKeepHere }) {
 export function SettingsBoard({ active, stores, actions, mounts }) {
   return <>
     <MountPoint className="settings-notifications" mount={mounts.notifications} active={active} keep />
-    <h3 className="settings-card-title">Board</h3>
-    <div className="settings-card"><BoardPlace store={stores.system} onKeepHere={actions.keepBoardHere} /></div>
+    <h3 className="settings-card-title">Messages between agents</h3>
+    <div className="settings-card">
+      <MessagePlace store={stores.system} onKeepHere={actions.keepBoardHere} />
+      <MountPoint mount={mounts.messageStorage} active={active} keep />
+    </div>
   </>;
 }
 

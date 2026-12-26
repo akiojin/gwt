@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { APP_URL, installEmbeddedRoutes, APP_PROJECT_KEY } from "./_helpers/embedded-frontend";
 import { liveGwtProjectUrl } from "./_helpers/live-gwt";
-import { openWorks } from "./_helpers/works-entry";
+import { agentTerminal, openAgent } from "./_helpers/agent-entry";
 
 const liveBase = process.env.GWT_PLAYWRIGHT_BASE_URL;
 const appUrl = liveBase
@@ -69,9 +69,8 @@ test.describe("Anshin Phase 1 kill-switch + attention", () => {
     await page.goto(appUrl);
     const win = page.locator('.workspace-window[data-id="agent-1"]');
     await expect(win).toBeAttached();
-    await openWorks(page);
-    await page.locator('.work-row[data-window-id="agent-1"] .work-open').click();
-    await expect(page.locator('.works-terminal[data-window-id="agent-1"]')).toBeVisible();
+    await openAgent(page, "agent-1");
+    await expect(agentTerminal(page, "agent-1")).toBeVisible();
     for (const [wire, state, label] of [
       ["stopped", "stopped", "Stopped"],
       ["exited", "stopped", "Stopped"],
@@ -79,18 +78,6 @@ test.describe("Anshin Phase 1 kill-switch + attention", () => {
     ]) {
       await page.evaluate(state => window.__emit({ kind: "terminal_status", id: "agent-1", status: state }), wire);
       await expect(win.locator(".status-label")).toHaveText(label);
-      await expect(page.locator(".works-full-meta")).toContainText(` · ${label} · `);
-      const row = page.locator('.work-row[data-window-id="agent-1"]');
-      await expect(row.locator(".work-state")).toHaveText(label);
-      const colors = await row.locator(".work-state").evaluate((node, token) => {
-        const probe = document.createElement("span");
-        probe.style.color = `var(${token})`;
-        document.body.append(probe);
-        const expected = getComputedStyle(probe).color;
-        probe.remove();
-        return { expected, actual: getComputedStyle(node).color };
-      }, state === "stopped" ? "--color-state-idle" : "--color-state-blocked");
-      expect(colors.actual).toBe(colors.expected);
       await expect(win).toHaveAttribute("data-agent-state", state);
       await expect(win).toHaveCSS("opacity", "1");
       await expect(win).toHaveCSS("pointer-events", "auto");
@@ -99,11 +86,6 @@ test.describe("Anshin Phase 1 kill-switch + attention", () => {
     }
     await info.attach("runtime-without-completion", {
       body: await page.screenshot({ path: info.outputPath("runtime-without-completion.png") }), contentType: "image/png",
-    });
-    await page.locator('.works-full [data-action="back"]').click();
-    await expect(page.locator('.work-row[data-window-id="agent-1"] .work-state')).toBeVisible();
-    await info.attach("runtime-list", {
-      body: await page.screenshot({ path: info.outputPath("runtime-list.png") }), contentType: "image/png",
     });
   });
 
@@ -199,7 +181,7 @@ test.describe("Anshin Phase 1 kill-switch + attention", () => {
       const win = page.locator(`.workspace-window[data-id="${id}"]`);
       return {
         win,
-        tile: page.locator(`.works-terminal[data-window-id="${id}"]`),
+        tile: agentTerminal(page, id),
         statusChip: win.locator(".status-chip"),
         toast: page.locator(
           `.toast-alerts__item[data-toast-id="attention-${id}"]`,
@@ -208,8 +190,7 @@ test.describe("Anshin Phase 1 kill-switch + attention", () => {
     };
     const manual = uiFor("agent-2");
     const monitor = uiFor("agent-3");
-    await openWorks(page);
-    await page.locator('.work-row[data-window-id="agent-2"] .work-open').click();
+    await openAgent(page, "agent-2");
     await expect(manual.tile).toBeVisible({ timeout: 10_000 });
     await expect(monitor.tile).toBeHidden();
 
@@ -286,7 +267,7 @@ test.describe("Anshin Phase 1 kill-switch + attention", () => {
     await expect(waitingCell).toHaveClass(/op-status-strip__cell--alert/);
 
     await manual.toast.click();
-    await expect(page.getByRole("region", { name: "Main pane", exact: true })).toHaveAttribute("data-surface", "works");
+    await expect(page.getByRole("region", { name: "Main pane", exact: true })).toHaveAttribute("data-surface", "agent");
     await expect(page.locator("#canvas, #fleet-minimap")).toHaveCount(0);
     await expect(manual.toast).toHaveCount(0);
 
@@ -318,9 +299,8 @@ test.describe("Anshin Phase 1 kill-switch + attention", () => {
     // `agent-3` models a pane launched by Issues. WindowState has no
     // launch-source field by design, so the fixture deliberately uses the same
     // Agent window schema and exact event projection as the manual pane. Switch
-    // to it through Works before exercising its cues.
-    await page.locator('.works-full [data-action="back"]').click();
-    await page.locator('.work-row[data-window-id="agent-3"] .work-open').click();
+    // to it before exercising its cues.
+    await openAgent(page, "agent-3");
     await expect(monitor.tile).toBeVisible();
     await expect(manual.tile).toBeHidden();
     // Issue #4887: start the next state in the same browser task after the

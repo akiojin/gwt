@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readdir, readFile, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { gotoLiveGwt, liveGwtProjectUrl, readLiveHubCatalog, sendLiveGwtEvent, withLiveGwtBackendLock } from "./_helpers/live-gwt";
-import { openWorks } from "./_helpers/works-entry";
+import { openTasks } from "./_helpers/agent-entry";
 
 test.describe("terminal-grid responsiveness (#5117)", () => {
   const base = process.env.GWT_PLAYWRIGHT_BASE_URL;
@@ -292,9 +292,9 @@ test.describe("terminal-grid responsiveness (#5117)", () => {
         const evidence = info.outputPath(`${theme}-terminal-output-fallback.json`);
         await writeFile(evidence, JSON.stringify({ theme, observation, coldObservation, errors }));
         await info.attach("terminal-output-fallback-observation", { contentType: "application/json", path: evidence });
-        // Park auxiliary terminals on the empty Works host before removal so
+        // Park auxiliary terminals behind the Tasks screen before removal so
         // Settings does not create replacement windows during fixture teardown.
-        await openWorks(page);
+        await openTasks(page);
         for (const id of created.reverse()) {
           await sendLiveGwtEvent(page, { kind: "close_window", id });
           await expect(page.locator(`.workspace-window[data-id="${id}"]`)).toHaveCount(0);
@@ -396,7 +396,7 @@ test.describe("terminal-grid responsiveness (#5117)", () => {
         await info.attach("Visible terminal with peer focus", { body: await page.screenshot(), contentType: "image/png" });
       } finally {
         await page.evaluate(() => (window as any).__gwtAc13PeerPaint?.restore());
-        await openWorks(page);
+        await openTasks(page);
         for (const id of created.reverse()) {
           await sendLiveGwtEvent(page, { kind: "close_window", id });
           await expect(page.locator(`.workspace-window[data-id="${id}"]`)).toHaveCount(0);
@@ -455,7 +455,7 @@ test.describe("terminal-grid responsiveness (#5117)", () => {
         await page.locator(`.workspace-window[data-id="${id}"]`).screenshot({ path: screenshot });
         await info.attach("UTF-8 snapshot continuation", { path: screenshot, contentType: "image/png" });
       } finally {
-        await openWorks(page);
+        await openTasks(page);
         for (const id of created.reverse()) {
           await sendLiveGwtEvent(page, { kind: "close_window", id });
           await expect(page.locator(`.workspace-window[data-id="${id}"]`)).toHaveCount(0);
@@ -610,9 +610,9 @@ test.describe("terminal-grid responsiveness (#5117)", () => {
             socketTraffic, burstTrace,
             sockets: await page.evaluate(() => ((window as any).__gwtPlaywrightSockets ?? []).map((socket: WebSocket) =>
               ({ url: socket.url, readyState: socket.readyState, bufferedAmount: socket.bufferedAmount }))), errors }) });
-        // Park auxiliary terminals on the empty Works host before removal so
+        // Park auxiliary terminals behind the Tasks screen before removal so
         // Settings does not create replacement windows during fixture teardown.
-        await openWorks(page);
+        await openTasks(page);
         for (const id of created.reverse()) {
           await sendLiveGwtEvent(page, { kind: "close_window", id });
           // Finish a successful repetition before the next page can discover

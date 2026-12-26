@@ -1,60 +1,7 @@
 import { createUiStateStore } from "./ui-state-store.js";
 import { createLaunchOperationId } from "./launch-pending-controller.js";
-import { createProjectOperationId } from "./project-execution-policy-model.js";
 
 const unknownActivity = () => ({ snapshot: null, agents: [], byIssue: {}, count: null, issueCount: 0, pmCount: 0 });
-
-// The host reports remaining lifetime; subtract the whole round trip so no
-// agreement between the host and browser wall clocks is required.
-export function createLandedMetricModel({ projectKey, send,
-  now = () => performance.now(), wallNow = () => Date.now(),
-  requestId = createProjectOperationId,
-  setTimer = (callback, delay) => setTimeout(callback, delay),
-  clearTimer = timer => clearTimeout(timer) }) {
-  const model = createUiStateStore({ count: null });
-  let pending = null, sample = null, timer = null;
-  function clearSample() {
-    sample = null;
-    if (timer !== null) clearTimer(timer);
-    timer = null;
-    model.update(() => ({ count: null }));
-  }
-  function clear() { pending = null; clearSample(); }
-  function request() {
-    let id;
-    try { id = requestId(); } catch { clear(); return false; }
-    const key = projectKey();
-    if (!key || typeof id !== "string" || !id) { clear(); return false; }
-    if (sample && sample.key !== key) clear();
-    const start = now(), wallStart = wallNow();
-    if (!Number.isFinite(start) || !Number.isFinite(wallStart)) { clear(); return false; }
-    pending = { key, id, start, wallStart };
-    try {
-      if (send({ kind: "load_landed_metric", request_id: id }) !== "sent") { clear(); return false; }
-    } catch { clear(); return false; }
-    return true;
-  }
-  function apply(event) {
-    const current = pending;
-    if (!current || event?.request_id !== current.id || event?.project_key !== current.key) return false;
-    if (projectKey() !== current.key) { clear(); return false; }
-    pending = null;
-    const mono = now(), wall = wallNow(), elapsed = mono - current.start, wallElapsed = wall - current.wallStart;
-    if (!Number.isFinite(elapsed) || !Number.isFinite(wallElapsed) || elapsed < 0 || wallElapsed < 0 ||
-        Math.abs(elapsed - wallElapsed) > 1000 || !Number.isSafeInteger(event.count) || event.count < 0 ||
-        !Number.isSafeInteger(event.valid_for_ms) || event.valid_for_ms <= 0 || event.valid_for_ms > 120000) {
-      clear(); return false;
-    }
-    const remaining = event.valid_for_ms - Math.ceil(Math.max(elapsed, wallElapsed));
-    if (remaining <= 0) { clear(); return false; }
-    if (timer !== null) clearTimer(timer);
-    const accepted = { key: current.key }; sample = accepted;
-    model.update(() => ({ count: event.count }));
-    timer = setTimer(() => { if (sample === accepted) clearSample(); }, remaining);
-    return true;
-  }
-  return { model, request, apply, clear };
-}
 
 export function createAgentScheduleModel(projectKey) {
   const empty = () => ({ snapshot: null, error: null, pending: false });
@@ -243,9 +190,6 @@ export function retainWorksTelemetry(previous, next) {
   return samePlainData(previous, next) ? previous : next;
 }
 
-export const FLEET_RATE_WINDOW_MINUTES = 5;
-const COMPLETED_USAGE_MINUTES = 29; // The producer supplies 30 buckets, including the current minute.
-export const FLEET_RATE_POINTS = COMPLETED_USAGE_MINUTES - FLEET_RATE_WINDOW_MINUTES + 1;
 
 // Inputs are session-attributed measurements, never provider account totals.
 export function selectWorksTelemetry({ sessions = [], projectRoot, agents = [], works = [], bySession = {} }) {
@@ -258,18 +202,11 @@ export function selectWorksTelemetry({ sessions = [], projectRoot, agents = [], 
   });
   const sumKnown = values => values.length && values.every(value => typeof value === "number" && Number.isFinite(value))
     ? values.reduce((sum, value) => sum + value, 0) : null;
-  const availability = (rows, complete, scope) => {
-    if (complete) return { state: "measured", detail: `Measured: ${scope} measurements are complete.` };
-    const failed = rows.find(row => ["unavailable", "stale", "disabled"].includes(row?.state?.kind));
-    if (failed) return { state: "unavailable", detail: `Unavailable: ${failed.state.reason ||
-      (failed.state.kind === "stale" ? "session measurements are stale" : failed.state.kind === "disabled"
-        ? "session usage collection is disabled" : "session usage could not be read")}.` };
-    return rows.some(row => row?.telemetry)
-      ? { state: "partial", detail: `Partial: ${scope} measurements are incomplete.` }
-      : { state: "no_data", detail: `No data: no ${scope} measurements.` };
-  };
-  const today = key => sumKnown(projectSessions.map(session => session.telemetry?.[key]));
   const cache = (provider, read, creation) => provider === "codex" ? read ?? null : sumKnown([read, creation]);
+  // What this project's agents used today: known only when every session is measured.
+  const today = key => sumKnown(projectSessions.map(session => session.telemetry?.[key]));
+  const today_tokens = { input: today("today_input_tokens"), output: today("today_output_tokens"),
+    cached: sumKnown(projectSessions.map(session => cache(session.provider, session.telemetry?.today_cache_read_tokens, session.telemetry?.today_cache_creation_tokens))) };
   const by_member = {};
   for (const session of projectSessions) {
     const id = session.agent_member_id;
@@ -305,35 +242,7 @@ export function selectWorksTelemetry({ sessions = [], projectRoot, agents = [], 
       substituted_for: projectSessions.find(session => session.session_id === agent.session_id && session.active !== false)?.substituted_for ?? null,
     };
   }
-  // The last bucket in each observation is still open. Align completed buckets
-  // by timestamp so a delayed row cannot shift its usage into another minute.
-  const liveSessions = agents.map(agent => projectSessions.find(session => session.session_id === agent.session_id && session.active !== false));
-  const series = liveSessions.map(session => {
-    const buckets = session?.state?.kind === "ok" ? session.telemetry?.minute_buckets ?? [] : [];
-    const openMinute = Date.parse(buckets.at(-1)?.started_at);
-    return {
-      openMinute: Number.isFinite(openMinute) ? openMinute : -Infinity,
-      completed: new Map(buckets.slice(0, -1).map(bucket => [Date.parse(bucket.started_at), bucket.tokens])),
-    };
-  });
-  const latestOpenMinute = Math.max(...series.map(row => row.openMinute));
-  const totals = Array.from({ length: COMPLETED_USAGE_MINUTES }, (_, index) => {
-    const minute = latestOpenMinute - (COMPLETED_USAGE_MINUTES - index) * 60_000;
-    return sumKnown(series.map(row => row.completed.get(minute)));
-  });
-  const fleet = Array.from({ length: FLEET_RATE_POINTS }, (_, index) => {
-    const total = sumKnown(totals.slice(index, index + FLEET_RATE_WINDOW_MINUTES));
-    return total === null ? null : total / FLEET_RATE_WINDOW_MINUTES;
-  });
-  const todayTotals = { input_tokens: today("today_input_tokens"), output_tokens: today("today_output_tokens"),
-    cache_tokens: sumKnown(projectSessions.map(session => cache(session.provider,
-      session.telemetry?.today_cache_read_tokens, session.telemetry?.today_cache_creation_tokens))) };
-  return { today: todayTotals, fleet_tokens_per_minute: fleet, by_window, by_member,
-    availability: {
-      today: availability(projectSessions, [todayTotals.input_tokens, todayTotals.cache_tokens, todayTotals.output_tokens]
-        .every(value => typeof value === "number" && Number.isFinite(value)), "project session token"),
-      fleet: availability(liveSessions, fleet.every(value => typeof value === "number" && Number.isFinite(value)), "live agent minute"),
-    } };
+  return { by_window, by_member, today_tokens };
 }
 
 // Display-only membership. Window status, Work history and Issues reservations

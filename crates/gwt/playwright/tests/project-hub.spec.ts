@@ -355,7 +355,7 @@ test.describe("Project Hub and routes", () => {
     const add = view.locator("[data-hub-add]");
     await expect(add.locator('[data-hub-action="open-folder"]')).toBeVisible();
     await expect(add.locator('[data-hub-action="clone"]')).toBeVisible();
-    await expect(page.locator(".app-foot")).toContainText("PM: Hikari");
+    await expect(page.locator(".app-foot")).not.toContainText("Hikari");
     // "Ready" and "Running" are two items with space between them.
     const ready = row.locator("[data-project-health]");
     const running = row.locator("[data-project-autonomy-state]");
@@ -633,7 +633,6 @@ test.describe("shared header and footer", () => {
       const footer = page.locator("footer.app-foot");
       await expect(page.locator("footer.app-foot, .project-shell > footer")).toHaveCount(1);
       await expect(footer.locator(".op-status-strip")).toBeVisible();
-      await expect(footer.locator(".app-foot__info .app-foot__pm")).toBeVisible();
       for (const width of [1280, 390]) {
         await page.setViewportSize({ width, height: 844 });
         const heights = await page.locator("header.app-head, footer.app-foot").evaluateAll(nodes =>
@@ -686,7 +685,7 @@ test.describe("shared header and footer", () => {
     // Project metrics and update controls share a single footer.
     await expect(page.locator(".app-foot__info > *:visible")).toHaveCount(3);
     await expect(page.locator(".app-foot #app-version")).toHaveText("ve2e");
-    await expect(page.locator(".app-foot .app-foot__pm")).toHaveText("PM: —");
+    await expect(page.locator(".app-foot .app-foot__pm")).toHaveText("PM: Not running");
 
     // AC-1: environments open their screen and mark the entry.
     await entry(page, "environments").click();
@@ -831,7 +830,6 @@ test.describe("shared header and footer", () => {
       await expect(page.locator(".app-side__head .app-head__brand")).toHaveText("gwt");
       expect(await page.locator(".app-head__nav > [data-destination]").evaluateAll(nodes =>
         nodes.map(node => (node as HTMLElement).dataset.destination))).toEqual(destinations);
-      await expect(page.locator("footer.app-foot .app-foot__pm")).toHaveText("PM: —");
       // No project is open here: the entries that need one stay, disabled,
       // with the reason. Home and Projects need none (Issue #7639); the Hub
       // opens Environments itself (Issue #7648 AC-7) and leads to the agent

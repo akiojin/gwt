@@ -5,12 +5,11 @@ import { readFileSync } from 'node:fs';
 import { renderUiContent } from '../react/islands.js';
 
 test('views render model-typed content without selecting Markdown or injecting a renderer', () => {
-  for (const file of ['board-logs-surface.js', 'knowledge-kanban-surface.js']) {
+  for (const file of ['logs-surface.js', 'knowledge-kanban-surface.js']) {
     const source = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
     assert.doesNotMatch(source, /markdownContent|createKnowledgeMarkdownBody|renderUiContent/, file);
   }
   for (const [view, model, renderer] of [
-    ['BoardTimeline', 'entry', 'MessageBody'],
     ['IssueDetail', 'section', 'Content'],
     ['IssueDetail', 'comment', 'Content'],
   ]) {
@@ -93,12 +92,12 @@ test('markdown_tree content without nodes falls back to the plaintext body', () 
   assert.equal(node.textContent, '<b>raw</b>');
 });
 
-test('Knowledge and Board carry the host tree, never host HTML', () => {
-  for (const file of ['knowledge-kanban-surface.js', 'board-logs-surface.js']) {
+test('issue details carry the host tree, never host HTML', () => {
+  for (const file of ['knowledge-kanban-surface.js', 'logs-surface.js']) {
     const source = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
     assert.doesNotMatch(source, /body_html/, file);
   }
-  for (const file of ['knowledge-kanban-surface.js', 'board-logs-surface.js']) {
+  for (const file of ['knowledge-kanban-surface.js']) {
     const source = readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
     assert.match(source, /type: "markdown_tree", nodes: /, file);
   }

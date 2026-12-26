@@ -3,10 +3,6 @@ import { focusFirstEnabledButton } from "../hosts/focus.js";
 
 // What is drawn around a terminal. The terminal itself belongs to xterm.
 
-export function TerminalTextPreview({ text }) {
-  return <pre className="terminal-text-preview" aria-label="Read-only terminal preview">{text}</pre>;
-}
-
 function MenuItem({ disabled, onChoose, children }) {
   return <button type="button" className="terminal-context-menu__item" role="menuitem" disabled={disabled} onClick={event => {
     event.preventDefault();
