@@ -5987,7 +5987,9 @@ body.route-body {
 }
 
 .gwt-hub__next-place {
-  flex: none;
+  flex: 0 1 auto;
+  max-width: 50%;
+  overflow-wrap: anywhere;
   color: var(--color-text-muted);
   font-size: var(--type-caption);
 }
@@ -6005,6 +6007,7 @@ body.route-body {
 
   .gwt-hub__next-place {
     flex-basis: 100%;
+    max-width: 100%;
     padding-inline-start: 22px;
   }
 }

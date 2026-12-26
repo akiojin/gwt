@@ -212,9 +212,14 @@ test("AC-24: + Task adds a task with its words, its theme and its place in the q
   submit();
   assert.equal(asked().length, 1);
   assert.ok(backdrop.classList.contains("open"), "it waits for the answer");
+  for (const name of ["title", "body", "theme", "queue"]) assert.ok(field(name).hasAttribute("disabled"), `${name} waits too`);
+  // Closed meanwhile, a refusal still reaches the person.
+  dialog.querySelector('[data-action="issue-new-cancel"]').click();
+  assert.equal(backdrop.classList.contains("open"), false);
 
   answer({ kind: "task_added", request_id: 1, error: "Theme #70 is closed, so no Issue was put under it." });
   assert.match(dialog.querySelector("[role=alert]").textContent, /is closed/);
+  assert.ok(backdrop.classList.contains("open"));
   assert.equal(field("body").value, "Find a word.", "a refusal loses nothing");
   submit();
   answer({ kind: "task_added", request_id: 1, task: { number: 11, title: "Old answer", warnings: [] } });
@@ -229,6 +234,15 @@ test("AC-24: + Task adds a task with its words, its theme and its place in the q
   dialog.querySelector('[data-action="issue-new-cancel"]').click();
   body.querySelector('[data-action="issue-new"]').click();
   assert.equal(field("title").value, "Half written", "closing it by mistake loses nothing");
+
+  surface.handleKnowledgeTransportChange(true);
+  submit();
+  surface.handleKnowledgeTransportChange(false);
+  assert.match(dialog.querySelector("[role=alert]").textContent, /connection to gwt was lost/);
+  assert.equal(field("title").value, "Half written");
+  surface.handleKnowledgeTransportChange(true);
+  submit();
+  assert.equal(asked().length, 4, "the person adds it again, not the page");
 });
 
 // --- T-034 / AC-24 ---------------------------------------------------------
