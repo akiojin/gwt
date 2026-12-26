@@ -50,7 +50,7 @@ async function mount(state, props = {}) {
 test("AC-1: every agent's sessions are listed newest first with issue, environment, model, reasoning and result", async () => {
   const { document, cells } = await mount({ members, pmMemberIds: ["pm"], rosterRevision: 3, schedule: { snapshot } });
   assert.deepEqual([...document.querySelectorAll('table[aria-label="Agent history"] thead th')].map(cell => cell.textContent),
-    ["Agent", "Issue", "Tool and account", "Model", "Reasoning", "Result", "Started"]);
+    ["Agent", "Task", "Tool and account", "Model", "Reasoning", "Result", "Started"]);
   assert.deepEqual(cells(), [
     ["Oda", "#7048 Shared state model", "Codex pool", "gpt-6.2", "high", "Waiting for input", "2026-11-20 19:00"],
     // The Project Manager's row is part of the history. Issue #4777 AC-HIST1:

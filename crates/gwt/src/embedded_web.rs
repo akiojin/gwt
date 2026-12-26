@@ -250,6 +250,7 @@ root_js_modules! {
     "first-run-setup.js" => "createFirstRunSetup",
     // The setup in two steps; hub-app.js imports it at top level.
     "initial-setup.js" => "createInitialSetup",
+    "setup-python.js" => "pythonText",
     // What a person decides about an agent, shared by the setup and the page
     // that changes the crew later.
     // Opening a project for the first time; hub-app.js imports it at top level.

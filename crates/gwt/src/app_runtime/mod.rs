@@ -1268,11 +1268,19 @@ mod pm_chat;
 mod profile;
 pub(crate) mod project_execution_policy;
 
-/// Issues can assign work only with a saved launch profile.
-fn scheduler_has_launch_profile(project_root: &Path) -> bool {
-    gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(project_root))
-        .ok()
-        .is_some_and(|prefs| !prefs.launch_profile_pool().is_empty())
+/// Work can start only with a launch list. A project that never saved one gets
+/// this computer's accounts, without asking anything.
+fn fill_scheduler_launch_profiles(project_root: &Path) -> std::io::Result<bool> {
+    let path = gwt::scheduler_prefs_path_for_repo_path(project_root);
+    let _deadline = gwt_core::operation_deadline::ScopedOperationDeadline::enter(
+        std::time::Instant::now() + std::time::Duration::from_millis(250),
+    );
+    gwt::mutate_scheduler_prefs_recovering(
+        &path,
+        &gwt::SchedulerPrefs::recovery_default(),
+        gwt::SchedulerPrefs::fill_launch_profile_pool,
+    )
+    .map(|(_, ready)| ready)
 }
 mod pm_overview;
 mod project_containers;
@@ -2255,7 +2263,7 @@ pub(crate) struct PreparedMigrationSnapshot {
     pub(crate) has_dirty: bool,
     pub(crate) locked_worktrees: Vec<String>,
     pub(crate) has_submodules: bool,
-    pub(crate) has_backup: bool,
+    pub(crate) leftover: Box<gwt_core::migration::Leftover>,
 }
 
 #[derive(Debug, Clone)]
@@ -2813,6 +2821,8 @@ pub struct AppRuntime {
     /// matches this map, preventing a slower older request from rolling back
     /// the Settings UI after a newer request has completed.
     pub(crate) agent_backend_probe_generation: u64,
+    /// Projects whose layout is being changed right now, and how far it got.
+    pub(crate) migrations_running: HashMap<PathBuf, (gwt_core::migration::MigrationPhase, u8)>,
     pub(crate) agent_backend_latest_probe_generations:
         HashMap<(ClientId, gwt_agent::BuiltinAgentId), u64>,
 }
@@ -2822,15 +2832,21 @@ impl ProjectTabRuntime {
         tab: gwt::PersistedSessionTabState,
         workspace: gwt::PersistedWindowRegistry,
     ) -> Self {
+        let migration_pending = tab.kind == gwt::ProjectKind::Git
+            && (tab.migration_pending && tab.project_root.join(".git").is_dir()
+                || !matches!(
+                    gwt_core::migration::journal::leftover(&tab.project_root),
+                    gwt_core::migration::Leftover::None
+                ));
         Self {
             id: tab.id,
             title: tab.title,
             project_root: tab.project_root,
             kind: tab.kind,
             workspace: WindowRegistry::from_persisted(workspace),
-            // Re-detected at startup via resolve_project_target; persistence
-            // does not carry the flag.
-            migration_pending: false,
+            // A change that was put off, or that gwt did not live to finish,
+            // is still asked for (SPEC-1934 FR-057, FR-065).
+            migration_pending,
             main_worktree_root_cache: std::sync::Arc::new(std::sync::OnceLock::new()),
         }
     }
@@ -5789,6 +5805,7 @@ impl AppRuntime {
             usage_refresh: None,
             image_paste_sequence: std::sync::atomic::AtomicU64::new(0),
             agent_backend_probe_generation: 0,
+            migrations_running: HashMap::new(),
             agent_backend_latest_probe_generations: HashMap::new(),
         };
         app.rebuild_window_lookup();
@@ -12111,7 +12128,7 @@ impl AppRuntime {
                 .and_then(|context| self.project_state(context))
                 .and_then(|state| state.launch_wizard.as_ref())
                 .map(|wizard| wizard.tab_id.as_str()),
-            FrontendEvent::StartMigration { tab_id }
+            FrontendEvent::StartMigration { tab_id, .. }
             | FrontendEvent::SkipMigration { tab_id }
             | FrontendEvent::QuitMigration { tab_id } => Some(tab_id.as_str()),
             FrontendEvent::StartupTerminalReady { id, .. }
@@ -12765,7 +12782,7 @@ impl AppRuntime {
             | FrontendEvent::MoveAgentKanbanCard { id, board_id, .. } => {
                 owns_window(id) && owns_window(board_id)
             }
-            FrontendEvent::StartMigration { tab_id }
+            FrontendEvent::StartMigration { tab_id, .. }
             | FrontendEvent::SkipMigration { tab_id }
             | FrontendEvent::QuitMigration { tab_id } => tab_id == &context.tab_id,
             _ => true,
@@ -13811,35 +13828,10 @@ impl AppRuntime {
                 self.handle_launch_wizard_action_for_client(context, Some(&client_id), action)
             }
             FrontendEvent::SetSchedulerEnabled { enabled } => {
-                if enabled && !scheduler_has_launch_profile(&context.project_root) {
-                    let project_root = Some(context.project_root.clone());
-                    let mut events =
-                        self.open_scheduler_configure_profile_wizard_events(context, &client_id);
-                    if let Some(project_root) = project_root {
-                        let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&project_root);
-                        let prefs = gwt::load_scheduler_prefs(&prefs_path)
-                            .unwrap_or_else(|_| gwt::SchedulerPrefs::recovery_default());
-                        let mut monitor =
-                            gwt::SchedulerState::with_prefs(gwt::SchedulerConfig::default(), prefs);
-                        gwt::scheduler_worker::bind_scheduler_source_repository(
-                            &mut monitor,
-                            &project_root,
-                        );
-                        let mut status = monitor.status_view();
-                        self.apply_scheduler_launch_profile_status(
-                            &mut status,
-                            Some(project_root.as_path()),
-                        );
-                        self.fill_update_drain_blocking(&mut status, &monitor);
-                        self.remember_scheduler_status(Some(&project_root), &status);
-                        events.push(OutboundEvent::reply(
-                            client_id.clone(),
-                            BackendEvent::SchedulerStatus {
-                                status: Box::new(status),
-                            },
-                        ));
+                if enabled {
+                    if let Some(message) = self.scheduler_start_refusal(context) {
+                        return self.scheduler_start_refused_events(context, &client_id, message);
                     }
-                    return events;
                 }
                 let publication = self.publish_project_scheduler_control(
                     context,
@@ -13854,6 +13846,11 @@ impl AppRuntime {
                         monitor
                             .set_enabled_with_effect_revocation(enabled)
                             .ok_or_else(|| "authority epoch exhausted".to_string())?;
+                        monitor.note_person_switch(
+                            Some(enabled),
+                            None,
+                            &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds(),
+                        );
                         Ok(())
                     },
                 )
@@ -13887,6 +13884,11 @@ impl AppRuntime {
                         monitor
                             .set_autonomous_mode_with_effect_revocation(enabled)
                             .ok_or_else(|| "authority epoch exhausted".to_string())?;
+                        monitor.note_person_switch(
+                            None,
+                            Some(enabled),
+                            &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds(),
+                        );
                         Ok(())
                     },
                 )
@@ -14277,7 +14279,9 @@ impl AppRuntime {
                 self.spawn_agent_backend_connection_probe(client_id, agent, base_url, api_key);
                 Vec::new()
             }
-            FrontendEvent::StartMigration { tab_id } => self.start_migration_events(&tab_id),
+            FrontendEvent::StartMigration { tab_id, recover } => {
+                self.start_migration_events(&tab_id, recover)
+            }
             FrontendEvent::SkipMigration { tab_id } => self.skip_migration_events(&tab_id),
             FrontendEvent::QuitMigration { tab_id } => self.quit_migration_events(&tab_id),
             FrontendEvent::GetUpdateSettings => vec![OutboundEvent::reply(
@@ -14923,10 +14927,14 @@ impl AppRuntime {
             self.invalidate_scheduler_list(&context.project_root);
             return self.project_force_stop_worker(context, client_id, Some(force));
         }
-        let assignment_ready = !running || scheduler_has_launch_profile(&context.project_root);
-        if assignment_ready {
-            events.extend(self.set_pm_paused_events(context, !running));
+        if running {
+            // Nothing starts by halves: without an account the project stays
+            // stopped, and the PM with it.
+            if let Some(message) = self.scheduler_start_refusal(context) {
+                return self.scheduler_start_refused_events(context, &client_id, message);
+            }
         }
+        events.extend(self.set_pm_paused_events(context, !running));
         if running {
             if automatic && self.start_turns_automatic_on(context) {
                 events.extend(self.handle_frontend_event_for_project(
@@ -14955,12 +14963,82 @@ impl AppRuntime {
                     monitor
                         .begin_project_drain()
                         .ok_or_else(|| "authority epoch exhausted".to_string())?;
+                    monitor.note_person_switch(
+                        Some(false),
+                        None,
+                        &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds(),
+                    );
                     Ok(())
                 },
             ));
         }
         events.push(self.hub_state_broadcast());
         events
+    }
+
+    /// Why work cannot start in this project yet. `None` once it has a launch
+    /// list to start with.
+    fn scheduler_start_refusal(&self, context: &ProjectContext) -> Option<String> {
+        let root = context.project_root.as_path();
+        let saved = gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(root));
+        if saved.is_ok_and(|prefs| !prefs.launch_profile_pool().is_empty()) {
+            return None;
+        }
+        let tab = self.tab(&context.tab_id);
+        if tab.is_some_and(|tab| tab.kind != gwt::ProjectKind::Git) {
+            return Some("Tasks need a Git project.".to_string());
+        }
+        if tab.is_some_and(|tab| tab.migration_pending) {
+            return Some("Finish the project migration first, then turn this on.".to_string());
+        }
+        match fill_scheduler_launch_profiles(root) {
+            Ok(true) => None,
+            Ok(false) => Some(
+                "No account on this computer can work on tasks yet. Add one in Tools and accounts, then turn this on."
+                    .to_string(),
+            ),
+            Err(error) => Some(format!("The project could not start: {error}")),
+        }
+    }
+
+    /// Say why the project did not start, and put the switch back.
+    fn scheduler_start_refused_events(
+        &mut self,
+        context: &ProjectContext,
+        client_id: &str,
+        message: String,
+    ) -> Vec<OutboundEvent> {
+        let project_root = context.project_root.as_path();
+        let prefs = gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(
+            project_root,
+        ))
+        .unwrap_or_else(|_| gwt::SchedulerPrefs::recovery_default());
+        let mut monitor = gwt::SchedulerState::with_prefs(gwt::SchedulerConfig::default(), prefs);
+        gwt::scheduler_worker::bind_scheduler_source_repository(&mut monitor, project_root);
+        let mut status = monitor.status_view();
+        self.apply_scheduler_launch_profile_status(&mut status, Some(project_root));
+        self.fill_update_drain_blocking(&mut status, &monitor);
+        self.remember_scheduler_status(Some(project_root), &status);
+        vec![
+            OutboundEvent::reply(
+                client_id,
+                BackendEvent::SchedulerToast {
+                    host_notice: false,
+                    notification_transition: None,
+                    notification_transition_id: None,
+                    level: "error".to_string(),
+                    message,
+                    issue_number: None,
+                },
+            )
+            .with_error_project_root(project_root),
+            OutboundEvent::reply(
+                client_id,
+                BackendEvent::SchedulerStatus {
+                    status: Box::new(status),
+                },
+            ),
+        ]
     }
 
     /// Read again at the press, so a mode the user set meanwhile stays.
@@ -15882,6 +15960,7 @@ impl AppRuntime {
                         title: tab.title.clone(),
                         project_root: tab.project_root.clone(),
                         kind: tab.kind,
+                        migration_pending: tab.migration_pending,
                     })
                     .collect(),
                 // Issue #4535 AC-4: read-only legacy field — never written

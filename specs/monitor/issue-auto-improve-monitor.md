@@ -2,8 +2,8 @@
 id: issue-auto-improve-monitor
 title: Issue Auto-Improve Monitor（Issue Monitor エンジン）
 area: monitor
-version: 23
-revision: 2
+version: 24
+revision: 1
 status: current
 depends_on: []
 issues:
@@ -169,10 +169,10 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
 - FR-027: Issue Monitor toolbar は project-local launch profile を編集する `Agent settings` 常設操作を提供しなければならない
 - FR-028: `Agent settings` は Launch Wizard の保存専用モードを開き、保存時に agent window を起動してはならない
 - FR-029: 保存対象は `IssueMonitorPrefs.launch_profile` とし、agent id、model、reasoning、version、session mode、permissions skip、runtime target、Docker service/lifecycle、Windows shell を既存 profile と同等に保持しなければならない。ただし linked producing-work Execution では保存値の `permissions skip=false` / missing は launch 時に effective true へ正規化され、skip-less Execution が launch-ready と表示されてはならない。
-- FR-030: saved launch profile が無い状態で Issue Monitor を Start した場合、Issue claim / launch を開始せず Agent settings を開かなければならない。通常 Launch Wizard の last settings は prefill に使ってよいが、自動起動可能条件としては扱ってはならない。
+- FR-030: saved launch profile が無い状態で Issue Monitor を Start した場合、Issue claim / launch を開始せず Agent settings を開かなければならない。通常 Launch Wizard の last settings は prefill に使ってよいが、自動起動可能条件としては扱ってはならない。（v24 で置き換え、2026-12-26：起動の設定が無い時は、アカウントの順で始まる。使えるアカウントも無い時だけ、理由を示して始めない。正本は specs/gui/first-run-setup.md FR-041）
 - FR-031: 各 Issue 行の `Configure` は同じ project-local launch profile 設定への shortcut として維持し、per-Issue launch profile override を導入してはならない
 - FR-032: Issue Monitor status summary は saved profile / unsaved last settings / missing profile を区別して表示し、`Default: configure to override` のような曖昧な文言で起動可能に見せてはならない。
-- FR-033: `Start` の no-profile guard は launch-driving state を publish する前に評価しなければならない。saved profile が無い場合、`SetIssueMonitorEnabled` 相当の有効化 publish、daemon scan/claim、local fallback launch 判定へ進まず、global Agent settings を開く。
+- FR-033: `Start` の no-profile guard は launch-driving state を publish する前に評価しなければならない。saved profile が無い場合、`SetIssueMonitorEnabled` 相当の有効化 publish、daemon scan/claim、local fallback launch 判定へ進まず、global Agent settings を開く。（v24 で置き換え、2026-12-26：起動の設定が無い時は、アカウントの順で始まる。使えるアカウントも無い時だけ、理由を示して始めない。正本は specs/gui/first-run-setup.md FR-041）
 - FR-034: FR-029 の launch profile field は field-level round-trip test で保証しなければならない。`IssueMonitorPrefs.launch_profile` に保存された事実だけでは受け入れ済みにしない。
 - FR-035: Issue Monitor Agent settings は launch profile 専用 surface とし、Autonomous tuning（review model、retry、timeout、auto-merge gate など）を UI payload、保存 payload、status payload に混入させてはならない。
 - FR-036: `IssueMonitorConfigureProfile` / `issue_monitor_configure_profile` は frontend action log の Issue Monitor configuration action として分類し、audit/debug で row shortcut と toolbar primary action を識別できなければならない。
@@ -254,7 +254,7 @@ open な GitHub Issue を監視し、優先度と同時起動数に従って実�
 ### Monitor navigation と execution control の明示（FR-094〜FR-096）
 
 - FR-094: Status Strip の `MONITOR` cell は navigation-only affordance として、visible/accessible copy と frontend action log で `Start` / `Launch now` から区別しなければならない。クリックによって enabled state、profile、queue、claim、launch request、active capacity を変更してはならない。
-- FR-095: saved launch profile が無い `Start` は既存の fail-before-claim 契約を維持しつつ、Monitor surface に「Agent は起動されていない」理由と設定保存後の次操作を英語で表示しなければならない。設定 panel を開くだけで成功表示にしてはならない。
+- FR-095: saved launch profile が無い `Start` は既存の fail-before-claim 契約を維持しつつ、Monitor surface に「Agent は起動されていない」理由と設定保存後の次操作を英語で表示しなければならない。設定 panel を開くだけで成功表示にしてはならない。（v24 で置き換え、2026-12-26：起動の設定が無い時は、アカウントの順で始まる。使えるアカウントも無い時だけ、理由を示して始めない。正本は specs/gui/first-run-setup.md FR-041）
 - FR-096: saved launch profile がある `Start`、navigation-only の `Open Monitor`、個別の `Launch now` は、status copy、accessible label、frontend action log、browser verification で機械的かつ視覚的に識別できなければならない。新しい backend lifecycle state や event kind は追加せず、既存 event と readiness/status projection を正本とする。 この制約は監視の状態遷移を増やさないためのものであり、状態を一切変更せず既存 `gwt_ui_action` に記録する navigation 専用 audit event は除外する（PM裁定 2026-10-25T23:20Z、Issue comment 6404783119）。
 
 ### 2026-08-12 Addendum: completion-probe frontier と deadline policy の明確化（Issue #3528）（FR-097〜FR-099）
@@ -732,13 +732,13 @@ ID は `AS-<節の識別子>-<原典の番号>`。節の識別子は、原典の
 
 - AS-D0707a-14: **Toolbar Agent settings is visible**: Given Issue Monitor window を開いている, when toolbar を見る, then queue 行を選ばなくても `Agent settings` を開く常設ボタンが見える。
 - AS-D0707a-15: **Profile save does not launch an agent**: Given `Agent settings` を開いた, when user が agent/provider、model、reasoning、runtime、permissions を選んで保存する, then project-local launch profile が保存され、agent window は起動しない。
-- AS-D0707a-16: **Start opens settings when no saved profile exists**: Given saved launch profile が存在しない, when user が Issue Monitor の `Start` を押す, then Issue claim / launch は始まらず、Agent settings wizard が開く。
+- AS-D0707a-16: **Start opens settings when no saved profile exists**: Given saved launch profile が存在しない, when user が Issue Monitor の `Start` を押す, then Issue claim / launch は始まらず、Agent settings wizard が開く。（v24 で置き換え、2026-12-26：起動の設定が無い時は、アカウントの順で始まる。使えるアカウントも無い時だけ、理由を示して始めない。正本は specs/gui/first-run-setup.md FR-041）
 - AS-D0707a-17: **Row Configure is a shortcut, not an override**: Given queued Issue row の `Configure` を押す, when settings を保存する, then 保存されるのは同じ project-local launch profile であり、per-Issue override は作られない。
 
 #### 2026-07-07 Subagent Audit Addendum: Launch profile test boundaries
 
 - AS-D0707b-18: **Full launch profile fields round-trip**: Given Agent settings に agent id、model、reasoning、version、session mode、permissions skip、runtime target、Docker service/lifecycle、Windows shell が設定されている, when user が保存して Issue Monitor status を再読込または再起動する, then すべての field が `IssueMonitorPrefs.launch_profile` として欠落なく保持される。
-- AS-D0707b-19: **Last settings are prefill only**: Given saved Issue Monitor launch profile が存在せず、通常 Launch Wizard の last settings は存在する, when user が Issue Monitor の `Start` を押す, then last settings は Agent settings の prefill にのみ使われ、enable publish、GitHub claim、launch request、active capacity 消費は発生しない。
+- AS-D0707b-19: **Last settings are prefill only**: Given saved Issue Monitor launch profile が存在せず、通常 Launch Wizard の last settings は存在する, when user が Issue Monitor の `Start` を押す, then last settings は Agent settings の prefill にのみ使われ、enable publish、GitHub claim、launch request、active capacity 消費は発生しない。（v24 で置き換え、2026-12-26：起動の設定が無い時は、アカウントの順で始まる。使えるアカウントも無い時だけ、理由を示して始めない。正本は specs/gui/first-run-setup.md FR-041）
 - AS-D0707b-20: **Autonomous tuning remains outside Agent settings**: Given Issue Monitor の `Agent settings` を開く, when form を表示または保存する, then review model、retry、timeout、auto-merge gate などの Autonomous tuning field は表示・保存されない。
 - AS-D0707b-21: **Configure profile action is observable**: Given toolbar の `Agent settings` を押す, when frontend event が AppRuntime に届く, then `issue_monitor_configure_profile` は Issue Monitor configuration action として frontend action log に分類され、launch state は変更されない。
 
@@ -805,7 +805,7 @@ ID は `AS-<節の識別子>-<原典の番号>`。節の識別子は、原典の
 #### 2026-08-05 Addendum: Monitor navigation と execution control の明示
 
 - AS-D0805-61: **Monitor cell is navigation-only**: Given Issue Monitor が Off または launch profile 未設定である, When ユーザーが Status Strip の `MONITOR` cell をクリックする, Then Monitor surface が開くだけで、enabled state、claim、launch request、active capacity、Agent process は変化せず、accessible name と action log は `Open Monitor` 相当の navigation として記録される。
-- AS-D0805-62: **No-profile Start explains the non-launch**: Given saved launch profile が無い, When ユーザーが Monitor surface の `Start` を選ぶ, Then Agent settings が開き、surface 内に Agent が起動されなかった理由と「設定を保存してから Start」の次操作が表示され、claim、launch request、active capacity、Agent process は作られない。
+- AS-D0805-62: **No-profile Start explains the non-launch**: Given saved launch profile が無い, When ユーザーが Monitor surface の `Start` を選ぶ, Then Agent settings が開き、surface 内に Agent が起動されなかった理由と「設定を保存してから Start」の次操作が表示され、claim、launch request、active capacity、Agent process は作られない。（v24 で置き換え、2026-12-26：起動の設定が無い時は、アカウントの順で始まる。使えるアカウントも無い時だけ、理由を示して始めない。正本は specs/gui/first-run-setup.md FR-041）
 - AS-D0805-63: **Successful Start is distinguishable from Open**: Given saved launch profile が有効である, When ユーザーが `Start` を選ぶ, Then Monitor status と action log は navigation ではなく monitoring start として更新され、起動可能な Issue があれば既存の JIT claim / launch pipeline へ進む。
 
 #### 2026-08-12 Addendum: completion-probe frontier と deadline policy の明確化（Issue #3528）
@@ -910,7 +910,7 @@ ID は `AS-<節の識別子>-<原典の番号>`。節の識別子は、原典の
 ### 原典の Addendum・子 Issue の節の ID なしの成功基準・受け入れシナリオ（2026-12-09 追加、原典の出現順）
 
 - AC-047: Toolbar の `Agent settings` から保存した profile が再起動後も Issue Monitor に表示される。（原典「2026-07-07 Update: Issue Monitor Agent settings toolbar」の「追加成功基準」。元は ID なし、転記時に付番）
-- AC-048: Saved profile が無い状態の `Start` は settings wizard を開き、GitHub claim comment や agent window を作らない。（原典「2026-07-07 Update: Issue Monitor Agent settings toolbar」の「追加成功基準」。元は ID なし、転記時に付番）
+- AC-048: Saved profile が無い状態の `Start` は settings wizard を開き、GitHub claim comment や agent window を作らない。（原典「2026-07-07 Update: Issue Monitor Agent settings toolbar」の「追加成功基準」。元は ID なし、転記時に付番）（v24 で置き換え、2026-12-26：起動の設定が無い時は、アカウントの順で始まる。使えるアカウントも無い時だけ、理由を示して始めない。正本は specs/gui/first-run-setup.md FR-041）
 - AC-049: Saved profile がある状態の `Start` は既存の max active / just-in-time claim / launch routing を維持する。（原典「2026-07-07 Update: Issue Monitor Agent settings toolbar」の「追加成功基準」。元は ID なし、転記時に付番）
 - AC-050: Row `Configure` は toolbar と同じ保存先を使うことが frontend/backend tests で保証される。（原典「2026-07-07 Update: Issue Monitor Agent settings toolbar」の「追加成功基準」。元は ID なし、転記時に付番）
 - AC-051: Issue Monitor window だけで、起動 agent profile、Max active、Autonomous mode、Autonomous tuning を確認・変更できる。（原典「2026-07-07 Addendum: Issue Monitor Settings Panel and Add Issue Entry」の「追加成功基準」。元は ID なし、転記時に付番）
@@ -1083,3 +1083,4 @@ Background placement の位置づけ（Baseline）: Background Agent placement �
 - v22 r1（2026-12-25、#7007）：FR-7524-2 の表示の場所を、Monitor から「Tasks」の「Results」へ移した。
 - v23 r1（2026-12-26、#7007）：意味変更。ほかの端末のキューの予約を、期限を延ばしながら保ち、画面から積む時も確かめるようにした（FR-254〜FR-257、AC-160、AC-161）。
 - v23 r2（2026-12-26、#7007）：FR-256 に、画面で「それでも積む」を選ぶ所を書いた。
+- v24 r1（2026-12-26、#7007、#7728）：意味変更。起動の設定が無い時の「Start」が、設定の画面を開く規則（FR-030、FR-033、FR-095、AS-D0707a-16、AS-D0707b-19、AS-D0805-62、AC-048）を、アカウントの順で始まる形に置き換えた。

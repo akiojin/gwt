@@ -23,7 +23,7 @@ function fixture() {
   }
   symlinkSync(join(repo, "crates/gwt/web-react/node_modules"), join(pkg, "node_modules"), "dir");
   mkdirSync(join(root, "crates/gwt/web/react"), { recursive: true });
-  for (const entry of ["focus-trap.js", "project-page-metadata.js", "time-format.js", "ui-state-store.js", "react/islands.js"]) {
+  for (const entry of ["focus-trap.js", "project-page-metadata.js", "setup-python.js", "time-format.js", "ui-state-store.js", "react/islands.js"]) {
     cpSync(join(repo, "crates/gwt/web", entry), join(root, "crates/gwt/web", entry));
   }
   return root;

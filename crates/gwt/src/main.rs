@@ -4437,6 +4437,7 @@ mod tests {
             active_count: 0,
             drain: None,
             task_stops: Vec::new(),
+            person_stops: Default::default(),
             needs_human_count: Some(0),
             decision_waits: None,
             max_active_agents: 1,
@@ -6296,6 +6297,7 @@ mod tests {
             usage_refresh: None,
             image_paste_sequence: std::sync::atomic::AtomicU64::new(0),
             agent_backend_probe_generation: 0,
+            migrations_running: HashMap::new(),
             agent_backend_latest_probe_generations: HashMap::new(),
         };
         runtime.rebuild_window_lookup();
