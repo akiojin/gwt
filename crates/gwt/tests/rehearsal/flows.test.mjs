@@ -145,4 +145,44 @@ describe("a task from the request to the report", { concurrency: true, timeout: 
     await step("checked, reviewed, merged and reported", () => rig.finishes());
     assert.ok(!rig.lines("operations.jsonl").some(row => row.operation === "pm.report.post" && /usage limit has reset/.test(row.params.question)), "the PM answers people only");
   }));
+
+  // The seat host is off until a person turns it on. With it, an agent outlives
+  // the gwtd that started it, gwt itself, and an update.
+  test("with the seat host: an ended gwtd, an ended gwt and an update on the way", { skip: process.platform === "win32" && "a seat host needs a Unix socket" }, () => walk({ pace: 40, updates: true, config: "[project_owner]\nseat_host = true\n" }, async (rig, step) => {
+    const seats = () => rig.processes().filter(({ args }) => args.includes("/parts/claude.cjs")).map(({ pid }) => pid).sort();
+    const hosts = () => rig.processes().filter(({ args }) => args.includes("__gwt-seat-host"));
+    const same = async (before, what) => {
+      await rig.goesOn(what);
+      assert.deepEqual(seats(), before, "the same agents go on, and there is no second one");
+    };
+    await step("the PM makes a theme and one task", () => rig.asks());
+    const question = await step("the agent starts and asks", () => rig.question());
+    const before = seats();
+    await step("every agent has a host", () => { assert.equal(before.length, 2); assert.equal(hosts().length, 2); });
+    await step("it goes on after the answer", async () => { rig.answer(question); await rig.goesOn("the agent works"); });
+    await step("the project's gwtd is killed, and the agent goes on", async () => {
+      // The one that gwt started, and not an operation an agent runs just now.
+      const owners = rig.processes().filter(({ args, parent }) => parent === rig.gwt.child.pid && args.endsWith("/gwtd"));
+      assert.equal(owners.length, 1);
+      for (const { pid } of owners) process.kill(pid, "SIGKILL");
+      await same(before, "the agent works after its gwtd ended");
+    });
+    await step("gwt is killed, starts again, and the agent is still there", async () => {
+      await rig.kill(); await sleep(1000);
+      await rig.start(); await rig.openProject();
+      await rig.until("the list has the task", () => ["running", "waiting"].includes(rig.task()?.state), 90_000);
+      await same(before, "the agent works after the restart");
+    });
+    await step("an update restarts gwt, and the agent goes on", async () => {
+      const impact = await rig.update();
+      assert.equal(impact.continuing_agents, before.length, JSON.stringify(impact));
+      await rig.openProject();
+      await same(before, "the agent works after the update");
+    });
+    await step("checked, reviewed, merged and reported", () => rig.finishes());
+    await step("quitting gwt ends everything", async () => {
+      rig.quit();
+      await rig.until("nothing is left", () => !rig.processes().some(({ args }) => /gwtd?( |$)|claude\.cjs/.test(args)), 60_000);
+    });
+  }));
 });
