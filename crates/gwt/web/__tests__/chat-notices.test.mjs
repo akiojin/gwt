@@ -132,7 +132,14 @@ test("a project whose chosen accounts cannot start anything says why, and offers
   assert.equal(live()[0].action.id, "choose-accounts");
   assert.equal(noticeMark(live()), null, "Home says nothing of one project");
   notices.setAccounts({ reason: "limit", until: null });
-  assert.match(live()[0].text, /when one of them has room again/);
+  assert.match(live()[0].text, /when one of them has room again\.$/);
+  // provider-rate-limit-reset AC-016.
+  notices.setAccounts({ reason: "limit", until: null, provider: "codex" });
+  assert.match(live()[0].text, /Codex sometimes gives a free reset\. Ask the Project Manager/);
+  notices.setAccounts({ reason: "limit", until: START + 3_600_000, provider: "codex" });
+  assert.doesNotMatch(live()[0].text, /free reset/);
+  notices.setAccounts({ reason: "limit", until: START + 2 * 86_400_000, provider: "codex" });
+  assert.match(live()[0].text, /free reset/);
   notices.setAccounts({ reason: "unusable" });
   assert.equal(live().length, 1);
   assert.equal(live()[0].tone, "error");
@@ -157,6 +164,7 @@ test("the chosen accounts wait only when every one of them does", () => {
   const waiting = accountsWaiting(view(["claude", "claude-2", "codex"]), full);
   assert.equal(waiting.reason, "limit");
   assert.ok(Math.abs(waiting.until - Date.parse(at(1))) < 5000, "the first one that is back");
+  assert.equal(waiting.provider, null, "Claude has no free reset");
   assert.equal(accountsWaiting(view(["claude", "claude-2"], true), full), null);
   assert.equal(accountsWaiting(view(["claude", "claude-2"]), usage(row("claude", 100, 3), row("claude-2", 40, 1))), null);
   assert.deepEqual(accountsWaiting(view(["codex"]), full), { reason: "unusable" });

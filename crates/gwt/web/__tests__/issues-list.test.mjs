@@ -171,6 +171,7 @@ test("AC-049: an issue in the queue says why it does not start, and says nothing
     [{ state: "auth_required" }, /sign in again/],
     [{ github_budget: { core: { throttled: true, backoff_until: "2026-12-25T14:00:00Z" } } }, /GitHub's request limit is reached\. The queue goes on today 14:00\./],
     [{ state: "quota_hold", quota_hold: { provider: "codex", reset_at: "2026-12-25T18:30:00Z" } }, /AI tool's limit is reached\. The queue goes on today 18:30\./],
+    [{ state: "quota_hold", quota_hold: { provider: "codex", reset_at: "2099-01-01T18:30:00Z" } }, /today 18:30\. Codex sometimes gives a free reset\./],
     [{ active_count: 2 }, /All 2 places are in use/],
   ]) {
     status(change);

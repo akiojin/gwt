@@ -1,5 +1,6 @@
 import { isContainedPlacement } from "./agent-kanban-surface.js";
 import { AUTOMATIC_REPORTS_NOTE } from "./control-explanations.js";
+import { freeResetHint } from "./chat-notices.js";
 import { createUiStateStore } from "./ui-state-store.js";
 import { createDetachedIslandContainer, createIslandContainer, focusElement, mountIsland, placeIslandContainer, projectAutonomyState } from "./react/islands.js";
 import { createFinishedWork, finishedView, resultsView } from "./finished-work.js";
@@ -241,8 +242,8 @@ function issueWaitReason({ entry, state, status, counts, at = value => value }) 
       : "GitHub's request limit is reached. The queue goes on when it resets.");
   }
   if (state === "quota_hold") {
-    return project(status?.quota_hold?.reset_at ? `The AI tool's limit is reached. The queue goes on ${at(status.quota_hold.reset_at)}.`
-      : "The AI tool's limit is reached. The queue goes on when it resets.");
+    const { provider, reset_at: until } = status?.quota_hold ?? {};
+    return project(`The AI tool's limit is reached. The queue goes on ${until ? at(until) : "when it resets"}.${freeResetHint({ provider, until })}`);
   }
   if (state === "settings_required") return project("The agent settings are not saved yet. Save them in Settings, and the queue goes on.");
   if (state === "error") return project("The last check of the queue failed. gwt tries again by itself.");
