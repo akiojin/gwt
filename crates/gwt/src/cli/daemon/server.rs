@@ -3958,6 +3958,7 @@ enum SchedulerControl {
     /// Issue #7741: replace the project's available execution environments.
     ExecutionEnvironments(Vec<crate::scheduler::ProjectExecutionEnvironment>),
     EnvironmentChoice(crate::scheduler::ProjectEnvironmentChoice),
+    DeliveryLimits(crate::scheduler::DeliveryLimitsChange),
     /// SPEC-3431 FR-006: request one immediate scan without changing any
     /// state. This cannot authorize a second implementation session.
     ScanNow,
@@ -5273,6 +5274,7 @@ fn apply_routine_scheduler_control(
             monitor.set_environment_choice(choice);
             true
         }
+        SchedulerControl::DeliveryLimits(change) => monitor.set_delivery_limits(change).is_ok(),
         SchedulerControl::TerminalQueueRemove(issue_numbers) => {
             monitor.terminal_queue_remove(
                 &issue_numbers,
@@ -8620,6 +8622,11 @@ fn decode_scheduler_control_in_repo(
                 return serde_json::from_value(choice.clone())
                     .ok()
                     .map(SchedulerControl::EnvironmentChoice);
+            }
+            if let Some(change) = payload.get("delivery_limits") {
+                return serde_json::from_value(change.clone())
+                    .ok()
+                    .map(SchedulerControl::DeliveryLimits);
             }
             if let Some(remove) = payload.get("terminal_queue_remove") {
                 let issue_numbers = remove

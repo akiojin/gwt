@@ -1872,6 +1872,7 @@ pub(crate) enum SchedulerLaneControl {
         changed_at: String,
         control_id: String,
     },
+    DeliveryLimits(gwt::scheduler::DeliveryLimitsChange),
     QueuePush {
         issue_numbers: Vec<u64>,
         now: String,
@@ -1891,6 +1892,7 @@ impl SchedulerLaneControl {
     fn operation(&self) -> &'static str {
         match self {
             Self::MaxActive { .. } => "max-active",
+            Self::DeliveryLimits(_) => "delivery-limits",
             Self::QueuePush { .. } => "queue-push",
             Self::QueueRemove { .. } => "queue-remove",
             Self::QueueMove { .. } => "queue-move",
@@ -1900,7 +1902,7 @@ impl SchedulerLaneControl {
     /// The reply a queue operation owes its origin client.
     fn queue_result(&self) -> Option<(&'static str, Vec<u64>)> {
         match self {
-            Self::MaxActive { .. } => None,
+            Self::MaxActive { .. } | Self::DeliveryLimits(_) => None,
             Self::QueuePush { issue_numbers, .. } => Some(("push", issue_numbers.clone())),
             Self::QueueRemove { issue_numbers, .. } => Some(("remove", issue_numbers.clone())),
             Self::QueueMove { issue_number, .. } => Some(("move", vec![*issue_number])),
@@ -8498,7 +8500,11 @@ impl AppRuntime {
                 }),
                 &gwt::daemon_publisher::SCHEDULER_CONTROL_BUDGET,
             ),
-            // Queue operations wait for the commit itself, as the CLI does.
+            // These wait for the commit itself, as the CLI does.
+            Control::DeliveryLimits(change) => (
+                serde_json::json!({ "delivery_limits": change }),
+                &gwt::daemon_publisher::DURABLE_SCHEDULER_CONTROL_BUDGET,
+            ),
             Control::QueuePush { issue_numbers, .. } => (
                 serde_json::json!({ "terminal_queue_push": { "issue_numbers": issue_numbers } }),
                 &gwt::daemon_publisher::DURABLE_SCHEDULER_CONTROL_BUDGET,
@@ -8555,6 +8561,16 @@ impl AppRuntime {
                 )
                 .map_err(|error| gwt::runtime_daemon_events::SchedulerControlPublishError::OutcomeUnknown(
                     format!("Max active save outcome is uncertain: {error}; reread the current machine setting before retrying")))
+            }
+            Control::DeliveryLimits(change) => {
+                Self::commit_local_scheduler_control_with_timeout(
+                    project_root,
+                    fallback_timeout,
+                    |monitor| {
+                        // Checked before the control was queued.
+                        let _ = monitor.set_delivery_limits(*change);
+                    },
+                )
             }
             Control::QueuePush { issue_numbers, now } => {
                 Self::commit_local_scheduler_control_with_timeout(
@@ -12796,6 +12812,7 @@ impl AppRuntime {
                 | FrontendEvent::SchedulerProfilesSet { .. }
                 | FrontendEvent::GetSchedulerProfiles
                 | FrontendEvent::SetSchedulerMaxActiveAgents { .. }
+                | FrontendEvent::SetSchedulerDeliveryLimits { .. }
                 | FrontendEvent::ReorderSchedulerIssues { .. }
                 | FrontendEvent::SchedulerQueuePush { .. }
                 | FrontendEvent::SchedulerQueueRemove { .. }
@@ -13869,6 +13886,24 @@ impl AppRuntime {
                 usage_threshold_percent,
                 request_id,
             ),
+            FrontendEvent::SetSchedulerDeliveryLimits { change } => match change.check() {
+                Ok(()) => self.enqueue_scheduler_lane_control(
+                    context,
+                    client_id,
+                    SchedulerLaneControl::DeliveryLimits(change),
+                ),
+                Err(message) => self.scheduler_project_notification(
+                    Some(&context.project_root),
+                    BackendEvent::SchedulerToast {
+                        host_notice: false,
+                        notification_transition: None,
+                        notification_transition_id: None,
+                        level: "error".to_string(),
+                        message,
+                        issue_number: None,
+                    },
+                ),
+            },
             FrontendEvent::SetSchedulerMaxActiveAgents { max_active_agents } => self
                 .enqueue_scheduler_lane_control(
                     context,

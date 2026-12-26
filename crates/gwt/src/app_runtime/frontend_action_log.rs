@@ -887,6 +887,9 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
                     max_active_agents.map_or_else(|| "auto".to_string(), |value| value.to_string()),
                 )
         }
+        FrontendEvent::SetSchedulerDeliveryLimits { .. } => {
+            FrontendUserActionLog::new("set_issue_monitor_delivery_limits", "issue_monitor")
+        }
         FrontendEvent::GetRepositoryLabels { refresh } => {
             FrontendUserActionLog::new("get_repository_labels", "issue_monitor").mode(if *refresh {
                 "refresh"

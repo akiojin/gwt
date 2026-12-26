@@ -1617,6 +1617,51 @@ fn app_runtime_scheduler_queue_result_reports_daemon_and_local_commit_outcomes()
         BackendEvent::SchedulerToast { message, .. } if message == error)));
 }
 
+/// issue-monitor-autonomous-mode FR-177.
+#[test]
+fn a_person_changes_the_merge_wait_and_a_value_out_of_range_is_refused() {
+    let temp = tempdir().expect("tempdir");
+    let _home = ScopedGwtHome::set(temp.path());
+    let repo = temp.path().join("repo");
+    fs::create_dir_all(&repo).expect("create repo");
+    let prefs_path = gwt::scheduler_prefs_path_for_repo_path(&repo);
+    let tab = sample_project_tab("tab-1", "Repo", repo, ProjectKind::Git, &[]);
+    let mut runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
+    let (spawner, tasks) = BlockingTaskSpawner::queued();
+    runtime.blocking_tasks = spawner;
+    let (proxy, recorded) = AppEventProxy::stub();
+    runtime.proxy = proxy;
+    let set = |minutes| FrontendEvent::SetSchedulerDeliveryLimits {
+        change: gwt::scheduler::DeliveryLimitsChange {
+            merge_wait_minutes: Some(minutes),
+            fix_rounds: None,
+        },
+    };
+
+    let refused = runtime.handle_frontend_event("client-1".into(), set(1));
+    assert!(refused.iter().any(|event| matches!(&event.event,
+        BackendEvent::SchedulerToast { level, message, .. }
+            if level == "error" && message.contains("5 minutes to 7 days"))));
+    assert!(tasks.lock().unwrap().is_empty());
+
+    assert!(runtime
+        .handle_frontend_event("client-1".into(), set(180))
+        .is_empty());
+    let worker = tasks.lock().unwrap().pop().expect("lane worker");
+    worker();
+    let Some(UserEvent::SchedulerLaneControlPrepared(prepared)) = recorded.lock().unwrap().pop()
+    else {
+        panic!("the change must complete");
+    };
+    let events = runtime.scheduler_lane_control_prepared_events(*prepared);
+    assert!(events.iter().any(|event| matches!(&event.event,
+        BackendEvent::SchedulerStatus { status }
+            if status.delivery_limits.is_some_and(|view| view.limits.merge_wait_minutes == 180))));
+    let saved = gwt::load_scheduler_prefs(&prefs_path).expect("saved settings");
+    assert_eq!(saved.autonomous_tuning.merge_watch_timeout_secs, 180 * 60);
+    assert_eq!(saved.autonomous_tuning.deliver_fix_loop_cap, 5);
+}
+
 #[test]
 fn app_runtime_local_driver_locked_latest_state_preserves_proposal_fence_result_and_delivery() {
     let _env_lock = env_test_lock()

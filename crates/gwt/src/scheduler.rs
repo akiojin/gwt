@@ -90,12 +90,14 @@ pub(crate) mod closed_history;
 mod retention;
 use closed_history::HistoryIndex;
 pub use closed_history::SharedHistory;
+mod delivery_limits;
 mod start_wait;
 mod tiers;
 pub use bundle::{
     append_scheduler_delivery_notes, scheduler_launch_delivery_notes,
     scheduler_pending_launch_bundle, SchedulerLaunchDeliveryNotes,
 };
+pub use delivery_limits::{DeliveryLimits, DeliveryLimitsChange, DeliveryLimitsView};
 mod start_gate;
 pub use start_gate::{
     ask_about_outside_issue, hold_until_first_order, propose_first_order, read_start_gate,
@@ -4685,6 +4687,10 @@ pub struct SchedulerStatusView {
     pub unqueued_open_count: usize,
     #[serde(default)]
     pub other_terminal_queue_count: usize,
+    /// How long a merge may take and how often gwt corrects a pull request.
+    /// Missing on older publishers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_limits: Option<DeliveryLimitsView>,
     pub active_count: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drain: Option<ProjectDrain>,
@@ -17622,6 +17628,7 @@ impl SchedulerState {
             terminal_queue: self.urgent_queue_projection(&host).entries,
             unqueued_open_count,
             other_terminal_queue_count,
+            delivery_limits: Some(self.delivery_limits()),
             active_count: self.active_count(),
             drain: self.project_drain(),
             task_stops: self.task_stop_views(),

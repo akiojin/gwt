@@ -1049,6 +1049,9 @@ fn run_monitor_status<E: CliEnv>(
     let prefs =
         crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(&project_root))
             .map_err(io_as_api_error)?;
+    output["delivery_limits"] = serde_json::json!(crate::scheduler::DeliveryLimitsView::of(
+        &prefs.autonomous_tuning
+    ));
     output["priority_order"] = serde_json::json!(prefs.priority_order);
     attach_priority_reason_note(&mut output, &prefs);
     output["monitor_runtime_stop_requests"] =

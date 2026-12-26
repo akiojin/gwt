@@ -1603,6 +1603,13 @@ pub enum FrontendEvent {
         #[serde(deserialize_with = "deserialize_positive_capacity_override")]
         max_active_agents: Option<usize>,
     },
+    /// How long a pull request may wait for its merge, and how often gwt lets
+    /// the agent correct one. A limit left out stays as it is.
+    #[serde(rename = "set_issue_monitor_delivery_limits")]
+    SetSchedulerDeliveryLimits {
+        #[serde(flatten)]
+        change: crate::scheduler::DeliveryLimitsChange,
+    },
     /// Read the current project's label catalog; refresh explicitly bypasses its cache.
     GetRepositoryLabels {
         #[serde(default)]
