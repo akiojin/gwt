@@ -416,8 +416,17 @@ fn current_switch_runtime(
     intent: &AgentSwitchIntent,
     sessions: &Path,
 ) -> io::Result<bool> {
+    source_idle_since(root, intent, sessions).map(|since| since.is_some())
+}
+
+/// When the exact source ended its turn, or `None` while it is at work.
+fn source_idle_since(
+    root: &Path,
+    intent: &AgentSwitchIntent,
+    sessions: &Path,
+) -> io::Result<Option<gwt_core::timestamp::UtcTimestamp>> {
     let Some(expected) = intent.runtime_stop.as_ref() else {
-        return Ok(false);
+        return Ok(None);
     };
     let observed = gwt::monitor_duplicate_runtime::capture_stop_request(
         root,
@@ -427,16 +436,102 @@ fn current_switch_runtime(
         &expected.requested_at,
     )?;
     if observed.as_ref() != Some(expected) {
-        return Ok(false);
+        return Ok(None);
     }
     let runtime = gwt_agent::SessionRuntimeState::load(&gwt_agent::runtime_state_path_for_pid(
         sessions,
         expected.host_pid,
         &expected.session_id,
     ))?;
-    Ok(runtime.status == gwt_agent::AgentStatus::Idle
+    Ok((runtime.status == gwt_agent::AgentStatus::Idle
         && runtime.is_current_normal_stop()
         && expected.matches_runtime(&expected.session_id, expected.host_pid, &runtime))
+    .then_some(runtime.updated_at))
+}
+
+/// Give up a request to save that could not be typed, and send the seat, which
+/// ended its turn for it, back to its Issue (agent-seat-and-conversation
+/// FR-040).
+fn give_up_save_request(
+    root: &Path,
+    sessions: &Path,
+    intent: &AgentSwitchIntent,
+    entry: &Arc<PtyWriterEntry>,
+    writers: &Arc<RwLock<HashMap<String, Arc<PtyWriterEntry>>>>,
+    revision: u64,
+) -> io::Result<()> {
+    let operation = &intent.request.operation_id;
+    let (_, given_up) = gwt::try_mutate_scheduler_prefs(
+        &gwt::scheduler_prefs_path_for_repo_path(root),
+        |prefs| {
+            if prefs.agent_switch_intents.get(operation) != Some(intent) {
+                return Ok(false);
+            }
+            prefs
+                .transition_agent_switch(
+                    operation,
+                    AgentSwitchStage::Failed,
+                    Some("Programs that still run in the worktree kept gwt from asking for a save. Current work is kept; stop them before you ask again.".into()),
+                )
+                .map_err(switch_io)?;
+            Ok(true)
+        },
+    )?;
+    let Some(proof) = intent.runtime_stop.as_ref().filter(|_| given_up) else {
+        return Ok(());
+    };
+    let text = format!(
+        "[gwt] The request to save and end this turn is withdrawn: programs that still run in this worktree kept gwt from it. Go on with Issue #{}.\r",
+        proof.issue_number
+    );
+    let reservation = Arc::clone(&entry.handle)
+        .reserve_input_transaction()
+        .map_err(switch_io)?;
+    let refused = |details: &str| gwt_terminal::TerminalError::PtyIoError {
+        details: details.into(),
+    };
+    let mut body_typed = false;
+    super::agent_dispatch::drive_verified_pane_submit(
+        &text,
+        reservation.bracketed_paste_enabled(),
+        1,
+        |bytes| {
+            gwt::cli::execution_state::with_current_active_session_execution_identity_lease(
+                sessions,
+                &proof.execution_identity,
+                || {
+                    reservation.write_input_authorized(bytes, |commit| {
+                        super::agent_dispatch::with_current_monitor_prompt_input(
+                            entry,
+                            Some(
+                                crate::monitor_duplicate_runtime::HeldMonitorPromptSession::Bound(
+                                    &proof.execution_identity,
+                                ),
+                            ),
+                            || {
+                                if !exact_writer_is_current(writers, intent, entry) {
+                                    return Err(refused("the seat was replaced"));
+                                }
+                                if body_typed {
+                                    return commit(&mut || {});
+                                }
+                                reservation.with_unchanged_ordinary_input(revision, || {
+                                    commit(&mut || body_typed = true)
+                                })
+                            },
+                        )
+                    })
+                },
+            )
+            .map_err(|error| error.to_string())?
+            .ok_or("the seat ended")?
+            .map_err(|error| error.to_string())
+        },
+        std::thread::sleep,
+        || Ok(false),
+    )
+    .map_err(switch_io)?;
+    Ok(())
 }
 
 fn exact_writer_is_current(
@@ -649,23 +744,32 @@ fn drive_switch(
             intent.source_input_revision,
             entry.handle.ordinary_input_revision(),
         )?;
-        if entry.handle.has_unsent_user_input()
-            || !exact_writer_is_current(writers, intent, entry)
-            || !current_switch_runtime(root, intent, sessions).unwrap_or(false)
-        {
+        let idle_since = source_idle_since(root, intent, sessions)
+            .unwrap_or_default()
+            .filter(|_| {
+                !entry.handle.has_unsent_user_input()
+                    && exact_writer_is_current(writers, intent, entry)
+            });
+        let Some(idle_since) = idle_since else {
             set_switch_reason(
                 root,
                 intent,
                 "Waiting for the current turn to finish. Current work is kept.",
             )?;
             return Ok(false);
-        }
+        };
         let activity = gwt::scheduler::observe_agent_switch_checkpoint_cwd(
             &proof.execution_identity.worktree_path,
             proof.child_pid,
             proof.child_started_at,
         );
         if !activity.is_clear() {
+            if intent
+                .save_request_came_too_late(idle_since, gwt_core::timestamp::UtcTimestamp::now())
+            {
+                give_up_save_request(root, sessions, intent, entry, writers, revision)?;
+                return Ok(false);
+            }
             set_switch_reason(root, intent, &checkpoint_activity_reason(&activity))?;
             return Ok(false);
         }
