@@ -219,7 +219,7 @@ test.describe("Issue preview placement", () => {
 
     await expect(agentTerminal(page, "tab-issue::agent-preview").locator(".xterm")).toBeVisible();
     await expect(page.locator(".surface-knowledge .issue-preview")).toHaveCount(0);
-    await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
+    await openIssueOutput(page);
     const detail = page.locator(".knowledge-detail-pane");
     await expect(detail.locator(".issue-preview-empty")).toHaveText("Shown in its own window. Use Focus window to view the agent output.");
     await detail.locator('[data-action="focus-surface-window"]').click();
@@ -247,6 +247,7 @@ test.describe("Issue preview placement", () => {
     await page.screenshot({ path: info.outputPath("issue-4804-existing-window.png") });
 
     for (let repeat = 0; repeat < 2; repeat += 1) {
+      if (repeat) await openIssueOutput(page);
       await detail.locator('[data-action="focus-surface-window"]').click();
       await expect(agentTerminal(page, "tab-issue::agent-preview-2").locator(".xterm")).toBeVisible();
       await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
@@ -446,7 +447,7 @@ test.describe("Issue preview placement", () => {
     await expect(page.locator("#canvas, #fleet-minimap")).toHaveCount(0);
     await expect(page.locator("#op-strip-running")).toHaveText("3");
     await expect(inline).toHaveText("2 in Issues");
-    await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
+    await openIssueOutput(page);
 
     // SPEC #3885 T-005 / FR-012: the task keeps the link to its agent with no
     // second input face for the PTY.
@@ -550,6 +551,7 @@ test.describe("Issue preview placement", () => {
     // Back to the list: the read-only mirror and the selection.
     await page.locator(".surface-knowledge [data-issue-view='list']").click();
     await expect(root).toHaveAttribute("data-view-mode", "list");
+    await openIssueOutput(page);
     await expect(page.locator(".surface-knowledge .issue-split-pair")).toHaveCount(0);
     await expect(page.locator(".surface-knowledge .knowledge-row[data-selected]")).toHaveAttribute(
       "data-issue-number",

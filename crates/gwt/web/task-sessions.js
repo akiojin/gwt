@@ -67,7 +67,9 @@ function openOf(sessionId, works, automatic) {
     ["Tries", automatic?.attempts > 1 && `${automatic.attempts} automatic tries`]].filter(([, value]) => value);
 }
 
-export function taskOf(number, { projectKey, title = "", catalog, activity, roster, telemetry, inbox, works = [], themeOf = () => null, status }) {
+// An agent that was started by hand belongs to no issue; `loneWindow` names its
+// window, and that agent is the whole task.
+export function taskOf(number, { projectKey, title = "", loneWindow = null, catalog, activity, roster, telemetry, inbox, works = [], themeOf = () => null, status }) {
   const automatic = issueRecord(status, number);
   const windows = (catalog.appState.tabs || []).filter(tab => tab.project_key === projectKey);
   const launches = new Map(windows.flatMap(tab => tab.workspace?.launches || []).map(launch => [launch.window_id, launch]));
@@ -83,7 +85,8 @@ export function taskOf(number, { projectKey, title = "", catalog, activity, rost
   };
   const open = windows.flatMap(tab => tab.workspace?.windows || []).flatMap(window => {
     const agent = live.find(item => item.window_id === window.id && (!window.session_id || item.session_id === window.session_id));
-    if (window.is_pm || window.preset === "shell" || (agent?.issue_number ?? window.linked_issue_number) !== number) return [];
+    if (window.is_pm || window.preset === "shell") return [];
+    if (loneWindow ? window.id !== loneWindow : (agent?.issue_number ?? window.linked_issue_number) !== number) return [];
     const status = catalog.runtimeStates?.[window.id] ?? window.status, running = RUNNING.has(status), sessionId = window.session_id ?? agent?.session_id;
     const { member, record } = recordOf(sessionId), launch = launches.get(window.id) ?? null;
     const review = agent ? Boolean(agent.review_dispatch) : record?.role === "review";
@@ -98,7 +101,7 @@ export function taskOf(number, { projectKey, title = "", catalog, activity, rost
   let sessions = open.map(item => item.session).filter(Boolean);
   if (sessions.some(session => session.running)) sessions = sessions.filter(session => session.running);
   // Everyone who worked on it before, the last one first.
-  let earlier = members.flatMap(member => (member.history || []).filter(record => record.issue_number === number).map(record => ({ member, record })))
+  let earlier = members.flatMap(member => (member.history || []).filter(record => !loneWindow && record.issue_number === number).map(record => ({ member, record })))
     .sort((left, right) => (Date.parse(right.record.started_at) || 0) - (Date.parse(left.record.started_at) || 0))
     .map(({ member, record }) => ({ id: record.session_id, windowId: null, ...toolOf(record.provider, record.role === "review"), running: false, state: "stopped", stateLabel: "Stopped",
       reason: "", launch: null, facts: factsOf({ record, member, sessionId: record.session_id, startedAt: record.started_at }) }))
@@ -114,6 +117,7 @@ export function taskOf(number, { projectKey, title = "", catalog, activity, rost
     // It waits outside the queue until it is put back.
     automatic: false, canRetry: failed,
   } : null;
+  if (loneWindow) return { key: `${projectKey}:${loneWindow}`, number: null, title: text(title) || "One-off task", sessions, earlier, failure, theme: null, question: null, notes: [] };
   return { key: `${projectKey}:${number}`, number, title: text(title) || text(item?.issue?.title) || `Issue #${number}`, sessions, earlier, failure,
     theme: themeOf(number) ?? null,
     question: null, notes: [] };

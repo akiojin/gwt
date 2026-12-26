@@ -190,7 +190,7 @@ function LooseWork({ loose, actions }) {
           <div className="task-rows" role="list" aria-label={COPY.oneOff}>
             {loose.agents.map(agent => (
               <div key={agent.id} className="knowledge-row" role="listitem" data-window-id={agent.id}>
-                <button type="button" className="knowledge-row-select" onClick={() => actions.openWindow(agent.id)}>
+                <button type="button" className="knowledge-row-select" onClick={() => actions.openLoneAgent(agent.id)}>
                   <TaskMark state={agent.mark} />
                   <span className="task-row__text">
                     <span className="task-row__title">{agent.title}</span>

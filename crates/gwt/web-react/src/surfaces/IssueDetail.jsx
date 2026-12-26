@@ -7,7 +7,7 @@ import { goToSection } from "../hosts/focus.js";
 import { BorrowedTerminal } from "../hosts/TerminalHost.jsx";
 import { useDraft } from "../hosts/useDraft.js";
 
-// The pane beside the issue list: one issue, and what can be done with it. The
+// The Issue of one task, in the place of the list: one issue, and what can be done with it. The
 // model decides what is shown (`view`); this draws it and names the choice.
 
 function CompactButton({ action, primary = false, children, ...rest }) {
@@ -54,15 +54,20 @@ function Tiers({ tiers, actions }) {
   </section>;
 }
 
-const CLOSE_PREVIEW = { text: "Close the selected issue preview and return to the list.", key: "close-preview" };
+const CLOSE_PREVIEW = { text: "Return to the list of tasks.", key: "close-preview" };
 
-function Tabs({ tab, actions }) {
-  return <div className="knowledge-state-filter modal-header issue-detail-tabs" role="group" aria-label="Issue preview content">
-    {[["issue", "Issue"], ["output", "Output"]].map(([id, label]) => <button key={id} type="button" className={tab === id ? "is-active" : ""}
-      data-issue-detail-view={id} aria-pressed={tab === id} onClick={() => actions.showTab(id)}>{label}</button>)}
-    <button type="button" className="wizard-button is-compact issue-preview-close" data-action="close-issue-preview" {...explainedProps(CLOSE_PREVIEW)}
-      aria-label="Close preview" onClick={actions.closePreview}>×</button>
-  </div>;
+// The head of a task's Issue, the same as on the task's conversation, which is
+// one press away once somebody worked on it.
+function Tabs({ tab, begun, actions }) {
+  return <header className="task-talk__head issue-detail-tabs">
+    <button type="button" className="text-button" data-action="close-issue-preview" {...explainedProps(CLOSE_PREVIEW)} onClick={actions.closePreview}>‹ Tasks</button>
+    <div className="task-talk__tabs" role="group" aria-label="View">
+      {begun && [["conversation", "Conversation"], ["terminal", "Terminal"]].map(([id, label]) =>
+        <button key={id} type="button" data-task-view={id} aria-pressed={false} onClick={() => actions.openTask(id)}>{label}</button>)}
+      {[["issue", "Issue"], ["output", "Output"]].map(([id, label]) => <button key={id} type="button"
+        data-issue-detail-view={id} aria-pressed={tab === id} onClick={() => actions.showTab(id)}>{label}</button>)}
+    </div>
+  </header>;
 }
 
 function AgentPreview({ preview, actions }) {
@@ -394,10 +399,20 @@ function Body({ view, actions }) {
 const withIssueLinks = (text, open) => text.split(/(#\d+)/).map((part, index) => index % 2
   ? <button key={index} type="button" className="text-button" onClick={() => open(Number(part.slice(1)))}>{part}</button> : part);
 
+function Place({ place, actions }) {
+  return <section className="issue-place" aria-label="Where this task stands">
+    <h4>{place.title}</h4>
+    <p className="issue-detail-wait" role="status">{withIssueLinks(place.text, actions.openIssue)}</p>
+    {place.near.length > 0 && <ol>{place.near.map(({ number, title, position, current }) => <li key={number}>
+      <button type="button" data-near-task={number} aria-current={current ? "true" : undefined} disabled={current} onClick={() => actions.openIssue(number)}>
+        <span>{position}</span>{`#${number} ${title}`}</button></li>)}</ol>}
+  </section>;
+}
+
 function Issue({ view, actions }) {
   return <>
     <Header view={view} actions={actions} />
-    {view.wait && <p className="issue-detail-wait" role="status">{withIssueLinks(view.wait, actions.openIssue)}</p>}
+    {view.place && <Place place={view.place} actions={actions} />}
     {view.failure && <section className="issue-detail-failure" aria-label={`Issue #${view.number} failure`}><Facts facts={view.failure} /></section>}
     <Progress label="Acceptance criteria" {...view.acceptance} />
     <Body view={view} actions={actions} />
@@ -412,7 +427,7 @@ function Pane({ view, actions }) {
   if (view.hidden) return null;
   return <>
     {view.notice && <IssueNotice notice={view.notice} onOpen={actions.openNotice} />}
-    {view.tab && <Tabs tab={view.tab} actions={actions} />}
+    {view.tab && <Tabs tab={view.tab} begun={view.begun} actions={actions} />}
     {view.output && <>
       {view.output.tiers && <Tiers tiers={view.output.tiers} actions={actions} />}
       <Output output={view.output} actions={actions} />

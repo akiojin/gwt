@@ -37,6 +37,14 @@ test("a task without a window shows the last agent the roster recorded for it", 
   assert.deepEqual(taskOf(7, sources()).sessions, []);
 });
 
+test("an agent that was started by hand is a task by itself", () => {
+  const windows = [window("a", { linked_issue_number: null }), window("b", { linked_issue_number: null }), window("c")];
+  const members = [{ name: "Mika", history: [{ ...history("old", "2026-12-01T00:00:00Z"), issue_number: null }] }];
+  const task = taskOf(null, { ...sources({ windows, members, agents: [] }), title: "Try the new parser", loneWindow: "a" });
+  assert.deepEqual([task.key, task.number, task.title, task.earlier.length, task.theme], ["p:a", null, "Try the new parser", 0, null]);
+  assert.deepEqual(task.sessions.map(session => session.windowId), ["a"]);
+});
+
 test("an agent on its way in names its stage", () => {
   const [session] = taskOf(7, sources({ windows: [window("a", { status: "starting" })], launches: [{ window_id: "a", stage: "worktree" }] })).sessions;
   assert.deepEqual([session.stateLabel, session.launch.stage], ["Starting", "worktree"]);

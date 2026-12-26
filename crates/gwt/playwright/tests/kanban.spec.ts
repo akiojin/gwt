@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs";
 import { APP_URL, installEmbeddedRoutes } from "./_helpers/embedded-frontend";
 import { withNativeHiddenPage } from "./_helpers/native-chromium";
 import { chooseInNavigation } from "./_helpers/navigation";
-import { chooseInViewsMenu, chooseTaskAction, openTaskIssue } from "./_helpers/tasks-screen";
+import { chooseInViewsMenu, chooseTaskAction, openTaskIssue, showTaskList } from "./_helpers/tasks-screen";
 
 test("Issue #6211: repository labels never widen a row, and settings offer none", async ({ page }, info) => {
   const errors: string[] = [];
@@ -207,7 +207,8 @@ test.describe("Issue Bridge load recovery", () => {
     const pane = surface.locator(".knowledge-detail-pane");
     await expect(pane).toContainText("Issue Bridge detail body");
     const search = surface.locator(".knowledge-search");
-    await search.focus();
+    const held = pane.locator('[data-action="close-issue-preview"]');
+    await held.focus();
     await row.evaluate(element => { element.setAttribute("data-error-retained", "true"); });
     await page.evaluate(() => {
       const request = window.__knowledgeLoadMessages.filter(message => message.kind === "select_knowledge_bridge_entry").at(-1);
@@ -220,7 +221,8 @@ test.describe("Issue Bridge load recovery", () => {
     // The positive completion follows the error on the same FIFO dispatch.
     await expect(pane.locator(".knowledge-detail-title")).toHaveText("Recovered detail");
     await expect(row).toHaveAttribute("data-error-retained", "true");
-    await expect(search).toBeFocused();
+    await expect(held).toBeFocused();
+    await held.click();
     await search.fill("Issue");
     await expect.poll(() => page.evaluate(() => window.__knowledgeLoadMessages
       .filter(message => message.kind === "search_knowledge_bridge").length)).toBe(1);
@@ -251,10 +253,11 @@ test.describe("Issue Bridge load recovery", () => {
         sections: [{ title: "Description", body: "Issue Bridge detail body", body_html: "<p>Issue Bridge detail body</p>" }],
       } });
     });
-    await expect(pane.locator(".knowledge-detail-title")).toHaveText("Recovered after stale error");
     await expect(page.locator('[data-action="load-failure"]')).toHaveCount(0);
-    await expect(row.locator(".knowledge-row-select")).toHaveAttribute("aria-current", "true");
     await expect(search).toBeFocused();
+    await row.click();
+    await expect(pane.locator(".knowledge-detail-title")).toHaveText("Recovered after stale error");
+    await expect(row.locator(".knowledge-row-select")).toHaveAttribute("aria-current", "true");
     expect(errors, "zero console/page errors").toEqual([]);
     await page.screenshot({ path: info.outputPath("knowledge-error-completion.png") });
   });
@@ -327,8 +330,8 @@ test.describe("Issue Bridge load recovery", () => {
     await row.click();
     const pane = surface.locator(".knowledge-detail-pane");
     await expect(pane).toContainText("Issue Bridge detail body");
-    const search = surface.locator(".knowledge-search");
-    await search.focus();
+    const held = pane.locator('[data-action="close-issue-preview"]');
+    await held.focus();
     await page.evaluate(() => {
       const request = window.__knowledgeLoadMessages.filter(message => message.kind === "select_knowledge_bridge_entry").at(-1);
       window.__issueBridgeFixtureSocket.emit({ ...request, kind: "knowledge_detail", detail: {
@@ -354,7 +357,7 @@ test.describe("Issue Bridge load recovery", () => {
         Object.isFrozen(receipt.detail.sections[0]), Object.isFrozen(receipt.detail.related_works)];
     })).toEqual([true, true, true, true, true, true]);
     await expect(row.locator(".knowledge-row-select")).toHaveAttribute("aria-current", "true");
-    await expect(search).toBeFocused();
+    await expect(held).toBeFocused();
     await page.evaluate(() => {
       window.__issueBridgeFixtureSocket.emit({ kind: "knowledge_detail", id: "issue-kanban", knowledge_kind: "issue", request_id: -1,
         detail: { number: 3273, title: "Stale detail must be rejected", sections: [] } });
@@ -370,7 +373,7 @@ test.describe("Issue Bridge load recovery", () => {
     await expect(pane.locator(".knowledge-detail-title")).toHaveText("Completed shared detail");
     await expect(pane.locator("strong")).toHaveText("Markdown");
     await expect(row.locator(".knowledge-row-select")).toHaveAttribute("aria-current", "true");
-    await expect(search).toBeFocused();
+    await expect(held).toBeFocused();
     expect(errors, "zero console/page errors").toEqual([]);
     await page.screenshot({ path: info.outputPath("knowledge-detail-completion.png") });
   });
@@ -408,6 +411,7 @@ test.describe("Issue Bridge load recovery", () => {
     const row = surface.locator('[data-issue-number="3096"]');
     await row.click();
     await expect(surface.locator(".knowledge-detail-pane")).toContainText("Issue Bridge detail body");
+    await showTaskList(surface);
     const search = surface.locator(".knowledge-search");
     await search.fill("Issue");
     await expect.poll(() => page.evaluate(() => window.__knowledgeLoadMessages
@@ -426,8 +430,6 @@ test.describe("Issue Bridge load recovery", () => {
         Object.isFrozen(receipt.entries[0]), Object.isFrozen(receipt.entries[0].labels),
         receipt.entries[0].title];
     })).toEqual([true, true, true, true, "Authoritative semantic result"]);
-    await expect(row.locator(".knowledge-row-select")).toHaveAttribute("aria-current", "true");
-    await expect(surface.locator(".knowledge-detail-pane")).toContainText("Issue Bridge detail body");
     await expect(search).toBeFocused();
     await page.evaluate(() => {
       const request = window.__knowledgeLoadMessages.find(message => message.kind === "search_knowledge_bridge");
@@ -439,11 +441,12 @@ test.describe("Issue Bridge load recovery", () => {
         sections: [{ title: "Description", body: "Issue Bridge detail body", body_html: "<p>Issue Bridge detail body</p>" }],
       } });
     });
-    await expect(surface.locator(".knowledge-detail-title")).toHaveText("Search FIFO marker");
     await expect(row.locator(".knowledge-row-title")).toHaveText("Authoritative semantic result");
+    await expect(search).toBeFocused();
+    await row.click();
+    await expect(surface.locator(".knowledge-detail-title")).toHaveText("Search FIFO marker");
     await expect(row.locator(".knowledge-row-select")).toHaveAttribute("aria-current", "true");
     await expect(surface.locator(".knowledge-detail-pane")).toContainText("Issue Bridge detail body");
-    await expect(search).toBeFocused();
     expect(errors, "zero console/page errors").toEqual([]);
     await page.screenshot({ path: info.outputPath("knowledge-search-completion.png") });
   });
@@ -770,8 +773,8 @@ test.describe("Issue Bridge load recovery", () => {
     await row.click();
     const pane = surface.locator(".knowledge-detail-pane");
     await expect(pane).toContainText("Issue Bridge detail body");
-    const search = surface.locator(".knowledge-search");
-    await search.focus();
+    const held = pane.locator('[data-action="close-issue-preview"]');
+    await held.focus();
     await row.evaluate(element => element.setAttribute("data-list-retained", "true"));
     await page.evaluate(() => {
       const receipt = (window as any).__knowledgeEntriesReceipt;
@@ -780,7 +783,7 @@ test.describe("Issue Bridge load recovery", () => {
     await expect(row).toHaveAttribute("data-list-retained", "true");
     await expect(row).toHaveAttribute("data-selected", "true");
     await expect(pane).toContainText("Issue Bridge detail body");
-    await expect(search).toBeFocused();
+    await expect(held).toBeFocused();
     await page.evaluate(() => {
       const receipt = (window as any).__knowledgeEntriesReceipt;
       window.__issueBridgeFixtureSocket.emit({ ...receipt, request_id: -1, entries: [
@@ -793,7 +796,7 @@ test.describe("Issue Bridge load recovery", () => {
     await expect(row.locator(".knowledge-row-title")).toHaveText("List survived stale response");
     await expect(surface.locator(".knowledge-row")).toHaveCount(4);
     await expect(row).toHaveAttribute("data-selected", "true");
-    await expect(search).toBeFocused();
+    await expect(held).toBeFocused();
     expect(errors, "zero console/page errors").toEqual([]);
     await page.screenshot({ path: info.outputPath("knowledge-list-receipt.png") });
   });
@@ -813,7 +816,7 @@ test.describe("Issue Bridge load recovery", () => {
     await expect(page.locator(".surface-knowledge .tasks-screen")).not.toContainText("Closed issue hidden by default");
   });
 
-  test("selecting an Issue row renders cached detail in the right pane", async ({
+  test("selecting an Issue row renders its cached detail", async ({
     page,
   }) => {
     await installEmbeddedRoutes(page);
@@ -1073,6 +1076,7 @@ test.describe("Issue Bridge load recovery", () => {
       '[data-action="monitor-auto-apply"]',
       '[data-action="monitor-capacity-auto"]',
     ]) await expect(issueSurface.locator(selector)).toHaveCount(0);
+    await showTaskList(issueSurface);
     const gear = issueSurface.locator('.task-run [data-action="monitor-settings"]');
     await expect(gear).toHaveText("Up to 2 at once");
     await gear.click();
@@ -1259,7 +1263,7 @@ test.describe("Issue Bridge load recovery", () => {
     const paneBox = await pane.boundingBox();
     expect(operationBox!.x + operationBox!.width).toBeLessThanOrEqual(paneBox!.x + paneBox!.width + 1);
 
-    await issueSurface.locator('.knowledge-row[data-issue-number="3273"]').click();
+    await openTaskIssue(issueSurface, 3273);
     const gauge = pane.locator('.issue-detail-ac [role="progressbar"]');
     await expect(gauge).toHaveAttribute("aria-valuenow", "1");
     await expect(gauge).toHaveAttribute("aria-valuemax", "3");
@@ -1290,6 +1294,7 @@ test.describe("Issue Bridge load recovery", () => {
     expect(order).toEqual([...order].sort((left, right) => left - right));
 
     // AC-24: the new-task dialog is a .modal-* dialog; Register sends the title and closes.
+    await showTaskList(issueSurface);
     await issueSurface.locator('[data-action="issue-new"]').click();
     const dialog = page.locator(".modal-backdrop.issue-new-popover.open .modal-shell");
     await expect(dialog).toBeVisible();

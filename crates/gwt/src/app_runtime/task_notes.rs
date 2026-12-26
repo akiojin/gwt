@@ -1,7 +1,7 @@
 //! What agents and the Project Manager put on record about one task, for the
 //! conversation of that task, with the question it waits with (SPEC
 //! task-conversation-screen FR-005, FR-016), and what the user answers there
-//! (FR-027).
+//! (FR-029).
 
 use std::collections::{HashMap, HashSet};
 
@@ -70,7 +70,7 @@ impl AppRuntime {
     }
 
     /// The answer joins the thread as the user's own words and names the agents
-    /// that wrote there, so the ones that rest are told (FR-027).
+    /// that wrote there, so the ones that rest are told (FR-029).
     pub(super) fn reply_to_task_note_events(
         &self,
         context: &ProjectContext,

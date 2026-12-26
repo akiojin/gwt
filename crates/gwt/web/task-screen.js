@@ -15,7 +15,7 @@ import { createDetachedIslandContainer, mountIsland, placeIslandContainer, remov
 // `project` is the page's own key: a decision is answered in its queue.
 export function createTaskScreen({ document, read, project, sources = [], send, openTerminal, terminalActions, onStop, onOpen, onOpenIssue, onOpenTheme, onBack, upload = uploadAttachmentFile }) {
   const element = createDetachedIslandContainer(document);
-  const place = createUiStateStore({ number: null, title: "", shown: false });
+  const place = createUiStateStore({ number: null, loneWindow: null, title: "", shown: false });
   const talk = createTaskConversation({
     // The PM's window counts its own requests on this connection.
     send, onStop, upload, requestsAfter: 1_000_000_000,
@@ -89,16 +89,20 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
     readNotes();
     return mine;
   }
-  const taskFor = (number, title) => taskOf(number, { ...read(), title });
+  const taskFor = (number, { title, loneWindow } = {}) => taskOf(number, { ...read(), title, loneWindow });
   const draw = () => {
-    const { number, title, shown } = place.read();
-    if (!shown || number === null) return;
-    drawn = number;
-    const task = { ...taskFor(number, title), checks: followChecks(number, rowOf(number)), ...(notes.number === number ? { notes: notes.list, question: notes.question } : {}) };
+    const { number, loneWindow, title, shown } = place.read();
+    if (!shown || (number ?? loneWindow) === null) return;
+    const found = taskFor(number, { title, loneWindow });
+    // What an agent without an issue said stays when its window is closed.
+    if (loneWindow && !found.sessions.length) return;
+    drawn = number ?? loneWindow;
+    const task = { ...found, checks: followChecks(number, rowOf(number)), ...(notes.number === number ? { notes: notes.list, question: notes.question } : {}) };
     talk.show(task);
     const session = task.sessions.find(({ windowId }) => windowId && windowId === wanted);
     wanted = null;
     if (session) talk.actions.select(session.id, onTerminal ? "terminal" : "conversation");
+    else if (onTerminal) talk.actions.openTab("terminal");
     onTerminal = false;
   };
   const stops = [place.subscribe(state => state, draw), place.subscribe(({ number, shown }) => shown ? number : null, readNotes), ...sources.map(source => source.subscribeFrame(state => state, draw))];
@@ -106,16 +110,19 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
     // Whether the task has something to show: an agent, or why none started.
     // With `windowId`, whether that window's agent is one of the task's.
     has(number, windowId = null) {
-      const task = taskFor(number);
+      const task = taskFor(number, { loneWindow: number === null ? windowId : null });
       return windowId ? task.sessions.some(session => session.windowId === windowId) : task.sessions.length > 0 || task.failure !== null || waitsForChecks(rowOf(number));
     },
     // `title` is what the caller knows, for a task the queue does not hold.
     // `windowId` names the agent to begin with, when the task has several, and
     // `terminal` starts on that agent's terminal instead of the conversation.
+    // Without a number, that agent works on no issue and is a task by itself.
     open(number, { title = "", windowId = null, terminal = false } = {}) {
       wanted = windowId;
       onTerminal = terminal;
-      place.update(state => ({ ...state, number, title: title || (number === state.number ? state.title : "") }));
+      const loneWindow = number === null ? windowId : null;
+      place.update(state => ({ ...state, number, loneWindow,
+        title: title || (number === state.number && loneWindow === state.loneWindow ? state.title : "") }));
     },
     // `host` is where the screen stands, or null once another one takes its
     // place. A screen that left holds no terminal; what was written is kept.
@@ -125,7 +132,8 @@ export function createTaskScreen({ document, read, project, sources = [], send, 
         checked = null;
         placeIslandContainer(element, host);
         // Nobody followed the conversation in the meantime.
-        if (drawn === place.read().number) talk.refresh();
+        const { number, loneWindow } = place.read();
+        if (drawn === (number ?? loneWindow)) talk.refresh();
         place.update(state => ({ ...state, shown: true }));
         island = mountIsland("task-conversation", element, props);
         onOpen();
