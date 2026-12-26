@@ -1,4 +1,5 @@
 import { createUiStateStore } from "./ui-state-store.js";
+import { formatClockTime } from "./time-format.js";
 
 // A route key can also arrive as the title when project metadata is incomplete.
 export function projectDisplayName(project, fallback = "Untitled project") {
@@ -66,13 +67,13 @@ export function projectOperationStatus(pm, paused, monitor, execution) {
   const auto = monitorPresentation(monitor ?? {});
   const effective = execution?.effective_state;
   let { state, label } = auto;
-  let patrol = "Autonomous loop active";
+  let patrol = "Patrol active";
   if (paused || effective === "stopped" || effective === "stopping") {
     state = effective === "stopping" ? "project_stopping" : "project_stopped";
     label = effective === "stopping" ? "Project stopping" : "Project stopped";
-    patrol = "Autonomous loop stopped with the project";
+    patrol = "Patrol stopped with the project";
   } else if (monitor?.enabled === false || monitor?.state === "disabled") {
-    patrol = "Issues monitoring stopped";
+    patrol = "Run automatically is off";
   } else if (pm.kind === "starting") {
     state = "pm_starting";
     label = "PM starting";
@@ -94,9 +95,9 @@ export function projectOperationStatus(pm, paused, monitor, execution) {
     } else if (monitor?.enabled !== true) {
       state = "unknown";
       label = "Unknown";
-      patrol = "Issues monitoring status unavailable";
+      patrol = "Run automatically: unknown";
     } else if (auto.state === "error" || auto.state === "auth_required" || auto.state === "quota_hold") {
-      patrol = `Issues monitoring: ${auto.label}`;
+      patrol = `Run automatically: ${auto.label}`;
     }
   }
   if (pm.kind !== "running") patrol = "";
@@ -104,12 +105,24 @@ export function projectOperationStatus(pm, paused, monitor, execution) {
   return Object.freeze({ ...pm, paused, state, label, patrol, detail, monitorState: auto.state, quotaHold: auto.quotaHold });
 }
 
+// The tasks that wait for the PM's decision (launch-resolver FR-006). gwt never
+// decides for the PM, so while the PM is not running they stay where they are.
+export function decisionWaitsView(waits, pmKind, options) {
+  if (!waits?.count) return null;
+  const stopped = ["stopped", "blocked", "unavailable"].includes(pmKind);
+  const one = waits.count === 1, at = formatClockTime(waits.since, options);
+  const since = at.title ? one ? ` since ${at.text}` : `, the first one since ${at.text}` : "";
+  return { count: waits.count, since: waits.since, stopped,
+    text: `${one ? "1 task waits" : `${waits.count} tasks wait`} for the Project Manager's decision${since}.${
+      stopped ? ` The Project Manager is not running, so ${one ? "it does" : "they do"} not start.` : ""}` };
+}
+
 const DEFAULT_MONITOR_COUNTS = Object.freeze({ queue: 0, active: 0, maxActive: 1 });
 const text = (value) => (typeof value === "string" ? value : "");
 
 // SPEC 5016 AC-HS1: the one derived state for operator attention. Agent
 // counts come from the server aggregate; the waiting queue, the combined
-// judgment-waiting value and the Auto-run status come from the Issues model;
+// judgment-waiting value and the "Run automatically" status come from the Issues model;
 // stuck work and its reasons come from the Work projection. The status strip,
 // the tab title and the Works heading read only this value.
 function deriveOperatorSummary({ aggregate = {}, monitor = null, projectStatus, stuck = "" } = {}) {
@@ -128,6 +141,7 @@ function deriveOperatorSummary({ aggregate = {}, monitor = null, projectStatus, 
       quota_hold: status.quota_hold ?? null,
       last_error: status.last_error ?? null,
       needs_human_count: status.needs_human_count ?? null,
+      ...(status.decision_waits && { decision_waits: Object.freeze({ ...status.decision_waits }) }),
     }),
     awaitingDecision: Object.freeze({
       count: Number.isInteger(decision?.count) && decision.count >= 0 ? decision.count : null,
@@ -152,6 +166,9 @@ export function createProjectPageMetadata({
   // Puts an icon on the browser tab. The page passes it in: the React bundle
   // is built from this module, so this module cannot import the bundle.
   showIcon = () => {},
+  // The image at an address as a `data:` address, or null. Passed in as well:
+  // the bundle loads nothing over the network.
+  readImage = async () => null,
   scheduleFrame,
 } = {}) {
   let name = "Project";
@@ -168,6 +185,8 @@ export function createProjectPageMetadata({
     if (inputs.monitor !== monitor || inputs.projectStatus !== projectStatus) publishSummary({ monitor, projectStatus });
   }
   function applyStuck(value) { publishSummary({ stuck: value }); }
+  // The image a person chose for the project, as a `data:` address.
+  let picture = null, pictureAsked = null;
   let latestRevision = -1;
   let attentionSyncPending = false;
   function render() {
@@ -186,9 +205,23 @@ export function createProjectPageMetadata({
       const color = style.getPropertyValue(token).trim() || "currentColor";
       const foreground = style.getPropertyValue("--color-text-strong").trim() || "currentColor";
       const escape = (value) => value.replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;");
-      const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect x="2" y="2" width="28" height="28" rx="7" fill="${escape(color)}"/>${unread ? `<circle cx="25" cy="7" r="6" fill="${escape(foreground)}"/>` : ""}</svg>`;
+      const ground = style.getPropertyValue("--color-canvas").trim() || "none";
+      // The state is the whole icon, or a dot on the chosen image.
+      const mark = picture
+        ? `<image width="32" height="32" href="${escape(picture)}"/><circle cx="25" cy="25" r="6" fill="${escape(color)}" stroke="${escape(ground)}" stroke-width="2"/>`
+        : `<rect x="2" y="2" width="28" height="28" rx="7" fill="${escape(color)}"/>`;
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">${mark}${unread ? `<circle cx="25" cy="7" r="6" fill="${escape(foreground)}"/>` : ""}</svg>`;
       showIcon(`data:image/svg+xml,${encodeURIComponent(svg)}`, { state, unread: String(unread) });
     } catch { /* Favicon support is optional; title and acknowledgement continue. */ }
+  }
+  // An icon loads nothing by itself, so the image goes into it.
+  async function setPicture(address) {
+    pictureAsked = address;
+    // The state alone does without an image that cannot be read.
+    const image = address ? await readImage(address).catch(() => null) : null;
+    if (pictureAsked !== address || image === picture) return;
+    picture = image;
+    render();
   }
   function setProjectName(value) { name = String(value || "Project"); render(); }
   function reportAttention() {
@@ -252,5 +285,5 @@ export function createProjectPageMetadata({
     }
     acknowledge();
   });
-  return { setProjectName, update, resetConnection, reportAttention, summary, applyMonitor, applyStuck };
+  return { setProjectName, setPicture, update, resetConnection, reportAttention, summary, applyMonitor, applyStuck };
 }

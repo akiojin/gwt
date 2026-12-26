@@ -16,11 +16,13 @@
 // - mountPmSettings(host): the Project Manager's state and rules. Returns what ends it.
 // - pmOverview, standingInstructions: how every PM is, and what they always
 //   follow (pm-overview.js). Read while their section is open.
+// - projectContainers: the containers of the project (project-containers.js).
 // - projectHooks: the person's scripts for this project (project-hooks.js).
 // - projectMemory: what its agents learned (project-memory.js).
 // - mountProjectsFolder(host): where new projects go. Returns the mounted island.
 // - getThemeManager(): the page's one theme preference, or nothing before it starts.
 import { cleanMark } from "./side-list.js";
+import { drawPicture } from "./project-picture.js";
 import { createIslandContainer, mountIsland, placeIslandContainer, removeIslandContainer } from "./react/islands.js";
 import { NO_SUPPORTED_AGENTS, createSupportedAgents, supportedAgentMaintained, supportedAgentsListed } from "./supported-agents.js";
 import { createUiStateStore } from "./ui-state-store.js";
@@ -87,6 +89,8 @@ export function createSettingsSurface({
   mountMessageStorage,
   // The open projects with their marks (side-list.js).
   sideStore = createUiStateStore({ projects: [] }),
+  // Draws a chosen image as the mark of a project.
+  draw = drawPicture,
   getThemeManager = null,
   projectEnvironmentSetsModel = createUiStateStore({}),
   // Issue #7728: the PM half of the project stop/start state.
@@ -100,6 +104,7 @@ export function createSettingsSurface({
   teamSettings = null,
   pmOverview = null,
   standingInstructions = null,
+  projectContainers = null,
   ownComputers = null,
   copyText = async text => { await document.defaultView.navigator.clipboard.writeText(text); return true; },
   scheduleFrame,
@@ -148,6 +153,7 @@ export function createSettingsSurface({
     measurementEnabled: true,
     measurementRetentionDays: 30,
     workerCount: null,
+    dailyTokens: null,
     lowerWhenBusy: true,
     speed: "",
     paidSpeedAllowed: false,
@@ -161,6 +167,8 @@ export function createSettingsSurface({
   const issueSettingsModel = createUiStateStore({}, { scheduleFrame });
   // What the last change of this project's mark came to.
   const projectMarkModel = createUiStateStore({ pending: false, error: "", saved: 0 });
+  // The icons of this project's repository; null until they are asked for.
+  const projectPicturesModel = createUiStateStore({ pictures: null, error: "" });
   const globalUpdateModel = createUiStateStore({ auto_apply_updates: null, auto_apply_updates_effective: false, draft: null, loaded: false, drains: {} }, { scheduleFrame });
   const updateCheckModel = createUiStateStore({ label: "" });
   const supportedAgentsModel = createUiStateStore(NO_SUPPORTED_AGENTS, { scheduleFrame });
@@ -169,7 +177,7 @@ export function createSettingsSurface({
     system: systemSettingsModel, machine: machineSettingsModel, setup: setupChecksModel, issues: issueSettingsModel,
     update: globalUpdateModel, updateCheck: updateCheckModel, customAgents: customAgentsModel, customAgentEditor: customAgentEditorModel,
     agentBackends: agentBackendsModel, environmentSets: projectEnvironmentSetsModel, projectManager: projectAutonomyPmModel,
-    projectMark: projectMarkModel, side: sideStore,
+    projectMark: projectMarkModel, projectPictures: projectPicturesModel, side: sideStore,
   };
   // The open windows, by the element that holds them.
   const windows = new Map();
@@ -291,6 +299,7 @@ export function createSettingsSurface({
       measurementEnabled: event.measurement_enabled !== false,
       measurementRetentionDays: Number.isInteger(event.measurement_retention_days) ? event.measurement_retention_days : 30,
       workerCount: Number.isInteger(event.worker_count) ? event.worker_count : null,
+      dailyTokens: Number.isInteger(event.daily_tokens_millions) ? event.daily_tokens_millions : null,
       lowerWhenBusy: event.lower_when_busy !== false,
       speed: event.speed || "normal",
       paidSpeedAllowed: event.paid_speed_allowed === true,
@@ -302,12 +311,21 @@ export function createSettingsSurface({
     else if (saving) setSystemStatus("Saved.", "success");
   }
 
-  function setProjectMark(root, mark) {
+  // Letters, a picture, or neither for the mark that comes from the name.
+  function setProjectMark(root, { mark = null, picture = null } = {}) {
     projectMarkModel.update(state => ({ ...state, pending: true, error: "" }));
-    if (projectSend(root)({ kind: "set_project_mark", mark }) === "unavailable") applyProjectMark({ error: "gwt is not connected." });
+    if (projectSend(root)({ kind: "set_project_mark", mark, picture: picture && picture.split(",")[1] }) === "unavailable") applyProjectMark({ error: "gwt is not connected." });
   }
   function applyProjectMark({ error }) {
     projectMarkModel.update(state => ({ pending: false, error: error || "", saved: state.saved + (error ? 0 : 1) }));
+  }
+
+  function listProjectPictures(root) {
+    projectPicturesModel.update(() => ({ pictures: null, error: "" }));
+    if (projectSend(root)({ kind: "list_project_pictures" }) === "unavailable") applyProjectPictures({ error: "gwt is not connected." });
+  }
+  function applyProjectPictures({ pictures = [], error }) {
+    projectPicturesModel.update(() => ({ pictures, error: error || "" }));
   }
 
   function requestSetupChecks(identity = null) {
@@ -487,6 +505,7 @@ export function createSettingsSurface({
   }
 
   function resyncSettings() {
+    teamSettings?.askSharing();
     if (openWindows().size) {
       requestSettingsSnapshots(true);
       // The answer to a check sent before the connection dropped is lost.
@@ -518,6 +537,7 @@ export function createSettingsSurface({
       autonomy: createProjectAutonomyControl && (host => {
         const control = createProjectAutonomyControl({
           projectTitle: () => project.name,
+          switchLabel: "Run automatically",
           send: (running, force_stop, automatic) => dispatch({ kind: "set_project_autonomy", running, ...(force_stop && { force_stop }), ...(automatic && { automatic }) }),
         });
         placeIslandContainer(control.element, host);
@@ -537,8 +557,9 @@ export function createSettingsSurface({
         send(message);
       } }) }),
       scripts: projectHooks && (host => released(projectHooks.mount(host))),
+      containers: projectContainers && (host => projectContainers.mount(host)),
       memory: projectMemory && (host => released(projectMemory.mount(host))),
-      team: teamSettings && (host => teamSettings.mount(host)),
+      team: teamSettings && (host => teamSettings.mount(host, { openSharing: () => openSection(body, "board", true) })),
       pmOverview: pmOverview && (host => pmOverview.mount(host)),
       standingEverywhere: standingInstructions && (host => standingInstructions.mount(host)),
       standingHere: standingInstructions && (host => standingInstructions.mount(host, { project: true,
@@ -582,10 +603,13 @@ export function createSettingsSurface({
         if (window.confirm(`Delete custom agent "${id}"?`)) send({ kind: "delete_custom_agent", agent_id: id });
       },
       setAutonomous: enabled => projectSend(project.root)({ kind: "set_issue_monitor_autonomous_mode", enabled }),
+      setDeliveryLimits: change => projectSend(project.root)({ kind: "set_issue_monitor_delivery_limits", change }),
       openWork: () => openSettings({ section: "work" }),
       chooseEnvironmentSet: name => chooseEnvironmentSet(project.root, name),
       cleanMark,
-      setProjectMark: mark => setProjectMark(project.root, mark),
+      setProjectMark: chosen => setProjectMark(project.root, chosen),
+      listPictures: () => listProjectPictures(project.root),
+      drawPicture: source => draw(body.ownerDocument.defaultView, source),
     };
   }
 
@@ -683,6 +707,7 @@ export function createSettingsSurface({
     applySystemSettingsEvent,
     applyMachineSettings,
     applyProjectMark,
+    applyProjectPictures,
     applySetupChecks,
     applyAutostartStatus,
     applyAutostartError,

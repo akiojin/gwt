@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef } from "react";
 import { focusWithoutScroll } from "../hosts/focus.js";
 import { useSecretInput } from "../hosts/secret-input.js";
 import { useStoreSelector } from "../store/useStoreSelector.js";
+import { assignedText } from "./settings-texts.js";
 
 // SPEC profile-window FR-027: shown in place of every value until Show.
 const HIDDEN_VALUE = "••••••••";
@@ -41,7 +42,7 @@ function SetRow({ profile, selected, waiting, actions }) {
       <span className="profile-row-meta">{[
         plural(variables.length, "variable"),
         `${notPassed.length} not passed`,
-        `Assigned to ${plural(profile.assigned_project_count || 0, "project")}`,
+        assignedText(profile),
       ].join(" · ")}</span>
     </button>
     <div className="profile-row-actions">

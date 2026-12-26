@@ -412,8 +412,16 @@ fn relevant_tree_change(event: &notify::Event, [sessions, issues]: &[PathBuf; 2]
 /// Decisions the PM raised through its reports are bridged into the queue
 /// first, so the snapshot never loses a decision that was already waiting.
 pub fn load_decisions(repo: &Path) -> Option<gwt_core::decision_queue::QueueSnapshot> {
+    load_decisions_with(repo, &Default::default())
+}
+
+/// [`load_decisions`] with the earlier answers that `search` asks for.
+pub fn load_decisions_with(
+    repo: &Path,
+    search: &gwt_core::decision_queue::AnswerSearch,
+) -> Option<gwt_core::decision_queue::QueueSnapshot> {
     sync_decisions(repo);
-    decision_snapshot(repo)
+    decision_snapshot(repo, search)
 }
 
 /// How many decisions of `repo` wait for the user; `None` when its queue
@@ -434,7 +442,7 @@ pub fn waiting_decisions(repo: &Path) -> Option<usize> {
             return Some(*count);
         }
     }
-    let count = decision_snapshot(repo)?.waiting_count;
+    let count = decision_snapshot(repo, &Default::default())?.waiting_count;
     // Without stamps the bridge is tried again, so nothing is kept.
     if let Some(stamps) = stamps {
         counted().insert(repo.to_owned(), (stamps, count));
@@ -512,10 +520,13 @@ fn unreadable_content(error: &gwt_core::GwtError) -> bool {
     }
 }
 
-fn decision_snapshot(repo: &Path) -> Option<gwt_core::decision_queue::QueueSnapshot> {
+fn decision_snapshot(
+    repo: &Path,
+    search: &gwt_core::decision_queue::AnswerSearch,
+) -> Option<gwt_core::decision_queue::QueueSnapshot> {
     #[cfg(test)]
     tests::observe_decision_read();
-    match gwt_core::decision_queue::snapshot(repo) {
+    match gwt_core::decision_queue::snapshot_with_answers(repo, search) {
         Ok(snapshot) => Some(snapshot),
         Err(error) => {
             tracing::warn!(
@@ -612,7 +623,7 @@ fn load_decisions_stamped(
 ) -> (Option<gwt_core::decision_queue::QueueSnapshot>, bool) {
     sync_decisions(repo);
     let stamped = stamp(&gwt_core::decision_queue::queue_path(repo), stamps).is_ok();
-    (decision_snapshot(repo), stamped)
+    (decision_snapshot(repo, &Default::default()), stamped)
 }
 
 #[cfg(test)]

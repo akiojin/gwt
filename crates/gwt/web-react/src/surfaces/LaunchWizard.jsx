@@ -208,6 +208,12 @@ const MODEL_HINTS = { grok: "Grok model id (blank = config)", muse: "Muse model 
 
 function Model({ wizard: w, send }) {
   const change = model => send({ kind: "set_model", model });
+  if (w.account_model) return (
+    <LaunchField label="Model">
+      <Note>{w.account_model}</Note>
+      <Help>The model you chose for this account.</Help>
+    </LaunchField>
+  );
   if (w.model_is_chosen) return (
     <LaunchField label="Model">
       <Note>{[w.selected_model || "Tool default", w.selected_reasoning].filter(Boolean).join(" · ")}</Note>
@@ -222,6 +228,8 @@ function Model({ wizard: w, send }) {
 
 const Agent = ({ wizard: w, speed, send }) => <>
   <LaunchChoice label="Agent" options={w.agent_options || []} value={w.selected_agent_id} onChange={value => send({ kind: "set_agent", agent_id: value })} />
+  {w.account_options?.length ? <LaunchSelect label="Account" options={w.account_options} value={w.selected_account || ""}
+    onChange={account_id => send({ kind: "set_account", account_id })} /> : null}
   <Model wizard={w} send={send} />
   {w.model_fallback_notice ? <LaunchField label="Model changed" wide><Note>{w.model_fallback_notice}</Note></LaunchField> : null}
   {speed ? <LaunchChoice label="Speed" options={speed.options} value={speed.selected} onChange={value => send({ kind: "set_codex_speed", speed: value })}>

@@ -369,3 +369,72 @@ fn the_rows_come_back_after_a_restart_and_the_same_wait_is_not_new() {
     assert!(NoticeList::open(path.clone()).rows().is_empty());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "not a list");
 }
+
+/// Opening and saving the agent settings is seen on the screen itself.
+#[test]
+fn a_press_that_the_screen_answers_leaves_no_notice() {
+    let signal = |message: &str| {
+        NoticeSignal::of(
+            &DispatchTarget::Project(PROJECT.parse().expect("project key")),
+            &BackendEvent::SchedulerToast {
+                notification_transition_id: None,
+                notification_transition: None,
+                level: "info".into(),
+                message: message.into(),
+                issue_number: None,
+                host_notice: false,
+            },
+            |_| None,
+        )
+    };
+    assert_eq!(signal("Issues settings opened"), None);
+    assert_eq!(signal("Issues settings saved"), None);
+    assert!(signal("Issues launch requested").is_some());
+}
+
+#[test]
+fn tasks_that_are_not_ready_are_told_as_that_and_not_as_an_account() {
+    let mut list = NoticeList::default();
+    let text = format!("{}Open one.", crate::scheduler::NOTHING_READY);
+    let signal = NoticeSignal::Standing {
+        project_key: PROJECT.into(),
+        last_error: None,
+        blackout: Some(text.clone()),
+    };
+    observe(&mut list, signal, 1);
+    let row = &list.rows()[0];
+    assert_eq!((&row.message, &row.details), (&text, &None));
+    assert_eq!(row.state, Some(NoticeState::NoAgent));
+}
+
+/// issue-completion-settlement FR-034.
+#[test]
+fn a_task_to_check_after_the_merge_is_told_once_until_it_is_checked() {
+    let mut list = NoticeList::default();
+    let signal = |tasks: &[(u64, &str)]| NoticeSignal::Checks {
+        project_key: PROJECT.into(),
+        tasks: tasks
+            .iter()
+            .map(|(number, title)| (*number, title.to_string()))
+            .collect(),
+    };
+    observe(&mut list, signal(&[]), 1);
+    assert!(list.rows().is_empty());
+    observe(&mut list, signal(&[(7, "Tidy the panel")]), 2);
+    observe(&mut list, signal(&[(7, "Tidy the panel")]), 3);
+    let row = list.rows()[0].clone();
+    assert_eq!((list.rows().len(), row.count, row.unread), (1, 1, true));
+    assert_eq!(row.category, NotificationCategory::Decision);
+    assert_eq!(row.issue_number, Some(7));
+    list.apply(&[row.id], NoticeAction::Dismiss);
+    observe(&mut list, signal(&[(7, "Tidy the panel")]), 4);
+    assert!(list.rows().is_empty(), "one that was dismissed stays away");
+    observe(
+        &mut list,
+        signal(&[(7, "Tidy the panel"), (8, "Export")]),
+        5,
+    );
+    assert_eq!(list.rows()[0].issue_number, Some(8));
+    observe(&mut list, signal(&[]), 6);
+    assert!(list.rows().iter().all(|row| row.resolved && !row.unread));
+}

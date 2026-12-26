@@ -19,11 +19,11 @@ test("resize failures explain the stale size and how to refresh it", () => {
   assert.equal(presentation.details, RAW);
 });
 
-test("input failures say the input was not delivered and to enter it again", () => {
+test("input failures say that the input did not arrive and where to write instead", () => {
   const presentation = windowCommandErrorPresentation({ id: "agent-1", operation: "input", message: RAW });
   assert.equal(presentation.title, "Input failed");
-  assert.match(presentation.message, /was not delivered/);
-  assert.match(presentation.message, /enter it again/);
+  assert.match(presentation.message, /did not reach the window/);
+  assert.match(presentation.message, /conversation of its task/);
   assert.equal(presentation.details, RAW);
 });
 

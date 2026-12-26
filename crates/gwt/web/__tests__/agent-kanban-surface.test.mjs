@@ -172,8 +172,8 @@ test("Issue #4804 Agent Kanban focuses an existing Issue window until it closes"
   const action = id => fixture.body.querySelector(`[data-window-id="${id}"] [data-action="undock"]`);
   surface.mount(fixture.body, workspace.windows[0]);
   assert.equal(action("agent-1").textContent, "◎");
-  assert.equal(action("agent-1").title, "Focus existing Issue window");
-  assert.equal(action("agent-1").getAttribute("aria-label"), "Focus existing Issue window");
+  assert.equal(action("agent-1").title, "Focus its existing window");
+  assert.equal(action("agent-1").getAttribute("aria-label"), "Focus its existing window");
   action("agent-1").click();
   action("agent-1").click();
   assert.deepEqual(focused, ["agent-free", "agent-free"]);
