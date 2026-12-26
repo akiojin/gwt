@@ -54,13 +54,8 @@ impl AppRuntime {
     /// The name of every open or recent project, by project key.
     fn listed_project_names(&self) -> std::collections::BTreeMap<String, String> {
         let recent = self.recent_projects.iter().filter_map(|project| {
-            let key = self
-                .recent_project_key(&project.path)
-                .map(ToString::to_string);
-            Some((
-                key.or_else(|| project.project_key.clone())?,
-                project.title.clone(),
-            ))
+            let key = self.recent_project_key(&project.path)?;
+            Some((key.to_string(), project.title.clone()))
         });
         let open = self.tabs.iter().filter_map(|tab| {
             let key = self.project_key_for_tab(&tab.id)?;
