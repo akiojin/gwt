@@ -416,14 +416,41 @@ pub fn load_decisions(repo: &Path) -> Option<gwt_core::decision_queue::QueueSnap
     decision_snapshot(repo)
 }
 
+/// How many decisions of `repo` wait for the user; `None` when its queue
+/// cannot be read. Every page and the menu bar ask again and again, so the
+/// queue is read only after it or the report journal changed.
+pub fn waiting_decisions(repo: &Path) -> Option<usize> {
+    type Counted = std::collections::HashMap<PathBuf, (Vec<SourceStamp>, usize)>;
+    static COUNTED: std::sync::OnceLock<std::sync::Mutex<Counted>> = std::sync::OnceLock::new();
+    let counted = || {
+        COUNTED
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    let stamps = sync_decisions(repo);
+    if let (Some(stamps), Some((seen, count))) = (&stamps, counted().get(repo)) {
+        if stamps == seen {
+            return Some(*count);
+        }
+    }
+    let count = decision_snapshot(repo)?.waiting_count;
+    // Without stamps the bridge is tried again, so nothing is kept.
+    if let Some(stamps) = stamps {
+        counted().insert(repo.to_owned(), (stamps, count));
+    }
+    Some(count)
+}
+
 /// Issue #8121: the bridge decodes the whole report journal, and every page
 /// asks for the decision counts each five seconds. Its outcome depends only
 /// on the report journal and the queue, so it is skipped while both files are
 /// the ones the last completed bridge left behind. The journal is stamped
 /// before the bridge reads it and the queue after the bridge wrote it: a
 /// report that lands during the bridge, or a queue write by anyone else, is
-/// bridged by the next call.
-fn sync_decisions(repo: &Path) {
+/// bridged by the next call. Returns the stamps of what is bridged, `None`
+/// when the next call has to try again.
+fn sync_decisions(repo: &Path) -> Option<Vec<SourceStamp>> {
     static BRIDGED: std::sync::OnceLock<
         std::sync::Mutex<std::collections::HashMap<PathBuf, Vec<SourceStamp>>>,
     > = std::sync::OnceLock::new();
@@ -439,7 +466,7 @@ fn sync_decisions(repo: &Path) {
             .get(repo)
             == Some(&stamps)
     {
-        return;
+        return Some(stamps);
     }
     #[cfg(test)]
     tests::observe_decision_bridge();
@@ -453,27 +480,25 @@ fn sync_decisions(repo: &Path) {
     let mut bridged = bridged
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    match &result {
+    let settled = match &result {
         Ok(()) => {
             stamps.truncate(1);
-            if stamped && stamp(&queue, &mut stamps).is_ok() {
-                bridged.insert(repo.to_owned(), stamps);
-            } else {
-                bridged.remove(repo);
-            }
+            stamped && stamp(&queue, &mut stamps).is_ok()
         }
         // Issue #8602: a journal whose content cannot be read fails the same
         // way until the journal or the queue changes, so the failure is warned
         // once per input instead of on every poll. The bridge failed before
         // writing the queue, so both stamps describe that input.
-        Err(error) if stamped && unreadable_content(error) => {
-            bridged.insert(repo.to_owned(), stamps);
-        }
         // Any other failure (I/O, locking) and an unreadable stamp are retried
         // by the next call.
-        Err(_) => {
-            bridged.remove(repo);
-        }
+        Err(error) => stamped && unreadable_content(error),
+    };
+    if settled {
+        bridged.insert(repo.to_owned(), stamps.clone());
+        Some(stamps)
+    } else {
+        bridged.remove(repo);
+        None
     }
 }
 
@@ -488,6 +513,8 @@ fn unreadable_content(error: &gwt_core::GwtError) -> bool {
 }
 
 fn decision_snapshot(repo: &Path) -> Option<gwt_core::decision_queue::QueueSnapshot> {
+    #[cfg(test)]
+    tests::observe_decision_read();
     match gwt_core::decision_queue::snapshot(repo) {
         Ok(snapshot) => Some(snapshot),
         Err(error) => {
@@ -684,10 +711,19 @@ mod tests {
 
     thread_local! {
         static DECISION_BRIDGES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        static DECISION_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
     pub(super) fn observe_decision_bridge() {
         DECISION_BRIDGES.with(|bridges| bridges.set(bridges.get() + 1));
+    }
+
+    pub(super) fn observe_decision_read() {
+        DECISION_READS.with(|reads| reads.set(reads.get() + 1));
+    }
+
+    fn decision_reads() -> usize {
+        DECISION_READS.with(std::cell::Cell::get)
     }
 
     fn decision_bridges() -> usize {
@@ -739,6 +775,34 @@ mod tests {
         );
         assert_eq!(load_decisions(&repo).unwrap(), deferred);
         assert_eq!(decision_bridges(), bridges + 2);
+    }
+
+    #[test]
+    fn the_waiting_count_follows_the_queue_and_reads_it_once_per_change() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let repo = temp.path().join("repo");
+        fs::create_dir(&repo).unwrap();
+        let raise = |body: &str| {
+            let kind = gwt_core::pm_report::PmReportKind::Decision;
+            gwt_core::pm_report::post_report(&repo, kind, body, None).unwrap();
+        };
+        assert_eq!(waiting_decisions(&repo), Some(0));
+        raise("first choice");
+        assert_eq!(waiting_decisions(&repo), Some(1));
+        let reads = decision_reads();
+        assert_eq!(waiting_decisions(&repo), Some(1));
+        assert_eq!(decision_reads(), reads, "an unchanged queue is not read");
+        raise("second choice");
+        assert_eq!(waiting_decisions(&repo), Some(2));
+
+        let id = load_decisions(&repo).unwrap().items[0].id.clone();
+        let user = gwt_core::decision_queue::AnsweredBy::User;
+        gwt_core::decision_queue::answer(&repo, &id, "1", user).unwrap();
+        assert_eq!(waiting_decisions(&repo), Some(1));
+
+        fs::write(gwt_core::decision_queue::queue_path(&repo), "damaged").unwrap();
+        assert_eq!(waiting_decisions(&repo), None);
     }
 
     /// Issue #8602 AC-3: a journal the bridge cannot read fails the same way

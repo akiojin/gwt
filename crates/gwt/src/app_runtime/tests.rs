@@ -2178,6 +2178,7 @@ fn sample_runtime_with_events(
         overall_pm: Default::default(),
         known_themes: Default::default(),
         decision_answer_sequence: 0,
+        waiting_decisions: Default::default(),
         issue_monitor_review_dispatch_windows: HashSet::new(),
         terminal_close_candidates: HashMap::new(),
         terminal_convergence_scan_in_flight: false,

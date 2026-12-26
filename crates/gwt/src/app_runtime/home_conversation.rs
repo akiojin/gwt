@@ -189,8 +189,7 @@ impl AppRuntime {
                 .into_iter()
                 .map(|(project_key, root)| gwt::DecisionCountView {
                     project_key,
-                    waiting_count: gwt::pm_current::load_decisions(&root)
-                        .map(|queue| queue.waiting_count),
+                    waiting_count: gwt::pm_current::waiting_decisions(&root),
                 })
                 .collect();
             proxy.send(UserEvent::Dispatch(vec![OutboundEvent::reply(
