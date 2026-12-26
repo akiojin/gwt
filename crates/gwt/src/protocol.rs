@@ -7885,6 +7885,7 @@ mod tests {
                 items: vec![item],
                 withdrawn: Vec::new(),
                 answered: Vec::new(),
+                ..Default::default()
             }),
         );
         let event = BackendEvent::HomeConversation {
