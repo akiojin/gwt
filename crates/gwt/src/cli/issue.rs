@@ -146,6 +146,7 @@ pub(super) fn run_with_data<E: CliEnv>(
         IssueCommand::View { number, refresh } => {
             let entry = load_or_refresh_issue(env, IssueNumber(number), refresh)?;
             render_issue(out, &entry.snapshot);
+            crate::criteria_notice::shown(env.repo_path(), &entry);
             let snapshot = &entry.snapshot;
             *data = Some(serde_json::json!({
                 "number": snapshot.number.0,
@@ -1051,6 +1052,7 @@ fn run_monitor_status<E: CliEnv>(
     attach_verification_capacity(&mut status);
     attach_disk_space(&project_root, &mut status);
     attach_build_artifact_gc(&project_root, &mut status);
+    crate::criteria_notice::attach(&project_root, &mut status);
     attach_pm_wake_stall(&project_root, &mut status);
     attach_memory_pressure(&mut status);
     attach_spotlight(&mut status);
