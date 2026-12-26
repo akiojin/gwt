@@ -36,8 +36,8 @@ function Card({ card, createTerminalRuntime, dragType }) {
             {collapsed ? "+" : "-"}
           </button>
           <button type="button" data-action="undock" className="agent-kanban-card-action"
-            title={focusesExisting ? "Focus existing Issue window" : "Undock"}
-            aria-label={focusesExisting ? "Focus existing Issue window" : "Undock agent window"}
+            title={focusesExisting ? "Focus its existing window" : "Undock"}
+            aria-label={focusesExisting ? "Focus its existing window" : "Undock agent window"}
             onClick={action(card.onUndock)}>
             {focusesExisting ? "◎" : "↗"}
           </button>

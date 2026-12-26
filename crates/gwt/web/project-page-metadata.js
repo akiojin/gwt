@@ -73,7 +73,7 @@ export function projectOperationStatus(pm, paused, monitor, execution) {
     label = effective === "stopping" ? "Project stopping" : "Project stopped";
     patrol = "Autonomous loop stopped with the project";
   } else if (monitor?.enabled === false || monitor?.state === "disabled") {
-    patrol = "Issues monitoring stopped";
+    patrol = "Scheduler stopped";
   } else if (pm.kind === "starting") {
     state = "pm_starting";
     label = "PM starting";
@@ -95,9 +95,9 @@ export function projectOperationStatus(pm, paused, monitor, execution) {
     } else if (monitor?.enabled !== true) {
       state = "unknown";
       label = "Unknown";
-      patrol = "Issues monitoring status unavailable";
+      patrol = "Scheduler status unavailable";
     } else if (auto.state === "error" || auto.state === "auth_required" || auto.state === "quota_hold") {
-      patrol = `Issues monitoring: ${auto.label}`;
+      patrol = `Scheduler: ${auto.label}`;
     }
   }
   if (pm.kind !== "running") patrol = "";

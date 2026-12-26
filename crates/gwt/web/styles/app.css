@@ -1445,6 +1445,7 @@ body {
   font-size: var(--type-sm);
 }
 .issue-place :is(h4, p, ol) { margin: 0; }
+.issue-place__help { justify-self: start; }
 .issue-detail-wait { display: grid; gap: var(--space-1); }
 .issue-place h4 { color: var(--color-text-strong); font: inherit; font-weight: 600; }
 .issue-place .text-button { font-size: inherit; }
@@ -2255,6 +2256,31 @@ body {
   font-size: var(--type-xs);
 }
 
+/* On a narrow screen the question goes below its switch, across the row. */
+@media (max-width: 720px) {
+  .settings-row:has(> .settings-row-text > .settings-ask) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--space-0-5) var(--space-4);
+  }
+
+  .settings-row:has(> .settings-row-text > .settings-ask) > .settings-row-text {
+    display: contents;
+  }
+
+  .settings-row:has(> .settings-row-text > .settings-ask) > .settings-row-text > :not(.settings-ask) {
+    grid-column: 1;
+  }
+
+  .settings-row:has(> .settings-row-text > .settings-ask) > .settings-row-text > .settings-ask {
+    grid-column: 1 / -1;
+  }
+
+  .settings-row:has(> .settings-row-text > .settings-ask) > .settings-row-control {
+    grid-area: 1 / 2 / span 2;
+  }
+}
+
 /* FR-040: a new instruction, under the ones there are. */
 .settings-card > .settings-help,
 .settings-card > .settings-status,
@@ -2303,6 +2329,10 @@ body {
   overflow-wrap: anywhere;
   color: var(--color-text-muted);
   font-size: var(--type-xs);
+}
+
+.settings-root .settings-help a {
+  color: var(--color-link);
 }
 
 .settings-root :is(.settings-scope, .settings-help) .text-button {
@@ -4120,7 +4150,7 @@ summary.profile-group-title:focus-visible {
 @container (max-width: 700px) {
   .logs-filter-bar { padding: var(--space-2) var(--space-3); }
   .logs-scope { flex: 1 0 100%; }
-  .logs-level { flex: 1 0 100%; flex-wrap: nowrap; overflow-x: auto; }
+  .logs-level { flex: 1 0 100%; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
   .logs-level button { flex: none; }
   /* The search has a row of its own, so neither it nor the process cuts its text. */
   .logs-process-kind-select { flex: 1 1 auto; }
@@ -5958,7 +5988,9 @@ body.route-body {
 }
 
 .gwt-hub__next-place {
-  flex: none;
+  flex: 0 1 auto;
+  max-width: 50%;
+  overflow-wrap: anywhere;
   color: var(--color-text-muted);
   font-size: var(--type-caption);
 }
@@ -5976,6 +6008,7 @@ body.route-body {
 
   .gwt-hub__next-place {
     flex-basis: 100%;
+    max-width: 100%;
     padding-inline-start: 22px;
   }
 }

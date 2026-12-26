@@ -6751,7 +6751,7 @@ impl AppRuntime {
                     .remove(&delivery.local_delivery_key);
                 (
                     "error",
-                    format!("Issues could not deliver the human answer: {error}"),
+                    format!("The scheduler could not deliver your answer: {error}"),
                 )
             }
             Ok(()) if !delivery.submitted => return Vec::new(),

@@ -39,7 +39,7 @@ test("Issue #6211: repository labels never widen a row, and settings offer none"
   expect(errors, "zero console/page errors").toEqual([]);
 });
 
-test("Issue #3165: Open Issues is pointer and keyboard navigation only", async ({ page }, info) => {
+test("Issue #3165: Open Tasks is pointer and keyboard navigation only", async ({ page }, info) => {
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
   page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
@@ -54,8 +54,8 @@ test("Issue #3165: Open Issues is pointer and keyboard navigation only", async (
   const issues = page.locator('.workspace-window[data-preset="issue"]');
   await expect(issues).toHaveCount(1);
   const monitor = page.locator("#op-strip-issue-monitor");
-  await expect(monitor).toHaveAccessibleName("Open Issues: Off");
-  await expect(monitor).toHaveAttribute("title", "Open Issues | Auto-run: Off | Auto-run starts agents on queued Issues automatically.");
+  await expect(monitor).toHaveAccessibleName("Open Tasks: Off");
+  await expect(monitor).toHaveAttribute("title", "Open Tasks | Auto-run: Off | Auto-run starts agents on queued tasks automatically.");
   const messageCursor = await page.evaluate(() => window.__knowledgeLoadMessages.length);
   for (const activation of ["click", "Enter", "Space"]) {
     await chooseInNavigation(page, '.project-screens [data-surface="settings"]');
@@ -68,7 +68,7 @@ test("Issue #3165: Open Issues is pointer and keyboard navigation only", async (
     await expect(settings).toBeHidden();
     await expect(settings).toHaveCount(1);
     await expect(page.locator(".surface-knowledge")).toBeVisible();
-    await expect(monitor).toHaveAccessibleName("Open Issues: Off");
+    await expect(monitor).toHaveAccessibleName("Open Tasks: Off");
     const audit = await page.evaluate(cursor => window.__knowledgeLoadMessages.slice(cursor)
       .filter(message => message.kind === "open_issue_monitor"), auditCursor);
     expect(audit, `${activation} records exactly one navigation audit`).toEqual([
@@ -82,8 +82,8 @@ test("Issue #3165: Open Issues is pointer and keyboard navigation only", async (
     enabled: true, state: "error", queue_len: 3, active_count: 0, max_active_agents: 2,
     last_error: "Issues navigation fixture error",
   } }));
-  await expect(monitor).toHaveAccessibleName("Open Issues: Error · 3 queued · 0 of 2 active");
-  await expect(monitor).toHaveAttribute("title", /Open Issues.*Issues navigation fixture error/);
+  await expect(monitor).toHaveAccessibleName("Open Tasks: Error · 3 queued · 0 of 2 active");
+  await expect(monitor).toHaveAttribute("title", /Open Tasks.*Issues navigation fixture error/);
   await expect(monitor).toHaveClass(/op-status-strip__cell--alert/);
   await page.screenshot({ path: info.outputPath(`monitor-navigation-${theme}.png`) });
   expect(errors, "zero console/page errors").toEqual([]);
@@ -837,7 +837,7 @@ test.describe("Issue Bridge load recovery", () => {
     ).toContainText("Issue Bridge detail body");
     await expect(
       page.locator(".surface-knowledge .knowledge-detail-pane"),
-    ).toContainText("Launch agent");
+    ).toContainText("Start an agent");
   });
 
   test("Issue auto refresh reads only changed visible cache revisions (#5394)", async ({
@@ -1065,7 +1065,7 @@ test.describe("Issue Bridge load recovery", () => {
 
     await openTaskIssue(issueSurface, 3273);
     const launchNow = issueSurface.locator('.issue-detail-actions [data-action="launch-now"]');
-    await expect(launchNow).toHaveAccessibleName("Launch now Issue #3273");
+    await expect(launchNow).toHaveAccessibleName("Launch now task #3273");
     const run = issueSurface.getByRole("switch", { name: "Run automatically", exact: true });
     const launchCursor = await page.evaluate(() => window.__knowledgeLoadMessages.length);
     await launchNow.click();
@@ -1261,10 +1261,11 @@ test.describe("Issue Bridge load recovery", () => {
 
     // Issue #8630: local queue priority and sessions remain, with no label toggle.
     const operations = pane.locator(".issue-detail-operations");
-    await expect(operations).toHaveAttribute("aria-label", "Issue #3095 operations");
+    await expect(operations).toHaveAttribute("aria-label", "Task #3095 operations");
     const priority = operations.locator('[data-operation="priority"]');
     await expect(priority).toContainText(/Position \d+ of \d+ in the launch queue/);
-    await expect(priority.locator("[data-action]")).toHaveText(["Move to top", "↑ Move up", "↓ Move down"]);
+    // "Move to top" has one button, in the band above.
+    await expect(priority.locator("[data-action]")).toHaveText(["↑ Move up", "↓ Move down"]);
     await expect(operations.locator('[data-operation="autonomous"]')).toHaveCount(0);
     const sessionsRow = operations.locator('[data-operation="sessions"]');
     await expect(sessionsRow).toContainText("No current session · No past sessions");

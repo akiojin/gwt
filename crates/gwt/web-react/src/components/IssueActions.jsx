@@ -15,7 +15,7 @@ export function IssueAction({ action, onRun, menuItem = false }) {
 
 export function IssueMenu({ number, actions, onRun }) {
   if (!actions.length) return null;
-  const more = `More actions for Issue #${number}`;
+  const more = `More actions for task #${number}`;
   return <details className="knowledge-row-menu">
     <summary className="icon-button knowledge-row-menu-trigger" aria-label={more} title={more}>⋯</summary>
     <div className="knowledge-row-menu-list" role="menu">
