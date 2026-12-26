@@ -2446,6 +2446,8 @@ pub struct AppRuntime {
     pub(crate) sent_side_list: Option<side_list::SideList>,
     /// The notices of every project (notification-toast-center FR-033).
     pub(crate) notices: gwt::notices::NoticeList,
+    /// Projects that were asked whether their older Board copy ended.
+    pub(crate) board_copies_looked_at: HashSet<String>,
     pub(crate) next_project_aggregate_revision: u64,
     pub(crate) notification_coordinator: gwt::project_notifications::NotificationCoordinator,
     pub(crate) tabs: Vec<ProjectTabRuntime>,
@@ -2644,6 +2646,9 @@ pub struct AppRuntime {
     pub(crate) scheduler_review_dispatch_windows: HashSet<String>,
     pub(crate) terminal_close_candidates:
         HashMap<String, terminal_convergence::TerminalCloseCandidate>,
+    /// The launch (Session and lifecycle generation) each window had while its
+    /// Issue was not stopped.
+    pub(crate) windows_seen_before_a_stop: HashMap<String, (String, Option<u64>)>,
     /// One background terminal-convergence scan at a time.
     pub(crate) terminal_convergence_scan_in_flight: bool,
     /// When a scan last looked for seats without work.
@@ -4425,7 +4430,7 @@ impl PreparedScheduledSchedulerScan {
             let root = &self.project_root;
             let gone = &self.gone_question_issues;
             self.pm_tick = gwt::pm_quiet::Tick::read(root, monitor, inbox, gone, &self.now, || {
-                pm::pm_has_standing_durable_work(root)
+                pm::pm_standing_durable_work(root)
             });
         }
         self
@@ -5709,6 +5714,7 @@ impl AppRuntime {
             project_aggregates: HashMap::new(),
             sent_side_list: None,
             notices: Default::default(),
+            board_copies_looked_at: Default::default(),
             next_project_aggregate_revision: 0,
             notification_coordinator: Default::default(),
             project_tab_incarnations,
@@ -5791,6 +5797,7 @@ impl AppRuntime {
             decision_answer_sequence: 0,
             scheduler_review_dispatch_windows: HashSet::new(),
             terminal_close_candidates: HashMap::new(),
+            windows_seen_before_a_stop: HashMap::new(),
             terminal_convergence_scan_in_flight: false,
             idle_seats_checked_at: None,
             update_drain_scan_in_flight: false,
@@ -12465,7 +12472,14 @@ impl AppRuntime {
                 text,
                 request_id,
                 attachments,
-            } => self.home_pm_send_events(client_id, &project_key, &text, request_id, attachments),
+            } => self.home_pm_send_events(
+                client_id,
+                &project_key,
+                &text,
+                request_id,
+                attachments,
+                None,
+            ),
             FrontendEvent::HomeAnswerDecision {
                 project_key,
                 decision_id,
@@ -13877,6 +13891,7 @@ impl AppRuntime {
                     &words,
                     request_id,
                     Vec::new(),
+                    None,
                 ),
                 Err(error) => home_conversation::home_send_refusal(&client_id, request_id, &error),
             },

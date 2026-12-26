@@ -969,6 +969,9 @@ pub(super) fn run_with_data<E: CliEnv>(
                         head.as_deref(),
                         false,
                     )?;
+                    if let Some(binding) = mutation_binding.as_ref() {
+                        crate::work_results::record_pr_opened(env.repo_path(), binding.owner_number);
+                    }
                     if let Some(session) = author_session.as_ref() {
                         if let Err(error) = crate::session_launch::record_named_issue_activity(
                             env.client(), session,
@@ -2180,6 +2183,7 @@ mod tests {
             conflict: None,
             unresolved_review_threads: None,
             coderabbit_review_complete: None,
+            held_as_draft: None,
             ready_to_promote_blocker: None,
             owner_issue_source: Some("head_branch".to_string()),
             number: 7,

@@ -611,7 +611,7 @@ impl AppRuntime {
     pub(super) fn system_settings_update_events(
         &self,
         client_id: ClientId,
-        language: String,
+        language: Option<String>,
         codex_trust_managed_hooks: Option<bool>,
         board_provider: Option<String>,
         agent_resource: Option<gwt::protocol::AgentResourceSettings>,
@@ -1572,7 +1572,6 @@ fn project_board_config_event(root: &Path, message: Option<String>) -> BackendEv
         resolved_channel: None,
         signed_in: false,
         message,
-        discussion: gwt::board_discussion_sync::view(root),
         sharing: gwt::board_discussions::settings_view(root),
     }
 }

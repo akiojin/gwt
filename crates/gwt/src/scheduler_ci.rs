@@ -78,9 +78,7 @@ fn gh(repo_path: &Path, args: &[&str]) -> Result<String, String> {
         gwt_core::process_console::ProcessKind::Gh,
         "gh",
         args,
-        gwt_core::process_console::SpawnOptions::new("Issues CI rerun")
-            .current_dir(repo_path)
-            .forward_output(false),
+        gwt_git::pr_status::project_gh_options("Issues CI rerun", repo_path).forward_output(false),
     )
     .map_err(|error| error.to_string())?;
     if output.success() {

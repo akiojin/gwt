@@ -4120,12 +4120,18 @@ pub(crate) fn prepare_owner_agent_admission(
                         .exact_resume_session_id()
                         .zip(config.resume_session_id.as_deref())
                         .is_some_and(|(saved, requested)| saved == requested);
-                    let same_worktree = config
-                        .working_dir
-                        .as_ref()
-                        .and_then(|path| std::fs::canonicalize(path).ok())
-                        .zip(std::fs::canonicalize(&source.worktree_path).ok())
-                        .is_some_and(|(requested, saved)| requested == saved);
+                    let same_worktree = match &config.working_dir {
+                        Some(path) => std::fs::canonicalize(path)
+                            .ok()
+                            .zip(std::fs::canonicalize(&source.worktree_path).ok())
+                            .is_some_and(|(requested, saved)| requested == saved),
+                        // The worktree was cleaned up. The launch makes it anew
+                        // from its branch.
+                        None => {
+                            !source.worktree_path.exists()
+                                && config.branch.as_deref() == Some(source.branch.as_str())
+                        }
+                    };
                     if source.id != id
                         || source.agent_id != config.agent_id
                         || !same_handle
@@ -4157,7 +4163,7 @@ pub(crate) fn prepare_owner_agent_admission(
             })
             .transpose()?
             .flatten();
-        let member = if let Some(source) = registered_source {
+        let own_member = registered_source.map(|source| {
             crate::agent_names::reserve_project_member_for_session_delivery(
                 input.project_root,
                 input.sessions_dir,
@@ -4168,9 +4174,22 @@ pub(crate) fn prepare_owner_agent_admission(
                 launch_feedback_context
                     .as_ref()
                     .and_then(|feedback| feedback.scheduler_delivery_id.as_deref()),
-            )?
-        } else {
-            crate::agent_names::reserve_project_member_for_agent(
+            )
+        });
+        let member = match own_member {
+            // Its member works on something else since. A conversation that is
+            // opened again by hand then goes on under the next free place.
+            Some(Err(error))
+                if quick_start_source.is_some() && error == crate::agent_names::NO_IDLE_MEMBER =>
+            {
+                None
+            }
+            Some(own) => Some(own?),
+            None => None,
+        };
+        let member = match member {
+            Some(member) => member,
+            None => crate::agent_names::reserve_project_member_for_agent(
                 input.project_root,
                 input.sessions_dir,
                 &reservation_id,
@@ -4187,7 +4206,7 @@ pub(crate) fn prepare_owner_agent_admission(
                     .map(String::as_str),
                 config.agent_id.command(),
                 selected_agent_member_id.as_deref(),
-            )?
+            )?,
         };
         let assignment = member.assignment.as_ref().expect("reserved assignment");
         let worked_issue = scheduler_issue_number.or(config.linked_issue_number);
@@ -4197,10 +4216,10 @@ pub(crate) fn prepare_owner_agent_admission(
             let store = crate::execution_environments::load().ok();
             let own = Some(config.agent_id.command());
             let work = prefs.work_to_start(store.as_ref(), number, own);
-            Some((work, prefs.tools_at_limit()))
+            Some((work, prefs.tools_at_limit(), prefs.queued_here_at(number)))
         });
         // A session without an Issue has no level to record.
-        record_model_rank(config, work.as_ref().map(|(work, _)| work.level));
+        record_model_rank(config, work.as_ref().map(|(work, _, _)| work.level));
         // Only a session that starts work counts: a resumed conversation goes
         // on with its own, and a review judges somebody else's.
         if let Some(number) = worked_issue.filter(|_| {
@@ -4222,10 +4241,13 @@ pub(crate) fn prepare_owner_agent_admission(
             let start = crate::work_results::WorkStart {
                 tool: config.agent_id.command(),
                 model: config.model.as_deref(),
-                kind: work.as_ref().and_then(|(work, _)| work.kind),
-                level: work.as_ref().map(|(work, _)| work.level),
+                kind: work.as_ref().and_then(|(work, _, _)| work.kind),
+                level: work.as_ref().map(|(work, _, _)| work.level),
                 sent_back,
-                limited: work.map(|(_, limited)| limited).unwrap_or_default(),
+                queued_at: work
+                    .as_ref()
+                    .and_then(|(_, _, queued_at)| queued_at.clone()),
+                limited: work.map(|(_, limited, _)| limited).unwrap_or_default(),
             };
             if let Err(error) = crate::work_results::record_start(input.project_root, number, start)
             {
@@ -6349,6 +6371,95 @@ mod owner_admission_tests {
             )
             .unwrap();
         }
+    }
+
+    /// A finished work whose worktree was cleaned up opens again on its branch,
+    /// and under another place when its own one has other work by now.
+    #[test]
+    fn a_cleaned_up_work_opens_again_from_its_branch() {
+        let _lock = crate::env_test_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().unwrap();
+        let _home = ScopedGwtHome::set(temp.path());
+        let root = temp.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let sessions = gwt_core::paths::gwt_sessions_dir();
+        let own = crate::agent_names::reserve_project_member(
+            &root, &sessions, "original", None, None, None, None,
+        )
+        .unwrap();
+        crate::agent_names::mutate_project_roster(
+            &root,
+            &sessions,
+            crate::agent_names::AgentRosterAction::Add {
+                model: None,
+                reasoning: None,
+                pm_eligible: false,
+                name: None,
+                agent_id: Some("codex".into()),
+            },
+            None,
+        )
+        .unwrap();
+        let [first, second] = ["first", "second"].map(|name| {
+            let mut session = gwt_agent::Session::new(
+                temp.path().join("cleaned-up"),
+                "work/finished",
+                gwt_agent::AgentId::Codex,
+            );
+            session.repo_hash = Some(gwt_core::paths::project_scope_hash(&root).to_string());
+            session.agent_member_id = Some(own.agent_member_id.clone());
+            session.agent_name = Some(own.name.clone());
+            session.agent_session_id = Some(format!("{name}-native"));
+            session.update_status(gwt_agent::AgentStatus::Stopped);
+            session.save(&sessions).unwrap();
+            let mut config = crate::session_launch::launch_config_from_persisted_session(&session);
+            config.suppress_execution_control = true;
+            config.working_dir = None;
+            config.branch = Some("work/finished".into());
+            config
+        });
+        crate::agent_names::release_project_member(
+            &root,
+            &sessions,
+            &own.agent_member_id,
+            "original",
+        )
+        .unwrap();
+        let roots = || panic!("a work without an Issue must not scan the host catalog");
+        let runtime_handles = std::collections::HashMap::new();
+        let names = std::collections::HashSet::new();
+        let open = |mut config: gwt_agent::LaunchConfig| {
+            let input = OwnerAgentAdmissionInput {
+                project_root: &root,
+                sessions_dir: &sessions,
+                issue_link_cache_dir: temp.path(),
+                window_id: "restore",
+                materializer_id: "test",
+                load_host_project_roots: &roots,
+                snapshot: crate::SchedulerWindowSnapshot {
+                    project_tab_id: "tab".into(),
+                    observed_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+                    windows: vec![],
+                },
+                snapshot_tabs: Default::default(),
+                runtime_handles: &runtime_handles,
+                known_names: &names,
+                metadata: OwnerLaunchMetadata::default(),
+                is_continue_work: false,
+                restore_source: None,
+            };
+            prepare_owner_agent_admission(input, &mut config)
+                .map(|_| config.env_vars["GWT_AGENT_MEMBER_ID"].clone())
+                .map_err(|error| error.to_string())
+        };
+        let mut elsewhere = first.clone();
+        elsewhere.branch = Some("work/other".into());
+        assert!(open(elsewhere).is_err(), "it was another branch");
+        assert_eq!(open(first).as_ref(), Ok(&own.agent_member_id));
+        let other = open(second).expect("the free place takes it");
+        assert_ne!(other, own.agent_member_id);
     }
 
     #[test]

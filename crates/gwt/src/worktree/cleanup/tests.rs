@@ -3,14 +3,14 @@ use gwt_core::workspace_projection::{WorkEvent, WorkEventKind};
 use super::*;
 
 /// A repository with an `origin/develop`, and a closed Issue per worktree.
-struct Fixture {
+pub(crate) struct Fixture {
     tmp: tempfile::TempDir,
     _home: gwt_core::test_support::ScopedGwtHome,
     _codex_home: gwt_core::test_support::ScopedEnvOverride,
-    repo: PathBuf,
+    pub(crate) repo: PathBuf,
 }
 
-fn git(cwd: &Path, args: &[&str]) -> String {
+pub(crate) fn git(cwd: &Path, args: &[&str]) -> String {
     let output = gwt_core::process::hidden_command("git")
         .args(args)
         .current_dir(cwd)
@@ -25,7 +25,7 @@ fn git(cwd: &Path, args: &[&str]) -> String {
 }
 
 impl Fixture {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let tmp = tempfile::TempDir::new().expect("tempdir");
         let home = gwt_core::test_support::ScopedGwtHome::set(tmp.path().join("home"));
         let codex_home = tmp.path().join("codex");
@@ -62,7 +62,7 @@ impl Fixture {
         }
     }
 
-    fn worktree(&self, issue: u64) -> PathBuf {
+    pub(crate) fn worktree(&self, issue: u64) -> PathBuf {
         let path = self.tmp.path().join("work").join(format!("issue-{issue}"));
         git(
             &self.repo,
@@ -79,13 +79,13 @@ impl Fixture {
         dunce::canonicalize(path).expect("worktree path")
     }
 
-    fn write(root: &Path, relative: &str, content: &str) {
+    pub(crate) fn write(root: &Path, relative: &str, content: &str) {
         let path = root.join(relative);
         std::fs::create_dir_all(path.parent().expect("parent")).expect("dirs");
         std::fs::write(path, content).expect("write");
     }
 
-    fn save_closures(&self, records: Vec<IssueClosureRecord>) {
+    pub(crate) fn save_closures(&self, records: Vec<IssueClosureRecord>) {
         let prefs = crate::scheduler::SchedulerPrefs {
             closure_records: records.into(),
             ..Default::default()
@@ -152,7 +152,7 @@ fn keeps_a_worktree_whose_landed_history_left_the_base() {
     );
 }
 
-fn record(issue: u64, state: IssueClosureState) -> IssueClosureRecord {
+pub(crate) fn record(issue: u64, state: IssueClosureState) -> IssueClosureRecord {
     IssueClosureRecord {
         issue_number: issue,
         generation: 1,
@@ -163,8 +163,8 @@ fn record(issue: u64, state: IssueClosureState) -> IssueClosureRecord {
     }
 }
 
-const CLOSED: IssueClosureState = IssueClosureState::Closed;
-const REOPENED: IssueClosureState = IssueClosureState::Reopened;
+pub(crate) const CLOSED: IssueClosureState = IssueClosureState::Closed;
+pub(crate) const REOPENED: IssueClosureState = IssueClosureState::Reopened;
 
 /// What was complete before the switch is left alone; a task that completes
 /// afterwards becomes due after the first wait, and one that completes while
@@ -246,6 +246,42 @@ fn removes_the_worktree_of_a_completed_task_and_keeps_its_records() {
         &gwt_core::paths::gwt_workspace_work_events_intake_state_path_for_repo_path(&fixture.repo)
     )
     .contains(&gwt_core::work_events_intake::RetiredWorktreeSource::whole_worktree(&canonical)));
+}
+
+/// settings-and-profiles FR-045: the settings keep a completed task's branch,
+/// and an unreadable file, which may name any branch, keeps them all.
+#[test]
+fn the_settings_keep_the_worktree_of_a_completed_task() {
+    let fixture = Fixture::new();
+    fixture.save_closures(vec![record(1, CLOSED), record(2, CLOSED)]);
+    let kept = fixture.worktree(1);
+    let other = fixture.worktree(2);
+    let settings = gwt_core::paths::gwt_config_path();
+    std::fs::create_dir_all(settings.parent().expect("config folder")).expect("config folder");
+
+    for (content, expected) in [
+        (
+            "protected_branches = [\"work/issue-1\"]\nbroken = [\n",
+            "the gwt settings could not be read",
+        ),
+        (
+            "protected_branches = [\"work/issue-1\"]\n",
+            "protected in the gwt settings",
+        ),
+    ] {
+        std::fs::write(&settings, content).expect("settings");
+        for mode in [WorktreeCleanupMode::Propose, WorktreeCleanupMode::Auto] {
+            let entry = fixture.clean(mode, 1);
+            assert_eq!(entry.outcome, CleanupOutcome::Kept, "{entry:?}");
+            let reason = entry.reason.expect("reason");
+            assert!(reason.contains(expected), "{reason}");
+        }
+        assert!(kept.is_dir());
+    }
+
+    let removed = fixture.clean(WorktreeCleanupMode::Auto, 2);
+    assert_eq!(removed.outcome, CleanupOutcome::Removed, "{removed:?}");
+    assert!(!other.exists());
 }
 
 /// Issue #5767 AC-4: whatever cannot be proven disposable keeps the worktree.

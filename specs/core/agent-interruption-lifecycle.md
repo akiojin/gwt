@@ -2,8 +2,8 @@
 id: agent-interruption-lifecycle
 title: Agent window 完了セマンティクス（DONE 廃止・明示 STOP 保持・Interrupted 回復）
 area: core
-version: 12
-revision: 1
+version: 13
+revision: 2
 status: current
 depends_on:
   - issue-monitor-autonomous-mode
@@ -101,6 +101,7 @@ Agent window では、PTY process の終了という観測事実、agent turn �
 - **FR-071**（2026-12-25、FR-063 の具体化）: Session の会話の記録は、会話の ID と、その Session の作業の場所から始まっていることで確かめる。Agent が途中で別のフォルダーへ移っても、同じ会話として読む。作業の場所が一度も出てこない記録は読まない。
 - **FR-072**（2026-12-26、FR-070 の続き）: Grok Build の Session も、言葉と、まとめた作業を読める。読むのは、Grok Build が会話を続ける時の正本にしている記録（`updates.jsonl`）とし、同じ所の `summary.json` にある会話の ID と作業の場所が、その Session と同じ時だけ読む。言葉は細かく分かれて書かれるので、同じ側の続きは 1 つの言葉にまとめる。考えている途中の言葉は出さない。PM が Grok Build の時のホームは、今までどおり端末を出す。GitHub Copilot と Antigravity は、gwt が会話の ID を受け取っていないので「対応していない」のままとする。
 - **FR-073**（2026-12-26、FR-012 と FR-013 の具体化）: 終わった担当（止まった、途中で落ちた、エラー）の端末に文を打つか貼ると、その担当のタスクの会話が開き、打った文が入力欄に入って、続けて書ける。送るまでは担当を始めない。PM の端末なら PM との会話の入力欄に入る。矢印など、動いているツールにしか意味の無いキーは、何も起こさない。続けられない時は、会話の欄がその理由を出す（FR-066）。会話の画面が無い窓では、届かなかったことと、会話に書けることを出す。`Restart agent` は、途中で落ちた担当にも出す。（文字ごとに担当を始めると、書き終わる前に送られてしまうため、送る操作を待つ）
+- **FR-074**（2026-12-26、FR-044 の例外）: 課題を止めた時に自動で閉じるのは、止める前からあった席だけにする。止めてある課題の席を人が開いた時や、起動し直した時は、使っていない時間が続いても閉じない。課題が閉じた時と、課題の停止が解けたあとでまた止めた時は、今までどおり閉じる。gwt は、課題が止まっていない間に見た席（window、Session、起動の回）を覚えておいて見分け、覚えのない席は残す。
 - **FR-005**: Interrupted auto-resume は exact provider session id、existing worktree、single live conversation、retry budget をすべて満たす場合だけ、同一 window で行う。recovery 中に transient Stopped、Work Done、finished notice を確定せず、success または terminal INTR だけを投影する。
 - **FR-006**: Interrupted detail は終了直前の non-empty screen tail、classification reason、retry count、auto/manual recovery result を保持する。
 - **FR-007**: explicit STOP は PTY を停止し、Work-backed Session では停止完了応答前に Paused Work を耐久記録し、window を in-memory の `persist=false` として current app session 内だけ保持する。Session の Stopped と `restore_window_on_startup=false` は一つの durable update 境界で記録する。Pause 永続化失敗は STOP 自体を妨げないが、可視化して再試行可能にする。Stop All も同じ per-window contract を使う。（廃止済み：設計正本 #7007 項目 259(2),179(5) の決定「全エージェント停止は廃止する」により、この行のうち「全エージェント停止 / Stop All」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
@@ -190,7 +191,7 @@ restart 後、agents が去った active Issue-linked Work が不可視で close
 - **AC-025**（原典 AS-23、#3504）: 一つの approval-wait episode で provider が同じ prompt を繰り返し再描画しても、clients は一つの effective transition を受け取り、既存の attention toast は繰り返されない。window が approval wait を離れて再び入った場合は新しい attention toast が許される。
 - **AC-026**（原典 AS-24、#3504）: 通常の長時間出力、approval 文言に言及する prose、部分的に描画された prompt、unsupported provider、non-Agent pane の出力は分類されても window を `Waiting` に変更しない。
 - **AC-027**（原典 AS-25、#3504）: PM が project を監督し `pane.list` が `waiting` を報告するとき、PM はそれを即時の human-attention signal として扱い、bounded context のために `pane.read` を使ってよい。manual pane に対して `issue.monitor.status=needs_human` を捏造しない。
-- **AC-028**（原典 AS-26、#3504）: Given an approval wait, When gwt reports or displays it, Then gwt neither approves nor rejects the request, does not change the self-only `pane.send` authority, and does not persist or post raw command or prompt text to Board/Work history.
+- **AC-028**（原典 AS-26、#3504）: Given an approval wait, When gwt reports or displays it, Then gwt neither approves nor rejects the request, does not change the self-only `pane.send` authority, and does not persist or post raw command or prompt text to Board/Work history.（2026-12-26 追記）許可に限らず、画面が選ぶ答えを待っている間、会話から送る文は届けずに理由を返す。答えるのは端末からの入力だけとする。
 - **AC-029**（原典 AS-27、#3756 addendum）: Work Done、delivery settlement clear、open obligations なしの Agent window だけが grace 後に自動 close される。
 - **AC-030**（原典 AS-28）: Error / Interrupted / Blocked / open obligation がある window は settlement auto-close されない。
 - **AC-031**（原典 AS-29）: grace 中の user interaction または設定無効化は settlement auto-close を取り消す。（#3927 successor addendum により supersede された。）
@@ -230,6 +231,7 @@ restart 後、agents が去った active Issue-linked Work が不可視で close
 - **AC-065**（2026-12-25）: ほかの場所の会話、ほかのプロジェクトの Session、無いまとめの ID では、中身が返らず、読めないことが返る。PM の会話には作業が付かない（検証方法：自動テスト）。
 - **AC-066**: Grok Build の Session を開くと、細かく分かれた言葉が 1 つにまとまり、道具の呼び出しが言葉の間に畳まれ、失敗と結果を開いて読める。途中まで書かれた言葉は、次に読んだ時に続きが足される。別の作業の場所の会話は出ない（FR-072。検証方法：自動テスト）。
 - **AC-067**: 終わった担当の端末で打った文字が、会話の入力欄に残り、続きもそこに入る。前から書いてあった文は消えない。貼った複数行の文は、改行のまま入る。途中で落ちた担当の窓に `Restart agent` が出て、押すと同じ窓で始まる（検証方法：自動テスト）（FR-073）
+- **AC-068**（2026-12-26）: 止めてある課題の席を人が開くと、猶予の時間を過ぎても残る。止める前からあった席は、猶予のあとに閉じる（検証方法：自動テスト）。
 
 ## 非機能要件
 
@@ -292,3 +294,5 @@ restart 後、agents が去った active Issue-linked Work が不可視で close
 - v10 r2（2026-12-26、#8149）：意味を変えない明確化。FR-050 の実在に、終了して回収を待つだけの process を数えないことを書いた。PID 1 の回収が遅いコンテナで、閉じた担当の席が空かなかった。
 - v11 r1（2026-12-26、#7007）：Grok Build の Session の会話と作業を読めるようにした（FR-072、AC-066）。
 - v12 r1（2026-12-26、#7007、#3340）：意味変更。終わった担当の端末に打った文の行き先と、途中で落ちた担当の `Restart agent` を FR-073・AC-067 に足した。
+- v13 r1（2026-12-26、#8121）：意味変更。止めてある課題の席を人が開いた時は、自動で閉じないことにした（FR-074、AC-068）。指示を書いて送る前の約 1 分で、席が閉じていた。
+- v13 r2（2026-12-26、#3504）：意味は変えていない。AC-028 に、会話から送る文の扱いを明記した。
