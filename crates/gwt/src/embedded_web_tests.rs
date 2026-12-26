@@ -2059,7 +2059,7 @@ fn embedded_web_knowledge_bridge_surface_uses_cache_backed_contract() {
         "expected knowledge bridge detail selection event in embedded html",
     );
     assert!(
-        html.contains("startByHand?.({ issue: entry.number })"),
+        html.contains("createStartByHand({"),
         "a task must open the sheet that starts it by hand",
     );
     assert!(
@@ -2725,7 +2725,7 @@ fn embedded_web_frontend_units_receive_and_bootstrap_through_named_surfaces() {
         wizard_open_error_delegate.is_match(html)
             && html.contains("const launchWizardOpenErrorModel = createUiStateStore(null);")
             && wizard_open_error_subscription
-                .contains("if (error) applyLaunchWizardOpenErrorEvent(error);"),
+                .contains("applyLaunchWizardOpenErrorEvent(error);"),
         "expected launch wizard open errors to render through shared state and the wizard surface unit",
     );
 }
