@@ -13775,7 +13775,7 @@ impl AppRuntime {
                 branch_name,
                 linked_issue_number,
             } if id == gwt::repository_screen::REPOSITORY_SCREEN_ID => self
-                .open_active_work_launch_wizard(
+                .open_branches_screen_launch_wizard(
                     context,
                     &client_id,
                     &branch_name,

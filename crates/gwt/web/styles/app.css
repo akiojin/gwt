@@ -7625,6 +7625,7 @@ body:has(.split-pane__body .gwt-updates) :is(.update-cta-shell, .update-check-de
 .repo-screen__row + .repo-screen__row { border-top: 1px solid var(--color-border); }
 .repo-screen__row--branch { grid-template-columns: 16px minmax(0, 1.5fr) minmax(0, 1fr) 96px 64px 144px; }
 .repo-screen__row--worktree { grid-template-columns: 16px minmax(0, 1.5fr) minmax(0, 1fr) minmax(0, 1.2fr); }
+.repo-screen__row--github { grid-template-columns: minmax(0, 1fr) 64px 144px; }
 .repo-screen__row:has(.repo-screen__open):hover { background: var(--color-surface-elevated); }
 .repo-screen__row[data-viewing] { background: var(--color-accent-soft); }
 .repo-screen__cell-pick, .repo-screen__pick { position: relative; z-index: 1; display: flex; }
@@ -7693,6 +7694,9 @@ body:has(.split-pane__body .gwt-updates) :is(.update-cta-shell, .update-check-de
   .repo-screen__row--branch > .repo-screen__cell-issue { grid-column: 2; grid-row: 3; }
   .repo-screen__cell-issue:not(:has(button)) { display: none; }
   .repo-screen__row--branch > .repo-screen__cell-action { grid-column: 3 / -1; grid-row: 3; }
+  .repo-screen__row--github { grid-template-columns: minmax(0, 1fr) auto; padding-left: var(--space-3); }
+  .repo-screen__row--github > .repo-screen__cell-name { grid-column: 1 / -1; }
+  .repo-screen__row--github > .repo-screen__cell-action { grid-column: 2; }
   .repo-screen__row--worktree { grid-template-columns: 44px minmax(0, 1fr); }
   .repo-screen__row--worktree > :is(.repo-screen__cell-agents, .repo-screen__cell-state) { grid-column: 2; justify-self: start; text-align: left; }
   .repo-screen button:not(.repo-screen__open, .repo-screen__link, .repo-screen__file), .repo-screen select, .repo-screen__link { min-height: 44px; }
