@@ -179,7 +179,7 @@ function triesOf(automatic, history) {
   const before = tries.map(item => Date.parse(item.failed_at) || 0);
   return { tries: tries.map((item, index) => {
     const who = history.find(({ at }) => at && at <= before[index] && !(index && at <= before[index - 1]));
-    return { number: item.number, at: item.failed_at, name: who?.name ?? "", reason: text(item.reason) || "gwt recorded no reason." };
+    return { number: item.number, at: clockTime(item.failed_at), name: who?.name ?? "", reason: text(item.reason) || "gwt recorded no reason." };
   }) };
 }
 

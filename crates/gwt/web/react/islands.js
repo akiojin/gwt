@@ -17855,7 +17855,7 @@ function Failure({ failure, actions }) {
     failure.tries?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { id: "task-failed-tries", children: "Each try that failed" }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ol", { className: "task-talk__tries", "aria-labelledby": "task-failed-tries", children: failure.tries.map((item) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { value: item.number, children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "task-talk__quiet", children: [(0, import_time_labels.localTimeLabel)(item.at), item.name].filter(Boolean).join(" · ") }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "task-talk__quiet", children: [item.at, item.name].filter(Boolean).join(" · ") }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: item.reason })
       ] }, item.number)) })
     ] }) : null,

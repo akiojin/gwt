@@ -111,7 +111,8 @@
 .task-talk__stopped { padding: var(--space-2) var(--space-4); border-bottom: 1px solid var(--color-border); background: var(--color-surface); }
 .task-talk__answered { max-width: 40rem; padding: var(--space-3) var(--space-4); border: 1px solid var(--color-border); border-radius: var(--radius-lg); }
 :is(.task-talk__stopped, .task-talk__answered) > p { flex: 1 1 16rem; min-width: 0; margin: 0; }
-.task-talk > [data-reason] { padding: var(--space-2) var(--space-4) 0; }
+.task-talk > :is([data-reason], [data-together]) { padding: var(--space-2) var(--space-4) 0; }
+.task-talk > [data-together] .text-button { padding: 0; font-size: inherit; text-decoration: underline; }
 .task-talk__body { display: flex; flex: 1; min-height: 0; }
 .task-talk__list,
 .task-talk__terminal { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }

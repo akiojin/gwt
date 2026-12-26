@@ -245,7 +245,7 @@ function Failure({ failure, actions }) {
         <div className="monitor-fact" key={label}><dt>{label}</dt><dd>{value}</dd></div>))}</dl> : null}
       {failure.tries?.length ? <><h3 id="task-failed-tries">Each try that failed</h3>
         <ol className="task-talk__tries" aria-labelledby="task-failed-tries">{failure.tries.map(item => (
-          <li key={item.number} value={item.number}><span className="task-talk__quiet">{[localTimeLabel(item.at), item.name].filter(Boolean).join(" · ")}</span><p>{item.reason}</p></li>))}</ol></> : null}
+          <li key={item.number} value={item.number}><span className="task-talk__quiet">{[item.at, item.name].filter(Boolean).join(" · ")}</span><p>{item.reason}</p></li>))}</ol></> : null}
       {failure.canRetry ? <button type="button" className="wizard-button primary" data-action="retry" disabled={failure.retrying} onClick={actions.retry}>
         {failure.held ? failure.retrying ? "Putting it back…" : "Put it back in the queue" : failure.retrying ? "Starting…" : failure.stopped ? "Continue" : "Try again"}</button> : null}
       {failure.error ? <p className="task-talk__error">{failure.error}</p> : null}

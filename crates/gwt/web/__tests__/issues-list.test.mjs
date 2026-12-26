@@ -572,6 +572,12 @@ test("AC-047: the pull request says which checks, review and merge conditions ar
   assert.deepEqual(facts(), [["State", "Open"], ["Checks", "Failed: Unit. Not finished: Lint"], ["Review", "In progress"],
     ["Merge", "On hold: PR has merge conflicts with its base branch"], ["Attempts", "2"]]);
 
+  // task-conversation-screen FR-081: each failed check opens its own result.
+  status({ gate_hold: { since: "", scans: 1, reason: "ci: required checks of develop not passed: Unit (failed), Old (failed), Lint (pending)",
+    failed_checks: { Unit: "https://github.com/example/repo/actions/runs/1/job/2", Old: "javascript:alert(1)" } } });
+  assert.deepEqual([...page.body.querySelectorAll(".issue-check-result a")].map(link => [link.textContent, link.href]),
+    [["See the result of Unit", "https://github.com/example/repo/actions/runs/1/job/2"]]);
+
   status({ phase: "reviewing", review_failure: { reviewed_sha: "a", criteria: [{ id: "AC-1", evidence: "no test" }] } });
   assert.deepEqual(facts(), [["State", "Open"], ["Review", "Changes needed\nAC-1: no test"]]);
 
@@ -584,6 +590,26 @@ test("AC-047: the pull request says which checks, review and merge conditions ar
   status({ phase: "reviewing", gate_hold: { since: "", scans: 1, reason: "review: changes requested on GitHub; hold: A reviewer asked for changes on GitHub." } });
   assert.deepEqual(facts().slice(1), [["Checks", "Passed"], ["Review", "Changes requested on GitHub"],
     ["Merge", "On hold: A reviewer asked for changes on GitHub."]]);
+});
+
+test("tasks that one agent does together name each other, and the PM can be asked to separate them", async t => {
+  const asked = [];
+  const page = await mount({ surface: { askProjectManager: request => asked.push(request) } });
+  t.after(page.close);
+  const entry = issue(6);
+  page.show([entry, issue(7), issue(8)]);
+  const share = members => page.surface.applySchedulerInbox([
+    { issue: { number: 6 }, state: "launched", dependency: { blocked_by: [], cycle: false, bundle_with: [7, 8] } },
+    { issue: { number: 7 }, state: members.includes(7) ? "bundled_with" : "queued", dependency: { blocked_by: [], cycle: false, bundle_with: [], ...(members.includes(7) ? { bundled_with: 6 } : {}) } }]);
+  share([7]);
+  page.openDetail(entry);
+  const others = () => [...page.body.querySelectorAll('[data-action="open-together"]')].map(node => node.textContent);
+  assert.deepEqual(others(), ["#7"], "one that was not taken in is not named");
+  page.action("ask-to-separate").click();
+  assert.deepEqual(asked, [{ number: 6, title: "Issue 6", request: "Please give this task an agent of its own, apart from #7." }]);
+  share([]);
+  page.surface.renderKnowledgeBridge("win-1");
+  assert.deepEqual(others(), []);
 });
 
 // issue-completion-settlement FR-034.

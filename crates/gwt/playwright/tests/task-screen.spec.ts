@@ -231,6 +231,13 @@ for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 
         branch: "work/issue-8231", worktree_path: "/fixture/work/issue-8231", pr_number: 8240, agents: [{ session_id: "session-mika" }], works: [] }] } }));
       await expect(held).toContainText("The branch work/issue-8231, its folder, PR #8240 and the conversation.");
       await expect(held).toContainText("None waits for this one.");
+      // Each try that failed, from the second one on (FR-080).
+      await page.evaluate(() => (window as any).__taskScreenEmit({ kind: "issue_monitor_status", status: { enabled: true, state: "active", queue_len: 0, active_count: 0, max_active_agents: 2,
+        autonomous_issues: [{ issue_number: 8231, attempts: 2, tries: [{ number: 1, failed_at: "2026-12-25T00:30:00Z", reason: "The checks failed: the tabs keep their scroll position." },
+          { number: 2, failed_at: "2026-12-25T01:30:00Z", reason: "The tool ended with code 1." }] }] } }));
+      const tries = held.getByRole("list", { name: "Each try that failed" }).getByRole("listitem");
+      await expect(tries).toHaveCount(2);
+      await expect(tries.first()).toContainText("The checks failed: the tabs keep their scroll position.");
       await photo(page, info, "task-given-up");
       expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
       await held.getByRole("button", { name: "Put it back in the queue" }).click();
