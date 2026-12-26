@@ -3,7 +3,7 @@ id: autonomous-work-model
 title: Autonomous 時代の作業モデル（Issue / Execution 2概念・Issue Monitor 主実行）
 area: core
 version: 6
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
@@ -256,6 +256,7 @@ Issue #3376 の delivery boundary（2026-09-19）: close/reopen の基本形と 
 
 ## 変更履歴
 
+- v6 r2（2026-12-26、#7007）：FR-036・FR-037 の画面の残り（課題に紐づかない作業の見出しと中身）を specs/gui/issue-window-sole-work-surface.md の FR-004 で直した。文面の意味は変えていない。
 - 2026-12-04: Issue #3214 から転記（version 1, revision 1）
 - v2 r1（2026-12-08、#8149）：機能要件 20 行・受け入れ基準 12 行（計 32 行）の文面を、原典（Issue #3214 の spec コメント）の同じ ID の定義の全文に差し替えた。v1 の当該行は、ID は原典と同じだが文面が原典の切り詰め・要約になっていた（条件・識別子・後続の文の欠落）。ID・行末の注記・ほかの節は変更なし。
 - v3 r1（2026-12-08、#8149）：原典に同じ ID の無い行を原典（Issue #3214 のコメント 4921751849）と照合し、要約・切り詰めになっていた受け入れ基準 15 行（原典シナリオ 1〜11 の AC-001〜AC-011、成功基準の AC-044・AC-045・AC-049・AC-064）を原典の全文に差し替えた。原典にあって仕様に無かった 2026-08-10 Clarification の第 3 項を AC-068 として、2026-09-15 Amendment の Out of Scope の 1 項目（自由文 comment と lifecycle mutation の複合 transaction）を対象外へ、原文のまま追加した。既存 ID の付け替えはない。

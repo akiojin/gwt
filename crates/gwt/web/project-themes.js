@@ -66,6 +66,8 @@ function themeRows(themes) {
 const INITIAL = Object.freeze({
   loaded: false, loading: false, error: null, themes: [], completedToday: 0, truncated: false,
   selected: null, dialog: null, deleting: false, deleteError: null,
+  // What the Tasks list says of the open theme's tasks, by number.
+  states: {},
   // What is being changed: "describe", "stop", "restart" or "unfinished", from
   // the moment its form is open.
   change: null, changing: false, changeError: null,
@@ -81,7 +83,7 @@ const TOLD = {
 
 export function createProjectThemes({
   document, send, repliesModel, onOpenIssue, onOpenConversation, onClose = () => {}, onTellProjectManager = () => {}, onAskProjectManager, scheduleFrame,
-  getProjectKey = () => null, onHierarchyChange = () => {},
+  getProjectKey = () => null, onHierarchyChange = () => {}, taskStates = () => ({}),
 }) {
   const model = createUiStateStore(INITIAL, { scheduleFrame });
   let nextRequestId = 1;
@@ -141,15 +143,26 @@ export function createProjectThemes({
       selected: themes.some(theme => theme.number === state.selected) ? state.selected : null,
     }));
     parents = nextParents;
+    refreshStates();
     onHierarchyChange();
     if (deleted) onClose({ deleted: answered.number });
     if (theme) TOLD[answered.change] && onTellProjectManager(TOLD[answered.change](theme, answered.why));
+  }
+  function refreshStates() {
+    const { selected, themes, states } = model.read();
+    const theme = themes.find(candidate => candidate.number === selected);
+    if (!theme) return;
+    const next = taskStates(theme.issues.filter(issue => issue.inRepository && !issue.completed).map(issue => issue.number));
+    if (JSON.stringify(next) !== JSON.stringify(states)) model.update(state => ({ ...state, states: next }));
   }
   const release = repliesModel.subscribe(state => state.reply, applyReply);
 
   const actions = {
     reload,
-    openTheme: number => model.update(state => ({ ...state, selected: number, change: null, changeError: null })),
+    openTheme: number => {
+      model.update(state => ({ ...state, selected: number, change: null, changeError: null, states: {} }));
+      refreshStates();
+    },
     closeTheme: () => {
       model.update(state => ({ ...state, selected: null, dialog: null, deleteError: null, change: null, changeError: null }));
       onClose({});
@@ -206,5 +219,5 @@ export function createProjectThemes({
       if (!pending) reload();
     }
   }
-  return { element: container, openTheme: actions.openTheme, reload, loadHierarchy, parentTheme, view, updateConnection, dispose };
+  return { element: container, openTheme: actions.openTheme, reload, loadHierarchy, parentTheme, view, refreshStates, updateConnection, dispose };
 }

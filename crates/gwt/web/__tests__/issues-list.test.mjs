@@ -140,6 +140,38 @@ test("AC-052: a search that lost its rows by meaning does not pass for a complet
   assert.equal(empty(), "No open task matches “slow start”.");
 });
 
+test("AC-069: a note for the agent is read, saved and kept as a draft when it is refused", async t => {
+  const startNoteModel = createUiStateStore(null);
+  const page = await mount({ surface: { startNoteModel } });
+  t.after(page.close);
+  page.show([issue(4, "queued", { queue_position: 1 }), issue(5, "launch_failed")]);
+  const pane = page.openDetail(issue(4));
+  const field = () => pane.querySelector('[data-issue-draft="start-note:4"]');
+  const asked = kind => page.sent.filter(message => message.kind === kind);
+  const answer = (request, change) => startNoteModel.update(() => ({ kind: "start_note", request_id: request.request_id, issue_number: 4, ...change }));
+  assert.equal(asked("load_start_note").length, 1);
+  assert.equal(pane.querySelector("[data-start-note] summary").textContent, "Leave a note for the agent");
+  assert.ok(field().disabled, "nothing can be written over a note that was not read");
+  answer(asked("load_start_note")[0], {});
+  assert.ok(!field().disabled);
+
+  typeInto(field(), "Keep the old shortcut.");
+  page.action("save-start-note").closest("form").dispatchEvent(new page.body.ownerDocument.defaultView.Event("submit", { bubbles: true, cancelable: true }));
+  const [save] = asked("save_start_note");
+  assert.deepEqual([save.issue_number, save.text], [4, "Keep the old shortcut."]);
+  answer(save, { error: "The disk is full." });
+  assert.match(pane.querySelector(".issue-edit-error").textContent, /The disk is full/);
+  assert.equal(shownIn(field()), "Keep the old shortcut.");
+  page.action("save-start-note").closest("form").dispatchEvent(new page.body.ownerDocument.defaultView.Event("submit", { bubbles: true, cancelable: true }));
+  answer(asked("save_start_note")[1], { note: { text: "Keep the old shortcut.", written_at: "2026-12-26T00:00:00Z" } });
+  assert.equal(pane.querySelector("[data-start-note] summary").textContent, "Note for the agent");
+  assert.equal(page.action("save-start-note").textContent, "Saved");
+  assert.equal(asked("load_start_note").length, 1, "drawing the task again does not read it again");
+
+  page.openDetail(issue(5));
+  assert.equal(pane.querySelector("[data-start-note]"), null, "a task that was started has its conversation");
+});
+
 test("AC-039: the detail names the state like the list, with the cause beside it", async t => {
   const page = await mount();
   t.after(page.close);

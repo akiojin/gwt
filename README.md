@@ -1508,8 +1508,8 @@ reports `build_artifact_gc.outcome: no_reclaim`, a `warning`, and
 not reported as successful reclaim. If every cache is in use, GC cannot
 guarantee that the disk will not fill.
 
-The Workspace panel's `Clean Up Ready` count uses the same idea for whole
-worktrees: a merged or change-free Workspace stays cleanup-ready when its only
+The `Clean up what is finished` count under `Tasks` > `Work without a task`
+uses the same idea for whole worktrees: a merged or change-free Workspace stays cleanup-ready when its only
 uncommitted difference is something gwt itself wrote — its `.gwt/` namespace,
 the agent's `tasks/todo.md` work log, the materialized `gwt-*` skills and commands, or a `.codex/hooks.json` /
 `.claude/settings.local.json` that still carries no hand-written content.
@@ -1518,8 +1518,8 @@ Other files under `tasks/` still count as local work. The branch is compared
 directly with the canonical base, so a deleted remote work branch does not
 prevent a merged Workspace from becoming ready.
 
-To clear accumulated worktrees, open `Issues`, expand `Other`, and use a
-Workspace's `Clean Up` action or `Clean Up Ready` for the eligible group.
+To clear accumulated worktrees, open `Tasks`, expand `Work without a task`, and
+use `Clean up` on one of them or `Clean up what is finished` for the eligible group.
 Existing issue worktrees remain listed there after their Work is closed;
 their Work history stays closed and they have no active owner.
 These actions show a confirmation before removal. Each worktree is then checked

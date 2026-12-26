@@ -66,17 +66,31 @@ test("agents that disagree are named as such, and as stuck once they repeat them
 
 test("a task that could not start, or stopped part-way, says why and can be put back", () => {
   const failed = state => taskOf(7, sources({ inbox: { 7: { state, error_message: "The disk is full.", issue: { state: "open" } } } })).failure;
-  assert.deepEqual(failed("launch_failed"), { stopped: false, reason: "The disk is full.", automatic: false, canRetry: true });
+  assert.deepEqual(failed("launch_failed"), { stopped: false, reason: "The disk is full.", automatic: false, canRetry: true, others: "None waits for this one." });
   assert.equal(failed("agent_failed").stopped, true);
   assert.equal(failed("queued"), null);
   const refused = taskOf(7, sources({ windows: [window("a", { status: "error" })], launches: [{ window_id: "a", stage: "docker_image", failure: "No such image." }] }));
   assert.deepEqual([refused.failure.reason, refused.failure.canRetry], ["No such image.", false], "a start outside the queue has nothing to put back");
 });
 
+test("a task that stopped part-way says what is left of it and which tasks wait for it", () => {
+  const blocked = (...numbers) => Object.fromEntries(numbers.map(number => [number, { state: "queued", issue: { state: "open" }, dependency: { blocked_by: [{ number: 7 }] } }]));
+  const failure = ({ works = [], status, others = {} } = {}) => taskOf(7, { ...sources({ windows: [window("a", { status: "stopped" })],
+    inbox: { 7: { state: "agent_failed", error_message: "It ended.", issue: { state: "open" } }, ...others } }), works, status }).failure;
+  const work = { branch: "work/issue-7", worktree_path: "/w/issue-7", pr_number: 12, agents: [{ session_id: "s-a" }] };
+  assert.equal(failure({ works: [work] }).kept, "The branch work/issue-7, its folder, PR #12 and the conversation.");
+  assert.equal(failure({ works: [{ branch: "work/issue-7", linked_issue_numbers: [7], agents: [] }] }).kept, "The branch work/issue-7 and the conversation.");
+  assert.equal(failure().kept, "The conversation.", "what nobody recorded is left out");
+  assert.equal(failure({ others: blocked(8) }).others, "#8 waits until this one is finished.");
+  assert.equal(failure({ others: blocked(12, 9, 8, 10, 11) }).others, "#8, #9, #10 and 2 more wait until this one is finished.");
+  assert.equal(failure({ others: { 8: { ...blocked(8)[8], issue: { state: "closed" } } } }).others, "None waits for this one.");
+  assert.match(failure({ status: { agent_blackout: "Every start fails." } }).others, /No agent can start now/);
+});
+
 test("a task gwt gave up says why and goes back into the queue, unless it waits for an answer", () => {
   const held = (error_message, status, extra = {}) => taskOf(7, { ...sources({ inbox: { 7: { state: "needs_human", error_message, issue: { state: "open" } } }, ...extra }), status }).failure;
   assert.deepEqual(held("autonomous attempts exhausted (3/3): The disk is full."), { held: true, stopped: false, reason: "The disk is full.",
-    detail: "gwt tried it 3 times and does not try again by itself. Putting it back starts the count of tries again.", automatic: false, canRetry: true });
+    detail: "gwt tried it 3 times and does not try again by itself. Putting it back starts the count of tries again.", automatic: false, canRetry: true, others: "None waits for this one." });
   assert.equal(held("Window creation attempts exhausted (3/3): No window. After checking host load, retry with issue.monitor.requeue.").reason, "No window.");
   assert.equal(held("closed without completing (1/1 attempts used)", null, { windows: [window("a", { status: "stopped" })] }).stopped, true);
   assert.equal(held("").reason, "gwt recorded no reason.");

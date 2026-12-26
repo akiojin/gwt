@@ -1126,10 +1126,12 @@ fn issue_launch_prompt(
         tracing::warn!(issue_number, %error, "the launch prompt carries no design rules");
         None
     });
-    gwt::design_catalog::append_to_launch_prompt(
+    let mut prompt = gwt::design_catalog::append_to_launch_prompt(
         gwt::scheduler_launch_prompt_for_base(kind, issue_number, base, delivery),
         brief.as_ref(),
-    )
+    );
+    prompt.push_str(&gwt::start_note::prompt_section(project_root, &numbers));
+    prompt
 }
 
 /// Carry context from the exact completed slice; launch authority still comes
@@ -2298,14 +2300,16 @@ impl AppRuntime {
     ) -> Result<(), String> {
         self.project_context(tab_id)
             .ok_or_else(|| "Project tab not found".to_string())?;
-        self.store_launch_wizard(self.build_knowledge_launch_wizard_session(
+        let mut session = self.build_knowledge_launch_wizard_session(
             tab_id,
             project_root,
             base_branch_name,
             issue_number,
             linked_issue_kind,
             previous_profiles,
-        ));
+        );
+        session.wizard.start_note = gwt::start_note::prompt_section(project_root, &[issue_number]);
+        self.store_launch_wizard(session);
 
         Ok(())
     }
@@ -3612,6 +3616,8 @@ impl AppRuntime {
                 if let Some(session) = self.launch_wizard_for_mut(&context) {
                     session.scheduler_launch_issue_number = Some(issue_number);
                     session.origin = super::LaunchWizardOrigin::Scheduler;
+                    // The prompt of the scheduler carries the note itself.
+                    session.wizard.start_note.clear();
                     session
                         .wizard
                         .apply(gwt::LaunchWizardAction::SetInitialPrompt {

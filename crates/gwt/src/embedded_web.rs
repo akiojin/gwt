@@ -307,6 +307,8 @@ root_js_modules! {
     "agents-surface.js" => "createAgentsSurface",
     // Imported by task-sessions.js at module top level.
     "monitor-issues.js" => "issueRecord",
+    // Imported by knowledge-kanban-surface.js at module top level.
+    "start-notes.js" => "createStartNotes",
     "terminal-links.js" => "createTerminalLinkProvider",
     "terminal-widths.js" => "installServerWidths",
 }

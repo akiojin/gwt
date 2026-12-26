@@ -22,7 +22,7 @@ const settle = async () => {
   await new Promise(resolve => setImmediate(resolve));
 };
 
-function fixture({ sendResult = "sent", getProjectKey = () => "project" } = {}) {
+function fixture({ sendResult = "sent", getProjectKey = () => "project", taskStates } = {}) {
   const { document, window } = parseHTML("<!doctype html><html><body></body></html>");
   globalThis.document = document;
   globalThis.window = window;
@@ -40,7 +40,7 @@ function fixture({ sendResult = "sent", getProjectKey = () => "project" } = {}) 
     onClose: change => closed.push(change),
     onTellProjectManager: text => told.push(text),
     onAskProjectManager: about => told.push(about),
-    getProjectKey,
+    getProjectKey, taskStates,
     scheduleFrame: callback => { callback(); return () => {}; },
   });
   document.body.appendChild(themes.element);
@@ -75,6 +75,39 @@ test("the host asks for the themes and hands the Tasks screen what it lists", as
   assert.match(page.text(), /Theme 7/);
   await page.click('[data-theme-issue="8"]');
   assert.deepEqual(page.opened, [8]);
+  page.themes.dispose();
+});
+
+test("the tasks of the open theme say what the Tasks list says, and follow it", async () => {
+  const asked = [];
+  let states = { 8: { mark: "running", help: "An agent works on it.", state: "Running", reason: "", failed: false } };
+  const page = fixture({ taskStates: numbers => { asked.push(numbers); return states; } });
+  page.themes.reload();
+  const [open] = [theme(7, 3, 1)];
+  open.issues.push({ number: 9, title: "Landed", state: "closed", url: "https://github.com/o/r/issues/9", in_repository: true },
+    { number: 12, title: "Elsewhere", state: "open", url: "https://github.com/o/design/issues/12", in_repository: false });
+  await page.reply({ kind: "themes", request_id: 1, view: view([open]) });
+  page.themes.refreshStates();
+  assert.deepEqual(asked, [], "no theme is open, so nothing is worked out");
+  page.themes.openTheme(7);
+  await settle();
+  assert.deepEqual(asked, [[8]], "a completed task and one of another repository have no state here");
+  const row = number => page.document.querySelector(`[data-theme-issue="${number}"]`);
+  assert.equal(row(8).querySelector(".task-row__state").textContent, "Running");
+  assert.equal(row(8).querySelector(".task-mark").getAttribute("data-state"), "running");
+  assert.match(row(9).textContent, /Completed/);
+  assert.match(row(12).textContent, /Open/);
+
+  states = { 8: { mark: "waiting", help: "It waits for a person.", state: "Needs you", reason: "Waiting for approval", failed: false } };
+  page.themes.refreshStates();
+  await settle();
+  assert.equal(row(8).querySelector(".task-row__state").textContent, "Needs you");
+  assert.match(row(8).querySelector("[data-theme-issue-reason]").textContent, /Waiting for approval/);
+  // A list that does not know the task leaves GitHub's own word.
+  states = {};
+  page.themes.refreshStates();
+  await settle();
+  assert.equal(row(8).querySelector(".project-themes__badge").textContent, "Open");
   page.themes.dispose();
 });
 
@@ -212,7 +245,7 @@ test("the description and the conditions are edited, and a refusal keeps the tex
   await page.reply({ kind: "themes", request_id: 1, view: view([described, theme(20)]) });
   page.themes.openTheme(20);
   await settle();
-  assert.match(page.document.querySelector("[data-theme-conditions]").textContent, /Every issue under it is completed/);
+  assert.match(page.document.querySelector("[data-theme-conditions]").textContent, /Every task under it is completed/);
   page.themes.openTheme(7);
   await settle();
   assert.match(page.document.querySelector("[data-theme-conditions]").textContent, /It works/);

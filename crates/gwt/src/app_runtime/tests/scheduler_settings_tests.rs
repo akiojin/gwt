@@ -3160,6 +3160,15 @@ fn app_runtime_scheduler_launch_now_uses_owner_delivery_prompt() {
     run_git(&repo, &["add", "fix.rs"]);
     run_git(&repo, &["commit", "-qm", "undelivered fix"]);
     run_git(&repo, &["switch", "develop"]);
+    // issue-window-sole-work-surface FR-072: the note goes with the start, once.
+    assert!(!equal.contains("The user left the note"), "{equal}");
+    gwt::start_note::save(
+        &repo,
+        3165,
+        "Keep the old shortcut.",
+        gwt_core::timestamp::UtcTimestamp::MIN,
+    )
+    .unwrap();
     runtime.handle_frontend_event(
         "client-1".to_string(),
         FrontendEvent::SchedulerLaunchNow {
@@ -3173,8 +3182,14 @@ fn app_runtime_scheduler_launch_now_uses_owner_delivery_prompt() {
         .launch_wizard
         .as_ref()
         .expect("ahead branch launch wizard")
-        .wizard
-        .initial_prompt;
+        .wizard;
+    assert!(ahead.start_note.is_empty(), "the prompt carries it already");
+    let ahead = &ahead.initial_prompt;
+    assert_eq!(
+        ahead.matches("Keep the old shortcut.").count(),
+        1,
+        "{ahead}"
+    );
     assert!(
         ahead.contains("verify.run, a pull request, and its merge into develop"),
         "{ahead}"

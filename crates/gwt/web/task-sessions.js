@@ -133,6 +133,23 @@ function stopOf(status, number) {
     detail: `${stop.saved_commit ? `Its work is saved in ${stop.saved_commit.slice(0, 10)}. ` : ""}It does not start again by itself.` };
 }
 
+const listed = words => words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words.at(-1)}`;
+
+// What an ended try leaves, and which other tasks it holds up (FR-014). Each is
+// said only when the page holds a record of it.
+function aroundOf(number, sessions, works, inbox, status) {
+  const row = sessions.map(({ id }) => workOf(id, works).row).find(Boolean)
+    ?? works.find(work => number !== null && work.linked_issue_numbers?.includes(number));
+  const branch = text(row?.branch), folder = text(row?.worktree_path);
+  const kept = [branch && `the branch ${branch}`, folder && "its folder", row?.pr_number && `PR #${row.pr_number}`, sessions.length > 0 && "the conversation"].filter(Boolean);
+  const waiting = number === null ? [] : Object.entries(inbox || {}).filter(([, item]) => item?.issue?.state !== "closed"
+    && item?.dependency?.blocked_by?.some(blocker => blocker.number === number)).map(([key]) => Number(key)).sort((a, b) => a - b);
+  const others = status?.agent_blackout ? "No agent can start now, so they wait too."
+    : waiting.length ? `${listed(waiting.slice(0, 3).map(issue => `#${issue}`).concat(waiting.length > 3 ? `${waiting.length - 3} more` : []))} ${waiting.length === 1 ? "waits" : "wait"} until this one is finished.`
+      : inbox?.[number] ? "None waits for this one." : "";
+  return { ...(kept.length ? { kept: starting(`${listed(kept)}.`) } : {}), ...(others ? { others } : {}) };
+}
+
 // A task gwt does not start again by itself: why, after how many tries, and
 // whether putting it back is what it needs (scheduler FR-014, FR-068).
 function heldOf(status, number, item, begun) {
@@ -192,11 +209,12 @@ export function taskOf(number, { projectKey, title = "", loneWindow = null, cata
     stopped: item?.state === "agent_failed",
     reason: text(item?.error_message) || text(refused?.launch.failure) || "gwt recorded no reason.",
     // It waits outside the queue until it is put back.
-    automatic: false, canRetry: failed,
+    automatic: false, canRetry: failed, ...aroundOf(number, sessions, works, inbox, status),
   } : null;
   // gwt gave it up, and only a person or the Project Manager starts it again.
   const stop = stopOf(status, number), unclosed = item?.issue?.state !== "closed";
-  const held = !failure && item?.state === "needs_human" && unclosed && stop?.state !== "stopped" ? heldOf(status, number, item, sessions.length > 0) : null;
+  const held = !failure && item?.state === "needs_human" && unclosed && stop?.state !== "stopped" 
+    ? { ...heldOf(status, number, item, sessions.length > 0), ...aroundOf(number, sessions, works, inbox, status) } : null;
   // Nobody works on it yet, and this is what it waits for.
   const waits = unclosed && !sessions.some(session => session.running) ? startWaitsOf(item).map(startWaitLabel) : [];
   const busy = sessions.some(session => BUSY.has(session.state)), said = busy || failure ? null : agentStuck(sessions, works);

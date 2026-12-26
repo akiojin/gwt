@@ -1416,6 +1416,9 @@ pub struct LaunchWizardState {
     /// SPEC-2359 US-80: optional Start Work intake prompt (always skippable).
     /// Empty string means the step was skipped or left blank.
     pub initial_prompt: String,
+    /// What the user left for the agent that starts on the linked Issue
+    /// (issue-window-sole-work-surface FR-072). It follows the prompt.
+    pub start_note: String,
     pub completion: Option<LaunchWizardCompletion>,
     pub error: Option<String>,
     /// Issue #3962 AC-5: set when a restored model left the agent's catalog and

@@ -1379,7 +1379,7 @@ engine = "full" # "incremental"（既定）または "full"
 回収成功として扱いません。すべてのキャッシュが使用中の場合、GC だけでディスク枯渇を
 防げる保証はありません。
 
-Workspace パネルの `Clean Up Ready` 件数も、worktree 単位で同じ考え方を使います。
+「Tasks」の `Work without a task` にある `Clean up what is finished` の件数も、worktree 単位で同じ考え方を使います。
 マージ済みまたは差分の無い Workspace は、未コミットの差分が gwt 自身の書き込み
 （`.gwt/` namespace、agent の作業メモ `tasks/todo.md`、materialize された `gwt-*` skill / command、手書きの内容を含まない
 `.codex/hooks.json` / `.claude/settings.local.json`）だけであれば cleanup-ready のまま
@@ -1387,8 +1387,8 @@ Workspace パネルの `Clean Up Ready` 件数も、worktree 単位で同じ考�
 `tasks/` 内のほかのファイルもローカルの作業として扱います。ブランチは canonical base と
 直接比較するため、リモートの作業ブランチが削除済みでもマージ済み Workspace は整理候補になります。
 
-堆積した worktree を整理するには、`Issues` の `Other` を展開し、Workspace の
-`Clean Up` または候補をまとめる `Clean Up Ready` を使います。既存の Issue worktree は
+堆積した worktree を整理するには、`Tasks` の `Work without a task` を展開し、作業ごとの
+`Clean up` または候補をまとめる `Clean up what is finished` を使います。既存の Issue worktree は
 Work を閉じた後も一覧に残り、Work 履歴は閉じたまま、稼働中の owner を持ちません。
 削除前に確認画面を表示します。実行すると、
 [worktree の片付けの仕様](specs/workspace/worktree-cleanup.md) の条件で 1 件ずつ調べ直し、
