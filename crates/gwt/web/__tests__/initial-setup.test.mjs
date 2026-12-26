@@ -138,6 +138,18 @@ test("AC-028: gwt's GitHub App is the third thing every machine needs", () => {
   assert.equal(find("[data-setup-start]").disabled, false);
 });
 
+// github-identity-separation FR-051: on Linux gwt has nowhere to keep the key.
+test("AC-033: where no App can be used, the setup starts without it", () => {
+  const none = mine("not_created");
+  none.view.unavailable = "This computer has no credential store.";
+  const { find } = fixture({ app: none });
+  const row = find('[data-setup-check="github-app"]');
+  assert.equal(row.dataset.state, "skipped");
+  assert.equal(row.querySelector(".gwt-initial__mark").textContent, "–");
+  assert.match(row.textContent, /gwt writes with your own login/);
+  assert.equal(find("[data-setup-start]").disabled, false);
+});
+
 test("AC-025: what Start allows is said whether or not it can be pressed", () => {
   for (const over of [{}, { github: { id: "github", state: "missing", reason: "not_signed_in" } }]) {
     const { find } = fixture({ found: checks(over) });

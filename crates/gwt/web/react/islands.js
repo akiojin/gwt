@@ -6676,7 +6676,7 @@ function GithubIdentity({ store, actions }) {
 function GithubAppSetup({ store, actions }) {
   const view = (0, import_useStoreSelector.useStoreSelector)(store, all);
   const { copy, setup } = view;
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-ghapp__setup", "data-github-app-setup": setup.ready ? "ready" : setup.looking ? "looking" : "open", children: [
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-ghapp__setup", "data-github-app-setup": setup.ready ? "ready" : setup.impossible ? "impossible" : setup.looking ? "looking" : "open", children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-ghapp__setup-row", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "gwt-ghapp__setup-text", children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: copy.app }),
@@ -8216,8 +8216,8 @@ function CheckRow({ row, identity, copyLabel, actions }) {
 function AppRow({ app, onMount }) {
   const element = (0, import_react.useRef)(null);
   (0, import_react.useEffect)(() => onMount(element.current), [onMount]);
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { className: "gwt-initial__check", "data-setup-check": "github-app", "data-state": app.ready ? "ready" : "missing", children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-initial__row", children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-initial__mark", "aria-hidden": "true", children: app.ready ? "✓" : app.order }),
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { className: "gwt-initial__check", "data-setup-check": "github-app", "data-state": !app.possible ? "skipped" : app.ready ? "ready" : "missing", children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-initial__row", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-initial__mark", "aria-hidden": "true", children: !app.possible ? "–" : app.ready ? "✓" : app.order }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "gwt-initial__app", ref: element })
   ] }) });
 }
