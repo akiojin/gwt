@@ -44,9 +44,13 @@ export const HUB_URL_PATH = "/";
 export const HUB_DECISIONS_URL_PATH = "/?view=decisions";
 export const HUB_PROJECTS_URL_PATH = "/?view=projects";
 export const HUB_OPEN_URL_PATH = "/?view=open";
+// What gwt itself opens when the person chose the last screen (machine_settings.rs).
+export const HUB_LAST_VIEW = "last";
+// Home, ready to type to the Project Manager.
+export const HUB_TALK_URL_PATH = "/?view=home&focus=message";
 
 // The screens of a project that a link to its page can open (`?view=`).
-export const PROJECT_SCREENS = Object.freeze(["chat", "needs", "issues", "specs", "notifications", "index", "updates", "bug", "project-settings", "pm-settings"]);
+export const PROJECT_SCREENS = Object.freeze(["chat", "needs", "issues", "specs", "notifications", "index", "logs", "terminals", "updates", "bug", "project-settings", "pm-settings"]);
 
 // The project last looked at in this browser. It only decides where a
 // project's screen opens from Home, so a browser without storage loses nothing.
@@ -56,6 +60,23 @@ export function readLastProject(view) {
 }
 export function keepLastProject(view, projectKey) {
   try { view.localStorage.setItem(LAST_PROJECT_KEY, projectKey); } catch { /* see readLastProject */ }
+}
+
+// Where this browser was last, for "When gwt opens: The last screen". It holds
+// names only, so the address is always built here.
+const LAST_PLACE_KEY = "gwt.lastPlace";
+const LINKED_SCREENS = Object.freeze({ "project-agents": "agents", task: "issues", themes: "issues", agent: "issues" });
+export function keepLastPlace(view, projectKey, surface) {
+  try { view.localStorage.setItem(LAST_PLACE_KEY, `${projectKey || ""} ${surface || ""}`); } catch { /* see readLastProject */ }
+}
+export function readLastPlace(view) {
+  let kept = "";
+  try { kept = view.localStorage.getItem(LAST_PLACE_KEY) || ""; } catch { /* see readLastProject */ }
+  const [projectKey, surface = ""] = kept.split(" ");
+  if (!PROJECT_KEY_PATTERN.test(projectKey)) return { projectKey: null, url: null, screen: surface };
+  const screen = LINKED_SCREENS[surface] || surface;
+  const linked = ["agents", "settings"].includes(screen) || PROJECT_SCREENS.includes(screen);
+  return { projectKey, screen, url: `${projectUrlPath(projectKey)}${linked ? `?view=${screen}` : ""}` };
 }
 
 // The WebSocket scope is derived from the route, never from page state:

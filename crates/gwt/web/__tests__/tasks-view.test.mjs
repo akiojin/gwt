@@ -20,6 +20,17 @@ test("tasks stand under their theme, and the theme with the most urgent task com
   assert.deepEqual(filters.map(({ label, count }) => [label, count]), [["All", 4], ["Active", 2], ["Queued", 1], ["Not queued", 1], ["Finished", null]]);
 });
 
+// theme-management FR-020: a theme that ended keeps its tasks together, folded
+// under everything that goes on.
+test("a stopped theme and a finished one say so and stand last", () => {
+  const { sections } = tasksView({
+    themes: [theme(10, [1], { status: "stopped" }), theme(20, [2]), theme(30, [9], { status: "finished", completed: 1 }), theme(40, [8], { status: "almost_done", completed: 1 })],
+    tasks: [task(1, "queued", { position: 1 }), task(2)],
+  });
+  assert.deepEqual(sections.map(({ title, pill, folded, count }) => [title, pill, folded, count]),
+    [["Theme 20", "", false, 1], ["Theme 40", "Almost done", true, 0], ["Theme 10", "Stopped", true, 1], ["Theme 30", "Finished", true, 0]]);
+});
+
 test("a section shows everything that moves and four that wait", () => {
   const tasks = [...Array.from({ length: 6 }, (_, index) => task(index + 1, "active")),
     ...Array.from({ length: 60 }, (_, index) => task(index + 101, "queued", { position: index + 1 }))];

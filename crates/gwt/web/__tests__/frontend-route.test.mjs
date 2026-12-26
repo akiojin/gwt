@@ -6,9 +6,11 @@ import { readFileSync } from "node:fs";
 import { parseHTML } from "linkedom";
 
 import {
+  keepLastPlace,
   parseFrontendRoute,
   projectSessionUrlPath,
   projectUrlPath,
+  readLastPlace,
   renderRouteNotFound,
   routeWebSocketUrl,
 } from "../frontend-route.js";
@@ -137,4 +139,21 @@ test("bootstrap renders not-found for any other route", () => {
   assert.ok(document.querySelector("[data-route-not-found]"));
   assert.equal(document.head.querySelector('script[src="/app.js"]'), null);
   assert.equal(sockets.length, 0);
+});
+
+test("the last place is kept by name, and its address is built only from what gwt knows", () => {
+  const kept = new Map();
+  const view = { localStorage: { getItem: key => kept.get(key) ?? null, setItem: (key, value) => kept.set(key, value) } };
+  const key = "0123456789abcdef";
+  assert.deepEqual(readLastPlace(view), { projectKey: null, url: null, screen: "" });
+  const urlAfter = surface => { keepLastPlace(view, key, surface); return readLastPlace(view).url; };
+  assert.equal(urlAfter("logs"), `/p/${key}?view=logs`);
+  assert.equal(urlAfter("project-agents"), `/p/${key}?view=agents`);
+  assert.equal(urlAfter("task"), `/p/${key}?view=issues`, "one task is a page of Tasks");
+  assert.equal(urlAfter("branches"), `/p/${key}`, "a screen without a link opens its project");
+  keepLastPlace(view, null, "projects");
+  assert.deepEqual(readLastPlace(view), { projectKey: null, url: null, screen: "projects" });
+  kept.set("gwt.lastPlace", "//example.invalid logs");
+  assert.equal(readLastPlace(view).url, null);
+  assert.equal(readLastPlace({ get localStorage() { throw new Error("blocked"); } }).url, null);
 });

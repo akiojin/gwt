@@ -5,51 +5,85 @@ import { useStoreSelector } from "../store/useStoreSelector.js";
 
 const selectState = state => state;
 
-// The title of a new issue. The store keeps what is typed, because a title that
-// could not be registered comes back to it.
-export function NewIssue({ store, onTitle, onRegister, onOpenIssue, onClose }) {
-  const { open, title, similar } = useStoreSelector(store, selectState);
+// Every string this dialog shows.
+const COPY = {
+  title: "Add a task",
+  pm: "Tell the Project Manager what you want, and it writes the tasks for you. Add one here when you already know it.",
+  askPm: "Talk to the PM",
+  name: "Title",
+  similar: "There is already a similar task.",
+  body: "What is wanted",
+  bodyHint: "What should change, and when is it done?",
+  theme: "Theme",
+  noTheme: "None",
+  queue: "Put it in the queue, and start it when a place opens",
+  cancel: "Cancel",
+  add: "Add",
+  adding: "Adding…",
+};
+
+// A task that a person already knows (theme-management FR-025). The store keeps
+// what is typed, so a refusal, or closing the dialog, loses nothing.
+export function NewIssue({ store, onChange, onAdd, onOpenIssue, onAskPm, onClose }) {
+  const { open, title, body, theme, queue, similar, themes, adding, error } = useStoreSelector(store, selectState);
   const dialog = useFocusTrap(open);
   const input = useRef(null);
   useLayoutEffect(() => { if (open) focusElement(input.current); }, [open]);
-  const register = launch => {
+  const add = event => {
+    event.preventDefault();
     if (!title.trim()) focusElement(input.current);
-    else onRegister(title.trim(), launch);
+    else if (!adding) onAdd();
   };
   const onKeyDown = event => {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      onClose();
-    } else if (event.key === "Enter" && event.target === input.current && !event.nativeEvent.isComposing) {
-      event.preventDefault();
-      register(false);
-    }
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopPropagation();
+    onClose();
   };
   return (
     <div className={`modal-backdrop issue-new-popover${open ? " open" : ""}`} aria-hidden={open ? undefined : "true"}
       onMouseDown={event => event.stopPropagation()} onClick={event => { if (event.target === event.currentTarget) onClose(); }}>
-      <div ref={dialog} className="modal-shell issue-new-dialog" role="dialog" aria-modal="true" aria-labelledby="issue-new-heading" tabIndex={-1} onKeyDown={onKeyDown}>
-        <header className="modal-header"><h2 id="issue-new-heading">New Issue</h2></header>
+      <form ref={dialog} className="modal-shell issue-new-dialog" role="dialog" aria-modal="true" aria-labelledby="issue-new-heading" tabIndex={-1}
+        onKeyDown={onKeyDown} onSubmit={add}>
+        <header className="modal-header"><h2 id="issue-new-heading">{COPY.title}</h2></header>
         <div className="modal-body issue-new-body">
+          <div className="issue-new-pm"><p>{COPY.pm}</p>
+            <button type="button" className="wizard-button is-compact" data-action="issue-new-ask" onClick={onAskPm}>{COPY.askPm}</button></div>
           <label className="issue-new-field">
-            <span>Title</span>
-            <input ref={input} type="text" className="issue-new-title" data-role="issue-new-title" placeholder="Issue title" value={title}
-              onChange={event => onTitle(event.target.value)} />
+            <span>{COPY.name}</span>
+            <input ref={input} type="text" className="issue-new-title" data-role="issue-new-title" maxLength={256} value={title}
+              onChange={event => onChange({ title: event.target.value })} />
           </label>
           <div className="issue-new-similar" role="status">
             {similar.length > 0 ? <>
-              <p>There is already a similar issue.</p>
+              <p>{COPY.similar}</p>
               {similar.map(issue => <button key={issue.number} type="button" className="text-button" onClick={() => onOpenIssue(issue.number)}>{`#${issue.number} ${issue.title}`}</button>)}
             </> : null}
           </div>
+          <label className="issue-new-field">
+            <span>{COPY.body}</span>
+            <textarea className="issue-new-title" data-role="issue-new-body" rows={5} placeholder={COPY.bodyHint} value={body}
+              onChange={event => onChange({ body: event.target.value })} />
+          </label>
+          <label className="issue-new-field">
+            <span>{COPY.theme}</span>
+            <select className="issue-new-title" data-role="issue-new-theme" value={theme ?? ""}
+              onChange={event => onChange({ theme: Number(event.target.value) || null })}>
+              <option value="">{COPY.noTheme}</option>
+              {themes.map(item => <option key={item.number} value={item.number}>{item.title}</option>)}
+            </select>
+          </label>
+          <label className="issue-new-check">
+            <input type="checkbox" data-role="issue-new-queue" checked={queue} onChange={event => onChange({ queue: event.target.checked })} />
+            <span>{COPY.queue}</span>
+          </label>
+          {error ? <p className="issue-new-error" role="alert">{error}</p> : null}
         </div>
         <footer className="modal-footer">
-          <button type="button" className="text-button" data-action="issue-new-cancel" onClick={onClose}>Cancel</button>
-          <button type="button" className="wizard-button" data-action="issue-new-register" onClick={() => register(false)}>Register</button>
-          <button type="button" className="wizard-button primary" data-action="issue-new-register-launch" onClick={() => register(true)}>{"Register & launch"}</button>
+          <button type="button" className="wizard-button" data-action="issue-new-cancel" onClick={onClose}>{COPY.cancel}</button>
+          <button type="submit" className="wizard-button primary" data-action="issue-new-register" disabled={adding}>{adding ? COPY.adding : COPY.add}</button>
         </footer>
-      </div>
+      </form>
     </div>
   );
 }

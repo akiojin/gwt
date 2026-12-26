@@ -1274,6 +1274,9 @@ pub struct ClientHub {
     clients: Arc<Mutex<HashMap<String, ClientRegistration>>>,
     browser_generation: Arc<AtomicU64>,
     pane_grids: Arc<Mutex<PaneGrids>>,
+    /// What the pages heard that a notice may come of. Only the gwt
+    /// application collects it.
+    notice_signals: Option<Arc<Mutex<crate::notices::NoticeSignals>>>,
     #[cfg(test)]
     before_dispatch_enqueue: Arc<Mutex<Option<ClientHubDispatchHook>>>,
 }
@@ -1468,6 +1471,19 @@ impl ClientHub {
         self.register_with_broadcasts(client_id, false, false, ClientScope::Hub)
     }
 
+    /// The project a page shows. Home and a PM operation show none.
+    fn project_of_page(&self, client_id: &str) -> Option<gwt_core::repo_hash::ProjectKey> {
+        let clients = self
+            .clients
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let page = clients.get(client_id).filter(|page| page.browser)?;
+        match &page.scope {
+            ClientScope::Project(key) => Some(key.clone()),
+            ClientScope::Hub => None,
+        }
+    }
+
     fn register_with_broadcasts(
         &self,
         client_id: String,
@@ -1584,6 +1600,23 @@ impl ClientHub {
         stats
     }
 
+    /// Starts keeping what [`Self::take_notice_signals`] hands over.
+    pub fn collecting_notice_signals(mut self) -> Self {
+        self.notice_signals.get_or_insert_default();
+        self
+    }
+
+    pub fn take_notice_signals(&self) -> Vec<crate::notices::NoticeSignal> {
+        self.notice_signals
+            .as_ref()
+            .map_or_else(Vec::new, |signals| {
+                signals
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take()
+            })
+    }
+
     pub fn dispatch(&self, events: Vec<OutboundEvent>) {
         // Snapshot queue handles under a short-lived lock so serialization
         // and per-client enqueue work happen outside the registry mutex. This
@@ -1644,6 +1677,18 @@ impl ClientHub {
                     duration_ms = started.duration_since(timing.dispatch_enqueued_at).as_secs_f64() * 1000.0,
                     deadline_exceeded_stage = (elapsed_ms >= 60_000.0).then_some("dispatch_wait"),
                     "Issue cache response dispatch queue wait");
+            }
+            if let Some(signals) = &self.notice_signals {
+                if let Some(signal) =
+                    crate::notices::NoticeSignal::of(&target, &outbound.event, |id| {
+                        self.project_of_page(id)
+                    })
+                {
+                    signals
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .push(signal);
+                }
             }
             crate::error_report::queue_backend_event_with_origin(
                 &outbound.event,

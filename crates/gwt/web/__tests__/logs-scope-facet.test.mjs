@@ -828,3 +828,10 @@ test("a link to one message opens it in the Logs, whatever the list showed", asy
   await settled();
   assert.equal(body.querySelector(".logs-entry.selected").dataset.logId, "message-a");
 });
+
+test("bug-report-sheet FR-001: the Logs lead to the report about gwt", async () => {
+  let opened = 0;
+  const { body } = await recordsFixture({ reportBug: () => { opened += 1; } });
+  body.querySelector('[data-action="report-bug"]').click();
+  assert.equal(opened, 1);
+});

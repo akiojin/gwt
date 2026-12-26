@@ -171,7 +171,7 @@ pub(crate) fn run_with_home(
         }
     };
     let url = match target {
-        None => lock.url.clone(),
+        None => crate::machine_settings::open_url(&gwt_home.join("config.toml"), &lock.url),
         Some(target) => match project_url(&lock, target, requester) {
             Ok(url) => url,
             Err(message) => {

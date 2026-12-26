@@ -594,6 +594,11 @@ fn publish_update_download(
         };
         if let Some((label, stage, error)) = failure {
             gwt_core::update::log_update_event("fail", &[("stage", stage), ("reason", &error)]);
+            if let Some(gwt_core::update::UpdateState::Available { latest, .. }) =
+                &app.pending_update
+            {
+                gwt_core::update::record_update_download_failure(latest, &error);
+            }
             events.push(update_download_failure(
                 label,
                 error,
@@ -2454,7 +2459,7 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::HomePmSend { .. }
             | FrontendEvent::HomeMessageMove { .. }
             | FrontendEvent::HomeMessageCancel { .. }
-            | FrontendEvent::LoadHomeSessions { .. }
+            | FrontendEvent::LoadToday { .. }
             | FrontendEvent::HomeAnswerDecision { .. }
             | FrontendEvent::HomeDeferDecision { .. }
             | FrontendEvent::HomeReopenDecision { .. }
@@ -2491,6 +2496,7 @@ fn hub_frontend_event_allowed(event: &FrontendEvent) -> bool {
             | FrontendEvent::DeveloperMode { .. }
             | FrontendEvent::UpdateMachineSettings { .. }
             | FrontendEvent::GetNotificationSettings
+            | FrontendEvent::MarkNotices { .. }
             | FrontendEvent::UpdateNotificationSettings { .. }
             | FrontendEvent::GetAutostartStatus
             | FrontendEvent::UpdateAutostart { .. }
@@ -5956,6 +5962,7 @@ mod tests {
             project_route: Default::default(),
             project_aggregates: Default::default(),
             sent_side_list: None,
+            notices: Default::default(),
             next_project_aggregate_revision: 0,
             notification_coordinator: Default::default(),
             recent_projects: Vec::new(),
@@ -6032,11 +6039,12 @@ mod tests {
             decision_answers_sent: Default::default(),
             decision_answers_in_flight: Default::default(),
             overall_pm: Default::default(),
-            known_themes: Default::default(),
             decision_answer_sequence: 0,
             terminal_close_candidates: HashMap::new(),
             terminal_convergence_scan_in_flight: false,
             update_drain_scan_in_flight: false,
+            update_hours: Default::default(),
+            project_marks: Default::default(),
             update_drain_host_blockers: None,
             github_limit: Default::default(),
             terminal_close_grace: std::time::Duration::from_secs(60),
@@ -11367,6 +11375,7 @@ fn bootstrap_app(
         blocking_tasks,
     )?));
     let app = pending.0.as_mut().expect("created app");
+    app.notices = gwt::notices::NoticeList::open(gwt_core::paths::gwt_home().join("notices.json"));
     if let Some(router) = log_router {
         app.set_project_log_router(router);
     }
@@ -11634,6 +11643,7 @@ fn main() -> std::io::Result<()> {
         },
     )));
     let clients = ClientHub::default();
+    let clients = clients.collecting_notice_signals();
     let attachment_uploads = AttachmentUploadStore::in_system_temp();
     drop(
         runtime
@@ -13536,7 +13546,11 @@ fn main() -> std::io::Result<()> {
                 use gwt::cli::tray::menu::MenuAction;
                 match MenuAction::from_id(event.id.as_ref()) {
                     Some(action @ (MenuAction::Open | MenuAction::OpenProject | MenuAction::Clone)) => {
-                        let target_url = action.browser_url(&browser_url).expect("browser-opening menu action");
+                        let target_url = if action == MenuAction::Open {
+                            gwt::machine_settings::open_url(&gwt_core::paths::gwt_config_path(), &browser_url)
+                        } else {
+                            action.browser_url(&browser_url).expect("browser-opening menu action")
+                        };
                         // Best-effort browser open. Failure is logged
                         // but does not interrupt the tray loop —
                         // `gwt open` from the CLI is a fallback.

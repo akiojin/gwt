@@ -377,6 +377,69 @@ test.describe("Project Hub and routes", () => {
     expect(errors).toEqual([]);
   });
 
+  test("the list says what today brought and what starts next, and a phone switches the project", async ({ page }, testInfo) => {
+    const errors = collectBrowserErrors(page);
+    const theme = testInfo.project.name.includes("light") ? "light" : "dark";
+    await page.addInitScript(theme => localStorage.setItem("gwt:ui:theme", theme), theme);
+    const base = process.env.GWT_PLAYWRIGHT_BASE_URL;
+    if (!base) await installEmbeddedRoutes(page);
+    await installRouteBackend(page);
+    const say = (event: unknown) => page.evaluate(event => (window as any).__gwtHubReply(event), event);
+    const row = (project: typeof projectA, more = {}) => ({ project_key: project.project_key, title: project.title,
+      running: 0, error: false, pm_error: false, disconnected: false, next: [], ...more });
+    const side = { kind: "side_list", full: true, tasks: [], removed: [], pm: "running", projects: [
+      row(projectA, { running: 2, next: [{ issue_number: 40, title: "Say why a task has not started", position: 1 }, { issue_number: 41, title: "Keep the draft when the page reloads", position: 2 }] }),
+      row(projectB, { pm_error: true, next: [{ issue_number: 7, title: "Resize the photos before they are sent", position: 1 }] })] };
+    await page.goto(new URL("/?view=projects", base || ORIGIN_URL).href);
+    await expect.poll(() => page.evaluate(() => (window as any).__gwtSent.filter(({ message }: any) => message.kind === "load_today").length)).toBe(1);
+    const view = page.locator("[data-hub-projects]");
+    await expect(view.locator("[data-hub-now]")).toHaveCount(0);
+    await say(side);
+    await say({ kind: "machine_settings", worker_count: 5, speed: "normal", projects_folder: "" });
+    await say({ kind: "today", request_id: 1, finished: { count: 5, unread_projects: 0 }, landed: { count: 4, unread_projects: 1 } });
+    await say({ kind: "update_state", state: "available", current: "9.9.9", latest: "9.9.10" });
+    await expect(view.locator("[data-today]")).toHaveText(["5 tasks finished", "4+ pull requests landed"]);
+    await expect(view.locator("[data-at-once]")).toContainText("3 more can start");
+    const next = view.locator('[data-hub-list="next"] a');
+    await expect(next).toHaveCount(3);
+    await expect(next.first()).toHaveAttribute("href", `/p/${projectA.project_key}?issue=40`);
+    await expect(page.locator('[data-destination="updates"] .app-head__pill')).toHaveText("Update");
+    await expect(page.locator('[data-destination="pm"] .app-head__state')).toHaveText("Running");
+    await expect(page.locator(`[data-side-project="${projectB.project_key}"] .task-mark`)).toHaveAttribute("title", "The PM stopped with an error");
+    await page.screenshot({ path: testInfo.outputPath(`projects-today-${theme}.png`), fullPage: true });
+    const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth);
+    await page.setViewportSize({ width: 390, height: 844 });
+    expect(await fits()).toBe(true);
+    await next.last().scrollIntoViewIfNeeded();
+    await page.screenshot({ path: testInfo.outputPath(`projects-today-phone-${theme}.png`) });
+
+    await page.goto(new URL(`/p/${projectA.project_key}?view=needs`, base || ORIGIN_URL).href);
+    const name = page.locator("[data-project-switch]");
+    await expect(name).toHaveText("Alpha");
+    await say(side);
+    await name.click();
+    const menu = page.getByRole("navigation", { name: "Switch project" });
+    await expect(menu.locator("[data-switch-project]")).toHaveCount(2);
+    await expect(menu.locator(`[data-switch-project="${projectA.project_key}"]`)).toHaveAttribute("aria-current", "page");
+    // Nothing of the page lies over the menu.
+    expect(await menu.locator("[data-switch-project]").first().evaluate(element => {
+      const box = element.getBoundingClientRect();
+      return element.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+    })).toBe(true);
+    expect(await fits()).toBe(true);
+    await page.screenshot({ path: testInfo.outputPath(`project-switch-phone-${theme}.png`) });
+    await page.keyboard.press("Escape");
+    await expect(menu).toBeHidden();
+    await expect(name).toBeFocused();
+    await name.click();
+    await menu.locator(`[data-switch-project="${projectB.project_key}"]`).click();
+    await expect(page).toHaveURL(new RegExp(`/p/${projectB.project_key}\\?view=chat$`));
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await expect(name).toBeHidden();
+    await expect(page.locator(".app-head__project .app-head__project-name")).toHaveText("Beta");
+    expect(errors).toEqual([]);
+  });
+
   test("Project hub catalog pulls consecutive snapshots without replacing active controls", async ({ page }, testInfo) => {
     const errors = collectBrowserErrors(page);
     const theme = testInfo.project.name.includes("light") ? "light" : "dark";

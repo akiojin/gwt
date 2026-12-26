@@ -788,8 +788,26 @@ body {
   margin-inline-start: auto;
 }
 
-.side-row__needs {
+.app-head__count.side-row__needs {
+  flex: none;
   background: var(--color-state-needs-input);
+}
+
+/* What an entry adds after its name: a state, or that something waits. */
+.app-head__state,
+.app-head__pill {
+  flex: none;
+  margin-inline-start: auto;
+}
+
+.app-head__pill {
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-pill);
+  background: var(--color-accent-soft);
+  color: var(--color-text-strong);
+  font-size: var(--type-xs);
+  font-weight: 600;
+  line-height: 18px;
 }
 
 .side-row__icon {
@@ -816,6 +834,14 @@ body {
 .side-row__icon--small {
   width: 18px;
   height: 18px;
+}
+
+/* Two letters, or a letter and a number. The names beside it stay in line. */
+.side-row__icon--wide {
+  width: 26px;
+  margin-inline: -3px;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
 }
 
 .side-fold {
@@ -900,6 +926,7 @@ body {
 .chat-notice > div { display: grid; gap: 1px; min-width: 0; overflow-wrap: anywhere; }
 .chat-notice b { color: var(--color-text); font-weight: 600; }
 .chat-notice ul { margin: var(--space-1) 0 0; padding-left: var(--space-4); }
+.chat-notice__actions { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-2); }
 .chat-notice--past { display: block; border-color: transparent; background: none; text-align: center; }
 
 /* The Needs you tab (NeedsYou.jsx): every waiting question, answered where it
@@ -961,6 +988,11 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 .need-head__text b { font-weight: 600; line-height: 1.5; }
 .need-head :is(small, time) { color: var(--color-text-muted); font-size: var(--type-xs); line-height: 1.6; }
 .need-head time { font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+.need-answered__line { display: flex; align-items: center; }
+.need-answered__line > .need-head { flex: 1 1 0; width: auto; min-width: 0; }
+.need-answered__line > .text-button { flex: none; margin-right: var(--space-4); }
+.need-answered > p { padding: 0 var(--space-4) var(--space-3) calc(var(--space-4) + 16px + var(--space-3)); }
 
 .need-card__body {
   display: grid;
@@ -1488,6 +1520,28 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   }
 }
 
+/* ⌘B gives the width of the navigation to the page. A narrow window has no
+   navigation to hide: there it is a sheet. */
+.app-head__item.app-head__show {
+  display: none;
+}
+
+@media (min-width: 861px) {
+  html[data-navigation="hidden"] {
+    --app-side-width: 0px;
+  }
+
+  html[data-navigation="hidden"] .workspace-tools {
+    display: none;
+  }
+
+  html[data-navigation="hidden"] .app-head__item.app-head__show {
+    display: inline-flex;
+    flex: none;
+    margin-right: var(--space-2);
+  }
+}
+
 /* Below 861px the navigation is a sheet over the page: the tabs at the bottom
    lead to the screens used most. Tasks opens the tasks alone, More the whole
    navigation. */
@@ -1667,6 +1721,9 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   .needs-you { padding: var(--space-3) var(--space-3) var(--space-6); }
   .needs-you :is(.text-button, .wizard-button, .need-head) { min-height: 44px; }
   .need-card__body { padding-left: var(--space-4); }
+  .need-answered__line { flex-wrap: wrap; }
+  .need-answered__line > .need-head { flex-basis: 100%; }
+  .need-answered__line > .text-button { margin: 0 0 0 calc(var(--space-4) + 16px); }
   .need-facts > div { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .knowledge-row-select { padding: var(--space-3); gap: var(--space-0-5) var(--space-2); }
 }
@@ -1757,8 +1814,82 @@ button.need-head:hover { background: var(--color-surface-elevated); }
 
 /* The entries need the width first; the page names its project too. */
 @media (max-width: 1099px) {
-  .app-head__project-state {
+  .app-head__project > .app-head__project-state {
     display: none;
+  }
+}
+
+/* A phone has no room for the navigation, so the name switches the project. */
+.project-switch {
+  display: none;
+}
+
+@media (max-width: 860px) {
+  .app-head__project {
+    display: none;
+  }
+
+  .project-switch {
+    display: block;
+    min-width: 0;
+  }
+
+  .project-switch__button {
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
+    max-width: 100%;
+    min-height: 44px;
+    padding: 0 var(--space-2);
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--color-text-strong);
+    font-family: var(--font-body);
+    font-size: var(--type-sm);
+    cursor: pointer;
+  }
+
+  .project-switch__button:focus-visible {
+    outline: 2px solid var(--color-focus-ring);
+    outline-offset: -2px;
+  }
+
+  .project-switch__button svg {
+    flex: none;
+    width: 16px;
+    height: 16px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.6;
+  }
+
+  .project-switch__menu {
+    position: fixed;
+    top: 52px;
+    right: var(--space-2);
+    left: var(--space-2);
+    z-index: var(--z-popover);
+    max-height: 60vh;
+    padding: var(--space-1);
+    overflow-y: auto;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+    background: var(--color-surface-elevated);
+    box-shadow: var(--shadow-2);
+  }
+
+  .project-switch__menu[hidden] {
+    display: none;
+  }
+
+  /* The menu is part of the header, which lies under the project's tabs. */
+  .app-head:has(.project-switch__menu:not([hidden])) {
+    z-index: var(--z-popover);
+  }
+
+  .project-switch__menu .side-row[aria-current="page"] {
+    background: var(--color-surface);
   }
 }
 
@@ -2731,7 +2862,7 @@ button.op-runtime-health-detail__process {
   position: fixed;
   inset: 0;
   background: var(--color-scrim);
-  z-index: 50;
+  z-index: var(--z-system-modal);
   opacity: 0;
   pointer-events: none;
   transition: opacity var(--motion-fast) var(--motion-curve);
@@ -2771,7 +2902,14 @@ button.op-runtime-health-detail__process {
 
 .op-hotkey-card__group {
   display: grid;
+  align-content: start;
   gap: var(--space-2);
+}
+
+@media (max-width: 640px) {
+  .op-hotkey-card {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .op-hotkey-card__group-title {
@@ -2791,14 +2929,20 @@ button.op-runtime-health-detail__process {
   font-size: var(--type-sm);
 }
 
+.op-hotkey-card__keys {
+  display: inline-flex;
+  flex: none;
+  gap: var(--space-1);
+}
+
 kbd.op-kbd {
   font-family: var(--font-mono);
   font-size: var(--type-xs);
-  background: var(--color-button-bg);
-  color: var(--color-button-fg);
+  background: var(--color-surface);
+  color: var(--color-text);
   padding: 2px var(--space-2);
   border-radius: var(--radius-sm);
-  border: 1px solid var(--color-button-border);
+  border: 1px solid var(--color-border-strong);
   letter-spacing: var(--tracking-mono);
   white-space: nowrap;
 }
@@ -5927,7 +6071,7 @@ button.workspace-board-ref:focus-visible {
 .project-themes__bar > i { display: block; height: 100%; background: var(--color-state-success); }
 .project-themes__badge { flex-shrink: 0; padding: 0 var(--space-2); border: 1px solid currentColor; border-radius: var(--radius-sm); color: var(--color-text-muted); font-size: var(--type-xs); }
 .project-themes__badge[data-status="in_progress"], .project-themes__badge[data-status="open"] { color: var(--color-state-active); }
-.project-themes__badge[data-status="almost_done"], .project-themes__badge[data-status="completed"] { color: var(--color-state-success); }
+.project-themes__badge[data-status="almost_done"], .project-themes__badge[data-status="finished"], .project-themes__badge[data-status="completed"] { color: var(--color-state-success); }
 .project-themes__chevron { flex-shrink: 0; color: var(--color-text-muted); }
 .project-themes__empty { padding: var(--space-3); border: 1px dashed var(--color-border-strong); border-radius: var(--radius-sm); }
 .project-themes__empty h2 { margin: 0; font-size: var(--type-lg); }
@@ -5939,6 +6083,16 @@ button.workspace-board-ref:focus-visible {
 .project-themes__progress { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-sm); background: var(--color-surface-elevated); }
 .project-themes button.project-themes__danger:not(:disabled) { color: var(--color-state-blocked); }
 .modal-body .project-themes__error { margin-top: var(--space-2); }
+.project-themes button.project-themes__primary:not(:disabled) { border-color: var(--color-accent); color: var(--color-text-strong); }
+.project-themes__purpose { white-space: pre-line; }
+.project-themes__conditions { display: flex; flex-direction: column; gap: var(--space-1); margin: 0; padding-left: var(--space-4); }
+.project-themes__conditions > li { padding-left: var(--space-1); }
+.project-themes__conditions > li[data-met]::marker { content: "✓ "; color: var(--color-state-success); }
+.project-themes__conditions small { display: block; }
+.project-themes__form { display: flex; flex-direction: column; gap: var(--space-3); }
+.project-themes__form label, .project-themes__field { display: flex; flex-direction: column; gap: var(--space-1); color: var(--color-text-muted); font-size: var(--type-xs); }
+.project-themes__form textarea, .project-themes__field textarea { width: 100%; min-width: 0; box-sizing: border-box; padding: var(--space-2); border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); color: var(--color-text); background: var(--color-surface); font: inherit; font-size: var(--type-md); resize: vertical; }
+.project-themes__row-text > q { margin: var(--space-1) 0; color: var(--color-text-strong); }
 
 /* Issue 8713: shared navigation for the machine-wide tools. */
 .tool-navigation {
