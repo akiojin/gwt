@@ -2,7 +2,7 @@
 id: board-threading-and-providers
 title: Board スレッド化 — スレッド形式（深さ1）と正本 GitHub Discussions
 area: gui
-version: 6
+version: 7
 revision: 1
 status: current
 depends_on:
@@ -42,7 +42,7 @@ v2（2026-12-05）の意味変更（変換計画の別表 D4）で、本仕様�
 
 ## 用語
 
-- **Board provider**: Board の永続化と読み書きを担う差し替え可能な実装。`local` / `slack` / `teams` のいずれか。既定は `local`。
+- **Board provider**: Board の永続化と読み書きを担う差し替え可能な実装。`local` / `slack` / `teams` のいずれか。既定は `local`。（一部廃止、2026-12-26 に明記：`slack` と `teams` は外した。写す先は GitHub Discussions だけである。削除せず明記して残す）
 - **`BoardProvider` trait**: 現行 coordination オペレーション（投稿・スナップショット読込・差分読込・履歴ページ・最近投稿判定・entry 存在確認）を抽象化する gwt-core の trait。
 - **LocalProvider**: filesystem（segmented JSONL event log + hot projection `board.latest.json`）に永続化する `BoardProvider` 実装。現行挙動と同一。
   - （読み替え、2026-12-25：掲示板の正本は GitHub Discussions である（オーナー決定 2026-12-04、FR-027）。端末のファイルは、正本を読んだ控えと、届くまでの投稿の置き場であり、正本ではない。後継は core/board-remote-discussion-sync）
@@ -183,3 +183,4 @@ provider=Local かつネットワーク切断のとき、Board に投稿/閲覧�
 - v4 r1（2026-12-25、#8149）：掲示板の元を GitHub Discussions だけとする決定（2026-12-04、2026-12-10）に合わせ、用語の LocalProvider、対象外、シナリオ 8・9、依存仕様に残っていた Slack・Teams と Local 正本の記述に、廃止・読み替えを明記した。製品に残る設定を消すことは、本版では定めていない。
 - v5 r1（2026-12-25、#8149）意味変更。掲示板の元を選ぶ設定を製品から外した（オーナー決定 2026-12-25「掲示板のSlackとTeamsは外します／保存した設定は残ります」）。AC-008・AC-016 を廃止とし、後継を board-remote-discussion-sync の FR-033・AC-029 とした。
 - v6 r1（2026-12-25、#7007）：意味変更。掲示板の画面を無くした（board-window v9）ので、表示だけを定めた要件（FR-009〜FR-021、FR-026 の表示形式）は廃止済みとする。投稿の宛て先と返信の保存の形（FR-022・FR-023・FR-026 の深さ 1）、正本の定め（FR-027）は有効である。
+- v7 r1（2026-12-26、#8149）：意味変更。提供元の一覧に、Slack と Teams の廃止を明記した。文面は変えていない。
