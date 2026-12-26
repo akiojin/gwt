@@ -3,7 +3,7 @@ id: workspace-initialization
 title: ワークスペース初期化 — Clone ウィザード・リポジトリ検出・Bare 自動修復・Normal→Bare 移行・main 保護
 area: workspace
 version: 9
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
@@ -262,8 +262,8 @@ Migration must not require users to keep a default `develop`／`main` worktree a
 
 ## 受け入れ基準
 
-- **AC-001**: 空ディレクトリで gwt を起動すると、空の Branches ではなく Initialization 画面が表示される。（検証方法：実機検証。原典 SC-001）
-- **AC-002**: Clone Wizard は Bare Shallow Clone + develop worktree 作成を実行する。（検証方法：実機検証。原典 SC-002）※FR-004 改訂後は bare clone のみが正となる。
+- **AC-001**: 空ディレクトリで gwt を起動すると、空の Branches ではなく Initialization 画面が表示される。（検証方法：実機検証。原典 SC-001）（廃止、2026-12-27 に明記：旧い端末画面の Initialization は無く、プロジェクトが無い時はブラウザーの「Open a project」の画面から始める。FR-002・FR-003、specs/gui/first-run-setup.md の FR-044）
+- **AC-002**: Clone Wizard は Bare Shallow Clone + develop worktree 作成を実行する。（検証方法：実機検証。原典 SC-002）※FR-004 改訂後は bare clone のみが正となる。（一部置き換え、2026-12-27 に明記：取り込むのは bare のリポジトリだけで、`develop` の作業フォルダーは作らず、履歴は全部取り込む。FR-004・FR-041）
 - **AC-003**: クローン後、再起動なしで Management レイヤーへ遷移する。（検証方法：実機検証。原典 SC-003）
 - **AC-004**: pre-commit hook によって main での `git commit` がブロックされる。（検証方法：実機検証。原典 SC-004）
 - **AC-005**: bare リポジトリで develop worktree が欠落している場合、worktree が自動作成されて正常起動する。（検証方法：実機検証。原典 SC-005）※FR-006 廃止により現行の基準ではない。
@@ -273,7 +273,7 @@ Migration must not require users to keep a default `develop`／`main` worktree a
 - **AC-009**: 利用不能または古すぎる Python 候補しか存在しない場合、起動またはクローン完了は継続し、警告は「Python 未インストール」と取り違えることなくランタイムの問題を報告する。（検証方法：実機検証。原典 SC-009）
 - **AC-010**: 実行可能な Python 3.9+ 候補が存在しない場合、起動またはクローン完了は継続し、警告は Python のインストール方法と `python` または `py -3` の検証方法を説明する。（検証方法：実機検証。原典 SC-010）
 - **AC-011**: Clone Wizard が URL からリポジトリ名を正しく抽出し、`<repo-name>.git` ディレクトリを作成する。（検証方法：実機検証。原典 SC-011）
-- **AC-012**: クローン後のディレクトリ構成が `<repo-name>.git/` + `develop/` の Bare + Worktree レイアウトになる。（検証方法：実機検証。原典 SC-012）※2026-05-15／05-20 Update 後は local worktree なしが正となる（AC-032）。
+- **AC-012**: クローン後のディレクトリ構成が `<repo-name>.git/` + `develop/` の Bare + Worktree レイアウトになる。（検証方法：実機検証。原典 SC-012）※2026-05-15／05-20 Update 後は local worktree なしが正となる（AC-032）。（一部置き換え、2026-12-27 に明記：取り込んだ直後にあるのは `<repo-name>.git/` だけで、`develop/` の作業フォルダーは作らない。FR-004・FR-041、AC-032）
 - **AC-013**: 既存 Normal Git ディレクトリで gwt を起動すると Migration 確認モーダルが表示される。（検証方法：実機検証。原典 SC-013）
 - **AC-014**: `Migrate` 承諾後、対象ディレクトリが `<repo>.git/` + `<branch>/` + `.gwt/project.toml` の Nested Bare+Worktree レイアウトに変換される。（検証方法：実機検証。原典 SC-014）
 - **AC-015**: dirty（uncommitted）の Normal Git をマイグレーションした場合、移行後の Working Tree の `git status` が移行前と同等である。（検証方法：実機検証。原典 SC-015）
@@ -297,7 +297,7 @@ Migration must not require users to keep a default `develop`／`main` worktree a
 - **AC-033**: Clone Project done 後の recent project は Workspace Home（`<parent>/<repo>/`）を指し、Project tab も Workspace Home を Git project として扱う。（検証方法：実機検証。原典 SC-033）
 - **AC-034**: `~/Workbench/<project>/` を Open Project で選択した直後、表示画面は Workspace Overview であり、`~/Workbench/<project>/develop/` への redirect は発生しない（US-8（2026-05-20）シナリオ 1）。（検証方法：実機検証。原典 SC-034）
 - **AC-035**: `~/Workbench/<project>/develop/` を直接 Open Project で選択した場合、`develop` worktree が開かれる（US-8（2026-05-20）シナリオ 2）。（検証方法：実機検証。原典 SC-035）
-- **AC-036**: bare repo のみが存在し worktree が 0 件の workspace home を Open Project した場合、Workspace Overview の empty state が表示され、Start Work への誘導 UI が出る（US-8（2026-05-20）シナリオ 3）。（検証方法：実機検証。原典 SC-036）
+- **AC-036**: bare repo のみが存在し worktree が 0 件の workspace home を Open Project した場合、Workspace Overview の empty state が表示され、Start Work への誘導 UI が出る（US-8（2026-05-20）シナリオ 3）。（検証方法：実機検証。原典 SC-036）（一部置き換え、2026-12-27 に明記：Workspace Overview の画面は無く、開くとそのプロジェクトの PM との会話が出て、作業はタスクの一覧から始め、作業フォルダーが 1 つも無くても開けることは変わらない。specs/gui/operator-design-system.md の FR-063、specs/gui/gui-full-refresh.md の FR-009）
 - **AC-037**: user が `develop/` worktree を削除した後に gwt を再起動しても、`develop/` は再生成されない（US-7（2026-05-20）シナリオ 2）。（検証方法：実機検証。原典 SC-037）
 
 ### #7007 設計項目からの統合（2026-12-05、バッチ B17）
@@ -376,3 +376,4 @@ Migration must not require users to keep a default `develop`／`main` worktree a
 - v7 r1（2026-12-26、#1934）：意味変更。clone が受け付けるアドレスと、コマンドの表示の決まりを足した（FR-068・AC-053）。
 - v8 r1（2026-12-26、#7007、#1934）：意味変更。作業を始める元のブランチを、開く前とプロジェクトの設定で選べるようにした（FR-070、AC-055〜AC-057）。FR-060 に、選んだ物を先に使うことを足した。
 - v9 r1（2026-12-26、#7007）：意味変更。Git に入っていないフォルダーを、「GitHub にも置く」か「このパソコンの中だけ」を選んで始められるようにした（FR-071〜FR-073、AC-058〜AC-060）。FR-058 と AC-041 の始め方を置き換えた。
+- v9 r2（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 4 件に、置き換えの印を付けた（AC-001、AC-002、AC-012、AC-036）。

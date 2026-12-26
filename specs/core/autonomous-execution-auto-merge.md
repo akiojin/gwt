@@ -3,7 +3,7 @@ id: autonomous-execution-auto-merge
 title: 自動実行を CI 通過による自動マージまで完結させる — 配信の最終ゲートを自動テストへ移す
 area: core
 version: 3
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
@@ -84,8 +84,8 @@ supersedes_issues:
 - **AC-004**: AGENTS.md と `coordination_guidance.rs` が「自動実行は CI 通過による自動マージまで完結する」に統一され、生成される SKILL.md に反映される（検証方法：原典 AC-4）。
 - **AC-005**: 自動実行が停止してよい条件が列挙され、オーナーの視覚確認の不在がその中に含まれない（検証方法：原典 AC-5）。
 - **AC-006**: GUI 変更を含む自動実行で、headed E2E が未実行または FAIL のとき Ready にできないことを回帰テストで固定する（検証方法：原典 AC-6）。
-- **AC-007**: `launch_route: manual` では従来どおり `confirmed` を要求することを回帰テストで固定する（検証方法：原典 AC-7。ただし本基準は FR-D4 により上書きされている）。
-- **AC-008**: `cargo test -p gwt-core -p gwt --all-features` と `cargo clippy --all-targets --all-features -- -D warnings` が通る（検証方法：原典 AC-8）。
+- **AC-007**: `launch_route: manual` では従来どおり `confirmed` を要求することを回帰テストで固定する（検証方法：原典 AC-7。ただし本基準は FR-D4 により上書きされている）。（廃止、2026-12-27 に明記：手で始めた実行でも、人の確認が無いことだけを理由に PR の作成や Ready を断らない。FR-D4）
+- **AC-008**: `cargo test -p gwt-core -p gwt --all-features` と `cargo clippy --all-targets --all-features -- -D warnings` が通る（検証方法：原典 AC-8）。（一部置き換え、2026-12-27 に明記：develop 向けの PR の検査では、`cargo test` の代わりに全体のテストを含む coverage を動かし、Clippy も CI の検査で確かめるが、どちらも通ることは有効。specs/ci/pr-ci-throughput.md FR-023）
 - **AC-009**: `pr.create` の `draft:true` および argv `--draft` は理由付きで拒否され、通常作成は非 Draft になる（検証方法：原典 AC-D1）。
 - **AC-010**: `pr.draft` は JSON/argv/help/skill の利用可能操作から消え、`pr.ready` は残る（検証方法：原典 AC-D2）。
 - **AC-011**: `gh pr create --draft` / `gh pr ready --undo` は hook で Draft 禁止として拒否される（検証方法：原典 AC-D3）。
@@ -116,3 +116,4 @@ supersedes_issues:
 - v1 r2（2026-12-08、#8149）：Issue #4217（launch_route と視覚検証ゲート）を束ね、起動経路の記録と判別（元 FR-002）、視覚検証を省いた事実の明示（元 FR-003 の一部）を FR-007・FR-008、AC-015・AC-016 として追記した（MIGRATION の再判定「統合、追記対象あり」）。元 FR-001（Draft PR で settle）と元 FR-004（deferred の PR は Ready にならない）は、FR-001・FR-002・FR-D1〜FR-D6 で廃止済みのため収録していない。未整理：元 FR-005／AC-5（deferred の PR を一覧できる）は、現行の `pr.list` の `deferred_user_verification` が自動実行の値では false を返すことと向きが合わないため、採否の判断が出るまで収録していない。
 - v3 r1（2026-12-25、#4217）：自動実行が人の確認待ちで止まることを断る範囲を FR-011・AC-019 に書いた。人にしか決められないことの確認待ちは断らない。
 - v2 r1（2026-12-24、#8149）：オーナー裁定38（2026-12-13）を FR-009・FR-010、AC-017・AC-018 に入れた。全体のオンとオフの優先関係（裁定33 の G-1）を FR-010 に書き、裁定の文面から決まらない 2 点を未決事項に置いた。
+- v3 r2（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 2 件に、廃止または置き換えの印を付けた（AC-007、AC-008）。

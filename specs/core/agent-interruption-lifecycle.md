@@ -3,7 +3,7 @@ id: agent-interruption-lifecycle
 title: Agent window 完了セマンティクス（DONE 廃止・明示 STOP 保持・Interrupted 回復）
 area: core
 version: 12
-revision: 1
+revision: 2
 status: current
 depends_on:
   - issue-monitor-autonomous-mode
@@ -168,8 +168,8 @@ restart 後、agents が去った active Issue-linked Work が不可視で close
 - **AC-003**（原典 AS-03）: Agent windows が存在するとき、Status Strip を確認すると、stopped/total を完了率として示す MISSION cell は存在しない。
 - **AC-004**（原典 AS-04）: provider Stop hook が正常完了したとき、runtime state を合成すると、Agent は Idle となり、Stopped、Interrupted、Done のいずれにもならない。
 - **AC-005**（原典 AS-05）: 稼働中の Work-backed Agent window で user が STOP を実行すると、PTY は停止し、Work は Paused、window と既存出力は現在の app session 内で保持される。
-- **AC-006**（原典 AS-06）: current-session stopped window で user が scroll、copy、move、resize、tab activate、Close、および terminal への入力を行うと、すべて成功する。gwt は stopped を理由に input を拒否しない。window 全体は減光または pointer-disabled にならない。
-- **AC-007**（原典 AS-06b）: stopped window で exact resume prerequisites が揃うとき、user が terminal へ入力すると、Restart を明示的に押さなくても同一 window / 同一 conversation で exact resume が開始し、入力された文字列は resume 後の agent へ最初の入力として届く。取りこぼしてはならない。
+- **AC-006**（原典 AS-06）: current-session stopped window で user が scroll、copy、move、resize、tab activate、Close、および terminal への入力を行うと、すべて成功する。gwt は stopped を理由に input を拒否しない。window 全体は減光または pointer-disabled にならない。（一部置き換え、2026-12-27 に明記：止まった担当の端末に打った文が、そのまま入力になる部分と、窓を動かす・大きさを変える部分は廃止。打った文はそのタスクの会話の入力欄に入り、続けて書ける。自由に置ける窓は無い。止まっていることを理由に操作を拒まず、読む・写すができることは有効。FR-073）
+- **AC-007**（原典 AS-06b）: stopped window で exact resume prerequisites が揃うとき、user が terminal へ入力すると、Restart を明示的に押さなくても同一 window / 同一 conversation で exact resume が開始し、入力された文字列は resume 後の agent へ最初の入力として届く。取りこぼしてはならない。（一部置き換え、2026-12-27 に明記：端末に打っただけで再開する部分は廃止。打った文は会話の入力欄に入り、送った時に再開する。書いた文が、再開した担当の最初の入力として欠けずに届くことは有効。FR-065・FR-073）
 - **AC-008**（原典 AS-06c）: stopped window で exact resume prerequisites が欠けているとき、user が terminal へ入力すると、入力は破棄されず、resume できない具体的理由と代替導線が同じ window 内に即時表示される。無反応にしてはならない。
 - **AC-009**（原典 AS-07）: exact restart prerequisites が揃う stopped window で Restart を実行すると、同じ window id と geometry で同一 conversation が再開し、既存 transcript に新しい出力が続き、window は `persist=true`、Session は startup restore eligible に戻る。
 - **AC-010**（原典 AS-08）: restart prerequisites が不足または起動直前に失効した stopped window では、UI を確認または Restart を実行すると、Restart は利用不能として表示され、具体的理由と Work から Resume する代替導線が常時見え、失敗は silent にならない。
@@ -193,7 +193,7 @@ restart 後、agents が去った active Issue-linked Work が不可視で close
 - **AC-028**（原典 AS-26、#3504）: Given an approval wait, When gwt reports or displays it, Then gwt neither approves nor rejects the request, does not change the self-only `pane.send` authority, and does not persist or post raw command or prompt text to Board/Work history.
 - **AC-029**（原典 AS-27、#3756 addendum）: Work Done、delivery settlement clear、open obligations なしの Agent window だけが grace 後に自動 close される。
 - **AC-030**（原典 AS-28）: Error / Interrupted / Blocked / open obligation がある window は settlement auto-close されない。
-- **AC-031**（原典 AS-29）: grace 中の user interaction または設定無効化は settlement auto-close を取り消す。（#3927 successor addendum により supersede された。）
+- **AC-031**（原典 AS-29）: grace 中の user interaction または設定無効化は settlement auto-close を取り消す。（#3927 successor addendum により supersede された。）（廃止、2026-12-27 に明記：利用者の操作では、終わった担当の片付けを取り消さない。片付けまでの猶予は初めは 60 秒で、設定で変えられる。FR-045、#3927）
 - **AC-032**（原典 AS-30）: settlement auto-close は session 終了と persist/restore 無効化を durable に確定し、同一 window を復活させない。
 - **AC-033**（原典 AS-31）: close 後も summary、verification、診断 evidence を Work 側から参照できる。
 - **AC-034**（原典 AS-32、#3756）: Issue Monitor が exact Agent window を起動し、PTY/session identity 確立前に launch が失敗したとき、failure reason と owner Issue が Issue Monitor へ durable に commit され、その acknowledgement 後に同じ window だけが close される。restart 後に同 window を復元しない。
@@ -212,7 +212,7 @@ restart 後、agents が去った active Issue-linked Work が不可視で close
 - **AC-047**（原典 AS-45、#3927）: Issue link のない manual window、post-PTY agent failure、NeedsHuman evidence のいずれでも、failure acknowledgement や stopped/idle badge はそれを close しない。Transcript と recovery evidence は inspectable なまま保持される。
 - **AC-048**（原典 AC-4131）: Host のみ生存する exact child 消失ケースの診断と実際の回収、unique commit 継承、Open orphan の再候補化、Closed binding の除去が回帰テストで確認できる。正常な live holder と明示終端の保護を維持する。
 - **AC-049**（原典 AC-4143-5）: Automatic restore は HEAD が locally recorded origin/develop の ancestor または equal である worktree を拒否する。Startup は network fetch を行わない。利用不能な ref は landing の証明を与えない。resident PM は durable PM registration が Session と project の canonical PM worktree の双方に一致する場合に限り既存の automatic-resume contract を保持する。Path shape や detached HEAD 単独では不十分である。通常の Issue/manual worktrees は ancestry refusal の対象であり続ける。（v8 で追加：未コミットの変更（未追跡のファイルを含む）がある場所は、取り込み済みとみなさない。gwt 自身が書く記録（`.gwt/` の下）だけの変更は、変更に数えない。変更の有無を読めない場所も、取り込み済みの証明が無いものとして扱う。変更の確認は、HEAD が含まれると分かった時だけ 1 回行う。検証方法：自動テスト）
-- **AC-050**（原典 AC-4143-6）: Automatic restore は startup queue、project-open restore、既存の active/in-flight windows を通じて worktree あたり最大 1 Session を開始する。（v5 で例外を追加：PM の有効な割当を持つ同居の席は、割当ごとに 1 Session まで開始する。AC-059 を参照）
+- **AC-050**（原典 AC-4143-6）: Automatic restore は startup queue、project-open restore、既存の active/in-flight windows を通じて worktree あたり最大 1 Session を開始する。（v5 で例外を追加：PM の有効な割当を持つ同居の席は、割当ごとに 1 Session まで開始する。AC-059 を参照）（一部置き換え、2026-12-27 に明記：人が始めた担当は、同じ作業場所に別の担当がいても、同じ会話がもう開いている時を除いて、どれも復元する。スケジューラーが始めた古い起動の重なりを 1 つにまとめることは有効。specs/core/execution-gate-removal.md FR-006）
 - **AC-051**（原典 AC-4143-7）: Regression tests は landed branch 上の settled Work、unlanded commits を持つ branch、closed owner の diagnostic retention、duplicate reservation/release を含む。
 - **AC-052**（原典 AC-4143-8）: Restore logs は suppressed counts と reasons（landed worktrees と duplicate worktrees を含む）を報告する。
 - **AC-053**（原典 Interrupted ownership retention AC-1）: WindowState::Interrupted は Issue Monitor terminal classification から除外される。
@@ -292,3 +292,4 @@ restart 後、agents が去った active Issue-linked Work が不可視で close
 - v10 r2（2026-12-26、#8149）：意味を変えない明確化。FR-050 の実在に、終了して回収を待つだけの process を数えないことを書いた。PID 1 の回収が遅いコンテナで、閉じた担当の席が空かなかった。
 - v11 r1（2026-12-26、#7007）：Grok Build の Session の会話と作業を読めるようにした（FR-072、AC-066）。
 - v12 r1（2026-12-26、#7007、#3340）：意味変更。終わった担当の端末に打った文の行き先と、途中で落ちた担当の `Restart agent` を FR-073・AC-067 に足した。
+- v12 r2（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 4 件に、置き換えの印を付けた（AC-006、AC-007、AC-031、AC-050）。元の文面は変えていない。

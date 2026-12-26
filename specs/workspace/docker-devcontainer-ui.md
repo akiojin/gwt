@@ -3,7 +3,7 @@ id: docker-devcontainer-ui
 title: Docker/DevContainer UI — 検出・進捗・サービス選択・ポート競合解決
 area: workspace
 version: 5
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
@@ -142,16 +142,16 @@ gwt は Docker / DevContainer を備えたプロジェクトで、コンテナ�
 
 ## 受け入れ基準
 
-- **AC-001**: Docker Progress 画面が 5 つの状態すべてを正しい遷移でレンダリングする（原典 SC-001）。
+- **AC-001**: Docker Progress 画面が 5 つの状態すべてを正しい遷移でレンダリングする（原典 SC-001）。（廃止、2026-12-27 に明記：5 つの状態を出す専用の画面は無く、始めている窓に、Docker の確認、イメージの用意、サービスの起動などの段階を 1 つずつ出す。specs/core/launch-flow-responsiveness.md の FR-106〜FR-108）
 - **AC-002**: Service Select 画面がテスト用 docker-compose.yml からサービスを一覧表示する（原典 SC-002）。
 - **AC-003**: Port Select 画面がシミュレートされたポート競合を検出して解決する（原典 SC-003。差異注記参照）。（置き換え、2026-12-25 に明記：ポートを選ぶ画面は作らない。同じ端末で別のものが使っているポートは、起動のときに gwt が空いているポートへ自動で割り当て直し、利用者が決めた値は変えない。後継は FR-029・AC-030。削除せず明記して残す）
 - **AC-004**: コンテナの起動/停止/再起動コマンドが実行され、状態を報告する（原典 SC-004）。
-- **AC-005**: Docker runtime launch で Docker / compose / daemon が利用不可な場合、session/tab を作らず Error overlay に原因が表示される（原典 SC-005）。
+- **AC-005**: Docker runtime launch で Docker / compose / daemon が利用不可な場合、session/tab を作らず Error overlay に原因が表示される（原典 SC-005）。（一部置き換え、2026-12-27 に明記：原因は別の重ね表示ではなく、始められなかった窓に、止まった段階と理由を付けて残し、使えない原因が利用者に分かることは変わらない。specs/core/launch-flow-responsiveness.md の FR-109）
 - **AC-006**: stopped な Compose service への Docker runtime launch は service を自動起動し、running 確認後にのみ `docker compose exec` を実行する（原典 SC-006）。
-- **AC-007**: Docker / DevContainer 対応 agent の Launch Agent Wizard は runtime-first version flow を採用し、npm package agent の既定 version は `latest`、`Installed` は direct-command mode として表示される（原典 SC-007）。
-- **AC-008**: Docker runtime launch は selected runtime command が container 内に存在しない、または npm package runner が selected package を起動できない場合、session/tab を作らず Error overlay に原因が表示される（原典 SC-008）。
+- **AC-007**: Docker / DevContainer 対応 agent の Launch Agent Wizard は runtime-first version flow を採用し、npm package agent の既定 version は `latest`、`Installed` は direct-command mode として表示される（原典 SC-007）。（廃止、2026-12-27 に明記：版を選ぶ段は無く、入っている実行ファイルをそのまま動かす。specs/core/agent-management.md の FR-1921-L1、specs/core/agent-distribution-routes-and-setup.md の FR-021）
+- **AC-008**: Docker runtime launch は selected runtime command が container 内に存在しない、または npm package runner が selected package を起動できない場合、session/tab を作らず Error overlay に原因が表示される（原典 SC-008）。（一部置き換え、2026-12-27 に明記：npm の配布物を経由する起動は無くし、原因は別の重ね表示ではなく、始められなかった窓に止まった段階と理由を付けて残し、コンテナの中に命令が無い時に起動せず原因を示すことは変わらない。specs/core/agent-management.md の FR-1921-L2、specs/core/launch-flow-responsiveness.md の FR-109）
 - **AC-009**: stopped な Compose service への Docker runtime launch で image build / long startup が発生しても、Docker Progress overlay が `BuildingImage` を表示したまま待機し、quick probe timeout では失敗しない（原典 SC-009）。
-- **AC-010**: Docker runtime launch failure 後は Docker Progress overlay が閉じ、`Docker Status: Failed` が残り続けない（原典 SC-010）。
+- **AC-010**: Docker runtime launch failure 後は Docker Progress overlay が閉じ、`Docker Status: Failed` が残り続けない（原典 SC-010）。（廃止、2026-12-27 に明記：進み具合の重ね表示は無く、始められなかった窓は、もう一度始めるか閉じるまで、止まった段階と理由を付けて残す。specs/core/launch-flow-responsiveness.md の FR-109）
 - **AC-011**: stopped な Compose service への Docker runtime launch 中に `docker compose up -d <service>` が build/start 出力を返した場合、その行が Logs タブと `~/.gwt/logs/gwt.log.*` に逐次現れ、`BuildingImage` 停止中でも実際の進行内容を確認できる（原典 SC-011）。
 - **AC-012**: Docker runtime の Launch Agent Wizard は初期表示で Docker CLI / daemon / `docker compose ps` を待たず、service state が unknown の場合は `Connect or start then launch` を提示する。service state が既知の場合は `running` では `Connect/Restart/Recreate`、`stopped-exited` では `Start/Recreate`、`not-found` では `Create and start` のみを提示する（原典 SC-012）。
 - **AC-013**: Docker lifecycle choice は quick start / session metadata に残らず、resume 後に危険な `Restart` / `Recreate` が自動再適用されない（原典 SC-013）。
@@ -204,3 +204,4 @@ gwt は Docker / DevContainer を備えたプロジェクトで、コンテナ�
 - v2 r1（2026-12-08、#8149）：原典（Issue #1936 のコメント 4223944154）と箇条単位で照合し、仕様に無かった Issue #4236 節・Issue #3920 節の成功基準 2 件を AC-028・AC-029 として足し、対象外から落ちていた 3 項目（heal_loop descriptor race、profraw 破損、既存 runtime-kind fixture の独立 ready flake）を補った。差し替え 0 件。
 - v3 r1（2026-12-25、#8149）：意味変更。ポートの付け替えを、画面での選択から起動のときの自動の割り当てへ改めた（FR-029・AC-030。冒頭の差異注記の「production から呼ばれていない」は当時の記録で、いまは Issue #3032 の修正で使われている）。FR-004・FR-021 に旧い端末画面の読み替えを、FR-028・AC-027 に担当ごとの指定の廃止を明記した。
 - v4 r1（2026-12-25、#1936）：意味変更。シェルの起動が、running のコンテナに届かない上書きファイルを書かないことを FR-008 に加えた。以前は、先にシェルを開くと上書きファイルだけができ、次のエージェントの起動が「変わっていない」と見て、gwtd の無いコンテナで始まっていた。
+- v5 r2（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 5 件に、置き換えの印を付けた（AC-001、AC-005、AC-007、AC-008、AC-010）。

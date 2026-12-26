@@ -3,7 +3,7 @@ id: runtime-daemon
 title: Runtime Daemon (gwtd) — gwt front door と gwtd の責務分界・bundle 更新・状態語彙
 area: core
 version: 6
-revision: 1
+revision: 2
 status: current
 depends_on:
   - gwt-cli
@@ -200,8 +200,8 @@ managed Codex hook の trust 登録で `trusted_hash` と併せて `enabled = tr
 - **AC-011**: Launching an agent pane no longer shows a spinning/running state before the user submits work（原典 SC-011）。
 - **AC-012**: After a normal agent response completes, `gwtd pane list` and the WebView status chip show `idle` / `Idle` while the pane remains open and reusable（原典 SC-012）。
 - **AC-013**: Focused Rust and frontend tests cover launch, prompt, tool, successful stop, StopBlock, and legacy waiting aliases（原典 SC-013）。
-- **AC-014**: `gwtd pane list` and the WebView agree on `not-started` / `Not Started` for pre-lifecycle agent panes（原典 SC-014）。
-- **AC-015**: A prompt-waiting pane after `SessionStart` displays `Idle`, while a pre-`SessionStart` pane displays `Not Started`（原典 SC-015）。
+- **AC-014**: `gwtd pane list` and the WebView agree on `not-started` / `Not Started` for pre-lifecycle agent panes（原典 SC-014）。（一部置き換え、2026-12-27 に明記：状態の名前は `starting`（画面では `Starting`）に替わった。`gwtd pane list` と画面で同じ状態を出すことは有効。specs/workspace/work-session-continuation.md US-69・FR-370〜FR-373）
+- **AC-015**: A prompt-waiting pane after `SessionStart` displays `Idle`, while a pre-`SessionStart` pane displays `Not Started`（原典 SC-015）。（一部置き換え、2026-12-27 に明記：`SessionStart` の前は `Starting` と出す。`SessionStart` の後に指示を待つ間を `Idle` と出すことは有効。specs/workspace/work-session-continuation.md US-69・FR-370）
 - **AC-016**: Freshly materialized Codex sessions have hook state entries that are both trusted and enabled in Codex config（原典 SC-016）。
 - **AC-017**: A fresh Codex Agent window status changes only from real Codex hook events; manual `gwtd hook event` invocation is not used as acceptance evidence（原典 SC-017）。
 - **AC-018**: Obtain atomic Monitor status after an actual daemon's first scan（原典 AC-5688-1、Issue #5688 Amendment、2026-10-17）。
@@ -232,7 +232,7 @@ managed Codex hook の trust 登録で `trusted_hash` と併せて `enabled = tr
 - **AC-043**: Given a Docker-backed agent session starts, when the container receives the mounted gwt entrypoint, then gwt can bootstrap or connect to the matching daemon contract without a second manually managed runtime binary path.（原典 US-5 受け入れシナリオ 2。元は ID なし、転記時に付番）
 - **AC-044**: Given managed hooks and settings regeneration run, when they materialize command lines, then the outward-facing command surface remains gwt-first during the compatibility window.（原典 US-5 受け入れシナリオ 3。元は ID なし、転記時に付番）
 - **AC-045**: Given Phase chain で 1 module ずつ抽出する、When 各 phase の PR を確認する、Then 1 module 抽出 + dispatch 経路 1 箇所のみ変更で blast radius 最小、既存 test を safety net として動作変更なしを保証している。（原典 US-6 受け入れシナリオ 1。元は ID なし、転記時に付番）
-- **AC-046**: Given Phase 1〜6 完了後、When `crates/gwt/src/app_runtime/` ディレクトリを確認する、Then `board.rs` / `memory.rs` / `window.rs` / `migration.rs` / `agent.rs` / `wizard.rs` の 6 module + `mod.rs` 残部に分割されている。（原典 US-6 受け入れシナリオ 2。元は ID なし、転記時に付番）
+- **AC-046**: Given Phase 1〜6 完了後、When `crates/gwt/src/app_runtime/` ディレクトリを確認する、Then `board.rs` / `memory.rs` / `window.rs` / `migration.rs` / `agent.rs` / `wizard.rs` の 6 module + `mod.rs` 残部に分割されている。（原典 US-6 受け入れシナリオ 2。元は ID なし、転記時に付番）（一部置き換え、2026-12-27 に明記：メモの機能を製品から外したので、`memory.rs` は無い。ほかの処理を種類ごとに分けることは有効。specs/core/project-memo-store.md（#2007、廃止））
 - **AC-047**: Given 各 phase の PR、When `cargo test -p gwt` / `cargo clippy --all-targets --all-features -- -D warnings` / `cargo fmt --check` を実行する、Then 全 pass で動作変更なし。（原典 US-6 受け入れシナリオ 3。元は ID なし、転記時に付番）
 - **AC-048**: Given Phase 7 (optional) で mod.rs 残部 review を行う、When 残った handler を分類する、Then gwtd 側へ移行可能な handler (runtime-state / coordination-event / forward bridge 等) と GUI 専用 handler が identify されている。（原典 US-6 受け入れシナリオ 4。元は ID なし、転記時に付番）
 - **AC-049**: Given gwt が agent session を launch する、when `install_launch_gwt_bin_env_with_lookup` が `env_vars[GWT_BIN_PATH]` を設定する、then 同じ呼び出し内で `Path::parent(GWT_BIN_PATH)` を `env_vars["PATH"]` の先頭に prepend する。`std::env::split_paths` / `std::env::join_paths` で OS-correct (`:` / `;`) に処理する。（原典 US-7 受け入れシナリオ 1。元は ID なし、転記時に付番）
@@ -246,7 +246,7 @@ managed Codex hook の trust 登録で `trusted_hash` と併せて `enabled = tr
 - **AC-057**: Given the main agent turn finishes successfully, when `Stop` completes without a StopBlock, then the pane shows `Idle`.（原典 US-8 受け入れシナリオ 4。元は ID なし、転記時に付番）
 - **AC-058**: Given a Stop hook is blocked by a managed skill continuation, when the hook returns StopBlock, then the pane remains `Running` instead of ending the turn as `Idle`.（原典 US-8 受け入れシナリオ 5。元は ID なし、転記時に付番）
 - **AC-059**: Given an old runtime sidecar or session file stores `waiting` / `WaitingInput`, when gwt reads it, then gwt treats it as a compatibility alias and does not regress deserialization.（原典 US-8 受け入れシナリオ 6。元は ID なし、転記時に付番）
-- **AC-060**: Given an agent window exists and its PTY/process is live, when no `SessionStart` or later hook state has been received, then user-facing surfaces show `Not Started`, not `Running` or `Idle`.（原典 US-9 受け入れシナリオ 1。元は ID なし、転記時に付番）
+- **AC-060**: Given an agent window exists and its PTY/process is live, when no `SessionStart` or later hook state has been received, then user-facing surfaces show `Not Started`, not `Running` or `Idle`.（原典 US-9 受け入れシナリオ 1。元は ID なし、転記時に付番）（一部置き換え、2026-12-27 に明記：`Not Started` ではなく `Starting` と出す。`Running` や `Idle` と出さないことは有効。specs/workspace/work-session-continuation.md US-69・FR-370）
 - **AC-061**: Given `SessionStart` is received, when pane status is rendered, then the pane shows `Idle`.（原典 US-9 受け入れシナリオ 2。元は ID なし、転記時に付番）
 - **AC-062**: Given `UserPromptSubmit`, `PreToolUse`, or `PostToolUse` is received, then the pane shows `Running`.（原典 US-9 受け入れシナリオ 3。元は ID なし、転記時に付番）
 - **AC-063**: Given a completed `Stop` is received without StopBlock, then the pane returns to `Idle`.（原典 US-9 受け入れシナリオ 4。元は ID なし、転記時に付番）
@@ -305,3 +305,4 @@ runtime session の状態は `Not Started`（FR-029〜032）、`Idle`（FR-023�
 - v4 r1（2026-12-25、#9051、#9064）：コマンドの名前 `gwtctl` を足す FR-054 と、AC-073・AC-074 を加えた。常駐とコマンドの名前を分けることは、オーナーが 2026-12-24 に決めた。段階の分け方は、任された範囲での決定である。
 - v5 r1（2026-12-25）：意味変更。受け取りが追いつかない出力でメモリーが増え続けないよう、読み取りを待たせる決まり（FR-055、AC-075）を足した。
 - v6 r1（2026-12-26）：意味変更。始まる時に、ほかの gwtd の短い処理を待つ決まり（FR-056、AC-076）を足した。待たずにあきらめ、混んだ Windows で始まれないことがあった。
+- v6 r2（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 4 件に、廃止または一部置き換えの印を付けた（AC-014、AC-015、AC-046、AC-060）。文面は変えていない。

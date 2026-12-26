@@ -3,7 +3,7 @@ id: server-url-surface
 title: Server URL Surface — GUI ステータスバー表示・ブラウザ起動・コピー・headless 出力契約
 area: gui
 version: 3
-revision: 1
+revision: 2
 status: current
 depends_on:
   - operator-design-system
@@ -83,16 +83,16 @@ GUI モード (WebView シェル) で gwt が起動するローカル axum サ�
 
 ## 受け入れ基準
 
-- **AC-001**: Given GUI シェル起動済み、When ユーザーが URL セルを click、Then OS デフォルトブラウザで `http://127.0.0.1:<port>/` が開く（原典 US-1 シナリオ 1）。
+- **AC-001**: Given GUI シェル起動済み、When ユーザーが URL セルを click、Then OS デフォルトブラウザで `http://127.0.0.1:<port>/` が開く（原典 US-1 シナリオ 1）。（廃止、2026-12-27 に明記：下の帯の URL は表示とコピーだけで、押しても開かない。FR-011・FR-015）
 - **AC-002**: Given GUI シェル起動済み、When ユーザーがコピーアイコンを click、Then clipboard に完全 URL が書き込まれ短時間 `Copied` インジケーターが表示される（原典 US-1 シナリオ 2）。
-- **AC-003**: Given URL セルに hover、Then tooltip で `Open in browser` を示し、コピーアイコンには `Copy URL` を示す（原典 US-1 シナリオ 3）。
+- **AC-003**: Given URL セルに hover、Then tooltip で `Open in browser` を示し、コピーアイコンには `Copy URL` を示す（原典 US-1 シナリオ 3）。（一部置き換え、2026-12-27 に明記：下の帯の URL は押して開くものではないので、`Open in browser` の説明は出さない。コピーのボタンの説明は今も有効。FR-015）
 - **AC-004**: Given backend が WebSocket で `open_server_url` イベントを受信し含まれる URL が server bound URL と一致しない、Then backend は open を実行せず trace ログのみ残す (オープンリダイレクト対策)（原典 US-1 シナリオ 4）。
 - **AC-005**: Given クリップボード API 権限拒否、Then エラーが既存 notification surface (SPEC-1924) に表示され clipboard は変更されない（原典 US-1 シナリオ 5）。
 - **AC-006**: Given `gwt serve` で起動、When stderr を観測、Then `gwt browser URL: http://127.0.0.1:<port>/` 行が出力される（原典 US-2 シナリオ 1）。
-- **AC-007**: Given `gwt serve` で起動、When stderr を観測、Then `gwt serve: press Ctrl-C to stop` 行も出力される（原典 US-2 シナリオ 2）。
+- **AC-007**: Given `gwt serve` で起動、When stderr を観測、Then `gwt serve: press Ctrl-C to stop` 行も出力される（原典 US-2 シナリオ 2）。（廃止、2026-12-27 に明記：`gwt serve` は無くし、実行すると代わりの使い方を示して終わる。specs/core/tray-only-browser-front-door.md FR-001・AC-022）
 - **AC-008**: Given `GWT_BROWSER_URL_FILE=<path>` 環境変数指定で起動、Then 指定ファイルに URL が書き込まれる（原典 US-2 シナリオ 3）。
 - **AC-009**: 起動後 1 秒以内に URL セルが完全 URL を表示する（原典 SC-1）。
-- **AC-010**: URL セル click から OS ブラウザ起動まで 1 秒以内（原典 SC-2）。
+- **AC-010**: URL セル click から OS ブラウザ起動まで 1 秒以内（原典 SC-2）。（廃止、2026-12-27 に明記：下の帯の URL は表示とコピーだけで、押しても開かない。FR-011・FR-015）
 - **AC-011**: コピーアイコン click から clipboard 書き込みまで 1 秒以内（原典 SC-3）。
 - **AC-012**: 任意 URL (origin 不一致) を `open_server_url` で送っても backend が open を拒否する unit test が通る（原典 SC-4）。
 - **AC-013**: stderr と `GWT_BROWSER_URL_FILE` 出力契約が regression test で検証されている (`crates/gwt/tests/serve_mode_test.rs` の現行 assertion を強化)（原典 SC-5）。
@@ -116,3 +116,4 @@ GUI モード (WebView シェル) で gwt が起動するローカル axum サ�
 - v1（2026-12-04、#8148）：Issue #2785 から転記。文字 ID（FR-A〜FR-G／NFR／SC）を連番へ対応づけ、Amendment の新規要件 2 件へ FR-008・FR-009 を付番した。status strip の URL セルが Amendment 群で廃止・移行された現行状態を差異注記に記録した。
 - v2 r1（2026-12-08、#8149）：原典（Issue #2785 の本文）と箇条単位で照合した。受け入れシナリオの要約になっていた AC-001〜AC-008 を原典のシナリオ全文へ、末尾の 1 文が落ちた翻訳になっていた FR-009 を原典の英文へ差し替え、原典の 2026-06-01 Amendment の 4 項目と 2026-06-09 Amendment の retired 維持の定めを FR-010〜FR-014 として原文のまま追加した。差し替え 9 件、追加 5 件。
 - v3 r1（2026-12-25、#8149）：意味変更。下の帯をモック v4 の形とする裁定39（2026-12-13）に合わせ、下の帯へ URL とコピーを戻した（FR-015・AC-014）。逆を定めていた FR-010・FR-014 に置き換えを明記した。
+- v3 r2（2026-12-27、#8149）：意味を変えない整理。今の決定で古くなった受け入れ基準 4 件に、廃止または一部置き換えの印を付けた（AC-001、AC-003、AC-007、AC-010）。元の文面は変えていない。

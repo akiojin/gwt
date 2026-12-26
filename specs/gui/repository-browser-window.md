@@ -3,7 +3,7 @@ id: repository-browser-window
 title: リポジトリブラウザウィンドウ — ブランチ一覧・ファイルツリー閲覧
 area: gui
 version: 5
-revision: 1
+revision: 2
 status: current
 depends_on:
   - git-view-branch-linkage
@@ -411,12 +411,12 @@ supersedes_issues:
 
 ## 受け入れ基準
 
-- **AC-001**: Branches window の責務が branch browsing / filter / selection / cleanup / shared wizard entry に固定される（原典 SC-001）。
+- **AC-001**: Branches window の責務が branch browsing / filter / selection / cleanup / shared wizard entry に固定される（原典 SC-001）。（廃止、2026-12-27 に明記：キャンバスの Branches window は作らず、1 つの「ブランチの画面」で、一覧、片付け、起動の入口、ファイルの閲覧を扱う。冒頭の差異注記、FR-077〜FR-097）
 - **AC-002**: remote-tracking cleanup が別 remote を追う local branch を誤って削除しない（原典 SC-002）。
 - **AC-003**: cleanup flow が safe / risky / blocked を一貫して表示し、結果 modal と branch list refresh が同期する（原典 SC-003）。
 - **AC-004**: File Tree window の GUI owner と domain owner（#2006）が分離される（原典 SC-004）。
 - **AC-005**: repo 由来の window 群が #1784 親 spec から切り出され、専用 acceptance scenario を持つ（原典 SC-005）。
-- **AC-006**: Branches / File Tree の wheel scroll が canvas pan に奪われず、scroll 端でも canvas は動かず window 内の挙動として完結する（原典 SC-006）。
+- **AC-006**: Branches / File Tree の wheel scroll が canvas pan に奪われず、scroll 端でも canvas は動かず window 内の挙動として完結する（原典 SC-006）。（廃止、2026-12-27 に明記：キャンバスと、その上の Branches window と File Tree window は無くしたので、スクロールを奪い合う相手が無い。冒頭の差異注記、#7007）
 - **AC-007**: Branches window は inventory と cleanup metadata を段階表示しても他 window を固めない（原典 SC-007）。
 - **AC-008**: Branches list が base-branch-first と newest-first を組み合わせた順序で安定して表示される（原典 SC-008）。
 - **AC-009**: local base が stale でも canonical remote base が merge 済みなら false `Risky` を出さず、`Safe` と actual merge target ref を表示する（原典 SC-009）。
@@ -431,23 +431,23 @@ supersedes_issues:
 - **AC-018**: hex byte 編集が常にサイズ不変（原典 SC-018、2026-05-18 Amendment）。（廃止済み、2026-12-25 に明記：ファイルの編集・保存は製品から撤去した。ファイルは読むだけとする。後継は FR-075。削除せず明記して残す）
 - **AC-019**: Branch Cleanup running modal で「現在削除中の branch」と全体進捗が分かる（原典 SC-019、2026-05-20 Amendment）。
 - **AC-020**: `Directory not empty` は通常 mode では失敗として見え、force checkbox 有効時だけ validated worktree path の残骸削除で復旧できる（原典 SC-020、2026-05-20 Amendment）。
-- **AC-021**: Branches window の上部 toolbar から Resume / Launch が消え、filter / cleanup / refresh の意味が明確になる（原典 SC-021、2026-05-22 Amendment）。
-- **AC-022**: 各 branch row で Resume / Launch の対象 branch が視覚的に明確で、Resume 不可 branch では押せない状態と理由が分かる（原典 SC-022、2026-05-22 Amendment）。
-- **AC-023**: Cleanup selection count と modal flow は既存挙動を維持し、row action 追加によって cleanup toggle の操作性が退行しない（原典 SC-023、2026-05-22 Amendment）。
-- **AC-024**: Branches window を最小化 / 狭幅化しても、branch 名と upstream/date が縦に潰れず、row actions と metadata の意味が読み取れる（原典 SC-024、2026-05-22 Amendment）。
-- **AC-025**: Branch detail check 中と中断時に、上部 status summary だけで現在状態と次操作が分かる（原典 SC-025、2026-06-01 Amendment）。
-- **AC-026**: row-level cleanup badge / detail が `checking` / `Safety unknown` などの意味ある状態を表示し、destructive cleanup の未検証状態が誤解されない（原典 SC-026、2026-06-01 Amendment）。
-- **AC-027**: Branches row actions、filter、refresh、cleanup selection count、narrow row layout は既存挙動を維持する（原典 SC-027、2026-06-01 Amendment）。
-- **AC-028**: Branch detail check 中は上部 summary と row badge の動きで進行中と分かる（原典 SC-028、2026-06-01 Follow-up Amendment）。
-- **AC-029**: 中断・未検証・エラー状態は静的で、進行中と誤認しない（原典 SC-029、2026-06-01 Follow-up Amendment）。
-- **AC-030**: reduced motion 環境では animation が停止し、既存 copy と layout は維持される（原典 SC-030、2026-06-01 Follow-up Amendment）。
+- **AC-021**: Branches window の上部 toolbar から Resume / Launch が消え、filter / cleanup / refresh の意味が明確になる（原典 SC-021、2026-05-22 Amendment）。（廃止、2026-12-27 に明記：Branches window の上の操作の列は作らない。ブランチの画面では、起動の操作を行に、片付けの操作を選んだものに対して置く。冒頭の差異注記、FR-080・FR-084）
+- **AC-022**: 各 branch row で Resume / Launch の対象 branch が視覚的に明確で、Resume 不可 branch では押せない状態と理由が分かる（原典 SC-022、2026-05-22 Amendment）。（廃止、2026-12-27 に明記：行の Resume と Launch は置かず、行の操作は「Open conversation」「Start here」「Continue」のどれか 1 つだけとする。冒頭の差異注記、FR-080）
+- **AC-023**: Cleanup selection count と modal flow は既存挙動を維持し、row action 追加によって cleanup toggle の操作性が退行しない（原典 SC-023、2026-05-22 Amendment）。（廃止、2026-12-27 に明記：Branches window の選択と確認の流れは作らない。ブランチの画面で、選んだものを 1 件ずつ調べてから、片付けるものと残すものを確認画面に出す。冒頭の差異注記、FR-084〜FR-086）
+- **AC-024**: Branches window を最小化 / 狭幅化しても、branch 名と upstream/date が縦に潰れず、row actions と metadata の意味が読み取れる（原典 SC-024、2026-05-22 Amendment）。（廃止、2026-12-27 に明記：Branches window の最小化と狭い幅の形は作らない。ブランチの画面は、幅 760px 以下で行を縦に積み、どの幅でも横にあふれない。冒頭の差異注記、FR-091）
+- **AC-025**: Branch detail check 中と中断時に、上部 status summary だけで現在状態と次操作が分かる（原典 SC-025、2026-06-01 Amendment）。（廃止、2026-12-27 に明記：ブランチごとの詳しい調べの状態を上に出す形は作らない。一覧は 1 回の問い合わせで読み、読めなかった時は前の一覧を残して理由を出す。冒頭の差異注記、FR-083・FR-089）
+- **AC-026**: row-level cleanup badge / detail が `checking` / `Safety unknown` などの意味ある状態を表示し、destructive cleanup の未検証状態が誤解されない（原典 SC-026、2026-06-01 Amendment）。（廃止、2026-12-27 に明記：行ごとの `checking` と `Safety unknown` の札は作らない。片付けられない行には理由を、残りの行には「Merged」とだけ出し、まだ調べていないものを安全とは表示しない。冒頭の差異注記、FR-083）
+- **AC-027**: Branches row actions、filter、refresh、cleanup selection count、narrow row layout は既存挙動を維持する（原典 SC-027、2026-06-01 Amendment）。（廃止、2026-12-27 に明記：Branches window は撤去した。行の操作、片付け、狭い幅の形は、ブランチの画面の決まりに従う。冒頭の差異注記、#9183、FR-077〜FR-091）
+- **AC-028**: Branch detail check 中は上部 summary と row badge の動きで進行中と分かる（原典 SC-028、2026-06-01 Follow-up Amendment）。（廃止、2026-12-27 に明記：上の要約と行の札の動きは作らない。片付ける前の調べの進みは「Checking 2 of 5…」のように文で出す。冒頭の差異注記、FR-084）
+- **AC-029**: 中断・未検証・エラー状態は静的で、進行中と誤認しない（原典 SC-029、2026-06-01 Follow-up Amendment）。（廃止、2026-12-27 に明記：行の札の動きと静止を分ける表示は作らない。読めなかった時は、前の一覧を残して理由を文で出す。冒頭の差異注記、FR-089）
+- **AC-030**: reduced motion 環境では animation が停止し、既存 copy と layout は維持される（原典 SC-030、2026-06-01 Follow-up Amendment）。（廃止、2026-12-27 に明記：調べの間の動く表示は作らず、進みは文で出すので、止める動きが無い。冒頭の差異注記、FR-084）
 - **AC-031**: Cleanup 中の一時接続断が Git 削除失敗として誤表示されない（原典 SC-031、2026-06-08 Amendment）。
 - **AC-032**: reconnect 後に backend の実 cleanup result が modal に表示される（原典 SC-032、2026-06-08 Amendment）。
 - **AC-033**: stale cleanup event が別 operation の UI を上書きしない（原典 SC-033、2026-06-08 Amendment）。
-- **AC-034**: detail-check 中断は reconnect 後に手動 Refresh なしで自動回復し、branch 内容が読めなくなる時間を最小化する（原典 SC-034、2026-06-08 Amendment）。
-- **AC-035**: 切断時に既存 cleanup badge / detail が保持され、全 row が `Safety unknown` 化しない（原典 SC-035、2026-06-08 Amendment）。
-- **AC-036**: `Select all safe` と cleanable filter により、安全 branch を素早く一括 cleanup できる（原典 SC-036、2026-06-08 Amendment）。
-- **AC-037**: local `main` / `develop` が cleanup 選択可・remote 保護で、誤って remote base branch を削除しない（原典 SC-037、2026-06-08 Amendment）。
+- **AC-034**: detail-check 中断は reconnect 後に手動 Refresh なしで自動回復し、branch 内容が読めなくなる時間を最小化する（原典 SC-034、2026-06-08 Amendment）。（廃止、2026-12-27 に明記：後から 1 件ずつ埋める詳しい調べは、一覧では行わない。一覧は 1 回の問い合わせで読み、読み直しに失敗した時は前の一覧を残して理由を出す。冒頭の差異注記、FR-083・FR-089）
+- **AC-035**: 切断時に既存 cleanup badge / detail が保持され、全 row が `Safety unknown` 化しない（原典 SC-035、2026-06-08 Amendment）。（廃止、2026-12-27 に明記：行ごとの安全の札は作らない。読み直しに失敗した時は、前の一覧をそのまま残して理由を出す。冒頭の差異注記、FR-089）
+- **AC-036**: `Select all safe` と cleanable filter により、安全 branch を素早く一括 cleanup できる（原典 SC-036、2026-06-08 Amendment）。（廃止、2026-12-27 に明記：`Select all safe` と、片付けられるものだけを出す絞り込みは作らない。選んだものは、確認画面を出す前に 1 件ずつ調べ、片付けるものと残すものに分ける。冒頭の差異注記、FR-083・FR-084）
+- **AC-037**: local `main` / `develop` が cleanup 選択可・remote 保護で、誤って remote base branch を削除しない（原典 SC-037、2026-06-08 Amendment）。（一部置き換え、2026-12-27 に明記：端末の `main` と `develop` は、片付けの対象として選べない。GitHub の共有ブランチを誤って消さないことは今も有効。冒頭の差異注記、FR-083・FR-092）
 - **AC-038**: ブランチ画面で選んだブランチの worktree のファイルを一覧と中身で読め、編集・保存・改名・作成・削除の操作がどこにも無い（検証方法：画面の表示確認。FR-075・FR-076）。
 
 Issue #4825 superseding amendment の受け入れシナリオ（cleanup 部分）：
@@ -508,3 +508,4 @@ Issue #4825 superseding amendment の受け入れシナリオ（cleanup 部分�
 - v4 r2（2026-12-25、#7007）：検索の結果からファイルを開くための FR-094・AC-048 を加えた。
 - v4 r3（2026-12-25、#9183）：作らないと決めた Branches window の一覧のうち、画面側に残っていた到達不能な実装を撤去したことを、冒頭の差異注記に書いた。振る舞いの変更はない。
 - v5 r1（2026-12-26、#7007、全体のモックの反映）：GitHub にだけあるブランチの節を加え、FR-095〜FR-097・AC-049〜AC-051 を定めた。モックとの違いは、いつの一覧かが分かるように、最後に見に行った日時と「Check GitHub」を置くこと。起動する時に、もう無いブランチを新しく作ってしまう動きを直した。
+- v5 r2（2026-12-27、#8149）：意味を変えない整理。今の決定で古くなった受け入れ基準 16 件に、廃止または一部置き換えの印を付けた（AC-001、AC-006、AC-021、AC-022、AC-023、AC-024、AC-025、AC-026、AC-027、AC-028、AC-029、AC-030、AC-034、AC-035、AC-036、AC-037）。元の文面は変えていない。

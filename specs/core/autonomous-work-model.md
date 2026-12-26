@@ -3,7 +3,7 @@ id: autonomous-work-model
 title: Autonomous 時代の作業モデル（Issue / Execution 2概念・Issue Monitor 主実行）
 area: core
 version: 6
-revision: 2
+revision: 3
 status: current
 depends_on: []
 issues:
@@ -174,9 +174,9 @@ autonomous Issue Monitor の完成を前提に、gwt の作業モデルを「人
 
 ### lifecycle mutation（原典 AS-L01〜AS-L05）
 
-- AC-029:（原典 AS-L01）open Issue に `issue.close` を実行すると、structured `state_reason` を伴う最大 1 回の mutation 後、fresh readback が closed state を返す。active claim / materializing / running Execution があれば mutation せず、通常の live launch は exact identity を使う `issue.monitor.stop` を先行するよう拒否する。fresh GitHub comments の remote active claim も拒否し owner identity を示す。ローカル launch が無い active generation または Prepared transaction は、その identity と `execution.status` による既存復旧診断へ誘導する。live/materializing transaction を無条件に解放する案内はしない。
+- AC-029:（原典 AS-L01）open Issue に `issue.close` を実行すると、structured `state_reason` を伴う最大 1 回の mutation 後、fresh readback が closed state を返す。active claim / materializing / running Execution があれば mutation せず、通常の live launch は exact identity を使う `issue.monitor.stop` を先行するよう拒否する。fresh GitHub comments の remote active claim も拒否し owner identity を示す。ローカル launch が無い active generation または Prepared transaction は、その identity と `execution.status` による既存復旧診断へ誘導する。live/materializing transaction を無条件に解放する案内はしない。（一部置き換え、2026-12-27 に明記：動いている担当や claim があっても課題を閉じることは断らず、`state_reason` は付けなくてもよいが、GitHub の課題が閉じた状態になることは有効。FR-043 の 2026-09-19 改訂、AC-035・AC-043）
 - AC-030:（原典 AS-L02）closed Issue に `issue.reopen` を実行すると、exact case-insensitive `hold` がある場合、または `confirm_queue:true` が指定された場合だけ reopen する。operation 自体は label と Monitor queue を変更しない。（2026-09-19 再評価で追加確認は不要に改訂）
-- AC-031:（原典 AS-L03）`issue.label` は 1 call につき `add` または `remove` の一方向だけを変更する。add は 1 remote POST で複数 label を扱え、remove は 1 remote DELETE で 1 label だけを扱う。通常 label は確認不要だが、`hold` remove、`gwt-spec` remove、`auto-merge` add はそれぞれ専用 confirm が必要になる。
+- AC-031:（原典 AS-L03）`issue.label` は 1 call につき `add` または `remove` の一方向だけを変更する。add は 1 remote POST で複数 label を扱え、remove は 1 remote DELETE で 1 label だけを扱う。通常 label は確認不要だが、`hold` remove、`gwt-spec` remove、`auto-merge` add はそれぞれ専用 confirm が必要になる。（一部置き換え、2026-12-27 に明記：確認が要るのは `hold` を外す時だけで、`gwt-spec` と `auto-merge` のラベルは仕様や自動マージの判定に使わないので確認も要らないが、1 回に付けるか外すかの一方だけを行うことは有効。裁定68、裁定69（specs/core/work-item-model-unification.md FR-006））
 - AC-032:（原典 AS-L04）fresh pre-read が既に目標 Issue state または label membership を満たす場合、mutation を行わず `changed:false` の no-op success を返す。mutation を送った場合も最大 1 回とし、fresh post-read が目標と不一致でも自動再試行しない。
 - AC-033:（原典 AS-L05）close 直後に release guard が reopen するなど、post-read が反対状態を返した場合、operation は applied と偽らず、`remote_outcome_unknown`、`changed:null`、mutation を送信した事実、および現在の実 state / labels を返して呼び出し元に判断を委ねる。
 
@@ -189,13 +189,13 @@ autonomous Issue Monitor の完成を前提に、gwt の作業モデルを「人
 - AC-038:（原典 AC-46）no-op は 0 mutation、通常成功は 1 mutation、remote outcome unknown は再試行 0 回である。success は `changed:false/true`、不一致は `changed:null` で区別される
 - AC-039:（原典 AC-47）close→release-guard reopen の競合を模したテストが、現在 state の返却と二度目の close 不在を証明し、fresh post-read と cache が一致する（2026-09-19: 本 delivery scope の外）
 - AC-040:（原典 AC-L1）`issue.label` が add/remove と non-empty labels を受け付け、add は 1 POST、remove は exactly 1 label で 1 DELETE を使い、無関係 label が保持される。JSON/help/effect classification が operation を公開する
-- AC-041:（原典 AC-L2）`hold` remove は `confirm_queue`、`gwt-spec` remove は `confirm_design_gate`、`auto-merge` add は `confirm_auto_merge` と既存 acceptance validation を要求する。label は case-insensitive exact match で、empty effective delta は confirmations の前に success する。`issue.edit` はこれらの方向を迂回できない
+- AC-041:（原典 AC-L2）`hold` remove は `confirm_queue`、`gwt-spec` remove は `confirm_design_gate`、`auto-merge` add は `confirm_auto_merge` と既存 acceptance validation を要求する。label は case-insensitive exact match で、empty effective delta は confirmations の前に success する。`issue.edit` はこれらの方向を迂回できない（一部置き換え、2026-12-27 に明記：確認が要るのは `hold` を外す時の `confirm_queue` だけで、`gwt-spec` と `auto-merge` のラベルには確認も受け入れ基準の検査も無いが、変わる物が無ければ確認の前に成功することと、`issue.edit` で `hold` の確認を避けられないことは有効。裁定68、裁定69（specs/core/work-item-model-unification.md FR-006））
 - AC-042:（原典 AC-L3）fresh pre/post reads と cache が一致し、no-op は 0 mutation、applied は 1 mutation、response loss／readback mismatch は再試行せず truthful な unknown/current state を報告する
 - AC-043:（原典 AC-L4）既存 close/reopen の optional reason/comment 挙動と duplicate 拒否が不変であり、新しい reopen gate や Monitor state mutation は導入されない
 
 ### 成功基準（原典の成功基準群）
 
-- AC-044: intake session で「タイトル 1 行の Issue 登録 → monitor への launch 引き渡し」が完了するまでに、名前付きブランチが 1 本も作成されないことを統合テストで検証（`git branch --list 'work/*'` 差分ゼロ）。
+- AC-044: intake session で「タイトル 1 行の Issue 登録 → monitor への launch 引き渡し」が完了するまでに、名前付きブランチが 1 本も作成されないことを統合テストで検証（`git branch --list 'work/*'` 差分ゼロ）。（一部置き換え、2026-12-27 に明記：intake の session は廃止し、課題は PM が会話から登録して順番待ちに積むが、作業を始めるまで `work/` のブランチを作らないことは有効。#3245、specs/core/scheduler.md FR-059）
 - AC-045: intake session 終了後に `git worktree list` へ intake 由来のエントリが残らないことを lifecycle テストで検証。
 - AC-046: scratch 移行後、2 つの異なる worktree から同一の discussion notes / memory が読めることをテストで検証する（git merge 不要）
 - AC-047: Start Work 縮退後の残余導線（Shell / SelectExistingBranch / NeedsHuman Launch / resume）の非回帰テストが GREEN である
@@ -215,7 +215,7 @@ autonomous Issue Monitor の完成を前提に、gwt の作業モデルを「人
 - AC-061: clean な recoverable Intake が reconcile-before-prune を生き残り、記録済み provider session と base を resume する
 - AC-062: legacy unknown-close 候補が自動起動なしで Quick Start に表示される
 - AC-063: 検証証跡が現在の develop 由来実装から生成され、#1921 Phase 73 と Issue #1681 に cross-link される
-- AC-064: 統合テスト: ユーザーが Issue を登録するだけで (a) ready なら自動起動→PR 作成→Resolved(PR)、(b) not-ready なら `NotReady` と「plan/tasks の整備が必要（gwt-plan-spec）」、(c) PR 後の CI 失敗で自動再キュー、(d) merge 検知で Done、が人手ゼロで回る。
+- AC-064: 統合テスト: ユーザーが Issue を登録するだけで (a) ready なら自動起動→PR 作成→Resolved(PR)、(b) not-ready なら `NotReady` と「plan/tasks の整備が必要（gwt-plan-spec）」、(c) PR 後の CI 失敗で自動再キュー、(d) merge 検知で Done、が人手ゼロで回る。（一部置き換え、2026-12-27 に明記：登録しただけでは始まらず、PM が割り当てて積んだ課題を始め、PR を作った後も同じ担当がマージと精算まで持つので、`Resolved(PR)` の状態と失敗した時の自動の積み直しは使わないが、計画とタスクの揃わない仕様の課題を始めないことは有効。FR-039・FR-040、specs/core/scheduler.md FR-005・FR-059）
 - AC-065: GUI 全サーフェスのユーザー向け文言に「Workspace」が出現しない（内部 API・ファイル・互換オペレーション名は対象外）
 - AC-066: スロット解放が merge 検知時ではなく PR 作成時に行われる
 - AC-067: 単発起動が Execution サーフェスから Issue 登録なしで行える
@@ -263,3 +263,4 @@ Issue #3376 の delivery boundary（2026-09-19）: close/reopen の基本形と 
 - v4 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 2 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-028、AC-058。文面は変えていない。
 - v5 r1（2026-12-24、#3214）：残っていた 3 段の扱いを決めた。FR-040・AC-024 と AC-022 の一部は、精算まで同じ実装エージェントが持つ現行の契約と矛盾するので取り下げた。FR-041 は配送済みで、その後の裁定65・68 に置き換わったことを注記した。FR-036・FR-037 の残りの画面の作業は #7007・#6943 へ移した。根拠は Issue #3214 の 2026-12-06 の実行前調査。
 - v6 r1（2026-12-25、#8149）：意味変更。割当を PM が決める裁定（2026-12-10）と、`auto-merge` ラベルの廃止（2026-12-15）に合わせ、FR-039・AC-025・AC-026 に置き換えを明記した。文面は変えていない。
+- v6 r3（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 5 件に、廃止または置き換えの印を付けた（AC-029、AC-031、AC-041、AC-044、AC-064）。

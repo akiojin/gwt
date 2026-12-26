@@ -3,7 +3,7 @@ id: knowledge-bridge-window
 title: ナレッジブリッジウィンドウ — SPEC/Issue Kanban View 刷新
 area: gui
 version: 5
-revision: 1
+revision: 2
 status: current
 depends_on:
   - github-issue-pr-browsing
@@ -200,20 +200,20 @@ Kanban / D&D 系（新）：
 - **AC-001〜AC-010**: 既存仕様を維持（本文は現行 artifact に残っていない。転記注記を参照）。
 - **AC-011**: Knowledge Bridge を開いたとき、6 カラム Kanban に phase ラベル分類で SPEC/Issue が表示される（原典 SC-011）。（v4 で置き換え：SPEC の表示に関わる部分は FR-041 に従い、この行のその部分は廃止済み。削除せず明記して残す）
 - **AC-012**: 欠番（v2 で取り下げ。変更注記参照）。v1 の文面：カードを別カラムに D&D したとき、phase ラベルが GitHub Issue に書き戻され、cache が更新される（原典 SC-012）。
-- **AC-013**: 失敗時に UI が rollback され、エラー UI が表示される（原典 SC-013）。
-- **AC-014**: カードクリック → Drawer で詳細閲覧、Esc で閉じる、Tab cycling が trap される（原典 SC-014）。
-- **AC-015**: Hide done トグルで Done カラムが非表示になり、reload しても状態が保持される（原典 SC-015）。
-- **AC-016**: gwt-spec ラベル無し Issue が Backlog カラムに集約され、D&D 不可で表示される（原典 SC-016）。
-- **AC-017**: closed Issue が Done カラムに統合表示され、primary chip / detail summary は `Done` lifecycle label として統一表示される（原典 SC-017）。
-- **AC-018**: WCAG 2.1 AA contrast を Kanban カード / カラムヘッダ / state chip で満たす（原典 SC-018）。
-- **AC-019**: 検索結果が Kanban 上に強調表示される（原典 SC-019）。
+- **AC-013**: 失敗時に UI が rollback され、エラー UI が表示される（原典 SC-013）。（廃止、2026-12-27 に明記：カードを動かして段階を変える操作を無くしたので、失敗した時に元へ戻す表示も無い。FR-040）
+- **AC-014**: カードクリック → Drawer で詳細閲覧、Esc で閉じる、Tab cycling が trap される（原典 SC-014）。（廃止、2026-12-27 に明記：詳細は横から出る Drawer ではなく、一覧の場所に開く。specs/gui/issue-window-sole-work-surface.md FR-068）
+- **AC-015**: Hide done トグルで Done カラムが非表示になり、reload しても状態が保持される（原典 SC-015）。（廃止、2026-12-27 に明記：カンバンの列が無いので Done を隠す切り替えも無く、閉じた課題は一覧に入れない。FR-041、specs/gui/issue-window-sole-work-surface.md FR-047）
+- **AC-016**: gwt-spec ラベル無し Issue が Backlog カラムに集約され、D&D 不可で表示される（原典 SC-016）。（廃止、2026-12-27 に明記：カンバンの列とカードを動かす操作は無く、課題はラベルに関わらず 1 つの一覧に並べる。FR-040・FR-041、specs/core/work-item-model-unification.md FR-008）
+- **AC-017**: closed Issue が Done カラムに統合表示され、primary chip / detail summary は `Done` lifecycle label として統一表示される（原典 SC-017）。（廃止、2026-12-27 に明記：Done の列は無く、閉じた課題は一覧に入れずに、テーマ、検索、リンクから開く。FR-041、specs/gui/issue-window-sole-work-surface.md FR-047）
+- **AC-018**: WCAG 2.1 AA contrast を Kanban カード / カラムヘッダ / state chip で満たす（原典 SC-018）。（廃止、2026-12-27 に明記：対象のカンバンのカード、列の見出し、状態の印は画面に無い。FR-041、specs/core/work-item-model-unification.md FR-008）
+- **AC-019**: 検索結果が Kanban 上に強調表示される（原典 SC-019）。（廃止、2026-12-27 に明記：検索の結果はカンバンの上で目立たせるのではなく、1 本の一覧に絞って出す。FR-041、specs/gui/issue-window-sole-work-surface.md FR-062）
 - **AC-020**: SPEC / Issue / PR bridge detail sections が Markdown として整形表示される（原典 SC-020、2026-05-13 Update）。
 - **AC-021**: malicious Markdown / raw HTML fixture が sanitized HTML として返り、危険な HTML が DOM に入らない（原典 SC-021、2026-05-13 Update）。
-- **AC-022**: Board message plaintext contract は変更されない（原典 SC-022、2026-05-13 Update）。
+- **AC-022**: Board message plaintext contract は変更されない（原典 SC-022、2026-05-13 Update）。（廃止、2026-12-27 に明記：Board の投稿の本文も、文字だけではなく型の付いた Markdown の木で渡し、掲示板の画面は無くした。specs/core/frontend-shared-state-model.md AC-019、specs/gui/board-window.md v9）
 - **AC-023**: Open SPEC / Issue Kanban windows no longer require reopen to converge on external phase/close changes（原典 SC-023、2026-05-13 Addendum）。
 - **AC-024**: Focused frontend tests cover the auto-refresh wiring and `baseEntries` synchronization contract（原典 SC-024、2026-05-13 Addendum）。
 - **AC-025**: Issue Bridge no longer shows Planning / Implementation columns for plain GitHub Issues（原典 SC-025、2026-06-16 Addendum。注記：#3273 FR-008 へ supersede 済み）。
-- **AC-026**: Issue Bridge shows an Open-only list by default and can switch to Closed / All（原典 SC-026、2026-06-16 Addendum。注記：#3273 FR-008 へ supersede 済み）。
+- **AC-026**: Issue Bridge shows an Open-only list by default and can switch to Closed / All（原典 SC-026、2026-06-16 Addendum。注記：#3273 FR-008 へ supersede 済み）。（一部置き換え、2026-12-27 に明記：Closed と All に切り替えて閉じた課題を出すことはできず、閉じた課題はテーマ、検索、リンクから開くが、一覧に開いている課題だけを出すことは有効。FR-038、specs/gui/issue-window-sole-work-surface.md FR-047）
 - **AC-027**: SPEC Bridge Kanban visual and behavioral coverage remains green（原典 SC-027、2026-06-16 Addendum。注記：#3273 FR-008 へ supersede 済み）。（v4 で置き換え：SPEC の表示に関わる部分は FR-041 に従い、この行のその部分は廃止済み。削除せず明記して残す）
 - **AC-028**: SPEC の閲覧画面に段階を変更する操作が無く、カードをドラッグしても段階が変わらない。画面からの操作で phase ラベルの書き戻しが発生しない（v2 で追加）。
 - **AC-029**: `specs/` にあって対応する Issue が無い仕様が SPEC の閲覧に現れ、内容が `specs/` のファイルと一致する。Issue の `phase/*` ラベルを変えても表示は変わらない（検証方法：Issue の無い仕様を置いた自動テスト）。（FR-041）
@@ -253,3 +253,4 @@ Kanban / D&D 系（新）：
 - v2 r1（2026-12-07、#8149）：ドラッグによる段階の変更を取り下げ、SPEC の閲覧を読み取り専用にした。US-8 を取り下げ、FR-017・FR-018・FR-024・FR-035・AC-012・NF-004 を欠番にし、FR-040・AC-028 を追加。
 - v1（2026-12-04、#8148）：Issue #2017 から転記。本体（Kanban 刷新）に 2026-05-13 の2つの追補と 2026-06-16 Addendum を含む。FR-001〜FR-012 等の既存維持範囲は本文が現行 artifact に残っていないことを転記注記に記録し、FR-036／FR-037／AC-025〜AC-027 の #3273 FR-008 への supersession を差異注記として記録した。
 - 束ね記録（2026-12-04、#8148 第30弾）: Issue #2010（GUI SPEC: Knowledge Workspace Windows）を本仕様と profile-window（#2015）・memo-window（#2016）へ束ねた。根拠は #2010 本文自身の SUPERSEDED 宣言（#2015・#2016・#2017 への分割）とクローズコメント（issuecomment-4249404025）で、クローズ理由は分割による後継への移行であり不採用ではない。照合結果: #2010 本文に固有の FR／AC は無く（分割宣言と tasks のみ）、Knowledge Bridge ウィンドウ分（ドメイン所有 #1938・#1930）は本仕様が引き継ぎ、#2010 の plan が定めた原則（refresh／save semantics を GitHub API -> cache -> GUI に統一し、GUI に parallel storage や direct GitHub render path を追加しない）は本仕様の cache-backed 契約が担う。
+- v5 r2（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 9 件に、廃止または置き換えの印を付けた（AC-013、AC-014、AC-015、AC-016、AC-017、AC-018、AC-019、AC-022、AC-026）。

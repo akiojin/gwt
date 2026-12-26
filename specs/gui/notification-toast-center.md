@@ -3,7 +3,7 @@ id: notification-toast-center
 title: 通知トースト統一 — 共有 toast-host primitive と通知センター
 area: gui
 version: 8
-revision: 1
+revision: 2
 status: current
 depends_on:
   - operator-design-system
@@ -146,7 +146,7 @@ Issue #6932 節（2026-11-09）：Keep the raw errors.list ledger intact. Repeat
 
 - **AC-001**: alerts 単一スタック（v1・実装済み）— 完了 / 注意 / メンションのトーストが同時に発火しても、右下の単一の管理スタックに newest-on-top で積まれ、手動オフセットに起因する重なりが発生しない（原典 受け入れシナリオ 1）。
 - **AC-002**: 通知センター履歴（v2）— すべての通知（completion / attention / board mention / autonomous イベント）が通知センターに newest-on-top で累積し、件数 cap 超過は古いものから落として dropped 数を保持し、per-item dismiss と clear-all ができる（原典 受け入れシナリオ 2）。
-- **AC-003**: 挙動保存 — attention の error=sticky / done=8s / needs_input=14s、completion=12s + 離席 gating、board-mention=8s、各 jump-to アクション、per-toast の aria role/live、level→accent rim、ウィンドウ単位 dedup が移行後も不変である。error sticky は v2 でも右下に残る(即対応が必要な失敗を見逃さない)（原典 受け入れシナリオ 3）。
+- **AC-003**: 挙動保存 — attention の error=sticky / done=8s / needs_input=14s、completion=12s + 離席 gating、board-mention=8s、各 jump-to アクション、per-toast の aria role/live、level→accent rim、ウィンドウ単位 dedup が移行後も不変である。error sticky は v2 でも右下に残る(即対応が必要な失敗を見逃さない)（原典 受け入れシナリオ 3）。（一部置き換え、2026-12-27 に明記：右下の札は、判断が 14 秒、完了報告が 8 秒で、失敗は時間では消えない。完了を 12 秒出す札と、Board の返信だけの札は無い。押すと対象が開くことと、読み上げの決まりは有効。本仕様 FR-027・FR-030・FR-038）
 - **AC-004**: controller 不変 — `createAgentCompletionNotifier` / `createAgentAttentionToaster` の dedup / gating ロジックは toast-host に移されず、`showToast` を注入したまま動作する（原典 受け入れシナリオ 4）。`createAgentAttentionToaster` は v7 で廃止した（FR-038）。
 - **AC-005**: 未読バッジ（v2）— 通知が届くとベルに未読が表示される。数字は未読の「判断」の件数だけを数え、未読に error が含まれる場合は数字とは別のエラー印が出る。どちらも無い未読は点で示される。行を押すか開くとその行が既読になり、「Mark N as read」で全部が既読になる。画面を開いただけでは変わらない（原典 受け入れシナリオ 5。Issue #8522 と v4 で改訂）。
 - **AC-006**: 右上 region 廃止（v2）— autonomous イベントは右上 floating スタックに表示されず、通知センター履歴（+ Issue Monitor カード内 inline toast）に集約される。画面を長時間覆う floating 永続 UI が存在しない（原典 受け入れシナリオ 6）。
@@ -229,3 +229,4 @@ Issue #6932 節（2026-11-09）：Keep the raw errors.list ledger intact. Repeat
 - v5 r1（2026-12-25、#7007）：意味変更。FR-027 の札から、担当のアイコンと名前を外した（エージェントの登録をなくす決定。work-slots FR-003・FR-028）。
 - v6 r1（2026-12-26、#7007、全体のモックの反映）：ホームのベルから、全部のプロジェクトの知らせを読めるようにした。gwt の本体が1つの一覧を持ち、変わった分だけを送る（FR-033〜FR-037、AC-038〜AC-044）。プロジェクトのページの履歴は変えていない。
 - v7 r1（2026-12-26、#7007、全体のモックの反映）：意味変更。プロジェクトのページのベル、履歴、右下の札も、gwt の本体の一覧を使う。ページごとの記録は、そのページだけが知っていることに限った（FR-038、AC-045〜AC-048）。プロジェクトのページへの返事を一覧に入れた（FR-033）。
+- v8 r2（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 1 件に、廃止または一部置き換えの印を付けた（AC-003）。文面は変えていない。

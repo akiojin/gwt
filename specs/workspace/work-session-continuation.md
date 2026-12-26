@@ -3,7 +3,7 @@ id: work-session-continuation
 title: Workspace / Start Work — Work・Session・投影・継続の内部モデル
 area: workspace
 version: 7
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
@@ -2696,13 +2696,13 @@ Acceptance scenarios:
 
 #### Additional Success Criteria (US-51, US-52)
 
-- **SC-210**: 全 WindowPreset の `default_size()` が `(720.0, 420.0)` を返すことを unit tests が検証する。
+- **SC-210**: 全 WindowPreset の `default_size()` が `(720.0, 420.0)` を返すことを unit tests が検証する。（廃止、2026-12-27 に明記：窓を自由に置く画面をやめ、画面の割り方はアプリが決めるので、窓ごとの初めの大きさは持たない。specs/gui/agent-windows-tabs-split.md FR-002、#4777・#7007）
 
-- **SC-211**: 全 WindowPreset の `opens_maximized_by_default()` が `false` を返すことを unit tests が検証する。
+- **SC-211**: 全 WindowPreset の `opens_maximized_by_default()` が `false` を返すことを unit tests が検証する。（廃止、2026-12-27 に明記：窓を自由に置く画面をやめ、画面の割り方はアプリが決めるので、起動の時に最大化するかの決まりは持たない。specs/gui/agent-windows-tabs-split.md FR-002、#4777・#7007）
 
 - **SC-212**: Rust ソースに `WindowPreset::Workspace` / `WindowSurface::Workspace` が存在しないことを compile time で保証する。
 
-- **SC-213**: 既存保存データの `workspace-*` window ID が正しく復元されることを persistence tests が検証する。
+- **SC-213**: 既存保存データの `workspace-*` window ID が正しく復元されることを persistence tests が検証する。（一部置き換え、2026-12-27 に明記：Work の窓は無くなったので、前の版が保存した Work の窓は、元の窓としてではなく、引き継いだタスクの画面として開く。specs/gui/issue-window-sole-work-surface.md FR-001、specs/gui/gui-full-refresh.md FR-015）
 
 #### Additional Success Criteria (US-53)
 
@@ -2710,7 +2710,7 @@ Acceptance scenarios:
 
 - **SC-215**: Frontend tests が `Active Works` 複数 list と `Unassigned Agents` 別キューを検証する。
 
-- **SC-216**: Board filter / telemetry tests が複数 active Work IDs と Work count / Agent count の分離を検証する。
+- **SC-216**: Board filter / telemetry tests が複数 active Work IDs と Work count / Agent count の分離を検証する。（一部置き換え、2026-12-27 に明記：掲示板の画面を無くしたので、掲示板を Work で絞り込む部分は当てはまらず、作業の数と担当の数を混ぜないことだけが有効である。specs/gui/board-window.md の変更注記（v9））
 
 ### 2026-05-26 Update: Work identity is branch-derived and single-agent (Phase W-8 / US-54, US-55)
 
@@ -2718,11 +2718,11 @@ Acceptance scenarios:
 
 - **SC-217**: Rust tests prove branch-derived Work ID stability and legacy ID normalization.
 
-- **SC-218**: Rust tests prove same Work launch/resume/add-agent collision focuses the existing Agent and does not spawn a second Agent.
+- **SC-218**: Rust tests prove same Work launch/resume/add-agent collision focuses the existing Agent and does not spawn a second Agent.（廃止、2026-12-27 に明記：同じ作業フォルダーに別の担当がいることは起動を断る理由にせず、2 つ目の担当も始められる。specs/core/execution-gate-removal.md FR-007・FR-031・AC-004、#3590）
 
 - **SC-219**: Rust tests prove stopped/error/completed sessions no longer block a new launch.
 
-- **SC-220**: Frontend/static tests prove canonical Work terminology and Active Works behavior do not depend on legacy Workspace naming.
+- **SC-220**: Frontend/static tests prove canonical Work terminology and Active Works behavior do not depend on legacy Workspace naming.（一部置き換え、2026-12-27 に明記：画面の言葉は Work ではなく「task」「Tasks」で、「Active Works」の節は無く、古い Workspace の名前に頼らないことは有効である。specs/gui/issue-window-sole-work-surface.md FR-004・FR-070）
 
 ### 2026-06-01 Update: Agent title updates use canonical Project State identity (Phase W-10 / US-57)
 
@@ -2746,7 +2746,7 @@ Acceptance scenarios:
 
 - **SC-227**: Workspace projection / hook tests prove an Agent can refine its own `title_summary` (provisional → confirmed) and that no automated path writes `title_summary` / `current_focus` from the prompt after the hook derivation is removed.
 
-- **SC-228**: Migration tests prove existing `title_summary` / `current_focus` are cleared exactly once (version-guarded), later loads do not re-clear, and values written after the migration (agent-authored) are preserved.
+- **SC-228**: Migration tests prove existing `title_summary` / `current_focus` are cleared exactly once (version-guarded), later loads do not re-clear, and values written after the migration (agent-authored) are preserved.（廃止、2026-12-27 に明記：保存された題名と今していることを 1 回だけ消す処理は無くし、起動の時は保存された値をそのまま残す。本仕様の 2026-10-02 の改訂、#4825）
 
 - **SC-229**: Reminder tests prove the missing/stale title-summary reminder text instructs setting a provisional purpose and updating it when confirmed (EN + JA, canonical + materialized SKILL.md).
 
@@ -2760,7 +2760,7 @@ Acceptance scenarios:
 
 - **SC-232**: Frontend/static tests prove the sidebar has no `Active Works` section and the Work surface lists all Works with Done/Discard actions.
 
-- **SC-233**: Rust tests prove Work close cleanup removes only the worktree, keeps branch/PR, and is blocked when a live agent exists.
+- **SC-233**: Rust tests prove Work close cleanup removes only the worktree, keeps branch/PR, and is blocked when a live agent exists.（一部置き換え、2026-12-27 に明記：作業を閉じても作業フォルダーは消さず、記録だけを変え、片付けは別の操作で行う（branch と PR を消さないことは有効）。FR-464、specs/workspace/worktree-cleanup.md）
 
 - **SC-234**: Rust tests prove the persistent core is stored repo-local (tracked) and the volatile runtime is stored home-side (untracked), and the cross-cut list joins them by `work_id` with live reconciliation.
 
@@ -2768,9 +2768,9 @@ Acceptance scenarios:
 
 - **SC-236**: Tests prove Work current state and Board remain independent storages linked by id, and Board is not the source of truth for Work current state.
 
-- **SC-237**: Source/guidance tests prove canonical Work naming across struct/module/CLI/storage/protocol/agent guidance (re-materialized SKILL.md has no `Workspace`), with legacy accepted only via adapters.
+- **SC-237**: Source/guidance tests prove canonical Work naming across struct/module/CLI/storage/protocol/agent guidance (re-materialized SKILL.md has no `Workspace`), with legacy accepted only via adapters.（一部置き換え、2026-12-27 に明記：内部の `workspace.*` の操作と記録の名前は残し、画面の言葉と案内だけを変える。本仕様の「2026-08-07 Current Baseline」、specs/core/autonomous-work-model.md FR-036）
 
-- **SC-238**: Migration tests prove existing `~/.gwt/.../workspace/` data and legacy input are normalized once (version-guarded) to canonical Work data/naming.
+- **SC-238**: Migration tests prove existing `~/.gwt/.../workspace/` data and legacy input are normalized once (version-guarded) to canonical Work data/naming.（廃止、2026-12-27 に明記：前の置き場（`workspace/`）のデータは取り込まず、何も書かずに断り、先に v9.106.0 で開くよう案内する。本仕様の「#4825 retired HOME layout」、#4825）
 
 ### 2026-06-08 Update（改訂 2026-06-09）: 統合 Workspace サーフェスと Workspace → Work → Session 3層モデル（Phase W-13 / US-67）
 
@@ -2822,7 +2822,7 @@ Acceptance scenarios:
 
 - **SC-255**: 一覧構築を繰り返しても backfill record が重複しない（冪等）。
 
-- **SC-256**: 新規作業で記録された events.jsonl が PR diff に含まれ、base branch へ union merge される実績を確認できる。
+- **SC-256**: 新規作業で記録された events.jsonl が PR diff に含まれ、base branch へ union merge される実績を確認できる。（一部置き換え、2026-12-27 に明記：新しい作業の記録は `events.jsonl` へ足さず、出来事ごとの変わらないファイルに分けるので、union merge には頼らない（記録が PR に含まれることは有効）。FR-624・FR-627）
 
 - **SC-257**: PR merged な Workspace が一覧上で未完了の Workspace と視覚的に区別できる。
 
@@ -2932,7 +2932,7 @@ Acceptance scenarios:
   起点に worktree がローカル tracking ブランチとして作成され `work/*` が作られないことを証明する。
 
 - **SC-301**: Rust テストが、live Work / ローカル branch / origin のみ の各状態で FR-442 の
-  振り分けが行われ二重 Work を作らないことを証明する。
+  振り分けが行われ二重 Work を作らないことを証明する。（一部置き換え、2026-12-27 に明記：動いている作業がある時も、そこへ寄せて起動を止めることはせず、別の担当として始められる（手元の branch と origin だけの branch の扱いは有効）。specs/core/execution-gate-removal.md FR-007・FR-031、#3590）
 
 - **SC-302**: フロントエンドテストが、eligible な remote 行のみ「Start Work / Open」を表示し
   保護ブランチを除外し、picker が候補を列挙し正しいメッセージ/アクションを送ることを証明する。
@@ -2953,7 +2953,7 @@ Acceptance scenarios:
 #### Success Criteria（追加）
 
 - **SC-312**: Playwright E2E が、Workspace surface に「Open a branch…」が表示され、click で picker が
-  開き、bare 名で branch を列挙し、選択で `open_launch_wizard` を送信することを chromium で証明する。
+  開き、bare 名で branch を列挙し、選択で `open_launch_wizard` を送信することを chromium で証明する。（廃止、2026-12-27 に明記：「Open a branch…」のボタンと選ぶ小窓は置かず、続けられるリモートの branch を一覧の行として出す。本仕様の 2026-06-24 の訂正 2、FR-444 (a) の再改訂）
 
 ### 2026-06-24 Correction 2: entry point (a) を Workspace 一覧行に再修正（FR-444 再改訂）
 
@@ -3044,7 +3044,7 @@ Acceptance scenarios:
 
 - **SC-340**: A Pause writer test proves Pause plus every Board reference is appended and projected as one ordered batch under one lock acquisition.
 
-- **SC-341**: A concurrent first-use migration test proves an existing canonical projection created by a writer is never replaced by the older legacy file.
+- **SC-341**: A concurrent first-use migration test proves an existing canonical projection created by a writer is never replaced by the older legacy file.（廃止、2026-12-27 に明記：前の置き場のファイルを取り込む処理が無くなったので、同時に取り込む場面が無く、前の置き場だけがある時は書かずに断る。本仕様の「#4825 retired HOME layout」、#4825）
 
 - **SC-342**: Resolver tests cover older assigned/newer assigned and older assigned/newer Unassigned duplicate Session rows, proving latest-row semantics and no legacy fallback from an explicit current Unassigned state.
 
@@ -3114,7 +3114,7 @@ Acceptance scenarios:
 
 #### 2026-07-16 Final independent review: non-destructive compatibility boundaries
 
-- **SC-370**: Cleanup and legacy-only caller tests prove canonical cleanup cannot be reversed by remigration while PR metadata synchronization and split Agent repair still migrate and mutate readable legacy projections.
+- **SC-370**: Cleanup and legacy-only caller tests prove canonical cleanup cannot be reversed by remigration while PR metadata synchronization and split Agent repair still migrate and mutate readable legacy projections.（一部置き換え、2026-12-27 に明記：前の置き場しか無い時は、読んで直すのではなく、書かずに断って v9.106.0 で開くよう案内する（片付けた結果が取り込みで元に戻らないことは有効）。本仕様の「#4825 retired HOME layout」、#4825）
 
 - **SC-371**: Loader/intake/ingest tests prove additive unknown fields at top-level and nested levels are classified incompatible, original bytes and intake state remain unchanged, and no field is silently dropped.
 
@@ -3577,17 +3577,17 @@ Acceptance scenarios:
 
 #### Acceptance scenarios
 
-- **AS-90.68 — AI generation, not a static vocabulary**: Given a new non-PM Agent Session, when managed launch/hook guidance is delivered, then it requires the Agent AI to generate a short one-word English proper-name candidate and invoke pane.name as its first action before other work or a user response. Production code contains no fixed name vocabulary and does not launch a second provider/model request.
+- **AS-90.68 — AI generation, not a static vocabulary**: Given a new non-PM Agent Session, when managed launch/hook guidance is delivered, then it requires the Agent AI to generate a short one-word English proper-name candidate and invoke pane.name as its first action before other work or a user response. Production code contains no fixed name vocabulary and does not launch a second provider/model request.（廃止、2026-12-27 に明記：担当に名前を考えさせず、gwt が言語ごとの名前の一覧から選んで割り当てる。本仕様の「W-40 revision (2026-10-15)」、#3824）
 
 - **AS-90.69 — Authenticated unique assignment**: Given an AI candidate, when the current producing Session calls pane.name, then the Host resolves only that Session's own live non-PM window, validates the candidate, and serially assigns a case-insensitively unique name across extant non-PM Agent windows. A foreign, stale, observation-only, missing, or PM caller makes no mutation.
 
-- **AS-90.70 — Collision, retry, and lifetime stability**: Given the AI candidate is already assigned, when another Agent submits it, then gwt appends the smallest available numeric suffix to that AI-generated base. Repeating pane.name for an already named Session returns its existing name without renaming it. Window restore and in-place restart retain the same assigned name; closing the window releases it.
+- **AS-90.70 — Collision, retry, and lifetime stability**: Given the AI candidate is already assigned, when another Agent submits it, then gwt appends the smallest available numeric suffix to that AI-generated base. Repeating pane.name for an already named Session returns its existing name without renaming it. Window restore and in-place restart retain the same assigned name; closing the window releases it.（一部置き換え、2026-12-27 に明記：名前に数字を付けず、一度使った名前は窓を閉じた後も使い回さない（付いた名前が復元の後も変わらないことは有効）。本仕様の「W-40 revision (2026-10-23)」、#3824）
 
-- **AS-90.71 — Name-first projection on every requested surface**: Given a named Agent, when the user inspects its window, FleetView, Kanban card, or pane listing, then the worktree-form badge shows the Agent name instead of Branch-backed, the window title begins with the Agent name and then the work purpose, FleetView and Kanban use the name as primary identity, and pane output exposes the same name. Worktree form and provider remain secondary metadata. An unnamed legacy/new window shows a neutral Naming… state rather than inventing a static name. PM windows receive no generated name; PM reports continue to use the name-first window title under SPEC #3431 FR-149.
+- **AS-90.71 — Name-first projection on every requested surface**: Given a named Agent, when the user inspects its window, FleetView, Kanban card, or pane listing, then the worktree-form badge shows the Agent name instead of Branch-backed, the window title begins with the Agent name and then the work purpose, FleetView and Kanban use the name as primary identity, and pane output exposes the same name. Worktree form and provider remain secondary metadata. An unnamed legacy/new window shows a neutral Naming… state rather than inventing a static name. PM windows receive no generated name; PM reports continue to use the name-first window title under SPEC #3431 FR-149.（一部置き換え、2026-12-27 に明記：画面では担当を名前ではなく、課題の番号と題、ツール、モデルで見分け、FleetView とカンバンの画面は無い（PM に名前を割り当てないことは有効）。specs/core/work-slots.md FR-002・FR-003、#7007）
 
 #### Success criteria
 
-- **SC-468:** RED/GREEN Rust, managed-guidance, frontend, and real-browser tests prove Agent-authored candidate flow, absence of a static vocabulary/second LLM call, authenticated self-only assignment, case-insensitive collision suffixes, idempotency, stale/PM refusal, legacy deserialization, restore/in-place stability, additive pane/protocol output, name-first title/card projections, and neutral unnamed state. Focused and full Rust/frontend/managed-asset suites, strict format/clippy, at least 90 percent coverage, canonical section readback, isolated headed Chromium in dark and light themes with no console/page errors, truthful commit/push, and fresh pre-PR evidence must pass before delivery.
+- **SC-468:** RED/GREEN Rust, managed-guidance, frontend, and real-browser tests prove Agent-authored candidate flow, absence of a static vocabulary/second LLM call, authenticated self-only assignment, case-insensitive collision suffixes, idempotency, stale/PM refusal, legacy deserialization, restore/in-place stability, additive pane/protocol output, name-first title/card projections, and neutral unnamed state. Focused and full Rust/frontend/managed-asset suites, strict format/clippy, at least 90 percent coverage, canonical section readback, isolated headed Chromium in dark and light themes with no console/page errors, truthful commit/push, and fresh pre-PR evidence must pass before delivery.（一部置き換え、2026-12-27 に明記：名前は gwt が一覧から数字を付けずに割り当て、画面は担当の名前でなく課題の題とツールで示す（自分の窓だけを変えられること、前の記録を読めることは有効）。本仕様の「W-40 revision (2026-10-15)」「W-40 revision (2026-10-23)」、specs/core/work-slots.md FR-003）
 
 ### 2026-10-13 Addendum — 記帳に使う gwtd バイナリを取り違えない（PM 登録）
 
@@ -3597,15 +3597,15 @@ Acceptance scenarios:
 
 ### W-40 revision (2026-10-15): Issue #3824 AC-10 through AC-16
 
-- AC-10/12: persist an optional Agent name with Board authorship and include it in board.show, hook Board context, and Board UI. Named issue-related Agent rows and Kanban show name first with optional provider. PM/legacy unnamed entries retain their existing display. Headed Chromium dark/light assertions and screenshots cover Board and Issue/Kanban identity with zero console/page errors.
+- AC-10/12: persist an optional Agent name with Board authorship and include it in board.show, hook Board context, and Board UI. Named issue-related Agent rows and Kanban show name first with optional provider. PM/legacy unnamed entries retain their existing display. Headed Chromium dark/light assertions and screenshots cover Board and Issue/Kanban identity with zero console/page errors.（一部置き換え、2026-12-27 に明記：掲示板の画面は無く、課題の行は担当の名前でなく動いているツールの名前を出す（前の記録に残る名前をそのまま出すことは有効）。specs/gui/board-window.md の変更注記（v9）、specs/gui/issue-window-sole-work-surface.md FR-032・FR-061、specs/core/work-slots.md FR-020）
 
 - AC-11/16: gwt chooses uniformly from a language-specific catalog (at least 200 Japanese Katakana and 200 English names). Use the project's effective output language at assignment; unknown languages fall back to English. Reserve exact names forever in a project-scoped machine-local append-only history under an exclusive file lock. Existing names are retained and seeded into reservations. Concurrent live Agent initials are distinct. Retained stopped/error windows reserve their initial until window closure, so an in-place restart never changes the name or collides with a later launch. Closing releases the initial but never the full name. On catalog exhaustion use the existing suffix convention while never reusing an exact historical name. If all initials are occupied, refuse an additional assignment with an actionable diagnostic rather than silently violating uniqueness. Tests allocate 1000 names for ja and en, prove zero duplicates, historical reservation, active initial separation, and most frequent initial <=15%.
 
 - AC-14: assign before a new non-PM window is published, and name unnamed restored windows through the same runtime seam without requiring pane.name. Until allocation succeeds, render the existing purpose/title/branch rather than Naming…. pane.name stays idempotent and self-only; its legacy candidate is accepted but is not a source of the assigned name.
 
-- AC-13: issue.monitor.status active launches carry the exact assigned name so PM reporting uses '<name> is handling <work>' with Issue ids as supplementary references. Managed PM reporting/escalation guidance uses the name as subject and names both parties on handover.
+- AC-13: issue.monitor.status active launches carry the exact assigned name so PM reporting uses '<name> is handling <work>' with Issue ids as supplementary references. Managed PM reporting/escalation guidance uses the name as subject and names both parties on handover.（廃止、2026-12-27 に明記：PM の報告は、担当の名前でなく、課題の題と番号を主語にする。specs/core/work-slots.md FR-003 と「外す順番」の段 3）
 
-- AC-15: retain names in Issue comments at ownership start, handover, PR creation, and completion; include the responsible name in the PR body. Preserve existing authorized GitHub mutation paths, deduplicate lifecycle notices, and do not introduce direct gh writes.
+- AC-15: retain names in Issue comments at ownership start, handover, PR creation, and completion; include the responsible name in the PR body. Preserve existing authorized GitHub mutation paths, deduplicate lifecycle notices, and do not introduce direct gh writes.（一部置き換え、2026-12-27 に明記：Issue、PR、コメントには担当の名前を書かず、ツールとセッションと PM を 1 行で残す（決まった道だけで書くこと、同じ知らせを重ねないことは有効）。specs/core/github-identity-separation.md FR-023）
 
 ## 非機能要件
 
@@ -3631,3 +3631,4 @@ Acceptance scenarios:
 - v5 r1（2026-12-25、#8153）：意味変更。FR-386 に、調べた結果を残す期間と、調べ直す時を加えた。
 - v6 r1（2026-12-26、#8153）：意味変更。FR-387 に、開いた後にも取り込む時と、AI の要約を頼み直さないことを加えた。
 - v7 r1（2026-12-26、#7007）：意味変更。FR-352 に、Done と Discard を断った理由を画面へ返すことを加えた。
+- v7 r2（2026-12-27、#8149）：意味を変えない整理。今の決定で古くなった受け入れ基準 22 件に、置き換えの印を付けた（廃止 9 件：SC-210、SC-211、SC-218、SC-228、SC-238、SC-312、SC-341、AS-90.68、AC-13。一部置き換え 13 件：SC-213、SC-216、SC-220、SC-233、SC-237、SC-256、SC-301、SC-370、AS-90.70、AS-90.71、SC-468、AC-10、AC-15）。文面は変えていない。

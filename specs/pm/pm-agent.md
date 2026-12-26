@@ -3,7 +3,7 @@ id: pm-agent
 title: PM エージェント — 常駐プロジェクトマネージャー（唯一の対話窓口・Issue 分解/登録/計画・意味的順序決定・Monitor 経由起動指示）
 area: pm
 version: 27
-revision: 1
+revision: 2
 status: current
 depends_on:
   - issue-monitor-autonomous-mode
@@ -528,8 +528,8 @@ specs/core/scheduler.md のドラフトにあった 5 条（同仕様 FR-026〜F
 - **AS-PM-RESTART-RESTORE-FAILURE**（#8623、FR-026）: 保存 Session が自動復元対象外でも、設定の「PM」のタブの、新しい会話で始める操作で古い登録を解除し、新しい Session の起動を要求できる。保存 Session にネイティブ会話 ID がなければ、通常の Restart は理由を通知して新しい会話を要求する。保存済みの起動失敗を表示するときも、失敗理由と初回観測時刻を保持し、再開できない場合の次の操作として、新しい会話で始める操作を示す。
 - **AS-PM-RESTART-FAST-EXIT**（#8121、FR-003）: 会話を記録する前に終わった PM は再開できないので、gwt は登録を解除して新しい Session を起動する。10 分以内にこれが続いたら、連続クラッシュと同じ間隔（0 秒、30 秒、120 秒、以後 300 秒）を空けて自動で起動し直す。待った後の起動も、会話が残っていればその会話を再開する。待っている間は起動の失敗として表示し、オペレーターの明示的な Restart は待たずに実行する。
 - **AC-006**（原典 AS-PM-006）: Monitor がある Issue を NeedsHuman へ escalate したとき、PM がイベントを受信すると、PM は会話でユーザーに状況と選択肢を提示し、回答を反映（再キュー・hold・クローズ提案等）する。
-- **AC-007**（原典 AS-PM-GUI-001）: rail/floating launcher から 1 click で PM を ensure/focus/center でき、PM badge/token と running/stopped/not-started が判別できる。
-- **AC-008**（原典 AS-PM-GUI-002）: close confirmation が「次回 project open まで停止」を示し、profile 変更は pending restart と新規 conversation を示す。
+- **AC-007**（原典 AS-PM-GUI-001）: rail/floating launcher から 1 click で PM を ensure/focus/center でき、PM badge/token と running/stopped/not-started が判別できる。（一部置き換え、2026-12-27 に明記：PM の専用の窓と、窓を開くボタンは無い。PM とはホームとプロジェクトの「PM」のタブで話す。PM が動いているか止まっているかが分かることは有効で、設定の「PM」のタブに出す。FR-018〜FR-021、specs/core/settings-and-profiles.md FR-037）
+- **AC-008**（原典 AS-PM-GUI-002）: close confirmation が「次回 project open まで停止」を示し、profile 変更は pending restart と新規 conversation を示す。（一部置き換え、2026-12-27 に明記：PM の窓が無いので、閉じる時の確認も無い。設定を変えた後に起動し直しを待っていることと、新しい会話で始まることを示すことは有効で、設定の「PM」のタブに出す。FR-022、specs/core/settings-and-profiles.md FR-037）
 - **AC-009**（原典 AS-PM-OPS-001）: fresh remote state に対する search→read→mutation→readback で duplicate/obsolete/labels を安全に curate できる。
 - **AC-010**（原典 AS-PM-OPS-002）: priority write は fresh revision を基準に conflict を検知し、他者の順序を stale snapshot で消さず、理由を説明できる。
 - **AC-011**（原典 AS-PM-OPS-003）: registered live PM だけが privileged direction を使え、stale/foreign PM は全操作 matrix で fail closed、merge gate は変更不能。
@@ -575,7 +575,7 @@ specs/core/scheduler.md のドラフトにあった 5 条（同仕様 FR-026〜F
 - **AC-051**（原典 AC-3431-RPT-6）: 自動 prompt を人間 Q&A へ誤登録しない既契約と、人間の質問/依頼を正規 Q&A へ保存する既契約・同 caller/turn/instruction 認可を維持する。#5541 の負例と人間による通知引用の対照を保持し、Q&A gate 撤去や分類 prefix 拡大で本物の質問を落とさない。
 - **AC-052**（原典 AC-3431-RPT-7）: 既存 hook/report の再現可能な trace/fixture で、多数未解消の初回は短報＋詳細参照、同状態の次 tick 投稿 0、新 fatal/新判断は即時各 1、解決は短報 1、別 project/episode・明示詳細要求を誤抑制しない正負対照を検証する。矛盾する旧生成句/test だけを新契約へ更新し、文字列存在だけで全受入としない。
 - **AC-053**（原典 AC-3431-RPT-8）: current claim/既 Board/必要な shared hunk を通常 preflight して単一 writer で実装し、新 HEAD の正規検証/独立受入/必要 CI・scoped coverage/Ready・通常 auto-merge/fetched base 包含と、2 project の実生成/報告確認を保存してから RPT だけを精算する。親 #3431 と他 slice/旧 FAIL は未達のまま保持する。
-- **AC-054**（原典 AC-3431-RPT-F1）: gwt native が typed summary/details を入力検査して永続化し、共通 Reports view で概要＋展開詳細を表示する。18k 字/48 項目の詳細、旧 body/legacy/peer/明示詳細 QA が欠落せず、guidance/CSS だけの修正では通らない。
+- **AC-054**（原典 AC-3431-RPT-F1）: gwt native が typed summary/details を入力検査して永続化し、共通 Reports view で概要＋展開詳細を表示する。18k 字/48 項目の詳細、旧 body/legacy/peer/明示詳細 QA が欠落せず、guidance/CSS だけの修正では通らない。（一部置き換え、2026-12-27 に明記：共通の Reports の画面は無い。PM の報告は、ホームの会話とプロジェクトのログで読む。概要と詳細を検査して保存すること、長い詳細が欠けないことは有効。specs/pm/pm-report-window.md FR-002、specs/gui/logs-window.md FR-025）
 - **AC-055**（原典 AC-3431-RPT-F2）: 同 material state の新 request/別 provider/再起動で visible report が増えず、request retry は同 receipt を返す。異 project/episode/新重大変化/再発を誤抑制せず、同 ID 別 payload・stale revision を拒否する。
 - **AC-056**（原典 AC-3431-RPT-F3）: gwt 自身の decision 関数と通常 operation で、新 fatal/新判断は即時、routine 複数は 1 digest、不変 clock/文面変更だけは投稿 0、解決/訂正は短報 1 になる。decision reason/receipt を正に読戻せる。
 - **AC-057**（原典 AC-3431-RPT-F4）: 同時 post、commit 前後 crash、response loss、partial append/fsync 失敗、旧新 record 破損、reader 互換/移行/更新境界の負例で重複・片書き・履歴欠落を防ぎ、unknown を成功扱いしない。
@@ -585,13 +585,13 @@ specs/core/scheduler.md のドラフトにあった 5 条（同仕様 FR-026〜F
 
 ### #7007 設計項目からの統合（2026-12-05、バッチ B11）
 
-- **AC-061**: Issue Monitor と PM の連携で、起動は Monitor だけが行い、人への提示は PM だけが行う。判断待ちは単一のキューに集約され、PM から Monitor への指示は型付き＋CAS ガード付きで行われ、プロジェクトの開始・停止は人の操作でのみ行われる（PM は報告と提案まで）。（検証方法：連携まわりの操作と判断待ちキューの確認）（#7007 項目62）
+- **AC-061**: Issue Monitor と PM の連携で、起動は Monitor だけが行い、人への提示は PM だけが行う。判断待ちは単一のキューに集約され、PM から Monitor への指示は型付き＋CAS ガード付きで行われ、プロジェクトの開始・停止は人の操作でのみ行われる（PM は報告と提案まで）。（検証方法：連携まわりの操作と判断待ちキューの確認）（#7007 項目62）（一部置き換え、2026-12-27 に明記：プロジェクトの開始と停止を人の操作だけに限る部分は廃止。PM も自動の作業を入れ切りできる。ただし、人が画面で止めた物を戻せるのは人だけである。ほかの分担は有効。FR-008・FR-216）
 - **AC-062**: プロジェクト単位のページに PM のターミナルが無く、作業の一覧・担当予定に PM が作業の担当として現れない。PM のターミナルへの導線はホームとエージェント画面にあり、PM の出力画面からはホーム／エージェントへだけ戻れる（「作業へ戻る」が無い）。エージェント履歴には PM の行が含まれる。（検証方法：各画面の表示確認）（#7007 項目68・169）
 - **AC-063**: 作業が止まったとき、設定のオン／オフによらず、PM が理由と次の手つきを添えて知らせる。（検証方法：止まった作業の通知の確認）（#7007 項目124）
 
 ### #7007 設計項目からの統合（2026-12-05、バッチ B18）
 
-- **AC-064**: ホームの会話で PM が担当プロジェクトを自動決定し、定まらない場合は発話が「全体」の範囲タグで送信され、ブロックされない。@プロジェクト名 のメンションで明示した場合は、そのプロジェクトが話題カードのプロジェクトタグになる。（検証方法：ホームの会話での確認）（#7007 項目123。意味変更表 D3 として確定）
+- **AC-064**: ホームの会話で PM が担当プロジェクトを自動決定し、定まらない場合は発話が「全体」の範囲タグで送信され、ブロックされない。@プロジェクト名 のメンションで明示した場合は、そのプロジェクトが話題カードのプロジェクトタグになる。（検証方法：ホームの会話での確認）（#7007 項目123。意味変更表 D3 として確定）（一部置き換え、2026-12-27 に明記：決まらない時に「全体」の印を付けて確定する部分と、話題のカードに出す部分は廃止。何の話かは全体の PM が決め、決めきれない時は候補を並べて選んでもらう。送信を止めないことは有効。FR-179、specs/pm/common-pm-per-terminal.md FR-018・FR-022、specs/gui/pm-conversation-home.md FR-016）
 - **AC-065**: PM の優先度変更が型つき指示＋CAS ガードを通り、ユーザーの固定指定とぶつかる変更は直接変更されず判断待ちへ回る。（検証方法：優先度変更の操作確認）（#7007 項目176）
 - **AC-066**: アプリ設定の「あなたの PM」に PM 専用の実行環境リストがあり、並べ替え・追加・外すができる。最後の1件は「外す」が無効で理由が表示される。プロジェクトが無い・開いていない状態でも PM が動ける。（検証方法：設定画面の表示と操作の確認）（#7007 項目194）（一部置き換え、2026-12-25 に明記：実行環境の並びは端末に 1 つで、PM だけのリストは持たない。PM は同じ並びを上から使う（オーナー決定 2026-12-25）。後継は specs/monitor/launch-resolver.md FR-025 と specs/gui/agents-and-environments-screens.md FR-003。最後の 1 件を外せないことと、プロジェクトを開いていなくても PM が動けることは有効。削除せず明記して残す）
 
@@ -698,7 +698,7 @@ specs/core/scheduler.md のドラフトにあった 5 条（同仕様 FR-026〜F
 
 ### 2026-08-14 Corrective Addendum: Issue #3572 — PM worktree freshness ＞ Stable acceptance scenarios（原典）
 
-- **AS-PM-WORKTREE-FOLLOW-001**: Given an existing PM worktree at commit A and `origin/develop` advanced to B, when the PM is restarted or reaches the next safe resident-loop boundary, then the same canonical worktree path has detached HEAD B before the next PM turn and no branch ref is moved.
+- **AS-PM-WORKTREE-FOLLOW-001**: Given an existing PM worktree at commit A and `origin/develop` advanced to B, when the PM is restarted or reaches the next safe resident-loop boundary, then the same canonical worktree path has detached HEAD B before the next PM turn and no branch ref is moved.（一部置き換え、2026-12-27 に明記：枝から離れた HEAD（detached HEAD）にする部分は廃止。PM の作業場所は PM 専用の枝を持ち、失うコミットが無い時だけ、その枝を `origin/develop` まで進める。次の番の前に最新へ追いつくことは有効。specs/pm/resident-pm-project-config-isolation.md の対象外の節が挙げる #4448）
 - **AS-PM-WORKTREE-SCRATCH-001**: Given legacy PM scratch under `tasks/` or root `pm-notes.md`, when the integration ref advances and refresh runs, then note contents are preserved under project-state, the legacy files no longer dirty the PM worktree, and refresh/cleanup proceeds. Unknown user work or migration collision is preserved and blocks mutation with a visible reason.
 - **AS-PM-WORKTREE-STALE-001**: Given fetch, inspection, re-point, or managed-asset refresh fails, when the PM remains available, then `pm.status` and the next PM context expose typed stale/unknown state, the optional behind count and its observation basis, and the PM includes the degradation in its first report instead of silently claiming current behavior.
 - **AS-PM-WORKTREE-TURN-001**: Given the remote ref advances during an active PM turn, then HEAD/index/worktree remain unchanged through that turn; refresh occurs only after Stop or before a quiet wake/fresh process boundary.
@@ -707,7 +707,7 @@ specs/core/scheduler.md のドラフトにあった 5 条（同仕様 FR-026〜F
 ### 2026-08-15 Corrective Addendum: Issue #3578 — PM safe stop and stalled recovery ＞ Stable acceptance scenarios（原典）
 
 - **AS-PM-CONTROL-AUTH-001**: Given identical exact target input, the registered PM succeeds, while an ordinary agent, stale/replaced PM, missing Session, and foreign-project caller are refused with byte-identical Issue Monitor prefs. Concurrent PM replacement cannot pass between authorization and the Issue prefs commit.
-- **AS-PM-CONTROL-TARGET-001**: Given a registered PM but a missing/stale claim, delivery, or window/generation component, the operation returns the matching typed mismatch and changes no launch, queue, receipt, or authority state.
+- **AS-PM-CONTROL-TARGET-001**: Given a registered PM but a missing/stale claim, delivery, or window/generation component, the operation returns the matching typed mismatch and changes no launch, queue, receipt, or authority state.（一部置き換え、2026-12-27 に明記：窓の名前の違いや抜けで拒む部分は廃止。PM の停止と引き継ぎは窓を照合せず、gwt が持っている窓を返す。占有や配達の違いを拒み、何も変えないことは有効。specs/core/execution-gate-removal.md FR-005）
 - **AS-PM-CONTROL-STATUS-001**: Given a launched or materializing Issue, daemon and offline status return the same complete control target (generation, claim/owner, delivery, teardown window, and profile fingerprint), plus the authoritative pane state, a typed runtime-consistency result, and a structured wait reason. Explicit provider-limit and approval signals remain distinct; an unresponsive reason is reported only when the canonical stuck predicate is satisfied, never from elapsed time alone. Legacy generation 0 exposes only proven fields and per-action readiness; source-profile absence refuses recover rather than being synthesized. A resident daemon status older than the disk control-state revision is merged/rebased before the CLI returns it.
 - **AS-PM-CONTROL-REPLAY-001**: Given a committed control receipt, replaying its operation ID and fingerprint returns the same receipt without a second authority advance, queue insertion, or notice; conflicting reuse is refused.
 - **AS-PM-STOP-HELD-001**: Given an exact active launch, stop frees its slot, durably records the reason, moves it to held/NeedsHuman, does not queue it, and treats the later old-window close as inert. Its old claim is released through the durable effect journal, and cleanup failure remains visible without reviving or queueing the held Issue.
@@ -725,7 +725,7 @@ specs/core/scheduler.md のドラフトにあった 5 条（同仕様 FR-026〜F
 
 ### 2026-08-15 Addendum: Settings > Project Manager configuration（Issue #3508） ＞ Stable acceptance scenarios（原典）
 
-- **AS-PM-SETTINGS-SURFACE-001**: Given an active project, when Settings opens the `Project Manager` tab, then auto-start, agent, model, and loop interval controls render in English from that project's latest `PmStatus`; a missing interval renders as 60 seconds.
+- **AS-PM-SETTINGS-SURFACE-001**: Given an active project, when Settings opens the `Project Manager` tab, then auto-start, agent, model, and loop interval controls render in English from that project's latest `PmStatus`; a missing interval renders as 60 seconds.（一部置き換え、2026-12-27 に明記：エージェントとモデルを選ぶ部分は廃止。PM のモデルは gwt が決め、設定の「PM」のタブには、使うアカウントへの入口、自動で始めるか、見に行く間隔を置く。設定のタブで、今の状態に合わせて英語で出すことは有効。specs/core/settings-and-profiles.md FR-037、specs/monitor/launch-resolver.md FR-025）
 - **AS-PM-LOOP-INTERVAL-001**: Given interval 60 and a running PM, when the user enters 9, then no frontend mutation event is emitted, `pm-settings.json` remains byte-identical, and an English minimum-10 error appears. When the user enters a valid integer, then the backend atomically persists it, returns it in `PmStatus`, keeps the running PM registration unchanged, and the next Stop-gate / quiet-wake eligibility evaluation reads the new value without restart.
 - **AS-PM-SETTINGS-SINGLE-SOURCE-001**: Given either the rail gear or command-palette PM settings command, when it is activated, then Settings opens directly on the `Project Manager` tab and no standalone PM settings overlay or duplicate PM state/event/persistence path exists.
 - **AS-PM-SETTINGS-PROJECT-SCOPE-001**: Given multiple open projects or Settings windows, when the active project changes or a PM setting is updated, then every mounted shared editor refreshes from the newly active project's `PmStatus` and no value leaks across project scope.
@@ -775,8 +775,8 @@ specs/core/scheduler.md のドラフトにあった 5 条（同仕様 FR-026〜F
 
 ### 2026-09-01 Phase 30 — resident PM reporting and cycle-driving contract（Issue #3791） ＞ 受け入れシナリオ（原典）
 
-- **AS-PM-REPORT-IDENTITY-001**: ユーザー向け報告は対象を window title で示し、pane/window ID 単独で識別しない。既定の報告は3〜6行で、長い診断は Issue / Board 等の durable artifact へ分離する。
-- **AS-PM-WAIT-REPEAT-001**: user input、`waiting`、裁定中継を含む未解消待ちは、同じ episode でも解消まで毎周回、window title と要求 action 付きで再掲する。これは旧 one-report-per-episode 抑制より優先する。
+- **AS-PM-REPORT-IDENTITY-001**: ユーザー向け報告は対象を window title で示し、pane/window ID 単独で識別しない。既定の報告は3〜6行で、長い診断は Issue / Board 等の durable artifact へ分離する。（一部置き換え、2026-12-27 に明記：窓の題名で呼ぶ部分は廃止。作業は Issue の題と番号で呼ぶ。窓の ID だけで呼ばないこと、報告を短くすることは有効。specs/pm/common-pm-per-terminal.md FR-035）
+- **AS-PM-WAIT-REPEAT-001**: user input、`waiting`、裁定中継を含む未解消待ちは、同じ episode でも解消まで毎周回、window title と要求 action 付きで再掲する。これは旧 one-report-per-episode 抑制より優先する。（一部置き換え、2026-12-27 に明記：変わらない待ちを毎周回くり返す部分は廃止。初めて見つけた時と、中身が大きく変わった時に報告し、同じままなら報告しない。待ちを見続け、記録に残すことは有効。AC-047・AC-048）
 - **AS-PM-DECISION-PACKET-001**: 判断待ちの再掲は質問内容、PM 推奨と理由、ユーザーがそのまま返せる回答例を同時に含み、「対象 window に一言を」だけで監視責務を転嫁しない。
 - **AS-PM-CYCLE-DRIVE-001**: 毎周回 stalled-item inventory を作成し、最低1件を launch / requeue / priority correction / escalation resolution / concrete user handoff 等で前進させる。inventory が空と確認できた場合だけ無報告で終了できる。
 - **AS-PM-REGISTRATION-READY-001**: Issue 登録・更新前の bounded intake は既存実装と duplicate owner を一次調査し、検証可能 AC と decision branches を作成する。可逆な branch は PM 推奨を適用し、不可逆または core specification choice だけをユーザーへまとめて提示する。
@@ -1085,7 +1085,7 @@ specs/core/scheduler.md のドラフトにあった 5 条（同仕様 FR-026〜F
 
 ### Issue #6235 — Reports / Execution Log scroll continuity (2026-10-26)（原典）
 
-- **AC-6235-1**: Reports initially opens at the tail and preserves reading position on redraw (Issue #6235 AC-1).
+- **AC-6235-1**: Reports initially opens at the tail and preserves reading position on redraw (Issue #6235 AC-1).（廃止、2026-12-27 に明記：Reports の画面は無い。PM の報告は、ホームの会話とプロジェクトのログで読む。specs/pm/pm-report-window.md FR-002、specs/gui/logs-window.md FR-025）
 - **AC-6235-2**: Execution Log initially opens at the tail and preserves reading position across replacement snapshots (Issue #6235 AC-2).
 - **AC-6235-3**: Both views follow appended content at the tail and hold position while reading history (Issue #6235 AC-3).
 - **AC-6235-4**: Frontend behavior tests and headed Chromium dark/light cover tab switches and PM hide/reveal with zero console/page errors (Issue #6235 AC-4).
@@ -1219,7 +1219,7 @@ specs/core/scheduler.md のドラフトにあった 5 条（同仕様 FR-026〜F
 - **AC-097**: The #3578 checkout passes the focused Phase 24 matrices, full Cargo tests, repository coverage of at least 90 percent, fmt, strict clippy, build, commitlint, and canonical `verify.plan` / `verify.run`.（元は ID なし、転記時に付番。原典「Success criteria」の成功基準）
 - **AC-098**: The final evidence names the exact pushed SHA and does not reuse verification recorded for `09303269`.（元は ID なし、転記時に付番。原典「Success criteria」の成功基準）
 - **AC-099**: No browser-visible surface is changed; User Verification Result may be `n/a` only after the final changed-surface classification proves that boundary.（元は ID なし、転記時に付番。原典「Success criteria」の成功基準）
-- **AC-100**: PM の foreground gwtd 占有上限が10秒として全 canonical surface に現れ、長時間操作の detached ownership が明示される。（元は ID なし、転記時に付番。原典「成功基準」の成功基準）
+- **AC-100**: PM の foreground gwtd 占有上限が10秒として全 canonical surface に現れ、長時間操作の detached ownership が明示される。（元は ID なし、転記時に付番。原典「成功基準」の成功基準）（一部置き換え、2026-12-27 に明記：上限は 10 秒でなく 5 秒である。すべての案内に上限を示すことと、長い操作を裏で持つことは有効。FR-155、AC-108）
 - **AC-101**: notification 回収、pending dedupe、read retry 上限、mutation readback が contract tests で固定される。（元は ID なし、転記時に付番。原典「成功基準」の成功基準）
 - **AC-102**: shared clause が delta wake、periodic wake、Stop continuation に verbatim で入り、generated Claude / Codex mirror parity が PASS する。（元は ID なし、転記時に付番。原典「成功基準」の成功基準）
 - **AC-103**: focused / full Rust tests、fmt、strict clippy、90%以上の coverage、tool-recorded verification が PASS する。（元は ID なし、転記時に付番。原典「成功基準」の成功基準）
@@ -1337,3 +1337,4 @@ RPT-F finite interface（2026-11-02、原典要約）: Goal は、既存 project
 - v14 r1（2026-12-24、#8152）：意味変更。PM になれるツールに Hermes Agent、OpenClaw、OpenCode を加えた（FR-PM-1224-1〜FR-PM-1224-4、AC-PM-1224-1・AC-PM-1224-2）。根拠：オーナーの発言（2026-12-24）「HermesもClaudeなどと同じ使い方にする」「PMにもなれる」。対象外の行は、後継を示して残した。v12 は全体の PM の変更（PR #9068）が使う。
 - v15 r1（2026-12-25、#8121）：意味変更。AS-PM-RESTART-FAST-EXIT を追加した。会話を記録する前に終わる PM の自動の起動し直しも、連続クラッシュと同じ間隔を空ける。
 - v16 r1（2026-12-25、#3431）：意味変更。FR-161 に、取り消した子が親の完了を止めないことを足した。
+- v27 r2（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 12 件に、置き換えの印を付けた（AC-007、AC-008、AC-054、AC-061、AC-064、AS-PM-WORKTREE-FOLLOW-001、AS-PM-CONTROL-TARGET-001、AS-PM-SETTINGS-SURFACE-001、AS-PM-REPORT-IDENTITY-001、AS-PM-WAIT-REPEAT-001、AC-6235-1、AC-100）。元の文面は変えていない。

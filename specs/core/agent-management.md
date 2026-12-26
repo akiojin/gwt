@@ -3,7 +3,7 @@ id: agent-management
 title: エージェント管理 — 検出・起動プロファイル・起動の再現・Resume／Continue の継続性
 area: core
 version: 2
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
@@ -3337,24 +3337,24 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 
 #### Success Criteria (additional)
 
-- **SC-015**: After a fresh `cargo run -p gwt` launch, a Claude Code / Codex agent window transitions `Running` -> `Waiting` -> `Running` across one full turn, a clean `/exit` removes the window through auto-close, and an induced crash leaves the window visible with `Error`. A shell window transitions `Running` -> `Stopped` on `exit` and never emits `Waiting`. Both transitions are observable through the broadcast WindowState without the consumer polling the legacy JSON file directly.
+- **SC-015**: After a fresh `cargo run -p gwt` launch, a Claude Code / Codex agent window transitions `Running` -> `Waiting` -> `Running` across one full turn, a clean `/exit` removes the window through auto-close, and an induced crash leaves the window visible with `Error`. A shell window transitions `Running` -> `Stopped` on `exit` and never emits `Waiting`. Both transitions are observable through the broadcast WindowState without the consumer polling the legacy JSON file directly.（一部置き換え、2026-12-27 に明記：番が終わって次の入力を待つ間の表示は `Waiting` ではなく `Idle` とし、`Waiting` は許可の確認など外からの答えを待つ時に使う。specs/core/agent-interruption-lifecycle.md AC-004・FR-020）
 
 - **SC-016**: GUI launch entrypoints expose built-in plus config-backed custom agents end-to-end. `command`, `path`, and `bunx` custom agents all appear after the built-ins, unavailable custom agents stay visible but cannot launch, and Quick Start / relaunch preserve the stored custom agent id while reconstructing launch semantics from the latest config.
 
-- **SC-017**: On a Host environment where `bunx @anthropic-ai/claude-code@latest --version` fails but `npx --yes @anthropic-ai/claude-code@latest --version` succeeds, launching the `Claude Code (OpenAI-compat backend)` preset still starts the agent successfully and the persisted session records `launch_command = "npx"` plus `launch_args = ["--yes", "@anthropic-ai/claude-code@latest", ...]`.
+- **SC-017**: On a Host environment where `bunx @anthropic-ai/claude-code@latest --version` fails but `npx --yes @anthropic-ai/claude-code@latest --version` succeeds, launching the `Claude Code (OpenAI-compat backend)` preset still starts the agent successfully and the persisted session records `launch_command = "npx"` plus `launch_args = ["--yes", "@anthropic-ai/claude-code@latest", ...]`.（廃止、2026-12-27 に明記：組み込みのエージェントは `bunx`／`npx` を使わず、導入済みの実行ファイルで直接起動するので、別の起動方法へ切り替える動きは無い。FR-1921-L1・FR-1921-L2）
 
 #### Success Criteria (additional)
 
 - **SC-018**: Focused launch-builder tests prove Codex normal/resume/continue
   argv includes `--enable goals`, non-Codex argv omits it, and the preset
-  canonical-args regression remains unchanged.
+  canonical-args regression remains unchanged.（一部置き換え、2026-12-27 に明記：Codex の起動には、どのモードでも goals の指定を付けない（Codex がこの指定を廃止し、付けると起動できないため）が、ほかのエージェントに付けないことと既定の引数を変えないことは有効。#4127）
 
 #### US-15 Follow-up: Aggregate agent surfaces show WindowState runtime labels (P1)
 
 - **SC-019**: A Claude Code or Codex agent that reaches prompt-input wait is
   shown as `Waiting` in the window chrome, `gwtd pane list`, Active Work, and
   Launch Wizard live-session rows without adding `Waiting` to
-  `WorkspaceStatusCategory`.
+  `WorkspaceStatusCategory`.（一部置き換え、2026-12-27 に明記：入力待ちになった Claude Code と Codex の表示は `Idle` とし、`Waiting` は許可の確認など外からの答えを待つ時に使うが、どの一覧でも同じ状態を出すことは有効。specs/core/agent-interruption-lifecycle.md AC-004・FR-020）
 
 ### 2026-05-18 Amendment: External Agent vs Backend Override 概念分離
 
@@ -3375,7 +3375,7 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
   (idempotent). The legacy row no longer appears in `Custom Agents`. A
   persisted session that originally referenced
   `AgentId::Custom("claude-code-openai")` relaunches into Claude Code with
-  the migrated backend profile.
+  the migrated backend profile.（廃止、2026-12-27 に明記：古い backend の設定の行は自動で移さず、設定ファイルを変えないまま、もう一度登録するよう案内して起動を断る。#4825（本仕様の「2026-10-02 Amendment」））
 
 - **SC-023**: External Agent validation at save time rejects entries whose
   `command` equals a built-in agent's package name (e.g.,
@@ -3388,7 +3388,7 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 
 - **SC-024**: Focused tests prove Gemini descriptor package name,
   package-runner argv, External Agent impersonation validation, and Launch
-  Wizard model list ordering all match US-18.
+  Wizard model list ordering all match US-18.（廃止、2026-12-27 に明記：Gemini CLI は組み込みのエージェントから外したので、パッケージ名、起動の引数、モデルの一覧を持たない。#4660）
 
 ### 2026-06-19 Amendment: Antigravity CLI Built-in and Gemini Legacy
 
@@ -3398,14 +3398,14 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 
 - **SC-026**: Launch Wizard and Web tests prove built-in agent order/labels and absence of Antigravity model/version picker.
 
-- **SC-027**: README.md and README.ja.md mention Antigravity installation and Gemini legacy availability.
+- **SC-027**: README.md and README.ja.md mention Antigravity installation and Gemini legacy availability.（一部置き換え、2026-12-27 に明記：README には、Gemini CLI を使えることではなく、組み込みから外したことを書くが、Antigravity CLI の入れ方を書くことは有効。#4660）
 
 ### 2026-07-10 Amendment: Codex 5.6 Model and Reasoning Slider Snapshot
 
 #### US-20: Select current Codex models with model-specific reasoning (P1)
 
 - **SC-028**: Focused Launch Wizard tests prove the seven-model snapshot,
-  descriptions, defaults, and 4/5/6-stop capability sets.
+  descriptions, defaults, and 4/5/6-stop capability sets.（一部置き換え、2026-12-27 に明記：Codex のモデルの一覧、並び、説明、既定は、固定の 7 つではなく端末の `models_cache.json` に従い、読めない時だけ同梱の一覧を使うが、モデルごとに選べる推論の段を持つことは有効。#6933）
 
 - **SC-029**: State and restore tests prove preserve/clamp behavior and prevent
   invalid saved model-effort pairs from reaching launch.
@@ -3421,7 +3421,7 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
   ladders taken from the CLI's own `supported_reasoning_levels` /
   `default_reasoning_level`, and the retired-model fallback with its visible
   notice; a frontend contract test proves the notice renders beside the Model
-  field through the shared non-blocking style rather than the error banner.
+  field through the shared non-blocking style rather than the error banner.（一部置き換え、2026-12-27 に明記：Codex のモデルの一覧と既定は、固定の 7 つではなく端末の `models_cache.json` に従い、使えなくなった保存済みのモデルは別のモデルへ置き換えずに残して知らせるが、推論の段を Codex の一覧から取ることと、使えないモデルを目に見える形で知らせることは有効。#6933）
 
 ### 2026-07-15 更新: #3290 Safe Agent Process Resolution
 
@@ -3437,35 +3437,35 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 
 #### Success Criteria
 
-- **SC-034**: Fault-injection tests cover every durability boundary from Recovery Record creation through handoff, Board acknowledgement, snapshotting, and content purge, and observe only a complete old or complete new generation.
+- **SC-034**: Fault-injection tests cover every durability boundary from Recovery Record creation through handoff, Board acknowledgement, snapshotting, and content purge, and observe only a complete old or complete new generation.（一部置き換え、2026-12-27 に明記：会話全体の復旧の記録を作り、引き継ぎ、写し、消す仕組みは持たないが、途中で落ちても古い記録か新しい記録のどちらかが完全に残ることは、Board へ届けるまでの記録について有効。本仕様の「2026-08-09 Amendment」の Scope Boundary、SC-071・SC-072）
 
-- **SC-035**: Current legacy Intake candidates on the reporter's machine are all discoverable; authoritative candidates auto-resume and ambiguous candidates remain individually selectable.
+- **SC-035**: Current legacy Intake candidates on the reporter's machine are all discoverable; authoritative candidates auto-resume and ambiguous candidates remain individually selectable.（廃止、2026-12-27 に明記：Intake という作業の種類を廃止し、古い Intake の候補を探して再開する処理も持たない。#3245、本仕様の「2026-08-09 Amendment」の Scope Boundary）
 
-- **SC-036**: Host and container Codex contract tests prove root/subagent isolation, checkpoint-before-forward ordering, exact version pinning, token secrecy, and fail-closed cleanup.
+- **SC-036**: Host and container Codex contract tests prove root/subagent isolation, checkpoint-before-forward ordering, exact version pinning, token secrecy, and fail-closed cleanup.（廃止、2026-12-27 に明記：Codex とのやり取りの間に gwt の中継を置いて会話を記録する仕組みは、ホストでもコンテナでも持たない。本仕様の「2026-08-09 Amendment」の Scope Boundary）
 
 - **SC-037**: Existing normal Execution exact restore and #2942 non-agent restore tests remain green.
 
-- **SC-038**: Recovery Center and Board tests prove multiple candidates, attention-only opening, deterministic milestone idempotency, and immediate content purge with 30-day tombstones.
+- **SC-038**: Recovery Center and Board tests prove multiple candidates, attention-only opening, deterministic milestone idempotency, and immediate content purge with 30-day tombstones.（一部置き換え、2026-12-27 に明記：Recovery Center の画面、復旧の記録の消去、30 日残す控えは作らないが、同じ節目を Board に二重に載せないことは有効。#7007 項目151、SC-071）
 
-- **SC-039**: Fault and cold-start tests prove provider readiness is atomic, historical Ready records require matching supervisor-stop proof plus dedicated claims, and every claim/Ready failure stops the spawned provider before another recovery attempt.
+- **SC-039**: Fault and cold-start tests prove provider readiness is atomic, historical Ready records require matching supervisor-stop proof plus dedicated claims, and every claim/Ready failure stops the spawned provider before another recovery attempt.（廃止、2026-12-27 に明記：復旧の記録が持つ「準備できた」の状態と、再開の権利の取り合いは持たず、中断した会話の再開は保存した Session で判断する。本仕様の「2026-08-09 Amendment」の Scope Boundary、specs/core/agent-interruption-lifecycle.md FR-005・FR-010）
 
-- **SC-040**: Successor and purge fault tests cover every prepare/link/Ready/tombstone/content-removal boundary and prove retry converges on one semantic successor without a blank or duplicate provider launch.
+- **SC-040**: Successor and purge fault tests cover every prepare/link/Ready/tombstone/content-removal boundary and prove retry converges on one semantic successor without a blank or duplicate provider launch.（廃止、2026-12-27 に明記：会話の復旧の記録と後継の結び付け、控え、中身の消去は持たない。本仕様の「2026-08-09 Amendment」の Scope Boundary）
 
-- **SC-041**: Hostile-filesystem and legacy-import tests prove global scan budgets, bounded no-follow reads, attachment caps, and zero transcript-content ingestion while preserving actionable attention diagnostics.
+- **SC-041**: Hostile-filesystem and legacy-import tests prove global scan budgets, bounded no-follow reads, attachment caps, and zero transcript-content ingestion while preserving actionable attention diagnostics.（廃止、2026-12-27 に明記：会話の復旧の記録のために、古い記録や添付をまとめて探して取り込む処理は持たない。本仕様の「2026-08-09 Amendment」の Scope Boundary）
 
-- **SC-042**: Cold-start tests cover `SpawnRequested`, `ProcessSpawned`, `ProviderBound`, classified Attention, and unclassified Attention, proving only matching same-Session supervisor-stop evidence can cross the relaunch barrier and stale reason/generation writes fail closed.
+- **SC-042**: Cold-start tests cover `SpawnRequested`, `ProcessSpawned`, `ProviderBound`, classified Attention, and unclassified Attention, proving only matching same-Session supervisor-stop evidence can cross the relaunch barrier and stale reason/generation writes fail closed.（廃止、2026-12-27 に明記：復旧の記録の段階（`SpawnRequested`、`ProcessSpawned`、`ProviderBound`、要対応）は持たず、中断した会話の再開は保存した Session で判断する。本仕様の「2026-08-09 Amendment」の Scope Boundary、specs/core/agent-interruption-lifecycle.md FR-005・FR-010）
 
-- **SC-043**: Legacy migration tests prove a stale persisted repository hash is repaired only from a measured canonical path in the current project and that cross-project collisions remain rejected.
+- **SC-043**: Legacy migration tests prove a stale persisted repository hash is repaired only from a measured canonical path in the current project and that cross-project collisions remain rejected.（廃止、2026-12-27 に明記：復旧の記録へ取り込むために、保存済みのリポジトリの識別を直す処理は持たない。本仕様の「2026-08-09 Amendment」の Scope Boundary）
 
-- **SC-044**: Claude hook tests prove canonical-store loading, exact provider Session and recovery-environment matching, the deterministic legacy exception, one-shot TTL/replay rejection, and secret-free Debug/audit rendering.
+- **SC-044**: Claude hook tests prove canonical-store loading, exact provider Session and recovery-environment matching, the deterministic legacy exception, one-shot TTL/replay rejection, and secret-free Debug/audit rendering.（廃止、2026-12-27 に明記：Claude の会話の要約を復旧の記録へ書くための、1 回だけの許可は発行しない。本仕様の「2026-08-09 Amendment」の Scope Boundary）
 
 ### 2026-07-17 Completion hardening: lane parity and bounded authorities
 
-- **SC-045**: Cold-start and same-process tests cover Intake and Execution across ProcessSpawned, ProviderBound, Ready, natural stop, explicit Stop, restart, and manual recovery, proving no stale history is auto-launched and no explicit Stop reopens a window.
+- **SC-045**: Cold-start and same-process tests cover Intake and Execution across ProcessSpawned, ProviderBound, Ready, natural stop, explicit Stop, restart, and manual recovery, proving no stale history is auto-launched and no explicit Stop reopens a window.（一部置き換え、2026-12-27 に明記：Intake と Execution の区別と、復旧の記録が持つ起動の段階は無いが、古い記録から自動で始めないことと、人が止めた窓を開き直さないことは、すべての作業で有効。#3245、本仕様の「2026-08-09 Amendment」の Scope Boundary）
 
-- **SC-046**: Parser adversarial tests prove a single structured operation is authoritative, duplicate/misleading operation text is rejected, and compatibility matching cannot be triggered from arbitrary payload text.
+- **SC-046**: Parser adversarial tests prove a single structured operation is authoritative, duplicate/misleading operation text is rejected, and compatibility matching cannot be triggered from arbitrary payload text.（廃止、2026-12-27 に明記：復旧の記録に要約を書く操作が無いので、その操作の名前を読み取って許可する処理も持たない。本仕様の「2026-08-09 Amendment」の Scope Boundary）
 
-- **SC-047**: Ingress tests prove oversized declared and streamed attachments are rejected before publication with no temporary artifact, while bounded valid attachments remain recoverable.
+- **SC-047**: Ingress tests prove oversized declared and streamed attachments are rejected before publication with no temporary artifact, while bounded valid attachments remain recoverable.（廃止、2026-12-27 に明記：会話の復旧のために添付を写す処理は持たず、画面からの添付は大きさの上限で断らずに、進み具合と失敗を出す。本仕様の「2026-08-09 Amendment」の Scope Boundary、specs/core/frontend-protocol.md FR-068・FR-069）
 
 - **SC-048**: Docker/Podman contract tests prove managed-file ownership, user-override preservation, actual compose-file order, runtime host aliases, project+Session capability isolation, and secret-free debug/argv rendering.
 
@@ -3477,7 +3477,7 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 
 - **SC-050**: Quick Start tests prove imported launches are visible without auto-launch and pass the exact legacy provider session id only after explicit user selection.
 
-- **SC-051**: Cold-start tests apply the same explicit-close, known-interruption, and unknown-legacy matrix to Intake and Execution, including reconcile-before-prune and Intake worktree protection.
+- **SC-051**: Cold-start tests apply the same explicit-close, known-interruption, and unknown-legacy matrix to Intake and Execution, including reconcile-before-prune and Intake worktree protection.（一部置き換え、2026-12-27 に明記：Intake と Execution の区別は廃止し、すべての作業に同じ決まりを当てるが、閉じた時、中断した時、分からない時の扱いと、続きに使う作業場所を消さないことは有効。#3245）
 
 - **SC-052**: The accepted implementation is present on current develop-derived code; completion evidence from an unmerged historical branch does not satisfy this amendment.
 
@@ -3495,17 +3495,17 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 
 - **SC-055**: RED fixtures reproduce Codex spaced/hash prompt splitting, Claude
   placeholder/native-bin failure, runner-only probe false success, version
-  drift, timeout continuation, and unreachable repair before implementation.
+  drift, timeout continuation, and unreachable repair before implementation.（一部置き換え、2026-12-27 に明記：組み込みのエージェントは `npx` を使わず導入済みの実行ファイルで起動するので、パッケージの確認、版のずれ、時間切れ、修復の部分は対象が無いが、空白や `#` を含む依頼を 1 つの引数のまま渡すことは有効。FR-1921-L1・FR-1921-L2）
 
 - **SC-056**: The deterministic real-npx matrix passes 128 spawning cases (32
   semantic route states × two providers × two selectors) and 12 no-spawn cases
   (six route states × two providers), with registry, PTY, hook, provenance, and
-  lifecycle receipts proving the intended path.
+  lifecycle receipts proving the intended path.（廃止、2026-12-27 に明記：組み込みのエージェントは `npx` を使わず導入済みの実行ファイルで起動するので、`npx` の経路の組み合わせは確かめない。FR-1921-L1・FR-1921-L2）
 
 - **SC-057**: A layered failure matrix covers metadata, npx resolution, package
   probe, timeout cleanup, verified repair success/failure, route transaction
   rollback, dormant-source exclusion, and compatibility boundaries without an
-  unnecessary full route-by-failure Cartesian product.
+  unnecessary full route-by-failure Cartesian product.（廃止、2026-12-27 に明記：組み込みのエージェントは `npx` を使わず導入済みの実行ファイルで起動するので、パッケージの取得、確認、修復の失敗は起きない。FR-1921-L1・FR-1921-L2）
 
 - **SC-058**: Four authenticated official-provider local smokes pass fresh
   minimal no-tools prompt plus same-Session resume and record exact package
@@ -3586,7 +3586,7 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 
 - **SC-SPF-02**: Existing positive baselines for Branch latest, Board origin,
   linked Continue, and startup restore remain green, and false-valued human
-  launches remain unchanged.
+  launches remain unchanged.（一部置き換え、2026-12-27 に明記：許可の確認を飛ばす設定は、人が始める起動ではいつも有効とし、保存された無効の値も有効と読み替えるが、起動の経路ごとに保存した内容で始められることは有効。FR-1921-L3・FR-1921-L8）
 
 - **SC-SPF-03**: A fresh isolated browser-check shows Resume/Continue manual
   setup with the editable toggle, the summary matches its value, and the user
@@ -3602,7 +3602,7 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 
 - **SC-073**: Local exact deliveryとSlack/Teams/unconfigured zero-mutation fail-closed testsがPASSする。
 
-- **SC-074**: Recovery Centerのpublic-safe projection、worktree-form/state filters、acknowledged Board deep-link、shared modal/ARIA/token contractのfrontend・Playwright testsとuser verificationがPASSする。
+- **SC-074**: Recovery Centerのpublic-safe projection、worktree-form/state filters、acknowledged Board deep-link、shared modal/ARIA/token contractのfrontend・Playwright testsとuser verificationがPASSする。（廃止、2026-12-27 に明記：Recovery Center の画面は作らず、起動や投稿の復旧は自動で行い、人の判断が要る物だけを判断キューに出す。#7007 項目151、specs/gui/gui-full-refresh.md「対象外」）
 
 - **SC-075**: current merged commitでSPEC #1921 / #3384 / #1974のcanonical readback、full affected verification、coverage 90%以上、commit/push/PR/CI/review evidenceが揃う。
 
@@ -3636,7 +3636,7 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 
 - **SC-084**: RED/GREEN tests prove Grok model/effort argv presence and omission across Normal/Continue/Resume, free-text model persistence, common effort selection, and existing-agent regression.
 
-- **SC-085**: PM backend/frontend tests prove Grok picker visibility, profile persistence/readback, accurate pending restart state, explicit restart application, and Claude-compatible `$gwt-pm` materialization without a native `.grok` duplicate.
+- **SC-085**: PM backend/frontend tests prove Grok picker visibility, profile persistence/readback, accurate pending restart state, explicit restart application, and Claude-compatible `$gwt-pm` materialization without a native `.grok` duplicate.（一部置き換え、2026-12-27 に明記：PM のツールとモデルは gwt がアカウントの並びから決めるので、選ぶ欄は出さないが、起動し直すまで変更が反映されないことの表示、人が選んだ時に起動し直すこと、Claude と共通の `$gwt-pm` を使うことは有効。specs/monitor/launch-resolver.md FR-025、specs/core/settings-and-profiles.md FR-037）
 
 - **SC-086**: Full Rust/frontend verification, build/fmt/clippy, repository coverage at least 90%, isolated headed Chromium dark/light checks, app console/page error checks, and explicit user verification pass before PR mutation.
 
@@ -3644,7 +3644,7 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 
 #### Success criteria
 
-- **SC-087**: Focused RED/GREEN launch-builder tests cover Normal / Continue / Resume, exact-once single-token config, strict-pair absence, and non-Codex isolation.
+- **SC-087**: Focused RED/GREEN launch-builder tests cover Normal / Continue / Resume, exact-once single-token config, strict-pair absence, and non-Codex isolation.（廃止、2026-12-27 に明記：Codex の起動には、始める時も続ける時も goals の指定を付けない（Codex がこの指定を廃止し、付けると起動できないため）。#4127）
 
 - **SC-088**: Real CLI probes show Codex 0.116.0 and 0.149.1 both accept the tolerant config, while 0.116.0 reproduces the original strict-flag error.
 
@@ -3826,3 +3826,4 @@ Issue #7183 configured-base acceptance reconciliation (2026-11-14, Momoka Watana
 - v1 r1（2026-12-07、#8149）：Issue #1921 から転記。原典はコメント格納型（`artifact:spec` 6 分割、2026-11-17）で、index マップが指す版を現行形とした。原典の節を保ったまま、項目を ID の種類で固定見出しへ機械的に振り分けた。現行との食い違い 6 件を差異注記として記録し、内容は原文どおりとした。
 - v1 r2（2026-12-10、#8149）：位置づけを明記した（オーナー裁定：本ファイルは移行元の記録、正本は新仕様）。条文は変えていない。
 - v2 r1（2026-12-26、#8149）：意味変更。FR-7496-2 に、起動ファイルへの PATH の追記の置き換えを明記した。文面は変えていない。
+- v2 r2（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 30 件に、廃止または置き換えの印を付けた（SC-015、SC-017、SC-018、SC-019、SC-022、SC-024、SC-027、SC-028、SC-100、SC-034、SC-035、SC-036、SC-038、SC-039、SC-040、SC-041、SC-042、SC-043、SC-044、SC-045、SC-046、SC-047、SC-051、SC-055、SC-056、SC-057、SC-SPF-02、SC-074、SC-085、SC-087）。

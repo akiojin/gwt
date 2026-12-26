@@ -3,7 +3,7 @@ id: skill-system-and-hooks
 title: スキルシステムとフック — 埋め込みスキル配布・managed hooks・guidance 生成
 area: skills
 version: 17
-revision: 1
+revision: 2
 status: current
 depends_on:
   - issue-completion-settlement
@@ -335,12 +335,12 @@ Issue #3810 Addendum（Windows Codex hooks と gwt repository の追跡方針。
 - **AC-008**: 既存 `.codex/hooks.json` の再生成がユーザー hook を保持する。（原典 SC-007）
 - **AC-009**: `.codex/hooks.json` を `.gitignore` や `info/exclude` に自動追加しない。（原典 SC-008）
 - **AC-010**: 管理 hook に Node ベースの転送コマンドが含まれない。（原典 SC-009）
-- **AC-011**: Codex 起動に `--enable codex_hooks` が含まれる。（原典 SC-010）
+- **AC-011**: Codex 起動に `--enable codex_hooks` が含まれる。（原典 SC-010）（廃止、2026-12-27 に明記：Codex の起動に `codex_hooks` の指定は付けず、フックは Codex の既定の動きで実行する。specs/core/runtime-daemon.md FR-035）
 - **AC-012**: レガシー hook がNode 非依存形式へ正規化される。（原典 SC-011）
 - **AC-013**: `gwt-discussion` が DDD ドメインモデル付きの SPEC を作成または更新する。（原典 SC-012）
-- **AC-014**: `gwt-build-spec` がスタンドアロンモードで TDD を実行する。（原典 SC-013）
+- **AC-014**: `gwt-build-spec` がスタンドアロンモードで TDD を実行する。（原典 SC-013）（一部置き換え、2026-12-27 に明記：入口は `gwt-build-spec` ではなく `gwt-execute` の standalone とするが、仕様が無くてもテストを先に書いて進めることは有効。specs/core/work-item-model-unification.md FR-001・FR-011）
 - **AC-015**: 公開 task entry point がスタンドアロンで呼び出し可能である。（原典 SC-014）
-- **AC-016**: 公開 bundle に `gwt-register-issue` / `gwt-fix-issue` の command + skill が揃う。（原典 SC-014a）
+- **AC-016**: 公開 bundle に `gwt-register-issue` / `gwt-fix-issue` の command + skill が揃う。（原典 SC-014a）（一部置き換え、2026-12-27 に明記：`gwt-fix-issue` は `gwt-execute` にまとめて無くしたが、`gwt-register-issue` の command と skill を揃えることは有効。specs/core/work-item-model-unification.md FR-001・FR-011）
 - **AC-017**: `gwt-register-issue` は duplicate search 完了前に作成へ進まない。（原典 SC-014b）
 - **AC-018**: registration decision に `Spec Status` が含まれる。（原典 SC-014c）
 - **AC-019**: 明確な owner SPEC がある plain Issue intake では `## Related SPECs` が含まれる。（原典 SC-014d）
@@ -361,7 +361,7 @@ Issue #3810 Addendum（Windows Codex hooks と gwt repository の追跡方針。
 - **AC-034**: bounded subagent による objective review を提案できるが自動委譲しない。（原典 SC-020g）
 - **AC-035**: open PR が CONFLICTING/DIRTY/BEHIND のとき fix flow を案内する。（原典 SC-021）
 - **AC-036**: 公開一覧で旧 alias が表示されない。（原典 SC-022）
-- **AC-037**: runtime daemon 移行中も skills、managed hooks、Docker bootstrap の outward-facing binary path が `gwt` に統一される。（原典 SC-023）
+- **AC-037**: runtime daemon 移行中も skills、managed hooks、Docker bootstrap の outward-facing binary path が `gwt` に統一される。（原典 SC-023）（廃止、2026-12-27 に明記：skills とフックが呼ぶ実行ファイルは `gwtd` とし、`GWT_BIN_PATH` の指す物を先に使い、無ければ導入済みの物と `PATH` の `gwtd` を使う。FR-HBIN-001・FR-HBIN-003・FR-033l）
 - **AC-038**: `SPEC-1935` と `SPEC-2077` の間で managed hooks / skills / Docker alignment の責務分界が明確である。（原典 SC-024）
 - **AC-039**: `board-reminder` hook が意図境界 3 点（`SessionStart` / `UserPromptSubmit` / `Stop`）にのみ登録され、`PreToolUse` / `PostToolUse` には登録されない。（原典 SC-025）
 - **AC-040**: `board-reminder` hook は Claude Code / Codex の両方で `additionalContext` による prompt injection が動作する。（原典 SC-026）
@@ -385,7 +385,7 @@ Issue #3810 Addendum（Windows Codex hooks と gwt repository の追跡方針。
 - **AC-058**: Given `.codex/hooks.json` or `.claude/settings.local.json` is missing or stale for an existing managed worktree, when SessionStart/front-door refresh runs, then gwt rewrites only managed entries and the health strip records `self-healed`.（原典 SC-HUX2-002）
 - **AC-059**: Given hooks point to a stale installed or temporary `gwtd` while the current launch has `GWT_BIN_PATH` or `GWT_HOOK_BIN`, when hook doctor/audit runs, then it reports binary skew and a safe regeneration path without claiming existing sessions were already upgraded.（原典 SC-HUX2-003）
 - **AC-060**: Given Codex linked-worktree discovery or trust is mismatched, when the hook doctor audits, then it reports effective discovery mode, expected hook path(s), trust entries, and exact missing/modified events without trusting user-modified hooks as managed state.（原典 SC-HUX2-004）
-- **AC-061**: Given no owner Issue/SPEC is linked and the agent tries mutating implementation work, when `workflow-policy` evaluates the tool call, then it blocks with owner-required guidance; read-only `rg`, `git status`, `git config --list`, `git remote -v`, `issue.spec.section`, and search operations remain allowed.（原典 SC-HUX2-005）
+- **AC-061**: Given no owner Issue/SPEC is linked and the agent tries mutating implementation work, when `workflow-policy` evaluates the tool call, then it blocks with owner-required guidance; read-only `rg`, `git status`, `git config --list`, `git remote -v`, `issue.spec.section`, and search operations remain allowed.（原典 SC-HUX2-005）（一部置き換え、2026-12-27 に明記：担当の Issue や SPEC が無いことを理由に変更の操作を止めないが、読み取りだけの操作を通すことは有効。FR-031d・FR-031e・FR-HUX2-007（#3245））
 - **AC-062**: Given a pending gwt-discussion Goal Start exists, when the agent tries mutating work, then mutation is blocked until `discuss.goal_started`, `discuss.goal_failed`, or `discuss.goal_skipped` records the outcome, and the Agent/Work strip shows the pending goal state.（原典 SC-HUX2-006）
 - **AC-063**: Given hook timing profile is enabled and a handler exceeds budget, when status surfaces render, then they show slow handler details while hook stdout remains protocol-only and silent unless a hook decision is required.（原典 SC-HUX2-007）
 - **AC-064**: Given interactive Codex delays `SessionStart`, when the agent is otherwise launched, then runtime bootstrap and later hook events keep status non-broken; health shows `waiting for first hook event` until timeout or first prompt boundary rather than a false failure.（原典 SC-HUX2-008）
@@ -467,16 +467,16 @@ US-2: ユーザー hook を保持しつつ管理対象 Claude/Codex hook 設定�
 - **AC-121**: Given Codex ランタイム hook が生成または更新される、When ファイルが書き出される、Then `runtime-state` hook コマンドは Node ベースの転送機構を介さずに `GWT_SESSION_RUNTIME_PATH` を直接更新し、`SessionStart` / `Stop` では必要に応じて `coordination-event` が Shared Board へ意味のある lifecycle summary を append できる。（原典 US-2 受け入れシナリオ 3）
 - **AC-122**: Given `.codex/hooks.json` が対象 Worktree に既に存在する、When gwt が対象 repo/worktree を refresh する、Then tracked/untracked を問わず gwt 管理ランタイムエントリのみが現行の Node 非依存かつ統合済み Bash blocker 形式へマージ更新され、ユーザー hook と無関係な top-level 設定は保持される。（原典 US-2 受け入れシナリオ 4）
 - **AC-123**: Given `.codex/hooks.json` の version 管理方針が repo ごとに異なる、When gwt が対象 repo/worktree を refresh する、Then gwt はそのファイルを `.gitignore` や `info/exclude` に自動追加せず、利用者が選んだ tracking 状態を尊重する。（原典 US-2 受け入れシナリオ 5）
-- **AC-124**: Given gwt が Codex エージェントセッションを起動する、When 起動コマンドが構築される、Then `hooks.json` を実際に実行するために Codex は `codex_hooks` 機能を有効にして起動される。（原典 US-2 受け入れシナリオ 6）
+- **AC-124**: Given gwt が Codex エージェントセッションを起動する、When 起動コマンドが構築される、Then `hooks.json` を実際に実行するために Codex は `codex_hooks` 機能を有効にして起動される。（原典 US-2 受け入れシナリオ 6）（廃止、2026-12-27 に明記：Codex の起動に `codex_hooks` の指定は付けず、`hooks.json` は Codex の既定の動きで実行する。specs/core/runtime-daemon.md FR-035）
 - **AC-125**: Given 対話型 Codex が最初のプロンプト前に `SessionStart` を発行しない、When gwt がそのセッションを正常に起動した場合、Then 下流の起動コードは最初の実 hook イベントが上書きするまで `Running` ランタイムサイドカーをブートストラップしてよい。（原典 US-2 受け入れシナリオ 7）
 
 US-3: 方法論ベースのスキル統合 の受け入れシナリオ：
 
 - **AC-126**: Given 機能を設計したい、When `gwt-discussion` を呼び出す、Then 調査ファーストの議論から DDD ベースの取り込み、ドメイン発見、SPEC 登録、明確化までを単一のフローで実行できる。（原典 US-3 受け入れシナリオ 1）
 - **AC-127**: Given 明確化済みの spec.md がある、When `gwt-plan-spec` を呼び出す、Then SDD アーキテクチャ、plan.md、tasks.md が生成され、品質ゲートが実行される。（原典 US-3 受け入れシナリオ 2）
-- **AC-128**: Given コードを実装したい、When SPEC なしで `gwt-build-spec` を呼び出す、Then スタンドアロンモードで TDD Red-Green-Refactor が実行される。（原典 US-3 受け入れシナリオ 3）
+- **AC-128**: Given コードを実装したい、When SPEC なしで `gwt-build-spec` を呼び出す、Then スタンドアロンモードで TDD Red-Green-Refactor が実行される。（原典 US-3 受け入れシナリオ 3）（一部置き換え、2026-12-27 に明記：呼び出すのは `gwt-build-spec` ではなく `gwt-execute` とするが、SPEC なしでも standalone でテストを先に書いて進めることは有効。specs/core/work-item-model-unification.md FR-001・FR-011）
 - **AC-129**: Given コード品質を改善したい、When `gwt-arch-review` を呼び出す、Then 優先順位付けされたアーキテクチャ改善レポートが生成される。（原典 US-3 受け入れシナリオ 4）
-- **AC-130**: Given 新しい 9 個のスキルのいずれかを呼び出した、When スタンドアロンで実行する、Then 他のスキルを依存として要求せずに動作する。（原典 US-3 受け入れシナリオ 5）
+- **AC-130**: Given 新しい 9 個のスキルのいずれかを呼び出した、When スタンドアロンで実行する、Then 他のスキルを依存として要求せずに動作する。（原典 US-3 受け入れシナリオ 5）（一部置き換え、2026-12-27 に明記：`gwt-build-spec` と `gwt-fix-issue` は `gwt-execute` にまとめたので 9 個という数と名前は変わったが、どのスキルも単独で動くことは有効。specs/core/work-item-model-unification.md FR-001・FR-011）
 - **AC-131**: Given design-plan-build-review チェーン、When 各スキルが完了する、Then フィードバックループにおける次のスキルを提案する。（原典 US-3 受け入れシナリオ 6）
 - **AC-132**: Given ラフなアイデア、既存設計への違和感、または実装途中の依存整理が必要、When `gwt-discussion` を呼び出す、Then 調査ファーストで依存分析を含む議論が開始される。（原典 US-3 受け入れシナリオ 7）
 - **AC-133**: Given 実装中に SPEC と実装の不一致や未文書化の依存チェーンが発見された、When `gwt-build-spec` が停止し `gwt-discussion` へ誘導する、Then 必要な `spec` / `plan` 更新を経て build へ戻れる。（原典 US-3 受け入れシナリオ 8）
@@ -489,7 +489,7 @@ US-3: 方法論ベースのスキル統合 の受け入れシナリオ：
 - **AC-140**: Given 粗い要望やバグ報告だけがあり Issue 番号が未確定、When `gwt-register-issue` を呼び出す、Then Issue と既存 SPEC に対して少なくとも 2 パターンの semantic duplicate search を実行し、`ISSUE` / `NEW-SPEC` / `EXISTING` の registration decision を返してから次の作成処理へ進む。（原典 US-3 受け入れシナリオ 15）
 - **AC-141**: Given 明確な owner SPEC が存在し、要求された振る舞い自体は既にその SPEC で定義済みだが実装だけが欠けている、When `gwt-register-issue` を呼び出す、Then registration decision には `Spec Status: IMPLEMENTATION-GAP` が含まれ、plain Issue を作成する場合は `## Related SPECs` に owner SPEC 参照を含めた bug-class intake として進む。（原典 US-3 受け入れシナリオ 16）
 - **AC-142**: Given 明確な owner SPEC が存在するが、必要な振る舞いが未定義または定義同士が衝突している、When `gwt-register-issue` を呼び出す、Then registration decision には `Spec Status: SPEC-GAP` または `SPEC-AMBIGUOUS` が含まれ、plain Issue は作成せず owner SPEC の更新/明確化フローへ戻る。（原典 US-3 受け入れシナリオ 17）
-- **AC-143**: Given `.claude/commands/gwt-register-issue.md` または `.claude/commands/gwt-fix-issue.md` が公開 bundle に含まれる、When asset contract test または distribution verification を実行する、Then 対応する `.claude/skills/.../SKILL.md` と `.codex/skills/.../SKILL.md` の実体が要求され、いずれかが欠けていれば validation は失敗する。（原典 US-3 受け入れシナリオ 18）
+- **AC-143**: Given `.claude/commands/gwt-register-issue.md` または `.claude/commands/gwt-fix-issue.md` が公開 bundle に含まれる、When asset contract test または distribution verification を実行する、Then 対応する `.claude/skills/.../SKILL.md` と `.codex/skills/.../SKILL.md` の実体が要求され、いずれかが欠けていれば validation は失敗する。（原典 US-3 受け入れシナリオ 18）（一部置き換え、2026-12-27 に明記：`gwt-fix-issue` は `gwt-execute` にまとめて無くしたが、配る command に対応する skill が Claude と Codex の両方に無ければ検証が失敗することは有効。specs/core/work-item-model-unification.md FR-001・FR-011）
 
 US-4: 設計フェーズへの DDD 統合 の受け入れシナリオ：
 
@@ -656,3 +656,4 @@ Phase 29 Addendum — HOME-scoped pane endpoint authority（Issue #3830）の Su
 - v15 r1（2026-12-25、#1935）：意味変更。FR-107 に、日付を渡さない `discussion.update` が続ける entry を加えた（AC-923）。日をまたいで終えた議論の前の entry が `active` のまま残り、そのセッションの終了を止め続けることがあったためである。
 - v16 r1（2026-12-25、#1935）：意味変更。ターンの終わりの届け方を FR-235・AC-924 として決めた。止めたターンの終わりを Board に掲示していたこと、答えを受け取れない終わり方や、失敗した道具の呼び出しの後に「動作中」が残っていたこと、時間切れの時に終わりの記録と催促の印が失われていたことを直すため。FR-014n に順序の補足を付けた。
 - v17 r1（2026-12-25、#7007、#8149、オーナー決定）：意味変更。フックの画面を無くした。gwt が入れた設定は gwt が自分で直し、直せない時だけツールの行に理由を出す（FR-HUX2-003、AC-060）。利用者のスクリプトの登録は、設定の「This project」に移した（FR-216、AC-108）。
+- v17 r2（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 9 件に、廃止または置き換えの印を付けた（AC-011、AC-014、AC-016、AC-037、AC-061、AC-124、AC-128、AC-130、AC-143）。

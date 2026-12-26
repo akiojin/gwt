@@ -3,7 +3,7 @@ id: pr-lifecycle-monitoring
 title: PR ライフサイクル監視 — 作成からマージまでの状態を PM が一元的に把握する
 area: core
 version: 4
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
@@ -76,9 +76,9 @@ Issue #3781 で PR ライフサイクル監視を PM の定型業務にしたが
 - **AC-003**: CI は individual state の集計を返し、SKIPPED のみで summary が PENDING になる状態を全緑と区別できる（検証方法：原典 AC-3）。
 - **AC-004**: `mergeable` が CONFLICTING の PR について、衝突ファイル一覧と base からの遅れコミット数を返す（検証方法：原典 AC-4）。
 - **AC-005**: 衝突計測は CONFLICTING の PR にのみ実行され、GitHub API リクエストを消費しない（検証方法：原典 AC-5）。
-- **AC-006**: `lifecycle` に `READY_TO_PROMOTE`（Draft かつ FAILURE 0 かつ IN_PROGRESS 0 かつ CodeRabbit 完了 かつ unresolved thread 0）が追加される（検証方法：原典 AC-6）。
+- **AC-006**: `lifecycle` に `READY_TO_PROMOTE`（Draft かつ FAILURE 0 かつ IN_PROGRESS 0 かつ CodeRabbit 完了 かつ unresolved thread 0）が追加される（検証方法：原典 AC-6）。（一部置き換え、2026-12-27 に明記：CodeRabbit のレビューの完了は `READY_TO_PROMOTE` の条件に入れないが、ほかの条件は有効。#7810）
 - **AC-007**: 同じ全緑の Draft でも、停止中は PM が `pr.ready` を実行せず、明示解除後は最新の head が AC-006・AC-012 を満たす場合にのみ実行する（検証方法：`pm_guidance.rs` と parity テストで停止中、解除後の成功、解除後のチェック失敗を比較する）。
-- **AC-008**: PM 契約に PR を close する operation を追加しない（検証方法：原典 AC-8）。
+- **AC-008**: PM 契約に PR を close する operation を追加しない（検証方法：原典 AC-8）。（一部置き換え、2026-12-27 に明記：許可を受けて PR を閉じる操作は用意したが、PM が自分の判断で PR を閉じないことは有効。#4249（specs/pm/pm-self-completion-operations.md AC-019）、FR-007）
 - **AC-009**: 提案フォーマット（PR 番号 / owner Issue / 停滞日数 / 衝突ファイル数 / 遅れコミット数 / 推奨）が定義され parity テストで固定される（検証方法：原典 AC-9）。
 - **AC-010**: `pr.list` の毎周回リクエスト数が本修正の前後で増えていない（検証方法：原典 AC-10）。
 - **AC-011**: 実データの open PR 棚卸しで、PM が git コマンドを一切実行せずに分類できる（検証方法：原典 AC-11）。
@@ -126,3 +126,4 @@ Issue #3781 で PR ライフサイクル監視を PM の定型業務にしたが
 - v2 r1（2026-12-08、#8149）：機能要件・受け入れ基準ほかを原典（Issue #3835 の本文、設計は plan のコメント 5486519121）から転記し直した。v1 の文面は、番号は原典と同じだが内容が原典と異なっていた（FR-001〜FR-008 と FR-5735 の 9 件すべて、AC は AC-015 を除く 20 件、および目的・対象外・用語・振る舞い・依存仕様。転記注記の plan コメント ID と FR-5735 追補の日付も原典と合っていなかった）。
 - v3 r1（2026-12-17）：akiojin 名義の PR 作成時に auto-merge を有効化し、停止目的の Draft は明示解除まで自動 Ready 化から除外する（FR-005・FR-006、AC-007・AC-012・AC-013）。
 - v4 r1（2026-12-25、#3835）：意味変更。FR-003 に、取り消された古い検査と、同じ名前の検査が複数あるときの扱いを加えた。場所ごとに扱いが違い、置き換えられた古い実行だけで CI の失敗と見ていたためである。
+- v4 r2（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 2 件に、廃止または置き換えの印を付けた（AC-006、AC-008）。

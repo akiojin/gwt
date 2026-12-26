@@ -3,7 +3,7 @@ id: launch-wizard
 title: Launch Wizard（エージェント起動ウィザード）
 area: gui
 version: 13
-revision: 1
+revision: 2
 status: current
 depends_on:
   - frontend-protocol
@@ -841,7 +841,7 @@ AS-41（原文のまま）: Given the backend returns an exact local live-holder
 - **AC-010**: slow Project Index bootstrap を注入した regression test で、background task は呼ばれるが LaunchComplete/起動準備は bootstrap 完了を待たない（原典 SC-010）
 - **AC-011**: regression test で LaunchComplete が ProjectIndexStatus より先に送出され、status payload に project root が含まれることを確認する（原典 SC-011）
 - **AC-012**: regression test で同一 project root の concurrent bootstrap request が 1 回に dedup されることを確認する（原典 SC-012）
-- **AC-013**: regression test で SPEC ウィンドウ起動時に `feature/spec-{n}`、Issue ウィンドウ起動時に `feature/issue-{n}` が `LaunchWizardView.branch_name` に現れることを確認する（原典 SC-013・2026-05-02 節）
+- **AC-013**: regression test で SPEC ウィンドウ起動時に `feature/spec-{n}`、Issue ウィンドウ起動時に `feature/issue-{n}` が `LaunchWizardView.branch_name` に現れることを確認する（原典 SC-013・2026-05-02 節）（一部置き換え、2026-12-27 に明記：仕様の Issue から始める時も `spec-` ではなく `issue-` の番号を使う（頭に `feature/` を選んだ時に `feature/issue-{n}` になることは有効）。specs/core/work-item-model-unification.md FR-004）
 - **AC-014**: regression test で Branches window 経由（linked_issue_kind = None）の Launch Wizard が seed 機構の影響を受けず、既存の `feature/` だけで終わることを確認する（原典 SC-014）
 - **AC-015**: frontend regression test で `Advanced` disclosure が消え、`Launch settings` と `Runtime` の source order と項目分離が固定される（原典 SC-015）
 - **AC-016**: regression test で Codex → Claude Code → Codex の切替後に Codex の model / reasoning / version / execution mode / skip permissions / fast mode が復元されることを確認する（原典 SC-016）
@@ -852,21 +852,21 @@ AS-41（原文のまま）: Given the backend returns an exact local live-holder
 - **AC-021**: regression test で Phase 1 Continue が worktree 解決後に Docker context を適用し、Runtime step へ進む（原典 SC-021）
 - **AC-022**: regression test で resolved worktree に Docker 設定がない場合、saved Docker profile が Host fallback に正規化される（原典 SC-022）
 - **AC-023**: frontend / embedded-web contract tests で `wizard-close-button` が存在せず、`wizard-cancel-button` だけが dismiss control として残ることを固定する（原典 SC-023）
-- **AC-024**: frontend / embedded-web tests で Start Work と Launch Agent が centered modal を共有し、Wizard backdrop click で close helper が呼ばれないことを固定する（原典 SC-024）
+- **AC-024**: frontend / embedded-web tests で Start Work と Launch Agent が centered modal を共有し、Wizard backdrop click で close helper が呼ばれないことを固定する（原典 SC-024）（廃止、2026-12-27 に明記：Start Work と Launch Agent の 2 つの入り口は無く、手で始める入り口はどれも同じ 1 枚の「Start by hand」を開く。FR-192）
 - **AC-025**: Launch Wizard tests で Quick Start path が agent settings をスキップし、Runtime confirmation へ進むことを固定する（原典 SC-025）
 - **AC-026**: AppRuntime tests で Continue 直後に runtime resolution progress state が返り、完了後に Runtime context が反映されることを固定する（原典 SC-026）
-- **AC-027**: frontend tests で Quick Start 内の実行ボタンが消え、footer primary が `Continue` / `Focus` / `Launch` に切り替わることを固定する（原典 SC-027）
+- **AC-027**: frontend tests で Quick Start 内の実行ボタンが消え、footer primary が `Continue` / `Focus` / `Launch` に切り替わることを固定する（原典 SC-027）（廃止、2026-12-27 に明記：始め方は、選んでから下のボタンで決めるのではなく、押すとすぐ進むボタンで出す。FR-075・FR-076、AC-045）
 - **AC-028**: frontend / embedded-web contract tests で Runtime confirmation state に Agent / Model / Version / Permissions / Fast Mode controls が出ず、summary と Runtime controls だけが残ることを固定する（原典 SC-028）
 - **AC-029**: Launch Wizard tests で「Settings step で agent を切り替えた後 `apply_runtime_context` を `previous_profiles: Some(...)` で実行しても `selected_agent_id` と `build_launch_config().agent_id` が user 選択 agent と一致する」ことを固定する（原典 SC-029）
 - **AC-030**: 既存 `hydration_refresh_preserves_open_wizard_agent_settings_without_reapplying_preferences` test は GREEN を維持する（原典 SC-030）
 - **AC-031**: regression test で `LaunchWizardView::show_linked_issue` が `linked_issue_kind = Some(Issue) && linked_issue_number = Some(N)` のときだけ `true`、`Some(Spec)` / `None` / `linked_issue_number = None` では `false` になることを assertion する（原典 SC-031）
 - **AC-032**: embedded-web / frontend contract test で Issue Bridge 経路から開いた wizard DOM に `Issue number: #N` テキストが存在し `<input>` 要素が存在しないこと、SPEC Bridge / 非 Issue 経路で "Linked issue" セクションが DOM に存在しないことを assertion する（原典 SC-032）
 - **AC-033**: regression test で Issue Bridge 起点 Launch Wizard が `work/issue-N` を target branch とし、Launch config に base branch と target branch が含まれることを確認する（原典 SC-033）
-- **AC-034**: regression test で SPEC Bridge 起点 Launch Wizard が `feature/spec-N` を target branch とし、Launch config に base branch と target branch が含まれることを確認する（原典 SC-034）
+- **AC-034**: regression test で SPEC Bridge 起点 Launch Wizard が `feature/spec-N` を target branch とし、Launch config に base branch と target branch が含まれることを確認する（原典 SC-034）（一部置き換え、2026-12-27 に明記：仕様の Issue から始める時のブランチは `feature/spec-N` ではなく `work/issue-N` とする（元のブランチと作るブランチが起動の設定に入ることは有効）。specs/core/work-item-model-unification.md FR-004）
 - **AC-035**: runtime resolution regression test で current branch が `develop` の project root から Issue/SPEC Launch しても、resolved worktree が current project root にならないことを確認する（原典 SC-035）
-- **AC-036**: frontend contract test で Branches toolbar に `Resume` と `Launch Agent` が別 action として存在し、ダブルクリック activate が `open_launch_wizard` を維持することを確認する（原典 SC-036）
+- **AC-036**: frontend contract test で Branches toolbar に `Resume` と `Launch Agent` が別 action として存在し、ダブルクリック activate が `open_launch_wizard` を維持することを確認する（原典 SC-036）（廃止、2026-12-27 に明記：ブランチの画面に「Resume」と「Launch Agent」の別のボタンは置かず、「Start here」から「Start by hand」の 1 枚を開く。FR-192）
 - **AC-037**: backend regression test で選択 branch の複数 persisted sessions から最新 resumable session が選ばれること、resumable が無い場合は `BranchError` が返ることを確認する（原典 SC-037）
-- **AC-038**: Launch Wizard Quick Start regression test で同一 agent / 同一 branch の複数 resumable sessions が複数候補として表示され、最新順になることを確認する（原典 SC-038）
+- **AC-038**: Launch Wizard Quick Start regression test で同一 agent / 同一 branch の複数 resumable sessions が複数候補として表示され、最新順になることを確認する（原典 SC-038）（廃止、2026-12-27 に明記：続けられる会話が複数あっても並べず、最新の 1 件だけを出す。FR-079、AC-042）
 - **AC-039**: Given a selected branch is already checked out in another worktree, when Launch Agent `Continue` resolves runtime from a root where current-branch probing would fail, then the existing branch worktree is used and no `git branch --show-current` error is surfaced（原典 SC-039）
 - **AC-040**: Given the same branch worktree scenario through the public `gwt-agent` preparation path, when launch worktree resolution runs, then it uses the existing worktree instead of returning a current-branch probe error or silently no-oping（原典 SC-040）
 - **AC-041**: Given the user selects `Normal`, `Continue`, or `Resume` in the Launch Wizard settings step, when runtime context is confirmed and previous profiles refresh, then the selected execution mode remains unchanged（原典 SC-041）
@@ -890,18 +890,18 @@ AS-41（原文のまま）: Given the backend returns an exact local live-holder
 - **AC-059**: Unix regression test で非 UTF-8 path bytes が `normalize_windows_child_process_path` を通っても同一 byte sequence として保持されることを確認する（原典 SC-059）
 - **AC-060**: Focused launch-builder tests で Claude Code Fast mode 有効時のみ `--settings {"fastMode":true}` が argv に含まれることを確認する（原典 SC-060）。改訂（2026-06-10 PS quoting fix 節）：Host runtime では「`--settings <claude-settings ファイルパス>` が argv に含まれ、ファイル内容が `{"fastMode":true}`」と読み替える
 - **AC-061**: Focused Launch Wizard tests で Claude Code / Codex の Fast mode 表示・復元・非対応 agent への漏れ防止を確認する（原典 SC-061）
-- **AC-062**: Frontend contract test で Launch settings に provider-neutral `Fast mode` control が表示され、旧 `Codex fast mode` copy に依存しないことを確認する（原典 SC-062）
+- **AC-062**: Frontend contract test で Launch settings に provider-neutral `Fast mode` control が表示され、旧 `Codex fast mode` copy に依存しないことを確認する（原典 SC-062）（一部置き換え、2026-12-27 に明記：Codex は共通の「Fast mode」ではなく「Speed」の欄で選び、Claude Code の Fast は設定で許可するまで出さない（「Codex fast mode」の文に頼らないことは有効）。FR-100 の置き換え、FR-184）
 - **AC-063**: Frontend unit test で reasoning スライダーの index↔`stored_value` 変換と Auto トグル分岐（ON=`auto` / OFF=直近段階）を確認する（原典 SC-063・2026-05-29 UI/UX 節）
 - **AC-064**: Frontend unit test で件数適応ディスパッチ（しきい値以内=segmented / 超過=dropdown、custom agent fallback）とトグルの内部 checkbox 維持を確認する（原典 SC-064・2026-05-29 UI/UX 節）（廃止済み：設計正本 #7007 項目 13 の決定「Custom Agents と Backends は廃止する」により、この行のうち「Custom Agents」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
-- **AC-065**: Playwright E2E で reasoning スライダー操作 → `set_reasoning` 送信値、Auto トグル、segmented 選択、トグル動作を live backend に対して確認する（原典 SC-065）
-- **AC-066**: headed ブラウザ視覚検証で Claude(opus/sonnet)/Codex/Gemini の切替に応じたコントロール出し分け（段数変化・Auto 出し分け・segmented↔dropdown 適応）と dark/light 両テーマ・キーボード操作を確認する（原典 SC-066）
+- **AC-065**: Playwright E2E で reasoning スライダー操作 → `set_reasoning` 送信値、Auto トグル、segmented 選択、トグル動作を live backend に対して確認する（原典 SC-065）（一部置き換え、2026-12-27 に明記：gwt が熟練度を知っているツールでは、推論を選ぶ欄を出さない（ほかの切り替えと選ぶ部品が働くことは有効）。FR-105・FR-106 の置き換え、FR-183）
+- **AC-066**: headed ブラウザ視覚検証で Claude(opus/sonnet)/Codex/Gemini の切替に応じたコントロール出し分け（段数変化・Auto 出し分け・segmented↔dropdown 適応）と dark/light 両テーマ・キーボード操作を確認する（原典 SC-066）（一部置き換え、2026-12-27 に明記：gwt が熟練度を知っているツールではモデルと推論の欄を出さず、Gemini はツールから外した（両方のテーマとキーボードで使えることは有効）。FR-183、specs/core/agent-management.md の #4660 の節）
 - **AC-067**: Focused launch-builder tests で `reasoning=ultracode` のとき argv に `--settings {"ultracode":true}` が含まれ、`CLAUDE_CODE_EFFORT_LEVEL` が含まれないこと、fast mode 併用時に単一 `{"fastMode":true,"ultracode":true}` になることを確認する（原典 SC-067）
 - **AC-068**: Focused capability tests で version 抽出（`"2.1.156 (Claude Code)"` → 2.1.156）と workflows 有効判定（env / settings / 既定 enabled）と `supports_ultracode` の境界（2.1.153 不可 / 2.1.154 可 / disabled 不可）を確認する（原典 SC-068）
 - **AC-069**: Focused Launch Wizard tests で Opus + 対応バージョン + workflows 有効でのみ `ultracode` が候補に含まれ、旧バージョン / workflows 無効 / Sonnet / Codex / 不明バージョンで除外されることを確認する（原典 SC-069）
-- **AC-070**: headed ブラウザ視覚検証で Opus 選択時に `Ultracode` が `Max` の下に表示され、`CLAUDE_CODE_DISABLE_WORKFLOWS=1` 起動では非表示になることを確認する（原典 SC-070）
-- **AC-071**: Focused `gwt-agent` tests で Claude Code `latest` が `npx --yes` を選び、`npx` 不在時のみ `bunx` fallback することを確認する（原典 SC-071）
-- **AC-072**: Focused `gwt-agent` tests で Codex `latest` が従来どおり `bunx` を選ぶことを確認する（原典 SC-072）
-- **AC-073**: 実環境 smoke で `npx --yes @anthropic-ai/claude-code@latest --version` が成功し、`bunx @anthropic-ai/claude-code@latest --version` の既知 failure を再現できることを確認する（原典 SC-073）
+- **AC-070**: headed ブラウザ視覚検証で Opus 選択時に `Ultracode` が `Max` の下に表示され、`CLAUDE_CODE_DISABLE_WORKFLOWS=1` 起動では非表示になることを確認する（原典 SC-070）（廃止、2026-12-27 に明記：Claude Code を始める画面では推論を選ばせないので、`Ultracode` の選択も出ない。FR-111・FR-112 の置き換え、FR-183）
+- **AC-071**: Focused `gwt-agent` tests で Claude Code `latest` が `npx --yes` を選び、`npx` 不在時のみ `bunx` fallback することを確認する（原典 SC-071）（廃止、2026-12-27 に明記：`npx` や `bunx` を通して始めることはやめ、このパソコンに入れてある Claude Code だけを使う。specs/core/agent-management.md AS-1921-A・AC-1921-L1）
+- **AC-072**: Focused `gwt-agent` tests で Codex `latest` が従来どおり `bunx` を選ぶことを確認する（原典 SC-072）（廃止、2026-12-27 に明記：`npx` や `bunx` を通して始めることはやめ、このパソコンに入れてある Codex だけを使う。specs/core/agent-management.md AS-1921-A・AC-1921-L1）
+- **AC-073**: 実環境 smoke で `npx --yes @anthropic-ai/claude-code@latest --version` が成功し、`bunx @anthropic-ai/claude-code@latest --version` の既知 failure を再現できることを確認する（原典 SC-073）（廃止、2026-12-27 に明記：`npx` や `bunx` を通して始めることをやめたので、その 2 つの動きの違いを確かめる必要が無い。specs/core/agent-management.md AS-1921-A・AC-1921-L1）
 - **AC-074**: JS contract test が `shouldShowOverlay` を常時 false として固定し、`runtimeState === "running"` と `runtimeState === "error"` のどちらでも overlay を表示しないことを確認する（原典 SC-074）
 - **AC-075**: JS contract test が terminal status detail を xterm 前面 overlay に昇格しないことを確認する（原典 SC-075）
 - **AC-076**: Existing xterm selection/copy behavior は terminal overlay に依存せず維持される（原典 SC-076）
@@ -914,9 +914,9 @@ AS-41（原文のまま）: Given the backend returns an exact local live-holder
 - **AC-083**: Focused launch_wizard tests で、各フェーズの Cancel が `Cancelled` を返すことを確認する（原典 SC-083）
 - **AC-084**: protocol serde round-trip tests で `goto_step` / `next` アクションを確認する（原典 SC-084）
 - **AC-085**: headed ブラウザ視覚検証で、Runtime 確認画面の Back 表示、progress rail クリックジャンプ、Confirm サマリ表示を確認する（原典 SC-085）
-- **AC-086**: frontend contract test が Start Work command 送信前に pending wizard shell を開くことを確認する（原典 SC-086）
+- **AC-086**: frontend contract test が Start Work command 送信前に pending wizard shell を開くことを確認する（原典 SC-086）（廃止、2026-12-27 に明記：Start Work の命令を送って待つ画面は無く、手で始める時は「Start by hand」の 1 枚が開き、「Start」を押した時に始まる。FR-192）
 - **AC-087**: frontend contract test が pending wizard shell が real state/error/close で解除されることを確認する（原典 SC-087）
-- **AC-088**: Rust regression test が `OpenStartWork` open path で `origin/develop` を fetch/restore しないことを確認する（原典 SC-088）
+- **AC-088**: Rust regression test が `OpenStartWork` open path で `origin/develop` を fetch/restore しないことを確認する（原典 SC-088）（廃止、2026-12-27 に明記：Start Work を開く命令は無くなり、手で始める入り口は「Start by hand」の 1 枚にまとめた。FR-192）
 - **AC-089**: Rust regression test が final Launch materialization では Start Work branch の `origin/develop` 準備を維持することを確認する（原典 SC-089）
 - **AC-090**: Focused `gwt-terminal` tests が Bun Claude Code stub と `.bun/bin` shim を direct `.exe` execution にしないことを確認する（原典 SC-090）
 - **AC-091**: Focused `gwt` launch-runtime tests が Windows host shell wrapper の内側 command が正規化済みであることを確認する（原典 SC-091）
@@ -997,3 +997,4 @@ AS-41（原文のまま）: Given the backend returns an exact local live-holder
 - v10 r1（2026-12-26、#8149）：意味変更。モデルと担当を選ぶ昔のシナリオ（US-3・US-13・US-17・US-34）の頭に、FR-183・FR-189 への置き換えを明記した。文面は変えていない。
 - v11 r1（2026-12-26、#7007）：意味変更。始められなかった時に、書いた内容が消えないようにした（FR-191、AC-126）。
 - v13 r1（2026-12-26、#7007、全体のモックの反映）：意味変更。手で始める入り口を、段に分かれた起動の画面から、1 枚の「Start by hand」に替えた（FR-192、AC-127）。モデル、推論、速さ、権限、Docker のサービスは、この 1 枚では選ばない。保存済みの値は消さず、起動は今までと同じ決め方で使う。
+- v13 r2（2026-12-27、#8149）：意味を変えない整理。今の決定で古くなった受け入れ基準 15 件に、置き換えの印を付けた（廃止 10 件：AC-024、AC-027、AC-036、AC-038、AC-070、AC-071、AC-072、AC-073、AC-086、AC-088。一部置き換え 5 件：AC-013、AC-034、AC-062、AC-065、AC-066）。文面は変えていない。

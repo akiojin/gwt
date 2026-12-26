@@ -3,7 +3,7 @@ id: tray-only-browser-front-door
 title: Tray-only Browser Front Door — WebView 廃止・タスクトレイ常駐・autostart
 area: core
 version: 7
-revision: 1
+revision: 2
 status: current
 depends_on:
   - gwt-cli
@@ -147,10 +147,10 @@ macOS 13+ で autostart を ON にした状態で System Settings >「ログイ�
 - **AC-009**: **single-instance**: Given 同一ユーザーで `gwt` が複数同時に起動された場合、When 後続プロセスが起動、Then `(gwt_home, 'tray', user_id)` 単位の lock を取得失敗し、stderr に既存 server の URL を出して exit 0 する。Project の startup_dir はロックキーから外れ、ユーザー単位で唯一の tray を保証する（原典 Acceptance Scenarios 8）。
 - **AC-010**: **クロスプラットフォーム migration**: Given v9.x ユーザーが v10.0.0 にアップグレード、When 初回起動、Then tray icon が即時表示され、native window が出ないことを stderr / log に明示記録する。`gwt serve` を呼ぶ既存スクリプトは exit code 2 + usage hint (`gwt --no-tray --no-open を使ってください`) を出力する（原典 Acceptance Scenarios 9）。
 - **AC-011**: **macOS 表示名 (Login Items / Background)**: Given macOS 13+ で autostart を ON にした状態で System Settings >「ログイン項目と機能拡張」を開く、When 一覧を確認、Then アイコン付きで **アプリ名「GWT」** が表示され、開発者署名チーム名 (例: 個人 Developer ID の「Akio Jinsenji」) では表示されない。旧バージョンが残した legacy LaunchAgent (`~/Library/LaunchAgents/GWT.plist`) は SMAppService 経路有効時に install / status で検出・除去され、「バックグラウンドでのアクティビティ」側に署名チーム名の重複 entry が残らない（原典 Acceptance Scenarios 10）。
-- **AC-012**: `cargo build -p gwt --bin gwt --bin gwtd` が成功し、`Cargo.lock` から `wry` / `tao` / `muda` が消えている (`grep -E '^name = "(wry|tao|muda)"' Cargo.lock` が空)（原典 成功基準）。
+- **AC-012**: `cargo build -p gwt --bin gwt --bin gwtd` が成功し、`Cargo.lock` から `wry` / `tao` / `muda` が消えている (`grep -E '^name = "(wry|tao|muda)"' Cargo.lock` が空)（原典 成功基準）。（一部置き換え、2026-12-27 に明記：`tao` と `muda` が消えている部分は廃止。トレイのアイコンとメニューを動かすために使う。画面の部品の `wry` が無いことと、ビルドが通ることは有効。specs/core/project-per-browser-tab.md FR-026・NF-003）
 - **AC-013**: `cargo test -p gwt -p gwt-core --all-features` が GREEN。tray-icon menu handler / autostart wrapper / `gwt open` CLI / single-instance tray lock / `gwt --no-tray --no-open` の自動テストを含む（原典 成功基準）。
 - **AC-014**: `cargo clippy --all-targets --all-features -- -D warnings` が GREEN（原典 成功基準）。
-- **AC-015**: `cargo fmt --check` が GREEN（原典 成功基準）。
+- **AC-015**: `cargo fmt --check` が GREEN（原典 成功基準）。（廃止、2026-12-27 に明記：Rust の整形は検査しない。specs/ci/pr-ci-throughput.md FR-027）
 - **AC-016**: macOS: `target/release/gwt` を Finder から起動して menubar に tray icon が表示され、Dock にアイコンが出ない (`ps aux | grep gwt` で `gwt` プロセス確認 + `osascript -e 'tell application "System Events" to get name of every menu bar item of menu bar 1 of process "GWT"'` で tray 確認)（原典 成功基準）。
 - **AC-017**: macOS 13+: Settings > System で `Launch GWT at login` を ON にすると SMAppService.mainApp が register され、System Settings >「ログイン項目と機能拡張」>「ログイン時に開く」にアプリ名「GWT」(開発者名ではない) が表示され、再ログインで `gwt` が自動起動する。OFF で unregister される。旧 legacy `~/Library/LaunchAgents/GWT.plist` が存在した場合は migration で除去される。macOS 12 以下: 従来どおり `~/Library/LaunchAgents/GWT.plist` の install / uninstall で動作する（原典 成功基準）。
 - **AC-018**: Windows: MSI install 後に Start Menu から `gwt` を起動し、notification area に tray icon が現れる。Settings > System の `Launch GWT at login` toggle で `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\GWT` に値が install / uninstall される (`reg query HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v GWT` で確認)（原典 成功基準）。
@@ -221,3 +221,4 @@ FR-013 補足: `--no-tray` は tray icon の生成を試みない一時インス
 - v5 r2（2026-12-26）：AC-003 に、「前に見ていた画面」を選んである時は settings-and-profiles FR-043 の URL を開くことを足した。
 - v6 r1（2026-12-26、#7007）：意味変更。答え待ちの件数の数え方、アイコンとメニューでの出し方、読み直す時を FR-017 に定めた。
 - v7 r1（2026-12-26、#8149）：意味変更。メニューの About の廃止と、並びの正本を明記した。文面は変えていない。
+- v7 r2（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 2 件に、置き換えの印を付けた（AC-012、AC-015）。元の文面は変えていない。

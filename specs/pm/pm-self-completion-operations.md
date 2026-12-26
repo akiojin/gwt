@@ -3,7 +3,7 @@ id: pm-self-completion-operations
 title: PM が自律的に完結できない操作の棚卸しと実装 — 人間に投げている作業を機能に落とす
 area: pm
 version: 5
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
@@ -121,7 +121,7 @@ supersedes_issues:
 - **AC-001**: `issue.close` / `issue.reopen` が JSON operation として実装され、plain Issue と `gwt-spec` Issue の両方で state を変更できる。変更が Monitor inbox に次スキャンで反映される（検証方法：原典 AC-1）。
 - **AC-002**: `issue.reopen` の直後に `issue.monitor.requeue` を呼ぶと、その Issue がキューへ戻る（readiness を満たす場合）。回帰テストで固定する（検証方法：原典 AC-2）。
 - **AC-003**: 稼働中バイナリが既定 branch head より古い場合に、operation の出力から PM が検出できる。2026-09-11 の実測（app: Sep 10 01:29 / develop head: `85a216ee6`、trust fix `5b10bca75` 未反映）をテストケースの元にする（検証方法：原典 AC-3）。
-- **AC-004**: `pm.capabilities` が、実行不能な operation について `reason` と `owner_action` を返す。`autonomous_mode` の ON は `permission` + GUI 操作名を返す（検証方法：原典 AC-4）。
+- **AC-004**: `pm.capabilities` が、実行不能な operation について `reason` と `owner_action` を返す。`autonomous_mode` の ON は `permission` + GUI 操作名を返す（検証方法：原典 AC-4）。（一部置き換え、2026-12-27 に明記：登録済みの PM は `autonomous_mode` をオンにできるので、できない操作には数えない。できない操作に、理由と、利用者がする操作を返すことは有効。specs/pm/pm-agent.md FR-008、本仕様 AC-018 の v3 の変更（#8083））
 - **AC-005**: `issue.monitor.status` の `stall_reason` が、`enabled=false` / `max_active` 飽和 / quota hold / trust 未登録 / キュー空 を区別して返す（検証方法：原典 AC-5）。
 - **AC-006**: `gwt-pm` skill に FR-005 のチェックが記載され、skill parity テストが通る（検証方法：原典 AC-6）。
 - **AC-007**: 本仕様着地後、PM の報告に現れる「operation 不足に起因するオーナー操作待ち」が 0 件になる（権限による GUI 専用操作は、必要な操作名が添えられた形で残ってよい）。運用観測で測る基準であり、原典でも未達のまま（検証方法：原典 AC-7）。
@@ -138,7 +138,7 @@ supersedes_issues:
 - **AC-018**: （2026-10-15 追加）PM の禁止事項は「一律禁止」ではなく「許可の段階」で決める。ユーザーの手作業を増やす一律禁止を残さない。段階 1（ユーザー指示）: ユーザーの指示（記録された instruction id）で明示された操作は、PM が監査付きの正規 operation で実行できる。拒否する hook は、指示 id を渡せば通る経路を持つ。段階 2（承認）: 指示が無い操作でも、PM が「何を・なぜ・取り消し方」を示して承認を求め、ユーザーが承認したら実行できる。承認は記録し、同じ種類の操作を次回から承認不要にする選択肢を出す。段階 3（禁止のまま）: ユーザー指示や承認があっても実行しないのは、他人のデータの破壊や秘密情報の外部送信など、取り消せず影響が repo の外に及ぶ操作だけとする。その一覧を本仕様に明記する。hook の拒否文には、どの段階に当たるか、通すには何が要るか（指示 id か承認か）を必ず書く。AC-014〜AC-016 の 3 操作（Discussion 作成、required checks、自動更新）は段階 1 または 2 で実行できることを、実際の操作で確かめる。実運用観測は原典でも未達のまま（検証方法：原典 AC-18）。（v3 で変更：リポジトリの管理の変更（FR-011）は段階 1・2 から外す。required checks は、この基準の「実際の操作で確かめる」対象にも含めない。#8617）（v3 で変更：オーナー方針 2026-11-28（#8083、PR #8094）により、段階 2 の承認の画面は無い。指示の無い操作も、段階 3 と、個別の操作の確認（CI、レビュー、先頭のコミットの一致など）で断られるものを除いて、PM は承認を待たずに実行する。例外は、画面の操作を頼むときの確認付きの操作（specs/core/gui-gwtd-operation-parity.md の FR-009）で、利用者が同じ中身を承認してから 1 回だけ動く。実行は監査記録と Reports に残し、後まで残る変更は、残すか戻すかを Decide の項目で利用者に聞く。登録された PM 以外が実行できないことは変わらない）
 - **AC-019**: （2026-10-15 追加）「人間だけが行う」前提で意図的に用意していない、または拒否するように作った PM 向け操作も、AC-018 の段階 1・2 で実行できるように実装する。例: `update.settings.set`（今はテストで「存在しないこと」を固定している: `json_envelope.rs` の `update.settings.set` を `UnknownSubcommand` とするテスト、`issue.monitor.config.set` の `auto_apply_updates` を「Settings > System で設定」と拒否するテスト）。こうした「意図的な不在・拒否」を、コードとテストから全件洗い出して一覧にする（テストの assert、拒否文に「人間が」「Settings で」「GUI で」を含むもの、hook の固定拒否）。一覧の各項目を、実装するか、AC-018 の段階 3（取り消せず repo の外に影響）に当たるかで判定し、段階 3 以外はすべて実装する。「意図的な不在」を固定していたテストは、段階 1・2 で通ることを確かめるテストに置き換える。追補（2026-10-16、原典「AC-19 extension: exact Work close」）: Add workspace.close for the live registered repository PM with an explicit exact work_id and close_kind done or discarded. Reuse the GUI Work lifecycle writer and Host decision: active_agents=0 and manual_close_allowed=true. Unknown, foreign, ambiguous or unavailable target/authority/liveness refuses before effects; caller-supplied safety booleans cannot authorize it. Return explicit correlated success/refusal and exact target identity. Close records lifecycle only and never removes branches/worktrees or completes a different execution. Preserve immutable event semantics（検証方法：原典 AC-19）。
 - **AC-020**: （#5353）Issue #5353 AC-1 の複合コマンド書き込みが拒否され、quoted data/read の回帰が通る（検証方法：原典 AC-20）。
-- **AC-021**: （#5353）委任・レビュー済み外部 PR に exact SHA 固定の正規 auto-merge 経路と前後監査がある。未承認/unknown/不一致は mutation なしで拒否される（検証方法：原典 AC-21）。
+- **AC-021**: （#5353）委任・レビュー済み外部 PR に exact SHA 固定の正規 auto-merge 経路と前後監査がある。未承認/unknown/不一致は mutation なしで拒否される（検証方法：原典 AC-21）。（一部置き換え、2026-12-27 に明記：承認が無いことだけを理由には断らず、登録済みの PM は承認を待たずに実行できる。先頭のコミットの一致、CI、レビューの確かめで断ることと、前後の監査の記録は有効。本仕様 AC-018 の v3 の変更（#8083））
 - **AC-022**: （#5353）未設定 fork の default_action と拒否文が委任経路・human merge の条件/理由を示す（検証方法：原典 AC-22）。
 - **AC-023**: （#5353）上記 source を canonical verify.run、Ready PR、required CI を通して develop に配送する（検証方法：原典 AC-23）。
 - **AC-B1-01**: （B1）固定 f351/asset/inventory/source/lock/toolchain と actual binary tuple を検査。原典では未実装（検証方法：原典 AC-B1-01）。
@@ -196,3 +196,4 @@ B1 FR-005 / FR-B1-002 recovery clarification の第 2 段落（原典）: The tw
 - v3 r1（2026-12-24、#8617）：オーナー裁定 57〜63（2026-12-14）と裁定 63 の追記（2026-12-15）を反映し、PM に任せるリポジトリの管理の変更の範囲を狭めた。FR-011〜FR-015、AC-024〜AC-027 を追加し、FR-7311-1・FR-7311-2・AC-015・AC-018 に置き換えの注記を付けた。管理権限を隔離する身元がまだ無いので、いまは 3 つの操作をすべて断り、利用者が GitHub で行う。あわせて、AC-018 の承認の段を、実行して後で確かめるいまの動き（#8083）に合わせた。
 - v1 r1（2026-12-04）：初版。Issue #4249 から転記（#8148 第11弾）。2026-11-27 再投稿の統合状態（基底＋#4685・#4800・#5353・B1・#7501・#7361・#7311・#4489 の各節）を転記し、ID のない追補要件 3 件（FR-008〜FR-010）を付番した。
 - v2 r1（2026-12-08、#8149）：原典（Issue #4249 のコメント 7219444422／7219444852）と箇条単位で照合し、参照（#4685 AC-N）や例示・後続の文が落ちていた受け入れ基準 5 件（AC-010〜AC-013・AC-019）の文面を原典の全文へ差し替えた。あわせて、振る舞い（AS-B1-04／05・AS-7501-02／03 の禁止条件 4 か所、#4685・Issue #5353 節のシナリオと B1 の Edge cases 3 項目）、対象外（子 Issue 節の 6 項目）、設計（段階 3 の一覧 3 項目、許可の記録の 2 文、#4685・Issue #5353 節・Issue #7501 節の成功基準、B1 recovery clarification の第 2 段落）に原典から落ちていた記述を補った。ID の追加 0 件。
+- v5 r2（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 2 件に、廃止または一部置き換えの印を付けた（AC-004、AC-021）。文面は変えていない。

@@ -3,7 +3,7 @@ id: profile-window
 title: Profile ウィンドウ — プロファイル管理と環境変数グリッド
 area: gui
 version: 3
-revision: 1
+revision: 2
 status: current
 depends_on:
   - settings-and-profiles
@@ -119,7 +119,7 @@ supersedes_issues:
 - **AC-001**: Profile ウィンドウでプロファイル一覧表示、active 切替、profile CRUD、env_vars CRUD、disabled_env CRUD、Result 表示ができる（原典 SC-001）。
 - **AC-002**: Profile 変更が `config.toml` に即時反映され、複数 Profile window に同じ最新 snapshot が表示される（原典 SC-002）。
 - **AC-003**: `default` profile 制約、重複 key、存在しない profile などの invalid 操作が backend contract で拒否される（原典 SC-003）。
-- **AC-004**: canvas workspace の共通 window contract に準拠している（原典 SC-004）。
+- **AC-004**: canvas workspace の共通 window contract に準拠している（原典 SC-004）。（廃止、2026-12-27 に明記：自由に置ける窓とキャンバスは無い。環境変数の画面は、gwt の設定の「Environment variables」のタブに置く。FR-024、#7007）
 - **AC-005**: （AC-009、AC-010 で置き換え）Profile Metadata より下に旧 Profile variables / Disabled OS variables / Merged preview / Save Now が残らず、単一グリッドとして操作できる（原典 SC-005）。
 
 ### #7007 設計項目からの統合（2026-12-05、バッチ B14）
@@ -154,3 +154,4 @@ supersedes_issues:
 - v1 r3（2026-12-05）：#7007 設計項目の変換バッチ B14 として、項目102・103・153・166 を統合し、FR-016〜FR-023・AC-006〜AC-008 を追記した。対応表は specs/MIGRATION.md を参照。
 - v1（2026-12-04、#8148）：Issue #2015 から転記。本体＋2026-05-28 follow-up（環境変数グリッド統合）を含む。SPEC-1921 Phase 52 の委譲（T231）が未取り込みであることを転記注記に記録した。
 - 束ね記録（2026-12-04、#8148 第30弾）: Issue #2010（GUI SPEC: Knowledge Workspace Windows）を本仕様と memo-window（#2016）・knowledge-bridge-window（#2017）へ束ねた。根拠は #2010 本文自身の SUPERSEDED 宣言（#2015・#2016・#2017 への分割）とクローズコメント（issuecomment-4249404025）で、クローズ理由は分割による後継への移行であり不採用ではない。照合結果: #2010 本文に固有の FR／AC は無く（分割宣言と tasks のみ）、Settings & Profile ウィンドウ分（ドメイン所有 #1933）は本仕様が引き継ぎ、ドメイン所有の対応は本仕様の depends_on（settings-and-profiles）に残る。
+- v3 r2（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 1 件に、置き換えの印を付けた（AC-004）。元の文面は変えていない。

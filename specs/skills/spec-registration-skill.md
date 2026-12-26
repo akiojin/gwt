@@ -3,7 +3,7 @@ id: spec-registration-skill
 title: gwt-register-spec スキル — SPEC 登録の検証・ライフサイクル・hard fail 契約
 area: skills
 version: 5
-revision: 1
+revision: 2
 status: current
 depends_on:
   - skill-system-and-hooks
@@ -83,7 +83,7 @@ SPEC を新規登録する作業者は、gwt-register-spec を経由すること
 
 ## 受け入れ基準
 
-- **AC-001**: **正常系 (Happy path)**: agent が gwt-discussion の Action Bundle "Register Spec" を選択し、title と body file を渡す。skill は validation を全 PASS して `gwtd issue spec create` で器を作成、続けて `gwtd issue spec <n> --edit spec -f <body>` で content を投入、最後に `gwtd issue spec <n> --section spec` で非空確認まで完了する。返り値として作成された Issue 番号と URL を agent に返す。
+- **AC-001**: **正常系 (Happy path)**: agent が gwt-discussion の Action Bundle "Register Spec" を選択し、title と body file を渡す。skill は validation を全 PASS して `gwtd issue spec create` で器を作成、続けて `gwtd issue spec <n> --edit spec -f <body>` で content を投入、最後に `gwtd issue spec <n> --section spec` で非空確認まで完了する。返り値として作成された Issue 番号と URL を agent に返す。（一部置き換え、2026-12-27 に明記：スキル `gwt-register-spec` は無く、「Register Spec」は `gwt-register-issue` の設計が要る登録が受け持ち、検証、作成、中身の書き込み、読み戻しの確認の順と、番号と URL を返すことは変わらない。FR-001・FR-010）
 - **AC-002**: **Structural validation 失敗**: title が `SPEC:` で始まらない / 7 sections のいずれかが欠損 / FR-* 行が 0 件 / `[NEEDS CLARIFICATION]` マーカーを含む場合、skill は GitHub Issue を一切作成せず、validation issue 一覧を agent に差し戻す。orphan Issue は作られない。
 - **AC-003**: **Format-quality validation 失敗**: H1 が title と一致しない / FR ID が連続していない場合、skill は同様に Issue 作成を中止し format-quality issue を差し戻す。
 - **AC-004**: **create 成功 / edit 失敗 (部分成功 = recovery 必要)**: `gwtd issue spec create` は成功したが `--edit spec` が GitHub API 失敗等で失敗した場合、skill は作成された Issue 番号と再投入手順を含む recovery 報告を返す。完全な ABORT 状態にせず agent が次に取るべき action を明示する。
@@ -97,7 +97,7 @@ SPEC を新規登録する作業者は、gwt-register-spec を経由すること
 - **AC-012**: `cargo fmt --check` が CLEAN（原典の成功基準 4。元は ID なし、転記時に付番）
 - **AC-013**: `pnpm lint:skills` が新 SKILL.md frontmatter で通過（原典の成功基準 5。元は ID なし、転記時に付番）
 - **AC-014**: 手動 E2E: dummy SPEC body を register-spec 経由で作成 → `gwtd issue spec <n>` で 7 section が読める → Issue close で完結（原典の成功基準 6。元は ID なし、転記時に付番）
-- **AC-015**: gwt-discussion の Action Bundle から "Register Spec" を選択して end-to-end フローが回ること（原典の成功基準 7。元は ID なし、転記時に付番）
+- **AC-015**: gwt-discussion の Action Bundle から "Register Spec" を選択して end-to-end フローが回ること（原典の成功基準 7。元は ID なし、転記時に付番）（一部置き換え、2026-12-27 に明記：「Register Spec」を受けるスキルは `gwt-register-spec` ではなく `gwt-register-issue` で、`gwt-discussion` から選んで最後まで進めることは変わらない。FR-010）
 - **AC-016**: markdownlint / commitlint クリーン（原典の成功基準 8。元は ID なし、転記時に付番）
 
 ## 非機能要件
@@ -124,3 +124,4 @@ SPEC を新規登録する作業者は、gwt-register-spec を経由すること
 - v3 r1（2026-12-09、#8149）：原典（Issue #2784 の本文の spec）と箇条単位で照合した。AC-001〜AC-005 は原典の受け入れシナリオ 1〜5 と内容が合っていなかった（シナリオ 3「Format-quality validation 失敗」とシナリオ 5「Lifecycle 連動」が別の内容に置き換わっていた）ため、原典の文面へ差し替えた（5 件）。振る舞いの節のシナリオ 1〜5 も同じ理由で原典の文面にした。原典の成功基準 8 件を AC-009〜AC-016 として、原典の Out of Scope (v1) の 6 項目を対象外へ、原文のまま追加した。FR と v2 の行は変更なし。
 - v4 r1（2026-12-25、#8149）：意味変更。仕様 PR の自動マージについて、FR-019 をオーナー裁定（2026-12-10、2026-12-13 の裁定34）に合わせた。
 - v5 r1（2026-12-26、#8149）：意味変更。無くなったスキル gwt-register-spec の後継を明記した。文面は変えていない。
+- v5 r2（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 2 件に、置き換えの印を付けた（AC-001、AC-015）。

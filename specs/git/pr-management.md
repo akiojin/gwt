@@ -3,7 +3,7 @@ id: pr-management
 title: PR 管理（PR ステータス表示とライフサイクル）
 area: git
 version: 5
-revision: 2
+revision: 3
 status: current
 depends_on: []
 issues:
@@ -71,12 +71,12 @@ mergeability 再取得の retry 中に PR ステータスを表示すると、�
 
 ## 受け入れ基準
 
-- **AC-001**: Given: PR に必須 checks が設定されている When: 必須 checks が `queued` または `in_progress` の状態で PR 管理画面を開く Then: 主状態は `Checking merge status...` と表示され、`Blocked` にはならない（原典 S1）
-- **AC-002**: Given: PR で必須 checks が失敗している、または review が `CHANGES_REQUESTED` である When: PR 管理画面を開く Then: 主状態は `Blocked` と表示される（原典 S2）
-- **AC-003**: Given: PR が `MERGED` / `CLOSED` / `CONFLICTING` / `MERGEABLE` のいずれかである When: PR 管理画面または関連バッジを表示する Then: 既存の意味と表示は維持される（原典 S3）
-- **AC-004**: Given: mergeability 再取得の retry 中である When: PR ステータスを表示する Then: 主状態は `Checking merge status...` を維持し、merge 実行はできない（原典 S4）
-- **AC-005**: 必須 checks 実行中の PR が `Blocked` ではなく `Checking merge status...` と表示される（原典 SC-001）
-- **AC-006**: 必須 checks 失敗または `CHANGES_REQUESTED` の PR は引き続き `Blocked` と表示される（原典 SC-002）
+- **AC-001**: Given: PR に必須 checks が設定されている When: 必須 checks が `queued` または `in_progress` の状態で PR 管理画面を開く Then: 主状態は `Checking merge status...` と表示され、`Blocked` にはならない（原典 S1）（一部置き換え、2026-12-27 に明記：PR の独立した画面は無く、課題の詳細の節に出す。終わっていない必須の検査は、`Checks` の行に名前と一緒に出す。取り込めないとは出さないことは有効。本仕様 FR-003、specs/gui/issue-window-sole-work-surface.md FR-053）
+- **AC-002**: Given: PR で必須 checks が失敗している、または review が `CHANGES_REQUESTED` である When: PR 管理画面を開く Then: 主状態は `Blocked` と表示される（原典 S2）（一部置き換え、2026-12-27 に明記：PR の独立した画面と、`Blocked` の 1 語は無い。課題の詳細の節に、失敗した検査は `Checks` の行、差し戻しは `Review` の行で出す。本仕様 FR-003・FR-006、specs/gui/issue-window-sole-work-surface.md FR-053）
+- **AC-003**: Given: PR が `MERGED` / `CLOSED` / `CONFLICTING` / `MERGEABLE` のいずれかである When: PR 管理画面または関連バッジを表示する Then: 既存の意味と表示は維持される（原典 S3）（一部置き換え、2026-12-27 に明記：PR の独立した画面とバッジは無く、課題の詳細の節の行で出す。4 つの状態の意味は変わらない。本仕様 FR-003・FR-004、specs/gui/issue-window-sole-work-surface.md FR-053）
+- **AC-004**: Given: mergeability 再取得の retry 中である When: PR ステータスを表示する Then: 主状態は `Checking merge status...` を維持し、merge 実行はできない（原典 S4）（一部置き換え、2026-12-27 に明記：取り込めるかを GitHub が答えていない間は、課題の詳細の節の `Merge` の行に、確かめている途中と出す。その間に取り込めないことは有効。本仕様 FR-006、specs/gui/issue-window-sole-work-surface.md FR-053）
+- **AC-005**: 必須 checks 実行中の PR が `Blocked` ではなく `Checking merge status...` と表示される（原典 SC-001）（一部置き換え、2026-12-27 に明記：`Checking merge status...` の文は使わず、終わっていない必須の検査を、課題の詳細の節の `Checks` の行に名前と一緒に出す。取り込めないとは出さないことは有効。本仕様 FR-003、specs/gui/issue-window-sole-work-surface.md FR-053）
+- **AC-006**: 必須 checks 失敗または `CHANGES_REQUESTED` の PR は引き続き `Blocked` と表示される（原典 SC-002）（一部置き換え、2026-12-27 に明記：`Blocked` の 1 語は使わず、課題の詳細の節に、失敗した検査は `Checks` の行、差し戻しは `Review` の行で出す。本仕様 FR-003・FR-006、specs/gui/issue-window-sole-work-surface.md FR-053）
 - **AC-007**: `MERGED`／`CLOSED`／`CONFLICTING`／`MERGEABLE` の既存挙動に回帰がない（原典 SC-003）
 - **AC-008**: 必須 checks が成功し、gwt の確認も通った PR の review が `CHANGES_REQUESTED` のとき、取り込みへ進まず、理由が残り、試行の回数は変わらない。取り込み待ちの PR が差し戻されたときは、自動の取り込みを解除して確認の段階へ戻る。判定が変わると、次の見回りで取り込み待ちへ進み、自動の取り込みの付け直しを PM に頼む（検証方法：自動テスト）
 - **AC-009**: 課題の詳細は、差し戻された PR の Review を合格と表示しない。取り込めるか未確定の PR の Merge を準備済みと表示しない（検証方法：自動テスト）
@@ -108,3 +108,4 @@ mergeability 再取得の retry 中に PR ステータスを表示すると、�
 - v4 r1（2026-12-26、#7007）：意味変更。人が GitHub で差し戻した PR と、取り込めるかが未確定の PR を、gwt の取り込みの判定と課題の詳細に反映した。FR-005、FR-006、AC-008、AC-009 を追加した。
 - v5 r1（2026-12-26、#7007）：意味変更。FR-005 と AC-008 で、差し戻しが解けた時に、自動の取り込みの付け直しを PM に頼むことにした。解除したままになり、承認の後も取り込まれなかった。
 - v5 r2（2026-12-26、#7007）：FR-006 の 2 つの状態を、タスクの会話の「Merge waits for」にも、だれを待っているかの文で出すようにした。意味は変えていない。
+- v5 r3（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 6 件に、廃止または一部置き換えの印を付けた（AC-001、AC-002、AC-003、AC-004、AC-005、AC-006）。文面は変えていない。

@@ -3,7 +3,7 @@ id: file-tree-console-surface-removal
 title: 未使用サーフェスの撤去 — File Tree / Console / GUI 内 PR 閲覧経路
 area: gui
 version: 2
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
@@ -68,7 +68,7 @@ supersedes_issues:
 - **AC-008**: README.md / README.ja.md と、両サーフェスに言及するスキル・生成ガイダンスが同じ変更で更新されている（検証方法：原典 AC-8）。
 - **AC-009**: 単独削除が 4,841 行以上（File Tree 4,068 / Console 773）であり、Playwright spec が 2 本減っている（`file-tree-editor.spec.ts` / `console-window-live.spec.ts`）（検証方法：原典 AC-9）。
 - **AC-010**: `cargo build` / `cargo clippy --all-targets --all-features -- -D warnings` / `cargo test -p gwt-core -p gwt --all-features` が green で、削除に伴う dead code 警告が残っていない。フロントエンド contract test と Playwright suite も green（検証方法：原典 AC-10）。
-- **AC-011**: Add Window に PR / FILE TREE / CONSOLE のタイルが無く、キーボード移動でも到達しない。他の現行タイルの配置が正常で、headed E2E dark / light が成功する（検証方法：原典 AC-11）。
+- **AC-011**: Add Window に PR / FILE TREE / CONSOLE のタイルが無く、キーボード移動でも到達しない。他の現行タイルの配置が正常で、headed E2E dark / light が成功する（検証方法：原典 AC-11）。（一部置き換え、2026-12-27 に明記：画面の割り付けを固定にしたので「Add Window」の画面そのものが無いが、PR、FILE TREE、CONSOLE の画面へ入る道が無いことは有効。#7007、specs/core/intake-lane-removal.md FR-010 の注記）
 - **AC-012**: preset pr を含む workspace をエラーなく復元し、PR 窓だけを破棄して他の窓を全て保持する回帰テストが成功する（検証方法：原典 AC-12）。
 - **AC-013**: pr.list / pr.create / pr.edit / pr.ready の契約を変更せず、既存契約テストが green（検証方法：原典 AC-13）。
 - **AC-014**: GUI の PR 一覧・詳細を表示する kind、frontend/backend event、描画経路が残っていない（検証方法：原典 AC-14）。
@@ -91,3 +91,4 @@ supersedes_issues:
 
 - v1 r1（2026-12-04）：初版。Issue #4174 から転記（#8148 第11弾）。2026-10-16 実装前同期（FR-009・AC-011〜AC-014）を含む統合状態を転記。
 - v2 r1（2026-12-08、#8149）：原典（Issue #4174 の本文）と箇条単位で照合し、識別子が落ちていた 4 件（FR-001・FR-003・FR-006・AC-001。`preset.rs:512`・`persistence.rs:307`・`persistence.rs:354` と index.html の行位置）の文面を原典の全文へ差し替えた。設計に、2026-10-16 実装前同期の 2 項目を原文で追記した。追加 0 件。
+- v2 r2（2026-12-27）：意味を変えない整理。今の決定で古くなった受け入れ基準 1 件に、廃止または置き換えの印を付けた（AC-011）。

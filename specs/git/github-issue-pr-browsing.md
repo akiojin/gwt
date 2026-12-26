@@ -3,7 +3,7 @@ id: github-issue-pr-browsing
 title: GitHub Issue/PR 閲覧 — 検索・詳細・PR ダッシュボード・Agent 起動
 area: git
 version: 6
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
@@ -167,7 +167,7 @@ GUI Issue Bridge は本仕様が定義する cache-backed Issue browsing surface
 - **AC-015**: 廃止済み（v2 で取り下げ、v5 で「欠番」の表記を改めた。裁定23）。v1 の文面：タブにフォーカスすると PR データが再読み込みされる（原典 AC-3.5。差異注記参照）。
 - **AC-016**: Issue 詳細で Shift+Enter を押すとエージェント起動ウィザードが開く（原典 AC-4.1）。（読み替え、2026-12-26 に明記：`r` と Shift+Enter は旧い端末画面の操作である。今の画面は自動で読み直し、始めるのはボタンで行う。削除せず明記して残す）
 - **AC-017**: エージェント起動時に Issue コンテキストが事前入力される（原典 AC-4.2）。
-- **AC-018**: Issue 起点での起動は標準の新規ブランチウィザードフローの `BranchTypeSelect` に入り、`IssueSelect` に Issue 番号を事前入力した状態を維持し、手動ブランチ入力に進むのに AI 設定を必要としない（原典 AC-4.3）。
+- **AC-018**: Issue 起点での起動は標準の新規ブランチウィザードフローの `BranchTypeSelect` に入り、`IssueSelect` に Issue 番号を事前入力した状態を維持し、手動ブランチ入力に進むのに AI 設定を必要としない（原典 AC-4.3）。（一部置き換え、2026-12-27 に明記：段に分かれた起動の画面でなく「Start by hand」の 1 枚を開き、ブランチの名前の頭を選ぶ段は通らない（課題を選んだ状態で開くこと、AI の設定が要らないことは有効）。specs/gui/launch-wizard.md FR-192）
 - **AC-019**: GUI の Issue / PR 一覧、詳細、検索、PR status 表示は `~/.gwt/cache/issues/` と local linkage store を読み、render path で GitHub API を直接呼ばない（原典 AC-5.1）。
 - **AC-020**: refresh や status reload は gwt-managed sync を先に実行し、cache 更新後に GUI が再読込する（原典 AC-5.2）。
 - **AC-021**: Issue 起点 launch、PR status refresh、関連 workflow action は gwt-managed path を使い、user-facing guidance に direct `gh issue` / `gh pr` を出さない（原典 AC-5.3）。
@@ -178,7 +178,7 @@ GUI Issue Bridge は本仕様が定義する cache-backed Issue browsing surface
 - **AC-026**: Issue row を選択すると、右 detail pane が cached Markdown detail と Launch Agent action を描画する（同シナリオ 2）。
 - **AC-027**: 完了した作業が必要な場合、Closed と All filters が closed Issues を明らかにし、Done lifecycle column は使わない（同シナリオ 3）。（廃止済み：設計正本 #7007 項目 117,154,218 の決定「課題画面に Close 済みの課題を出す切り替えは作らない」により、この行のうち「Closed 課題の表示切り替え・キャッシュ保持」に関わる部分は廃止・不採用。2026-12-10 のオーナー裁定で、削除せず明記して残す）
 - **AC-028**: Issue detail からの successful launch は `Session.linked_issue_number`、repo-scoped issue-link store、Work start event を保存し、Work owner は `Issue #N` として復元できる（原典 AC-6.1）。
-- **AC-029**: Issue 一覧は cache-backed render path のまま、local session ledger / WorkItems / issue-link store から related Work count と related Session count を表示できる（原典 AC-6.2）。
+- **AC-029**: Issue 一覧は cache-backed render path のまま、local session ledger / WorkItems / issue-link store から related Work count と related Session count を表示できる（原典 AC-6.2）。（一部置き換え、2026-12-27 に明記：関連する作業と会話の件数は一覧の行には出さず、関連するものはタスクの詳細で見る（手元の記録だけから作ることは有効）。specs/gui/issue-window-sole-work-surface.md FR-061）
 - **AC-030**: Issue detail は direct `linked_issue_number`、branch linkage、parseable Work owner のいずれかで関連 Work / Agent / Session を復元し、重複排除して新しい順に表示する（原典 AC-6.3）。
 - **AC-031**: Issue detail の関連 Work / Agent / Session 表示は v1 では display-only とし、Resume / Open Work 操作ボタンを追加しない（原典 AC-6.4）。（置き換え、2026-12-26 に明記：続きは、タスクの会話の画面から始められる。後継は specs/gui/task-conversation-screen.md。削除せず明記して残す）
 - **AC-032**: failed / cancelled launch は Issue session history を作成せず、既存の UI error と structured launch log 経路で扱う（原典 AC-6.5）。
@@ -218,3 +218,4 @@ GUI Issue Bridge は本仕様が定義する cache-backed Issue browsing surface
 - v1（2026-12-04、#8148）：Issue #1938 から転記。原典は本文格納型で、複数の Follow-up / Addendum を含む。2026-07-28 の棚卸しによる食い違い3件を差異注記として記録し、内容は原文どおりとした。
 - v6 r1（2026-12-26、#8149）：意味変更。一覧の行に出すもの、旧い端末画面の操作、続きの始め方に、今の形を明記した。文面は変えていない。
 - 束ね記録（2026-12-04、#8148 第29弾）: Issue #1922（SPEC-4: GitHub 統合 — Issue・PR・Git ビュー・ブランチ連携）を本仕様と git-view-branch-linkage（#1937）へ束ねた。根拠は #1922 自身のドメイン分割コメント（constitution.md の「各 SPEC は厳密に 1 カテゴリに属する」原則による分割の事後通知）で、US 単位の配分が明示されている。照合結果: #1922 の US-1（Issue の閲覧と検索）・US-2（Markdown 付きの Issue 詳細表示）・US-5（PR ステータス、CI チェック、マージ状態の表示）・US-6（Issue 詳細からのエージェント起動）と、FR-001（Issue 一覧）・FR-002（Markdown 詳細）・FR-005（PR ダッシュボード）・FR-006（PR 詳細）・FR-007（PrStatus）・FR-008（GraphQL 主／REST フォールバック）・FR-009（Issue 詳細からの起動）は本仕様（GITHUB ドメイン）が引き継ぐ。US-3・US-4 と FR-003・FR-004 は git-view-branch-linkage が引き継ぐ。#1922 は実装完了のうえ分割先 2 件の確定をもって COMPLETED クローズされたもので、不採用ではない。
+- v6 r2（2026-12-27、#8149）：意味を変えない整理。今の決定で古くなった受け入れ基準 2 件に、置き換えの印を付けた（一部置き換え 2 件：AC-018、AC-029）。文面は変えていない。

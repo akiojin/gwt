@@ -3,7 +3,7 @@ id: coordination-domain
 title: Coordination ドメイン — Shared Board・Agent Card・repo-local Provider
 area: core
 version: 4
-revision: 1
+revision: 2
 status: current
 depends_on: []
 issues:
@@ -89,7 +89,7 @@ A running implementation Session can receive repeated SessionStart events after 
 - **AC-003**: duplicate append、foreign acknowledgement、payload mismatch、crash points、privacy fault の adversarial tests が PASS（原典 SC-037）。
 - **AC-004**: SPEC #1921 / #3384 / #1974 の canonical readback、full affected verification、browser/user verification が current merged commit で揃う（原典 SC-038）。
 - **AC-005**: Explicit limit, default cap, unknown-key refusal, readable payload estimate, and regression verification satisfy Issue #4444 AC-1 through AC-6（原典 AC-4444-1。原典ではチェック欄付きで記録されていたが、チェック欄は持ち越さない）。
-- **AC-006**: Issue #4252 AC-1 through AC-5 pass on the delivered source, including independent-client replay/refresh, closed-tab refusal, deleted-worktree discovery, and no-write not_found regressions（原典 AC-4252-1。同上）。
+- **AC-006**: Issue #4252 AC-1 through AC-5 pass on the delivered source, including independent-client replay/refresh, closed-tab refusal, deleted-worktree discovery, and no-write not_found regressions（原典 AC-4252-1。同上）。（一部置き換え、2026-12-27 に明記：Recovery Center の画面は作らないので、その画面の読み直しと、閉じたタブからの操作を断る部分は当てはまらない（消えた作業フォルダーの記録を見つけること、読むだけで何も書かないことは有効）。FR-066・FR-4252-3 の廃止）
 - **AC-007**: Issue #6906 AC-1 through AC-3 have regression evidence and are delivered to develop（原典 AC-6906-1。同上）。
 - **AC-008**: Regression tests for limit:15, unknown key refusal, and default cap pass; cargo test -p gwt --all-features and cargo clippy --all-targets --all-features -- -D warnings pass（原典 2026-09-18 Amendment「Success criteria」。元は ID なし、転記時に付番）。
 - **AC-009**: Run the targeted recovery_store/runtime/controller regressions plus the approved CI-backed pre-pr verification matrix. UI behavior is verified with isolated checkout headed Chromium in dark/light themes and zero console/page errors. Required CI supplies broader Rust/clippy/coverage gates before delivery（原典 Issue #4252 amendment「Success criteria and related artifacts」。元は ID なし、転記時に付番）。
@@ -117,3 +117,4 @@ A running implementation Session can receive repeated SessionStart events after 
 - v2 r1（2026-12-08、#8149）：原典（Issue #1974 の本文の spec 節）と箇条単位で照合した。FR 17 件と AC-001〜AC-007 は原典と同文。原典にあって本ファイルに無かった 2026-09-18 Amendment（#4444）の Success criteria を AC-008、Issue #4252 amendment の Success criteria を AC-009 として原文のまま追加し、対象外に #4252 amendment の「Store-format migration、Recovery Center layout redesign を含まない」を追加した。差し替え 0 件、追加 2 件。
 - v3 r1（2026-12-10、#8149）：設計正本 #7007 で廃止・不採用と決まった機能に関わる要件 3 行に「廃止済み」と明記した（行の全体ではなく、当該の機能に関わる部分が対象）（オーナー裁定 2026-12-10「削除も履歴への分離もせず、廃止済みと明記して仕様に残す」）。対象：FR-066、FR-4252-3、AC-002。文面は変えていない。
 - v4 r1（2026-12-25、#8149）：掲示板の正本を GitHub Discussions とする決定（2026-12-04、2026-12-10）に合わせ、目的・対象外・依存仕様に読み替えと廃止を明記した。要件の文面は変えていない。
+- v4 r2（2026-12-27、#8149）：意味を変えない整理。今の決定で古くなった受け入れ基準 1 件に、置き換えの印を付けた（一部置き換え 1 件：AC-006）。文面は変えていない。
