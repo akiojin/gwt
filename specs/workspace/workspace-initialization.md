@@ -2,7 +2,7 @@
 id: workspace-initialization
 title: ワークスペース初期化 — Clone ウィザード・リポジトリ検出・Bare 自動修復・Normal→Bare 移行・main 保護
 area: workspace
-version: 7
+version: 8
 revision: 1
 status: current
 depends_on: []
@@ -42,6 +42,8 @@ gwt の正規レイアウトは **Nested Bare + Worktree 構成**である（`<w
 
 ### US-1: 初回ワークスペースセットアップ（P0）
 
+（読み替え、2026-12-26 に明記：旧い端末画面の要件である。今は、ブラウザーの「Open a project」の画面で開く。後継は specs/core/project-per-browser-tab.md と本仕様の FR-055 以降。削除せず明記して残す）
+
 Git リポジトリのないディレクトリで gwt を起動する開発者として、すぐに作業を開始できるよう、リポジトリのクローンへとガイドされたい。
 
 1. gwt が空ディレクトリで起動された場合、Initialization 画面（フルスクリーン・モーダルで他のナビゲーションをブロックする）が表示される。
@@ -61,6 +63,8 @@ Git リポジトリのないディレクトリで gwt を起動する開発者�
 4. クローン完了後のディレクトリ構成は `workspace/<repo-name>.git/`（bare リポジトリ）と `workspace/develop/`（develop worktree）。
 
 ### US-3: 既存リポジトリの検出（P0）
+
+（読み替え、2026-12-26 に明記：旧い端末画面の要件である。今は、ブラウザーの「Open a project」の画面で開く。後継は specs/core/project-per-browser-tab.md と本仕様の FR-055 以降。削除せず明記して残す）
 
 開発者として、gwt が既存の Bare + Worktree リポジトリを検出して直接ワークスペースに入ってほしい。
 
@@ -167,10 +171,10 @@ Migration must not require users to keep a default `develop`／`main` worktree a
 ## 機能要件
 
 - **FR-001**: 起動時にリポジトリ種別を検出する：`Normal`、`Bare { develop_worktree: Option<PathBuf>}`、`NonRepo`。検出は対象パス、その子ディレクトリ（`*.git` bare リポジトリと worktree マーカーのため）、および親ディレクトリをスキャンする。`Normal` は `.git/` ディレクトリを持つ checkout に限定し、`.git` が `gitdir:` を含む marker file の場合は linked worktree として扱い、migration を要求しない。※FR-051 により `develop_worktree` field の削除・unit variant 化が追加された。
-- **FR-002**: `ActiveLayer::Initialization` をモデルへ追加する — フルスクリーンモーダルであり Ctrl+G をブロックする。
-- **FR-003**: Initialization 画面：URL 入力フィールド、クローンの進捗、エラー表示。
-- **FR-004**: クローンは `git clone --bare --depth=1 <url> <repo-name>.git` のみを実行する。`git worktree add../develop develop` の自動実行は廃止する（FR-046〜FR-049 と整合）。`prepare_start_work_remote_develop` による remote `develop` ref の準備（FR-047）は維持する。（原典原文：クローンは `git clone --bare --depth=1 <url> <repo-name>.git` を実行し、続いて `git worktree add../develop develop` で develop worktree を作成する。`develop` ブランチが存在しない場合はデフォルトブランチで fallback する。2026-05-20 Update で上記へ改訂）（2026-12-24 補足：`prepare_start_work_remote_develop` は `prepare_start_work_base` に替わり、`develop` を作らない。FR-060）
-- **FR-005**: クローン成功後、`Model::reset(develop_worktree_path)` がすべての状態をその場で再読み込みする。
+- **FR-002**: `ActiveLayer::Initialization` をモデルへ追加する — フルスクリーンモーダルであり Ctrl+G をブロックする。（読み替え、2026-12-26 に明記：旧い端末画面の要件である。今は、ブラウザーの「Open a project」の画面で開く。後継は specs/core/project-per-browser-tab.md と本仕様の FR-055 以降。削除せず明記して残す）
+- **FR-003**: Initialization 画面：URL 入力フィールド、クローンの進捗、エラー表示。（読み替え、2026-12-26 に明記：旧い端末画面の要件である。今は、ブラウザーの「Open a project」の画面で開く。後継は specs/core/project-per-browser-tab.md と本仕様の FR-055 以降。削除せず明記して残す）
+- **FR-004**: クローンは `git clone --bare --depth=1 <url> <repo-name>.git` のみを実行する。`git worktree add../develop develop` の自動実行は廃止する（FR-046〜FR-049 と整合）。`prepare_start_work_remote_develop` による remote `develop` ref の準備（FR-047）は維持する。（原典原文：クローンは `git clone --bare --depth=1 <url> <repo-name>.git` を実行し、続いて `git worktree add../develop develop` で develop worktree を作成する。`develop` ブランチが存在しない場合はデフォルトブランチで fallback する。2026-05-20 Update で上記へ改訂）（2026-12-24 補足：`prepare_start_work_remote_develop` は `prepare_start_work_base` に替わり、`develop` を作らない。FR-060）（一部置き換え、2026-12-26 に明記：履歴は全部取り込む（`--depth=1` を付けない）。削除せず明記して残す）
+- **FR-005**: クローン成功後、`Model::reset(develop_worktree_path)` がすべての状態をその場で再読み込みする。（読み替え、2026-12-26 に明記：旧い端末画面の要件である。今は、ブラウザーの「Open a project」の画面で開く。後継は specs/core/project-per-browser-tab.md と本仕様の FR-055 以降。削除せず明記して残す）
 - **FR-006**: bare リポジトリで develop worktree が欠落している場合、worktree を自動作成して正常起動する。自動作成に失敗した場合のみエラー画面を表示する。※2026-05-20 Update で auto-repair を廃止。
 - **FR-007**: クローン後に pre-commit hook が自動インストールされ、main へのコミットのみをブロックする。Bare 構成では `<repo-name>.git/hooks/pre-commit` に配置される。
 - **FR-008**: hook は既存の hooks/pre-commit の内容を保持する（`upsert_managed_hook_block` で gwt-managed ブロックのみ追記）。
@@ -194,7 +198,7 @@ Migration must not require users to keep a default `develop`／`main` worktree a
 - **FR-026**: 各ローカルブランチに対して `git branch --set-upstream-to origin/<branch> <branch>` で上流トラッキングを再設定する。`origin/<branch>` が無いブランチはスキップ。
 - **FR-027**: 移行成功後、`<dir>/.gwt/project.toml` に `bare_repo_name`、`remote_url`、`created_at`、`migrated_from = "normal"` を書き出す。
 - **FR-028**: 任意のフェーズで失敗した場合、`rollback_migration()` を起動し `.gwt-migration-backup/` から完全復元する。ロールバック手順：(a) 部分作成された worktree を削除、(b) 部分作成された bare ディレクトリを削除、(c) バックアップから `.git/` とプロジェクトファイルを復元、(d) `.gwt-migration-backup/` を削除。
-- **FR-029**: 移行成功後、`Model::reset(<branch_worktree_path>)` でアプリ状態を再起動なしに再読み込みする。
+- **FR-029**: 移行成功後、`Model::reset(<branch_worktree_path>)` でアプリ状態を再起動なしに再読み込みする。（読み替え、2026-12-26 に明記：旧い端末画面の要件である。今は、ブラウザーの「Open a project」の画面で開く。後継は specs/core/project-per-browser-tab.md と本仕様の FR-055 以降。削除せず明記して残す）
 - **FR-030**: Bare repo containers without default worktree must open as Git Workspace Home rather than forcing migration or default worktree creation.（2026-05-06 Update）
 - **FR-031**: Migration-created or legacy branch worktrees that are not `work/*` must not be deleted by Workspace cleanup.（2026-05-06 Update）
 - **FR-032**: マイグレーション確認モーダル（US-6/US-7 共通）は Accept ボタンのみを提供する。Cancel／Skip／Decline／Quit を含む既存ボタンは UI とキーバインド双方で削除する。（2026-05-13 Update）（2026-12-26 一部置き換え：変えないまま続ける操作が無いことは変わらない。画面から出る操作は FR-064 で足した）
@@ -209,7 +213,7 @@ Migration must not require users to keep a default `develop`／`main` worktree a
 - **FR-041**: GitHub clone は Normal shallow checkout ではなく、SPEC-1934 正規 layout の Nested Bare Workspace Home（`<repo>.git/` + `.gwt/project.toml`）を直接作成する。Clone Project は local `main`／`develop` worktree を作成してはならない。（2026-05-13 Update）
 - **FR-042**: Clone Project は remote `develop` branch を必ず ensure する。remote に `develop` が無い場合は remote default branch から `develop` を自動作成し、作成に失敗した場合は clone を error として中止する。（2026-05-13 Update）（2026-12-24 の決定で置き換え：develop が無い remote に、聞かずに develop を作らない。後継は FR-060〜FR-063。削除せず明記して残す）
 - **FR-043**: Clone flow は progress／done／error backend events を WebView に送信し、done 時に `open_project_path_events(<parent>/<repo>)` 相当の project activation を実行する。（2026-05-13 Update）
-- **FR-044**: Clone flow は既存 target directory を上書きしない。途中失敗時は作成途中の empty/partial target を best-effort cleanup し、cleanup できない場合は手動削除可能な path を error に含める。（2026-05-13 Update）
+- **FR-044**: Clone flow は既存 target directory を上書きしない。途中失敗時は作成途中の empty/partial target を best-effort cleanup し、cleanup できない場合は手動削除可能な path を error に含める。（2026-05-13 Update）（2026-12-26 補足：作る場所と、gwt が途中で終わった時は FR-066）
 - **FR-045**: README.md／README.ja.md は WebView Project Picker の `Open Project...` と `Clone from GitHub...` を正しい user-facing 導線として説明し、retired Initialization wizard wording を使わない。（2026-05-13 Update）
 - **FR-046**: Clone Project 後の bare repo は `remote.origin.fetch = +refs/heads/*:refs/remotes/origin/*` を持ち、`git fetch origin --prune` で remote-tracking refs を同期しなければならない。（2026-05-15 Update）
 - **FR-047**: Clone Project は remote `develop` が存在しない場合、remote default branch から remote `develop` を作成しなければならない。作成失敗時は user-facing error を返し、partial Workspace Home を cleanup する。（2026-05-15 Update）（2026-12-24 の決定で置き換え：develop が無い remote に、聞かずに develop を作らない。後継は FR-060〜FR-063。削除せず明記して残す）
@@ -228,14 +232,14 @@ Migration must not require users to keep a default `develop`／`main` worktree a
 - **FR-055**: 通常の Git チェックアウト（Bare + Worktree 配置でないリポジトリ）を開いたときに検出し、移行の確認画面を出す。確認画面には、プロジェクトルート、現在のブランチ、未コミット変更の退避とサブモジュールの再初期化の注記、バックアップが `.gwt-migration-backup/` に保持される旨を出す。操作は「移行する」のみとし、Skip／Cancel は置かない（やめるときは画面を閉じる）。ワークツリーがロック中の場合は理由を出し、「移行する」を無効にする（#7007 項目131）。理由には、ロック中のフォルダーを全部と、それぞれを解く `git worktree unlock` の命令、解いた後にこの画面を読み直すことを書く（2026-12-26 一部置き換え：操作と言葉は FR-064。ロック中の扱いは変わらない）
 - **FR-056**: 移行の実行中は、フェーズ（検証／バックアップ作成／Bare リポジトリ構築／ワークツリー設定／サブモジュール復元／上流追跡の復元／片付け）と進捗を出す（#7007 項目131）
 - **FR-057**: 移行の失敗時は、失敗したフェーズ・エラー内容・復旧状況（変更なし／巻き戻し完了／一部手動確認が必要）を示す。移行保留の状態は維持され、次に開いたときに再提示される（#7007 項目131）（2026-12-26 補足：保留は、gwt を始め直しても残す。元に戻せた時は控えを消し、次の移行を妨げない。FR-065）
-- **FR-058**: Git 管理されていないフォルダを開くときは、その理由と始め方（そのまま開く／Git 化して開く）を案内する画面をプロジェクト追加フローに置く（#7007 項目204）（v7 で具体化、2026-12-26：「そのまま開く」と「Git 化して開く」は、「このパソコンの中だけ」と「GitHub にも置く」に置き換える。どちらも Git に入れてから開く。FR-071〜FR-073）
+- **FR-058**: Git 管理されていないフォルダを開くときは、その理由と始め方（そのまま開く／Git 化して開く）を案内する画面をプロジェクト追加フローに置く（#7007 項目204）（v8 で具体化、2026-12-26：「そのまま開く」と「Git 化して開く」は、「このパソコンの中だけ」と「GitHub にも置く」に置き換える。どちらも Git に入れてから開く。FR-071〜FR-073）
 - **FR-059**: 閉じたプロジェクトは、プロジェクト一覧の「閉じたプロジェクト」から一覧に戻せるようにする。閉じたプロジェクトの扱いは project-tab-management と相互参照する（#7007 項目204）
 
 ### 作業を始める元のブランチ（2026-12-24 の決定）
 
 これまでは、GitHub に `develop` が無いと、clone と作業の開始で gwt が既定のブランチから `develop` を作り、聞かずに push していた。利用者のリポジトリの形を、断りなく変えることになるので、やめる。
 
-- **FR-060（元のブランチ）**: 作業を始める元のブランチは、remote に `develop` があれば `develop`、無ければ remote の既定のブランチとする。clone、作業の開始、使い回す作業コピーの更新、担当に渡す指示（受け入れ基準を照合する相手と、取り込み先）、届いたかの判定、届いた作業の片付けは、同じ決め方を使う。`develop` がある時の動きは変えない（v6 で一部置き換え、2026-12-26：人が選んだブランチがあれば、それを先に使う。FR-070）
+- **FR-060（元のブランチ）**: 作業を始める元のブランチは、remote に `develop` があれば `develop`、無ければ remote の既定のブランチとする。clone、作業の開始、使い回す作業コピーの更新、担当に渡す指示（受け入れ基準を照合する相手と、取り込み先）、届いたかの判定、届いた作業の片付けは、同じ決め方を使う。`develop` がある時の動きは変えない（v7 で一部置き換え、2026-12-26：人が選んだブランチがあれば、それを先に使う。FR-070）
 - **FR-061（作らない）**: gwt は、元のブランチになる `develop` を、remote に聞かずに作らない。clone と作業の開始で remote に書き込むのは、その作業のブランチ（`work/*`）だけとする。`develop` を作るのは、利用者がそう選んだ時だけとする
 - **FR-062（既定のブランチが分からない時）**: `develop` が無く、remote の既定のブランチも確かめられない時は、推測した名前で進めない。clone と作業の開始を、理由を示して止める。clone で作りかけたものは片付ける（FR-044）
 - **FR-063（前に作られた develop）**: 前の gwt が作った `develop` は、そのまま元のブランチとして使う。gwt は消さない
@@ -248,7 +252,8 @@ Migration must not require users to keep a default `develop`／`main` worktree a
   - 「そのままにする」は、確認を取ってから、控えを `.gwt-migration-set-aside-<時刻>/` へ名前だけ変えて残す。中身は消さない
   - 名前が `.gwt-migration-` で始まるフォルダーは gwt の物とし、控えにも、移す物にも入れない
   - 前の版の控えには、この記録が無い。gwt が作った `<名前>.git` がプロジェクトに残っていれば、途中で止まったと見なす。外にある作業フォルダーの控えがあって元の場所が分からない時は、自動では戻さず、控えの場所を示す
-- **FR-066**: 移行が終わった時、プロジェクトを開いた時と同じ条件で PM を始める。人が開き直す必要は無い。プロジェクトが止めてある時は、始める操作をした時に始まる。
+- **FR-066（途中で止まった取り込み）**: clone は、`<parent>/.gwt-clone-<repo>-<番号>/` の中で作り、全部そろってから `<parent>/<repo>` の名前にする。途中で gwt が終わっても、作りかけが `<parent>/<repo>` に残らず、次の clone が「もうある」と断られない。残った作りかけは、同じ場所への次の clone が片付ける。片付けるのは、gwt の名前と印のファイルがあり、ほかの gwt が取り込み中でない物だけとする。前の版が残した `<parent>/<repo>` は、利用者の物と見分けられないので消さない（FR-044 の補足）
+- **FR-067**: 移行が終わった時、プロジェクトを開いた時と同じ条件で PM を始める。人が開き直す必要は無い。プロジェクトが止めてある時は、始める操作をした時に始まる。
 - **FR-070（人が選んだ元のブランチ）**: 元のブランチは、プロジェクトごとに人が選べる。選ぶ所は、初めて開く時の「Starts from」の行と、プロジェクトの設定の「Merge changes into」の行とする。選んだ物は FR-060 の決め方より先に使い、FR-060 に挙げた全部の所で同じ答えにする。選べるのは remote にあるブランチだけで、`work/*` と PM の席のブランチは並べない。自動で決まるブランチを選ぶことは、選んでいないことと同じとする。選んだブランチが remote から無くなった時は、ほかのブランチへ黙って移らず、作業の開始を、理由を示して止める。動いているタスクには、始めた時のブランチへ届けるよう伝えてあるので、タスクが動いている間は変えられない。選んだ物はこのリポジトリの Git の共通のフォルダーに 1 つだけ保存し、remote には何も書かない。配置を変えても引き継ぐ
 - **FR-071（Git に入っていないフォルダーの置き場所）**: Git に入っていないフォルダーを選ぶと、「Also on GitHub」と「Only on this computer」のどちらかを選んでもらう。GitHub に置く時は、GitHub での名前を直せる。選んでボタンを押すまで、フォルダーにも GitHub にも何も作らない。Git に入れた後は、もう一度中を読み、ふつうの確認の画面へ進む。開くのは、その画面の「Start」を押した時とする。このパソコンの中だけの時は、PM との相談ができ、タスクには GitHub が要ることを画面で伝える。いくつものプロジェクトが入ったフォルダー（ホーム、一番上のフォルダー、2 万ファイルを超えるもの）は断り、理由を出す
 - **FR-072（最初の記録）**: 最初の記録は、フォルダーの中に一時的に作り、できあがってから一度で置く。途中で失敗した時は、フォルダーを元のままにする。利用者のファイルは、動かさず、書き換えず、消さない。`.gitignore` も作らない。GitHub に置く時は、非公開のリポジトリを作り、非公開だと GitHub が答えた時だけファイルを送る。送る所で失敗した時は、もう一度押すと、続きから送る
@@ -299,7 +304,7 @@ Migration must not require users to keep a default `develop`／`main` worktree a
 - **AC-038**: 通常の Git チェックアウトを開くと移行の確認画面が出て、プロジェクトルート・現在のブランチ・未コミット変更の退避とサブモジュールの再初期化の注記・バックアップの保持先（`.gwt-migration-backup/`）が表示され、操作は「移行する」だけで Skip／Cancel が無い。ワークツリーがロック中の場合は理由が表示され「移行する」が無効になる。ロック中のフォルダーと、それを解く命令が全部出る。（検証方法：実機検証、frontend unit）（#7007 項目131）（2026-12-26 一部置き換え：操作と言葉は AC-047）
 - **AC-039**: 移行の実行中に、フェーズ（検証／バックアップ作成／Bare リポジトリ構築／ワークツリー設定／サブモジュール復元／上流追跡の復元／片付け）と進捗が表示される。（検証方法：実機検証）（#7007 項目131）
 - **AC-040**: 移行が失敗すると、失敗したフェーズ・エラー内容・復旧状況（変更なし／巻き戻し完了／一部手動確認が必要）が示され、移行保留のまま次に開いたときに確認画面が再提示される。（検証方法：実機検証）（#7007 項目131）
-- **AC-041**: Git 管理されていないフォルダを開くと、その理由と始め方（そのまま開く／Git 化して開く）を案内する画面がプロジェクト追加フローに出る。（検証方法：実機検証）（#7007 項目204）（v7 で置き換え、2026-12-26：AC-058）
+- **AC-041**: Git 管理されていないフォルダを開くと、その理由と始め方（そのまま開く／Git 化して開く）を案内する画面がプロジェクト追加フローに出る。（検証方法：実機検証）（#7007 項目204）（v8 で置き換え、2026-12-26：AC-058）
 - **AC-042**: 閉じたプロジェクトがプロジェクト一覧の「閉じたプロジェクト」から一覧に戻せる。（検証方法：実機検証）（#7007 項目204）
 
 ### 作業を始める元のブランチ（2026-12-24 の決定）
@@ -311,7 +316,9 @@ Migration must not require users to keep a default `develop`／`main` worktree a
 - **AC-047**: 配置を変える確認の画面に「Not now」と「Change the layout」だけがある。「Not now」を押すとプロジェクトの一覧へ移り、何も送られず、開き直すと同じ確認が出る。Esc では閉じない。ロック中は「Change the layout」だけが押せない。画面に Bare、Worktree、Normal Git、Migrate の言葉が無い。（検証方法：単体テストと画面の試験）（FR-064）
 - **AC-048**: 配置を変えるどの段で gwt が終わっても、次に開いた時に見つかり、「元に戻す」で、コミットしていない変更、Git に入れていないファイル、外にある作業フォルダーが、始める前と同じ内容に戻る。止まった後に書いたファイルは、別のフォルダーに残る。戻した後に、もう一度変えられる。（検証方法：段ごとに止める自動テスト）（FR-065）
 - **AC-049**: 移行が失敗して元に戻った後、または確認に答えないまま gwt を始め直した後も、そのプロジェクトで何も始まらず、同じ確認が出る。前の版から、配置を変えずに使っていたプロジェクトは、今までどおり始まる。（検証方法：自動テスト）（FR-057・FR-065）
-- **AC-050**: 移行を待っている間は PM が始まらず、移行が終わると、開き直さずに PM が1つ始まる。（検証方法：Rust unit）（FR-066）
+- **AC-050**: 途中で止まった時の画面に、「Not now」「Leave as it is…」「Continue」「Put everything back」の 4 つがある。「Leave as it is…」は、控えの場所と、消さないことを示して、もう一度確かめるまで何も送らない。Esc では閉じない。失敗した後の画面には「Not now」と「Try again」がある。390px の幅でも、ボタンの字が切れない。（検証方法：単体テストと画面の試験）（FR-065）
+- **AC-051**: 取り込みの途中で gwt が終わった跡がある場所で、同じリポジトリをもう一度取り込める。跡は消え、ほかの gwt が取り込み中の物と、印の無いフォルダーは残る。失敗した取り込みは、何も残さない。（検証方法：実際の Git を使うテスト）（FR-066）
+- **AC-052**: 移行を待っている間は PM が始まらず、移行が終わると、開き直さずに PM が1つ始まる。（検証方法：Rust unit）（FR-067）
 - **AC-055**: `develop` のあるリポジトリで別のブランチを選ぶと、どの worktree から聞いても、作業の元、届いたかの比べ先がそのブランチになる。無い名前は断られ、前の答えが残る。選んだブランチが remote から消えると、作業の開始は名前の入った理由で止まる。`develop` を選び直すと、選んでいない状態に戻る。（検証方法：実際の Git を使うテスト）（FR-070）
 - **AC-056**: 初めて開く画面で別のブランチを選ぶと、gwt がそのブランチの必須の検査を読み直してから「Start」を押せるようになり、開いたプロジェクトはそのブランチから始まる。（検証方法：画面のテスト、検査を読む所の自動テスト）（FR-070）
 - **AC-057**: プロジェクトの設定で選ぶと、サーバーが答えた物が出る。タスクが動いている間は、理由が出て変わらない。（検証方法：画面のテスト、自動テスト）（FR-070）
@@ -354,13 +361,15 @@ Migration must not require users to keep a default `develop`／`main` worktree a
 
 ## 変更履歴
 
-- v3 r1（2026-12-26、#7007）：意味変更。移行の後に PM が始まることを足した（FR-066、AC-050）。
+- v3 r1（2026-12-26、#7007）：意味変更。移行の後に PM が始まることを足した（FR-067、AC-052）。
 - v1 r1（2026-12-04）：Issue #1934 から転記。原典はコメント格納型（issuecomment-4240520373）で、2026-05-06（Workspace Home migration compatibility、FR-030・FR-031）・2026-05-13（Mandatory Migration：US-7、FR-032〜FR-035、AC-020〜AC-024／GitHub Repository Project Creation Revival：US-8、FR-036〜FR-045、AC-025〜AC-030）・2026-05-15（Branchless Clone Project：FR-046〜FR-049、AC-031〜AC-033）・2026-05-20（Open Project Auto-Select Retraction：US-7／US-8 の再定義、FR-050〜FR-054、AC-034〜AC-037、FR-004 改訂、FR-006・FR-018 廃止）の Update を含む。改訂・廃止の関係は各所に注記し、内容は原文どおりとした。番号の対応づけは転記注記と `specs/MIGRATION.md` の対応表に記録した。
 - 束ね記録（2026-12-04、#8148 第29弾）: Issue #1928（SPEC-10: プロジェクトワークスペース — 初期化・クローン・マイグレーション）の US-1（初回ワークスペースセットアップ）・US-2（Normal Clone）・US-3（既存リポジトリの検出）・US-4（レガシー bare リポジトリのマイグレーション案内）・US-5（develop ブランチのコミット保護）の CORE-TUI ドメイン分を本仕様へ束ねた。根拠は #1928 自身のドメイン分割コメントで、配分先として #1934 が明示されており、本仕様の転記注記にも「#1928（SPEC-10）の CORE-TUI 部分（workspace initialization）を分割したもの」と明記されている。#1928 の Phase 8（index lifecycle）は semantic-search-infrastructure（#1939）へ束ね済みであり、#1928 の範囲は全て後継が確定した。#1928 は COMPLETED クローズされたもので、不採用ではない。
 - v1 r2（2026-12-05）：#7007 設計項目の変換バッチ B17 として、項目131・204 を統合し、FR-055〜FR-059・AC-038〜AC-042 を追記した。対応表は specs/MIGRATION.md を参照。
 - v2 r1（2026-12-24、#1934）：意味変更。`develop` が無い remote に、聞かずに `develop` を作る動きをやめ、既定のブランチから始める形へ変えた。FR-060〜FR-063・AC-043〜AC-046 を追加し、食い違う FR-042・FR-047・AC-028・AC-031 と US-8（2026-05-13）シナリオ 5 に置き換えを、FR-004 に補足を明記した。元の文面は消していない。
 - v2 r2（2026-12-25、#7007）：移行の確認画面に、ロック中のフォルダーと解く命令を出すことを FR-055・AC-038 に加えた。
 - v4 r1（2026-12-26、#7007）：意味変更。配置を変える確認の画面に、やめる方法「Not now」と、やさしい言葉を足した（FR-064・AC-047）。食い違う FR-032・FR-055・AC-020 に置き換えを明記した。Skip（変えないまま続ける）を戻すものではない。初めて使う人の目で通した確認で、変えたくない人が進めなくなることが分かったため。
-- v5 r1（2026-12-26、#1934）：意味変更。配置を変えている途中で gwt が終わった時に、見つけて元に戻せるようにした（FR-065・AC-048）。移行の保留を、始め直しても残すようにした（FR-057・AC-049）。Resume は「戻してから初めから」、Discard は「控えを残したまま、そのままにする」とした。
-- v6 r1（2026-12-26、#7007、#1934）：意味変更。作業を始める元のブランチを、開く前とプロジェクトの設定で選べるようにした（FR-070、AC-055〜AC-057）。FR-060 に、選んだ物を先に使うことを足した。
-- v7 r1（2026-12-26、#7007）：意味変更。Git に入っていないフォルダーを、「GitHub にも置く」か「このパソコンの中だけ」を選んで始められるようにした（FR-071〜FR-073、AC-058〜AC-060）。FR-058 と AC-041 の始め方を置き換えた。
+- v5 r1（2026-12-26、#1934）：意味変更。配置を変えている途中で gwt が終わった時に、見つけて元に戻せるようにした（FR-065・AC-048・AC-050）。移行の保留を、始め直しても残すようにした（FR-057・AC-049）。Resume は「戻してから初めから」、Discard は「控えを残したまま、そのままにする」とした。
+- v5 r2（2026-12-26、#1934）：取り込みの途中で gwt が終わっても、次の取り込みが断られないようにした（FR-066・AC-051）。FR-044 に補足を足した。
+- v6 r1（2026-12-26、#8149）：意味変更。旧い端末画面の要件の読み替えと、取り込む履歴の範囲を明記した。文面は変えていない。
+- v7 r1（2026-12-26、#7007、#1934）：意味変更。作業を始める元のブランチを、開く前とプロジェクトの設定で選べるようにした（FR-070、AC-055〜AC-057）。FR-060 に、選んだ物を先に使うことを足した。
+- v8 r1（2026-12-26、#7007）：意味変更。Git に入っていないフォルダーを、「GitHub にも置く」か「このパソコンの中だけ」を選んで始められるようにした（FR-071〜FR-073、AC-058〜AC-060）。FR-058 と AC-041 の始め方を置き換えた。

@@ -1118,6 +1118,7 @@ ID はプロセスごとに一度取得するため、マシン名の変更後�
 旧ホストのキューを復旧するには、`scheduler.queue.adopt` に `{"terminal":"old-host"}` を渡します。
 未実行の項目を自ホストへ移し、旧スケジュール予約を解放して再計画します。
 claim 取得中・起動中・実行中の作業は既存の所有者に残し、他のホストのキューは変更しません。
+別の名前の下に残ったタスクは「Tasks」の上に名前と件数で出て、「Move them to this computer」で同じ引き取りができます。
 
 前提 Issue の完了を待つには、Issue 本文に `Blocked-by: #123 #456` のような行を追加します。
 Monitor はキュー内の位置を維持し、**Blocked by dependency** と未解決の Issue 番号を

@@ -393,7 +393,10 @@ impl EmbeddedServer {
             .route("/ws", get(websocket_handler))
             // project-per-browser-tab FR-046: the pictures that stand for
             // projects, from gwt's own folder.
-            .route(gwt::project_pictures::ROUTE, get(move |name| project_picture_handler(pictures, name)))
+            .route(
+                gwt::project_pictures::ROUTE,
+                get(move |name| project_picture_handler(pictures, name)),
+            )
             // Issue #4538 AC-1: per-project URLs share the entrypoint.
             .route(
                 "/p/{repo_hash}",

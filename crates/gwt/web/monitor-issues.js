@@ -10,6 +10,20 @@ export function clockTime(value) {
     : `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${time}`;
 }
 
+// An agent whose tool runs but never said that it started (session-start
+// FR-010): what gwt saw, in words, and what can be done about it.
+const UNHEARD = "SessionStart readiness pending:";
+export function unheardView(detail) {
+  const said = text(detail);
+  if (!said.startsWith(UNHEARD)) return null;
+  if (said.includes("may not have discovered its SessionStart hook")) return { cause: "settings",
+    reason: "The settings with which it reports to gwt are missing from its folder. Stop it and start it again: gwt writes them anew." };
+  if (said.includes("contention observed: yes")) return { cause: "busy",
+    reason: "gwt is still busy with this project's records, so the report may only be late. It goes on by itself once it arrives." };
+  return { cause: "unknown",
+    reason: "It may wait for you in its terminal, for example to sign in or to trust the folder. If nothing is asked there, stop it and start it again." };
+}
+
 // Every gate that keeps a queued issue from starting, one sentence each and in
 // the order they arrive, with when a gate lifts by itself (scheduler FR-072).
 export function startWaitLabel(wait) {

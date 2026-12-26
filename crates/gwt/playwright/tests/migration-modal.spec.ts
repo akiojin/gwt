@@ -118,7 +118,8 @@ test("shared migration state preserves tab fences and modal actions", async ({ p
   await expect(dialog).toContainText("Fixture failure");
   await expect(dialog).toContainText("Everything was put back as it was");
   await page.screenshot({ animations: "disabled", path: testInfo.outputPath(`migration-error-${theme}.png`) });
-  await dialog.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(dialog.getByRole("button")).toHaveText(["Not now", "Try again"]);
+  await page.keyboard.press("Escape");
   await expect(modal).not.toHaveClass(/open/);
   await expect(modal).toHaveAttribute("aria-hidden", "true");
   await expect(trigger).toBeFocused();

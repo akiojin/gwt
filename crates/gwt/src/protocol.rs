@@ -804,6 +804,9 @@ pub enum FrontendEvent {
         /// Read this project alone, for its own page (FR-031).
         #[serde(default)]
         project_key: Option<String>,
+        /// Which earlier answers that page shows.
+        #[serde(default)]
+        answers: gwt_core::decision_queue::AnswerSearch,
     },
     /// The owner sends a message of the overall PM's chat to other projects.
     HomeMessageMove {
@@ -1787,6 +1790,12 @@ pub enum FrontendEvent {
     SchedulerQueueRemove {
         issue_numbers: Vec<u64>,
     },
+    /// The person says that `terminal` was this computer's earlier name, or is
+    /// gone: its queued Issues move into this computer's queue.
+    #[serde(rename = "issue_monitor_queue_adopt")]
+    SchedulerQueueAdopt {
+        terminal: String,
+    },
     #[serde(rename = "issue_monitor_queue_move")]
     SchedulerQueueMove {
         issue_number: u64,
@@ -2524,6 +2533,17 @@ impl From<&gwt_core::coordination::BoardEntry> for LogMessageView {
 pub struct DecisionCountView {
     pub project_key: String,
     pub waiting_count: Option<usize>,
+    /// Merged tasks with a check that only the person makes.
+    pub checks_count: usize,
+}
+
+/// A merged task with checks that only the person makes
+/// (issue-completion-settlement FR-034).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OwnChecksView {
+    pub issue_number: u64,
+    pub title: String,
+    pub count: usize,
 }
 
 /// Issue #7639: what one open project contributes to the Home conversation.
@@ -2548,6 +2568,9 @@ pub struct HomeProjectConversationView {
     /// Why the PM does not answer, when it is not the quota.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pm_hold: Option<crate::pm_hold::PmHold>,
+    /// What the PM says it is on. Only a project's own page reads it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pm_present: Option<crate::pm_current::PmPresent>,
     /// When the PM went on without its earlier conversation, and why.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub new_conversations: Vec<crate::pm_registry::PmNewConversation>,
@@ -2557,12 +2580,17 @@ pub struct HomeProjectConversationView {
     /// The queue's own waiting count; Home never recounts the items.
     pub waiting_count: usize,
     pub decisions: Vec<gwt_core::decision_queue::DecisionItem>,
+    /// Merged tasks that wait for the person's own checks.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<OwnChecksView>,
     /// Cards the PM took back, with when and why. Not waiting.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub withdrawn: Vec<gwt_core::decision_queue::DecisionItem>,
     /// The latest answers. Only a project's own page reads the two lists.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub answered: Vec<gwt_core::decision_queue::AnsweredDecision>,
+    pub answered_count: usize,
+    pub unrecorded_count: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub conversation: Option<crate::pm_conversation::HomeConversationPage>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2596,12 +2624,16 @@ impl HomeProjectConversationView {
             pm_interrupted: false,
             pm_limit: None,
             pm_hold: None,
+            pm_present: None,
             new_conversations: Vec::new(),
             held: Vec::new(),
             waiting_count: queue.waiting_count,
             decisions: queue.items,
+            checks: Vec::new(),
             withdrawn: queue.withdrawn,
             answered: queue.answered,
+            answered_count: queue.answered_count,
+            unrecorded_count: queue.unrecorded_count,
             conversation: None,
             error,
         }
@@ -7928,6 +7960,7 @@ mod tests {
                 items: vec![item],
                 withdrawn: Vec::new(),
                 answered: Vec::new(),
+                ..Default::default()
             }),
         );
         let event = BackendEvent::HomeConversation {

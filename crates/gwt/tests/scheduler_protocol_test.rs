@@ -247,6 +247,7 @@ fn backend_scheduler_status_serializes_for_monitor_card() {
             terminal_queue: Vec::new(),
             unqueued_open_count: 0,
             other_terminal_queue_count: 0,
+            queued_under_other_names: Vec::new(),
             delivery_limits: None,
             queued_elsewhere: Vec::new(),
             active_count: 1,
@@ -306,6 +307,8 @@ fn backend_scheduler_status_serializes_for_monitor_card() {
 fn backend_scheduler_inbox_and_toast_are_serializable() {
     let item = SchedulerInboxItem {
         stuck: None,
+        own_checks: 0,
+        criteria_change: None,
         start_waits: Vec::new(),
         dependency: None,
         issue: SchedulerIssue {
@@ -413,6 +416,8 @@ fn backend_exclusion_states_and_reason_use_stable_wire_names() {
     ] {
         let item = SchedulerInboxItem {
             stuck: None,
+            own_checks: 0,
+            criteria_change: None,
             start_waits: Vec::new(),
             dependency: None,
             issue: SchedulerIssue {

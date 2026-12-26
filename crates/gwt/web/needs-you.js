@@ -60,10 +60,17 @@ export function cardOf({ id, issue, item, project, projectKey, status, error }) 
   };
 }
 
+// Where the answer stands for whoever works later. Nothing on answers from
+// before gwt asked for it.
+function recordOf({ record, waits_for_record: waits }) {
+  if (waits) return { waits, text: "Not written down yet" };
+  return record ? { waits: false, text: record.place ? `Written in ${record.place}` : `Nothing to write: ${record.unneeded}` } : null;
+}
+
 function answeredRow(entry) {
   return { id: entry.id, issue: entry.issue ?? null, question: entry.question, at: entry.answer.answered_at,
     answer: `${entry.answer.by === "pm" ? "The PM answered" : "Answer"}: ${said(entry.answer)}`,
-    canReopen: Boolean(entry.can_take_back) };
+    record: recordOf(entry), canReopen: Boolean(entry.can_take_back) };
 }
 
 function takenBackRow(item) {
@@ -78,17 +85,28 @@ function takenBackRow(item) {
   ]) };
 }
 
+const checksOf = (project, named) => (project.checks || []).map(({ issue_number: issue, title, count }) => ({
+  id: `${project.key}:${issue}`, issue, projectKey: project.key, question: title,
+  note: [`Merged. ${count === 1 ? "One thing is" : `${count} things are`} left for you to check`, named ? project.title : ""].filter(Boolean).join(" · "),
+}));
+
 // `topics` are the waiting decisions, `projects` the ones they come from, and
 // `progress` says what became of putting an ended question back.
-export function needsYouView(topics, projects, progress = {}) {
+export function needsYouView(topics, projects, progress = {}, words = "") {
   const cards = topics.map(cardOf);
   const row = project => entry => {
     const topic = `${project.key}:${entry.id}`;
     return { ...entry, projectKey: project.key, status: progress.status?.[topic] || "", error: progress.errors?.[topic] || "" };
   };
+  const total = key => projects.reduce((sum, project) => sum + (project[key] ?? 0), 0);
   return {
+    // `count` is what the words find, of which `answered` has the newest.
+    find: { words, count: total("answeredCount"), unrecorded: total("unrecorded") },
     waiting: cards.filter(card => !card.changed),
     changed: cards.filter(card => card.changed),
+    // Merged tasks with a check that only the person makes
+    // (issue-completion-settlement FR-034).
+    checks: projects.flatMap(project => checksOf(project, projects.length > 1)),
     answered: projects.flatMap(project => project.answered.map(answeredRow).map(row(project))),
     takenBack: projects.flatMap(project => project.withdrawn.map(takenBackRow).map(row(project))),
   };

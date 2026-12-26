@@ -3957,6 +3957,8 @@ enum SchedulerControl {
     TerminalQueuePush(Vec<u64>),
     /// SPEC #3165 TQ-9: remove Issues from this terminal's explicit queue.
     TerminalQueueRemove(Vec<u64>),
+    /// Take over the queue saved under another name of a computer.
+    TerminalQueueAdopt(String),
     TerminalQueueMove {
         issue_number: u64,
         position: usize,
@@ -5270,6 +5272,13 @@ fn apply_routine_scheduler_control(
             monitor.terminal_queue_push(
                 &issue_numbers,
                 "operator",
+                &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
+            );
+            true
+        }
+        SchedulerControl::TerminalQueueAdopt(terminal) => {
+            monitor.adopt_terminal_queue(
+                &terminal,
                 &gwt_core::timestamp::UtcTimestamp::now().to_rfc3339(),
             );
             true
@@ -8635,6 +8644,11 @@ fn decode_scheduler_control_in_repo(
                     .map(serde_json::Value::as_u64)
                     .collect::<Option<Vec<_>>>()?;
                 return Some(SchedulerControl::TerminalQueuePush(issue_numbers));
+            }
+            if let Some(adopt) = payload.get("terminal_queue_adopt") {
+                return Some(SchedulerControl::TerminalQueueAdopt(
+                    adopt.get("terminal")?.as_str()?.to_string(),
+                ));
             }
             if let Some(move_entry) = payload.get("terminal_queue_move") {
                 return Some(SchedulerControl::TerminalQueueMove {
@@ -18363,6 +18377,7 @@ exit 0
                 attempts: 1,
                 non_agent_attempts: 0,
                 acceptance_snapshot: None,
+                criteria_change: None,
                 review_criteria: None,
                 retry_not_before: None,
                 retry_hold_reason: None,
@@ -18485,6 +18500,7 @@ exit 0
                 attempts: 1,
                 non_agent_attempts: 0,
                 acceptance_snapshot: None,
+                criteria_change: None,
                 review_criteria: None,
                 retry_not_before: None,
                 retry_hold_reason: None,
@@ -20060,6 +20076,10 @@ exit 0
             decoded(serde_json::json!({"terminal_queue_move":{"issue_number":42,"position":0}}))
                 .is_some(),
             "Kanban control reaches daemon"
+        );
+        assert_eq!(
+            decoded(serde_json::json!({"terminal_queue_adopt":{"terminal":"old-mac"}})),
+            Some(SchedulerControl::TerminalQueueAdopt("old-mac".into()))
         );
         assert!(
             decoded(serde_json::json!({"terminal_queue_auto_refill":{"enabled":true,"limit":5}}))
@@ -24948,6 +24968,7 @@ exit 0
                     attempts: 1,
                     non_agent_attempts: 0,
                     acceptance_snapshot: None,
+                    criteria_change: None,
                     review_criteria: None,
                     retry_not_before: None,
                     retry_hold_reason: None,
@@ -25477,6 +25498,7 @@ exit 1
                     attempts: 1,
                     non_agent_attempts: 0,
                     acceptance_snapshot: None,
+                    criteria_change: None,
                     review_criteria: None,
                     retry_not_before: None,
                     retry_hold_reason: None,
@@ -30507,6 +30529,7 @@ exit 1
                 attempts: 1,
                 non_agent_attempts: 0,
                 acceptance_snapshot: None,
+                criteria_change: None,
                 review_criteria: None,
                 retry_not_before: None,
                 retry_hold_reason: None,
@@ -30587,6 +30610,7 @@ exit 1
                 attempts: 1,
                 non_agent_attempts: 0,
                 acceptance_snapshot: None,
+                criteria_change: None,
                 review_criteria: None,
                 retry_not_before: None,
                 retry_hold_reason: None,
@@ -30719,6 +30743,7 @@ exit 1
                     attempts: 1,
                     non_agent_attempts: 0,
                     acceptance_snapshot: None,
+                    criteria_change: None,
                     review_criteria: None,
                     retry_not_before: None,
                     retry_hold_reason: None,
@@ -30752,6 +30777,7 @@ exit 1
                     attempts: 1,
                     non_agent_attempts: 0,
                     acceptance_snapshot: None,
+                    criteria_change: None,
                     review_criteria: None,
                     retry_not_before: None,
                     retry_hold_reason: None,
@@ -30835,6 +30861,7 @@ exit 1
                 attempts: 1,
                 non_agent_attempts: 0,
                 acceptance_snapshot: None,
+                criteria_change: None,
                 review_criteria: None,
                 retry_not_before: None,
                 retry_hold_reason: None,
@@ -31802,6 +31829,7 @@ exit 1
                 attempts: 1,
                 non_agent_attempts: 0,
                 acceptance_snapshot: None,
+                criteria_change: None,
                 review_criteria: None,
                 retry_not_before: None,
                 retry_hold_reason: None,
@@ -31927,6 +31955,7 @@ exit 1
                 attempts: 1,
                 non_agent_attempts: 0,
                 acceptance_snapshot: None,
+                criteria_change: None,
                 review_criteria: None,
                 retry_not_before: None,
                 retry_hold_reason: None,
@@ -32079,6 +32108,7 @@ exit 1
                 attempts: 1,
                 non_agent_attempts: 0,
                 acceptance_snapshot: None,
+                criteria_change: None,
                 review_criteria: None,
                 retry_not_before: None,
                 retry_hold_reason: None,
@@ -32512,6 +32542,7 @@ exit 1
             attempts,
             non_agent_attempts: 0,
             acceptance_snapshot: None,
+            criteria_change: None,
             review_criteria: None,
             retry_not_before: None,
             retry_hold_reason: None,
@@ -32763,6 +32794,7 @@ exit 1
                     attempts: 6,
                     non_agent_attempts: 0,
                     acceptance_snapshot: None,
+                    criteria_change: None,
                     review_criteria: None,
                     retry_not_before: None,
                     retry_hold_reason: None,
@@ -33823,6 +33855,7 @@ exit 1
                     attempts: 1,
                     non_agent_attempts: 0,
                     acceptance_snapshot: None,
+                    criteria_change: None,
                     review_criteria: None,
                     retry_not_before: None,
                     retry_hold_reason: None,
@@ -34131,6 +34164,7 @@ exit 1
             attempts: 6,
             non_agent_attempts: 0,
             acceptance_snapshot: None,
+            criteria_change: None,
             review_criteria: None,
             retry_not_before: None,
             retry_hold_reason: None,

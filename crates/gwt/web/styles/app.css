@@ -4592,6 +4592,12 @@ summary.profile-group-title:focus-visible {
   gap: var(--space-3);
   margin-top: 10px;
 }
+#migration-modal .modal-footer {
+  flex-wrap: wrap;
+}
+#migration-modal .modal-footer .wizard-button {
+  white-space: nowrap;
+}
 
 /* SPEC #6476 T-005lw/T-005md: every modal kept its 19-38px desktop control
    sizes on a phone. Checkboxes and toggles sit inside a label, so the label is
@@ -7132,6 +7138,91 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 }
 
 .gwt-home__terminal { margin-inline-start: auto; }
+
+.pm-present {
+  flex-shrink: 0;
+  max-height: 40%;
+  overflow-y: auto;
+  border-bottom: 1px solid var(--color-border);
+  font-size: var(--type-sm);
+}
+
+.pm-present > summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-2);
+  min-height: 2rem;
+  padding: var(--space-2) 0;
+  cursor: pointer;
+}
+
+.pm-present > summary::before {
+  content: "\25B8";
+  color: var(--color-text-muted);
+}
+
+.pm-present[open] > summary::before { content: "\25BE"; }
+
+.pm-present b {
+  color: var(--color-text-muted);
+  font-size: var(--type-xs);
+  font-weight: 600;
+}
+
+.pm-present__line {
+  flex: 1 1 10rem;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pm-present[open] .pm-present__line {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.pm-present:not([open]) .pm-present__line time,
+.pm-present[open] .pm-present__more { display: none; }
+
+.pm-present__more,
+.pm-present__stale {
+  flex-shrink: 0;
+  color: var(--color-text-muted);
+  font-size: var(--type-xs);
+}
+
+.pm-present__stale,
+.pm-present__ask b { color: var(--color-state-needs-input); }
+
+.pm-present__ask {
+  flex-basis: 100%;
+  padding-inline-start: var(--space-4);
+  overflow-wrap: anywhere;
+}
+
+.pm-present dl {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0 0 var(--space-3) var(--space-4);
+}
+
+.pm-present dt {
+  color: var(--color-text-muted);
+  font-size: var(--type-xs);
+}
+
+.pm-present dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.pm-present time {
+  color: var(--color-text-muted);
+  font-size: var(--type-xs);
+}
 
 .gwt-home__waitjump {
   padding: 0;

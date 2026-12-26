@@ -7643,7 +7643,10 @@ pub(super) fn run_with_response<E: CliEnv>(
         .filter(|value| !value.is_empty())
         .ok_or_else(|| {
             SpecOpsError::from(ApiError::Unexpected(
-                "verify.* requires GWT_SESSION_ID to bind the record to the session".to_string(),
+                crate::cli::error_mapping::missing_session(
+                    "verify.*",
+                    gwt_agent::GWT_SESSION_ID_ENV,
+                ),
             ))
         })?;
     let worktree = gwt_core::paths::resolve_current_worktree_root(env.repo_path());

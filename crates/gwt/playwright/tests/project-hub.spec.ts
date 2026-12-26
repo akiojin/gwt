@@ -95,7 +95,7 @@ test("live copy of a repository opens its Project and offers the existing Projec
       await expect(page).toHaveTitle(new RegExp(`clone-${theme}`));
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       await expect(otherHub.locator("[data-open-project]")).toHaveAttribute("data-open-step", "pick");
-      await expect(otherHub.locator(".gwt-hub__notice")).toBeHidden();
+      await expect(otherHub.locator(".gwt-hub__notice:not([data-hub-needs-project])")).toBeHidden();
       expect(foreignCloneEvents).toBe(0);
       await page.screenshot({ path: testInfo.outputPath("cloned-project.png") });
 
@@ -249,7 +249,7 @@ test.describe("Project Hub and routes", () => {
     await expect(page.locator(".gwt-hub img")).toHaveCount(0);
     expect(await page.evaluate(() => (window as any).__hubRootExecuted)).toBeUndefined();
     expect(await page.locator(".gwt-hub").textContent()).not.toContain("/private/catalog-path");
-    const notice = page.locator(".gwt-hub__notice");
+    const notice = page.locator(".gwt-hub__notice:not([data-hub-needs-project])");
     const error = page.locator(".gwt-hub__error");
     for (const project of [projectA, { ...projectB, title: literal }]) {
       await page.evaluate(project => (window as any).__gwtHubReply({ ...project, kind: "project_opened" }), project);
