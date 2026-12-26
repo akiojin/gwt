@@ -612,20 +612,9 @@ Hard limits, no exceptions:
 
 Supported direct scoped operations:
 
-- `discussion.create {title, body, category, sync_board?, board_provider?}`
-  creates a Discussion in this repository. Set `sync_board:true` to bind it
-  to the local Board. Copying starts only after the user approves the Decide
-  card of `board.config.set`; call that again with the same params afterwards.
-  If creation succeeded but binding needs recovery, use
-  `board.config.set {github_discussion, provider?}` with the existing Discussion
-  number, without creating another Discussion. The repository is fixed by PM context.
-  With a non-Local effective provider, synchronized creation is refused before
-  any remote Discussion is created unless the switch to Local is explicit.
-  Use `board_provider:"local"` on creation or `provider:"local"` on binding
-  to request that switch; these fields accept only `"local"`. Binding an
-  existing Discussion also requires the explicit switch when the provider is
-  non-Local. The provider override and Discussion binding are saved together.
-  Global and other-project provider settings are preserved.
+- `discussion.create {title, body, category}` creates a Discussion in this
+  repository, which is fixed by PM context. It never shares the Board: only the
+  user turns that on, in gwt's settings under Notifications & messages.
 - `update.settings.set {auto_apply_updates}` changes the global application
   setting, across all projects. Read saved/effective state and blockers with
   `update.settings.status`; changing the preference does not force an update.
@@ -1498,7 +1487,9 @@ body cannot hold `plan` / `tasks` sections.
   change something: the level, the reasoning, the scope or the cause.
 - When the acceptance criteria of a running Issue change, gwt tells its agent
   once and the row carries `criteria_change` with the ids that were added,
-  reworded or removed. Nothing stops. If the running work no longer fits, or the
+  reworded or removed. `told_at` says when the agent got the notice, and
+  `read_at` when it read the Issue with the new criteria. While there is no
+  `read_at`, do not take it that the agent knows. Nothing stops. If the running work no longer fits, or the
   change was a mistake, decide it now: correct the Issue, or stop the work. The
   change costs one more review before the merge.
 - Use `scheduler.priority.move` to set an Issue's order, including before it
@@ -5221,13 +5212,8 @@ mod tests {
     fn contract_names_bounded_configuration_operations() {
         let body = unwrapped(&render_contract());
         for phrase in [
-            "`discussion.create {title, body, category, sync_board?, board_provider?}`",
-            "`board.config.set {github_discussion, provider?}`",
-            "without creating another Discussion",
-            "synchronized creation is refused before any remote Discussion is created",
-            "`board_provider:\"local\"` on creation or `provider:\"local\"` on binding",
-            "provider override and Discussion binding are saved together",
-            "Global and other-project provider settings are preserved",
+            "`discussion.create {title, body, category}` creates a Discussion in this repository",
+            "It never shares the Board: only the user turns that on",
             "The owner changes repository settings, branch protection and required checks on GitHub",
             "refuse, with or without an `instruction_id`",
             "the `owner_action` from `pm.capabilities`",

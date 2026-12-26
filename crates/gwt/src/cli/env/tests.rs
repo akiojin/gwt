@@ -975,32 +975,13 @@ fn pm_settings_operations_reach_loopback_http_through_the_production_env() {
     let discussion = OperationIntent {
         operation: "discussion.create".into(),
         params: json!({"title":"Coordination","body":"Board updates",
-            "category":"General","sync_board":true}),
+            "category":"General"}),
     };
     let approval = approve(&discussion);
     let (code, output) = run(&mut env, &discussion, &approval.id).unwrap();
     assert_eq!(code, 0);
     let discussion_result: Value = serde_json::from_str(&output).unwrap();
-    assert_eq!(
-        discussion_result["before"],
-        json!({"provider":"local","github_discussion":null})
-    );
-    assert_eq!(
-        discussion_result["after"]["board_binding"]["status"],
-        "bound"
-    );
-    let config = gwt_config::ProjectBoardConfig::load_from_work_dir(
-        &gwt_core::paths::gwt_repo_local_work_dir(repo.path()),
-    );
-    let binding = config.github_discussion.unwrap();
-    assert_eq!(
-        (
-            binding.owner.as_str(),
-            binding.repo.as_str(),
-            binding.number
-        ),
-        ("akiojin", "gwt", 17)
-    );
+    assert_eq!(discussion_result["after"]["discussion"]["number"], 17);
 
     // Issue #8617: repository administration never reaches GitHub from here,
     // not even with a recorded approval, and leaves that approval unused.
@@ -2990,4 +2971,90 @@ fn program_name_falls_back_to_gwt_for_unusable_args() {
     assert_eq!(program_name(&[]), "gwt");
     assert_eq!(program_name(&[String::new()]), "gwt");
     assert_eq!(program_name(&["/".to_string()]), "gwt");
+}
+
+/// Issue #5909: an operation that names another project talks to that
+/// project's GitHub repository, never to the caller's.
+#[test]
+fn a_named_project_owns_the_github_part_of_the_operation() {
+    let home = tempfile::tempdir().unwrap();
+    let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+    let repository = |remote: Option<&str>| {
+        let dir = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            assert!(gwt_core::process::hidden_command("git")
+                .args(args)
+                .current_dir(dir.path())
+                .output()
+                .unwrap()
+                .status
+                .success());
+        };
+        git(&["init"]);
+        if let Some(remote) = remote {
+            git(&["remote", "add", "origin", remote]);
+        }
+        dir
+    };
+    let caller = repository(Some("https://github.com/example/caller.git"));
+    let other = repository(Some("https://github.com/example/other.git"));
+    let local_only = repository(None);
+    let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    let factory: Arc<IssueClientFactory> = Arc::new(move |owner, repo| {
+        seen.lock().unwrap().push(format!("{owner}/{repo}"));
+        Err(gwt_github::client::ApiError::Network("fixture".into()))
+    });
+    let named = |project: &std::path::Path| {
+        DefaultCliEnv::new_with_client_factory(
+            "example",
+            "caller",
+            caller.path().to_path_buf(),
+            factory.clone(),
+        )
+        .for_named_project_with_factory(project, factory.clone())
+    };
+    let ask = |env: &DefaultCliEnv| {
+        let error = env.client().list_recent_open_issues().unwrap_err();
+        (
+            std::mem::take(&mut *asked.lock().unwrap()),
+            error.to_string(),
+        )
+    };
+    let subdirectory = caller.path().join("docs");
+    fs::create_dir_all(&subdirectory).unwrap();
+
+    for own in [
+        caller.path(),
+        subdirectory.as_path(),
+        std::path::Path::new("docs"),
+    ] {
+        let env = named(own);
+        assert_eq!(ask(&env).0, ["example/caller"], "{}", own.display());
+        assert_eq!(
+            env.cache_root(),
+            crate::issue_cache::issue_cache_root_for_repo_path(caller.path()).unwrap()
+        );
+    }
+
+    let env = named(other.path());
+    assert_eq!(ask(&env).0, ["example/other"]);
+    assert_eq!(
+        env.client_repository(),
+        Some(("example".into(), "other".into()))
+    );
+    assert_eq!(
+        env.cache_root(),
+        crate::issue_cache::issue_cache_root_for_repo_path(other.path()).unwrap()
+    );
+    assert_eq!(env.repo_path(), caller.path(), "the caller does not move");
+
+    // No repository to talk to is an error, not a reason to use the caller's.
+    for unusable in [local_only.path(), &caller.path().join("missing/project")] {
+        let env = named(unusable);
+        let (asked, error) = ask(&env);
+        assert!(asked.is_empty(), "{asked:?}");
+        assert!(error.contains("no usable GitHub repository"), "{error}");
+        assert_eq!(env.client_repository(), None);
+    }
 }

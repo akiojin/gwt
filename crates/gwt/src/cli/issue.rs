@@ -146,6 +146,7 @@ pub(super) fn run_with_data<E: CliEnv>(
         IssueCommand::View { number, refresh } => {
             let entry = load_or_refresh_issue(env, IssueNumber(number), refresh)?;
             render_issue(out, &entry.snapshot);
+            crate::criteria_notice::shown(env.repo_path(), &entry);
             let snapshot = &entry.snapshot;
             *data = Some(serde_json::json!({
                 "number": snapshot.number.0,
@@ -1064,6 +1065,7 @@ fn run_monitor_status<E: CliEnv>(
     attach_verification_capacity(&mut status);
     attach_disk_space(&project_root, &mut status);
     attach_build_artifact_gc(&project_root, &mut status);
+    crate::criteria_notice::attach(&project_root, &mut status);
     attach_pm_wake_stall(&project_root, &mut status);
     attach_memory_pressure(&mut status);
     attach_spotlight(&mut status);
@@ -2779,7 +2781,7 @@ const QUEUE_PUSH_REFUSAL_CLOSED: &str = "issue_closed";
 /// Scheduler FR-040: the Issue only groups other Issues.
 const QUEUE_PUSH_REFUSAL_GROUPS_ISSUES: &str = crate::scheduler::GROUPS_ISSUES;
 
-/// A client fixed to another cwd cannot supply upstream author evidence for
+/// A client fixed to another repository cannot supply upstream author evidence for
 /// the requested project. Ordinary projects keep their existing local path.
 fn monitor_client_source_repository<E: CliEnv>(
     env: &E,
@@ -2790,7 +2792,7 @@ fn monitor_client_source_repository<E: CliEnv>(
         && target.1.eq_ignore_ascii_case("gwt")
         && env.repo_path() != project_root
     {
-        let client = crate::scheduler_worker::github_remote_owner_and_repo(env.repo_path()).ok()?;
+        let client = env.client_repository()?;
         if !target.0.eq_ignore_ascii_case(&client.0) || !target.1.eq_ignore_ascii_case(&client.1) {
             tracing::warn!("Issues target/client repository mismatch; refusing source evidence");
             return None;
