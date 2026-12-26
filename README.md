@@ -50,8 +50,8 @@ Issues, SPECs, search, and Board context rather than from branch management.
   apply only when Issues starts an agent there; Launch Agent keeps its own
   choices. A project
   without a Docker setup runs on the host. A project with a Docker setup also
-  chooses a Docker service and lifecycle for each entry of its Available
-  execution environments; they apply only when Issues starts an agent in
+  chooses a Docker service and lifecycle for each of its tools in
+  Settings → This project; they apply only when Issues starts an agent in
   Docker there. Speed is one setting for this computer, in Settings → Work.
   A model saved on an environment earlier is used instead of the one gwt picks
   until you clear it on that environment's edit screen. It applies only when
@@ -63,10 +63,10 @@ Issues, SPECs, search, and Board context rather than from branch management.
   and no undelivered changes are found for it; one that is still open is not,
   even if all its changes are merged. Tools that read their own
   settings file show those values read-only. In Settings → This project,
-  and on the Environments screen of an open project,
-  **Available execution environments** switches on the ones a project
-  uses, in this computer's order: a session starts on the first one that can be used,
-  skipping one that is held by a limit or signed out.
+  **Accounts this project uses** is either the same as this computer, also for
+  accounts you add later, or only the ones you choose. The order of use is always
+  this computer's. A project never starts on an account it did not choose: when
+  all of them are at their limit, it waits.
   Accounts imports signed-in default accounts. Use **Add account** to open a
   sign-in terminal for a separate Claude Code, Codex, or Grok Build account.
   On macOS, add a GitHub Copilot account with its GitHub login and a
@@ -1104,7 +1104,7 @@ Common windows include:
   in `~/.gwt/config.toml`. UI labels stay English (see SPEC-1933 NFR-005).
   Application settings and project settings are labeled separately. Open
   `This project` for Autonomous, Start / Stop, the
-  execution environments the project uses, and its environment variables. The PM decides what runs next, and gwt picks a tool and an account that has room.
+  accounts the project uses, and its environment variables. The PM decides what runs next, and gwt picks a tool and an account that has room.
   Settings has grouped Application/Project navigation and names the target project.
   `System > Auto-apply updates` applies across all projects
   when at least one open project has Autonomous enabled. Legacy project

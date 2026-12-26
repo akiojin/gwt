@@ -1732,7 +1732,7 @@ mod tests {
         let (_, list) = environments::project_list(&store, prefs);
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].environment_id, "claude");
-        assert_eq!(store.accounts_of_project(prefs), [work.clone()]);
+        assert_eq!(store.accounts_of_project(prefs), ids(&[&work]));
 
         projects.push(project("Garden", &["claude"], &[]));
         projects.push(project("Own list", &["claude"], &[("claude", "claude")]));
