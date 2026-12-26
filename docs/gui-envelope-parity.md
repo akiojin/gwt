@@ -58,7 +58,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `SetPmAutoStart` | 対応 | `pm.auto_start.set` | 次回プロジェクトを開く際の PM 自動起動設定を保存する。 |
 | `SetPmPaused` | 対応 | `pm.pause`, `pm.resume` | 常駐 PM の自律処理を一時停止または再開する。 |
 | `SetPmLoopInterval` | 対応 | `pm.loop_interval.set` | PM の定期ループの間隔を保存する。利用者の確認が要る。 |
-| `SetPmLaunchProfile` | 後回し | — | 次回 PM 起動のモデル等を選択中メンバーと設定 revision に紐づけて変更する。 |
+| `SetPmLaunchProfile` | 人だけ | — | 次回 PM 起動のモデル等を保存する前からの受け口。今の画面からは送らない。PM は、アカウントの並びの先頭から、いちばん上のレベルのモデルで動く（オーナー決定 2026-12-25、launch-resolver FR-025）。替えたい時は、人がアカウントの並びを変える。 |
 | `RestartPmAgent` | 人だけ | — | 実行中 PM を停止し、設定済みプロファイルの新しい会話で再起動する。動いているエージェントをすぐ止めるので、設定の PM から人が行う。 |
 | `GetPmRepair` | 人だけ | — | 接続中のプロジェクトで検証した PM 会話候補を Agents の確認画面に返す。 |
 | `RepairPmRegistration` | 人だけ | — | Agents で明示選択した会話の登録または誤登録の解除を、表示時の世代と照合して実行する。 |
@@ -104,6 +104,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `StartGithubSignIn` | 人だけ | — | 操作元のブラウザ専用のターミナルで、GitHub へのサインインか、足りない権限の追加を始める。 |
 | `StartToolSignIn` | 人だけ | — | 操作元のブラウザ専用のターミナルで、AI ツールそのもののサインインを始める。初回セットアップの画面からの操作に限る。 |
 | `StartFirstRunSetup` | 人だけ | — | 新しい端末の PM と担当をまとめて作り、始める。初回セットアップの画面からの操作に限る。 |
+| `PutUnderGit` | 人だけ | — | Git に入っていないフォルダーを Git に入れ、選んだ時は本人の GitHub に非公開のリポジトリを作って送る。何をどこへ置くかは、開く前の画面で本人が選ぶ。 |
 | `InspectProject` | 読み取り | — | プロジェクトを開く前に、書き込みの権限、ブランチ、必須の検査、課題、指示の文書、フォルダーの形を読む。何も変えない。 |
 | `GithubApps` | 人だけ | — | gwt の GitHub App の状態を読み、用意、鍵の追加、片付け、プロジェクトごとの身元の切り替えを進める。GitHub での登録・インストール・鍵の作成・削除の確認は利用者が押す（github-identity-separation FR-028〜FR-050）。 |
 | `LoadPmOverview` | 読み取り | — | 設定の「PM」に出す、全部のPMの様子の読み取り。PMは `pm.projects` などの自分の読み取りを使う |
@@ -201,7 +202,7 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `ChangeContainer` | 対応 | `container.change` | コンテナを始める、止める、起動し直す、作り直す。画面は、担当が止まる時と作り直す時に確かめる。PMからは、どれも利用者の確認が要る。 |
 | `LoadSpecs` | 一部対応 | `issue.spec.list`, `issue.spec.read` | 仕様の画面に出す、プロジェクトの仕様ファイルの一覧と、選んだ1件の本文を読む。エンベロープは Issue の側の仕様を読む。 |
 | `ProjectMemory` | 人だけ | — | 設定のプロジェクトの記憶に、覚えたことの一覧を読み、1件ずつ直す、忘れさせる、元に戻す。残すことを決めるのは人なので、直しと忘れるは人の画面操作に限る。担当は `memory.add` で足し、`search` で読む。 |
-| `GetExecutionEnvironments` | 読み取り | — | 実行環境の定義、アカウント、開いているプロジェクトの優先度リストを取得する。 |
+| `GetExecutionEnvironments` | 一部対応 | `project.container_use.read` | 実行環境の定義、アカウント、開いているプロジェクトの優先度リストを取得する。operation は、このプロジェクトのアカウントごとのコンテナの設定と、選べる service の名前だけを返す。 |
 | `AddPoolAccount` | 人だけ | — | 追加アカウントを登録してブラウザ専用のサインインターミナルを開く（Issue #7842）。 |
 | `SignInPoolAccount` | 人だけ | — | 既存アカウントのサインインターミナルを開く（Issue #7842）。 |
 | `SaveApiKeyAccount` | 人だけ | — | Anthropic か OpenAI の API キーを確かめ、OS のキーチェーンに保存してアカウントを足す。使った分の支払いに本人が同意する操作なので、人の画面操作に限る。入力値は操作ログから除外する。 |
@@ -219,11 +220,13 @@ Rust CI の `gui_envelope_parity_ledger_tracks_frontend_events_and_catalog` が�
 | `GetProjectEnvironmentSet` | 対応 | `project.environment_set.read` | プロジェクト設定に表示する環境変数セットの候補名と割り当てを取得する。 |
 | `SetProjectEnvironmentSet` | 対応 | `project.environment_set.set` | 次のエージェント起動に使う環境変数セットの割り当てを保存する（Issue #7651）。利用者の確認が要る。 |
 | `SetProjectMark` | 対応 | `project.mark.set` | 左の案内に出すプロジェクトの印を変える。null で自動の印に戻す。利用者の確認が要る。画像は人が画面で選ぶ時だけ付くので、operation は受け取らない。 |
+| `GetProjectBaseBranch` | 対応 | `project.base_branch.read` | 作業を始める元のブランチと、選べるブランチを取得する。 |
+| `SetProjectBaseBranch` | 対応 | `project.base_branch.set` | 作業を始める元のブランチを変える。null で自動の決め方に戻す。タスクが動いている間は断る。利用者の確認が要る。 |
 | `ListProjectPictures` | 読み取り | — | プロジェクトの印に使える画像の候補を、リポジトリの Git の中身から読む。 |
 | `AddExecutionEnvironment` | 人だけ | — | アカウントと経由ツールの組をホストに登録する。実行環境の画面からの操作に限る（Issue #7741）。 |
 | `UpdateExecutionEnvironment` | 人だけ | — | 実行環境の名前と実行時指定を変更する。実行環境の画面からの操作に限る（Issue #7741）。 |
 | `DeleteExecutionEnvironment` | 人だけ | — | 実行環境を削除し、各プロジェクトのリストから外す。確認画面を経る操作に限る（Issue #7741）。 |
-| `SetProjectEnvironmentDocker` | 後回し | — | プロジェクトの利用可能な実行環境リストの 1 行に、Docker の service と lifecycle を保存する。プロジェクトの実行環境リストの画面からの操作に限る（Issue #4777）。 |
+| `SetProjectEnvironmentDocker` | 対応 | `project.container_use.set` | 次に始まる担当を、プロジェクトのどのコンテナの中で動かすかを、使うアカウントごとに保存する。今の状態は `project.container_use.read`。利用者の確認が要る。 |
 | `SetProjectAccounts` | 人だけ | — | このプロジェクトで使うアカウントを、「全体と同じ」か、選んだものだけかで保存する。アカウント自体は消さない。人の画面操作に限る。 |
 | `SetPmExecutionEnvironments` | 人だけ | — | この端末の PM 専用の実行環境リストを優先度順で保存する。空のリストは保存側で拒否する。アプリ設定からの操作に限る（Issue #7732）。 |
 | `SetAgentExecutionEnvironments` | 人だけ | — | エージェント設定から実行環境の優先度を保存する。空のリストはプロジェクト順を使う（Issue #7846）。 |

@@ -163,6 +163,8 @@ pub fn carry_local_state_to_bare(dot_git: &Path, bare: &Path) -> Result<()> {
     }
     let source = path_str(dot_git)?;
     run_git_dir(bare, &["fetch", source, "+refs/*:refs/*"])?;
+    crate::integration_base::carry_choice(dot_git, bare)
+        .map_err(|error| GwtError::Git(format!("carry the chosen base branch: {error}")))?;
     if !stashes.is_empty() {
         // Rebuild the stash list oldest first, as `git stash` itself grew it.
         run_git_dir(bare, &["update-ref", "-d", "refs/stash"])?;

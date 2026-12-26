@@ -42,6 +42,7 @@ test.describe("Machine settings", () => {
         } }],
       } };
       let chosen: string[] | null = null;
+      let baseBranch: string | null = null;
       const tools = [["claude", "Claude Code"], ["codex", "Codex"]];
       const entry = (id: string) => ({ environment_id: id, tool: id, tool_name: tools.find(tool => tool[0] === id)![1],
         name: `${tools.find(tool => tool[0] === id)![1]} 1` });
@@ -176,6 +177,12 @@ test.describe("Machine settings", () => {
           { id: "git", state: "ready", account: "Aoi", email: "aoi@example.test" },
           { id: "python", state: "missing", reason: "not_installed", versions: "Python 3.10 to 3.14", install_command: "brew install python@3.13" },
         ] }),
+        get_project_base_branch: () => ({ kind: "project_base_branch", branch: baseBranch ?? "develop", automatic: "develop",
+          branches: ["develop", "main", "release/next"] }),
+        set_project_base_branch: ({ branch }) => {
+          baseBranch = branch;
+          return { kind: "project_base_branch", branch: branch ?? "develop", automatic: "develop", branches: ["develop", "main", "release/next"] };
+        },
         get_notification_settings: () => ({ kind: "notification_settings", settings: notifications, error: null }),
         update_notification_settings: ({ settings }) => {
           notifications = settings;
@@ -284,6 +291,10 @@ test.describe("Machine settings", () => {
       waiting: { ...base, pairing: { ...waiting, asking: false, problem: null } },
       window: { ...base, pairing: { ...waiting, asking: true, problem: null } },
       problem: { ...base, pairing: { ...waiting, asking: false, problem: "The window closed without an answer." } },
+      stopped: {
+        ...base, enabled: false, devices: [],
+        stopped: { unsaved: "ended_access", cause: "No space left on device (os error 28)" },
+      },
     };
     let view: object = states.off;
     await page.route("**/internal/mobile/panel", route => route.fulfill({ json: view }));
@@ -293,8 +304,10 @@ test.describe("Machine settings", () => {
       for (const [width, height] of WIDTHS) {
         await page.setViewportSize({ width, height });
         await openSettingsTab(settings, "system");
-        await expect(phone.getByText("Allowed phones (1)")).toBeVisible();
-        if (name === "off") await expect(phone.getByRole("button", { name: "Turn on", exact: true })).toBeVisible();
+        // Stopped, gwt cannot read its phones, so it lists none.
+        await expect(phone.getByText(name === "stopped" ? "No space left on device (os error 28)" : "Allowed phones (1)")).toBeVisible();
+        const turnOn = { off: "Turn on", stopped: "Turn on again" }[name];
+        if (turnOn) await expect(phone.getByRole("button", { name: turnOn, exact: true })).toBeVisible();
         else await expect(phone.getByText("012 345", { exact: true })).toBeVisible();
         await expect(phone.getByRole("button", { name: "Allow", exact: true })).toHaveCount(["waiting", "problem"].includes(name) ? 1 : 0);
         expect(await settings.locator(".settings-body").evaluate(node => node.scrollWidth <= node.clientWidth),
@@ -436,6 +449,27 @@ test.describe("Machine settings", () => {
     await page.locator("[data-side-projects]").screenshot({ path: info.outputPath("settings-mark-image-navigation.png") });
     expect(await page.evaluate(() => (window as any).__ran)).toBeUndefined();
     expect(outside).toEqual([]);
+  });
+
+  // workspace-initialization FR-070 and AC-057.
+  test("the branch changes are merged into is chosen for the project", async ({ page }, info) => {
+    await openSettingsTab(page.locator(".settings-root"), "issues");
+    await page.evaluate(() => (window as any).__settingsEmit({
+      kind: "issue_monitor_status", status: { enabled: false, autonomous_mode: false, active_count: 0, max_active_agents: 3 } }));
+    const branch = page.getByRole("combobox", { name: "Merge changes into", exact: true });
+    await expect(branch.locator("option")).toHaveText(["Automatic (develop)", "main", "release/next"]);
+    await branch.selectOption("release/next");
+    await expect(branch).toBeEnabled();
+    await expect(branch).toHaveValue("release/next");
+    expect(await sent(page, "set_project_base_branch")).toEqual([{ kind: "set_project_base_branch", branch: "release/next" }]);
+    for (const [width, height] of WIDTHS) {
+      await page.setViewportSize({ width, height });
+      await branch.scrollIntoViewIfNeeded();
+      expect(await page.locator(".settings-body").evaluate(node => node.scrollWidth <= node.clientWidth), `fits at ${width}px`).toBe(true);
+      const shot = info.outputPath(`settings-base-branch-${width}.png`);
+      await page.screenshot({ path: shot });
+      await info.attach(`settings-base-branch-${width}`, { path: shot, contentType: "image/png" });
+    }
   });
 
   // issue-monitor-autonomous-mode FR-177.

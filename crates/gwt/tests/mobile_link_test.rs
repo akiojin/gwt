@@ -1,8 +1,6 @@
 //! A phone and a PC finding each other through a GitHub stand-in, then
 //! talking directly over real sockets (Issue #6476, AC-022 to AC-026).
-//!
-//! Unix only: private storage for the PC's identity does not exist on Windows yet.
-#![cfg(unix)]
+#![cfg(any(unix, windows))]
 
 #[path = "support/mobile_link.rs"]
 mod support;
@@ -461,7 +459,11 @@ async fn drive(
                 None => {}
             },
             received = socket.recv_from(&mut datagram) => {
-                let (len, source) = received.unwrap();
+                // Windows reports an earlier send's ICMP refusal here.
+                let (len, source) = match received {
+                    Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset => continue,
+                    received => received.unwrap(),
+                };
                 let received = Receive {
                     proto: Protocol::Udp,
                     source,

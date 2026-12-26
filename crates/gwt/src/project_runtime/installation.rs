@@ -416,6 +416,9 @@ pub fn landed_restore_refusal(
     // Every restored session asks this at startup, so a repository with
     // `develop` answers with one Git process.
     let landed = || {
+        if let Some(chosen) = gwt_git::chosen_base_branch(project_root) {
+            return landed_on(&format!("origin/{chosen}")) == Some(true);
+        }
         landed_on("origin/develop").unwrap_or_else(|| {
             let base = gwt_git::integration_base_ref(project_root);
             base != "origin/develop" && landed_on(&base) == Some(true)

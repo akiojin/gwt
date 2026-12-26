@@ -90,6 +90,7 @@ const SYSTEM_SETTINGS: &[&str] = &["system_settings_updated", "system_settings_e
 const MACHINE_SETTINGS: &[&str] = &["machine_settings"];
 const ENVIRONMENT_SETS: &[&str] = &["profile_snapshot", "profile_error"];
 const NOTIFICATION_SETTINGS: &[&str] = &["notification_settings"];
+const CONTAINER_USE: &[&str] = &["execution_environments", "execution_environment_error"];
 
 /// Sorted by name, like the operation catalog.
 pub const TABLE: &[HostOperation] = &[
@@ -215,6 +216,23 @@ pub const TABLE: &[HostOperation] = &[
         snapshot: None,
         effect: "Deletes this theme by closing its GitHub Issue as not planned.",
     },
+    read(
+        "project.base_branch.read",
+        "GetProjectBaseBranch",
+        Reach::Project,
+        &[],
+        &["project_base_branch"],
+    ),
+    HostOperation {
+        name: "project.base_branch.set",
+        event: "SetProjectBaseBranch",
+        access: Access::Confirm,
+        reach: Reach::Project,
+        params: &["branch"],
+        replies: &["project_base_branch"],
+        snapshot: Some("project.base_branch.read"),
+        effect: "Changes the branch new tasks of this project start from and are merged into, or goes back to the one gwt takes by itself.",
+    },
     HostOperation {
         name: "project.clone",
         event: "CloneProjectStart",
@@ -224,6 +242,23 @@ pub const TABLE: &[HostOperation] = &[
         replies: &["clone_project_done", "clone_project_error"],
         snapshot: None,
         effect: "Downloads this repository into a new folder on this machine and opens it as a project.",
+    },
+    read(
+        "project.container_use.read",
+        "GetExecutionEnvironments",
+        Reach::Project,
+        &[],
+        CONTAINER_USE,
+    ),
+    HostOperation {
+        name: "project.container_use.set",
+        event: "SetProjectEnvironmentDocker",
+        access: Access::Confirm,
+        reach: Reach::Project,
+        params: &["environment_id", "docker_service", "docker_lifecycle_intent"],
+        replies: CONTAINER_USE,
+        snapshot: Some("project.container_use.read"),
+        effect: "Changes in which container of this project gwt starts the next agents that use this account, or goes back to the project's earlier setting. Agents that run now stay where they are. Restart and Recreate also stop what runs in that container each time an agent starts.",
     },
     read(
         "project.environment_set.read",
@@ -530,6 +565,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
         "ProjectMemory",
         "Correct or forget an entry in gwt's settings of the project, under Project memory. Agents add to it with memory.add.",
     ),
+    (
+        "PutUnderGit",
+        "Choose the folder under Open a project in gwt, then where to keep it: also on GitHub, or only on this computer.",
+    ),
     ("RenamePoolAccount", SIGN_IN_NAME),
     (
         "ReopenDecision",
@@ -562,6 +601,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     ),
     ("SetAgentExecutionEnvironments", ACCOUNT_ORDER),
     ("SetPmExecutionEnvironments", ACCOUNT_ORDER),
+    (
+        "SetPmLaunchProfile",
+        "The PM always runs the strongest model of the first account that has usage left. To change it, move an account up in gwt's list of accounts.",
+    ),
     (
         "SetProjectAccounts",
         "Choose the accounts this project uses in gwt's Settings, under This project.",
@@ -777,6 +820,9 @@ pub fn validate(operation: &HostOperation, params: &Value) -> Result<(), String>
         "project.environment_set.set" if !params.contains_key("name") => {
             return Err("name is required; null clears the project's assignment".into())
         }
+        "project.base_branch.set" if !params.contains_key("branch") => {
+            return Err("branch is required; null goes back to the automatic branch".into())
+        }
         "project.mark.set" if !params.contains_key("mark") => {
             return Err("mark is required; null goes back to the automatic mark".into())
         }
@@ -815,6 +861,31 @@ pub fn validate(operation: &HostOperation, params: &Value) -> Result<(), String>
         "container.change" => {
             text(params, "folder")?;
             text(params, "service")?;
+        }
+        "project.container_use.set" => {
+            text(params, "environment_id")?;
+            if !params.contains_key("docker_service")
+                && !params.contains_key("docker_lifecycle_intent")
+            {
+                return Err("set docker_service, docker_lifecycle_intent or both; null goes back to the project's earlier setting".into());
+            }
+            if params
+                .get("docker_service")
+                .is_some_and(|service| !service.is_null())
+            {
+                text(params, "docker_service")?;
+            }
+            // What the screen offers.
+            if params.get("docker_lifecycle_intent").is_some_and(|intent| {
+                !intent.is_null()
+                    && !["Start", "Restart", "Recreate"]
+                        .iter()
+                        .any(|known| intent == known)
+            }) {
+                return Err(
+                    "docker_lifecycle_intent must be Start, Restart, Recreate or null".into(),
+                );
+            }
         }
         "project.clone" => {
             clone_source(text(params, "url")?)?;
@@ -867,6 +938,29 @@ fn check_state(operation: &HostOperation, params: &Map<String, Value>) -> Result
     }
 }
 
+/// The account and the service have to be the project's own, or the card would
+/// ask for a change that cannot work.
+fn check_container_use(params: &Map<String, Value>, before: &Value) -> Result<(), String> {
+    let listed = |list: &str, matches: &dyn Fn(&Value) -> bool| {
+        before[list]
+            .as_array()
+            .is_some_and(|entries| entries.iter().any(matches))
+    };
+    let account = text(params, "environment_id")?;
+    if !listed("accounts", &|entry| entry["environment_id"] == account) {
+        return Err(
+            "this project does not use that environment_id; read project.container_use.read first"
+                .into(),
+        );
+    }
+    match params.get("docker_service").and_then(Value::as_str) {
+        Some(service) if !listed("docker_services", &|entry| entry == service.trim()) => Err(
+            format!("this project's Docker setup has no service {service}; read project.container_use.read first"),
+        ),
+        _ => Ok(()),
+    }
+}
+
 /// `language` is mandatory on the settings event, so an operation that does
 /// not set it repeats the current one.
 fn build_event(
@@ -906,6 +1000,13 @@ fn build_event(
             event.insert("id".into(), NO_WINDOW.into());
             if let Some(name) = event.remove("name") {
                 event.insert("profile_name".into(), name);
+            }
+        }
+        "SetProjectEnvironmentDocker" => {
+            for key in ["environment_id", "docker_service"] {
+                if let Some(Value::String(value)) = event.get_mut(key) {
+                    *value = value.trim().to_string();
+                }
             }
         }
         "GetRepositoryLabels" => {
@@ -997,6 +1098,24 @@ fn visible(operation: &HostOperation, reply: Value) -> Value {
             "environment_sets",
             &["name", "is_default", "is_active", "assigned_project_count"],
         ),
+        "GetExecutionEnvironments" | "SetProjectEnvironmentDocker" => {
+            let mut kept = keep_from(
+                reply.pointer("/view/project/entries"),
+                "accounts",
+                &[
+                    "environment_id",
+                    "tool_name",
+                    "name",
+                    "docker_service",
+                    "docker_lifecycle_intent",
+                ],
+            );
+            kept["docker_services"] = reply
+                .pointer("/view/project/docker_services")
+                .cloned()
+                .unwrap_or_else(|| json!([]));
+            kept
+        }
         _ => reply,
     };
     if let Some(fields) = reply.as_object_mut() {
@@ -1145,6 +1264,9 @@ pub fn run(
     } else {
         before
     };
+    if operation.event == "SetProjectEnvironmentDocker" {
+        check_container_use(params, &before)?;
+    }
     let intent = OperationIntent {
         operation: operation.name.into(),
         params: request.params.clone(),
@@ -1259,6 +1381,9 @@ mod tests {
             "project.clone" => {
                 json!({"url":"https://github.com/example/repo.git","parent_path":std::env::temp_dir()})
             }
+            "project.base_branch.set" => json!({"branch":"main"}),
+            "project.container_use.set" => json!({
+                "environment_id":"claude-1","docker_service":"app","docker_lifecycle_intent":"Start"}),
             "project.mark.set" => json!({"mark":"GW"}),
             "pane.restart" => json!({"id":"tab-1::agent-1"}),
             "project.environment_set.set"
@@ -1384,6 +1509,7 @@ mod tests {
                 json!({"folder":"/work/one","action":"stop"}),
             ),
             ("project.environment_set.set", json!({})),
+            ("project.base_branch.set", json!({})),
             ("project.mark.set", json!({})),
             ("pane.restart", json!({"id":" "})),
             ("settings.environment_set.create", json!({"name":" "})),
@@ -1699,6 +1825,62 @@ mod tests {
 
     /// AC-010: the PM reads which sets there are, never a variable, and an
     /// impossible change is refused before a card.
+    /// Issue #7518 (FR-086): "run this project in its container", asked of the PM.
+    #[test]
+    fn the_container_of_a_projects_account_is_changed_after_the_user_approves() {
+        let fixture = fixture();
+        let mut sent = Vec::new();
+        let view = json!({"kind":"execution_environments","view":{
+            "accounts":[{"id":"a1","name":"private-value"}],
+            "project":{"project_root":"/private-value","accounts":["a1"],
+                "entries":[{"environment_id":"claude-1","tool":"claude",
+                    "tool_name":"Claude Code","docker_service":"app"}],
+                "docker_services":["app","tests"]}}});
+        let mut call = |operation: &str, params: Value| {
+            fixture.call(operation, params, &mut sent, view.clone())
+        };
+        let read = call("project.container_use.read", json!({})).unwrap();
+        assert_eq!(
+            read.result,
+            json!({"accounts":[{"environment_id":"claude-1","tool_name":"Claude Code",
+                "docker_service":"app"}],"docker_services":["app","tests"]})
+        );
+        for (params, why) in [
+            (
+                json!({"environment_id":"other","docker_service":"app"}),
+                "does not use",
+            ),
+            (
+                json!({"environment_id":"claude-1","docker_service":"db"}),
+                "no service db",
+            ),
+            (json!({"environment_id":"claude-1"}), "set docker_service"),
+            (
+                json!({"environment_id":"claude-1","docker_lifecycle_intent":"Delete"}),
+                "must be Start",
+            ),
+        ] {
+            let refused = call("project.container_use.set", params).unwrap_err();
+            assert!(refused.contains(why), "{refused}");
+        }
+        for params in [
+            json!({"environment_id":"claude-1","docker_service":"tests"}),
+            json!({"environment_id":"claude-1","docker_service":null}),
+        ] {
+            assert_eq!(
+                call("project.container_use.set", params).unwrap().status,
+                HostOperationStatus::ConfirmationRequired
+            );
+        }
+        assert!(
+            sent.iter()
+                .all(|name| *name == "project.container_use.read"),
+            "nothing changes before the user approves: {sent:?}"
+        );
+        let cards = serde_json::to_string(&queue::snapshot(&fixture.repo).unwrap()).unwrap();
+        assert!(!cards.contains("private-value"), "{cards}");
+    }
+
     #[test]
     fn environment_sets_are_named_to_the_pm_without_their_variables() {
         let fixture = fixture();

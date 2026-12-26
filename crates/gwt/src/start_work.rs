@@ -95,7 +95,8 @@ pub fn resolve_launch_agent_base_branch(project_root: &Path) -> Result<String, S
     let worktrees = gwt_git::WorktreeManager::new(&main_repo_path)
         .list()
         .map_err(|error| format!("Current branch is unavailable: {error}"))?;
-    for branch in ["develop", "main"] {
+    let chosen = gwt_git::chosen_base_branch(&main_repo_path);
+    for branch in chosen.as_deref().into_iter().chain(["develop", "main"]) {
         if !has_usable_worktree_for_branch(&worktrees, branch) {
             continue;
         }
