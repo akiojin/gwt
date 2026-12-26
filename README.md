@@ -2592,12 +2592,14 @@ terminal state and source files, and refuses ambiguous or missing provenance.
 ## Share local Board milestones through GitHub Discussions
 
 To share `decision`, `blocked`, and `handoff` posts across machines, enable
-Discussion sharing for the repository through the PM's scoped `board.config.set`
+Discussion sharing for the repository through the PM's `board.config.set`
 operation, with `category:"General"` (or another category name). No Discussion
 number or manually created Discussion is needed. If the effective Board provider
 is not Local, include `provider:"local"` to switch this project explicitly.
-The operation preserves global and other projects' settings and requires the
-existing scoped authority. Alternatively, opt in with `.gwt/work/board.toml`:
+The operation preserves global and other projects' settings. gwt first asks you
+on a card, which names the repository, and copies nothing before you approve it.
+Your approval counts for this computer and that repository only. The choice is
+saved in `.gwt/work/board.toml`; the file alone copies nothing:
 
 ```toml
 provider = "local"
