@@ -23945,6 +23945,33 @@ command = "my-agent-cli"
             );
         }
 
+        // What the theme is done when, and stopping and starting it again.
+        let mut theme_operation = |operation: &str, params: serde_json::Value| {
+            env.stdin =
+                serde_json::json!({"schema_version": 1, "operation": operation, "params": params})
+                    .to_string();
+            env.stdout.clear();
+            let code = super::super::json_envelope::dispatch(&mut env, "gwtd");
+            (code, String::from_utf8_lossy(&env.stdout).replace('\\', ""))
+        };
+        let number = serde_json::json!({"number": theme});
+        let conditions = serde_json::json!({"number": theme, "done_when": ["Search works"]});
+        assert_eq!(theme_operation("pm.theme.describe", conditions).0, 0);
+        let (_, listed) = theme_operation("pm.theme.list", serde_json::json!({}));
+        assert!(
+            listed.contains(r#""done_when":["Search works"]"#),
+            "{listed}"
+        );
+        let evidence = serde_json::json!({"number": theme,
+            "met": [{"condition": "Search works", "evidence": "PR #9"}]});
+        // Its issues are still open.
+        assert_ne!(theme_operation("pm.theme.finish", evidence).0, 0);
+        assert_eq!(theme_operation("pm.theme.stop", number.clone()).0, 0);
+        let (_, listed) = theme_operation("pm.theme.list", serde_json::json!({}));
+        assert!(listed.contains(r#""themes":[]"#), "{listed}");
+        assert!(listed.contains(r#""kind":"stopped""#), "{listed}");
+        assert_eq!(theme_operation("pm.theme.restart", number.clone()).0, 0);
+
         // Another seat neither chooses a theme nor moves an Issue.
         let _other = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_ID_ENV, "seat");
         let before = created(&env);
@@ -23956,6 +23983,8 @@ command = "my-agent-cli"
             from: None,
         };
         assert!(crate::cli::pm::run(&mut env, link, &mut String::new()).is_err());
+        let stop = crate::cli::pm::PmCommand::ThemeStop { number: theme };
+        assert!(crate::cli::pm::run(&mut env, stop, &mut String::new()).is_err());
         assert_eq!(under_theme(&env), vec![2, 3, 4, 5]);
     }
 

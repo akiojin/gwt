@@ -145,6 +145,26 @@ pub enum PmCommand {
         theme: u64,
         issue: u64,
     },
+    /// Change what a theme is for or what it is done when; `None` keeps it.
+    ThemeDescribe {
+        number: u64,
+        summary: Option<String>,
+        done_when: Option<Vec<String>>,
+    },
+    /// Finish a theme whose conditions are all met.
+    ThemeFinish {
+        number: u64,
+        met: Vec<crate::themes::MetCondition>,
+    },
+    /// Close a theme for now; its waiting Issues leave the queue.
+    ThemeStop {
+        number: u64,
+    },
+    /// Open a stopped theme again, or with `why` a finished one.
+    ThemeRestart {
+        number: u64,
+        why: Option<String>,
+    },
     /// Read the project's reports in posting order.
     ReportList {
         project_root: Option<String>,
@@ -1048,28 +1068,39 @@ pub(super) fn run<E: CliEnv>(
         PmCommand::ThemeList => {
             let listing =
                 gwt_github::IssueClient::list_themes(env.client()).map_err(SpecOpsError::from)?;
+            let row = |theme: &gwt_github::client::ThemeIssue, closed: bool| {
+                let state = crate::themes::theme_state(&theme.body, closed);
+                serde_json::json!({
+                    "number": theme.number.0,
+                    "title": theme.title,
+                    "summary": crate::themes::theme_summary(&theme.body),
+                    "done_when": crate::themes::theme_words(&theme.body).done_when,
+                    "state": state,
+                    "url": theme.url,
+                    "issues_total": theme.sub_issues_total,
+                    "issues_completed": theme.sub_issues_completed,
+                    "issues": theme
+                        .sub_issues
+                        .iter()
+                        .filter(|issue| issue.in_repository)
+                        .map(|issue| issue.number.0)
+                        .collect::<Vec<_>>(),
+                })
+            };
             let themes: Vec<_> = listing
                 .themes
                 .iter()
-                .map(|theme| {
-                    serde_json::json!({
-                        "number": theme.number.0,
-                        "title": theme.title,
-                        "summary": crate::themes::theme_summary(&theme.body),
-                        "url": theme.url,
-                        "issues_total": theme.sub_issues_total,
-                        "issues_completed": theme.sub_issues_completed,
-                        "issues": theme
-                            .sub_issues
-                            .iter()
-                            .filter(|issue| issue.in_repository)
-                            .map(|issue| issue.number.0)
-                            .collect::<Vec<_>>(),
-                    })
-                })
+                .map(|theme| row(theme, false))
+                .collect();
+            // A deleted theme has no state, and nothing is left to do about it.
+            let ended: Vec<_> = listing
+                .ended
+                .iter()
+                .map(|theme| row(theme, true))
+                .filter(|theme| !theme["state"].is_null())
                 .collect();
             out.push_str(
-                &serde_json::json!({"schema_version":1,"ok":true,"themes":themes,"truncated":listing.truncated}).to_string(),
+                &serde_json::json!({"schema_version":1,"ok":true,"themes":themes,"ended":ended,"truncated":listing.truncated}).to_string(),
             );
             out.push('\n');
             Ok(0)
@@ -1084,6 +1115,54 @@ pub(super) fn run<E: CliEnv>(
                 crate::themes::unlink_issue(client, theme, issue)
             })
         }
+        PmCommand::ThemeDescribe {
+            number,
+            summary,
+            done_when,
+        } => theme_change_reply(env, out, "pm.theme.describe", number, |client, _, _| {
+            let words = crate::themes::describe(client, number, |current| {
+                Ok(crate::themes::ThemeWords {
+                    purpose: summary.unwrap_or_else(|| current.purpose.clone()),
+                    done_when: done_when.unwrap_or_else(|| current.done_when.clone()),
+                })
+            })?;
+            Ok(serde_json::json!({"summary": words.purpose, "done_when": words.done_when}))
+        }),
+        PmCommand::ThemeFinish { number, met } => {
+            theme_change_reply(env, out, "pm.theme.finish", number, |client, cache, _| {
+                crate::themes::finish_theme(client, cache, number, &met)?;
+                Ok(serde_json::json!({"finished": true}))
+            })
+        }
+        PmCommand::ThemeStop { number } => {
+            theme_change_reply(env, out, "pm.theme.stop", number, |client, cache, now| {
+                let left = crate::themes::stop(client, cache, env.repo_path(), number, now)?;
+                Ok(serde_json::json!({"stopped": true, "left_the_queue": left}))
+            })
+        }
+        PmCommand::ThemeRestart { number, why } => theme_change_reply(
+            env,
+            out,
+            "pm.theme.restart",
+            number,
+            |client, cache, now| {
+                let queued = match why {
+                    Some(why) => {
+                        crate::themes::unfinished(client, cache, number, &why, now)?;
+                        Vec::new()
+                    }
+                    None => crate::themes::restart(
+                        client,
+                        cache,
+                        env.repo_path(),
+                        number,
+                        crate::issue_monitor::AgentAssignmentDecider::Pm,
+                        now,
+                    )?,
+                };
+                Ok(serde_json::json!({"open": true, "queued": queued}))
+            },
+        ),
         PmCommand::ReportList { project_root } => {
             let repo_path = resolve_repo_path(env, project_root);
             let (reports, journal) =
@@ -2191,6 +2270,33 @@ fn theme_link_reply<E: CliEnv>(
     }
     let link = request(env.client()).map_err(|error| SpecOpsError::Validation(error.0))?;
     out.push_str(&serde_json::json!({"schema_version":1,"ok":true,"link":link}).to_string());
+    out.push('\n');
+    Ok(0)
+}
+
+/// What a theme is for and how it ends is written by the registered PM only.
+fn theme_change_reply<E: CliEnv>(
+    env: &E,
+    out: &mut String,
+    operation: &str,
+    number: u64,
+    request: impl FnOnce(
+        &dyn gwt_github::IssueClient,
+        &gwt_github::Cache,
+        &str,
+    ) -> Result<serde_json::Value, crate::themes::ThemeRefusal>,
+) -> Result<i32, SpecOpsError> {
+    if !caller_is_registered_pm(env.repo_path()) {
+        return Err(refusal(format!("{operation} requires the registered PM")));
+    }
+    let cache = gwt_github::Cache::new(
+        crate::issue_cache::issue_cache_root_for_repo_path_or_detached(env.repo_path()),
+    );
+    let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
+    let mut reply =
+        request(env.client(), &cache, &now).map_err(|error| SpecOpsError::Validation(error.0))?;
+    reply["number"] = number.into();
+    out.push_str(&serde_json::json!({"schema_version":1,"ok":true,"theme":reply}).to_string());
     out.push('\n');
     Ok(0)
 }
