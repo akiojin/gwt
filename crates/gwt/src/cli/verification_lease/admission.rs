@@ -1169,7 +1169,10 @@ mod tests {
                 WaitReason::HostAdmission
             );
         }
-        assert_eq!(host_wait_reason(&[], |_| Some(0)), WaitReason::HostAdmission);
+        assert_eq!(
+            host_wait_reason(&[], |_| Some(0)),
+            WaitReason::HostAdmission
+        );
     }
 
     #[test]

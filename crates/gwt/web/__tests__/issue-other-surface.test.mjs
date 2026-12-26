@@ -1687,8 +1687,10 @@ test("Done waits for gwt's answer and can be pressed again after a refusal", () 
   assert.equal(sent.length, 2);
 });
 
-test("Paused child Work Discard sends close_work for the child identity", () => {
+test("Paused child Work Discard sends close_work for the child identity", async () => {
   const fixture = createFixture();
+  const asked = [];
+  let answer = false;
   const sent = [];
   const surface = createSurface(fixture, {
     id: "lifecycle-projection",
@@ -1713,20 +1715,19 @@ test("Paused child Work Discard sends close_work for the child identity", () => 
         }],
       },
     ],
-  }, { send: (message) => sent.push(message) });
+  }, { send: (message) => sent.push(message), confirm: async message => { asked.push(message); return answer; } });
 
   surface.renderInto(fixture.body, fixture.windowData.id);
 
   const discardButton = fixture.body.querySelector("[data-action='close-work-discard']");
   assert.ok(discardButton, "expected a Discard action on the selected Work detail");
-  const asked = [];
-  let answer = false;
-  globalThis.window = { ...globalThis.window, confirm: message => { asked.push(message); return answer; } };
   discardButton.click();
+  await new Promise(setImmediate);
   assert.deepEqual(sent, [], "a stray press decides nothing");
   assert.match(asked[0], /cannot be continued/);
   answer = true;
   discardButton.click();
+  await new Promise(setImmediate);
   assert.deepEqual(sent, [
     { kind: "close_work", work_id: "work-paused", close_kind: "discarded" },
   ]);

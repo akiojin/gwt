@@ -96,11 +96,10 @@ root_js_modules! {
     "agent-completion-notifications.js" => "createAgentCompletionNotifier",
     "project-page-metadata.js" => "createProjectPageMetadata",
     "migration-modal.js" => "renderMigrationModal",
-    "project-clone-modal.js" => "renderProjectCloneModal",
+    "folder-picker.js" => "createFolderPickerController",
     "agent-kanban-surface.js" => "createAgentKanbanSurface",
     "agent-activity-model.js" => "createAgentActivityModel",
     "issue-other-surface.js" => "createIssueOtherSurface",
-    "workspace-resume-picker-modal.js" => "createWorkspaceResumePickerController",
     "update-cta.js" => "createUpdateCtaController",
     "terminal-context-menu.js" => "createTerminalContextMenuController",
     "terminal-copy-shortcut.js" => "classifyTerminalCopyKeyEvent",
@@ -168,6 +167,7 @@ root_js_modules! {
     "launch-pending-controller.js" => "createLaunchPendingController",
     // SPEC-2359 W-17 (FR-399) — full-screen Reconnecting overlay while the
     // WebSocket bridge is down.
+    "confirm-sheet.js" => "createConfirmSheet",
     "connection-overlay.js" => "createConnectionOverlay",
     // SPEC-3015 — generated protocol enum contract (wire values serde-derived
     // from the Rust enums; see crates/gwt/src/web_protocol_enums.rs).

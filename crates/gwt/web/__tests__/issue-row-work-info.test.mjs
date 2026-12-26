@@ -86,7 +86,6 @@ async function makeFixture({ projection = null, renderOtherWork } = {}) {
   const issueWindow = { id: "win-1", preset: "issue" };
   const sent = [];
   const continued = [];
-  const resumed = [];
   const cleaned = [];
   const surface = mod.createKnowledgeKanbanSurface({
     scheduleFrame: run => { run(); return () => {}; },
@@ -117,13 +116,12 @@ async function makeFixture({ projection = null, renderOtherWork } = {}) {
       continued.push({ workId });
       return true;
     },
-    openWorkspaceResumePicker: (workspaceId) => resumed.push(workspaceId),
     openWorkspaceCleanup: (candidate, windowId) => cleaned.push({ candidate, windowId }),
   });
   surface.mountKnowledgeWindow(issueWindow, body);
   const load = sent.find((message) => message.kind === "load_knowledge_bridge");
   assert.ok(load, "Issue surface requests its cache-backed rows");
-  return { body, cleaned, continued, document, load, mod, resumed, sent, surface, window };
+  return { body, cleaned, continued, document, load, mod, sent, surface, window };
 }
 
 function applyEntries(surface, load, entries) {
@@ -248,9 +246,6 @@ test("Continue work, Resume, and Clean Up are reachable from the task", async (t
   assert.deepEqual(fixture.continued, [
     { workId: "work-3671" },
   ]);
-
-  row.querySelector('[data-action="resume-work"]').click();
-  assert.deepEqual(fixture.resumed, ["work-3671"]);
 
   const cleanup = row.querySelector('[data-action="cleanup-work"]');
   cleanup.click();

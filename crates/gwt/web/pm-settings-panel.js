@@ -144,9 +144,7 @@ export function projectManagerState(status, monitor, execution) {
 export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, projectKey, createProjectAutonomyControl, projectName = () => "", onOpenSettings = () => {}, onOpenAccounts = () => {}, onOpenTerminal = () => {}, onNavigateProject = () => {} } = {}) {
   if (!document) throw new TypeError("createPmSettingsPanel requires a document");
   const dispatch = typeof send === "function" ? send : () => {};
-  const ask = typeof confirm === "function"
-    ? confirm
-    : (message) => Boolean(document.defaultView?.confirm?.(message));
+  const ask = confirm;
 
   const model = createUiStateStore(emptyStatus(), { scheduleFrame });
   const canEdit = () => { const state = model.read(); return state.available && !!projectKey && state.projectKey === projectKey; };
@@ -235,13 +233,16 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
       const label = `${index + 1}. ${agent_id} · ${id.text} · ${time.text}`;
       return { id: session_id, label, title: [id.title, time.title].filter(Boolean).join(" · ") };
     });
-    const save = sessionId => {
-      if (repairView !== view || view.receipt !== key || !view.container.isConnected
-        || model.read().repairProjectKey !== projectKey) return;
+    const current = () => repairView === view && view.receipt === key && view.container.isConnected
+      && model.read().repairProjectKey === projectKey;
+    const save = async sessionId => {
+      if (!current()) return;
       const candidate = candidates.find(item => item.id === sessionId);
       if (sessionId !== null && !candidate) return;
       const action = candidate ? `Register Session ${candidate.label} as Project Manager` : "Unlink the invalid PM registration";
-      if (!ask(`${action} for ${projectName() || projectKey}?\n\nSaved Sessions and other projects will be preserved.`)) return;
+      const agreed = await ask(`${action} for ${projectName() || projectKey}?\nSaved sessions and other projects stay.`,
+        { title: "Repair the PM", action: candidate ? "Register" : "Unlink", danger: !candidate });
+      if (!agreed || !current()) return;
       showRepair(view, { message: "Saving registration…" });
       if (dispatch({ kind: "repair_pm_registration", project_key: projectKey, revision: event.revision, session_id: sessionId }) === "unavailable") {
         showRepair(view, { message: "Disconnected. Reopen Repair PM registration after reconnecting.", error: true });
@@ -365,15 +366,20 @@ export function createPmSettingsPanel({ document, send, confirm, scheduleFrame, 
         },
       },
     };
-    function restartPm(newConversation) {
-      const state = model.read();
-      if (!canEdit()) return;
-      // Guard the action as well as the control: a stale render or a
-      // programmatic click must not spend a restart on a block it cannot clear.
-      const review = newConversation && state.startBlock?.kind === "registration_review";
-      if (state.startBlock && !state.startBlock.restartClearsIt && !review) return;
+    // Guard the action as well as the control: a stale render or a
+    // programmatic click must not spend a restart on a block it cannot clear.
+    function canRestart(newConversation) {
+      const { startBlock } = model.read();
+      return canEdit() && (!startBlock || startBlock.restartClearsIt || newConversation && startBlock.kind === "registration_review");
+    }
+    async function restartPm(newConversation) {
+      if (!canRestart(newConversation)) return;
+      const review = newConversation && model.read().startBlock?.kind === "registration_review";
       const question = newConversation ? RESTART_NEW_CONFIRM : RESTART_CONFIRM;
-      if (!ask(review ? question + "\nThe unverified registration will stay in the migration backup." : question)) return;
+      const agreed = await ask(review ? question + "\nThe unverified registration will stay in the migration backup." : question,
+        { title: "Restart the PM", action: newConversation ? "Start over" : "Restart", danger: Boolean(newConversation) });
+      // The state can have changed while the question was open.
+      if (!agreed || !canRestart(newConversation)) return;
       const result = dispatch(newConversation
         ? { kind: "restart_pm_agent", new_conversation: true }
         : { kind: "restart_pm_agent" });

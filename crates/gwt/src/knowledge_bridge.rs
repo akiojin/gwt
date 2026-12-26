@@ -228,6 +228,10 @@ pub struct KnowledgeDetailView {
     pub related_works: Vec<KnowledgeRelatedWorkView>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subtasks: Vec<IssueSubtask>,
+    /// How the task is run: its kind, level and reasoning, read when the task
+    /// is opened. `None` where the project's saved settings cannot be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work: Option<crate::IssueWorkView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1272,6 +1276,7 @@ fn issue_detail_view(
         launch_issue_number: Some(entry.snapshot.number.0),
         related_works: Vec::new(),
         subtasks: issue_subtask_section(&entry.snapshot.body).items,
+        work: None,
     }
 }
 
@@ -1321,6 +1326,7 @@ fn spec_detail_view(entry: &CacheEntry) -> KnowledgeDetailView {
         launch_issue_number: Some(entry.snapshot.number.0),
         related_works: Vec::new(),
         subtasks: Vec::new(),
+        work: None,
     }
 }
 

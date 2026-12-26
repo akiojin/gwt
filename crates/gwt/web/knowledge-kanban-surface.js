@@ -8,6 +8,7 @@ import { createFinishedWork, finishedView, resultsView } from "./finished-work.j
 import { givenUp, startWaitLabel, startWaitsOf, stuckView, unheardView, waitsForAnswer } from "./monitor-issues.js";
 import { decisionWaitsView } from "./project-page-metadata.js";
 import { createStartNotes } from "./start-notes.js";
+import { howItRuns } from "./task-sessions.js";
 import { TASK_GROUPS, looseWork, otherNameNotes, runNote, selectionView, taskState, tasksView } from "./tasks-view.js";
 import { monitorDiagnostic } from "./agent-completion-notifications.js";
 // The Issues window: its cached entries, search and detail requests, the
@@ -393,18 +394,18 @@ function issueRowFacts({ entry, work, attention, primary, localLive = null }) {
 const issueRowSecondaryItems = context => issueRowFacts(context).slice(0, ISSUE_ROW_SECONDARY_LIMIT);
 
 function issueRowActionOrder({ entry, work, attention, inlineWindow, surfaceWindow }) {
-  const workActions = ["continue-work", "resume-work", "cleanup-work"];
+  const workActions = ["continue-work", "cleanup-work"];
   // SPEC #3885 FR-015: stopping the agent is always last and always in the
   // overflow menu, so a live run is never one stray click away from ending.
   if (surfaceWindow) {
     return {
-      order: ["focus-surface-window", "configure-issue", ...workActions, "stop-agent"],
+      order: ["focus-surface-window", ...workActions, "stop-agent"],
       limit: 1,
     };
   }
   if (inlineWindow) {
     return {
-      order: ["windowize-issue-preview", "configure-issue", ...workActions, "stop-agent"],
+      order: ["windowize-issue-preview", ...workActions, "stop-agent"],
       limit: 1,
     };
   }
@@ -412,11 +413,11 @@ function issueRowActionOrder({ entry, work, attention, inlineWindow, surfaceWind
   switch (monitor?.state) {
     case "queued":
       return {
-        order: ["launch-now", "configure-issue", "queue-remove", "move-up", "move-down", ...workActions],
+        order: ["launch-now", "queue-remove", "move-up", "move-down", ...workActions],
       };
     case "awaiting_measurement":
     case "awaiting_verification":
-      return { order: ["requeue-issue", "configure-issue", ...workActions] };
+      return { order: ["requeue-issue", ...workActions] };
     case "launch_failed":
     case "agent_failed":
       return {
@@ -424,30 +425,28 @@ function issueRowActionOrder({ entry, work, attention, inlineWindow, surfaceWind
           "launch-now",
           "requeue-issue",
           "continue-work",
-          "resume-work",
-          "configure-issue",
           "cleanup-work",
         ],
       };
     case "merged":
     case "released":
-      return { order: ["cleanup-work", "resume-work", "continue-work", "configure-issue"] };
+      return { order: ["cleanup-work", "continue-work"] };
     case "needs_human":
-      return { order: ["requeue-issue", "continue-work", "resume-work", "configure-issue", "cleanup-work"] };
+      return { order: ["requeue-issue", "continue-work", "cleanup-work"] };
     case "launching":
     case "launched":
-      return { order: ["continue-work", "resume-work", "configure-issue", "cleanup-work"] };
+      return { order: ["continue-work", "cleanup-work"] };
     default:
       break;
   }
   if (monitor) {
-    return { order: ["configure-issue", ...workActions] };
+    return { order: workActions };
   }
   if (work) {
     return {
       order:
         attention?.lane === "closed"
-          ? ["cleanup-work", "resume-work", "continue-work"]
+          ? ["cleanup-work", "continue-work"]
           : workActions,
     };
   }
@@ -477,13 +476,10 @@ function issueRowActionAvailable(action, { entry, work, queue, inlineWindow, sur
       return Boolean(Number.isFinite(entry?.queue_position));
     case "requeue-issue":
       return ISSUE_ROW_REQUEUE_STATES.has(monitor?.state) && entry?.waits_for_answer !== true;
-    case "configure-issue":
-      return Boolean(monitor);
     case "move-up":
     case "move-down":
       return Boolean(queue) && Number.isFinite(queue.index) && queue.index >= 0;
     case "continue-work":
-    case "resume-work":
       return Boolean(work);
     case "cleanup-work":
       return Boolean(work && (work.cleanup_candidate || work.cleanup_blocked_reason));
@@ -783,6 +779,8 @@ export function createKnowledgeKanbanSurface({
   // performs one atomic OPEN check + socket.send and reports whether the
   // frame was written; a false result is owned by the retry lifecycle.
   sendKnowledgeSemanticSearchNow = () => false,
+  // (text, { title, action }) => Promise<boolean>: gwt's own question.
+  confirm,
   windowMap,
   workspaceWindowById,
   isKnowledgeWindowVisible = () => true,
@@ -817,7 +815,6 @@ export function createKnowledgeKanbanSurface({
   workAttentionFor,
   formatWorkLifecycleLabel,
   continueWork,
-  openWorkspaceResumePicker,
   openWorkspaceCleanup,
   // SPEC #3206 FR-017: surface errors (Issues last_error, Issue window
   // load/search failures) are reported to the notification center as error
@@ -840,8 +837,10 @@ export function createKnowledgeKanbanSurface({
   openTask = () => false,
   // The conversation of an agent that works on no issue.
   openLoneAgent = () => {},
-  // The model that an agent's window was measured to run on.
+  // The model that an agent's window was measured to run on, and its account.
   agentModel = () => null,
+  agentAccount = () => null,
+  toolName = id => id,
   openSpec = () => {},
   // (iso) => { text, title }: a time as the other screens write it.
   formatTime = value => ({ text: value, title: value }),
@@ -856,81 +855,6 @@ export function createKnowledgeKanbanSurface({
           case "operator": return "An operator added this issue to the launch queue.";
           default: return entry.queued_by ? `Reported queue source: ${entry.queued_by}.` : "The queue source has not been reported.";
         }
-      }
-
-      function issueTierChips(issueNumber) {
-        const facts = schedulerModel.read().status.tier_facts?.find(item => item.issue_number === issueNumber);
-        const isTier = value => Number.isInteger(value) && value >= 0;
-        if (!facts) return [];
-        const chips = [];
-        const confirmed = facts.confirmed_launch;
-        const catalog = windowCatalogModel?.read().catalog;
-        if (isTier(confirmed?.tier) && confirmed.tier <= 255
-            && typeof confirmed.window_id === "string" && confirmed.window_id.trim()
-            && typeof confirmed.delivery_id === "string" && confirmed.delivery_id.trim()) {
-          const agent = catalog?.appState.tabs.flatMap(tab => tab.workspace?.windows || [])
-            .find(windowData => windowData.id === confirmed.window_id);
-          const linkedIssue = agent?.placement?.kind === "issue_preview"
-            ? agent.placement.issue_number : agent?.linked_issue_number;
-          const runtime = Object.hasOwn(catalog?.runtimeStates || {}, confirmed.window_id)
-            ? catalog.runtimeStates[confirmed.window_id] : agent?.status;
-          const currentSession = !agentActivityModel || agentActivityModel.read().byIssue[issueNumber]?.some(item =>
-            item.window_id === confirmed.window_id && item.session_id === agent?.session_id);
-          // Display normalization maps unknown to running; evidence must use the raw state.
-          if (agent && currentSession && Number(linkedIssue) === issueNumber
-              && (agent.linked_issue_number == null || Number(agent.linked_issue_number) === issueNumber)
-              && runtime === "running") {
-            chips.push({ key: "tier-running", label: `Running tier ${confirmed.tier}` });
-          }
-        }
-        if (!isTier(facts.recorded_launch_tier) && !isTier(facts.recorded_landing_tier)) return chips;
-        if (isTier(facts.minimum_tier_override)) {
-          chips.push({ key: "tier-minimum", label: `Min tier ${facts.minimum_tier_override}`,
-            explanation: `Explicit minimum tier ${facts.minimum_tier_override} (tiers are zero-based). This minimum is not a profile lock; availability can select a higher tier. Recorded launch attempts describe history.` });
-        }
-        if (Number.isInteger(facts.agent_failures) && facts.agent_failures > 0) {
-          const count = facts.agent_failures;
-          const next = isTier(facts.next_minimum_tier);
-          chips.push({ key: "tier-failures",
-            label: `${count} agent failure${count === 1 ? "" : "s"}`,
-            explanation: `${count} classified agent failure${count === 1 ? "" : "s"}. Infrastructure and unknown failures are excluded. Failures do not increase reasoning effort. ${next
-              ? `Next automatic selection starts at minimum tier ${facts.next_minimum_tier} (tiers are zero-based); availability can select a higher tier.`
-              : "The next automatic minimum tier has not been reported."}` });
-        }
-        return chips;
-      }
-
-      // The next launch's tier, and why it can or cannot be raised.
-      function issueTierView(issueNumber) {
-        const status = schedulerModel.read().status;
-        const facts = status.tier_facts?.find(item => item.issue_number === issueNumber);
-        if (!facts) return null;
-        const profileLabel = profile => profile
-          ? `${profile.agent_id} / ${profile.model || "model not reported"} / ${profile.reasoning || "effort not reported"}`
-          : "Profile not reported";
-        const known = issueTierChips(issueNumber);
-        const running = known.find(chip => chip.key === "tier-running");
-        const next = facts.next_launch;
-        const hasNext = Number.isInteger(next?.tier) && next.tier >= 0 && next.tier < facts.tier_count;
-        const baseTier = Math.max(next?.tier ?? 0, running ? facts.confirmed_launch.tier : 0,
-          facts.minimum_tier_override ?? 0);
-        const highest = hasNext && baseTier + 1 >= facts.tier_count;
-        return {
-          number: issueNumber,
-          chips: known.filter(chip => chip !== running).map(({ key, label, tone, explanation }) => ({ key, label, tone,
-            explained: { text: explanation, key: `${key}-${issueNumber}` } })),
-          running: running ? `${running.label} · ${profileLabel(facts.confirmed_launch.profile)}` : "",
-          next: hasNext ? `Next tier ${next.tier} · ${profileLabel(next)}`
-            : `Next tier unavailable: ${facts.next_launch_unavailable_reason || "Automatic selection has not been reported."}`,
-          hint: hasNext ? "Current automatic selection; launch-time checks may select another candidate." : "",
-          reason: highest ? "Highest configured tier; no higher tier is available."
-            : !hasNext ? facts.next_launch_unavailable_reason || "Wait for automatic tier selection."
-            : !status.tier_config_token ? "Refresh tier settings before changing the next launch."
-            : "Raise the minimum tier for this task's next launch. A running agent keeps its current profile.",
-          disabled: highest || !hasNext || !status.tier_config_token,
-          raise: { kind: "set_issue_monitor_tier", issue_number: issueNumber,
-            tier: baseTier + 1, expected_config_token: status.tier_config_token },
-        };
       }
 
       function issueStateExplanation(primary, entry) {
@@ -1335,8 +1259,6 @@ export function createKnowledgeKanbanSurface({
             // survive from the previous status the way merged fields do.
             effective_launch_profile: nextStatus?.effective_launch_profile ?? null,
             // Empty facts are omitted on the wire; never retain an older snapshot.
-            tier_facts: Array.isArray(nextStatus?.tier_facts) ? nextStatus.tier_facts : [],
-            tier_config_token: nextStatus?.tier_config_token ?? null,
             // Issue #3628: omitted (skip_serializing_if) once the fleet recovers.
             agent_blackout: nextStatus?.agent_blackout ?? null,
             // A completed project drain is omitted on the wire.
@@ -2878,7 +2800,6 @@ export function createKnowledgeKanbanSurface({
             pr: work?.pr_number ? `PR #${work.pr_number}${prState ? ` · ${prState}` : ""}` : "",
             labels: visibleKnowledgeLabels(detail.labels || []),
           },
-          tiers: issueTierView(number),
           queuedBy: entry.queued_by ? { label: `Queued by: ${source}`,
             explained: { text: issueQueueSourceExplanation(entry), key: `provenance-${number}` } } : null,
           priority: queue ? { label: `Priority: ${issueQueuePriorityLabel(entry)}`,
@@ -2979,6 +2900,8 @@ export function createKnowledgeKanbanSurface({
           agents: agents.map(issueDetailAgent),
           pullRequest: work?.pr_number ? { number: work.pr_number, url: String(work.pr_url || "").trim(),
             facts: issuePullRequestFacts(work, issueAutonomousRecord(number)) } : null,
+          run: howItRuns(detail.work, { open, toolName, formatTime,
+            agents: agents.map(target => ({ id: target.id, name: windowDisplayTitle?.(target) || target.title || "Agent", account: agentAccount(target.id) })) }),
           operations: issueDetailOperations(context, detail),
           loading: Boolean(state.detailLoading),
           theme: theme ? { number: theme.number, title: theme.title, url: theme.url,
@@ -3093,14 +3016,12 @@ export function createKnowledgeKanbanSurface({
             if (target) runIssueRowAction("open-window", { ...drawing.context, target,
               inlineWindow: isContainedPlacement(target) ? target : null, surfaceWindow: isContainedPlacement(target) ? null : target });
           },
-          raiseTier() {
-            const tiers = issueTierView(number());
-            if (tiers && !tiers.disabled) send(tiers.raise);
-          },
           answerOnHome: () => openDecisions(),
           askPm: () => askProjectManager({ number: number(), title: drawing.context.entry.title }),
           askForCriteria: () => askProjectManager({ number: number(), title: drawing.context.entry.title,
             request: "Please write what counts as done for this task." }),
+          askForChange: () => askProjectManager({ number: number(), title: drawing.context.entry.title, request: "Please change how this task runs: " }),
+          showResults: () => { closeIssuePreview(windowId, state()); showTasksView("results"); },
           openTheme: theme => openTheme(theme),
           openIssue: issue => openTask(issue) || requestKnowledgeDetail(windowId, "issue", issue),
           openTask: tab => openTask(number(), { terminal: tab === "terminal" }),
@@ -3149,10 +3070,10 @@ export function createKnowledgeKanbanSurface({
               sendWindowFocus(live);
             } else if (resumeKnowledgeRelatedSession({ session_id: sessionId }, { agent_session_id: conversationId })) redraw();
           },
-          closeWork(id, kind) {
+          async closeWork(id, kind) {
             if (launchPending?.isPending(workClosePendingKey(id))) return;
             // Discarded work cannot be continued, so a stray press must not decide it.
-            if (kind === "discarded" && !window.confirm("Discard this work? It cannot be continued afterwards.")) return;
+            if (kind === "discarded" && !await confirm("Discard this work? It cannot be continued afterwards.", { title: "Discard this work", action: "Discard" })) return;
             launchPending?.begin(workClosePendingKey(id), "Close work");
             send({ kind: "close_work", work_id: id, close_kind: kind });
           },
@@ -3284,10 +3205,6 @@ export function createKnowledgeKanbanSurface({
       // the `data-action` the tests and the Playwright specs address.
       const ISSUE_ROW_ACTION_VIEWS = Object.freeze({
         "launch-now": Object.freeze({ label: "Launch now", aria: "Launch now" }),
-        "configure-issue": Object.freeze({
-          label: "Settings",
-          aria: "Project Agent settings for",
-        }),
         "queue-push": Object.freeze({
           label: "Add to queue",
           aria: "Add to queue",
@@ -3299,7 +3216,6 @@ export function createKnowledgeKanbanSurface({
         "move-up": Object.freeze({ label: "↑ Move up", aria: "Move up" }),
         "move-down": Object.freeze({ label: "↓ Move down", aria: "Move down" }),
         "continue-work": Object.freeze({ label: "Continue work", aria: "Continue work on" }),
-        "resume-work": Object.freeze({ label: "Resume", aria: "Resume work on" }),
         "cleanup-work": Object.freeze({ label: "Clean Up", aria: "Clean up work for" }),
         "launch-agent": Object.freeze({ label: "Start an agent", aria: "Start an agent for" }),
         "windowize-issue-preview": Object.freeze({
@@ -3344,13 +3260,6 @@ export function createKnowledgeKanbanSurface({
               linked_issue_kind: entry.is_spec ? "spec" : "issue",
             });
             return;
-          case "configure-issue":
-            send({
-              kind: "issue_monitor_configure_issue",
-              issue_number: entry.number,
-              linked_issue_kind: entry.is_spec ? "spec" : "issue",
-            });
-            return;
           case "queue-push":
             send({
               kind: "issue_monitor_queue_push",
@@ -3382,9 +3291,6 @@ export function createKnowledgeKanbanSurface({
             return;
           case "continue-work":
             continueWork?.(work.id);
-            return;
-          case "resume-work":
-            openWorkspaceResumePicker?.(work.id);
             return;
           case "cleanup-work":
             if (work?.cleanup_candidate) {
