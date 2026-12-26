@@ -249,7 +249,7 @@ test("a project without specs says how to get one", async () => {
   const page = fixture();
   page.specs.reload();
   await page.list(1, []);
-  assert.match(page.find("[data-specs-empty]").textContent, /No specs yet.*talk to the PM on Home/s);
+  assert.match(page.find("[data-specs-empty]").textContent, /No specs yet.*talk to this project's PM/s);
   assert.equal(page.find('input[type="search"]'), null);
   page.specs.dispose();
 });

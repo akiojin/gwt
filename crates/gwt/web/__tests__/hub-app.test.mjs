@@ -748,7 +748,7 @@ test("the search leaves out a project that is still shutting down, and keeps tha
 
 test("a project page opened with ?view=agents or settings shows that screen and drops the query", () => {
   const appJs = readFileSync(new URL("../app.js", import.meta.url), "utf8");
-  assert.match(appJs, /target === "agents" \|\| target === "settings" \|\| PROJECT_SCREENS\.includes\(target\)[\s\S]{0,400}replaceState(?:\?\.)?\([\s\S]{0,200}openSurface\("agents"\)[\s\S]{0,300}openSettingsScreen\("machine"\)[\s\S]{0,100}openSettingsScreen\("project"\)/);
+  assert.match(appJs, /target === "agents" \|\| target === "settings" \|\| PROJECT_SCREENS\.includes\(target\)[\s\S]{0,600}replaceState(?:\?\.)?\([\s\S]{0,200}openSurface\("agents"\)[\s\S]{0,300}openSettingsScreen\("machine"\)[\s\S]{0,100}openSettingsScreen\("project"\)/);
 });
 
 // Mock v4: Home and the decisions list are one screen on two addresses, and

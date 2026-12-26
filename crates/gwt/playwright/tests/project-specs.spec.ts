@@ -192,7 +192,7 @@ test.describe("Specs", () => {
     expect(errors, "zero console/page errors").toEqual([]);
   });
 
-  test("a spec leads to its dependency, its Issue and the PM on Home", async ({ page }) => {
+  test("a spec leads to its dependency, its Issue and this project's PM", async ({ page }) => {
     const errors = captureErrors(page);
     const screen = await open(page);
     await screen.locator('[data-spec-id="specs-screen"]').click();
@@ -206,8 +206,8 @@ test.describe("Specs", () => {
     expect(await sentOf(page)).toHaveLength(3);
 
     await detail.getByRole("button", { name: "Tell the PM what to change" }).click();
-    await expect(page).toHaveURL(/\/\?project=/);
-    await expect(page.getByRole("textbox").last()).toHaveValue("About the spec scheduler “Task scheduler: running what the PM queued”:\n");
+    await expect(page.locator('.project-screens__tab[aria-current="page"]')).toHaveText("PM");
+    await expect(page.locator(".gwt-home__draft")).toHaveValue("About the spec scheduler “Task scheduler: running what the PM queued”:\n");
     expect(errors, "zero console/page errors").toEqual([]);
   });
 
@@ -221,7 +221,7 @@ test.describe("Specs", () => {
 
     const other = await page.context().newPage();
     const empty = await open(other, { specs: [] });
-    await expect(empty.locator("[data-specs-empty]")).toContainText("talk to the PM on Home");
+    await expect(empty.locator("[data-specs-empty]")).toContainText("talk to this project's PM");
     await expect(empty.getByRole("searchbox")).toHaveCount(0);
     expect(errors, "zero console/page errors").toEqual([]);
   });
