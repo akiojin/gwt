@@ -575,6 +575,13 @@ impl SchedulerPrefs {
     /// Why each of the project's tools cannot start this Issue now; empty when
     /// one can. The level is never changed instead.
     pub fn unavailable_tools_reason(&self, issue_number: u64) -> String {
+        if let Err(error) = execution_environments::load() {
+            return format!(
+                "gwt cannot read its list of tools and accounts, {}: {error}. Repair the file, or \
+                 move it away to start with an empty list",
+                execution_environments::path().display()
+            );
+        }
         self.tools_for_issue(issue_number)
             .into_iter()
             .map(|(_, reason)| reason)
@@ -922,6 +929,27 @@ impl SchedulerPrefs {
         true
     }
 
+    /// Give a project that never saved a launch list the tools of the accounts
+    /// it uses, in their order and with each tool's own defaults: nobody is
+    /// asked for them (work-slots FR-001). A saved list stays as it is.
+    /// `false`, changing nothing, while no account can take work.
+    pub fn fill_launch_profile_pool(&mut self) -> bool {
+        if !self.launch_profile_pool().is_empty() {
+            return true;
+        }
+        let tools = self.environment_tools().unwrap_or_default();
+        if tools.is_empty() {
+            return false;
+        }
+        self.set_launch_profile_pool(
+            tools
+                .iter()
+                .map(|tool| environment_candidate(tool))
+                .collect(),
+        );
+        true
+    }
+
     /// Whether `tool` is one of the project's saved environments, which any
     /// registered agent may start a session with.
     pub fn environment_lists_tool(&self, tool: &str) -> bool {
@@ -1256,6 +1284,22 @@ mod tests {
         })
         .unwrap();
         (scoped, catalog)
+    }
+
+    /// A list gwt cannot read is not "the agent's fixed tool is unavailable".
+    #[test]
+    fn an_unreadable_tool_list_is_named_as_the_reason() {
+        let home = tempfile::tempdir().unwrap();
+        let _machine = machine(&home, &["claude"], &[]);
+        let prefs = roster_prefs();
+        assert_eq!(prefs.unavailable_tools_reason(1), "");
+        std::fs::write(execution_environments::path(), "{broken").unwrap();
+        let reason = prefs.unavailable_tools_reason(1);
+        assert!(
+            reason.starts_with("gwt cannot read its list of tools and accounts, ")
+                && reason.contains("Repair the file"),
+            "{reason}"
+        );
     }
 
     fn decide(prefs: &mut SchedulerPrefs, issue: u64, change: serde_json::Value) {

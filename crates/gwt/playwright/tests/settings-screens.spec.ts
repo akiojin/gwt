@@ -31,7 +31,7 @@ test.describe("Machine settings", () => {
       const profiles = [
         { name: "default", description: "", env_vars: [], disabled_env: [], is_default: true, is_active: true, assigned_project_count: 0 },
         { name: "review", description: "For reviews", env_vars: [{ key: "SERVICE_TOKEN", value: secret }], disabled_env: ["HTTP_PROXY"],
-          is_default: false, is_active: false, assigned_project_count: 1 },
+          is_default: false, is_active: false, assigned_project_count: 3, assigned_projects: ["Atelier", "Settings Fixture"] },
       ];
       const workspace = { kind: "workspace_state", workspace: {
         app_version: "playwright", active_tab_id: "tab-1", recent_projects: [],
@@ -60,7 +60,10 @@ test.describe("Machine settings", () => {
         questions_stopped: false, reply_limit: 6, questions: [
           { id: "q1", issue: 7, from: "mio", to: "octo", to_this_person: true, asked_at: "2026-12-25T01:00:00Z",
             text: "Which port does the relay use, and may the phone page open a second connection while the first one closes?",
-            replies: [], agent_replies_left: 6, waits_for_this_side: true },
+            replies: [], agent_replies_left: 6, waits_for_this_side: true, spent: { new: 3400, cached: 212000 } },
+        ], record: [
+          { at: "2026-12-25T01:10:00Z", act: "answered", role: "pm", with: "mio", issue: 7, question: "q1", post: "r1", spent: { new: 3400, cached: 212000 } },
+          { at: "2026-12-25T01:00:00Z", act: "offered", role: "pm", by: "mio", with: "octo", issue: 9 },
         ] };
       const people = { schema_version: 1, not_fresh: [], work: [
         { issue: 7, title: "Keep the relay open while the network changes", person: "mio", machine: "mio-mac", this_machine: false,
@@ -78,7 +81,35 @@ test.describe("Machine settings", () => {
         standing("overall_pm", [said("s2", "Ask before anything that costs money, and say how much it is and what it is for.")]),
         standing("project", [said("s3", "Start the tasks of the release first.", { issues: [7] })]),
       ];
+      const containers: any = [
+        { folder: "/fixture", branch: "develop", service: "db", state: "stopped", agents: [] },
+        { folder: "/fixture/work/issue-7", branch: "work/issue-7-keep-the-relay-open", service: "app", state: "running", agents: ["Claude Code"] },
+      ];
+      const sharing: any = { enabled: false, category: "General", repository: "octo/app", url: "https://github.com/octo/app/discussions",
+        visibility: "PUBLIC", unsent: 0, refused: 0 };
+      const messagePlace = () => ({ kind: "project_board_config", project_root: "/fixture", resolved_provider: "local", resolved_source: "global",
+        signed_in: false, sharing: structuredClone(sharing) });
       const answers: Record<string, (message: any) => object> = {
+        load_containers: ({ request_id }) => ({ kind: "containers", request_id, uses_compose: true, containers: structuredClone(containers) }),
+        change_container: ({ request_id, folder, service, action, agreed_agents }) => {
+          const row = containers.find((one: any) => one.folder === folder && one.service === service);
+          const asks = action === "recreate" || (action !== "start" && row.agents.length > 0);
+          const confirm = asks && agreed_agents == null ? { folder, service, action, agents: row.agents } : undefined;
+          if (!confirm) Object.assign(row, { state: action === "stop" ? "stopped" : "running", agents: [] });
+          return { kind: "containers", request_id, uses_compose: true, containers: structuredClone(containers), confirm };
+        },
+        get_project_board_config: messagePlace,
+        update_board_discussions: ({ enabled, category }) => {
+          if (enabled !== undefined) sharing.enabled = enabled;
+          if (category !== undefined) sharing.category = category || "General";
+          Object.assign(sharing, sharing.enabled ? { problem: "discussions_disabled", retry_at: "2031-01-05T06:00:00Z", unsent: 3, refused: 1 }
+            : { problem: undefined, retry_at: undefined });
+          return messagePlace();
+        },
+        retry_board_sharing: () => {
+          Object.assign(sharing, { problem: undefined, retry_at: undefined, unsent: 0, refused: 0, last_checked: "2026-12-26T01:00:00Z" });
+          return messagePlace();
+        },
         load_pm_overview: ({ request_id }) => ({ kind: "pm_overview", request_id, overall_on: true,
           overall: { project_key: "00000000000000aa", name: "Overall PM", state: "running" }, projects: [
             { project_key: location.pathname.split("/").filter(Boolean).at(-1), name: "Settings Fixture", state: "running" },
@@ -95,15 +126,26 @@ test.describe("Machine settings", () => {
         },
         own_machines: ({ request_id, action, address }) => {
           if (action === "connect") Object.assign(computers, { address, last_success: "2026-12-25T01:20:00Z", waiting: 1,
-            computers: [{ name: "laptop-with-a-long-name.local", changed_at: "2026-12-25T01:10:00Z", requests: 3, work: 1 }],
+            computers: [{ name: "laptop-with-a-long-name.local", changed_at: "2026-12-25T01:10:00Z",
+              requests: [
+                { title: "Move the photos off the old laptop", goal: "Every photo is in one place, and the old laptop can be given away.", status: "in_progress", next: "Check that nothing is missing", change_waiting: false },
+                { title: "Order the desk", goal: "A desk that fits under the window.", status: "waiting", next: "The size of the room", change_waiting: true },
+                { title: "A-name-without-any-space-that-is-far-wider-than-a-phone-and-has-to-break-somewhere", goal: "", status: "completed", change_waiting: false },
+              ],
+              work: [{ issue: 412, title: "Sign-in fails after a restart", state: "working", doing: "Reading the log of the last start" }] }],
             unreadable: [{ machine: "m-2", reason: "The document was made by another version of gwt. Update gwt on both machines." }] });
           if (action === "turn_off") Object.assign(computers, { address: null, computers: [], unreadable: [], waiting: 0, last_success: null });
           return { kind: "own_machines", request_id, ...structuredClone(computers) };
         },
-        team: ({ request_id, action, enabled, stopped }) => {
+        team: ({ request_id, action, enabled, stopped, issue, change }) => {
           if (action === "share_progress") team.share_progress = enabled;
           if (action === "stop_questions") team.questions_stopped = stopped;
-          return { kind: "team", request_id, ...structuredClone(team), ...(action === "status" ? { team: people } : {}) };
+          if (action === "change") {
+            people.hand_overs = change.kind !== "hand_over" ? [] : [...people.hand_overs, { issue, title: "Offered here", from: "sota",
+              from_this_machine: true, to: change.to, to_this_person: false, branch: change.branch ?? null, offered_at: "2026-12-25T01:00:00Z",
+              reserved_until: "2026-12-26T01:00:00Z", declined: false }];
+          }
+          return { kind: "team", request_id, ...structuredClone(team), ...(action === "status" || action === "change" ? { team: structuredClone(people) } : {}) };
         },
         developer_mode: ({ request_id, action, enabled, scope, seconds }) => {
           let document;
@@ -131,6 +173,7 @@ test.describe("Machine settings", () => {
           { id: "claude", state: "ready" },
           { id: "github", state: "missing", reason: "permission_needed", account: "octo", missing: ["workflow"] },
           { id: "git", state: "ready", account: "Aoi", email: "aoi@example.test" },
+          { id: "python", state: "missing", reason: "not_installed", versions: "Python 3.10 to 3.14", install_command: "brew install python@3.13" },
         ] }),
         get_notification_settings: () => ({ kind: "notification_settings", settings: notifications, error: null }),
         update_notification_settings: ({ settings }) => {
@@ -199,7 +242,10 @@ test.describe("Machine settings", () => {
         await openSettingsTab(settings, tab);
         const panel = settings.locator(`[data-settings-panel="${tab}"]`);
         await expect(panel).toBeVisible();
-        if (tab === "environment") await expect(panel.getByText('Variables in "review"')).toBeVisible();
+        if (tab === "environment") {
+          await expect(panel.getByText('Variables in "review"')).toBeVisible();
+          await expect(panel.locator('[data-profile="review"] .profile-row-meta')).toContainText("Assigned to Atelier, Settings Fixture and 1 more");
+        }
         if (tab === "pm") await expect(panel.getByText(/Claude Code/).first()).toBeVisible();
         if (tab === "work") await expect(panel.getByRole("spinbutton", { name: "Tasks at once", exact: true })).toHaveValue("3");
         if (tab === "board") await expect(panel.getByRole("switch", { name: "Quiet hours", exact: true })).toBeVisible();
@@ -237,6 +283,10 @@ test.describe("Machine settings", () => {
       waiting: { ...base, pairing: { ...waiting, asking: false, problem: null } },
       window: { ...base, pairing: { ...waiting, asking: true, problem: null } },
       problem: { ...base, pairing: { ...waiting, asking: false, problem: "The window closed without an answer." } },
+      stopped: {
+        ...base, enabled: false, devices: [],
+        stopped: { unsaved: "ended_access", cause: "No space left on device (os error 28)" },
+      },
     };
     let view: object = states.off;
     await page.route("**/internal/mobile/panel", route => route.fulfill({ json: view }));
@@ -246,8 +296,10 @@ test.describe("Machine settings", () => {
       for (const [width, height] of WIDTHS) {
         await page.setViewportSize({ width, height });
         await openSettingsTab(settings, "system");
-        await expect(phone.getByText("Allowed phones (1)")).toBeVisible();
-        if (name === "off") await expect(phone.getByRole("button", { name: "Turn on", exact: true })).toBeVisible();
+        // Stopped, gwt cannot read its phones, so it lists none.
+        await expect(phone.getByText(name === "stopped" ? "No space left on device (os error 28)" : "Allowed phones (1)")).toBeVisible();
+        const turnOn = { off: "Turn on", stopped: "Turn on again" }[name];
+        if (turnOn) await expect(phone.getByRole("button", { name: turnOn, exact: true })).toBeVisible();
         else await expect(phone.getByText("012 345", { exact: true })).toBeVisible();
         await expect(phone.getByRole("button", { name: "Allow", exact: true })).toHaveCount(["waiting", "problem"].includes(name) ? 1 : 0);
         expect(await settings.locator(".settings-body").evaluate(node => node.scrollWidth <= node.clientWidth),
@@ -314,13 +366,109 @@ test.describe("Machine settings", () => {
     }
     await page.setViewportSize({ width: 1440, height: 1000 });
     await field.press("Enter");
-    expect(await sent(page, "set_project_mark")).toEqual([{ kind: "set_project_mark", mark: "X" }]);
+    expect(await sent(page, "set_project_mark")).toEqual([{ kind: "set_project_mark", mark: "X", picture: null }]);
     await page.evaluate(() => (window as any).__settingsEmit({ kind: "project_mark" }));
     await list("X");
     await expect(field).toHaveCount(0);
     await expect(row.getByRole("button", { name: "Change", exact: true })).toBeFocused();
     await expect(icons).toHaveText(["GS", "X", "GT", "B"]);
     await page.screenshot({ path: info.outputPath("settings-mark-chosen.png") });
+  });
+
+  // FR-044 and project-per-browser-tab FR-046. The browser draws the images, so
+  // only here is it seen that every kind of them works and can be told apart.
+  test("an image is the mark of a project in both themes", async ({ page }, info) => {
+    const key = await page.evaluate(() => location.pathname.split("/").filter(Boolean).at(-1)!);
+    const svg = (body: string) => `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">${body}</svg>`;
+    const lines = (colour: string) => svg(`<path d="M8 32h48M32 8v48" stroke="${colour}" stroke-width="8"/><script>window.__ran = true</script><image href="http://127.0.0.1:9/outside.png" width="1" height="1"/>`);
+    const icons: Record<string, string> = {
+      "assets/icon.svg": svg('<rect width="64" height="64" rx="14" fill="teal"/><circle cx="32" cy="32" r="16" fill="white"/>'),
+      "docs/logo-dark.svg": lines("black"), "docs/logo-light.svg": lines("white"),
+    };
+    const address = (text: string) => `data:image/svg+xml;base64,${Buffer.from(text).toString("base64")}`;
+    const kept = new Map<string, Buffer>();
+    await page.route("**/project-pictures/*", route => route.fulfill({ contentType: "image/png", body: kept.get(new URL(route.request().url()).pathname) ?? "no image" }));
+    const outside: string[] = [];
+    page.on("request", request => { if (request.url().includes("outside.png")) outside.push(request.url()); });
+    const list = (pictures: Record<string, string>) => page.evaluate(({ key, pictures }) => (window as any).__settingsEmit({ kind: "side_list", full: true, removed: [],
+      projects: [["1", "game-server"], [key, "gwt"], ["2", "photo-tools"], ["3", "browser-terminal"]].map(([id, title]) => ({
+        project_key: String(id).padStart(16, "0"), title, picture: pictures[title], running: 0, error: false, disconnected: false })),
+      tasks: [{ id: "t1", project_key: key, title: "Keep the relay open", state: "running", issue_number: 7, window_id: null, started_at_ms: 1 }],
+    }), { key, pictures });
+    await list({});
+    await openSettingsTab(page.locator(".settings-root"), "issues");
+    const row = page.locator("[data-settings-mark]"), use = row.getByRole("button", { name: "Use this mark", exact: true });
+    await row.getByRole("button", { name: "Change", exact: true }).click();
+    expect(await sent(page, "list_project_pictures")).toHaveLength(1);
+    await page.evaluate(pictures => (window as any).__settingsEmit({ kind: "project_pictures", pictures }),
+      Object.entries(icons).map(([path, text]) => ({ path, data: address(text) })));
+    const chosen = row.locator(".settings-mark-chosen img");
+    const pick = async (path: string) => {
+      await row.getByRole("button", { name: path, exact: true }).click();
+      await expect(row.getByRole("button", { name: path, exact: true })).toHaveAttribute("aria-pressed", "true");
+      const png = Buffer.from((await chosen.getAttribute("src"))!.split(",")[1], "base64");
+      expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([128, 128]);
+      return png;
+    };
+    kept.set("/project-pictures/dark.png", await pick("docs/logo-dark.svg"));
+    kept.set("/project-pictures/light.png", await pick("docs/logo-light.svg"));
+    const file = row.locator("[data-mark-file]");
+    await file.setInputFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("no image") });
+    await expect(row.getByRole("alert")).toHaveText("Choose a PNG, JPEG, SVG, WebP, GIF or ICO file.");
+    await file.setInputFiles({ name: "broken.png", mimeType: "image/png", buffer: Buffer.from("no image") });
+    await expect(row.getByRole("alert")).toHaveText("This file could not be read as an image. Choose another one.");
+    await file.setInputFiles({ name: "my-icon.svg", mimeType: "image/svg+xml", buffer: Buffer.from(icons["assets/icon.svg"]) });
+    await expect(row.locator(".settings-mark-chosen")).toHaveText("my-icon.svg");
+    kept.set("/project-pictures/own.png", await pick("assets/icon.svg"));
+    for (const [width, height] of WIDTHS) {
+      await page.setViewportSize({ width, height });
+      await use.scrollIntoViewIfNeeded();
+      expect(await page.locator(".settings-body").evaluate(node => node.scrollWidth <= node.clientWidth), `fits at ${width}px`).toBe(true);
+      await page.screenshot({ path: info.outputPath(`settings-mark-image-${width}.png`) });
+    }
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await use.click();
+    expect(await sent(page, "set_project_mark")).toEqual([{ kind: "set_project_mark", mark: null, picture: kept.get("/project-pictures/own.png")!.toString("base64") }]);
+    await page.evaluate(() => (window as any).__settingsEmit({ kind: "project_mark" }));
+    await list({ gwt: "/project-pictures/own.png", "game-server": "/project-pictures/dark.png", "photo-tools": "/project-pictures/light.png", "browser-terminal": "/project-pictures/gone.png" });
+    const marks = page.locator("[data-side-projects] .side-row__icon");
+    await expect(marks.locator("img")).toHaveCount(3);
+    await expect(marks.nth(3), "an image that is gone leaves the letter").toHaveText("B");
+    await expect(page.locator('[data-side-task="t1"] .side-row__icon img')).toHaveAttribute("src", "/project-pictures/own.png");
+    expect(await marks.locator("img").evaluateAll(images => images.map(image => (image as HTMLImageElement).naturalWidth))).toEqual([128, 128, 128]);
+    await expect(page.locator('link[rel="icon"]')).toHaveAttribute("href", /data%3Aimage%2Fpng/);
+    await page.screenshot({ path: info.outputPath("settings-mark-image-chosen.png") });
+    await page.locator("[data-side-projects]").screenshot({ path: info.outputPath("settings-mark-image-navigation.png") });
+    expect(await page.evaluate(() => (window as any).__ran)).toBeUndefined();
+    expect(outside).toEqual([]);
+  });
+
+  // issue-monitor-autonomous-mode FR-177.
+  test("how long gwt waits for a merge and how often it corrects are chosen for the project", async ({ page }, info) => {
+    await openSettingsTab(page.locator(".settings-root"), "issues");
+    const status = (merge_wait_minutes: number, fix_rounds: number) => page.evaluate(limits => (window as any).__settingsEmit({
+      kind: "issue_monitor_status", status: { enabled: true, autonomous_mode: false, active_count: 0, max_active_agents: 3,
+        delivery_limits: { ...limits, defaults: { merge_wait_minutes: 60, fix_rounds: 5 } } } }), { merge_wait_minutes, fix_rounds });
+    await status(60, 5);
+    const wait = page.getByRole("combobox", { name: "Wait for a merge", exact: true });
+    const rounds = page.getByRole("spinbutton", { name: "Corrections of one pull request", exact: true });
+    await expect(wait).toHaveValue("60");
+    for (const [width, height] of WIDTHS) {
+      await page.setViewportSize({ width, height });
+      await rounds.scrollIntoViewIfNeeded();
+      expect(await page.locator(".settings-body").evaluate(node => node.scrollWidth <= node.clientWidth), `fits at ${width}px`).toBe(true);
+      const shot = info.outputPath(`settings-delivery-limits-${width}.png`);
+      await page.screenshot({ path: shot });
+      await info.attach(`settings-delivery-limits-${width}`, { path: shot, contentType: "image/png" });
+    }
+    await wait.selectOption("1440");
+    await rounds.fill("2");
+    await rounds.press("Enter");
+    expect((await sent(page, "set_issue_monitor_delivery_limits")).map((message: any) => message.change))
+      .toEqual([{ merge_wait_minutes: 1440 }, { fix_rounds: 2 }]);
+    await status(1440, 2);
+    await expect(wait).toHaveValue("1440");
+    await expect(rounds).toHaveValue("2");
   });
 
   // settings-and-profiles FR-039, FR-040.
@@ -358,6 +506,25 @@ test.describe("Machine settings", () => {
     await page.screenshot({ path: info.outputPath("settings-standing-withdraw.png") });
     await ask.getByRole("button", { name: "Withdraw", exact: true }).click();
     await expect(own).toContainText("None yet");
+  });
+
+  // docker-devcontainer-ui AC-031, AC-032.
+  test("the containers of the project are listed and a stop is asked first", async ({ page }, info) => {
+    await openSettingsTab(page, "issues");
+    const section = page.locator("[data-project-containers]");
+    await expect(section.locator('[data-container="db"]')).toContainText("develop. Stopped.");
+    await section.getByRole("button", { name: "Stop app in work/issue-7-keep-the-relay-open", exact: true }).click();
+    const ask = section.getByRole("group", { name: "Stop this container?" });
+    await expect(ask).toContainText("Claude Code works in it and stops too.");
+    for (const [width, height] of WIDTHS) {
+      await page.setViewportSize({ width, height });
+      await ask.scrollIntoViewIfNeeded();
+      expect(await page.locator(".settings-body").evaluate(node => node.scrollWidth <= node.clientWidth), `it fits at ${width}px`).toBe(true);
+      await page.screenshot({ path: info.outputPath(`settings-containers-${width}.png`) });
+    }
+    await ask.getByRole("button", { name: "Stop", exact: true }).click();
+    await expect(section.locator('[data-container="app"]')).toContainText("Stopped.");
+    await expect(section.getByRole("button", { name: "Start app in work/issue-7-keep-the-relay-open", exact: true })).toBeVisible();
   });
 
   // worktree-cleanup FR-022.
@@ -453,26 +620,45 @@ test.describe("Machine settings", () => {
     await tasks.press("Enter");
     await expect.poll(() => sent(page, "update_machine_settings")).toEqual([{ kind: "update_machine_settings", worker_count: 12 }]);
     await expect(tasks).toHaveValue("12");
+    // The answer to this change has to be in before the next one is sent, or it would come last.
+    await expect(page.locator('[data-role="system-settings-status"]')).toHaveText("Saved.");
 
     await preset.focus();
     await mark(preset);
     await answer(6);
     expect(await kept(preset), "a list that is open is not replaced").toBe(true);
     await expect(tasks).toHaveValue("6");
+    expect(await sent(page, "update_machine_settings"), "leaving the field saves nothing again").toHaveLength(1);
   });
 
   test("the team is read when its tab opens, and the questions stop from there", async ({ page }) => {
-    expect(await sent(page, "team")).toEqual([]);
+    // The mark beside the project's name reads what is shared from this computer.
+    const read = async () => (await sent(page, "team")).filter((message: any) => message.action !== "sharing");
+    expect(await read()).toEqual([]);
     await openSettingsTab(page, "team");
     const panel = page.locator('[data-settings-panel="team"]');
     await expect(panel.getByText(/everybody can read it/)).toBeVisible();
-    await expect(panel.getByText(/^mio asks octo, about #7/)).toBeVisible();
+    await expect(panel.getByText(/^mio asks octo, about #7.*used about 3,400 tokens/)).toBeVisible();
+    await expect(panel.getByText("mio's PM offered #9 to octo", { exact: true })).toBeVisible();
     const stop = panel.getByRole("switch", { name: "Stop the questions", exact: true });
     await stop.click();
     await expect(stop).toBeChecked();
     await expect(panel.getByText(/^Stopped\./)).toBeVisible();
     await expect(panel.getByText("#8 Sign in again")).toBeVisible();
-    expect((await sent(page, "team")).map((message: any) => message.action)).toEqual(["status", "stop_questions"]);
+    expect((await read()).map((message: any) => message.action)).toEqual(["status", "stop_questions"]);
+  });
+
+  test("work that is stopped here is offered to a person and taken back", async ({ page }) => {
+    await openSettingsTab(page, "team");
+    const panel = page.locator('[data-settings-panel="team"]');
+    await panel.getByLabel("Issue number", { exact: true }).fill("12");
+    await panel.getByLabel("GitHub account", { exact: true }).fill("mio");
+    await panel.getByRole("button", { name: "Offer", exact: true }).click();
+    await expect(panel.getByText(/^You offered this to mio/)).toBeVisible();
+    await expect(panel.getByLabel("Issue number", { exact: true })).toHaveValue("");
+    await panel.getByRole("button", { name: "Take back", exact: true }).click();
+    await expect(panel.getByText(/^You offered this to mio/)).toHaveCount(0);
+    expect((await sent(page, "team")).filter((message: any) => message.change).map((message: any) => [message.issue, message.change.kind])).toEqual([[12, "hand_over"], [12, "withdraw"]]);
   });
 
   test("the person's own computers share through an address that is entered here", async ({ page }, info) => {
@@ -485,9 +671,13 @@ test.describe("Machine settings", () => {
     await card.getByLabel("Repository address").fill(address);
     await connect.click();
     await expect(card.getByText(address)).toBeVisible();
+    await expect(card.getByText("Order the desk")).toBeHidden();
+    await card.getByText("Requests and work", { exact: true }).click();
+    await expect(card.getByText("Order the desk")).toBeVisible();
+    await expect(card.getByText("#412 Sign-in fails after a restart")).toBeVisible();
     for (const [width, height] of WIDTHS) {
       await page.setViewportSize({ width, height });
-      await card.getByText("A computer that cannot be read").scrollIntoViewIfNeeded();
+      await card.getByText("Requests and work", { exact: true }).scrollIntoViewIfNeeded();
       expect(await page.locator(".settings-body").evaluate(node => node.scrollWidth <= node.clientWidth),
         `the address does not push the card wider at ${width}px`).toBe(true);
       const shot = info.outputPath(`settings-own-computers-${width}.png`);
@@ -541,7 +731,48 @@ test.describe("Machine settings", () => {
       .toEqual({ enabled: true, start: "22:00", end: "07:00" });
     expect(await sent(page, "native_notification_permission"), "opening the tab never asks")
       .toEqual([{ kind: "native_notification_permission", ask: false }]);
-    await expect(panel.getByText("The messages are kept on this computer.", { exact: true })).toBeVisible();
+    await expect(panel.getByText("All messages are kept on this computer. Sharing adds a copy on GitHub.", { exact: true })).toBeVisible();
+  });
+
+  test("board-remote-discussion-sync AC-030: messages are shared only after the page said who can read them", async ({ page }, info) => {
+    await openSettingsTab(page, "board");
+    const panel = page.locator('[data-settings-panel="board"]');
+    const share = panel.getByRole("switch", { name: "Share on GitHub Discussions", exact: true });
+    await expect(share).not.toBeChecked();
+    await expect(panel.getByText("Kept on this computer.", { exact: true })).toBeVisible();
+    const pictures = async (name: string, shown: any) => {
+      for (const [width, height] of WIDTHS) {
+        await page.setViewportSize({ width, height });
+        await shown.scrollIntoViewIfNeeded();
+        expect(await page.locator(".settings-body").evaluate(node => node.scrollWidth <= node.clientWidth), `${name} fits ${width}px`).toBe(true);
+        const shot = info.outputPath(`${name}-${width}.png`);
+        await page.screenshot({ path: shot });
+        await info.attach(`${name}-${width}`, { path: shot, contentType: "image/png" });
+      }
+    };
+    await share.click();
+    const ask = panel.getByRole("group", { name: "Other people will be able to read these messages" });
+    await expect(ask).toContainText("octo/app is public: everybody on the internet can read them.");
+    await expect(share).not.toBeChecked();
+    await pictures("settings-share-ask", ask.getByRole("button", { name: "Share them", exact: true }));
+    await ask.getByRole("button", { name: "Do not share", exact: true }).click();
+    await expect(ask).toBeHidden();
+    expect(await sent(page, "update_board_discussions")).toEqual([]);
+
+    await share.click();
+    await ask.getByRole("button", { name: "Share them", exact: true }).click();
+    await expect(share).toBeChecked();
+    await expect(panel.getByRole("alert")).toContainText("Discussions are off in octo/app.");
+    await expect(panel.getByText("3 messages not on GitHub yet.")).toBeVisible();
+    await pictures("settings-shared", panel.getByRole("alert"));
+    await panel.getByRole("button", { name: "Try again", exact: true }).click();
+    await expect(panel.getByText(/^Last checked /)).toBeVisible();
+    const category = panel.getByLabel("Discussions category");
+    await category.fill("Ideas");
+    await category.press("Enter");
+    await share.click();
+    await expect(panel.getByText("Kept on this computer.", { exact: true })).toBeVisible();
+    expect((await sent(page, "update_board_discussions")).map(({ enabled, category: name }: any) => enabled ?? name)).toEqual([true, "Ideas", false]);
   });
 
   test("tools-and-accounts FR-031: this project uses the same accounts, or chooses its own", async ({ page }, info) => {

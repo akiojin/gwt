@@ -3,7 +3,7 @@
  * invented records, and keeps every message the page sends. */
 import type { Page } from "@playwright/test";
 
-export type BoardLogsFixture = { surface: "board" | "logs"; entries: any[]; hasMoreBefore?: boolean; config?: any; logs?: any[]; works?: any[] };
+export type BoardLogsFixture = { surface: "board" | "logs"; entries: any[]; hasMoreBefore?: boolean; config?: any; logs?: any[]; otherLogs?: any[]; works?: any[] };
 
 export const text = (value: string) => ({ type: "text", text: value });
 const paragraph = (...children: any[]) => ({ type: "paragraph", children });
@@ -105,7 +105,11 @@ export function boardLogsBackend(fixture: BoardLogsFixture) {
       page.__sent.push(message);
       if (message.kind === "load_board") this.emit({ kind: "board_entries", id: message.id, entries: fixture.entries, has_more_before: Boolean(fixture.hasMoreBefore) });
       if (message.kind === "load_board_history") this.emit({ kind: "board_history_page", id: message.id, entries: [], has_more_before: false });
-      if (message.kind === "load_logs") this.emit({ kind: "log_entries", id: message.id, entries: (fixture.logs ?? []).filter(entry => Boolean(entry.project_scope) === (message.scope === "project")) });
+      if (message.kind === "load_logs") this.emit({ kind: "log_entries", id: message.id, entries: message.project_key
+        ? (fixture.otherLogs ?? []).map(entry => ({ ...entry, project_scope: message.project_key }))
+        : (fixture.logs ?? []).filter(entry => Boolean(entry.project_scope) === (message.scope === "project")) });
+      if (message.kind === "export_logs") this.emit({ kind: "logs_export", id: message.id, request_id: message.request_id, file_name: "gwt-diagnostics-2026-12-25T02-00-00Z.jsonl",
+        text: `${JSON.stringify({ gwt_diagnostics: 1, records: 1 })}\n${JSON.stringify({ level: "Info", message: "Project opened" })}\n`, records: 1 });
       if (message.kind === "get_project_board_config" && fixture.config) this.emit({ kind: "project_board_config", project_root: message.project_root, ...fixture.config });
       if (message.kind === "focus_window") {
         const target = windows.find(data => data.id === message.id);

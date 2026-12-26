@@ -164,6 +164,7 @@ impl MobileHostConfig {
             device_store: Some(std::sync::Arc::new(guard)),
             link: None,
             closing: std::sync::Weak::new(),
+            stopped: None,
         };
         Ok((host, self.credential))
     }

@@ -294,6 +294,8 @@ fn home_shows_decisions_in_the_chat_and_tells_the_overall_pm_the_answer() {
             options: vec!["Keep".into(), "Change".into()],
             option_effects: Vec::new(),
             recommendation: Some("Keep".into()),
+            against: Some("None found".into()),
+            unknowns: Some("None".into()),
             reason: None,
             session_id: Some("gone".into()),
             from_pm: false,
@@ -424,6 +426,32 @@ fn keeps_what_is_said_until_the_quota_is_back(overall: bool) {
             "message_id": shown["held"][0]["id"], "request_id": 10}),
     );
     assert_eq!(late[0]["ok"], false);
+}
+
+/// AC-047: the chat learns when its PM went on without its conversation.
+#[test]
+fn a_new_conversation_is_told_to_the_chat_it_happened_in() {
+    let temp = tempdir().unwrap();
+    let _home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, _probe, _window) = owner_browser_input_fixture(temp.path());
+    let root = runtime.test_context().project_root.clone();
+    let mut told = || {
+        hub(
+            &mut runtime,
+            serde_json::json!({"kind": "load_home_conversation", "request_id": 1}),
+        )
+        .remove(0)["projects"][0]["new_conversations"]
+            .clone()
+    };
+    let prefs = gwt::pm_registry::pm_prefs_path_for_repo_path(&root);
+    gwt::pm_registry::record_new_conversation(&prefs, None).unwrap();
+    assert_eq!(told(), serde_json::Value::Null, "its first one");
+    let reason = Some("It moves from Claude Code to Codex.".to_string());
+    gwt::pm_registry::record_new_conversation(&prefs, reason.clone()).unwrap();
+    let marks = told();
+    assert_eq!(marks.as_array().unwrap().len(), 1);
+    assert_eq!(marks[0]["reason"], serde_json::json!(reason));
+    assert!(marks[0]["at"].as_str().unwrap().ends_with('Z'));
 }
 
 /// AC-041: the chat learns why the PM does not answer.

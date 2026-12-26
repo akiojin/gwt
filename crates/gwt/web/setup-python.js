@@ -1,0 +1,9 @@
+// What the search needs, and what is there instead (setup-prerequisites-discoverability FR-001).
+export function pythonText({ versions, found = [], install_command: command = "" }) {
+  return {
+    command,
+    needs: `Needs ${versions}.${found.length ? ` Found, but not usable: ${found.join("; ")}.` : ""}`,
+    next: command ? "To install it, run this in a terminal, then press Check again."
+      : "Install one of them with your system's package manager, then press Check again.",
+  };
+}

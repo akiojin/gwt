@@ -113,6 +113,9 @@ fn read_review_diff<E: fmt::Display>(
 /// running waits before a timer-driven scan reads its gate evidence again.
 const SCHEDULER_CI_WAIT_RECHECK: Duration = Duration::from_secs(60);
 
+/// How long an answer that holds every start is kept.
+const UNPROTECTED_RECHECK: Duration = Duration::from_secs(60);
+
 /// Base-branch protection for the autonomous gate, cached per repository and
 /// branch within the scan's read max age. Failures are never cached.
 fn fetch_branch_protection_for_monitor(
@@ -120,11 +123,21 @@ fn fetch_branch_protection_for_monitor(
     repo_slug: &str,
     branch: &str,
 ) -> gwt_core::Result<gwt_git::branch_protection::BranchProtectionStatus> {
+    let key = format!("{}|{repo_slug}|{branch}", repo_path.display());
+    let (now, max_age) = (Instant::now(), monitor_read_max_age());
+    // Nothing starts until the owner protects the branch: see soon that they did.
+    let guarded = BRANCH_PROTECTION_READS
+        .get(&key, now, max_age)
+        .is_some_and(|protection| protection.is_verified());
     cached_remote_read(
         &BRANCH_PROTECTION_READS,
-        format!("{}|{repo_slug}|{branch}", repo_path.display()),
-        monitor_read_max_age(),
-        Instant::now(),
+        key,
+        if guarded {
+            max_age
+        } else {
+            max_age.map(|age| age.min(UNPROTECTED_RECHECK))
+        },
+        now,
         || gwt_git::branch_protection::try_fetch_branch_protection(repo_slug, branch),
     )
 }
@@ -547,6 +560,8 @@ pub(crate) struct CandidateSnapshot {
     pub rows: BTreeMap<u64, crate::issue_cache::MonitorWorkingSetRow>,
     pub confirmed: BTreeSet<u64>,
     pub deferred: Option<u64>,
+    /// Queued numbers GitHub answered do not exist.
+    pub absent: BTreeSet<u64>,
 }
 
 impl CandidateSnapshot {
@@ -598,7 +613,11 @@ impl CandidateSnapshot {
         let root = crate::issue_cache::issue_cache_root_for_repo_path(project_root)
             .unwrap_or_else(|| crate::issue_cache::issue_cache_root_for_repo_slug(owner, repo));
         let set = crate::issue_cache::load_monitor_working_set(&root, &format!("{owner}/{repo}"));
-        let targets = monitor.monitor_working_set_targets(&crate::process::current_hostname());
+        let absent = set.as_ref().map(|set| &set.absent);
+        let targets = monitor.monitor_working_set_targets(
+            &crate::process::current_hostname(),
+            absent.unwrap_or(&BTreeSet::new()),
+        );
         Self::select(
             set.as_ref(),
             &targets,
@@ -622,6 +641,12 @@ impl CandidateSnapshot {
         result.generation = set.generation;
         result.repository = set.repository.clone();
         result.queue = set.queue.clone();
+        result.absent = set
+            .queue
+            .iter()
+            .filter(|number| set.absent.contains(number))
+            .copied()
+            .collect();
         let version = working_set_queue_version(prefs);
         for number in &targets.head {
             let Some(row) = set.rows.get(number).filter(|row| {
@@ -769,6 +794,9 @@ impl CandidateSnapshot {
                     .urgent_assignments
                     .insert(*number, assignment.clone());
             }
+        }
+        for number in &self.absent {
+            monitor.record_absent_issue(*number);
         }
         loaded
     }
@@ -4173,38 +4201,15 @@ pub fn propose_merged_issue_settlements(
     proposed
 }
 
-/// Parse `git symbolic-ref --short refs/remotes/origin/HEAD` output (e.g.
-/// `origin/main`) into the bare default branch name. Fail-closed to `main`.
-pub fn parse_default_base_branch(symbolic_ref_stdout: &str) -> String {
-    let trimmed = symbolic_ref_stdout.trim();
-    let name = trimmed.strip_prefix("origin/").unwrap_or(trimmed);
-    if name.is_empty() {
-        "main".to_string()
-    } else {
-        name.to_string()
-    }
-}
-
-/// Branch assumed when `origin/HEAD` cannot be read.
-const DEFAULT_BASE_BRANCH_FALLBACK: &str = "main";
-
-/// Resolve the repo's default base branch (the branch autonomous PRs merge
-/// into) via `origin/HEAD`. Fail-closed to `main` on any failure.
-pub fn resolve_default_base_branch(repo_path: &Path) -> String {
-    try_resolve_default_base_branch(repo_path).unwrap_or_else(|error| {
-        tracing::warn!(error = %error, "Issues default base branch unavailable");
-        DEFAULT_BASE_BRANCH_FALLBACK.to_string()
-    })
-}
-
-/// Checked default-base resolution used by deadline-integral scans.
+/// The branch autonomous work starts from and merges into, resolved within the
+/// scan's deadline. It is the answer of `gwt_git::integration_base_branch`, so
+/// a start is checked against the branch the work is delivered to.
 ///
-/// The scan deadline is the only condition that may abort the caller here.
-/// `origin/HEAD` is an optional local hint — a repository that never configured
-/// it (a bare `git init` under a workspace home, for example) is a normal
-/// state, not a scan failure. Treating it as one disabled the whole autonomous
-/// progress loop before it could reach `gh` (Issue #3348), so every
-/// non-deadline outcome keeps the historical `main` fallback.
+/// The scan deadline is the only condition that may abort the caller here. A
+/// repository whose remote refs are not known yet (a bare `git init` under a
+/// workspace home, for example) is a normal state, not a scan failure.
+/// Treating it as one disabled the whole autonomous progress loop before it
+/// could reach `gh` (Issue #3348).
 pub fn try_resolve_default_base_branch(repo_path: &Path) -> Result<String, SchedulerScanFailure> {
     ensure_scan_deadline(SchedulerScanStage::DefaultBaseBranch)?;
     // Mirrors the gh command root: a workspace home resolves to its child bare
@@ -4216,30 +4221,25 @@ pub fn try_resolve_default_base_branch(repo_path: &Path) -> Result<String, Sched
         &hub,
         gwt_core::process_console::ProcessKind::Git,
         "git",
-        &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
-        gwt_core::process_console::SpawnOptions::new("git symbolic-ref origin/HEAD")
+        &gwt_git::INTEGRATION_BASE_REFS,
+        gwt_core::process_console::SpawnOptions::new("git for-each-ref integration base")
             .current_dir(&git_root),
     );
     if let Err(error) = &output {
         if error.kind() == std::io::ErrorKind::TimedOut {
             return Err(SchedulerScanFailure::new(
                 SchedulerScanStage::DefaultBaseBranch,
-                format!("git symbolic-ref origin/HEAD exceeded the scan deadline: {error}"),
+                format!("reading the integration base exceeded the scan deadline: {error}"),
             ));
         }
     }
     ensure_scan_deadline(SchedulerScanStage::DefaultBaseBranch)?;
-    match output {
-        Ok(output) if output.success() && !output.stdout.trim().is_empty() => {
-            let branch = parse_default_base_branch(&output.stdout);
-            if branch.trim().is_empty() {
-                Ok(DEFAULT_BASE_BRANCH_FALLBACK.to_string())
-            } else {
-                Ok(branch)
-            }
-        }
-        _ => Ok(DEFAULT_BASE_BRANCH_FALLBACK.to_string()),
-    }
+    let refs = output
+        .ok()
+        .filter(|output| output.success())
+        .map(|output| output.stdout)
+        .unwrap_or_default();
+    Ok(gwt_git::integration_base_from_refs(&refs))
 }
 
 /// The default base branch of one scan: resolved by the first stage that needs
@@ -7595,6 +7595,7 @@ pub(crate) mod tests {
         );
         monitor.inbox.push(crate::SchedulerInboxItem {
             stuck: None,
+            own_checks: 0,
             criteria_change: None,
             start_waits: Vec::new(),
             dependency: None,
@@ -11498,56 +11499,73 @@ exit 1
         assert!(monitor.pending_effects().is_empty());
     }
 
-    #[test]
-    fn parse_default_base_branch_strips_origin_prefix_and_fails_closed() {
-        assert_eq!(parse_default_base_branch("origin/main\n"), "main");
-        assert_eq!(parse_default_base_branch("origin/develop"), "develop");
-        // A bare name with no origin/ prefix is taken as-is.
-        assert_eq!(parse_default_base_branch("trunk"), "trunk");
-        // Empty / unresolved ⇒ fail-closed to main.
-        assert_eq!(parse_default_base_branch(""), "main");
-        assert_eq!(parse_default_base_branch("origin/"), "main");
+    /// A repository with `refs/remotes/origin/<branch>` for each of `branches`.
+    fn bare_repo_with_remote_branches(home: &Path, branches: &[&str]) -> PathBuf {
+        let bare = home.join("repo.git");
+        let git = |args: &[&str]| {
+            let output = gwt_core::process::hidden_command("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.test"])
+                .args(args)
+                .current_dir(if bare.exists() { &bare } else { home })
+                .output()
+                .expect("run git");
+            assert!(output.status.success(), "git {args:?}: {output:?}");
+            String::from_utf8(output.stdout).unwrap().trim().to_string()
+        };
+        git(&["init", "-q", "--bare", bare.to_str().unwrap()]);
+        let tree = git(&["hash-object", "-w", "-t", "tree", "--stdin"]);
+        let commit = git(&["commit-tree", "-m", "first", &tree]);
+        for branch in branches {
+            git(&[
+                "update-ref",
+                &format!("refs/remotes/origin/{branch}"),
+                &commit,
+            ]);
+        }
+        bare
     }
 
+    fn point_origin_head_at(bare: &Path, branch: &str) {
+        let output = gwt_core::process::hidden_command("git")
+            .args([
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                &format!("refs/remotes/origin/{branch}"),
+            ])
+            .current_dir(bare)
+            .output()
+            .expect("set origin HEAD");
+        assert!(output.status.success(), "{output:?}");
+    }
+
+    /// A start is checked against the branch the work goes to, which is not
+    /// always the repository's default one.
     #[test]
-    fn resolve_default_base_branch_uses_child_bare_repo_for_workspace_home() {
+    fn a_start_is_checked_against_the_branch_work_is_delivered_to() {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let bare_repo = tmp.path().join("repo.git");
-        let init = gwt_core::process::hidden_command("git")
-            .args([
-                "init",
-                "--bare",
-                bare_repo.to_str().expect("bare repo path"),
-            ])
-            .current_dir(tmp.path())
-            .output()
-            .expect("git init --bare");
-        assert!(
-            init.status.success(),
-            "git init --bare failed: {}",
-            String::from_utf8_lossy(&init.stderr)
-        );
-        let symbolic_ref = gwt_core::process::hidden_command("git")
-            .args([
-                "--git-dir",
-                bare_repo.to_str().expect("bare repo path"),
-                "symbolic-ref",
-                "refs/remotes/origin/HEAD",
-                "refs/remotes/origin/develop",
-            ])
-            .current_dir(tmp.path())
-            .output()
-            .expect("set origin HEAD");
-        assert!(
-            symbolic_ref.status.success(),
-            "git symbolic-ref failed: {}",
-            String::from_utf8_lossy(&symbolic_ref.stderr)
-        );
-
-        assert_eq!(resolve_default_base_branch(tmp.path()), "develop");
+        for (branches, head) in [
+            (&["main", "develop"][..], "main"),
+            (&["develop"], "develop"),
+            (&["main", "trunk"], "trunk"),
+            (&["main"], "main"),
+        ] {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            // A workspace home, whose repository is a child folder.
+            let bare = bare_repo_with_remote_branches(tmp.path(), branches);
+            point_origin_head_at(&bare, head);
+            let expected = if branches.contains(&"develop") {
+                "develop"
+            } else {
+                head
+            };
+            assert_eq!(
+                try_resolve_default_base_branch(tmp.path()).unwrap(),
+                expected
+            );
+            assert_eq!(gwt_git::integration_base_branch(tmp.path()), expected);
+        }
     }
 
     /// Issue #8121: the eligibility and progress stages of one scan each
@@ -11559,41 +11577,18 @@ exit 1
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let tmp = tempfile::tempdir().expect("tempdir");
-        let bare_repo = tmp.path().join("repo.git");
-        let git = |args: &[&str]| {
-            let output = gwt_core::process::hidden_command("git")
-                .args(args)
-                .current_dir(tmp.path())
-                .output()
-                .expect("run git");
-            assert!(
-                output.status.success(),
-                "git {args:?} failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-        };
-        let bare = bare_repo.to_str().expect("bare repo path");
-        let point_origin_head_at = |branch: &str| {
-            git(&[
-                "--git-dir",
-                bare,
-                "symbolic-ref",
-                "refs/remotes/origin/HEAD",
-                &format!("refs/remotes/origin/{branch}"),
-            ]);
-        };
-        git(&["init", "--bare", bare]);
-        point_origin_head_at("develop");
+        let bare = bare_repo_with_remote_branches(tmp.path(), &["trunk", "release"]);
+        point_origin_head_at(&bare, "trunk");
 
         let scan = ScanDefaultBaseBranch::new();
         assert_eq!(
             scan_default_base_branch(&scan, tmp.path()).expect("first stage"),
-            "develop"
+            "trunk"
         );
-        point_origin_head_at("release");
+        point_origin_head_at(&bare, "release");
         assert_eq!(
             scan_default_base_branch(&scan, tmp.path()).expect("later stage"),
-            "develop",
+            "trunk",
             "a later stage of the same scan reuses the first answer"
         );
         assert_eq!(
@@ -11622,40 +11617,25 @@ exit 1
         assert_eq!(failure.stage, SchedulerScanStage::DefaultBaseBranch);
     }
 
-    /// Issue #3348: a repository that never configured `origin/HEAD` is a
-    /// normal state. Reporting it as a scan failure aborted the whole
-    /// autonomous progress loop before it could reach `gh`.
+    /// Issue #3348: a repository whose remote refs are not known is a normal
+    /// state. Reporting it as a scan failure aborted the whole autonomous
+    /// progress loop before it could reach `gh`.
     #[test]
-    fn unset_origin_head_falls_back_instead_of_failing_the_scan() {
+    fn unknown_remote_refs_do_not_fail_the_scan() {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let tmp = tempfile::tempdir().expect("tempdir");
-        let bare_repo = tmp.path().join("repo.git");
-        let init = gwt_core::process::hidden_command("git")
-            .args([
-                "init",
-                "--bare",
-                bare_repo.to_str().expect("bare repo path"),
-            ])
-            .current_dir(tmp.path())
-            .output()
-            .expect("git init --bare");
-        assert!(
-            init.status.success(),
-            "git init --bare failed: {}",
-            String::from_utf8_lossy(&init.stderr)
-        );
+        bare_repo_with_remote_branches(tmp.path(), &[]);
 
         assert_eq!(
-            try_resolve_default_base_branch(tmp.path())
-                .expect("unset origin/HEAD is not a failure"),
-            DEFAULT_BASE_BRANCH_FALLBACK,
+            try_resolve_default_base_branch(tmp.path()).expect("not a failure"),
+            gwt_git::integration_base_branch(tmp.path()),
         );
     }
 
     /// Issue #3349: the scan deadline is still the one condition that aborts
-    /// this stage, so a hung `git symbolic-ref` can never freeze the driver.
+    /// this stage, so a hung `git` can never freeze the driver.
     #[test]
     fn expired_scan_deadline_still_fails_default_base_resolution() {
         let _env_lock = crate::env_test_lock()

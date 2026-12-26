@@ -887,7 +887,7 @@ test("issue #5646: Restart now previews typed impact and requires an explicit co
   assert.match(modal.textContent, /Running \/ Starting agents: 2/);
   assert.match(modal.textContent, /Pending claims: 1/);
   assert.match(modal.textContent, /Verification leases: 1/);
-  assert.match(modal.textContent, /Affected Issues: #42, #43/);
+  assert.match(modal.textContent, /Affected tasks: #42, #43/);
   assert.equal(focused.at(-1), modal.querySelector("[data-update-modal-wait-for-idle]"));
   assert.equal(fixture.sent.some((event) => event.kind === "apply_update_restart_now"), false);
   assert.ok(modal.classList.contains("modal-backdrop"));
@@ -1395,7 +1395,7 @@ test("issue #3906: clicking the draining CTA offers Apply now anyway through app
   assert.equal(modal.dataset.state, "ready");
   const anyway = modal.querySelector("[data-update-modal-restart-now]");
   assert.equal(anyway.textContent, "Apply now anyway");
-  assert.match(modal.textContent, /draining/);
+  assert.match(modal.textContent, /letting its agents finish/);
   anyway.click();
   assert.equal(fixture.sent.at(-1).kind, "get_update_restart_impact");
   controller.handleUpdateRestartImpact({ request_id: fixture.sent.at(-1).request_id, blocking: [], issue_numbers: [] });

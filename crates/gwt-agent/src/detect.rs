@@ -209,16 +209,29 @@ impl AgentDetector {
             error.to_string()
         })?;
         let resolved_path = PathBuf::from(cmd.get_program());
-        let version = Self::probe_version_bounded(&mut cmd, VERSION_PROBE_TIMEOUT)?;
+        let version =
+            Self::probe_version_bounded(&mut cmd, VERSION_PROBE_TIMEOUT, !prefix_args.is_empty())?;
         Ok((version, resolved_path))
+    }
+
+    /// What a probe that ended with an error says about the tool.
+    fn refused(subcommand: bool) -> Result<Option<String>, String> {
+        if subcommand {
+            Err("the program has no such command".into())
+        } else {
+            Ok(None)
+        }
     }
 
     /// Run the version probe with a hard deadline. Returns `Ok(None)` when
     /// the probe fails, prints nothing, or exceeds the deadline (the child is
-    /// killed); `Err` only when the process could not be spawned at all.
+    /// killed); `Err` when the process could not be spawned at all, or when
+    /// the probe asked for a `subcommand` and the program refused it: `gh` is
+    /// there without Copilot. A slow answer never hides an installed tool.
     fn probe_version_bounded(
         cmd: &mut std::process::Command,
         timeout: Duration,
+        subcommand: bool,
     ) -> Result<Option<String>, String> {
         // Mapping and environment fixtures observe child exit and stdout EOF;
         // their verdict must not depend on the production deadline (#5044).
@@ -230,7 +243,7 @@ impl AgentDetector {
                 .output()
                 .map_err(|error| error.to_string())?;
             if !output.status.success() {
-                return Ok(None);
+                return Self::refused(subcommand);
             }
             let raw = String::from_utf8_lossy(&output.stdout).trim().to_string();
             return Ok((!raw.is_empty()).then_some(raw));
@@ -277,7 +290,7 @@ impl AgentDetector {
             return Ok(None);
         };
         if !status.success() {
-            return Ok(None);
+            return Self::refused(subcommand);
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
         let Ok(stdout) = stdout_rx.recv_timeout(remaining.max(Duration::from_millis(250))) else {
@@ -453,6 +466,33 @@ mod tests {
         assert_eq!(detected.agent_id, AgentId::GrokBuild);
         assert_eq!(detected.version.as_deref(), Some("1.0.3"));
         assert_eq!(detected.path, executable);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gh_without_its_copilot_is_not_the_copilot() {
+        let _completed_probe = ScopedCompletedVersionProbe::new();
+        let temp = tempfile::tempdir().expect("tempdir");
+        let detect = |script: &str| {
+            gwt_core::test_support::write_executable_script(&temp.path().join("gh"), script)
+                .expect("write gh fixture");
+            AgentDetector::detect_by_command_in_env("gh", &[("PATH", temp.path().as_os_str())])
+        };
+        assert!(detect("#!/bin/sh\nexit 1\n").is_none());
+        let found = detect("#!/bin/sh\necho \"$1 1.2.3\"\n").expect("the extension answers");
+        assert_eq!(found.version.as_deref(), Some("copilot 1.2.3"));
+    }
+
+    /// A busy computer: the copilot is there, its answer only comes late.
+    #[cfg(unix)]
+    #[test]
+    fn a_slow_answer_does_not_hide_the_copilot() {
+        let mut slow = gwt_core::process::resolved_command(
+            gwt_core::process::ProcessPlanRequest::new("/bin/sleep").arg("30"),
+        )
+        .expect("resolve sleep");
+        let version = AgentDetector::probe_version_bounded(&mut slow, Duration::ZERO, true);
+        assert_eq!(version, Ok(None));
     }
 
     #[cfg(not(windows))]

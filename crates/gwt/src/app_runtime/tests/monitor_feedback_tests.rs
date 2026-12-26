@@ -154,6 +154,7 @@ fn issue6842_persisted_pane_without_runtime_does_not_swallow_launch() {
                 rejection: Box::new(gwt::project_runtime::events::OwnerMonitorLaunchRejection {
                     operation_id: uuid::Uuid::new_v4().to_string(),
                     preparation_exhausted: true,
+                    refusal: None,
                     expected_delivery: prefs
                         .pending_launch_deliveries
                         .first()
@@ -484,6 +485,7 @@ fn git_health_notice_is_shared_by_pm_and_monitor_until_recovery() {
     );
     let diagnostic = "Git needs attention\nCommand: git rev-parse --git-common-dir\nGit stderr: fatal: broken metadata\nRepair the Git metadata, then retry.";
     let continuation = || super::super::pm::PmWorktreeContinuation::FreshSpawn {
+        left_behind: None,
         restart_source: None,
         tab_id: "tab-a".into(),
         project_root: repo.clone(),
