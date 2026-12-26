@@ -1294,22 +1294,24 @@ impl SchedulerState {
             return idle;
         }
         let shared = self.shared_prefs(prefs);
-        let uses_environment = shared.environment_tools().is_some();
+        let uses_environment = shared
+            .environment_tools_in(prefs.environments.store())
+            .is_some();
         let bound = self
             .launch_profiles
             .first()
             .is_some_and(|profile| profile.agent_member_id.is_some());
-        let profiles = (uses_environment || bound)
-            .then(|| shared.registered_launch_profiles_for_issue(number));
+        let profiles =
+            (uses_environment || bound).then(|| self.shared_launch_profiles(prefs, number));
+        let startable = profiles.as_ref().map(|profiles| {
+            let ids = profiles.iter().filter_map(|p| p.agent_member_id.as_deref());
+            ids.collect::<std::collections::HashSet<_>>()
+        });
         idle.into_iter()
             .filter(|slot| {
-                let id = &slot.agent_member_id;
+                let id = slot.agent_member_id.as_str();
                 !self.agent_schedule_ineligible.contains_key(id)
-                    && profiles.as_ref().is_none_or(|profiles| {
-                        profiles
-                            .iter()
-                            .any(|profile| profile.agent_member_id.as_ref() == Some(id))
-                    })
+                    && startable.as_ref().is_none_or(|ids| ids.contains(id))
             })
             .collect()
     }
@@ -1426,7 +1428,10 @@ impl SchedulerState {
         if !tools.is_empty() {
             reasons.insert(tools);
         }
-        if shared.environment_tools().is_none() {
+        if shared
+            .environment_tools_in(prefs.environments.store())
+            .is_none()
+        {
             reasons
                 .extend(idle.iter().filter_map(|slot| {
                     automatic_member_ineligibility(&self.launch_profiles, slot)
@@ -1500,6 +1505,24 @@ impl SchedulerState {
         prefs: &SharedPrefs,
         number: u64,
     ) -> Option<String> {
+        if let Some(known) = prefs.exclusions.borrow().get(&number) {
+            return known.clone();
+        }
+        let exclusion = self.read_agent_schedule_launch_exclusion(prefs, number);
+        prefs
+            .exclusions
+            .borrow_mut()
+            .insert(number, exclusion.clone());
+        exclusion
+    }
+
+    fn read_agent_schedule_launch_exclusion(
+        &self,
+        prefs: &SharedPrefs,
+        number: u64,
+    ) -> Option<String> {
+        #[cfg(test)]
+        SCHEDULE_READS.set(SCHEDULE_READS.get() + 1);
         if self
             .agent_roster
             .as_ref()
@@ -1556,10 +1579,7 @@ impl SchedulerState {
                 && !reserved_elsewhere
                 && !self.agent_has_other_pending_claim(number, member_id)
                 && !self.agent_schedule_ineligible.contains_key(member_id)
-                && !self
-                    .shared_prefs(prefs)
-                    .registered_launch_profiles_for_issue(number)
-                    .is_empty();
+                && !self.shared_launch_profiles(prefs, number).is_empty();
             return (!available)
                 .then(|| "Saved Work is waiting for its original Agent and launch profile".into());
         }
@@ -1598,15 +1618,17 @@ impl SchedulerState {
                 .iter()
                 .find(|member| member.agent_member_id == id)
         });
-        let uses_environment = self.shared_prefs(prefs).environment_tools().is_some();
+        let uses_environment = self
+            .shared_prefs(prefs)
+            .environment_tools_in(prefs.environments.store())
+            .is_some();
         let tool_matches = (!uses_environment
             && self
                 .launch_profiles
                 .first()
                 .is_none_or(|profile| profile.agent_member_id.is_none()))
             || self
-                .shared_prefs(prefs)
-                .registered_launch_profiles_for_issue(number)
+                .shared_launch_profiles(prefs, number)
                 .iter()
                 .any(|profile| profile.agent_member_id.as_deref() == Some(id));
         // Issue #7027 AC-3: name why the scheduled member itself cannot launch.
