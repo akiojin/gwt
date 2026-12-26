@@ -55,7 +55,9 @@ export function accountsWaiting(view, usage) {
   if (!usable.length) return { reason: "unusable" };
   if (usable.some(row => row.state.kind !== "limit")) return null;
   const resets = usable.map(row => Date.parse(row.usage?.lastLimit?.resetsAt || row.usage?.resetsAt)).filter(at => at > Date.now());
-  return { reason: "limit", until: resets.length === usable.length ? Math.min(...resets) : null };
+  // The tool whose limit can sometimes be reset for free.
+  const provider = usable.some(row => row.signInTool === "codex") ? "codex" : null;
+  return { reason: "limit", until: resets.length === usable.length ? Math.min(...resets) : null, provider };
 }
 
 // The Docker values of the project's environments (runtime-environment-model

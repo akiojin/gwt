@@ -125,10 +125,15 @@ test.describe("Machine settings", () => {
           if (action === "turn_off") Object.assign(computers, { address: null, computers: [], unreadable: [], waiting: 0, last_success: null });
           return { kind: "own_machines", request_id, ...structuredClone(computers) };
         },
-        team: ({ request_id, action, enabled, stopped }) => {
+        team: ({ request_id, action, enabled, stopped, issue, change }) => {
           if (action === "share_progress") team.share_progress = enabled;
           if (action === "stop_questions") team.questions_stopped = stopped;
-          return { kind: "team", request_id, ...structuredClone(team), ...(action === "status" ? { team: people } : {}) };
+          if (action === "change") {
+            people.hand_overs = change.kind !== "hand_over" ? [] : [...people.hand_overs, { issue, title: "Offered here", from: "sota",
+              from_this_machine: true, to: change.to, to_this_person: false, branch: change.branch ?? null, offered_at: "2026-12-25T01:00:00Z",
+              reserved_until: "2026-12-26T01:00:00Z", declined: false }];
+          }
+          return { kind: "team", request_id, ...structuredClone(team), ...(action === "status" || action === "change" ? { team: structuredClone(people) } : {}) };
         },
         developer_mode: ({ request_id, action, enabled, scope, seconds }) => {
           let document;
@@ -502,6 +507,19 @@ test.describe("Machine settings", () => {
     await expect(panel.getByText(/^Stopped\./)).toBeVisible();
     await expect(panel.getByText("#8 Sign in again")).toBeVisible();
     expect((await sent(page, "team")).map((message: any) => message.action)).toEqual(["status", "stop_questions"]);
+  });
+
+  test("work that is stopped here is offered to a person and taken back", async ({ page }) => {
+    await openSettingsTab(page, "team");
+    const panel = page.locator('[data-settings-panel="team"]');
+    await panel.getByLabel("Issue number", { exact: true }).fill("12");
+    await panel.getByLabel("GitHub account", { exact: true }).fill("mio");
+    await panel.getByRole("button", { name: "Offer", exact: true }).click();
+    await expect(panel.getByText(/^You offered this to mio/)).toBeVisible();
+    await expect(panel.getByLabel("Issue number", { exact: true })).toHaveValue("");
+    await panel.getByRole("button", { name: "Take back", exact: true }).click();
+    await expect(panel.getByText(/^You offered this to mio/)).toHaveCount(0);
+    expect((await sent(page, "team")).slice(1).map((message: any) => [message.issue, message.change.kind])).toEqual([[12, "hand_over"], [12, "withdraw"]]);
   });
 
   test("the person's own computers share through an address that is entered here", async ({ page }, info) => {

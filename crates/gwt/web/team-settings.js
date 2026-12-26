@@ -48,13 +48,17 @@ export function createSection({ send, replies, kind, island: name, actions: acti
   });
 }
 
-export const createTeamSettings = ({ send, replies }) => createSection({
+export const createTeamSettings = ({ send, replies, openTask = () => {} }) => createSection({
   send, replies, kind: "team", island: "team-settings",
   // A switch is answered without asking GitHub again.
   keep: (view, before) => ({ ...view, team: view.team ?? before?.team ?? null }),
   actions: ask => ({
     shareProgress: enabled => ask("share_progress", { enabled }),
     stopQuestions: stopped => ask("stop_questions", { stopped }),
+    handOver: (issue, to, branch) => ask("change", { issue, change: { kind: "hand_over", to, ...(branch ? { branch } : {}) } }),
+    withdraw: issue => ask("change", { issue, change: { kind: "withdraw" } }),
+    decline: issue => ask("change", { issue, change: { kind: "decline" } }),
+    openTask,
   }),
 });
 
