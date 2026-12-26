@@ -469,7 +469,7 @@ function homeConversationView(state, route) {
       const topic = { id, kind: message.role === "assistant" ? "pm-message" : "message",
         textTree: message.role === "assistant" ? message.text_tree : undefined,
         project: project.title, projectKey: project.key, lines: [receipt?.text ?? own?.text ?? message.text].filter(Boolean), attachments: receipt?.attachments ?? own?.attachments,
-        author: passedOn ? { name: OVERALL_COPY.allRole, note: OVERALL_COPY.passedOn } : null };
+        author: passedOn ? { name: OVERALL_COPY.allRole, note: OVERALL_COPY.passedOn, avatar: agentAvatar({ name: OVERALL_COPY.allRole }) } : null };
       // Keep a submitted turn at its delivery position when native history
       // replaces the optimistic user message and the reply starts.
       if (message.timestamp) recent.push({ ...topic, sortAt: message.timestamp });

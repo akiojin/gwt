@@ -246,14 +246,20 @@ button.task-talk__line:hover { background: var(--color-surface-elevated); }
 .task-talk__composer {
   display: grid;
   flex: none;
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  align-items: end;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
   gap: var(--space-1) var(--space-2);
-  padding: var(--space-3) var(--space-4);
-  border-top: 1px solid var(--color-border);
+  margin: var(--space-2) var(--space-4) var(--space-3);
+  padding: var(--space-2);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-lg);
   background: var(--color-surface);
 }
+/* One box, as in the chat with the PM (app.css, .gwt-home__box). */
+.task-talk__composer:focus-within { border-color: var(--color-focus-ring); }
 .task-talk__composer .task-files { grid-column: 1 / -1; }
+.task-talk__composer .task-files__attach { border: 0; background: none; }
+.task-talk__composer > [type="submit"] { grid-column: 2; justify-self: end; }
 .task-talk__answer { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: var(--space-2); }
 .task-talk__inside > .task-talk__answer { margin-top: var(--space-3); }
 .task-talk__answer > :is(p, .text-button) { grid-column: 1 / -1; justify-self: start; }
@@ -327,13 +333,24 @@ button.task-talk__line:hover { background: var(--color-surface-elevated); }
   font: inherit;
   resize: vertical;
 }
-.task-talk__composer p { grid-column: 1 / -1; min-height: 1.4em; font-size: var(--type-xs); }
+.task-talk__composer textarea {
+  grid-column: 1 / -1;
+  max-height: 12rem;
+  padding: var(--space-1) var(--space-2);
+  border: 0;
+  background: none;
+  line-height: 1.6;
+  resize: none;
+  field-sizing: content;
+}
+.task-talk__composer textarea:focus-visible { outline: none; }
+.task-talk__composer p { grid-column: 1 / -1; padding-inline: var(--space-2); font-size: var(--type-xs); }
 
 @container (max-width: 760px) {
   .task-talk__head,
   .task-talk__agents,
-  .task-talk__list,
-  .task-talk__composer { padding-inline: var(--space-3); }
+  .task-talk__list { padding-inline: var(--space-3); }
+  .task-talk__composer { margin-inline: var(--space-3); }
   .task-talk__tabs { flex: 1 1 100%; order: 9; }
   .task-talk__tabs button { flex: 1; min-height: 36px; }
   .task-talk__body { flex-direction: column; }

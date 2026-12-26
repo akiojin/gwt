@@ -263,6 +263,27 @@ test("AC-037: a passed message says why it is not read yet", async () => {
   assert.equal(opened, `/p/${DELTA}?view=chat`);
 });
 
+// FR-061 (AC-061).
+test("who speaks stands above the balloon, once while they go on, and a project's own chat does not repeat its name", async () => {
+  const home = fixture();
+  await home.load([projectView(ALPHA, "Alpha"), projectView(BETA, "Beta")], overall([owner("1", 60, "Check it"), owner("2", 59, "And the footer"),
+    fromPm("3", 50, "Both pass."), fromPm("4", 49, "Merged."), fromPm("5", 20, "Alpha is done.")]));
+  const names = home.messages().map(node => node.querySelector(".gwt-home__meta-name")?.textContent ?? null);
+  assert.deepEqual(names, ["You", null, "Project Manager", null, "Project Manager"], "after a while the name and the time stand there again");
+  assert.deepEqual(home.messages().map(node => node.querySelector(".gwt-home__words").textContent), ["Check it", "And the footer", "Both pass.", "Merged.", "Alpha is done."]);
+  assert.equal(home.messages()[1].getAttribute("aria-label"), "You");
+  assert.ok(home.messages()[3].querySelector("[data-home-reply]"), "each can be answered");
+  assert.equal(home.$("[data-home-to]").textContent, "To Project Manager");
+  assert.equal(home.$("[data-home-send]").getAttribute("aria-label"), "Send");
+});
+
+test("while the first read is under way the chat shows the shape of words", async () => {
+  const home = fixture();
+  assert.equal(home.$("[data-home-greeting] [role=status]").getAttribute("aria-label"), "Checking what needs you…");
+  await home.load([projectView(ALPHA, "Alpha")], undefined);
+  assert.equal(home.$(".gwt-home__loading"), null);
+});
+
 // FR-060 (AC-060).
 test("a task's number in the PM's words opens that task, and no other number does", async () => {
   const home = fixture();

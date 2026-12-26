@@ -256,3 +256,15 @@ test("the PM says what it is on under its name, and how old that is", async () =
   await settle();
   assert.equal(shown.needsHost.querySelector("[data-pm-present]"), null, "Needs you holds decisions alone");
 });
+
+// pm-conversation-home FR-061.
+test("a project's own chat does not repeat the project's name", async () => {
+  const shown = page();
+  shown.chat.setHost("chat", shown.chatHost);
+  answer(shown, { waiting_count: 1, decisions: [decision("d-1", "Merge it?")],
+    conversation: conversation([{ id: "u-1", role: "user", text: "Check it" }, { id: "m-1", role: "assistant", text: "Done." }]) });
+  await settle();
+  const metas = [...shown.chatHost.querySelectorAll("article:not([data-home-greeting]) .gwt-home__meta")].map(node => node.textContent);
+  assert.equal(metas.length, 3);
+  for (const meta of metas) assert.doesNotMatch(meta.replace("Alpha PM", ""), /Alpha/);
+});

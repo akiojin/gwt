@@ -155,6 +155,7 @@ async function installHomeBackend(page: Page, backend: Backend) {
           this.reply({ kind: "home_message_result", request_id: message.request_id, message_id: message.message_id, ok: true, error: null });
         } else if (message.kind === "home_message_cancel") {
           state.sent.push(message);
+          for (const item of backend.all?.messages ?? []) if (item.id === message.message_id) item.cancelled = true;
           for (const project of backend.conversation) project.held = (project.held || []).filter((held: any) => held.id !== message.message_id);
           this.reply({ kind: "home_message_result", request_id: message.request_id, message_id: message.message_id, ok: true, error: null });
         } else if (message.kind === "home_pm_send") {
@@ -295,6 +296,52 @@ for (const width of [1440, 390]) {
     await expect.poll(() => page.evaluate(() => (window as any).__homeSent.at(-1)))
       .toMatchObject({ kind: "home_message_move", message_id: "2", project_keys: [alpha.project_key, beta.project_key] });
     await expect(timeline.locator("[data-home-candidates]")).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+}
+
+// SPEC pm-conversation-home FR-056 to FR-061 (AC-056, AC-057, AC-058, AC-061).
+for (const width of [1440, 390]) {
+  test(`the chat has one balloon for each thing said, and what was passed on can be taken back at ${width}px`, async ({ page }, info) => {
+    const errors = collectBrowserErrors(page);
+    await page.setViewportSize({ width, height: 900 });
+    const [waiting] = twoProjects.conversation[1].decisions as any[];
+    const changed = { ...waiting, id: "d-changed", target: "pm-operation:1", question: "I run five tasks at once now. Keep it?", materials: "The checks waited for each other.",
+      options: ["Keep — five at once", "Put it back — six at once"], recommendation: null, reason: null, impact: null };
+    const answered = { ...waiting, id: "d-old", question: "Use the new export format?", status: "answered", answer: { text: "1. Use it", by: "user", answered_at: minutesAgo(30) } };
+    await openHome(page, themeOf(info.project.name), { ...twoProjects,
+      conversation: [{ ...twoProjects.conversation[0], decisions: [] }, { ...twoProjects.conversation[1], decisions: [changed, { ...waiting, deferred_seq: 1 }] }],
+      all: { pm_state: "running", replying: true, before: null, waiting_total: 2, unreadable: [], error: null, messages: [
+        overallMessage("1", 40, "pm", "", { decision: { project_key: beta.project_key, name: "Beta", decision: answered } }),
+        overallMessage("2", 20, "owner", "Tidy up the output panel"),
+        overallMessage("3", 19, "owner", "And use the white photo at the top", { sent_to: [passedTo(alpha), { ...passedTo(beta), state: "unavailable" }] }),
+        overallMessage("4", 10, "pm", "Alpha took both. #42 is merged.", { source: { project_key: alpha.project_key, message_id: "m-0" } }),
+        overallMessage("5", 9, "pm", "The rest waits for Beta."),
+      ] } });
+    const home = page.locator("[data-home]"), timeline = home.locator(".gwt-home__timeline");
+    const fits = async () => { for (const node of [home, timeline, home.locator(".gwt-home__box")]) expect(await node.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true); };
+    const shot = (name: string) => page.screenshot({ path: info.outputPath(`home-balloons-${name}-${width}.png`) });
+    await expect(timeline.locator("[data-home-answered]")).toContainText("Answered: Use it");
+    await expect(timeline.locator('[data-asks="changed"] .gwt-home__chip')).toHaveText("Changed first");
+    await expect(timeline.locator("[data-put-off]")).toContainText("Fix the mapping and continue the import?");
+    await expect(timeline.getByRole("button", { name: "Open task #42" })).toBeVisible();
+    await expect(timeline.getByRole("button", { name: "Open it and pass this on" })).toBeVisible();
+    await expect(timeline.locator("[data-continued] .gwt-home__meta-name")).toHaveCount(0);
+    await fits();
+    await shot("newest");
+    const passed = timeline.locator(".gwt-home__msg--me", { hasText: "white photo" });
+    await passed.scrollIntoViewIfNeeded();
+    await passed.hover();
+    await passed.getByRole("button", { name: "Cancel message" }).click();
+    await expect(timeline.locator("[data-home-cancel-ask]")).toContainText("Alpha already has it.");
+    await fits();
+    await shot("cancel");
+    await timeline.locator("[data-home-cancel-confirm]").click();
+    await expect(passed).toContainText("Cancelled. A PM that already had it is told to stop");
+    await timeline.getByRole("button", { name: "Answer now" }).click();
+    await expect(timeline.getByRole("button", { name: "Fix and continue", exact: true })).toBeVisible();
+    await timeline.evaluate(node => { node.scrollTop = 0; });
+    await shot("oldest");
     expect(errors).toEqual([]);
   });
 }
@@ -617,8 +664,8 @@ test.describe("Home conversation with the Project Manager", () => {
     const home = page.locator("[data-home]");
     const waiting = home.locator("[data-decision-waiting]");
     await expect(waiting).toHaveCount(3);
-    await expect(waiting.first()).toHaveCSS("border-inline-start-width", "4px");
-    await expect(home.locator("[data-home-greeting]")).not.toHaveCSS("border-inline-start-width", "4px");
+    await expect(waiting.first().locator(".gwt-home__words")).toHaveCSS("border-inline-start-width", "4px");
+    await expect(home.locator("[data-home-greeting] .gwt-home__words")).not.toHaveCSS("border-inline-start-width", "4px");
     await page.setViewportSize({ width: 390, height: 844 });
     const link = home.getByRole("link", { name: "View all decisions" });
     await expect(link).toBeInViewport();
@@ -747,9 +794,9 @@ test.describe("Home conversation with the Project Manager", () => {
       async function send(body: string) {
         await draft.fill(body);
         await home.locator("[data-home-send]").click();
-        await expect(typing).toHaveText("…");
+        await expect(typing.locator(".gwt-home__dots i")).toHaveCount(3);
         await expect(typing).toBeInViewport();
-        await expect(log.locator(":scope > :last-child")).toHaveText("…");
+        await expect(log.locator(":scope > :last-child")).toHaveAttribute("data-home-replying", "");
       }
       const receipt = (ok: boolean) => page.evaluate(ok => {
         const win = window as any;

@@ -416,7 +416,7 @@ test("a project whose decisions cannot be read is named, not hidden", () => {
 
 test("Home attachment controls use Operator tokens and wrap at narrow widths", () => {
   const css = readFileSync(new URL("../styles/app.css", import.meta.url), "utf8");
-  const styles = css.split(".gwt-home__attachments {")[1].split(".gwt-home__draft {")[0];
+  const styles = css.slice(css.indexOf(".gwt-home__attachments {"), css.indexOf(".gwt-home__draft {"));
   assert.match(styles, /flex-wrap:\s*wrap/);
   assert.match(styles, /var\(--color-border\)/);
   assert.match(styles, /var\(--color-surface\)/);
@@ -432,7 +432,7 @@ test("Issue #7864 mounts only the most recent 50 articles in native order", asyn
   } })]);
   await settle();
   const articles = [...f.home().querySelectorAll(".gwt-home__timeline > article:not([data-home-greeting])")];
-  assert.deepEqual(articles.map(node => node.lastElementChild.textContent),
+  assert.deepEqual(articles.map(node => node.querySelector(".gwt-home__words").textContent),
     Array.from({ length: 50 }, (_, index) => `Article ${2450 + index}`));
   assert.equal(f.home().querySelector(".gwt-home__timeline > details"), null);
 });

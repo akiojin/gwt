@@ -6597,7 +6597,6 @@ select.issue-new-title { max-width: 100%; }
 }
 
 .gwt-hub__search:focus-visible,
-.gwt-home__draft:focus-visible,
 .gwt-home__project:focus-visible,
 .gwt-home__timeline:focus-visible,
 .gwt-home__msg:focus-visible,
@@ -7131,9 +7130,9 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
   font-weight: 600;
 }
 
-.gwt-home__meta .gwt-home__face {
-  width: 1.25rem;
-  height: 1.25rem;
+.gwt-home__msg > .gwt-home__face {
+  width: 1.75rem;
+  height: 1.75rem;
   font-size: var(--type-xs);
 }
 
@@ -7275,54 +7274,114 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
   overflow-wrap: anywhere;
 }
 
+/* One message (the shape of a task's conversation, task-conversation.css): who
+   and when above, the words alone in the balloon. */
 .gwt-home__msg {
-  max-width: min(88%, 40rem);
-  padding: var(--space-3);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-lg);
-  background: var(--color-surface);
-  box-shadow: var(--shadow-1);
+  position: relative;
+  display: flex;
+  flex: none;
+  gap: var(--space-2);
 }
 
-.gwt-home__msg p {
-  margin: 0 0 var(--space-2);
-  white-space: pre-wrap;
+.gwt-home__said {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 40rem;
 }
 
-.gwt-home__msg > :last-child {
-  margin-bottom: 0;
-}
-
-.gwt-home__msg--pm {
-  align-self: flex-start;
-  border-end-start-radius: var(--radius-sm);
-}
+.gwt-home__msg p { margin: 0; }
 
 .gwt-home__msg--me {
   align-self: flex-end;
+  max-width: 100%;
+  padding-inline-start: var(--space-12);
+}
+
+.gwt-home__msg--me > .gwt-home__said {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  align-items: flex-end;
+}
+
+.gwt-home__words {
+  display: grid;
+  gap: var(--space-2);
+  width: fit-content;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm) var(--radius-lg) var(--radius-lg);
+  background: var(--color-surface);
+  color: var(--color-text);
+  line-height: 1.6;
+}
+
+.gwt-home__words > * { min-width: 0; }
+.gwt-home__words p { white-space: pre-wrap; }
+.gwt-home__words :is(pre, table) { max-width: 100%; overflow-x: auto; }
+.gwt-home__words .knowledge-markdown-body > * { margin-block: 0; }
+.gwt-home__words .knowledge-markdown-body > * + * { margin-top: var(--space-2); }
+
+.gwt-home__msg--me .gwt-home__words {
   border-color: var(--color-focus-ring);
-  border-end-end-radius: var(--radius-sm);
+  border-radius: var(--radius-lg) var(--radius-sm) var(--radius-lg) var(--radius-lg);
+  background: var(--color-accent-soft);
+}
+
+/* The same speaker goes on: closer, without the name and the face. */
+.gwt-home__msg[data-continued] { margin-top: calc(-1 * var(--space-2)); }
+.gwt-home__msg[data-continued] > .gwt-home__face { height: 0; visibility: hidden; }
+.gwt-home__msg[data-continued] .gwt-home__words { border-radius: var(--radius-lg); }
+.gwt-home__msg[data-continued] .gwt-home__meta { display: contents; }
+.gwt-home__msg--pm[data-continued] .gwt-home__tools {
+  position: absolute;
+  inset-block-start: var(--space-1);
+  inset-inline-end: 0;
 }
 
 /* Only an explicit queue decision carries this cue. */
-.gwt-home__msg[data-decision-waiting] {
+.gwt-home__msg[data-decision-waiting] .gwt-home__words {
+  width: auto;
   border-inline-start: 4px solid var(--color-state-needs-input);
   background: color-mix(in oklab, var(--color-warning-soft) 44%, var(--color-surface));
 }
 
-.gwt-home__msg.is-highlighted {
-  border-color: var(--color-state-needs-input);
-  box-shadow: var(--shadow-1);
-}
+.gwt-home__msg.is-highlighted .gwt-home__words { border-color: var(--color-state-needs-input); }
 
 .gwt-home__msg .gwt-home__meta {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-1) var(--space-2);
+  gap: 0 var(--space-2);
+  min-height: 1.5rem;
+  margin-bottom: var(--space-0-5);
   color: var(--color-text-muted);
   font-size: var(--type-xs);
   white-space: normal;
+}
+
+.gwt-home__msg--me .gwt-home__meta { justify-content: flex-end; }
+
+/* What can be done with a message shows when it is pointed at or reached with
+   the keyboard, and always where a person works by touch. */
+.gwt-home__tools {
+  display: inline-flex;
+  margin-inline-start: auto;
+  opacity: 0;
+}
+
+.gwt-home__msg--me .gwt-home__tools {
+  order: -1;
+  margin-inline-start: 0;
+}
+
+.gwt-home__msg:is(:hover, :focus-within) .gwt-home__tools,
+.gwt-home__msg[data-decision-waiting] .gwt-home__tools { opacity: 1; }
+
+@media (hover: none) {
+  .gwt-home__tools { opacity: 1; }
 }
 
 .gwt-home__meta-name {
@@ -7331,20 +7390,60 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
   white-space: nowrap;
 }
 
-.gwt-home__msg .gwt-home__question {
+.gwt-home__words .gwt-home__question {
   color: var(--color-text-strong);
   font-size: var(--type-md);
   font-weight: 600;
   line-height: 1.5;
 }
 
+/* The PM is writing. */
+.gwt-home__dots {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: 1.4em;
+}
+
+.gwt-home__dots i {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--color-text-muted);
+  animation: index-search-loading 1200ms ease-in-out infinite;
+}
+
+.gwt-home__dots i:nth-child(2) { animation-delay: 160ms; }
+.gwt-home__dots i:nth-child(3) { animation-delay: 320ms; }
+
+.gwt-home__loading {
+  display: grid;
+  gap: var(--space-2);
+  width: min(18rem, 50vw);
+  padding-block: var(--space-1);
+}
+
+.gwt-home__loading i {
+  height: 0.6rem;
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-elevated);
+}
+
+.gwt-home__loading i:last-child { width: 60%; }
+
+@media (prefers-reduced-motion: reduce) {
+  .gwt-home__dots i { animation: none; }
+}
+
 /* An answered question, and one that was put off: one line of the chat. */
 .gwt-home__line {
   display: flex;
+  flex: none;
   flex-wrap: wrap;
   align-items: flex-start;
   gap: var(--space-1) var(--space-2);
-  max-width: min(100%, 40rem);
+  max-width: 40rem;
+  margin-inline-start: calc(1.75rem + var(--space-2));
   padding: var(--space-2) var(--space-3);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-lg);
@@ -7375,7 +7474,6 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 }
 
 .gwt-home__reply {
-  margin-inline-start: auto;
   padding: 0 var(--space-2);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-pill);
@@ -7412,11 +7510,10 @@ button.gwt-home__quote:hover { color: var(--color-text); }
 }
 
 /* Where a file that is held over the conversation goes. */
-.gwt-home[data-files-over] .gwt-home__composer,
+.gwt-home[data-files-over] .gwt-home__box,
 .task-talk[data-files-over] .task-talk__composer {
   outline: 2px solid var(--color-focus-ring);
-  outline-offset: -2px;
-  border-radius: var(--radius-md);
+  outline-offset: -1px;
 }
 
 .gwt-home__options,
@@ -7439,11 +7536,6 @@ button.gwt-home__quote:hover { color: var(--color-text); }
   text-transform: none;
   white-space: normal;
   text-align: start;
-}
-
-.gwt-home__msg > .need-options,
-.gwt-home__msg > .need-actions {
-  margin-top: var(--space-2);
 }
 
 .gwt-home__guide {
@@ -7493,15 +7585,67 @@ button.gwt-home__quote:hover { color: var(--color-text); }
 
 .gwt-home__composer {
   flex-shrink: 0;
-  padding: var(--space-3) 0 var(--space-4);
-  border-top: 1px solid var(--color-border);
+  padding: var(--space-2) 0 var(--space-3);
 }
 
-.gwt-home__compose-row {
+/* One box holds the message: what it answers, its files, the words, and below
+   them the files' button, who reads it, and the round button that sends. */
+.gwt-home__box {
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-2);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+}
+
+.gwt-home__box:focus-within { border-color: var(--color-focus-ring); }
+
+.gwt-home__box-row {
   display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
+  align-items: center;
   gap: var(--space-2);
+  min-width: 0;
+}
+
+.gwt-home__box .task-files__attach { border: 0; background: none; }
+
+.gwt-home__to {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  color: var(--color-text-muted);
+  font-size: var(--type-xs);
+}
+
+.gwt-home__to b {
+  overflow: hidden;
+  color: var(--color-text-strong);
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:root[data-theme] .gwt-home__send {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 36px;
+  min-width: 36px;
+  height: 36px;
+  margin-inline-start: auto;
+  padding: 0;
+  border-radius: var(--radius-pill);
+}
+
+@media (pointer: coarse) {
+  :root[data-theme] .gwt-home__send {
+    width: 44px;
+    height: 44px;
+  }
+
+  .gwt-home__msg .need-actions .text-button { min-height: 44px; }
 }
 
 .gwt-home__attachments {
@@ -7509,15 +7653,15 @@ button.gwt-home__quote:hover { color: var(--color-text); }
   flex-wrap: wrap;
   gap: var(--space-2);
   padding: 0;
-  margin: var(--space-2) 0;
+  margin: var(--space-2) 0 0;
   list-style: none;
 }
 
+.gwt-home__msg--me .gwt-home__attachments { justify-content: flex-end; }
+
 .gwt-home__attachments li {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
   max-width: 100%;
+  box-sizing: border-box;
   padding: var(--space-1) var(--space-2);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
@@ -7525,30 +7669,39 @@ button.gwt-home__quote:hover { color: var(--color-text); }
   overflow-wrap: anywhere;
 }
 
-.gwt-home__attachments img {
-  width: 3rem;
-  height: 3rem;
-  object-fit: cover;
-  border-radius: var(--radius-md);
+.gwt-home__attachments li:has(img) {
+  padding: 0;
+  overflow: hidden;
 }
 
+.gwt-home__attachments img {
+  display: block;
+  width: 7rem;
+  height: 7rem;
+  object-fit: cover;
+}
+
+.gwt-home__draft:focus-visible { outline: none; }
+
 .gwt-home__draft {
-  flex: 1 1 16rem;
-  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
   min-height: 2.75rem;
   max-height: 12rem;
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
+  padding: var(--space-1) var(--space-2);
+  border: 0;
+  background: none;
   color: var(--color-text);
   font: inherit;
-  resize: vertical;
+  line-height: 1.6;
+  resize: none;
+  field-sizing: content;
 }
 
 .gwt-home__project {
+  min-width: 0;
   max-width: 14rem;
-  height: 36px;
+  height: 32px;
   padding: 0 var(--space-2);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
@@ -7571,11 +7724,8 @@ button.gwt-home__quote:hover { color: var(--color-text); }
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  margin-bottom: var(--space-2);
-  padding: var(--space-1) var(--space-2) var(--space-1) var(--space-3);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-pill);
-  background: var(--color-surface);
+  padding: var(--space-1) var(--space-1) var(--space-1) var(--space-2);
+  border-inline-start: 2px solid var(--color-border-strong);
   font-size: var(--type-xs);
 }
 
@@ -7789,6 +7939,10 @@ button.gwt-home__quote:hover { color: var(--color-text); }
   outline-offset: -2px;
 }
 
+.gwt-home__msg--me .gwt-home__route { justify-items: end; }
+.gwt-home__msg--me .gwt-home__route-item { justify-content: flex-end; }
+.gwt-home__msg--me .gwt-home__options { justify-content: flex-end; }
+
 .gwt-home__route {
   display: grid;
   gap: var(--space-1);
@@ -7889,12 +8043,10 @@ button.gwt-home__quote:hover { color: var(--color-text); }
   font-size: var(--type-xs);
 }
 
-/* Narrow screens: the name stays on one line and the subject takes its own
-   line (design item 247). */
+/* Narrow screens: the balloons get the room. */
 @media (max-width: 480px) {
-  .gwt-home__msg {
-    max-width: 100%;
-  }
+  .gwt-home__msg--me { padding-inline-start: var(--space-8); }
+  .gwt-home__line { margin-inline-start: 0; }
 }
 
 /* GitHub label color is validated external metadata; layout uses Operator tokens. */
