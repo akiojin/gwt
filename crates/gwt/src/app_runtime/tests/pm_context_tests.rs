@@ -5466,6 +5466,9 @@ fn the_pm_is_no_work_and_no_running_agent() {
     assert_eq!(works(&runtime), [1], "the task alone");
     assert_eq!(counts(&mut runtime), (1, 0), "the task alone");
 
+    runtime
+        .window_hook_states
+        .remove(&combined_window_id("tab-1", "pm"));
     runtime.set_window_status("tab-1", "pm", WindowProcessStatus::Error);
     assert_eq!(
         counts(&mut runtime),

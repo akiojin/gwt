@@ -187,7 +187,7 @@ test.describe("Themes", () => {
     await expect(page.locator("html")).toHaveAttribute("data-theme", test.info().project.name.includes("light") ? "light" : "dark");
     await chooseInNavigation(page, '.project-screens [data-surface="issues"]');
     await expect(page.locator(".knowledge-row").first()).toBeVisible();
-    return { tasks: page.locator(".tasks-screen"), screen: page.locator(".project-themes") };
+    return { tasks: page.locator(".tasks-screen"), screen: page.locator(".project-themes[data-themes-view]") };
   }
   const section = (page: Page, number: number | string) => page.locator(`[data-task-section="${number}"]`);
 
@@ -262,6 +262,8 @@ test.describe("Themes", () => {
     await asked.getByRole("button", { name: "What you asked the PM" }).click();
     await expect(asked.locator("[data-request]")).toHaveCount(2);
     await expect(asked).toContainText("1 message is not sorted into requests yet.");
+    const words = asked.locator('[data-request="report"] .task-row__title');
+    expect(await words.evaluate(node => node.getClientRects()[0].width), "the title takes the row, not the place of a mark").toBeGreaterThan(300);
     await asked.scrollIntoViewIfNeeded();
     await page.screenshot({ path: info.outputPath("requests-list.png") });
 

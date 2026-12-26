@@ -4261,6 +4261,8 @@ summary.profile-group-title:focus-visible {
   .logs-project-select,
   .logs-export :is(.wizard-button, .text-button, summary),
   .logs-search-input { min-width: 44px; min-height: 44px; }
+  /* Its longest word stays inside a button of words. */
+  .logs-tools .wizard-button { min-width: min-content; }
   .logs-entry-main { min-height: 44px; }
   /* The records come first: source and level stay, the rest opens with "More". */
   .logs-more-toggle { display: inline-flex; align-items: center; justify-content: center; min-width: 56px; }
@@ -5678,7 +5680,6 @@ summary.profile-group-title:focus-visible {
 /* The one button of gwt (mock v4 ".btn"). .arrange-button, .update-modal__btn,
    .gwt-updates__button and the buttons of .repo-screen take the same measures. */
 .wizard-button {
-  min-height: 30px;
   padding: 0 var(--space-3);
   border-radius: var(--radius-sm);
   border: 1px solid var(--color-border-strong);
@@ -5691,11 +5692,13 @@ summary.profile-group-title:focus-visible {
   cursor: pointer;
 }
 .wizard-button.is-compact {
-  min-height: 26px;
   padding: 0 var(--space-2);
   font-size: var(--type-xs);
 }
-/* `:where` gives way to every place that asks for a 44px target. */
+/* `:where` gives way to the phone sizes below and to every place that asks for
+   a 44px target. */
+:where(.wizard-button) { min-height: 30px; }
+:where(.wizard-button.is-compact) { min-height: 26px; }
 @media (max-width: 600px) {
   :where(.wizard-button, .update-modal__btn, .gwt-updates__button) { min-width: 44px; min-height: 40px; }
   :where(.wizard-button.is-compact) { min-height: 34px; }

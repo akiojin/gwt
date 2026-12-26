@@ -116,10 +116,13 @@ test("letters grow with the size the person chose", () => {
   for (const [name, css] of [["app.css", app], ["components.css", components]]) {
     assert.deepEqual(css.match(/font-size:\s*[\d.]+px|font:[^;]*\s[\d.]+px[^;]*;/g) ?? [], [], name);
   }
+  // A plain button's height gives way to the phone sizes and to a 44px target.
+  assert.match(app, /\n:where\(\.wizard-button\) \{ min-height: 30px; \}\n:where\(\.wizard-button\.is-compact\) \{ min-height: 26px; \}\n@media \(max-width: 600px\)/);
+  assert.match(app.slice(app.indexOf("\n.arrange-button {")).split("}")[0], /min-height:/);
   for (const button of [".wizard-button", ".wizard-button.is-compact", ".arrange-button"]) {
     const rule = app.slice(app.indexOf(`\n${button} {`)).split("}")[0];
-    assert.match(rule, /min-height:/, button);
     assert.doesNotMatch(rule, /[\s;]height:/, `${button} holds two lines and larger letters`);
+    if (button !== ".arrange-button") assert.doesNotMatch(rule, /min-height:/, `${button} gives way to a 44px target`);
   }
 });
 
