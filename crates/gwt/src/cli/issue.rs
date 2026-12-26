@@ -8096,7 +8096,7 @@ fn run_issue_settle<E: CliEnv>(
         .map(|(_, criterion)| criterion.clone())
         .collect::<Vec<_>>();
     let comment = settlement::render_certification_comment(&recorded);
-    settlement::save_certification(
+    settlement::save_judgments(
         &project_root,
         &settlement::IssueCertification {
             issue_number: number,
@@ -8106,6 +8106,10 @@ fn run_issue_settle<E: CliEnv>(
             settled: false,
             completed: None,
         },
+        judged,
+        &lapsed_hand_overs,
+        &acceptance,
+        already_closed,
     )
     .map_err(io_as_api_error)?;
     if !current
@@ -8170,14 +8174,20 @@ fn run_issue_settle<E: CliEnv>(
         None
     };
     if outstanding.is_empty() && undelivered.is_none() {
-        return run_issue_set_state(
+        let code = run_issue_set_state(
             env,
             number,
             IssueState::Closed,
             Some(gwt_github::client::IssueCloseReason::Completed),
             None,
             out,
-        );
+        )?;
+        // Another request or a merge can have closed it since it was read.
+        // This certification is behind that close too (FR-019).
+        if code == 0 {
+            settlement::retire_certification(&project_root, number, true);
+        }
+        return Ok(code);
     }
     out.push_str(
         &serde_json::json!({

@@ -430,8 +430,21 @@ fn settle_refused_restore_seat(
     if settled || retried || crate::pm_registry::is_pm_worktree(&restore.source.worktree_path) {
         return Ok(());
     }
-    crate::agent_names::settle_refused_seat(root, sessions_dir, &restore.source.id, finished)
-        .map(|_| ())
+    let waits =
+        crate::agent_names::settle_refused_seat(root, sessions_dir, &restore.source.id, finished)?
+            && !finished;
+    if waits {
+        // Its place is taken for as long as it waits, and no work is done there.
+        let places = crate::machine_agent_settings::load().and_then(|policy| {
+            policy
+                .and_then(|policy| policy.worker_count)
+                .map_or(Ok(true), crate::agent_names::ensure_places)
+        });
+        if let Err(error) = places {
+            tracing::warn!(%error, "no place was made beside a conversation that waits");
+        }
+    }
+    Ok(())
 }
 
 /// Preserve the existing local landed-worktree refusal without fetching.
@@ -1497,6 +1510,10 @@ pub fn install_agent_launch(
             &input.sessions_dir,
             AdmissionScope::Monitor {
                 unattended: recheck_auto,
+                review: input
+                    .launch_feedback_context
+                    .as_ref()
+                    .is_some_and(|feedback| feedback.scheduler_review_dispatch),
             },
             spawn_pane,
         )

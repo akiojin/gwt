@@ -348,8 +348,9 @@ fn set_workers(change: &MachineSettingsChange) -> Result<(), MachineSettingsErro
     .and_then(|policy| {
         policy
             .worker_count
-            .map_or(Ok(()), crate::agent_names::ensure_places)
+            .map_or(Ok(true), crate::agent_names::ensure_places)
     })
+    .map(|_| ())
     .map_err(|error| MachineSettingsError::Storage(error.to_string()))
 }
 
@@ -418,7 +419,7 @@ pub fn look_at_folder(folder: String) -> BackendEvent {
     let (note, error) = match chosen_folder(folder.trim(), home.as_deref()) {
         Ok(path) => {
             let made = (!path.exists())
-                .then(|| "This folder is not there yet. gwt makes it with the first project.");
+                .then_some("This folder is not there yet. gwt makes it with the first project.");
             let notes = [made.map(str::to_owned), folder_note(&path, home.as_deref())];
             let notes: Vec<_> = notes.into_iter().flatten().collect();
             ((!notes.is_empty()).then(|| notes.join(" ")), None)
