@@ -562,7 +562,7 @@ fn a_page_reads_the_checks_after_a_merge_and_sends_the_users_own() {
     let unknown = at.send(ask(None));
     assert!(unknown[0]["error"].as_str().unwrap().contains("not known"));
 
-    let item = |number: u64, state: &str| -> gwt::IssueMonitorInboxItem {
+    let item = |number: u64, state: &str| -> gwt::SchedulerInboxItem {
         serde_json::from_value(serde_json::json!({
             "issue": {"number": number, "title": "List", "labels": [], "state": "open",
                 "body": "## Acceptance Criteria\n- [ ] AC-1: reads well (visual)\n"},
@@ -570,7 +570,7 @@ fn a_page_reads_the_checks_after_a_merge_and_sends_the_users_own() {
         }))
         .unwrap()
     };
-    at.runtime.remember_issue_monitor_inbox(
+    at.runtime.remember_scheduler_inbox(
         &at.repo,
         &[
             item(7, "awaiting_verification"),

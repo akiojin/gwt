@@ -5,7 +5,7 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::issue_monitor_review_check::{app_jwt, ReviewCheckCredentials};
+use crate::scheduler_review_check::{app_jwt, ReviewCheckCredentials};
 
 pub const GITHUB_API: &str = "https://api.github.com";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);

@@ -6873,11 +6873,11 @@ fn snapshot_verification_caller_authority_with_session_loader(
     })
 }
 
-type RuntimeStopRequests = Vec<crate::issue_monitor::IssueMonitorRuntimeStopRequest>;
+type RuntimeStopRequests = Vec<crate::scheduler::SchedulerRuntimeStopRequest>;
 type RuntimeStopRequestLoader = fn(&Path) -> io::Result<RuntimeStopRequests>;
 
 pub(super) fn load_runtime_stop_requests(prefs_path: &Path) -> io::Result<RuntimeStopRequests> {
-    crate::load_issue_monitor_prefs(prefs_path).map(|prefs| prefs.monitor_runtime_stop_requests)
+    crate::load_scheduler_prefs(prefs_path).map(|prefs| prefs.monitor_runtime_stop_requests)
 }
 
 /// A stopped runtime cannot borrow a resumed Session's sidecar to regain a slot.
@@ -6897,7 +6897,7 @@ fn verify_runtime_not_revoked(
             ),
         )
     };
-    let requests = load_stop_requests(&crate::issue_monitor_prefs_path_for_repo_path(worktree))
+    let requests = load_stop_requests(&crate::scheduler_prefs_path_for_repo_path(worktree))
         .map_err(|_| {
             io::Error::new(
                 ErrorKind::PermissionDenied,
@@ -6994,7 +6994,7 @@ struct VerificationCommandActivityContext {
     worktree: PathBuf,
     authority: VerificationCallerAuthority,
     execution_identity: gwt_agent::SessionExecutionIdentity,
-    pane_runtime: crate::issue_monitor_worker::ActivitySessionRoot,
+    pane_runtime: crate::scheduler_worker::ActivitySessionRoot,
     command_pid: u32,
     command_started_at: u64,
 }
@@ -7015,7 +7015,7 @@ impl VerificationCommandActivityContext {
         if &execution_identity.execution_binding != binding {
             return None;
         }
-        let pane_runtime = crate::issue_monitor_worker::activity_session_root(&session)?;
+        let pane_runtime = crate::scheduler_worker::activity_session_root(&session)?;
         let context = Self {
             worktree,
             authority,
@@ -7067,8 +7067,7 @@ impl VerificationCommandActivityContext {
             .ok()
             .flatten();
         identity.as_ref() == Some(&self.execution_identity)
-            && crate::issue_monitor_worker::activity_session_root(&session)
-                == Some(self.pane_runtime)
+            && crate::scheduler_worker::activity_session_root(&session) == Some(self.pane_runtime)
             && crate::process::host_process_start_time(self.command_pid)
                 == Some(self.command_started_at)
     }
@@ -7087,7 +7086,7 @@ impl VerificationCommandActivityContext {
         {
             return None;
         }
-        Some(crate::runtime_daemon_events::issue_monitor_payload(
+        Some(crate::runtime_daemon_events::scheduler_payload(
             "control",
             serde_json::json!({
                 "child_progress": {
@@ -7136,7 +7135,7 @@ impl VerificationCommandActivity {
                 .as_deref()
                 .unwrap_or(&context.worktree);
             if let Err(error) =
-                crate::daemon_publisher::publish_issue_monitor_control(project_root, payload)
+                crate::daemon_publisher::publish_scheduler_control(project_root, payload)
             {
                 tracing::debug!(%error, "verification command activity publication unconfirmed");
             }
@@ -14071,9 +14070,9 @@ fn default_integration_test_builds_a_guarded_binary() {
         let payload = context
             .sample_payload(&stopped)
             .expect("a real command blocked on I/O must publish while its exact root lives");
-        let crate::runtime_daemon_events::RuntimeDaemonEvent::IssueMonitor { event } =
+        let crate::runtime_daemon_events::RuntimeDaemonEvent::Scheduler { event } =
             crate::runtime_daemon_events::decode_runtime_daemon_event(
-                crate::runtime_daemon_events::ISSUE_MONITOR_CHANNEL,
+                crate::runtime_daemon_events::SCHEDULER_CHANNEL,
                 payload.clone(),
                 0,
             )
@@ -14600,7 +14599,7 @@ fn default_integration_test_builds_a_guarded_binary() {
         let _runtime = ScopedEnvOverride::set(gwt_agent::GWT_SESSION_RUNTIME_PATH_ENV, &path);
         assert!(snapshot_verification_caller_authority(dir.path(), session_id).is_ok());
 
-        let mut prefs = serde_json::to_value(crate::IssueMonitorPrefs::default()).unwrap();
+        let mut prefs = serde_json::to_value(crate::SchedulerPrefs::default()).unwrap();
         prefs["monitor_runtime_stop_requests"] = serde_json::json!([{
             "issue_number": generation_scoped_owner().number,
             "window_id": "gone-window", "session_id": session_id,
@@ -14608,9 +14607,9 @@ fn default_integration_test_builds_a_guarded_binary() {
             "runtime_incarnation": 17, "child_pid": pid, "child_started_at": started,
             "requested_at": UtcTimestamp::now().to_rfc3339(),
         }]);
-        let mut prefs: crate::IssueMonitorPrefs = serde_json::from_value(prefs).unwrap();
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(dir.path());
-        crate::save_issue_monitor_prefs(&prefs_path, &prefs).unwrap();
+        let mut prefs: crate::SchedulerPrefs = serde_json::from_value(prefs).unwrap();
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(dir.path());
+        crate::save_scheduler_prefs(&prefs_path, &prefs).unwrap();
         let before = verification_artifact_bytes(dir.path());
         let error = run_verify_cli_as(
             dir.path(),
@@ -14660,7 +14659,7 @@ fn default_integration_test_builds_a_guarded_binary() {
         prefs.monitor_runtime_stop_requests[0].child_started_at = parent_started;
         // The revoked child remains authoritative after its old host is gone.
         prefs.monitor_runtime_stop_requests[0].host_started_at = started.saturating_sub(1);
-        crate::save_issue_monitor_prefs(&prefs_path, &prefs).unwrap();
+        crate::save_scheduler_prefs(&prefs_path, &prefs).unwrap();
         assert!(
             snapshot_verification_caller_authority(dir.path(), session_id).is_err(),
             "a descendant of the revoked process cannot use a retargeted sidecar"
@@ -14671,7 +14670,7 @@ fn default_integration_test_builds_a_guarded_binary() {
         // new OS process. Its actual start identity is independently validated.
         prefs.monitor_runtime_stop_requests[0].child_pid = pid;
         prefs.monitor_runtime_stop_requests[0].child_started_at = started.saturating_sub(1);
-        crate::save_issue_monitor_prefs(&prefs_path, &prefs).unwrap();
+        crate::save_scheduler_prefs(&prefs_path, &prefs).unwrap();
         assert!(
             snapshot_verification_caller_authority(dir.path(), session_id).is_ok(),
             "a fresh OS process incarnation can resume without a full-matrix recovery"

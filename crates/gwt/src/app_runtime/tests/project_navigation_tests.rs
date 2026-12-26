@@ -2742,18 +2742,18 @@ fn app_runtime_supported_agents_lists_catalog_and_distinguishes_missing_versions
 }
 
 #[test]
-fn issue_monitor_error_notification_keeps_project_in_ledger() {
+fn scheduler_error_notification_keeps_project_in_ledger() {
     let temp = tempdir().unwrap();
     let _home = ScopedGwtHome::set(temp.path());
     let root = temp.path().join("repo");
     let tab = sample_project_tab("tab-1", "Repo", root.clone(), ProjectKind::NonRepo, &[]);
     let runtime = sample_runtime(temp.path(), vec![tab], Some("tab-1"));
-    let event = BackendEvent::IssueMonitorLaunchFailed {
+    let event = BackendEvent::SchedulerLaunchFailed {
         issue_number: 4735,
         message: "project notification failure".into(),
     };
     let outbound = runtime
-        .issue_monitor_project_notification(Some(&root), event)
+        .scheduler_project_notification(Some(&root), event)
         .unwrap();
     gwt::error_report::record_backend_event_with_origin(
         &outbound.event,
@@ -3487,10 +3487,10 @@ fn issue8115_gui_and_physical_owner_require_the_same_viewless_launch_authority()
     let (spawner, _tasks) = BlockingTaskSpawner::queued();
     runtime.blocking_tasks = spawner;
     let mut config = pane_control_tests::control_launch_config(&root, 42);
-    let mut feedback = issue_monitor_feedback(42);
-    feedback.issue_monitor_project_root = Some(root.clone());
-    feedback.issue_monitor_session_mode = Some(config.session_mode);
-    feedback.issue_monitor_delivery_id = delivery;
+    let mut feedback = scheduler_feedback(42);
+    feedback.scheduler_project_root = Some(root.clone());
+    feedback.scheduler_session_mode = Some(config.session_mode);
+    feedback.scheduler_delivery_id = delivery;
     let metadata = OwnerLaunchMetadata {
         launch_feedback_context: Some(feedback),
         ..Default::default()
@@ -3566,7 +3566,7 @@ fn issue8115_viewless_monitor_delivery_starts_preparation_without_opening_other_
     runtime.blocking_tasks = spawner;
     let mut monitor = test_monitor_with_prefs(
         Default::default(),
-        gwt::IssueMonitorPrefs {
+        gwt::SchedulerPrefs {
             enabled: true,
             autonomous_mode: true,
             ..Default::default()
@@ -3576,19 +3576,19 @@ fn issue8115_viewless_monitor_delivery_starts_preparation_without_opening_other_
     monitor.terminal_queue_push(&[42], "operator", now);
     monitor.record_candidate(owner_monitor_issue(42));
     assert!(monitor.apply_confirmed_claim(42, "claim", "host/session", "effect", now));
-    gwt::save_issue_monitor_prefs(
-        &gwt::issue_monitor_prefs_path_for_repo_path(root),
+    gwt::save_scheduler_prefs(
+        &gwt::scheduler_prefs_path_for_repo_path(root),
         &monitor.prefs(),
     )
     .unwrap();
-    runtime.auto_launch_issue_monitor_delivery_events_for_project(
+    runtime.auto_launch_scheduler_delivery_events_for_project(
         root,
         42,
         LinkedIssueKind::Issue,
         monitor.pending_launch_delivery_id(42),
-        gwt::IssueMonitorLaunchSessionStrategy::ResumeIfSafe,
+        gwt::SchedulerLaunchSessionStrategy::ResumeIfSafe,
     );
-    assert_eq!(runtime.issue_monitor_launch_preparations.len(), 1);
+    assert_eq!(runtime.scheduler_launch_preparations.len(), 1);
     assert!(runtime
         .project_execution_admission(&context, &["issue:42".into()])
         .is_err());
@@ -3614,15 +3614,15 @@ fn issue7665_monitor_launch_withheld_without_a_view_resumes_when_the_view_regist
     ));
     let (spawner, _queued) = BlockingTaskSpawner::queued();
     runtime.blocking_tasks = spawner;
-    let withheld = runtime.auto_launch_issue_monitor_delivery_events_for_project(
+    let withheld = runtime.auto_launch_scheduler_delivery_events_for_project(
         &context.project_root,
         7303,
         LinkedIssueKind::Issue,
         Some("delivery-7303".into()),
-        gwt::IssueMonitorLaunchSessionStrategy::ResumeIfSafe,
+        gwt::SchedulerLaunchSessionStrategy::ResumeIfSafe,
     );
     assert!(withheld.is_empty());
-    assert!(runtime.issue_monitor_launch_preparations.is_empty());
+    assert!(runtime.scheduler_launch_preparations.is_empty());
 
     let scope = ClientScope::Project(context.project_key.clone());
     let hydrated =
@@ -3641,7 +3641,7 @@ fn issue7665_monitor_launch_withheld_without_a_view_resumes_when_the_view_regist
     );
     assert!(gwt::project_execution_policy::actual_open(&context.project_root).unwrap());
     assert_eq!(
-        runtime.issue_monitor_launch_preparations.len(),
+        runtime.scheduler_launch_preparations.len(),
         1,
         "the withheld delivery starts once the view admits it"
     );

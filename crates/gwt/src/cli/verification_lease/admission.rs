@@ -1159,7 +1159,7 @@ mod tests {
     /// attempt while doing exactly what it was told to.
     #[test]
     fn wait_budget_defaults_and_hard_cap_stay_below_stuck_timeout() {
-        let stuck = crate::issue_monitor::AutonomousTuning::default().stuck_timeout_secs;
+        let stuck = crate::scheduler::AutonomousTuning::default().stuck_timeout_secs;
         assert!(
             MAX_WAIT_SECS < stuck,
             "{MAX_WAIT_SECS} must stay below {stuck}"

@@ -11,11 +11,11 @@ use gwt_github::{
     Cache, IssueClient, IssueNumber, IssueSnapshot, IssueState, SpecOpsError,
 };
 
-use crate::issue_monitor_settlement::IssueSettlement;
+use crate::scheduler_settlement::IssueSettlement;
 
 use crate::cli::{
-    CliEnv, CliParseError, CriterionJudgment, IssueCommand, IssueLabelAction,
-    IssueMonitorPriorityPosition, LinkedPrSummary,
+    CliEnv, CliParseError, CriterionJudgment, IssueCommand, IssueLabelAction, LinkedPrSummary,
+    SchedulerPriorityPosition,
 };
 
 fn io_as_api_error(err: io::Error) -> SpecOpsError {
@@ -442,9 +442,9 @@ pub(super) fn run_with_data<E: CliEnv>(
             expected_urgent_queue_token,
             number,
         } => {
-            let root = issue_monitor_project_root(env, project_root.as_deref())?;
-            let (prefs, ()) = crate::try_mutate_issue_monitor_prefs(
-                &crate::issue_monitor_prefs_path_for_repo_path(&root),
+            let root = scheduler_project_root(env, project_root.as_deref())?;
+            let (prefs, ()) = crate::try_mutate_scheduler_prefs(
+                &crate::scheduler_prefs_path_for_repo_path(&root),
                 |prefs| {
                     if expected_urgent_queue_token.as_ref().is_some_and(|expected| {
                         *expected != prefs.urgent_queue.observation_token()
@@ -475,7 +475,7 @@ pub(super) fn run_with_data<E: CliEnv>(
             project_root.as_deref(),
             expected_priority_order.as_deref(),
             expected_queue_order.as_deref(),
-            &crate::issue_monitor::LaunchInstruction {
+            &crate::scheduler::LaunchInstruction {
                 issue_number: number,
                 reservation_id: reservation_id.as_deref(),
                 agent_member_id: agent_member_id.as_deref(),
@@ -496,7 +496,7 @@ pub(super) fn run_with_data<E: CliEnv>(
             None,
             (monitor_stop_actor(), &reason),
             remove_from_queue,
-            crate::IssueMonitorStopTarget {
+            crate::SchedulerStopTarget {
                 issue_number: number,
                 claim_id,
                 delivery_id,
@@ -521,7 +521,7 @@ pub(super) fn run_with_data<E: CliEnv>(
             project_root.as_deref(),
             number,
             &reason,
-            crate::IssueMonitorStopTarget {
+            crate::SchedulerStopTarget {
                 issue_number: number,
                 claim_id,
                 delivery_id,
@@ -638,7 +638,7 @@ pub(super) fn run_with_data<E: CliEnv>(
     Ok(code)
 }
 
-fn issue_monitor_project_root<E: CliEnv>(
+fn scheduler_project_root<E: CliEnv>(
     env: &E,
     project_root: Option<&std::path::Path>,
 ) -> Result<PathBuf, SpecOpsError> {
@@ -685,7 +685,7 @@ fn issue_monitor_project_root<E: CliEnv>(
 /// machine-local ledger every gwt process on this host writes to. Attached at
 /// the surface rather than in the daemon projection so it is current at read
 /// time and answers with or without a live daemon.
-pub(crate) fn attach_github_budget(status: &mut crate::IssueMonitorAgentStatus) {
+pub(crate) fn attach_github_budget(status: &mut crate::SchedulerAgentStatus) {
     let now = gwt_core::timestamp::UtcTimestamp::now();
     let ledger = gwt_core::github_budget::BudgetLedger::global();
     let budget = gwt_core::github_budget::status_by_resource(
@@ -699,7 +699,7 @@ pub(crate) fn attach_github_budget(status: &mut crate::IssueMonitorAgentStatus) 
     status.github_budget = Some(budget);
 }
 
-pub(crate) fn attach_verification_capacity(status: &mut crate::IssueMonitorAgentStatus) {
+pub(crate) fn attach_verification_capacity(status: &mut crate::SchedulerAgentStatus) {
     let capacity = super::verification_lease::capacity_snapshot();
     status.verification_capacity = capacity;
     if let Some(gui_status) = status.gui_status.as_mut() {
@@ -712,7 +712,7 @@ pub(crate) fn attach_verification_capacity(status: &mut crate::IssueMonitorAgent
 /// before `verify.run` fails with `No space left on device`.
 /// Issue #4391 AC-1: judged against the `[build_artifact_gc]` thresholds,
 /// the same probe the automatic reclaim fires on.
-fn attach_disk_space(project_root: &std::path::Path, status: &mut crate::IssueMonitorAgentStatus) {
+fn attach_disk_space(project_root: &std::path::Path, status: &mut crate::SchedulerAgentStatus) {
     status.disk_space = Some(crate::worktree::gc::probe_disk(
         project_root,
         &crate::worktree::gc::current_config(),
@@ -729,7 +729,7 @@ fn attach_disk_space(project_root: &std::path::Path, status: &mut crate::IssueMo
 /// idle host — which is exactly the pair this field exists to separate.
 fn attach_build_artifact_gc(
     project_root: &std::path::Path,
-    status: &mut crate::IssueMonitorAgentStatus,
+    status: &mut crate::SchedulerAgentStatus,
 ) {
     status.build_artifact_gc = last_build_artifact_gc_record(project_root);
     status.worktree_cleanup = crate::worktree::cleanup::recent_entries(project_root);
@@ -737,10 +737,7 @@ fn attach_build_artifact_gc(
 
 /// Issue #7694 AC-4: a live resident PM that no wake has reached for several
 /// loop intervals. Derived on every read, so it needs nothing from the GUI.
-fn attach_pm_wake_stall(
-    project_root: &std::path::Path,
-    status: &mut crate::IssueMonitorAgentStatus,
-) {
+fn attach_pm_wake_stall(project_root: &std::path::Path, status: &mut crate::SchedulerAgentStatus) {
     let sessions_dir = gwt_core::paths::gwt_sessions_dir();
     let pm_alive = crate::pm_registry::load_pm_prefs(
         &crate::pm_registry::pm_prefs_path_for_repo_path(project_root),
@@ -778,7 +775,7 @@ fn last_build_artifact_gc_record(
 /// Issue #4234 AC-5: resident size of every gwt GUI process on the host,
 /// read from the OS so the number is there even when the instance itself
 /// has stopped answering its pane WebSocket.
-fn attach_memory_pressure(status: &mut crate::IssueMonitorAgentStatus) {
+fn attach_memory_pressure(status: &mut crate::SchedulerAgentStatus) {
     status.memory_pressure = crate::memory_pressure::probe().ok();
 }
 
@@ -786,7 +783,7 @@ fn attach_memory_pressure(status: &mut crate::IssueMonitorAgentStatus) {
 /// host. It indexes the `target/` directory of every worktree, so on a host
 /// with hundreds of them it outranks the agents themselves — a cost that
 /// otherwise only reads as "the host is slow".
-fn attach_spotlight(status: &mut crate::IssueMonitorAgentStatus) {
+fn attach_spotlight(status: &mut crate::SchedulerAgentStatus) {
     status.spotlight = Some(crate::spotlight::probe());
 }
 
@@ -795,7 +792,7 @@ fn attach_spotlight(status: &mut crate::IssueMonitorAgentStatus) {
 /// surface because the daemon has no poller, and so the answer is the same
 /// with or without a live one: every provider gets a row, and a row with no
 /// reading says why rather than reporting nothing or zero.
-fn attach_provider_usage(status: &mut crate::IssueMonitorAgentStatus) {
+fn attach_provider_usage(status: &mut crate::SchedulerAgentStatus) {
     status.provider_usage = Some(
         gwt_core::usage::snapshot_store::read_provider_usage_readings(
             &gwt_core::usage::snapshot_store::provider_usage_snapshot_path(),
@@ -809,7 +806,7 @@ fn attach_provider_usage(status: &mut crate::IssueMonitorAgentStatus) {
 /// `scan_stall` in the one snapshot the PM already reads.
 fn attach_issue_cache_status(
     project_root: &std::path::Path,
-    status: &mut crate::IssueMonitorAgentStatus,
+    status: &mut crate::SchedulerAgentStatus,
 ) {
     let cache_root = crate::issue_cache::issue_cache_root_for_repo_path_or_detached(project_root);
     status.issue_cache = Some(crate::issue_cache::issue_cache_refresh_status(
@@ -821,7 +818,7 @@ fn attach_issue_cache_status(
 
 pub(crate) fn merge_board_escalations_into_needs_human(
     project_root: &std::path::Path,
-    status: &mut crate::IssueMonitorAgentStatus,
+    status: &mut crate::SchedulerAgentStatus,
 ) -> serde_json::Value {
     let (escalation_store, board_available) =
         match gwt_core::coordination::load_escalation_store(project_root) {
@@ -861,7 +858,7 @@ pub(crate) fn merge_board_escalations_into_needs_human(
                 gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339(&meta.updated_at).ok();
             let newer_live_open = status.inbox.iter().any(|item| {
                 if item.issue_number != *issue_number
-                    || item.github_state != crate::IssueMonitorIssueState::Open
+                    || item.github_state != crate::SchedulerIssueState::Open
                 {
                     return false;
                 }
@@ -1021,7 +1018,7 @@ fn run_monitor_status<E: CliEnv>(
     project_root: Option<&std::path::Path>,
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
-    let project_root = issue_monitor_project_root(env, project_root)?;
+    let project_root = scheduler_project_root(env, project_root)?;
     // Physical observations are separate from Monitor admission reservations.
     let inventory = crate::session_inventory::observe_sessions(
         &project_root,
@@ -1049,10 +1046,9 @@ fn run_monitor_status<E: CliEnv>(
     output["caller_host_identity"] = serde_json::json!(crate::process::current_host_identity());
     output["reliability"] =
         super::reliability::load_report(&project_root, gwt_core::timestamp::UtcTimestamp::now());
-    let prefs = crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(
-        &project_root,
-    ))
-    .map_err(io_as_api_error)?;
+    let prefs =
+        crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(&project_root))
+            .map_err(io_as_api_error)?;
     output["priority_order"] = serde_json::json!(prefs.priority_order);
     attach_priority_reason_note(&mut output, &prefs);
     output["monitor_runtime_stop_requests"] =
@@ -1064,7 +1060,7 @@ fn run_monitor_status<E: CliEnv>(
         Ok(Some(hold)) => {
             if prefs.enabled {
                 output["stall_reason"] =
-                    serde_json::json!(crate::IssueMonitorStallReason::UpdateDrain);
+                    serde_json::json!(crate::SchedulerStallReason::UpdateDrain);
                 for (index, row) in status.inbox.iter().enumerate() {
                     if row.state == crate::MonitorInboxState::Queued {
                         let prior = output["inbox"][index]["exclusion_reason"]
@@ -1149,7 +1145,7 @@ fn run_monitor_status<E: CliEnv>(
         let waiting_for = crate::update_drain::drain_waiting_for(
             &drain.blocking,
             wait.as_ref().map(|wait| wait.reason.as_str()),
-            drain.reason == crate::IssueMonitorUpdateDrainReason::Manual,
+            drain.reason == crate::SchedulerUpdateDrainReason::Manual,
         );
         output["update_drain_evaluation"] = serde_json::json!({
             "waiting_for": waiting_for,
@@ -1159,7 +1155,7 @@ fn run_monitor_status<E: CliEnv>(
             "waiting_window_count": drain.blocking.iter().filter(|blocker| matches!(
                 blocker, crate::update_drain::UpdateBlocker::ActivePane { .. }
             )).count(),
-            "release": if drain.reason == crate::IssueMonitorUpdateDrainReason::Auto {
+            "release": if drain.reason == crate::SchedulerUpdateDrainReason::Auto {
                 format!("release.update.defer {}", serde_json::json!({"version": drain.version}))
             } else { crate::UPDATE_DRAIN_RELEASE_OPERATION.to_string() },
         });
@@ -1214,7 +1210,7 @@ fn run_monitor_status<E: CliEnv>(
 /// and put a live-session disagreement on the affected inbox row.
 fn attach_monitor_accounting_diagnostics(
     output: &mut serde_json::Value,
-    inbox: &[crate::issue_monitor::IssueMonitorInboxSummary],
+    inbox: &[crate::scheduler::SchedulerInboxSummary],
     sessions: &[crate::session_inventory::SessionObservation],
 ) {
     output["slot_accounting_authority"] = serde_json::json!({
@@ -1252,7 +1248,7 @@ fn attach_monitor_accounting_diagnostics(
 /// Issue #4248 AC-5: show saturation and its inputs without changing admission
 /// or mistaking physical process observations for the monitor's reservations.
 fn launch_capacity(
-    status: &crate::IssueMonitorAgentStatus,
+    status: &crate::SchedulerAgentStatus,
     active_session_count: usize,
     configured_max_active: usize,
 ) -> Option<serde_json::Value> {
@@ -1294,10 +1290,10 @@ fn launch_capacity(
 /// `working_without_active_row` hides progress and invites a duplicate launch;
 /// `active_row_without_session` holds a slot for a window that is gone.
 fn session_row_mismatch(
-    inbox: &[crate::issue_monitor::IssueMonitorInboxSummary],
+    inbox: &[crate::scheduler::SchedulerInboxSummary],
     sessions: &[crate::session_inventory::SessionObservation],
 ) -> serde_json::Value {
-    use crate::issue_monitor::MonitorInboxState;
+    use crate::scheduler::MonitorInboxState;
     let live: std::collections::BTreeSet<u64> = sessions
         .iter()
         .filter_map(|session| session.issue_number)
@@ -1359,8 +1355,8 @@ fn session_row_mismatch(
 pub(crate) fn load_monitor_agent_status(
     project_root: &std::path::Path,
     active_session_count: usize,
-) -> Result<(crate::IssueMonitorAgentStatus, Option<serde_json::Value>), SpecOpsError> {
-    let published = crate::daemon_publisher::read_issue_monitor_status(project_root)
+) -> Result<(crate::SchedulerAgentStatus, Option<serde_json::Value>), SpecOpsError> {
+    let published = crate::daemon_publisher::read_scheduler_status(project_root)
         .map_err(|error| io_as_api_error(io::Error::other(error.to_string())))?;
     monitor_agent_status_from_published(project_root, active_session_count, published)
 }
@@ -1371,16 +1367,16 @@ pub(crate) fn monitor_agent_status_from_published(
     project_root: &std::path::Path,
     active_session_count: usize,
     published: Option<serde_json::Value>,
-) -> Result<(crate::IssueMonitorAgentStatus, Option<serde_json::Value>), SpecOpsError> {
+) -> Result<(crate::SchedulerAgentStatus, Option<serde_json::Value>), SpecOpsError> {
     let published = published
-        .map(serde_json::from_value::<crate::IssueMonitorAgentStatus>)
+        .map(serde_json::from_value::<crate::SchedulerAgentStatus>)
         .transpose()
         .map_err(|error| io_as_api_error(io::Error::other(error)))?;
-    let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(project_root);
-    let prefs = crate::load_issue_monitor_prefs(&prefs_path).map_err(io_as_api_error)?;
+    let prefs_path = crate::scheduler_prefs_path_for_repo_path(project_root);
+    let prefs = crate::load_scheduler_prefs(&prefs_path).map_err(io_as_api_error)?;
     let mut authority =
-        crate::IssueMonitorState::with_prefs(crate::IssueMonitorConfig::default(), prefs.clone());
-    crate::issue_monitor_worker::bind_issue_monitor_source_repository(&mut authority, project_root);
+        crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
+    crate::scheduler_worker::bind_scheduler_source_repository(&mut authority, project_root);
     refresh_monitor_capacity(
         &mut authority,
         project_root,
@@ -1391,7 +1387,7 @@ pub(crate) fn monitor_agent_status_from_published(
         // Issue #4413 AC-1: a live monitor answered. Stamped here rather than
         // trusted from the payload so a pre-#4413 publication — which only a
         // live monitor could have produced — is labelled the same way.
-        status.source = crate::IssueMonitorStatusSource::Daemon;
+        status.source = crate::SchedulerStatusSource::Daemon;
         // Preserve legacy publisher reservations before control reconciliation
         // replaces active_launches with durable, actionable identities.
         if status.occupied_slot_count.is_none() {
@@ -1419,10 +1415,10 @@ pub(crate) fn monitor_agent_status_from_published(
     // Reaching this branch at all means no live daemon holds the projection.
     let mut monitor = authority.clone();
     let cache_root = crate::issue_cache::issue_cache_root_for_repo_path_or_detached(project_root);
-    let candidates = crate::issue_monitor_worker::load_cached_issue_monitor_candidates(&cache_root)
+    let candidates = crate::scheduler_worker::load_cached_scheduler_candidates(&cache_root)
         .map_err(|error| io_as_api_error(io::Error::other(error)))?;
     let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
-    crate::scan_issue_monitor_candidates(&mut monitor, &candidates, &now);
+    crate::scan_scheduler_candidates(&mut monitor, &candidates, &now);
     // Rebuilding the queue from the local Issue cache is a projection, not a
     // scan: nothing was fetched and nothing was claimed. Stamping it as a scan
     // (this used to report the literal string `gwtd-status`) told every reader
@@ -1435,7 +1431,7 @@ pub(crate) fn monitor_agent_status_from_published(
     // field added to the snapshot had to be added twice or the two branches
     // would silently disagree about what a caller can rely on.
     let mut status = monitor.agent_status_at(&now);
-    status.source = crate::IssueMonitorStatusSource::DegradedCache;
+    status.source = crate::SchedulerStatusSource::DegradedCache;
     let capacity = launch_capacity(&status, active_session_count, configured_max_active);
     attach_monitor_control_identity(&authority, &mut status);
     mark_degraded_cache_projection(&mut status);
@@ -1443,7 +1439,7 @@ pub(crate) fn monitor_agent_status_from_published(
 }
 
 fn refresh_monitor_capacity(
-    authority: &mut crate::IssueMonitorState,
+    authority: &mut crate::SchedulerState,
     project_root: &std::path::Path,
     published_limit: Option<usize>,
 ) {
@@ -1463,20 +1459,20 @@ fn refresh_monitor_capacity(
 /// distinguishable from the same field under a live monitor. Left unlabelled,
 /// the two are one response: on 2026-09-15 this shape was reported as a total
 /// fleet outage while thirteen agent windows were committing and a PR landed.
-fn mark_degraded_cache_projection(status: &mut crate::IssueMonitorAgentStatus) {
-    status.source = crate::IssueMonitorStatusSource::DegradedCache;
+fn mark_degraded_cache_projection(status: &mut crate::SchedulerAgentStatus) {
+    status.source = crate::SchedulerStatusSource::DegradedCache;
     status.refresh_needs_human_count(false);
     // AC-3: preferences are what a stopped monitor stops maintaining, so an
     // empty list here is "no launch recorded", not "no launch running".
     status.active_launches_incomplete = true;
     // Issue #4249: only prefs are read here, so `disabled` is known but
     // whether a GUI is attached — and every gate after it — is not.
-    if status.stall_reason != Some(crate::IssueMonitorStallReason::Disabled) {
-        status.stall_reason = Some(crate::IssueMonitorStallReason::Unknown);
+    if status.stall_reason != Some(crate::SchedulerStallReason::Disabled) {
+        status.stall_reason = Some(crate::SchedulerStallReason::Unknown);
         // No live monitor answered, so whether a window is open is not known.
         for row in &mut status.inbox {
             row.start_waits
-                .retain(|wait| wait.code != crate::issue_monitor::IssueStartWaitCode::WindowClosed);
+                .retain(|wait| wait.code != crate::scheduler::IssueStartWaitCode::WindowClosed);
         }
         status.gui_action = None;
     }
@@ -1494,8 +1490,8 @@ fn mark_degraded_cache_projection(status: &mut crate::IssueMonitorAgentStatus) {
 /// Issue #3732: stop/failover load this durable state without scanning. Neither
 /// an older daemon publication nor a cache-only scan may supply their identity.
 fn attach_monitor_control_identity(
-    authority: &crate::IssueMonitorState,
-    status: &mut crate::IssueMonitorAgentStatus,
+    authority: &crate::SchedulerState,
+    status: &mut crate::SchedulerAgentStatus,
 ) {
     let published_active = std::mem::take(&mut status.active_launches);
     status.active_launches = authority.active_issue_numbers();
@@ -1521,7 +1517,7 @@ fn attach_monitor_control_identity(
             || prefs
                 .queued_launch_session_strategies
                 .get(&row.issue_number)
-                == Some(&crate::IssueMonitorLaunchSessionStrategy::FreshRequired)
+                == Some(&crate::SchedulerLaunchSessionStrategy::FreshRequired)
             || prefs.merged_issues.contains(&row.issue_number)
             || prefs
                 .failed_issues
@@ -1544,7 +1540,7 @@ fn attach_monitor_control_identity(
                 || row.delivery_id != delivery_id
                 || row.launched_window_id != window_id)
         {
-            lifecycle.record_candidate(crate::IssueMonitorIssue {
+            lifecycle.record_candidate(crate::SchedulerIssue {
                 author_login: None,
                 number: row.issue_number,
                 title: String::new(),
@@ -1563,15 +1559,15 @@ fn attach_monitor_control_identity(
     }
     for number in &status.active_launches {
         if !status.inbox.iter().any(|row| row.issue_number == *number) {
-            lifecycle.record_candidate(crate::IssueMonitorIssue {
+            lifecycle.record_candidate(crate::SchedulerIssue {
                 author_login: None,
                 number: *number,
                 title: String::new(),
                 labels: Vec::new(),
-                state: crate::IssueMonitorIssueState::Open,
+                state: crate::SchedulerIssueState::Open,
                 body: None,
                 url: None,
-                readiness: crate::IssueMonitorReadiness::default(),
+                readiness: crate::SchedulerReadiness::default(),
                 updated_at: None,
             });
             changed.push(*number);
@@ -1617,9 +1613,9 @@ fn run_monitor_questions<E: CliEnv>(
     project_root: Option<&std::path::Path>,
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
-    let project_root = issue_monitor_project_root(env, project_root)?;
-    let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&project_root);
-    let prefs = crate::load_issue_monitor_prefs(&prefs_path).map_err(io_as_api_error)?;
+    let project_root = scheduler_project_root(env, project_root)?;
+    let prefs_path = crate::scheduler_prefs_path_for_repo_path(&project_root);
+    let prefs = crate::load_scheduler_prefs(&prefs_path).map_err(io_as_api_error)?;
     let questions = prefs
         .autonomous_handoffs
         .iter()
@@ -1651,7 +1647,7 @@ fn run_monitor_question_answer<E: CliEnv>(
             "answer must not be empty",
         )));
     }
-    let project_root = issue_monitor_project_root(env, project_root)?;
+    let project_root = scheduler_project_root(env, project_root)?;
     // The answer is a person's. An agent that parked the question must not be
     // the one that settles it.
     if super::pm::ambient_session_id().is_some()
@@ -1661,13 +1657,11 @@ fn run_monitor_question_answer<E: CliEnv>(
             "Questions are answered by the user or the registered project PM. Wait for the answer, or post what you found to the Board.".into(),
         ));
     }
-    let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&project_root);
+    let prefs_path = crate::scheduler_prefs_path_for_repo_path(&project_root);
     let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
-    let (_, issue_number) = crate::try_mutate_issue_monitor_prefs(&prefs_path, |prefs| {
-        let mut candidate = crate::IssueMonitorState::with_prefs(
-            crate::IssueMonitorConfig::default(),
-            prefs.clone(),
-        );
+    let (_, issue_number) = crate::try_mutate_scheduler_prefs(&prefs_path, |prefs| {
+        let mut candidate =
+            crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
         if !candidate.answer_autonomous_handoff(handoff_id, answer, &now) {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
@@ -1710,7 +1704,7 @@ fn check_expected_priority_order(current: &[u64], expected: Option<&[u64]>) -> i
 }
 
 fn record_priority_reason(
-    prefs: &mut crate::IssueMonitorPrefs,
+    prefs: &mut crate::SchedulerPrefs,
     reason: Option<&str>,
 ) -> io::Result<()> {
     if let Some(reason) = reason {
@@ -1720,7 +1714,7 @@ fn record_priority_reason(
                 "reason must not be empty",
             ));
         }
-        prefs.priority_reason_note = Some(crate::issue_monitor::IssueMonitorPriorityReasonNote {
+        prefs.priority_reason_note = Some(crate::scheduler::SchedulerPriorityReasonNote {
             reason: reason.to_string(),
             priority_order: prefs.priority_order.clone(),
             recorded_at: gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds(),
@@ -1729,7 +1723,7 @@ fn record_priority_reason(
     Ok(())
 }
 
-fn attach_priority_reason_note(output: &mut serde_json::Value, prefs: &crate::IssueMonitorPrefs) {
+fn attach_priority_reason_note(output: &mut serde_json::Value, prefs: &crate::SchedulerPrefs) {
     output["priority_reason_note"] = serde_json::json!(prefs.priority_reason_note);
     output["priority_reason_matches_order"] = serde_json::json!(prefs
         .priority_reason_note
@@ -1743,17 +1737,17 @@ fn run_monitor_priority_move<E: CliEnv>(
     expected_priority_order: Option<&[u64]>,
     reason: Option<&str>,
     number: u64,
-    position: IssueMonitorPriorityPosition,
+    position: SchedulerPriorityPosition,
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
-    let project_root = issue_monitor_project_root(env, project_root)?;
-    let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&project_root);
-    let (prefs, ()) = crate::try_mutate_issue_monitor_prefs(&prefs_path, |prefs| {
+    let project_root = scheduler_project_root(env, project_root)?;
+    let prefs_path = crate::scheduler_prefs_path_for_repo_path(&project_root);
+    let (prefs, ()) = crate::try_mutate_scheduler_prefs(&prefs_path, |prefs| {
         check_expected_priority_order(&prefs.priority_order, expected_priority_order)?;
         prefs.priority_order.retain(|existing| *existing != number);
         let index = match position {
-            IssueMonitorPriorityPosition::Head => 0,
-            IssueMonitorPriorityPosition::Index(index) => index,
+            SchedulerPriorityPosition::Head => 0,
+            SchedulerPriorityPosition::Index(index) => index,
         };
         if index > prefs.priority_order.len() {
             return Err(io::Error::new(
@@ -1781,7 +1775,7 @@ fn run_monitor_priority_move<E: CliEnv>(
 /// order. Sorting the stored entries here makes the written order the launch
 /// order: listed Issues first in `priority_order`, the rest in their existing
 /// (queued) order. The sort is stable, so unlisted entries keep their place.
-fn reorder_local_terminal_queue_by_priority(prefs: &mut crate::IssueMonitorPrefs) {
+fn reorder_local_terminal_queue_by_priority(prefs: &mut crate::SchedulerPrefs) {
     prefs.priority_launch_now = None;
     let Some(queue) = prefs
         .terminal_queues
@@ -1806,7 +1800,7 @@ fn reorder_local_terminal_queue_by_priority(prefs: &mut crate::IssueMonitorPrefs
 /// call now would report a write that happened as one that did not.
 fn monitor_priority_reply(
     project_root: &std::path::Path,
-    prefs: &crate::IssueMonitorPrefs,
+    prefs: &crate::SchedulerPrefs,
     placed: &[u64],
 ) -> serde_json::Value {
     let mut reply = serde_json::json!({
@@ -1840,9 +1834,9 @@ fn run_monitor_priority_set<E: CliEnv>(
     issue_numbers: &[u64],
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
-    let project_root = issue_monitor_project_root(env, project_root)?;
-    let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&project_root);
-    let (prefs, ()) = crate::try_mutate_issue_monitor_prefs(&prefs_path, |prefs| {
+    let project_root = scheduler_project_root(env, project_root)?;
+    let prefs_path = crate::scheduler_prefs_path_for_repo_path(&project_root);
+    let (prefs, ()) = crate::try_mutate_scheduler_prefs(&prefs_path, |prefs| {
         check_expected_priority_order(&prefs.priority_order, expected_priority_order)?;
         prefs.priority_order = issue_numbers.to_vec();
         reorder_local_terminal_queue_by_priority(prefs);
@@ -1858,11 +1852,11 @@ fn run_monitor_priority_set<E: CliEnv>(
 fn run_monitor_schedule<E: CliEnv>(
     env: &E,
     project_root: Option<&std::path::Path>,
-    action: crate::issue_monitor::AgentScheduleAction,
+    action: crate::scheduler::AgentScheduleAction,
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
-    let root = issue_monitor_project_root(env, project_root)?;
-    let schedule = crate::issue_monitor::mutate_project_agent_schedule(
+    let root = scheduler_project_root(env, project_root)?;
+    let schedule = crate::scheduler::mutate_project_agent_schedule(
         &root,
         &gwt_core::paths::gwt_sessions_dir(),
         action,
@@ -1885,19 +1879,19 @@ fn run_monitor_start_gate<E: CliEnv>(
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
     use super::StartGateAction;
-    let root = issue_monitor_project_root(env, project_root)?;
+    let root = scheduler_project_root(env, project_root)?;
     let reply = match action {
-        StartGateAction::Read => serde_json::to_value(
-            crate::issue_monitor::read_start_gate(&root).map_err(io_as_api_error)?,
-        ),
+        StartGateAction::Read => {
+            serde_json::to_value(crate::scheduler::read_start_gate(&root).map_err(io_as_api_error)?)
+        }
         StartGateAction::ProposeFirstOrder { order } => serde_json::to_value(
-            crate::issue_monitor::propose_first_order(&root, &order).map_err(io_as_api_error)?,
+            crate::scheduler::propose_first_order(&root, &order).map_err(io_as_api_error)?,
         ),
         StartGateAction::AskAboutOutsideIssue {
             issue_number,
             summary,
         } => serde_json::to_value(
-            crate::issue_monitor::ask_about_outside_issue(&root, issue_number, &summary)
+            crate::scheduler::ask_about_outside_issue(&root, issue_number, &summary)
                 .map_err(io_as_api_error)?,
         ),
     }
@@ -1913,7 +1907,7 @@ fn run_monitor_assignment<E: CliEnv>(
     action: crate::assignment_scope::AssignmentScopeAction,
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
-    let root = issue_monitor_project_root(env, project_root)?;
+    let root = scheduler_project_root(env, project_root)?;
     if action != crate::assignment_scope::AssignmentScopeAction::Read
         && !super::pm::caller_is_registered_pm(&root)
     {
@@ -1935,20 +1929,18 @@ fn run_monitor_assignment<E: CliEnv>(
 fn run_monitor_switch<E: CliEnv>(
     env: &E,
     project_root: Option<&Path>,
-    action: crate::issue_monitor::AgentSwitchAction,
+    action: crate::scheduler::AgentSwitchAction,
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
-    let root = issue_monitor_project_root(env, project_root)?;
-    if !matches!(
-        &action,
-        crate::issue_monitor::AgentSwitchAction::Read { .. }
-    ) && !super::pm::caller_is_registered_pm(&root)
+    let root = scheduler_project_root(env, project_root)?;
+    if !matches!(&action, crate::scheduler::AgentSwitchAction::Read { .. })
+        && !super::pm::caller_is_registered_pm(&root)
     {
         return Err(SpecOpsError::Validation(
             "Switch requests and cancellations require the registered project PM".into(),
         ));
     }
-    let snapshot = crate::issue_monitor::mutate_project_agent_switch_as_pm(
+    let snapshot = crate::scheduler::mutate_project_agent_switch_as_pm(
         &root,
         &gwt_core::paths::gwt_sessions_dir(),
         action,
@@ -1960,10 +1952,10 @@ fn run_monitor_switch<E: CliEnv>(
 }
 
 fn switch_ack_runtime_for_caller(
-    prefs: &crate::IssueMonitorPrefs,
+    prefs: &crate::SchedulerPrefs,
     operation_id: &str,
     caller: &gwt_agent::SessionExecutionIdentity,
-) -> io::Result<crate::issue_monitor::IssueMonitorRuntimeStopRequest> {
+) -> io::Result<crate::scheduler::SchedulerRuntimeStopRequest> {
     let intent = prefs
         .agent_switch_intents
         .get(operation_id)
@@ -1984,8 +1976,8 @@ fn switch_ack_runtime_for_caller(
 }
 
 fn verify_switch_ack_runtime(
-    saved: &crate::issue_monitor::IssueMonitorRuntimeStopRequest,
-    observed: Option<&crate::issue_monitor::IssueMonitorRuntimeStopRequest>,
+    saved: &crate::scheduler::SchedulerRuntimeStopRequest,
+    observed: Option<&crate::scheduler::SchedulerRuntimeStopRequest>,
 ) -> io::Result<()> {
     if observed != Some(saved) {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, "The captured source runtime is no longer exactly observable; checkpoint acknowledgement was refused"));
@@ -2025,11 +2017,11 @@ fn verify_switch_ack_host_proof(
 
 /// Only a person or this project's registered PM reaches a stop
 /// ([`guard_scheduling_authority`]); the PM runs inside a Session.
-fn monitor_stop_actor() -> crate::issue_monitor::TaskStopActor {
+fn monitor_stop_actor() -> crate::scheduler::TaskStopActor {
     if super::pm::ambient_session_id().is_some() {
-        crate::issue_monitor::TaskStopActor::ProjectManager
+        crate::scheduler::TaskStopActor::ProjectManager
     } else {
-        crate::issue_monitor::TaskStopActor::Person
+        crate::scheduler::TaskStopActor::Person
     }
 }
 
@@ -2043,16 +2035,16 @@ fn run_monitor_stop_after_save<E: CliEnv>(
     reason: String,
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
-    let root = issue_monitor_project_root(env, project_root)?;
-    let operation_id = crate::issue_monitor::request_save_before_stop(
+    let root = scheduler_project_root(env, project_root)?;
+    let operation_id = crate::scheduler::request_save_before_stop(
         &root,
         &gwt_core::paths::gwt_sessions_dir(),
         number,
-        crate::issue_monitor::AgentSwitchStop {
+        crate::scheduler::AgentSwitchStop {
             reason,
             project_deadline_ms: None,
             by: Some(monitor_stop_actor()),
-            next: crate::issue_monitor::TaskStopNext::Hold,
+            next: crate::scheduler::TaskStopNext::Hold,
         },
     )
     .map_err(|error| io_as_api_error(io::Error::other(error)))?;
@@ -2075,7 +2067,7 @@ fn run_monitor_switch_ack<E: CliEnv>(
     head: &str,
     work_id: &str,
     board_entry_id: &str,
-    resume_condition: Option<crate::issue_monitor::AgentSwitchResumeCondition>,
+    resume_condition: Option<crate::scheduler::AgentSwitchResumeCondition>,
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
     let session_id = gwt_core::env::var(gwt_agent::GWT_SESSION_ID_ENV)
@@ -2105,17 +2097,16 @@ fn run_monitor_switch_ack<E: CliEnv>(
     let request = super::host_contract::request_for("issue.monitor.switch.ack");
     let probe = crate::daemon_runtime::fetch_host_contract_via_agent_bridge(&target, &request);
     verify_switch_ack_host_proof(probe, &request, &identity).map_err(io_as_api_error)?;
-    let path = crate::issue_monitor_prefs_path_for_repo_path(context.project_state_root());
-    let initial = crate::load_issue_monitor_prefs(&path).map_err(io_as_api_error)?;
+    let path = crate::scheduler_prefs_path_for_repo_path(context.project_state_root());
+    let initial = crate::load_scheduler_prefs(&path).map_err(io_as_api_error)?;
     let stop = switch_ack_runtime_for_caller(&initial, operation_id, &identity)
         .map_err(io_as_api_error)?;
     let intent = &initial.agent_switch_intents[operation_id];
-    let resume_observations = if intent.stage
-        == crate::issue_monitor::AgentSwitchStage::Checkpointing
-        && intent.request.disposition == crate::issue_monitor::AgentSwitchDisposition::SaveAndReturn
+    let resume_observations = if intent.stage == crate::scheduler::AgentSwitchStage::Checkpointing
+        && intent.request.disposition == crate::scheduler::AgentSwitchDisposition::SaveAndReturn
         && intent.stop.is_none()
     {
-        crate::issue_monitor::refresh_agent_switch_return_dependencies(
+        crate::scheduler::refresh_agent_switch_return_dependencies(
             context.project_state_root(),
             &intent.source,
         )
@@ -2123,7 +2114,7 @@ fn run_monitor_switch_ack<E: CliEnv>(
     } else {
         Default::default()
     };
-    let checkpoint = crate::issue_monitor::AgentSwitchCheckpoint {
+    let checkpoint = crate::scheduler::AgentSwitchCheckpoint {
         verified_head: head.into(),
         work_id: work_id.into(),
         board_entry_id: board_entry_id.into(),
@@ -2136,12 +2127,12 @@ fn run_monitor_switch_ack<E: CliEnv>(
         )
     });
     let snapshot = super::execution_state::with_current_active_session_execution_identity_lease(
-        &gwt_core::paths::gwt_sessions_dir(), &identity, || -> io::Result<crate::issue_monitor::AgentSwitchSnapshot> {
-            crate::issue_monitor::verify_switch_git_checkpoint(context.worktree(), head)?;
-            crate::issue_monitor::verify_switch_continuation(context.worktree(), &session_id, operation_id, work_id, board_entry_id)?;
+        &gwt_core::paths::gwt_sessions_dir(), &identity, || -> io::Result<crate::scheduler::AgentSwitchSnapshot> {
+            crate::scheduler::verify_switch_git_checkpoint(context.worktree(), head)?;
+            crate::scheduler::verify_switch_continuation(context.worktree(), &session_id, operation_id, work_id, board_entry_id)?;
             let observed = crate::monitor_duplicate_runtime::capture_stop_request(context.project_state_root(), stop.issue_number, &stop.window_id, Some(&session_id), &stop.requested_at)?;
             verify_switch_ack_runtime(&stop, observed.as_ref())?;
-            let (saved, _) = crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
+            let (saved, _) = crate::try_mutate_scheduler_prefs(&path, |prefs| {
                 if switch_ack_runtime_for_caller(prefs, operation_id, &identity)? != stop {
                     return Err(io::Error::other("Switch runtime identity changed before checkpoint acknowledgement"));
                 }
@@ -2164,19 +2155,15 @@ fn run_monitor_queue_list<E: CliEnv>(
     terminal: Option<&str>,
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
-    let root = issue_monitor_project_root(env, project_root)?;
-    let prefs =
-        crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(&root))
-            .map_err(io_as_api_error)?;
+    let root = scheduler_project_root(env, project_root)?;
+    let prefs = crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(&root))
+        .map_err(io_as_api_error)?;
     out.push_str(&monitor_queue_reply(&prefs, terminal).to_string());
     out.push('\n');
     Ok(0)
 }
 
-fn monitor_queue_reply(
-    prefs: &crate::IssueMonitorPrefs,
-    terminal: Option<&str>,
-) -> serde_json::Value {
+fn monitor_queue_reply(prefs: &crate::SchedulerPrefs, terminal: Option<&str>) -> serde_json::Value {
     let key = terminal
         .unwrap_or(&crate::process::current_hostname())
         .to_string();
@@ -2209,7 +2196,7 @@ fn guard_autonomous_pm_queue_membership(
         return Ok(());
     };
     if super::pm::caller_is_registered_pm(root)
-        && crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(root))
+        && crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(root))
             .map_err(io_as_api_error)?
             .autonomous_mode
     {
@@ -2228,7 +2215,7 @@ fn guard_autonomous_pm_queue_membership(
 /// covers callers other than the PM (scheduler FR-068).
 fn scheduling_operation(cmd: &IssueCommand) -> Option<(Option<&Path>, &'static str)> {
     use super::StartGateAction;
-    use crate::issue_monitor::AgentScheduleAction;
+    use crate::scheduler::AgentScheduleAction;
     let (project_root, operation) = match cmd {
         IssueCommand::MonitorPriorityMove { project_root, .. } => {
             (project_root, "issue.monitor.priority.move")
@@ -2298,7 +2285,7 @@ fn guard_scheduling_authority<E: CliEnv>(env: &E, cmd: &IssueCommand) -> Result<
     if super::pm::ambient_session_id().is_none() {
         return Ok(());
     }
-    if super::pm::caller_is_registered_pm(&issue_monitor_project_root(env, project_root)?) {
+    if super::pm::caller_is_registered_pm(&scheduler_project_root(env, project_root)?) {
         return Ok(());
     }
     Err(SpecOpsError::Validation(format!(
@@ -2332,17 +2319,17 @@ fn run_monitor_queue_push<E: CliEnv>(
     numbers: &[u64],
     position: Option<usize>,
     force: bool,
-    (agent_member_id, settings): (Option<&str>, crate::issue_monitor::IssueWorkSettingsChange),
+    (agent_member_id, settings): (Option<&str>, crate::scheduler::IssueWorkSettingsChange),
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
-    let root = issue_monitor_project_root(env, project_root)?;
+    let root = scheduler_project_root(env, project_root)?;
     // Refuse before fetching or publishing any advisory GitHub claim.
     guard_autonomous_pm_queue_membership(
         &root,
         "issue.monitor.queue.push with force:true",
         force.then_some("only a person takes over another owner's claim; push without force"),
     )?;
-    let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
+    let path = crate::scheduler_prefs_path_for_repo_path(&root);
     if !settings.is_empty() {
         // Refuse before any GitHub claim is written for the Issues.
         settings
@@ -2350,9 +2337,9 @@ fn run_monitor_queue_push<E: CliEnv>(
             .map_err(|error| io_as_api_error(io::Error::other(error)))?;
     }
     let decided_by = if super::pm::caller_is_registered_pm(&root) {
-        crate::issue_monitor::AgentAssignmentDecider::Pm
+        crate::scheduler::AgentAssignmentDecider::Pm
     } else {
-        crate::issue_monitor::AgentAssignmentDecider::User
+        crate::scheduler::AgentAssignmentDecider::User
     };
     let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
     let queued_expires_at =
@@ -2362,7 +2349,7 @@ fn run_monitor_queue_push<E: CliEnv>(
     let mut urgent_observations = Vec::new();
     let mut accepted_snapshots = Vec::new();
     let source_repository = monitor_client_source_repository(env, &root);
-    let mut source_monitor = crate::IssueMonitorState::new(crate::IssueMonitorConfig::default());
+    let mut source_monitor = crate::SchedulerState::new(crate::SchedulerConfig::default());
     source_monitor.set_source_repository(
         source_repository
             .as_ref()
@@ -2380,7 +2367,7 @@ fn run_monitor_queue_push<E: CliEnv>(
             None
         };
         if let Some(reason) = snapshot.as_ref().and_then(|snapshot| {
-            crate::issue_monitor::grouping_issue_refusal(
+            crate::scheduler::grouping_issue_refusal(
                 &monitor_issue_from_snapshot(*number, Some(snapshot)),
                 &[],
             )
@@ -2520,11 +2507,9 @@ fn run_monitor_queue_push<E: CliEnv>(
             outcomes.push(QueuePushOutcome::accepted(*number));
         }
     }
-    let (prefs, _) = crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
-        let mut monitor = crate::IssueMonitorState::with_prefs(
-            crate::IssueMonitorConfig::default(),
-            prefs.clone(),
-        );
+    let (prefs, _) = crate::try_mutate_scheduler_prefs(&path, |prefs| {
+        let mut monitor =
+            crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
         monitor.set_source_repository(
             source_repository
                 .as_ref()
@@ -2538,22 +2523,22 @@ fn run_monitor_queue_push<E: CliEnv>(
                 if prefs.autonomous_mode
                     && prefs.failed_issues.iter().any(|failed| {
                         failed.issue_number == snapshot.number.0
-                            && crate::issue_monitor::MonitorFailureKind::classify(&failed.message)
-                                == crate::issue_monitor::MonitorFailureKind::LaunchWindowTimeout
+                            && crate::scheduler::MonitorFailureKind::classify(&failed.message)
+                                == crate::scheduler::MonitorFailureKind::LaunchWindowTimeout
                     })
                 {
-                    monitor.record_candidate(crate::IssueMonitorIssue {
+                    monitor.record_candidate(crate::SchedulerIssue {
                         author_login: snapshot.author_login.clone(),
                         number: snapshot.number.0,
                         title: snapshot.title.clone(),
                         labels: snapshot.labels.clone(),
                         state: match snapshot.state {
-                            IssueState::Open => crate::IssueMonitorIssueState::Open,
-                            IssueState::Closed => crate::IssueMonitorIssueState::Closed,
+                            IssueState::Open => crate::SchedulerIssueState::Open,
+                            IssueState::Closed => crate::SchedulerIssueState::Closed,
                         },
                         body: Some(snapshot.body.clone()),
                         url: None,
-                        readiness: crate::IssueMonitorReadiness::NotApplicable,
+                        readiness: crate::SchedulerReadiness::NotApplicable,
                         updated_at: Some(snapshot.updated_at.0.clone()),
                     });
                 }
@@ -2566,18 +2551,18 @@ fn run_monitor_queue_push<E: CliEnv>(
             );
         }
         for (snapshot, assignment) in &urgent_observations {
-            let observed = crate::IssueMonitorIssue {
+            let observed = crate::SchedulerIssue {
                 author_login: snapshot.author_login.clone(),
                 number: snapshot.number.0,
                 title: snapshot.title.clone(),
                 labels: snapshot.labels.clone(),
                 state: match snapshot.state {
-                    IssueState::Open => crate::IssueMonitorIssueState::Open,
-                    IssueState::Closed => crate::IssueMonitorIssueState::Closed,
+                    IssueState::Open => crate::SchedulerIssueState::Open,
+                    IssueState::Closed => crate::SchedulerIssueState::Closed,
                 },
                 body: None,
                 url: None,
-                readiness: crate::IssueMonitorReadiness::NotApplicable,
+                readiness: crate::SchedulerReadiness::NotApplicable,
                 updated_at: Some(snapshot.updated_at.0.clone()),
             };
             monitor.observe_urgent_issue(&observed, &now);
@@ -2673,7 +2658,7 @@ fn run_monitor_queue_push<E: CliEnv>(
         "refused": refused,
     });
     if agent_member_id.is_some() {
-        payload["member_choice"] = crate::issue_monitor::MEMBER_CHOICE_NOT_USED.into();
+        payload["member_choice"] = crate::scheduler::MEMBER_CHOICE_NOT_USED.into();
     }
     out.push_str(&serde_json::to_string(&payload).expect("queue push result serializes"));
     out.push('\n');
@@ -2714,7 +2699,7 @@ const QUEUE_PUSH_REFUSAL_CLAIMED_BY_OTHER_OWNER: &str = "claimed_by_other_owner"
 const QUEUE_PUSH_REFUSAL_NOT_IN_QUEUE_AFTER_WRITE: &str = "not_in_queue_after_write";
 const QUEUE_PUSH_REFUSAL_UNTRUSTED_SOURCE: &str = "untrusted_issue_source";
 /// Scheduler FR-040: the Issue only groups other Issues.
-const QUEUE_PUSH_REFUSAL_GROUPS_ISSUES: &str = crate::issue_monitor::GROUPS_ISSUES;
+const QUEUE_PUSH_REFUSAL_GROUPS_ISSUES: &str = crate::scheduler::GROUPS_ISSUES;
 
 /// A client fixed to another cwd cannot supply upstream author evidence for
 /// the requested project. Ordinary projects keep their existing local path.
@@ -2722,13 +2707,12 @@ fn monitor_client_source_repository<E: CliEnv>(
     env: &E,
     project_root: &Path,
 ) -> Option<(String, String)> {
-    let target = crate::issue_monitor_worker::github_remote_owner_and_repo(project_root).ok()?;
+    let target = crate::scheduler_worker::github_remote_owner_and_repo(project_root).ok()?;
     if target.0.eq_ignore_ascii_case("akiojin")
         && target.1.eq_ignore_ascii_case("gwt")
         && env.repo_path() != project_root
     {
-        let client =
-            crate::issue_monitor_worker::github_remote_owner_and_repo(env.repo_path()).ok()?;
+        let client = crate::scheduler_worker::github_remote_owner_and_repo(env.repo_path()).ok()?;
         if !target.0.eq_ignore_ascii_case(&client.0) || !target.1.eq_ignore_ascii_case(&client.1) {
             tracing::warn!("Issues target/client repository mismatch; refusing source evidence");
             return None;
@@ -2740,7 +2724,7 @@ fn monitor_client_source_repository<E: CliEnv>(
 /// Use the shared provenance gate before advisory queue writes or priority
 /// changes. Missing evidence still preserves ordinary non-upstream queuing.
 fn monitor_snapshot_source_exclusion(
-    monitor: &crate::IssueMonitorState,
+    monitor: &crate::SchedulerState,
     number: u64,
     snapshot: Option<&IssueSnapshot>,
 ) -> Option<String> {
@@ -2752,18 +2736,18 @@ fn monitor_snapshot_source_exclusion(
 fn monitor_issue_from_snapshot(
     number: u64,
     snapshot: Option<&IssueSnapshot>,
-) -> crate::IssueMonitorIssue {
-    crate::IssueMonitorIssue {
+) -> crate::SchedulerIssue {
+    crate::SchedulerIssue {
         number,
         author_login: snapshot.and_then(|snapshot| snapshot.author_login.clone()),
         title: String::new(),
         labels: snapshot
             .map(|snapshot| snapshot.labels.clone())
             .unwrap_or_default(),
-        state: crate::IssueMonitorIssueState::Open,
+        state: crate::SchedulerIssueState::Open,
         body: snapshot.map(|snapshot| snapshot.body.clone()),
         url: None,
-        readiness: crate::IssueMonitorReadiness::NotApplicable,
+        readiness: crate::SchedulerReadiness::NotApplicable,
         updated_at: None,
     }
 }
@@ -2795,7 +2779,7 @@ fn queue_claim_lease_expired(expires_at: &str, now: &str) -> bool {
 
 /// Compare the saved queue, before reconciliation or any mutation, under the prefs lock.
 fn check_expected_queue_order(
-    prefs: &crate::IssueMonitorPrefs,
+    prefs: &crate::SchedulerPrefs,
     expected: Option<&[u64]>,
 ) -> io::Result<()> {
     if let Some(expected) = expected {
@@ -2826,14 +2810,12 @@ fn run_monitor_queue_adopt<E: CliEnv>(
     terminal: &str,
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
-    let root = issue_monitor_project_root(env, project_root)?;
-    let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
+    let root = scheduler_project_root(env, project_root)?;
+    let path = crate::scheduler_prefs_path_for_repo_path(&root);
     let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
-    let (prefs, adopted) = crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
-        let mut monitor = crate::IssueMonitorState::with_prefs(
-            crate::IssueMonitorConfig::default(),
-            prefs.clone(),
-        );
+    let (prefs, adopted) = crate::try_mutate_scheduler_prefs(&path, |prefs| {
+        let mut monitor =
+            crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
         let adopted = monitor.adopt_terminal_queue(terminal, &now);
         *prefs = monitor.prefs();
         Ok(adopted)
@@ -2858,7 +2840,7 @@ fn run_monitor_queue_remove<E: CliEnv>(
     all_terminals: bool,
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
-    let root = issue_monitor_project_root(env, project_root)?;
+    let root = scheduler_project_root(env, project_root)?;
     guard_autonomous_pm_queue_membership(
         &root,
         "issue.monitor.queue.remove",
@@ -2870,14 +2852,12 @@ fn run_monitor_queue_remove<E: CliEnv>(
             None
         },
     )?;
-    let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
+    let path = crate::scheduler_prefs_path_for_repo_path(&root);
     let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
-    let (prefs, _) = crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
+    let (prefs, _) = crate::try_mutate_scheduler_prefs(&path, |prefs| {
         check_expected_queue_order(prefs, expected_queue_order)?;
-        let mut monitor = crate::IssueMonitorState::with_prefs(
-            crate::IssueMonitorConfig::default(),
-            prefs.clone(),
-        );
+        let mut monitor =
+            crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
         if all_terminals {
             monitor.terminal_queue_remove_all_terminals(numbers, &now);
         } else {
@@ -2900,15 +2880,13 @@ fn run_monitor_queue_move<E: CliEnv>(
     position: usize,
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
-    let root = issue_monitor_project_root(env, project_root)?;
-    let path = crate::issue_monitor_prefs_path_for_repo_path(&root);
+    let root = scheduler_project_root(env, project_root)?;
+    let path = crate::scheduler_prefs_path_for_repo_path(&root);
     let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
-    let (prefs, _) = crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
+    let (prefs, _) = crate::try_mutate_scheduler_prefs(&path, |prefs| {
         check_expected_queue_order(prefs, expected_queue_order)?;
-        let mut monitor = crate::IssueMonitorState::with_prefs(
-            crate::IssueMonitorConfig::default(),
-            prefs.clone(),
-        );
+        let mut monitor =
+            crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
         monitor.terminal_queue_move(number, position, &now);
         *prefs = monitor.prefs();
         Ok(())
@@ -2920,10 +2898,10 @@ fn run_monitor_queue_move<E: CliEnv>(
 }
 
 fn launch_reservation_view(
-    reservation: &crate::issue_monitor::LaunchReservation,
-    status: crate::issue_monitor::LaunchReservationStatus,
+    reservation: &crate::scheduler::LaunchReservation,
+    status: crate::scheduler::LaunchReservationStatus,
 ) -> serde_json::Value {
-    use crate::issue_monitor::LaunchReservationStatus as Status;
+    use crate::scheduler::LaunchReservationStatus as Status;
     serde_json::json!({
         "reservation_id": reservation.reservation_id,
         "status": status,
@@ -2942,9 +2920,9 @@ fn launch_reservation_view(
 /// instruction still has a launch to request.
 fn launch_decision_answer(
     number: u64,
-    decision: &crate::issue_monitor::LaunchDecision,
+    decision: &crate::scheduler::LaunchDecision,
 ) -> Option<(serde_json::Value, i32)> {
-    use crate::issue_monitor::{LaunchDecision, LaunchReservationStatus as Status};
+    use crate::scheduler::{LaunchDecision, LaunchReservationStatus as Status};
     let (mut answer, code) = match decision {
         LaunchDecision::New { .. } | LaunchDecision::Existing(_, Status::Requested) => return None,
         LaunchDecision::Existing(reservation, status) => (
@@ -2980,7 +2958,7 @@ fn run_monitor_launch_now<E: CliEnv>(
         project_root,
         expected_priority_order,
         expected_queue_order,
-        &crate::issue_monitor::LaunchInstruction {
+        &crate::scheduler::LaunchInstruction {
             issue_number: number,
             ..Default::default()
         },
@@ -3003,14 +2981,14 @@ fn run_monitor_launch_instruction<E: CliEnv>(
     project_root: Option<&std::path::Path>,
     expected_priority_order: Option<&[u64]>,
     expected_queue_order: Option<&[u64]>,
-    instruction: &crate::issue_monitor::LaunchInstruction<'_>,
+    instruction: &crate::scheduler::LaunchInstruction<'_>,
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
-    use crate::issue_monitor::{LaunchDecision, LaunchInstruction, LaunchReservationFacts};
+    use crate::scheduler::{LaunchDecision, LaunchInstruction, LaunchReservationFacts};
 
     let number = instruction.issue_number;
-    let project_root = issue_monitor_project_root(env, project_root)?;
-    let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&project_root);
+    let project_root = scheduler_project_root(env, project_root)?;
+    let prefs_path = crate::scheduler_prefs_path_for_repo_path(&project_root);
     let agent_member_id = match instruction
         .agent_member_id
         .map(|id| crate::agent_registry::resolve_member_id(&project_root, id))
@@ -3033,8 +3011,8 @@ fn run_monitor_launch_instruction<E: CliEnv>(
         agent_member_id: agent_member_id.as_deref(),
         ..instruction.clone()
     };
-    let decide = |prefs: &mut crate::IssueMonitorPrefs, facts: &LaunchReservationFacts| {
-        let running = crate::IssueMonitorState::with_prefs(Default::default(), prefs.clone())
+    let decide = |prefs: &mut crate::SchedulerPrefs, facts: &LaunchReservationFacts| {
+        let running = crate::SchedulerState::with_prefs(Default::default(), prefs.clone())
             .has_monitor_pane_for_issue(number);
         let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
         prefs.end_overtaken_queue_launches(number, running, facts);
@@ -3042,7 +3020,7 @@ fn run_monitor_launch_instruction<E: CliEnv>(
     };
     // Process and Session reads stay outside the prefs lock. A replay is
     // answered here, before any check that could refuse a new launch.
-    let mut observed = crate::load_issue_monitor_prefs(&prefs_path).map_err(io_as_api_error)?;
+    let mut observed = crate::load_scheduler_prefs(&prefs_path).map_err(io_as_api_error)?;
     let facts = LaunchReservationFacts::observe(
         &project_root,
         &gwt_core::paths::gwt_sessions_dir(),
@@ -3063,7 +3041,7 @@ fn run_monitor_launch_instruction<E: CliEnv>(
         return Ok(1);
     }
     let source_repository = monitor_client_source_repository(env, &project_root);
-    let mut source_monitor = crate::IssueMonitorState::new(crate::IssueMonitorConfig::default());
+    let mut source_monitor = crate::SchedulerState::new(crate::SchedulerConfig::default());
     source_monitor.set_source_repository(
         source_repository
             .as_ref()
@@ -3093,7 +3071,7 @@ fn run_monitor_launch_instruction<E: CliEnv>(
         return Ok(1);
     }
     let (prefs, (decision, priority_updated, hold_cleared)) =
-        crate::try_mutate_issue_monitor_prefs(&prefs_path, |prefs| {
+        crate::try_mutate_scheduler_prefs(&prefs_path, |prefs| {
             let mut decision = decide(prefs, &facts);
             if launch_decision_answer(number, &decision).is_some() {
                 return Ok((decision, false, false));
@@ -3111,7 +3089,7 @@ fn run_monitor_launch_instruction<E: CliEnv>(
                 let reservation = prefs.record_launch_reservation(&instruction, alongside, &now);
                 decision = LaunchDecision::Existing(
                     reservation,
-                    crate::issue_monitor::LaunchReservationStatus::Requested,
+                    crate::scheduler::LaunchReservationStatus::Requested,
                 );
             }
             // The queue may start anyone, so a nominated launch never enters it.
@@ -3126,10 +3104,8 @@ fn run_monitor_launch_instruction<E: CliEnv>(
             // accept this instruction and then ignore it for the whole window.
             // Dropping the hold here is what makes "switch provider and run it
             // now" an actual recovery instead of a no-op.
-            let mut monitor = crate::IssueMonitorState::with_prefs(
-                crate::IssueMonitorConfig::default(),
-                prefs.clone(),
-            );
+            let mut monitor =
+                crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
             monitor.set_source_repository(
                 source_repository
                     .as_ref()
@@ -3158,7 +3134,7 @@ fn run_monitor_launch_instruction<E: CliEnv>(
     };
 
     let scan_requested_at = gwt_core::timestamp::UtcTimestamp::now();
-    let delivery = issue_monitor_scan_delivery(request_monitor_scan(&project_root, Some(number)));
+    let delivery = scheduler_scan_delivery(request_monitor_scan(&project_root, Some(number)));
     // SPEC #4093 FR-006 (Issue #3737 AC-4): inside a GitHub refusal window the
     // requested scan runs but its GitHub reads are refused until the window
     // ends, so say so — with the resume time — instead of answering as if the
@@ -3174,7 +3150,7 @@ fn run_monitor_launch_instruction<E: CliEnv>(
         };
     let publication = monitor_status_publication(&project_root);
     let projection = publication.as_ref().and_then(|status| {
-        serde_json::from_value::<crate::IssueMonitorAgentStatus>(status.clone()).ok()
+        serde_json::from_value::<crate::SchedulerAgentStatus>(status.clone()).ok()
     });
     let mut admission_exclusions = projection.as_ref().map_or_else(
         || vec!["monitor_status_unavailable: admission has not been observed".to_string()],
@@ -3187,8 +3163,7 @@ fn run_monitor_launch_instruction<E: CliEnv>(
     if !prefs.enabled {
         admission_exclusions.push("monitor_disabled".to_string());
     }
-    if !crate::IssueMonitorState::with_prefs(Default::default(), prefs.clone()).has_launch_profile()
-    {
+    if !crate::SchedulerState::with_prefs(Default::default(), prefs.clone()).has_launch_profile() {
         admission_exclusions.push("no_launch_profile".to_string());
     }
     if let Some(hold) = &admission_hold {
@@ -3277,8 +3252,8 @@ fn monitor_launch_now_admission_blocked(
 /// The terminal membership is the operation's durable result; all other facts
 /// are from the explicitly identified Monitor snapshot.
 fn monitor_admission_exclusions(
-    status: &crate::IssueMonitorAgentStatus,
-    prefs: &crate::IssueMonitorPrefs,
+    status: &crate::SchedulerAgentStatus,
+    prefs: &crate::SchedulerPrefs,
     number: u64,
 ) -> Vec<String> {
     let row = status.inbox.iter().find(|row| row.issue_number == number);
@@ -3352,8 +3327,8 @@ fn monitor_admission_exclusions(
     // Issue #7266 AC-2: `retry_backoff` is per-Issue and already on the row
     // with its release time; the Monitor-wide stall is not copied onto it.
     match status.stall_reason {
-        Some(crate::IssueMonitorStallReason::GuiDisconnected) => add("gui_disconnected"),
-        Some(crate::IssueMonitorStallReason::GithubAuthRequired) => add("github_auth_required"),
+        Some(crate::SchedulerStallReason::GuiDisconnected) => add("gui_disconnected"),
+        Some(crate::SchedulerStallReason::GithubAuthRequired) => add("github_auth_required"),
         _ => {}
     }
     reasons
@@ -3361,8 +3336,8 @@ fn monitor_admission_exclusions(
 
 fn attach_monitor_admission_diagnostics(
     output: &mut serde_json::Value,
-    status: &crate::IssueMonitorAgentStatus,
-    prefs: &crate::IssueMonitorPrefs,
+    status: &crate::SchedulerAgentStatus,
+    prefs: &crate::SchedulerPrefs,
 ) {
     if let Some(drain) = prefs.effective_update_drain() {
         let drain = serde_json::to_value(drain).expect("update drain serializes");
@@ -3393,11 +3368,11 @@ fn attach_monitor_admission_diagnostics(
                 }
             }
         }
-        if status.stall_reason == Some(crate::IssueMonitorStallReason::UpdateDrain) {
+        if status.stall_reason == Some(crate::SchedulerStallReason::UpdateDrain) {
             output["stall_reason"] = serde_json::json!(if prefs.enabled {
-                crate::IssueMonitorStallReason::Unknown
+                crate::SchedulerStallReason::Unknown
             } else {
-                crate::IssueMonitorStallReason::Disabled
+                crate::SchedulerStallReason::Disabled
             });
         }
     }
@@ -3422,7 +3397,7 @@ fn attach_monitor_admission_diagnostics(
 /// checks all its open projects before creating the actual window.
 fn monitor_launch_admission_hold(
     project_root: Option<&std::path::Path>,
-    prefs: &crate::IssueMonitorPrefs,
+    prefs: &crate::SchedulerPrefs,
 ) -> Result<Option<serde_json::Value>, SpecOpsError> {
     let mut drain = prefs.effective_update_drain().cloned();
     let mut project_state_path = None;
@@ -3445,29 +3420,27 @@ fn monitor_launch_admission_hold(
             // every registered project has none. Look at that one file first:
             // reading the shared registry for each of 20,000 projects spends
             // the whole deadline and reports it as a torn registry read.
-            let fence = match crate::load_issue_monitor_authority_fence(&path) {
-                Ok(crate::IssueMonitorAuthorityFenceState::Active(fence)) => Some(fence),
+            let fence = match crate::load_scheduler_authority_fence(&path) {
+                Ok(crate::SchedulerAuthorityFenceState::Active(fence)) => Some(fence),
                 Ok(_) => continue,
                 // An unreadable fence matters only to a project with a drain.
                 Err(_) => None,
             };
-            let candidate_prefs =
-                crate::load_issue_monitor_prefs(&path).map_err(io_as_api_error)?;
+            let candidate_prefs = crate::load_scheduler_prefs(&path).map_err(io_as_api_error)?;
             let Some(candidate) = candidate_prefs.effective_update_drain().cloned() else {
                 continue;
             };
             let fence = match fence {
                 Some(fence) => fence,
-                None => match crate::load_issue_monitor_authority_fence(&path)
-                    .map_err(io_as_api_error)?
-                {
-                    crate::IssueMonitorAuthorityFenceState::Active(fence) => fence,
-                    _ => continue,
-                },
+                None => {
+                    match crate::load_scheduler_authority_fence(&path).map_err(io_as_api_error)? {
+                        crate::SchedulerAuthorityFenceState::Active(fence) => fence,
+                        _ => continue,
+                    }
+                }
             };
             let live = if fence.version == 2 {
-                crate::issue_monitor::issue_monitor_daemon_lease_is_held(&path)
-                    .map_err(io_as_api_error)?
+                crate::scheduler::scheduler_daemon_lease_is_held(&path).map_err(io_as_api_error)?
             } else {
                 crate::process::is_process_alive(fence.pid)
             };
@@ -3485,7 +3458,7 @@ fn monitor_launch_admission_hold(
                 .and_then(|roots| {
                     roots
                         .into_iter()
-                        .find(|root| crate::issue_monitor_prefs_path_for_repo_path(root) == *path)
+                        .find(|root| crate::scheduler_prefs_path_for_repo_path(root) == *path)
                 })
         })
     } else {
@@ -3499,12 +3472,12 @@ fn monitor_launch_admission_hold(
             "since": drain.since,
             "project_root": holder,
             "project_state_path": project_state_path,
-            "release_scope": if drain.reason == crate::IssueMonitorUpdateDrainReason::Auto {
+            "release_scope": if drain.reason == crate::SchedulerUpdateDrainReason::Auto {
                 "host"
             } else if project_state_path.is_some() {
                 "drain_owner_project"
             } else { "current_project" },
-            "release": if drain.reason == crate::IssueMonitorUpdateDrainReason::Auto {
+            "release": if drain.reason == crate::SchedulerUpdateDrainReason::Auto {
                 format!("release.update.defer {}", serde_json::json!({"version": drain.version}))
             } else { crate::UPDATE_DRAIN_RELEASE_OPERATION.to_string() },
         });
@@ -3555,10 +3528,10 @@ fn run_monitor_quota_hold_list<E: CliEnv>(
     project_root: Option<&std::path::Path>,
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
-    let project_root = issue_monitor_project_root(env, project_root)?;
-    let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&project_root);
-    let prefs = crate::load_issue_monitor_prefs(&prefs_path).map_err(io_as_api_error)?;
-    let monitor = crate::IssueMonitorState::with_prefs(crate::IssueMonitorConfig::default(), prefs);
+    let project_root = scheduler_project_root(env, project_root)?;
+    let prefs_path = crate::scheduler_prefs_path_for_repo_path(&project_root);
+    let prefs = crate::load_scheduler_prefs(&prefs_path).map_err(io_as_api_error)?;
+    let monitor = crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs);
     let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
     out.push_str(
         &serde_json::json!({
@@ -3588,19 +3561,19 @@ fn run_monitor_reconcile<E: CliEnv>(
     project_root: Option<&std::path::Path>,
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
-    let project_root = issue_monitor_project_root(env, project_root)?;
-    let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&project_root);
+    let project_root = scheduler_project_root(env, project_root)?;
+    let prefs_path = crate::scheduler_prefs_path_for_repo_path(&project_root);
     let observed_at = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_nanos();
     let live_windows = crate::cli::pane::live_windows(&project_root)
         .map_err(|error| SpecOpsError::from(ApiError::Network(error)))?;
     let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_nanos();
-    let snapshot = crate::IssueMonitorWindowSnapshot {
+    let snapshot = crate::SchedulerWindowSnapshot {
         project_tab_id: String::new(),
         observed_at: observed_at.clone(),
         windows: live_windows
             .iter()
             .filter(|window| window.preset.requires_process() && !window.is_pm)
-            .map(|window| crate::IssueMonitorWindowObservation {
+            .map(|window| crate::SchedulerWindowObservation {
                 monitor_owned: true,
                 window_id: window.id.clone(),
                 issue_number: window.linked_issue_number,
@@ -3613,12 +3586,10 @@ fn run_monitor_reconcile<E: CliEnv>(
             .collect(),
     };
     let live_launch_owners =
-        crate::issue_monitor_worker::verified_live_launch_owners(&project_root, &snapshot, &now);
-    let (prefs, readopted) = crate::mutate_issue_monitor_prefs(&prefs_path, |prefs| {
-        let mut monitor = crate::IssueMonitorState::with_prefs(
-            crate::IssueMonitorConfig::default(),
-            prefs.clone(),
-        );
+        crate::scheduler_worker::verified_live_launch_owners(&project_root, &snapshot, &now);
+    let (prefs, readopted) = crate::mutate_scheduler_prefs(&prefs_path, |prefs| {
+        let mut monitor =
+            crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
         monitor.record_window_snapshot(snapshot.clone());
         let readopted = monitor.readopt_live_launch_bindings(&live_launch_owners, &observed_at);
         let reconciled = monitor.prefs();
@@ -3629,11 +3600,11 @@ fn run_monitor_reconcile<E: CliEnv>(
     })
     .map_err(io_as_api_error)?;
     let monitor =
-        crate::IssueMonitorState::with_prefs(crate::IssueMonitorConfig::default(), prefs.clone());
+        crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
     // The driver's inbox is not persisted. Ask its next scan to recover
     // untracked Launched rows using fresh canvas and execution evidence,
     // rather than pretending a prefs-only mutation changed that projection.
-    let delivery = issue_monitor_scan_delivery(request_immediate_monitor_scan(&project_root));
+    let delivery = scheduler_scan_delivery(request_immediate_monitor_scan(&project_root));
     out.push_str(
         &serde_json::json!({
             "readopted": readopted,
@@ -3667,10 +3638,10 @@ fn run_monitor_release_idle<E: CliEnv>(
     dry_run: bool,
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
-    let project_root = issue_monitor_project_root(env, project_root)?;
-    let status = crate::daemon_publisher::read_issue_monitor_status(&project_root)
+    let project_root = scheduler_project_root(env, project_root)?;
+    let status = crate::daemon_publisher::read_scheduler_status(&project_root)
         .map_err(|error| io_as_api_error(io::Error::other(error.to_string())))?
-        .map(serde_json::from_value::<crate::IssueMonitorAgentStatus>)
+        .map(serde_json::from_value::<crate::SchedulerAgentStatus>)
         .transpose()
         .map_err(|error| io_as_api_error(io::Error::other(error)))?;
     let Some(status) = status else {
@@ -3722,7 +3693,7 @@ fn run_monitor_release_idle<E: CliEnv>(
         Some(number) => format!("released by the operator for Issue #{number}"),
         None => "released by the operator".to_string(),
     };
-    let payload = crate::runtime_daemon_events::issue_monitor_payload(
+    let payload = crate::runtime_daemon_events::scheduler_payload(
         "control",
         serde_json::json!({
             "idle_release": {
@@ -3821,11 +3792,11 @@ fn run_monitor_quota_hold_clear_inner<E: CliEnv>(
     expected_reset_at: Option<&str>,
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
-    let project_root = issue_monitor_project_root(env, project_root)?;
-    let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&project_root);
+    let project_root = scheduler_project_root(env, project_root)?;
+    let prefs_path = crate::scheduler_prefs_path_for_repo_path(&project_root);
     // Refuse before publishing so the daemon never has to reject a control it
     // cannot explain back to the caller.
-    let Some(provider) = crate::issue_monitor::normalize_issue_monitor_provider(provider) else {
+    let Some(provider) = crate::scheduler::normalize_scheduler_provider(provider) else {
         return refuse_quota_hold_clear(
             out,
             provider,
@@ -3836,7 +3807,7 @@ fn run_monitor_quota_hold_clear_inner<E: CliEnv>(
     // Millisecond precision: the fence orders holds by instant, and a hold
     // formed right after this clear must not share its second.
     let released_at = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_millis();
-    let before = crate::load_issue_monitor_prefs(&prefs_path).map_err(io_as_api_error)?;
+    let before = crate::load_scheduler_prefs(&prefs_path).map_err(io_as_api_error)?;
     let held_before = issues_held_by_provider(&before, &provider);
 
     let mut clear = serde_json::json!({
@@ -3850,7 +3821,7 @@ fn run_monitor_quota_hold_clear_inner<E: CliEnv>(
     } else {
         "quota_hold_clear"
     };
-    let payload = crate::runtime_daemon_events::issue_monitor_payload(
+    let payload = crate::runtime_daemon_events::scheduler_payload(
         "control",
         serde_json::json!({key: clear}),
         std::process::id(),
@@ -3861,9 +3832,8 @@ fn run_monitor_quota_hold_clear_inner<E: CliEnv>(
             // No daemon transport: the durable prefs are the authority — unless
             // a fence says a daemon still owns them, in which case the write
             // is refused rather than forked.
-            let written = crate::try_mutate_issue_monitor_prefs_without_authority_fence(
-                &prefs_path,
-                |prefs| {
+            let written =
+                crate::try_mutate_scheduler_prefs_without_authority_fence(&prefs_path, |prefs| {
                     if expected_reset_at.is_some_and(|expected| {
                         prefs
                             .provider_quota_holds
@@ -3875,19 +3845,18 @@ fn run_monitor_quota_hold_clear_inner<E: CliEnv>(
                             "provider quota hold changed; release refused",
                         ));
                     }
-                    let mut monitor = crate::IssueMonitorState::with_prefs(
-                        crate::IssueMonitorConfig::default(),
+                    let mut monitor = crate::SchedulerState::with_prefs(
+                        crate::SchedulerConfig::default(),
                         prefs.clone(),
                     );
                     if matches!(
                         monitor.clear_provider_quota_hold(&provider, reason, &released_at),
-                        crate::IssueMonitorProviderQuotaHoldClearOutcome::Cleared { .. }
+                        crate::SchedulerProviderQuotaHoldClearOutcome::Cleared { .. }
                     ) {
                         *prefs = monitor.prefs();
                     }
                     Ok(())
-                },
-            );
+                });
             if let Err(error) = written {
                 return refuse_quota_hold_clear(
                     out,
@@ -3915,14 +3884,14 @@ fn run_monitor_quota_hold_clear_inner<E: CliEnv>(
 
     // Adoption proof: the durable prefs must carry this release's fence and
     // must no longer hold the provider. An acknowledgment alone is not it.
-    let after = crate::load_issue_monitor_prefs(&prefs_path).map_err(io_as_api_error)?;
+    let after = crate::load_scheduler_prefs(&prefs_path).map_err(io_as_api_error)?;
     let release = after
         .provider_quota_hold_releases
         .get(&provider)
         .filter(|release| release.released_at == released_at)
         .cloned();
     let remaining =
-        crate::IssueMonitorState::with_prefs(crate::IssueMonitorConfig::default(), after.clone())
+        crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), after.clone())
             .agent_status_at(&released_at)
             .provider_quota_holds;
     let still_held = remaining.iter().any(|hold| hold.provider == provider);
@@ -3944,7 +3913,7 @@ fn run_monitor_quota_hold_clear_inner<E: CliEnv>(
         .difference(&held_after)
         .copied()
         .collect::<Vec<_>>();
-    let scan = issue_monitor_scan_delivery(request_immediate_monitor_scan(&project_root));
+    let scan = scheduler_scan_delivery(request_immediate_monitor_scan(&project_root));
     out.push_str(
         &serde_json::json!({
             "provider": provider,
@@ -3956,7 +3925,7 @@ fn run_monitor_quota_hold_clear_inner<E: CliEnv>(
             "released_reset_at": release
                 .released_reset_at
                 .as_deref()
-                .map(crate::issue_monitor::provider_quota_reset_label),
+                .map(crate::scheduler::provider_quota_reset_label),
             "released_issues": released_issues,
             "provider_quota_holds": remaining,
             "delivery": delivery,
@@ -3973,9 +3942,9 @@ fn run_monitor_quota_hold_clear_inner<E: CliEnv>(
 /// Issue #3961 AC-4: a stable, greppable name for each way the release can
 /// fail to reach the authoritative state.
 fn quota_hold_clear_publish_refusal(
-    error: &crate::runtime_daemon_events::IssueMonitorControlPublishError,
+    error: &crate::runtime_daemon_events::SchedulerControlPublishError,
 ) -> &'static str {
-    use crate::runtime_daemon_events::IssueMonitorControlPublishError as PublishError;
+    use crate::runtime_daemon_events::SchedulerControlPublishError as PublishError;
     match error {
         PublishError::Rejected(_) => "daemon_rejected",
         PublishError::OutcomeUnknown(_) => "daemon_outcome_unknown",
@@ -4006,7 +3975,7 @@ fn refuse_quota_hold_clear(
 
 /// Issues whose retry hold mirrors `provider`'s quota hold.
 fn issues_held_by_provider(
-    prefs: &crate::IssueMonitorPrefs,
+    prefs: &crate::SchedulerPrefs,
     provider: &str,
 ) -> std::collections::BTreeSet<u64> {
     prefs
@@ -4016,7 +3985,7 @@ fn issues_held_by_provider(
             record
                 .retry_hold_provider
                 .as_deref()
-                .and_then(crate::issue_monitor::normalize_issue_monitor_provider)
+                .and_then(crate::scheduler::normalize_scheduler_provider)
                 .is_some_and(|held| held == provider)
         })
         .map(|record| record.issue_number)
@@ -4049,17 +4018,17 @@ fn run_monitor_stop<E: CliEnv>(
     env: &mut E,
     project_root: Option<&std::path::Path>,
     project_deadline_ms: Option<i64>,
-    (by, reason): (crate::issue_monitor::TaskStopActor, &str),
+    (by, reason): (crate::scheduler::TaskStopActor, &str),
     remove_from_queue: bool,
-    target: crate::IssueMonitorStopTarget,
+    target: crate::SchedulerStopTarget,
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
-    let project_root = issue_monitor_project_root(env, project_root)?;
-    let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&project_root);
+    let project_root = scheduler_project_root(env, project_root)?;
+    let prefs_path = crate::scheduler_prefs_path_for_repo_path(&project_root);
     let number = target.issue_number;
     // A GUI confirmation only covers one specific overdue drain and seat. Check
     // again under the writer lock, since runtime inspection happens outside it.
-    let verify_drain = |monitor: &crate::IssueMonitorState| -> io::Result<()> {
+    let verify_drain = |monitor: &crate::SchedulerState| -> io::Result<()> {
         if let Some(deadline) = project_deadline_ms {
             if deadline > gwt_core::timestamp::UtcTimestamp::now().timestamp_millis()
                 || !monitor.project_drain().is_some_and(|drain| {
@@ -4074,9 +4043,9 @@ fn run_monitor_stop<E: CliEnv>(
         Ok(())
     };
     // No active target means this is an idempotent stop or stranded-generation recovery.
-    let observed_prefs = crate::load_issue_monitor_prefs(&prefs_path).map_err(io_as_api_error)?;
+    let observed_prefs = crate::load_scheduler_prefs(&prefs_path).map_err(io_as_api_error)?;
     let mut observed_monitor =
-        crate::IssueMonitorState::with_prefs(crate::IssueMonitorConfig::default(), observed_prefs);
+        crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), observed_prefs);
     verify_drain(&observed_monitor).map_err(io_as_api_error)?;
     let observed_identity = observed_monitor.launch_identity(number);
     let caller_session =
@@ -4140,7 +4109,7 @@ fn run_monitor_stop<E: CliEnv>(
     let captured_runtime_stop_request = if observed_identity.active
         && !matches!(
             observed_monitor.stop_only_with_settlement(&target, reason, &now, settlement),
-            crate::IssueMonitorStopOutcome::Mismatch(_)
+            crate::SchedulerStopOutcome::Mismatch(_)
         ) {
         crate::monitor_duplicate_runtime::capture_stop_request(
             &project_root,
@@ -4166,8 +4135,8 @@ fn run_monitor_stop<E: CliEnv>(
     let delivery_inspected = observed_execution_identity.is_some()
         && matches!(
             settlement,
-            crate::IssueMonitorExecutionSettlement::Active
-                | crate::IssueMonitorExecutionSettlement::Blocked
+            crate::SchedulerExecutionSettlement::Active
+                | crate::SchedulerExecutionSettlement::Blocked
         );
     if delivery_inspected
         && captured_runtime_stop_request
@@ -4227,14 +4196,14 @@ fn run_monitor_stop<E: CliEnv>(
         )));
     }
     let settlement = if delivered_identity.is_some() {
-        crate::IssueMonitorExecutionSettlement::Delivered
+        crate::SchedulerExecutionSettlement::Delivered
     } else {
         settlement
     };
     let (_, (outcome, identity, runtime_stop_request)) =
-        crate::try_mutate_issue_monitor_prefs(&prefs_path, |prefs| {
-            let mut monitor = crate::IssueMonitorState::with_prefs(
-                crate::IssueMonitorConfig::default(),
+        crate::try_mutate_scheduler_prefs(&prefs_path, |prefs| {
+            let mut monitor = crate::SchedulerState::with_prefs(
+                crate::SchedulerConfig::default(),
                 prefs.clone(),
             );
             verify_drain(&monitor)?;
@@ -4256,18 +4225,18 @@ fn run_monitor_stop<E: CliEnv>(
             }
             let outcome = monitor.stop_only_with_settlement(&target, reason, &now, settlement);
             let mut runtime_stop_request = None;
-            if matches!(outcome, crate::IssueMonitorStopOutcome::Stopped { .. }) {
+            if matches!(outcome, crate::SchedulerStopOutcome::Stopped { .. }) {
                 monitor.record_task_stop(
                     number,
-                    crate::issue_monitor::TaskStopRecord {
+                    crate::scheduler::TaskStopRecord {
                         by,
                         at: now.clone(),
-                        reason: crate::issue_monitor::stop_reason(Some(reason)),
+                        reason: crate::scheduler::stop_reason(Some(reason)),
                         saved_commit: None,
                     },
                 );
             }
-            if !matches!(outcome, crate::IssueMonitorStopOutcome::Mismatch(_)) {
+            if !matches!(outcome, crate::SchedulerStopOutcome::Mismatch(_)) {
                 runtime_stop_request = captured_runtime_stop_request.clone();
                 if remove_from_queue {
                     monitor.terminal_queue_remove(&[number], &now);
@@ -4292,14 +4261,12 @@ fn run_monitor_stop<E: CliEnv>(
         .map_err(io_as_api_error)?;
 
     let (status, stopped_window_id) = match &outcome {
-        crate::IssueMonitorStopOutcome::Stopped { window_id } => {
-            ("stopped", Some(window_id.clone()))
-        }
-        crate::IssueMonitorStopOutcome::AlreadyStopped => ("already_stopped", None),
-        crate::IssueMonitorStopOutcome::Released { window_id } => {
+        crate::SchedulerStopOutcome::Stopped { window_id } => ("stopped", Some(window_id.clone())),
+        crate::SchedulerStopOutcome::AlreadyStopped => ("already_stopped", None),
+        crate::SchedulerStopOutcome::Released { window_id } => {
             ("released", Some(window_id.clone()))
         }
-        crate::IssueMonitorStopOutcome::Mismatch(mismatch) => {
+        crate::SchedulerStopOutcome::Mismatch(mismatch) => {
             // Fail closed: nothing was written, nothing is torn down, and the
             // caller is told which component disagreed so it can re-read the
             // snapshot rather than retry blindly.
@@ -4310,15 +4277,15 @@ fn run_monitor_stop<E: CliEnv>(
             // the recovery route for an Issue already stranded by a launch
             // whose row is long gone. Every other mismatch means the caller is
             // talking about a different launch, and stays completely inert.
-            let mut payload = issue_monitor_stop_refusal(number, *mismatch, &identity);
+            let mut payload = scheduler_stop_refusal(number, *mismatch, &identity);
             // The raw daemon projection includes physical slot occupancy. A
             // pane can remain observable after closure removes its durable
             // launch identity. A projection is evidence for diagnosis only.
             let observed = (!identity.active
                 && matches!(
                     mismatch,
-                    crate::IssueMonitorStopMismatch::UnknownIssue
-                        | crate::IssueMonitorStopMismatch::NotRunning
+                    crate::SchedulerStopMismatch::UnknownIssue
+                        | crate::SchedulerStopMismatch::NotRunning
                 ))
             .then(|| monitor_status_projection(&project_root))
             .flatten()
@@ -4337,10 +4304,10 @@ fn run_monitor_stop<E: CliEnv>(
                     "operation": "pane.list",
                     "params": {},
                 });
-            } else if matches!(mismatch, crate::IssueMonitorStopMismatch::NotRunning)
+            } else if matches!(mismatch, crate::SchedulerStopMismatch::NotRunning)
                 // A generation can outlive both its launch record and its
                 // worktree. No scan reaches it then, so this is its way out.
-                || (matches!(mismatch, crate::IssueMonitorStopMismatch::UnknownIssue)
+                || (matches!(mismatch, crate::SchedulerStopMismatch::UnknownIssue)
                     && !identity.active
                     && crate::cli::execution_state::current_generation_worktree_is_gone(
                         &project_root,
@@ -4391,7 +4358,7 @@ fn run_monitor_stop<E: CliEnv>(
 /// runtime-incarnation checks as issue.monitor.stop.
 pub fn force_stop_project_launch(
     project_root: &Path,
-    force: crate::issue_monitor::ProjectForceStop,
+    force: crate::scheduler::ProjectForceStop,
 ) -> Result<(), String> {
     let prefs = crate::pm_registry::load_pm_prefs(
         &crate::pm_registry::pm_prefs_path_for_repo_path(project_root),
@@ -4407,7 +4374,7 @@ pub fn force_stop_project_launch(
         Some(project_root),
         Some(force.deadline_ms),
         (
-            crate::issue_monitor::TaskStopActor::Person,
+            crate::scheduler::TaskStopActor::Person,
             "Force stopped by user after project drain deadline",
         ),
         false,
@@ -4432,30 +4399,28 @@ pub fn force_stop_project_launch(
 pub fn stop_task_launch(
     project_root: &Path,
     issue_number: u64,
-    how: crate::issue_monitor::TaskStopHow,
-    next: crate::issue_monitor::TaskStopNext,
+    how: crate::scheduler::TaskStopHow,
+    next: crate::scheduler::TaskStopNext,
     reason: Option<&str>,
 ) -> Result<bool, String> {
-    use crate::issue_monitor::{TaskStopActor, TaskStopHow, TaskStopNext};
+    use crate::scheduler::{TaskStopActor, TaskStopHow, TaskStopNext};
     let load = || {
-        crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(
-            project_root,
-        ))
-        .map_err(|error| error.to_string())
+        crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(project_root))
+            .map_err(|error| error.to_string())
     };
-    let monitor = crate::IssueMonitorState::with_prefs(Default::default(), load()?);
+    let monitor = crate::SchedulerState::with_prefs(Default::default(), load()?);
     let identity = monitor.launch_identity(issue_number);
     if !identity.active {
         return Ok(false);
     }
-    let reason = crate::issue_monitor::stop_reason(reason)
-        .unwrap_or_else(|| crate::issue_monitor::STOPPED_WITHOUT_REASON.to_string());
+    let reason = crate::scheduler::stop_reason(reason)
+        .unwrap_or_else(|| crate::scheduler::STOPPED_WITHOUT_REASON.to_string());
     if how == TaskStopHow::AfterSave {
-        return crate::issue_monitor::request_save_before_stop(
+        return crate::scheduler::request_save_before_stop(
             project_root,
             &gwt_core::paths::gwt_sessions_dir(),
             issue_number,
-            crate::issue_monitor::AgentSwitchStop {
+            crate::scheduler::AgentSwitchStop {
                 reason,
                 project_deadline_ms: None,
                 by: Some(TaskStopActor::Person),
@@ -4464,7 +4429,7 @@ pub fn stop_task_launch(
         )
         .map(|_| true);
     }
-    let target = crate::IssueMonitorStopTarget {
+    let target = crate::SchedulerStopTarget {
         issue_number,
         claim_id: identity.claim_id,
         delivery_id: identity.delivery_id,
@@ -4498,7 +4463,7 @@ pub fn stop_task_launch(
 /// exact captured runtime; `false` when there is nothing to stop.
 pub(crate) fn suspend_launch_for_memory(
     project_root: &Path,
-    target: &crate::IssueMonitorStopTarget,
+    target: &crate::SchedulerStopTarget,
 ) -> io::Result<bool> {
     stop_launch_into_queue(project_root, target, |monitor, now| {
         monitor.suspend_for_memory(target, now)
@@ -4510,8 +4475,8 @@ pub(crate) fn suspend_launch_for_memory(
 /// nothing to stop.
 fn stop_launch_into_queue(
     project_root: &Path,
-    target: &crate::IssueMonitorStopTarget,
-    stop: impl Fn(&mut crate::IssueMonitorState, &str) -> crate::IssueMonitorStopOutcome,
+    target: &crate::SchedulerStopTarget,
+    stop: impl Fn(&mut crate::SchedulerState, &str) -> crate::SchedulerStopOutcome,
 ) -> io::Result<bool> {
     let number = target.issue_number;
     let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
@@ -4530,13 +4495,11 @@ fn stop_launch_into_queue(
     else {
         return Ok(false);
     };
-    let (_, stopped) = crate::try_mutate_issue_monitor_prefs(
-        &crate::issue_monitor_prefs_path_for_repo_path(project_root),
+    let (_, stopped) = crate::try_mutate_scheduler_prefs(
+        &crate::scheduler_prefs_path_for_repo_path(project_root),
         |prefs| {
-            let mut monitor = crate::IssueMonitorState::with_prefs(
-                crate::IssueMonitorConfig::default(),
-                prefs.clone(),
-            );
+            let mut monitor =
+                crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
             let identity = monitor.launch_identity(number);
             if !identity.active
                 || identity.claim_id != target.claim_id
@@ -4544,7 +4507,7 @@ fn stop_launch_into_queue(
                 || identity.window_id != target.window_id
                 || !matches!(
                     stop(&mut monitor, &now),
-                    crate::IssueMonitorStopOutcome::Stopped { .. }
+                    crate::SchedulerStopOutcome::Stopped { .. }
                 )
             {
                 return Ok(false);
@@ -4614,11 +4577,11 @@ fn monitor_target_session(
 fn monitor_execution_settlement(
     project_root: &std::path::Path,
     number: u64,
-) -> crate::IssueMonitorExecutionSettlement {
+) -> crate::SchedulerExecutionSettlement {
     use crate::cli::execution_state::{
         load_owner_generation_ledger, ExecutionControlStatus, ExecutionOwnerKey, ExecutionOwnerKind,
     };
-    use crate::IssueMonitorExecutionSettlement as Settlement;
+    use crate::SchedulerExecutionSettlement as Settlement;
     // A malformed or missing ledger is never evidence of completion. This
     // strict reader validates integrity, unlike the diagnostic status view.
     // Owner kind is validated metadata on the same number-keyed ledger. A
@@ -4709,7 +4672,7 @@ fn monitor_delivered_execution_identity<E: CliEnv>(
     {
         return None;
     }
-    if !crate::issue_monitor_settlement::fetched_issue_owner_delivery(project_root, number)
+    if !crate::scheduler_settlement::fetched_issue_owner_delivery(project_root, number)
         .ok()?
         .is_empty()
         || !matches!(
@@ -4789,9 +4752,9 @@ fn release_revoked_launch_generation(
             .map_err(|error| error.to_string())?
     {
         if hold.status == crate::cli::execution_state::ExecutionControlStatus::Active {
-            let prefs = crate::load_issue_monitor_prefs(
-                &crate::issue_monitor_prefs_path_for_repo_path(project_root),
-            )
+            let prefs = crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(
+                project_root,
+            ))
             .map_err(|error| error.to_string())?;
             if prefs.monitor_runtime_stop_requests.iter().any(|request| {
                 request.issue_number == number
@@ -4928,33 +4891,27 @@ fn run_monitor_failover<E: CliEnv>(
     project_root: Option<&std::path::Path>,
     number: u64,
     reason: &str,
-    target: crate::IssueMonitorStopTarget,
+    target: crate::SchedulerStopTarget,
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
-    let project_root = issue_monitor_project_root(env, project_root)?;
-    let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&project_root);
+    let project_root = scheduler_project_root(env, project_root)?;
+    let prefs_path = crate::scheduler_prefs_path_for_repo_path(&project_root);
     let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
-    let (prefs, (outcome, identity)) =
-        crate::try_mutate_issue_monitor_prefs(&prefs_path, |prefs| {
-            let mut monitor = crate::IssueMonitorState::with_prefs(
-                crate::IssueMonitorConfig::default(),
-                prefs.clone(),
-            );
-            let identity = monitor.launch_identity(number);
-            let outcome = monitor.failover_restart(&target, reason, &now);
-            if matches!(
-                outcome,
-                crate::IssueMonitorFailoverOutcome::Restarting { .. }
-            ) {
-                *prefs = monitor.prefs();
-            }
-            Ok((outcome, identity))
-        })
-        .map_err(io_as_api_error)?;
+    let (prefs, (outcome, identity)) = crate::try_mutate_scheduler_prefs(&prefs_path, |prefs| {
+        let mut monitor =
+            crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
+        let identity = monitor.launch_identity(number);
+        let outcome = monitor.failover_restart(&target, reason, &now);
+        if matches!(outcome, crate::SchedulerFailoverOutcome::Restarting { .. }) {
+            *prefs = monitor.prefs();
+        }
+        Ok((outcome, identity))
+    })
+    .map_err(io_as_api_error)?;
 
     let stopped_window_id = match outcome {
-        crate::IssueMonitorFailoverOutcome::Restarting { stopped_window_id } => stopped_window_id,
-        crate::IssueMonitorFailoverOutcome::AuthorityExhausted => {
+        crate::SchedulerFailoverOutcome::Restarting { stopped_window_id } => stopped_window_id,
+        crate::SchedulerFailoverOutcome::AuthorityExhausted => {
             out.push_str(
                 &serde_json::json!({
                     "number": number,
@@ -4966,14 +4923,14 @@ fn run_monitor_failover<E: CliEnv>(
             out.push('\n');
             return Ok(1);
         }
-        crate::IssueMonitorFailoverOutcome::Mismatch(mismatch) => {
-            out.push_str(&issue_monitor_stop_refusal(number, mismatch, &identity).to_string());
+        crate::SchedulerFailoverOutcome::Mismatch(mismatch) => {
+            out.push_str(&scheduler_stop_refusal(number, mismatch, &identity).to_string());
             out.push('\n');
             return Ok(1);
         }
     };
 
-    let delivery = issue_monitor_scan_delivery(request_immediate_monitor_scan(&project_root));
+    let delivery = scheduler_scan_delivery(request_immediate_monitor_scan(&project_root));
 
     out.push_str(
         &serde_json::json!({
@@ -5009,7 +4966,7 @@ fn run_monitor_verification_declare<E: CliEnv>(
     criteria: &[(String, String)],
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
-    let project_root = issue_monitor_project_root(env, project_root)?;
+    let project_root = scheduler_project_root(env, project_root)?;
     // The client and cache belong to the caller. A target root must retain
     // that repository identity before either fetching its Issue or writing prefs.
     let caller_root = gwt_core::paths::resolve_current_worktree_root(env.repo_path());
@@ -5037,17 +4994,15 @@ fn run_monitor_verification_declare<E: CliEnv>(
                 "cannot read SPEC acceptance: {error}"
             )));
         }
-        crate::issue_monitor_worker::acceptance_source_text(&entry.snapshot.body, &entry.spec_body)
+        crate::scheduler_worker::acceptance_source_text(&entry.snapshot.body, &entry.spec_body)
     } else {
         entry.snapshot.body
     };
-    let path = crate::issue_monitor_prefs_path_for_repo_path(&project_root);
+    let path = crate::scheduler_prefs_path_for_repo_path(&project_root);
     let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339();
-    let (_, result) = crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
-        let mut monitor = crate::IssueMonitorState::with_prefs(
-            crate::IssueMonitorConfig::default(),
-            prefs.clone(),
-        );
+    let (_, result) = crate::try_mutate_scheduler_prefs(&path, |prefs| {
+        let mut monitor =
+            crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
         let result = monitor.declare_verification(number, &source, criteria, &now);
         if result.is_ok() {
             *prefs = monitor.prefs();
@@ -5057,8 +5012,7 @@ fn run_monitor_verification_declare<E: CliEnv>(
     .map_err(io_as_api_error)?;
     match result {
         Ok(declaration) => {
-            let delivery =
-                issue_monitor_scan_delivery(request_immediate_monitor_scan(&project_root));
+            let delivery = scheduler_scan_delivery(request_immediate_monitor_scan(&project_root));
             out.push_str(&serde_json::json!({"number": number, "status": "awaiting_verification",
                 "verification_declaration": declaration,
                 "scan_requested": delivery.scan_requested, "scan_delivery": delivery.scan_delivery,
@@ -5097,8 +5051,8 @@ fn run_monitor_requeue<E: CliEnv>(
     force: bool,
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
-    let project_root = issue_monitor_project_root(env, project_root)?;
-    let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&project_root);
+    let project_root = scheduler_project_root(env, project_root)?;
+    let prefs_path = crate::scheduler_prefs_path_for_repo_path(&project_root);
     let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
     // Issue #4077 AC-3: read the claim hold before releasing the local one. A
     // foreign claim outlives this operation, and answering `requeued` while it
@@ -5127,17 +5081,15 @@ fn run_monitor_requeue<E: CliEnv>(
         return Ok(1);
     }
     let (prefs, (outcome, released_hold, cleared_retry, completed_stop_reason)) =
-        crate::try_mutate_issue_monitor_prefs(&prefs_path, |prefs| {
-            let mut monitor = crate::IssueMonitorState::with_prefs(
-                crate::IssueMonitorConfig::default(),
-                prefs.clone(),
-            );
+        crate::try_mutate_scheduler_prefs(&prefs_path, |prefs| {
+            let mut monitor =
+                crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
             let completed_stop_reason = monitor
                 .released_completed_reason(number)
                 .map(str::to_string);
             if completed_stop_reason.is_some() && !force {
                 return Ok((
-                    crate::IssueMonitorRequeueOutcome::NotHeld,
+                    crate::SchedulerRequeueOutcome::NotHeld,
                     None,
                     None,
                     completed_stop_reason,
@@ -5153,7 +5105,7 @@ fn run_monitor_requeue<E: CliEnv>(
             } else {
                 monitor.requeue_failed_issue(number, reason, &now)
             };
-            let not_held = matches!(outcome, crate::IssueMonitorRequeueOutcome::NotHeld);
+            let not_held = matches!(outcome, crate::SchedulerRequeueOutcome::NotHeld);
             // Issue #4918 AC-3: a retry floor holds the row without a failure
             // hold, so it reaches here as `NotHeld`. Tried before the holds
             // below because it is the only one that also resets the attempt
@@ -5178,7 +5130,7 @@ fn run_monitor_requeue<E: CliEnv>(
                 None
             };
             if released_hold.is_some()
-                || matches!(outcome, crate::IssueMonitorRequeueOutcome::Requeued { .. })
+                || matches!(outcome, crate::SchedulerRequeueOutcome::Requeued { .. })
             {
                 monitor.terminal_queue_push(&[number], "operator", &now);
                 *prefs = monitor.prefs();
@@ -5201,7 +5153,7 @@ fn run_monitor_requeue<E: CliEnv>(
     }
 
     let (stale_window_id, attempts_before, attempts_after) = match outcome {
-        crate::IssueMonitorRequeueOutcome::Requeued {
+        crate::SchedulerRequeueOutcome::Requeued {
             stale_window_id,
             attempts_before,
             attempts_after,
@@ -5209,7 +5161,7 @@ fn run_monitor_requeue<E: CliEnv>(
         // Fail closed and name the reason, so the caller can tell "I aimed at a
         // running agent" apart from "there was nothing to recover" instead of
         // retrying blindly.
-        crate::IssueMonitorRequeueOutcome::LaunchLive => {
+        crate::SchedulerRequeueOutcome::LaunchLive => {
             // Issue #4383: a persisted slot may outlive its window. The same
             // operator recovery still fails closed unless the authenticated
             // canvas and worktree-process observations prove it is gone.
@@ -5223,10 +5175,10 @@ fn run_monitor_requeue<E: CliEnv>(
                 out,
             );
         }
-        crate::IssueMonitorRequeueOutcome::NotHeld => {
+        crate::SchedulerRequeueOutcome::NotHeld => {
             if let Some(released_hold) = released_hold {
                 let delivery =
-                    issue_monitor_scan_delivery(request_immediate_monitor_scan(&project_root));
+                    scheduler_scan_delivery(request_immediate_monitor_scan(&project_root));
                 out.push_str(
                     &serde_json::json!({
                         "number": number,
@@ -5310,7 +5262,7 @@ fn run_monitor_requeue<E: CliEnv>(
         }
     };
 
-    let delivery = issue_monitor_scan_delivery(request_immediate_monitor_scan(&project_root));
+    let delivery = scheduler_scan_delivery(request_immediate_monitor_scan(&project_root));
 
     // Issue #4077 AC-3: the local hold is gone, but a live claim still owns the
     // issue on GitHub. Name it instead of reporting a queue position the next
@@ -5421,19 +5373,19 @@ impl MonitorBlockedClaim {
 /// release, so each caller keeps its fail-closed refusal.
 fn monitor_status_projection(
     project_root: &std::path::Path,
-) -> Option<crate::IssueMonitorAgentStatus> {
+) -> Option<crate::SchedulerAgentStatus> {
     serde_json::from_value(monitor_status_publication(project_root)?).ok()
 }
 
 fn monitor_status_publication(project_root: &std::path::Path) -> Option<serde_json::Value> {
-    crate::daemon_publisher::read_issue_monitor_status(project_root)
+    crate::daemon_publisher::read_scheduler_status(project_root)
         .ok()
         .flatten()
 }
 
 /// A launched row is a recovery candidate, including a slot retained after
 /// restart. The operator release separately proves an occupied window absent.
-fn agent_status_has_launched_row(status: &crate::IssueMonitorAgentStatus, number: u64) -> bool {
+fn agent_status_has_launched_row(status: &crate::SchedulerAgentStatus, number: u64) -> bool {
     status
         .inbox
         .iter()
@@ -5441,7 +5393,7 @@ fn agent_status_has_launched_row(status: &crate::IssueMonitorAgentStatus, number
 }
 
 fn agent_status_blocked_by_claim(
-    status: &crate::IssueMonitorAgentStatus,
+    status: &crate::SchedulerAgentStatus,
     number: u64,
 ) -> Option<MonitorBlockedClaim> {
     status
@@ -5471,13 +5423,11 @@ fn run_monitor_release_claim_block(
     blocked_by_claim: &MonitorBlockedClaim,
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
-    let (prefs, outcome) = crate::try_mutate_issue_monitor_prefs(prefs_path, |prefs| {
-        let mut monitor = crate::IssueMonitorState::with_prefs(
-            crate::IssueMonitorConfig::default(),
-            prefs.clone(),
-        );
+    let (prefs, outcome) = crate::try_mutate_scheduler_prefs(prefs_path, |prefs| {
+        let mut monitor =
+            crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
         let outcome = monitor.release_claim_block(number, reason, now);
-        if matches!(outcome, crate::IssueMonitorRequeueOutcome::Requeued { .. }) {
+        if matches!(outcome, crate::SchedulerRequeueOutcome::Requeued { .. }) {
             monitor.terminal_queue_push(&[number], "operator", now);
             *prefs = monitor.prefs();
         }
@@ -5486,11 +5436,11 @@ fn run_monitor_release_claim_block(
     .map_err(io_as_api_error)?;
 
     match outcome {
-        crate::IssueMonitorRequeueOutcome::Requeued { .. } => {}
+        crate::SchedulerRequeueOutcome::Requeued { .. } => {}
         // The projection race window is real: a launch can go live between the
         // daemon read and this mutation. Fail closed exactly like the failure
         // path.
-        crate::IssueMonitorRequeueOutcome::LaunchLive => {
+        crate::SchedulerRequeueOutcome::LaunchLive => {
             out.push_str(
                 &serde_json::json!({
                     "number": number,
@@ -5503,7 +5453,7 @@ fn run_monitor_release_claim_block(
             out.push('\n');
             return Ok(1);
         }
-        crate::IssueMonitorRequeueOutcome::NotHeld => {
+        crate::SchedulerRequeueOutcome::NotHeld => {
             out.push_str(
                 &serde_json::json!({
                     "number": number,
@@ -5518,7 +5468,7 @@ fn run_monitor_release_claim_block(
         }
     }
 
-    let delivery = issue_monitor_scan_delivery(request_immediate_monitor_scan(project_root));
+    let delivery = scheduler_scan_delivery(request_immediate_monitor_scan(project_root));
 
     // Issue #4077 AC-3: releasing our own hold does not expire the other
     // Monitor's claim comment; the issue stays unlaunchable until it lapses.
@@ -5555,7 +5505,7 @@ fn run_monitor_release_stranded_launch(
     number: u64,
     reason: &str,
     now: &str,
-    projection: Option<&crate::IssueMonitorAgentStatus>,
+    projection: Option<&crate::SchedulerAgentStatus>,
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
     // Window snapshots are transient driver state, not preferences. Obtain a
@@ -5563,12 +5513,10 @@ fn run_monitor_release_stranded_launch(
     // canvas never authorizes release of a slot.
     let live_windows = crate::cli::pane::live_windows(project_root).ok();
     let observations =
-        crate::issue_monitor_worker::read_execution_observations(project_root, &[number]);
-    let (prefs, outcome) = crate::try_mutate_issue_monitor_prefs(prefs_path, |prefs| {
-        let mut monitor = crate::IssueMonitorState::with_prefs(
-            crate::IssueMonitorConfig::default(),
-            prefs.clone(),
-        );
+        crate::scheduler_worker::read_execution_observations(project_root, &[number]);
+    let (prefs, outcome) = crate::try_mutate_scheduler_prefs(prefs_path, |prefs| {
+        let mut monitor =
+            crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
         if let Some(windows) = &live_windows {
             let mut tabs = windows
                 .iter()
@@ -5589,12 +5537,12 @@ fn run_monitor_release_stranded_launch(
                 }
             }
             monitor.record_window_snapshot_for_tabs(
-                crate::IssueMonitorWindowSnapshot {
+                crate::SchedulerWindowSnapshot {
                     project_tab_id: tabs.first().cloned().unwrap_or_default(),
                     observed_at: now.to_string(),
                     windows: windows
                         .iter()
-                        .map(|window| crate::IssueMonitorWindowObservation {
+                        .map(|window| crate::SchedulerWindowObservation {
                             monitor_owned: true,
                             window_id: window.id.clone(),
                             issue_number: window.linked_issue_number,
@@ -5610,8 +5558,7 @@ fn run_monitor_release_stranded_launch(
             );
         }
         let exited = observations.get(&number).is_some_and(|observation| {
-            observation.settlement
-                == crate::issue_monitor::IssueMonitorExecutionSettlement::Completed
+            observation.settlement == crate::scheduler::SchedulerExecutionSettlement::Completed
                 && monitor.retire_exited_settled_holder(number, observation, now)
         });
         // The driver may still count a slot its durable prefs no longer hold.
@@ -5639,12 +5586,12 @@ fn run_monitor_release_stranded_launch(
                         })
                 });
             if !missing {
-                return Ok(crate::IssueMonitorRequeueOutcome::LaunchLive);
+                return Ok(crate::SchedulerRequeueOutcome::LaunchLive);
             }
         }
-        crate::issue_monitor_worker::apply_process_holds(&mut monitor, &observations);
+        crate::scheduler_worker::apply_process_holds(&mut monitor, &observations);
         let outcome = monitor.release_stranded_launch(number, reason, now);
-        if matches!(outcome, crate::IssueMonitorRequeueOutcome::Requeued { .. }) {
+        if matches!(outcome, crate::SchedulerRequeueOutcome::Requeued { .. }) {
             monitor.terminal_queue_push(&[number], "operator", now);
             *prefs = monitor.prefs();
         }
@@ -5653,8 +5600,8 @@ fn run_monitor_release_stranded_launch(
     .map_err(io_as_api_error)?;
 
     match outcome {
-        crate::IssueMonitorRequeueOutcome::Requeued { .. } => {}
-        crate::IssueMonitorRequeueOutcome::LaunchLive => {
+        crate::SchedulerRequeueOutcome::Requeued { .. } => {}
+        crate::SchedulerRequeueOutcome::LaunchLive => {
             out.push_str(
                 &serde_json::json!({
                     "number": number,
@@ -5667,7 +5614,7 @@ fn run_monitor_release_stranded_launch(
             out.push('\n');
             return Ok(1);
         }
-        crate::IssueMonitorRequeueOutcome::NotHeld => {
+        crate::SchedulerRequeueOutcome::NotHeld => {
             out.push_str(
                 &serde_json::json!({
                     "number": number,
@@ -5682,7 +5629,7 @@ fn run_monitor_release_stranded_launch(
         }
     }
 
-    let delivery = issue_monitor_scan_delivery(request_immediate_monitor_scan(project_root));
+    let delivery = scheduler_scan_delivery(request_immediate_monitor_scan(project_root));
     out.push_str(
         &serde_json::json!({
             "number": number,
@@ -5705,20 +5652,20 @@ fn run_monitor_release_stranded_launch(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct IssueMonitorScanDelivery {
+struct SchedulerScanDelivery {
     scan_requested: bool,
     scan_delivery: &'static str,
     scan_error: Option<String>,
 }
 
-fn issue_monitor_scan_delivery(result: Result<(), String>) -> IssueMonitorScanDelivery {
+fn scheduler_scan_delivery(result: Result<(), String>) -> SchedulerScanDelivery {
     match result {
-        Ok(()) => IssueMonitorScanDelivery {
+        Ok(()) => SchedulerScanDelivery {
             scan_requested: true,
             scan_delivery: "immediate",
             scan_error: None,
         },
-        Err(error) => IssueMonitorScanDelivery {
+        Err(error) => SchedulerScanDelivery {
             scan_requested: false,
             scan_delivery: "unavailable",
             scan_error: Some(error),
@@ -5743,42 +5690,42 @@ fn request_monitor_scan(
         None => serde_json::json!({"scan_now": {}}),
     };
     let payload =
-        crate::runtime_daemon_events::issue_monitor_payload("control", control, std::process::id());
+        crate::runtime_daemon_events::scheduler_payload("control", control, std::process::id());
     let result = publish_monitor_config_set(project_root, payload);
     #[cfg(not(unix))]
     if matches!(
         result,
-        Err(crate::runtime_daemon_events::IssueMonitorControlPublishError::TransportUnavailable(_))
+        Err(crate::runtime_daemon_events::SchedulerControlPublishError::TransportUnavailable(_))
     ) {
-        return super::pane::request_issue_monitor_scan_now(project_root, launch_now);
+        return super::pane::request_scheduler_scan_now(project_root, launch_now);
     }
     result.map_err(|error| match error {
-        crate::runtime_daemon_events::IssueMonitorControlPublishError::TransportUnavailable(_) => {
+        crate::runtime_daemon_events::SchedulerControlPublishError::TransportUnavailable(_) => {
             "daemon_control_unavailable".to_string()
         }
-        crate::runtime_daemon_events::IssueMonitorControlPublishError::OutcomeUnknown(_) => {
+        crate::runtime_daemon_events::SchedulerControlPublishError::OutcomeUnknown(_) => {
             "scan_delivery_unknown".to_string()
         }
-        crate::runtime_daemon_events::IssueMonitorControlPublishError::Busy(_) => {
+        crate::runtime_daemon_events::SchedulerControlPublishError::Busy(_) => {
             "scan_request_busy".to_string()
         }
-        crate::runtime_daemon_events::IssueMonitorControlPublishError::RecoveryBlocked => {
+        crate::runtime_daemon_events::SchedulerControlPublishError::RecoveryBlocked => {
             "authority_recovery_blocked".to_string()
         }
-        crate::runtime_daemon_events::IssueMonitorControlPublishError::Rejected(_) => {
+        crate::runtime_daemon_events::SchedulerControlPublishError::Rejected(_) => {
             "scan_request_rejected".to_string()
         }
     })
 }
 
 /// SPEC-3431 FR-031: a stable, greppable name for each refusal.
-fn issue_monitor_stop_mismatch_label(mismatch: crate::IssueMonitorStopMismatch) -> &'static str {
+fn scheduler_stop_mismatch_label(mismatch: crate::SchedulerStopMismatch) -> &'static str {
     match mismatch {
-        crate::IssueMonitorStopMismatch::UnknownIssue => "unknown_issue",
-        crate::IssueMonitorStopMismatch::NotRunning => "not_running",
-        crate::IssueMonitorStopMismatch::ClaimMismatch => "claim_mismatch",
-        crate::IssueMonitorStopMismatch::DeliveryMismatch => "delivery_mismatch",
-        crate::IssueMonitorStopMismatch::WindowMismatch => "window_mismatch",
+        crate::SchedulerStopMismatch::UnknownIssue => "unknown_issue",
+        crate::SchedulerStopMismatch::NotRunning => "not_running",
+        crate::SchedulerStopMismatch::ClaimMismatch => "claim_mismatch",
+        crate::SchedulerStopMismatch::DeliveryMismatch => "delivery_mismatch",
+        crate::SchedulerStopMismatch::WindowMismatch => "window_mismatch",
     }
 }
 
@@ -5789,43 +5736,43 @@ fn issue_monitor_stop_mismatch_label(mismatch: crate::IssueMonitorStopMismatch) 
 /// lost — and the durable snapshot it would have to read instead is exactly
 /// what a short-lived `gwtd` process does not carry. The live identity travels
 /// with the refusal so the next request can be built from this answer.
-fn issue_monitor_stop_refusal(
+fn scheduler_stop_refusal(
     number: u64,
-    mismatch: crate::IssueMonitorStopMismatch,
-    identity: &crate::IssueMonitorLaunchIdentity,
+    mismatch: crate::SchedulerStopMismatch,
+    identity: &crate::SchedulerLaunchIdentity,
 ) -> serde_json::Value {
     serde_json::json!({
         "number": number,
         "status": "refused",
-        "mismatch": issue_monitor_stop_mismatch_label(mismatch),
+        "mismatch": scheduler_stop_mismatch_label(mismatch),
         "live_launch": {
             "active": identity.active,
             "claim_id": identity.claim_id,
             "delivery_id": identity.delivery_id,
             "window_id": identity.window_id,
         },
-        "detail": issue_monitor_stop_refusal_detail(mismatch),
+        "detail": scheduler_stop_refusal_detail(mismatch),
     })
 }
 
-fn issue_monitor_stop_refusal_detail(mismatch: crate::IssueMonitorStopMismatch) -> &'static str {
+fn scheduler_stop_refusal_detail(mismatch: crate::SchedulerStopMismatch) -> &'static str {
     match mismatch {
-        crate::IssueMonitorStopMismatch::UnknownIssue => {
+        crate::SchedulerStopMismatch::UnknownIssue => {
             "no launch, failure, or completion for this issue is recorded — if its inbox row \
              still reads `launched`, recover it with issue.monitor.requeue"
         }
-        crate::IssueMonitorStopMismatch::NotRunning => {
+        crate::SchedulerStopMismatch::NotRunning => {
             "the issue is recorded but no launch is running — use issue.monitor.requeue to \
              return it to the queue"
         }
-        crate::IssueMonitorStopMismatch::ClaimMismatch => {
+        crate::SchedulerStopMismatch::ClaimMismatch => {
             "another claim holds this launch; retry with the claim_id reported in live_launch"
         }
-        crate::IssueMonitorStopMismatch::DeliveryMismatch => {
+        crate::SchedulerStopMismatch::DeliveryMismatch => {
             "a different pending delivery holds this launch; retry with the delivery_id \
              reported in live_launch"
         }
-        crate::IssueMonitorStopMismatch::WindowMismatch => {
+        crate::SchedulerStopMismatch::WindowMismatch => {
             "a different window holds this launch; retry with the window_id reported in \
              live_launch"
         }
@@ -5834,14 +5781,14 @@ fn issue_monitor_stop_refusal_detail(mismatch: crate::IssueMonitorStopMismatch) 
 
 #[allow(clippy::too_many_arguments)]
 fn apply_monitor_config_set(
-    prefs: &mut crate::IssueMonitorPrefs,
+    prefs: &mut crate::SchedulerPrefs,
     enabled: Option<bool>,
     autonomous_mode: Option<bool>,
     max_active: Option<usize>,
     max_active_auto: bool,
     auto_close_merged_issues: Option<bool>,
     launch_agent: Option<&str>,
-    update_drain: Option<crate::IssueMonitorUpdateDrainControl>,
+    update_drain: Option<crate::SchedulerUpdateDrainControl>,
     caller_is_resident_pm: bool,
 ) -> io::Result<()> {
     validate_monitor_config_set(
@@ -5855,7 +5802,7 @@ fn apply_monitor_config_set(
         caller_is_resident_pm,
     )?;
     let mut candidate =
-        crate::IssueMonitorState::with_prefs(crate::IssueMonitorConfig::default(), prefs.clone());
+        crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
     if let Some(enabled) = enabled {
         candidate
             .set_enabled_with_effect_revocation(enabled)
@@ -5870,7 +5817,7 @@ fn apply_monitor_config_set(
         let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
         candidate.set_max_active_agents_override_with_source(
             max_active,
-            crate::issue_monitor::IssueMonitorMaxActiveChangeSource::JsonOperation,
+            crate::scheduler::SchedulerMaxActiveChangeSource::JsonOperation,
             &now,
         );
     }
@@ -5897,23 +5844,23 @@ fn apply_monitor_config_set(
 /// running gwt version. Whether a staged update manifest exists is not this
 /// surface's question (#3906 wires that); the drain only pauses admission.
 pub(crate) fn apply_update_drain(
-    monitor: &mut crate::IssueMonitorState,
-    update_drain: Option<crate::IssueMonitorUpdateDrainControl>,
+    monitor: &mut crate::SchedulerState,
+    update_drain: Option<crate::SchedulerUpdateDrainControl>,
 ) {
     let now = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
     match update_drain {
-        Some(crate::IssueMonitorUpdateDrainControl::Toggle(true)) => monitor.set_update_drain(
-            crate::IssueMonitorUpdateDrainReason::Manual,
+        Some(crate::SchedulerUpdateDrainControl::Toggle(true)) => monitor.set_update_drain(
+            crate::SchedulerUpdateDrainReason::Manual,
             env!("CARGO_PKG_VERSION"),
             &now,
         ),
         // Issue #3906 AC-3: the update mechanism names the staged version.
-        Some(crate::IssueMonitorUpdateDrainControl::Raise {
+        Some(crate::SchedulerUpdateDrainControl::Raise {
             reason,
             version,
             automatic,
         }) => monitor.set_update_drain_with_origin(reason, &version, &now, automatic),
-        Some(crate::IssueMonitorUpdateDrainControl::Toggle(false)) => monitor.clear_update_drain(),
+        Some(crate::SchedulerUpdateDrainControl::Toggle(false)) => monitor.clear_update_drain(),
         None => {}
     }
 }
@@ -5926,13 +5873,13 @@ fn validate_monitor_config_set(
     max_active_auto: bool,
     auto_close_merged_issues: Option<bool>,
     launch_agent: Option<&str>,
-    update_drain: Option<&crate::IssueMonitorUpdateDrainControl>,
+    update_drain: Option<&crate::SchedulerUpdateDrainControl>,
     caller_is_resident_pm: bool,
 ) -> io::Result<()> {
     if launch_agent.is_some_and(|agent| agent.trim().is_empty()) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            crate::IssueMonitorLaunchProfileSwitchError::InvalidAgent.to_string(),
+            crate::SchedulerLaunchProfileSwitchError::InvalidAgent.to_string(),
         ));
     }
     if enabled.is_none()
@@ -5989,10 +5936,10 @@ fn run_monitor_config_set<E: CliEnv>(
     max_active_auto: bool,
     auto_close_merged_issues: Option<bool>,
     launch_agent: Option<&str>,
-    update_drain: Option<crate::IssueMonitorUpdateDrainControl>,
+    update_drain: Option<crate::SchedulerUpdateDrainControl>,
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
-    let project_root = issue_monitor_project_root(env, project_root)?;
+    let project_root = scheduler_project_root(env, project_root)?;
     // SPEC #4778 AC-1: resolved once, here, so the refusal and the local
     // fallback below cannot disagree about who the caller is.
     let caller_is_resident_pm = super::pm::caller_is_registered_pm(&project_root);
@@ -6007,7 +5954,7 @@ fn run_monitor_config_set<E: CliEnv>(
         caller_is_resident_pm,
     )
     .map_err(io_as_api_error)?;
-    crate::agent_registry::preflight_write(&crate::issue_monitor_prefs_path_for_repo_path(
+    crate::agent_registry::preflight_write(&crate::scheduler_prefs_path_for_repo_path(
         &project_root,
     ))
     .map_err(io_as_api_error)?;
@@ -6015,26 +5962,21 @@ fn run_monitor_config_set<E: CliEnv>(
     // cannot be cleared while we defer the older captured version.
     let clear_snapshot = if matches!(
         update_drain,
-        Some(crate::IssueMonitorUpdateDrainControl::Toggle(false))
+        Some(crate::SchedulerUpdateDrainControl::Toggle(false))
     ) {
         Some(
-            crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(
-                &project_root,
-            ))
-            .map_err(io_as_api_error)?,
+            crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(&project_root))
+                .map_err(io_as_api_error)?,
         )
     } else {
         None
     };
     let clear_guard = clear_snapshot
         .as_ref()
-        .map(crate::IssueMonitorPrefs::config_token);
+        .map(crate::SchedulerPrefs::config_token);
     if let Some(snapshot) = &clear_snapshot {
-        crate::issue_monitor::check_expected_issue_monitor_config_token(
-            snapshot,
-            expected_config_token,
-        )
-        .map_err(io_as_api_error)?;
+        crate::scheduler::check_expected_scheduler_config_token(snapshot, expected_config_token)
+            .map_err(io_as_api_error)?;
     }
     let expected_config_token = expected_config_token.or(clear_guard.as_deref());
     let defer_version = clear_snapshot.as_ref().and_then(|prefs| {
@@ -6042,7 +5984,7 @@ fn run_monitor_config_set<E: CliEnv>(
             .effective_update_drain()
             .filter(|drain| {
                 prefs.enabled
-                    && drain.reason == crate::IssueMonitorUpdateDrainReason::Auto
+                    && drain.reason == crate::SchedulerUpdateDrainReason::Auto
                     && drain.automatic.unwrap_or(prefs.autonomous_mode)
             })
             .map(|drain| drain.version.clone())
@@ -6051,14 +5993,13 @@ fn run_monitor_config_set<E: CliEnv>(
     // before publishing so the daemon never has to reject a control it
     // cannot explain back to the caller.
     if launch_agent.is_some() {
-        let prefs = crate::load_issue_monitor_prefs(
-            &crate::issue_monitor_prefs_path_for_repo_path(&project_root),
-        )
-        .map_err(io_as_api_error)?;
+        let prefs =
+            crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(&project_root))
+                .map_err(io_as_api_error)?;
         if prefs.launch_profile.is_none() {
             return Err(io_as_api_error(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                crate::IssueMonitorLaunchProfileSwitchError::NoSavedProfile.to_string(),
+                crate::SchedulerLaunchProfileSwitchError::NoSavedProfile.to_string(),
             )));
         }
     }
@@ -6120,7 +6061,7 @@ fn run_monitor_config_set<E: CliEnv>(
         serde_json::json!({"config_set": config})
     };
     let payload =
-        crate::runtime_daemon_events::issue_monitor_payload("control", control, std::process::id());
+        crate::runtime_daemon_events::scheduler_payload("control", control, std::process::id());
     let publication = publish_monitor_config_set(&project_root, payload);
     let mut recovery_off_only = false;
     if let Err(error) = publication {
@@ -6129,7 +6070,7 @@ fn run_monitor_config_set<E: CliEnv>(
         // control fail-closed, including an ON bundled with a capacity change.
         let recovery_control = matches!(
             &error,
-            crate::runtime_daemon_events::IssueMonitorControlPublishError::RecoveryBlocked
+            crate::runtime_daemon_events::SchedulerControlPublishError::RecoveryBlocked
         ) && caller_is_resident_pm
             && enabled != Some(true)
             && autonomous_mode.is_none()
@@ -6139,10 +6080,10 @@ fn run_monitor_config_set<E: CliEnv>(
         if !error.allows_local_fallback() && !recovery_control {
             return Err(local_save_error(io::Error::other(error.to_string())));
         }
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&project_root);
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&project_root);
         let control_id = uuid::Uuid::new_v4().to_string();
         let mut shared_write_started = false;
-        let mutation = |prefs: &mut crate::IssueMonitorPrefs| {
+        let mutation = |prefs: &mut crate::SchedulerPrefs| {
             if recovery_control && !super::pm::caller_is_registered_pm(&project_root) {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
@@ -6172,14 +6113,14 @@ fn run_monitor_config_set<E: CliEnv>(
                 requested,
                 &control_id,
             )?;
-            crate::issue_monitor::apply_machine_policy_to_prefs(&mut candidate, &policy);
+            crate::scheduler::apply_machine_policy_to_prefs(&mut candidate, &policy);
             *prefs = candidate;
             Ok(())
         };
         recovery_off_only =
             recovery_control && enabled == Some(false) && max_active.is_none() && !max_active_auto;
         let commit = if recovery_off_only {
-            crate::issue_monitor::disable_issue_monitor_during_recovery(
+            crate::scheduler::disable_scheduler_during_recovery(
                 &prefs_path,
                 expected_config_token,
                 || super::pm::caller_is_registered_pm(&project_root),
@@ -6188,12 +6129,12 @@ fn run_monitor_config_set<E: CliEnv>(
         } else if recovery_control {
             // This is the same typed, locked transaction used by direct stop:
             // preserve the fence and reject unreadable prefs or epoch overflow.
-            crate::try_mutate_issue_monitor_prefs(&prefs_path, mutation)
+            crate::try_mutate_scheduler_prefs(&prefs_path, mutation)
         } else {
-            crate::try_mutate_issue_monitor_prefs_without_authority_fence(&prefs_path, mutation)
+            crate::try_mutate_scheduler_prefs_without_authority_fence(&prefs_path, mutation)
         };
         commit.map_err(|error| {
-            if shared_write_started && error.to_string() != crate::issue_monitor::ISSUE_MONITOR_CONFIG_CONFLICT_ERROR {
+            if shared_write_started && error.to_string() != crate::scheduler::SCHEDULER_CONFIG_CONFLICT_ERROR {
                 local_save_error(io::Error::other(format!(
                     "shared Max active save outcome is uncertain (control {control_id}); machine policy may be committed while project configuration is not. Re-read issue.monitor.status before retrying: {error}"
                 )))
@@ -6202,12 +6143,11 @@ fn run_monitor_config_set<E: CliEnv>(
             }
         })?;
     }
-    let prefs = crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(
-        &project_root,
-    ))
-    .map_err(local_save_error)?;
+    let prefs =
+        crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(&project_root))
+            .map_err(local_save_error)?;
     let mut monitor =
-        crate::IssueMonitorState::with_prefs(crate::IssueMonitorConfig::default(), prefs.clone());
+        crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
     if !recovery_off_only {
         monitor.refresh_agent_capacity(&project_root);
     }
@@ -6226,7 +6166,7 @@ fn run_monitor_config_set<E: CliEnv>(
                 .auto_close_merged_issues
                 .unwrap_or(prefs.autonomous_mode),
             "launch_profile": prefs.launch_profile.as_ref().map(|profile| {
-                crate::issue_monitor_launch_profile_summary(&profile.clone().into())
+                crate::scheduler_launch_profile_summary(&profile.clone().into())
             }),
             "update_drain": prefs.update_drain,
         })
@@ -6239,9 +6179,9 @@ fn run_monitor_config_set<E: CliEnv>(
 /// SPEC #3914 FR-011: the pool projection shared by `issue.monitor.profiles`
 /// and the `profiles.set` reply: every candidate with its pool index, summary
 /// and current hold, plus the provider holds.
-fn monitor_profiles_projection(prefs: &crate::IssueMonitorPrefs) -> serde_json::Value {
+fn monitor_profiles_projection(prefs: &crate::SchedulerPrefs) -> serde_json::Value {
     let monitor =
-        crate::IssueMonitorState::with_prefs(crate::IssueMonitorConfig::default(), prefs.clone());
+        crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
     let status = monitor.status_view();
     let launch_profiles = prefs
         .launch_profile_pool()
@@ -6285,7 +6225,7 @@ fn monitor_profiles_projection(prefs: &crate::IssueMonitorPrefs) -> serde_json::
 
 /// Project pool/head observation. Captured requests also fence the shared
 /// settings generation when resolving a registered person's omitted core.
-fn monitor_profiles_token(prefs: &crate::IssueMonitorPrefs) -> String {
+fn monitor_profiles_token(prefs: &crate::SchedulerPrefs) -> String {
     use sha2::Digest;
     let observed = serde_json::to_vec(&(prefs.launch_profile_pool(), &prefs.launch_profile))
         .expect("saved launch profiles serialize");
@@ -6297,11 +6237,10 @@ fn run_monitor_profiles<E: CliEnv>(
     project_root: Option<&std::path::Path>,
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
-    let project_root = issue_monitor_project_root(env, project_root)?;
-    let prefs = crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(
-        &project_root,
-    ))
-    .map_err(io_as_api_error)?;
+    let project_root = scheduler_project_root(env, project_root)?;
+    let prefs =
+        crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(&project_root))
+            .map_err(io_as_api_error)?;
     out.push_str(&monitor_profiles_projection(&prefs).to_string());
     out.push('\n');
     Ok(0)
@@ -6325,7 +6264,7 @@ fn is_valid_prefer_for_tag(tag: &str) -> bool {
 /// Shared by the daemon control and the local
 /// fallback so the two can never accept different pools.
 pub fn validate_monitor_profiles_set(
-    profiles: &[crate::IssueMonitorLaunchProfile],
+    profiles: &[crate::SchedulerLaunchProfile],
     _usage_threshold_percent: Option<u8>,
 ) -> io::Result<()> {
     if profiles.is_empty() {
@@ -6338,7 +6277,7 @@ pub fn validate_monitor_profiles_set(
     for profile in profiles {
         let provider = match gwt_agent::resolve_agent_id(&profile.agent_id) {
             Some(gwt_agent::AgentId::Custom(id))
-                if crate::issue_monitor::custom_coding_agent_definition(&id).is_some() =>
+                if crate::scheduler::custom_coding_agent_definition(&id).is_some() =>
             {
                 id.to_ascii_lowercase()
             }
@@ -6356,7 +6295,7 @@ pub fn validate_monitor_profiles_set(
                 "codex_speed is only supported for Codex launch profiles",
             ));
         }
-        let identity = crate::issue_monitor::launch_profile_identity(profile);
+        let identity = crate::scheduler::launch_profile_identity(profile);
         if !providers.insert(identity) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -6378,14 +6317,14 @@ pub fn validate_monitor_profiles_set(
 }
 
 fn apply_monitor_profiles_set(
-    prefs: &mut crate::IssueMonitorPrefs,
-    profiles: &[crate::IssueMonitorLaunchProfile],
+    prefs: &mut crate::SchedulerPrefs,
+    profiles: &[crate::SchedulerLaunchProfile],
     usage_threshold_percent: Option<u8>,
 ) -> io::Result<()> {
     validate_monitor_profiles_set(profiles, usage_threshold_percent)?;
     crate::agent_names::validate_registered_profiles(prefs, profiles).map_err(io::Error::other)?;
     let mut candidate =
-        crate::IssueMonitorState::with_prefs(crate::IssueMonitorConfig::default(), prefs.clone());
+        crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
     // Same revocation the GUI save performs: proposals prepared against the
     // previous pool must not commit under the new one.
     candidate
@@ -6400,11 +6339,11 @@ fn run_monitor_profiles_set<E: CliEnv>(
     env: &E,
     project_root: Option<&std::path::Path>,
     expected_profiles_token: Option<&str>,
-    profiles: Vec<crate::IssueMonitorLaunchProfilePatch>,
+    profiles: Vec<crate::SchedulerLaunchProfilePatch>,
     usage_threshold_percent: Option<u8>,
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
-    let project_root = issue_monitor_project_root(env, project_root)?;
+    let project_root = scheduler_project_root(env, project_root)?;
     set_monitor_profiles(
         &project_root,
         expected_profiles_token,
@@ -6418,18 +6357,17 @@ fn run_monitor_profiles_set<E: CliEnv>(
 fn set_monitor_profiles(
     project_root: &std::path::Path,
     expected_profiles_token: Option<&str>,
-    profiles: Vec<crate::IssueMonitorLaunchProfilePatch>,
+    profiles: Vec<crate::SchedulerLaunchProfilePatch>,
     usage_threshold_percent: Option<u8>,
     out: &mut String,
     publish: impl FnOnce(
         &std::path::Path,
         serde_json::Value,
-    )
-        -> Result<(), crate::runtime_daemon_events::IssueMonitorControlPublishError>,
+    ) -> Result<(), crate::runtime_daemon_events::SchedulerControlPublishError>,
 ) -> Result<i32, SpecOpsError> {
-    let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(project_root);
+    let prefs_path = crate::scheduler_prefs_path_for_repo_path(project_root);
     crate::agent_registry::preflight_write(&prefs_path).map_err(io_as_api_error)?;
-    let saved = crate::load_issue_monitor_prefs(&prefs_path).map_err(io_as_api_error)?;
+    let saved = crate::load_scheduler_prefs(&prefs_path).map_err(io_as_api_error)?;
     if expected_profiles_token.is_some_and(|expected| expected != monitor_profiles_token(&saved)) {
         return Err(io_as_api_error(io::Error::new(
             io::ErrorKind::WouldBlock,
@@ -6439,10 +6377,10 @@ fn set_monitor_profiles(
     // Capture exactly the token's pool/head. The unchanged daemon/fallback
     // read-set comparison fences this observation under the writer lock;
     // no new precondition is sent for an older daemon to silently ignore.
-    let request = crate::issue_monitor::IssueMonitorProfilesSetRequest::capture(&saved, profiles)
+    let request = crate::scheduler::SchedulerProfilesSetRequest::capture(&saved, profiles)
         .map_err(io_as_api_error)?;
 
-    let payload = crate::runtime_daemon_events::issue_monitor_payload(
+    let payload = crate::runtime_daemon_events::scheduler_payload(
         "control",
         serde_json::json!({"profiles_patch": request}),
         std::process::id(),
@@ -6458,7 +6396,7 @@ fn set_monitor_profiles(
             (committed, changes)
         }
         Err(error) if error.allows_local_fallback() => {
-            crate::try_mutate_issue_monitor_prefs_without_authority_fence(&prefs_path, |prefs| {
+            crate::try_mutate_scheduler_prefs_without_authority_fence(&prefs_path, |prefs| {
                 let (profiles, changes) = request.resolve(prefs)?;
                 apply_monitor_profiles_set(prefs, &profiles, usage_threshold_percent)?;
                 Ok(changes)
@@ -6483,8 +6421,8 @@ fn set_monitor_profiles(
 fn publish_monitor_config_set(
     project_root: &std::path::Path,
     payload: serde_json::Value,
-) -> Result<(), crate::runtime_daemon_events::IssueMonitorControlPublishError> {
-    crate::daemon_publisher::publish_durable_issue_monitor_control(project_root, payload)
+) -> Result<(), crate::runtime_daemon_events::SchedulerControlPublishError> {
+    crate::daemon_publisher::publish_durable_scheduler_control(project_root, payload)
 }
 
 /// Issue #3844: the Issue an agent's wait declaration is about. The launch
@@ -6509,32 +6447,32 @@ fn monitor_launch_is_live(
     project_root: &std::path::Path,
     number: u64,
 ) -> Result<bool, SpecOpsError> {
-    if let Some(status) = crate::daemon_publisher::read_issue_monitor_status_with_timeout(
+    if let Some(status) = crate::daemon_publisher::read_scheduler_status_with_timeout(
         project_root,
         MONITOR_WAIT_IPC_TIMEOUT,
     )
     .map_err(|error| io_as_api_error(io::Error::other(error.to_string())))?
     {
-        let status = serde_json::from_value::<crate::IssueMonitorAgentStatus>(status)
+        let status = serde_json::from_value::<crate::SchedulerAgentStatus>(status)
             .map_err(|error| io_as_api_error(io::Error::other(error)))?;
         return Ok(status.active_launches.contains(&number));
     }
-    let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(project_root);
-    let prefs = crate::load_issue_monitor_prefs(&prefs_path).map_err(io_as_api_error)?;
-    let monitor = crate::IssueMonitorState::with_prefs(crate::IssueMonitorConfig::default(), prefs);
+    let prefs_path = crate::scheduler_prefs_path_for_repo_path(project_root);
+    let prefs = crate::load_scheduler_prefs(&prefs_path).map_err(io_as_api_error)?;
+    let monitor = crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs);
     Ok(monitor.active_issue_numbers().contains(&number))
 }
 
 fn publish_monitor_wait_control(
     project_root: &std::path::Path,
     wait: serde_json::Value,
-) -> Result<(), crate::runtime_daemon_events::IssueMonitorControlPublishError> {
-    let payload = crate::runtime_daemon_events::issue_monitor_payload(
+) -> Result<(), crate::runtime_daemon_events::SchedulerControlPublishError> {
+    let payload = crate::runtime_daemon_events::scheduler_payload(
         "control",
         serde_json::json!({ "wait": wait }),
         std::process::id(),
     );
-    crate::daemon_publisher::publish_issue_monitor_control_with_timeout(
+    crate::daemon_publisher::publish_scheduler_control_with_timeout(
         project_root,
         payload,
         MONITOR_WAIT_IPC_TIMEOUT,
@@ -6556,7 +6494,7 @@ fn record_monitor_wait_in_prefs(
     clear: bool,
     now: &str,
 ) -> Result<(), String> {
-    let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(project_root);
+    let prefs_path = crate::scheduler_prefs_path_for_repo_path(project_root);
     mutate_monitor_wait_with_subject(
         project_root,
         &prefs_path,
@@ -6581,7 +6519,7 @@ fn record_monitor_wait_in_prefs(
                 crate::clear_wait_on_record(record, now);
             } else {
                 if let Some(subject) = subject {
-                    if !crate::issue_monitor::apply_wait_subject_on_record(record, subject) {
+                    if !crate::scheduler::apply_wait_subject_on_record(record, subject) {
                         return Err(io::Error::new(
                             io::ErrorKind::WouldBlock,
                             "wait provenance changed before fallback declaration",
@@ -6590,11 +6528,11 @@ fn record_monitor_wait_in_prefs(
                 }
                 if record.wait.as_ref().is_some_and(|wait| {
                     let commit_at = gwt_core::timestamp::UtcTimestamp::now().to_rfc3339_seconds();
-                    !crate::issue_monitor::wait_cap_has_time(wait, &commit_at)
+                    !crate::scheduler::wait_cap_has_time(wait, &commit_at)
                 }) {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidInput,
-                        crate::runtime_daemon_events::ISSUE_MONITOR_WAIT_CAP_EXPIRED_ERROR,
+                        crate::runtime_daemon_events::SCHEDULER_WAIT_CAP_EXPIRED_ERROR,
                     ));
                 }
                 crate::declare_wait_on_record(record, reason, resume_condition, now);
@@ -6615,11 +6553,11 @@ fn mutate_monitor_wait_with_subject<T>(
     number: u64,
     declare: bool,
     mutation: impl FnOnce(
-        &mut crate::IssueMonitorPrefs,
-        Option<&crate::issue_monitor::IssueMonitorWaitSubject>,
+        &mut crate::SchedulerPrefs,
+        Option<&crate::scheduler::SchedulerWaitSubject>,
     ) -> io::Result<T>,
-) -> io::Result<(crate::IssueMonitorPrefs, T)> {
-    let snapshot = crate::load_issue_monitor_prefs(prefs_path)?;
+) -> io::Result<(crate::SchedulerPrefs, T)> {
+    let snapshot = crate::load_scheduler_prefs(prefs_path)?;
     let record = snapshot
         .autonomous_records
         .iter()
@@ -6657,7 +6595,7 @@ fn mutate_monitor_wait_with_subject<T>(
                 "wait subject changed before fallback",
             ));
         }
-        crate::try_mutate_issue_monitor_prefs_without_authority_fence(prefs_path, |prefs| {
+        crate::try_mutate_scheduler_prefs_without_authority_fence(prefs_path, |prefs| {
             let record = prefs
                 .autonomous_records
                 .iter()
@@ -6696,7 +6634,7 @@ fn run_monitor_wait<E: CliEnv>(
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
     use crate::runtime_daemon_events::{
-        IssueMonitorControlPublishError, ISSUE_MONITOR_WAIT_CAP_EXPIRED_ERROR,
+        SchedulerControlPublishError, SCHEDULER_WAIT_CAP_EXPIRED_ERROR,
     };
 
     let launch_context =
@@ -6713,7 +6651,7 @@ fn run_monitor_wait<E: CliEnv>(
         out.push('\n');
         return Ok(1);
     };
-    let project_root = issue_monitor_project_root(env, project_root)?;
+    let project_root = scheduler_project_root(env, project_root)?;
     if !monitor_launch_is_live(&project_root, number)? {
         // Fail closed: a wait only suspends stuck detection for a launch that
         // exists, and accepting one for a queued or parked row would tell the
@@ -6758,7 +6696,7 @@ fn run_monitor_wait<E: CliEnv>(
                 clear,
                 &now,
             ) {
-                if commit_error == ISSUE_MONITOR_WAIT_CAP_EXPIRED_ERROR {
+                if commit_error == SCHEDULER_WAIT_CAP_EXPIRED_ERROR {
                     return Ok(refuse_expired_monitor_wait(out, number));
                 }
                 out.push_str(
@@ -6776,8 +6714,8 @@ fn run_monitor_wait<E: CliEnv>(
             }
             "local"
         }
-        Err(IssueMonitorControlPublishError::Rejected(message))
-            if message == ISSUE_MONITOR_WAIT_CAP_EXPIRED_ERROR =>
+        Err(SchedulerControlPublishError::Rejected(message))
+            if message == SCHEDULER_WAIT_CAP_EXPIRED_ERROR =>
         {
             return Ok(refuse_expired_monitor_wait(out, number));
         }
@@ -6841,18 +6779,18 @@ fn monitor_wait_is_declared(
     project_root: &std::path::Path,
     number: u64,
 ) -> Result<bool, SpecOpsError> {
-    if let Some(status) = crate::daemon_publisher::read_issue_monitor_status(project_root)
+    if let Some(status) = crate::daemon_publisher::read_scheduler_status(project_root)
         .map_err(|error| io_as_api_error(io::Error::other(error.to_string())))?
     {
-        let status = serde_json::from_value::<crate::IssueMonitorAgentStatus>(status)
+        let status = serde_json::from_value::<crate::SchedulerAgentStatus>(status)
             .map_err(|error| io_as_api_error(io::Error::other(error)))?;
         return Ok(status
             .inbox
             .iter()
             .any(|row| row.issue_number == number && row.waiting.is_some()));
     }
-    let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(project_root);
-    let prefs = crate::load_issue_monitor_prefs(&prefs_path).map_err(io_as_api_error)?;
+    let prefs_path = crate::scheduler_prefs_path_for_repo_path(project_root);
+    let prefs = crate::load_scheduler_prefs(&prefs_path).map_err(io_as_api_error)?;
     Ok(prefs
         .autonomous_records
         .iter()
@@ -6880,7 +6818,7 @@ fn record_monitor_wait_invalidation_in_prefs(
     reason: &str,
     now: &str,
 ) -> Result<(), String> {
-    let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(project_root);
+    let prefs_path = crate::scheduler_prefs_path_for_repo_path(project_root);
     mutate_monitor_wait_with_subject(
         project_root,
         &prefs_path,
@@ -6914,7 +6852,7 @@ fn run_monitor_wait_invalidate<E: CliEnv>(
     by: Option<&str>,
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
-    let project_root = issue_monitor_project_root(env, project_root)?;
+    let project_root = scheduler_project_root(env, project_root)?;
     if !monitor_wait_is_declared(&project_root, number)? {
         // Fail closed: reporting an invalidation for a row that declared
         // nothing would tell the PM a record exists when none does.
@@ -7023,9 +6961,7 @@ fn read_merged_review_issue<E: CliEnv>(
     }
 }
 
-fn merged_review_acceptance(
-    issue: &IssueSnapshot,
-) -> crate::issue_monitor_gate::AcceptanceCriteria {
+fn merged_review_acceptance(issue: &IssueSnapshot) -> crate::scheduler_gate::AcceptanceCriteria {
     let comments = issue
         .comments
         .iter()
@@ -7035,9 +6971,9 @@ fn merged_review_acceptance(
         })
         .collect::<Vec<_>>();
     let body = SpecBody::parse(&issue.body, &comments)
-        .map(|spec| crate::issue_monitor_worker::acceptance_source_text(&issue.body, &spec))
+        .map(|spec| crate::scheduler_worker::acceptance_source_text(&issue.body, &spec))
         .unwrap_or_else(|_| issue.body.clone());
-    crate::issue_monitor_gate::classify_acceptance_criteria(&body)
+    crate::scheduler_gate::classify_acceptance_criteria(&body)
 }
 
 fn merged_review_acceptance_matches(
@@ -7078,17 +7014,16 @@ fn run_monitor_review_merged_evidence<E: CliEnv>(
         || pr_number == 0
         || reviewed_sha.len() != 40
         || !reviewed_sha.bytes().all(|byte| byte.is_ascii_hexdigit())
-        || !crate::issue_monitor::valid_merged_evidence_revision(evidence_revision)
+        || !crate::scheduler::valid_merged_evidence_revision(evidence_revision)
     {
         return Err(SpecOpsError::Validation(
             "expected an Issue, PR, full HEAD SHA and comment:<id>, board:<id> or verify:<attempt-id> evidence revision".into(),
         ));
     }
-    let root = issue_monitor_project_root(env, None)?;
+    let root = scheduler_project_root(env, None)?;
     let issue = read_merged_review_issue(env, issue_number)?;
-    let prefs =
-        crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(&root))
-            .map_err(io_as_api_error)?;
+    let prefs = crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(&root))
+        .map_err(io_as_api_error)?;
     let acceptance = merged_review_acceptance(&issue);
     let record = prefs
         .autonomous_records
@@ -7170,7 +7105,7 @@ fn run_monitor_review_merged_evidence<E: CliEnv>(
         slice: None,
     };
     let body = crate::session_launch::stamp_github_body(
-        &crate::issue_monitor::merged_evidence_authorization_text(
+        &crate::scheduler::merged_evidence_authorization_text(
             pr_number,
             reviewed_sha,
             evidence_revision,
@@ -7187,8 +7122,8 @@ fn run_monitor_review_merged_evidence<E: CliEnv>(
         "evidence_revision": evidence_revision,
     }});
     let payload =
-        crate::runtime_daemon_events::issue_monitor_payload("control", payload, std::process::id());
-    crate::daemon_publisher::publish_issue_monitor_control_with_timeout(
+        crate::runtime_daemon_events::scheduler_payload("control", payload, std::process::id());
+    crate::daemon_publisher::publish_scheduler_control_with_timeout(
         &root,
         payload,
         std::time::Duration::from_secs(20),
@@ -7218,10 +7153,9 @@ fn run_monitor_review_verdict<E: CliEnv>(
     out: &mut String,
 ) -> i32 {
     let readiness = (|| -> Result<bool, String> {
-        let root = issue_monitor_project_root(env, None).map_err(|error| error.to_string())?;
-        let prefs =
-            crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(&root))
-                .map_err(|error| error.to_string())?;
+        let root = scheduler_project_root(env, None).map_err(|error| error.to_string())?;
+        let prefs = crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(&root))
+            .map_err(|error| error.to_string())?;
         let Some(record) = prefs
             .autonomous_records
             .iter()
@@ -7247,7 +7181,7 @@ fn run_monitor_review_verdict<E: CliEnv>(
                 .map_err(|error| error.to_string())?;
         }
         let (owner, repo) = env.github_repository().map_err(|error| error.to_string())?;
-        crate::issue_monitor_review::review_submission_ci_ready(
+        crate::scheduler_review::review_submission_ci_ready(
             env.repo_path(),
             &format!("{owner}/{repo}"),
             pr_number,
@@ -7278,9 +7212,9 @@ fn run_monitor_review_verdict<E: CliEnv>(
         }
     });
     let payload =
-        crate::runtime_daemon_events::issue_monitor_payload("control", payload, std::process::id());
+        crate::runtime_daemon_events::scheduler_payload("control", payload, std::process::id());
     let result =
-        crate::daemon_publisher::publish_durable_issue_monitor_control(env.repo_path(), payload);
+        crate::daemon_publisher::publish_durable_scheduler_control(env.repo_path(), payload);
     match result {
         Ok(()) => {
             out.push_str(&format!(
@@ -7788,7 +7722,7 @@ fn run_issue_set_state<E: CliEnv>(
             IssueSettlement::Duplicate(target)
         }
         (IssueState::Closed, _) => {
-            match crate::issue_monitor_settlement::certify_completion(
+            match crate::scheduler_settlement::certify_completion(
                 env.client(),
                 &project_root,
                 &current,
@@ -7808,11 +7742,7 @@ fn run_issue_set_state<E: CliEnv>(
     let delivery_warning = if target == IssueState::Closed
         && reason != Some(gwt_github::client::IssueCloseReason::NotPlanned)
     {
-        crate::issue_monitor_settlement::post_delivery_warning(
-            env.client(),
-            env.repo_path(),
-            &current,
-        )?
+        crate::scheduler_settlement::post_delivery_warning(env.client(), env.repo_path(), &current)?
     } else {
         None
     };
@@ -7828,8 +7758,8 @@ fn run_issue_set_state<E: CliEnv>(
         None => None,
     };
     let completed = matches!(settlement, IssueSettlement::Completed(_));
-    crate::issue_monitor_settlement::settle_issue(env.client(), issue, settlement)?;
-    crate::issue_monitor_settlement::retire_certification(&project_root, number, completed);
+    crate::scheduler_settlement::settle_issue(env.client(), issue, settlement)?;
+    crate::scheduler_settlement::retire_certification(&project_root, number, completed);
     super::intake_outcome::auto_record_issue_operation(
         env.repo_path(),
         match target {
@@ -7858,7 +7788,7 @@ fn run_issue_set_state<E: CliEnv>(
 /// The project whose certifications this caller reads and writes: the one the
 /// Monitor settles for.
 fn settlement_project_root<E: CliEnv>(env: &E) -> PathBuf {
-    issue_monitor_project_root(env, None).unwrap_or_else(|_| env.repo_path().to_path_buf())
+    scheduler_project_root(env, None).unwrap_or_else(|_| env.repo_path().to_path_buf())
 }
 
 /// Issue #8528: save the PM's certification and settle the Issue by it.
@@ -7875,7 +7805,7 @@ fn run_issue_settle<E: CliEnv>(
     confirm_delivered: bool,
     out: &mut String,
 ) -> Result<i32, SpecOpsError> {
-    use crate::issue_monitor_settlement as settlement;
+    use crate::scheduler_settlement as settlement;
 
     let project_root = settlement_project_root(env);
     let certified_by = super::pm::ambient_session_id()
@@ -7889,7 +7819,7 @@ fn run_issue_settle<E: CliEnv>(
     };
     let current = refresh_issue_cache(env, IssueNumber(number))?.snapshot;
     let source = settlement::acceptance_source(&current)?;
-    let acceptance = crate::issue_monitor_gate::classify_acceptance_criteria(&source);
+    let acceptance = crate::scheduler_gate::classify_acceptance_criteria(&source);
     let mut criteria = Vec::new();
     for judgment in judgments {
         let mut matching = acceptance
@@ -7930,8 +7860,8 @@ fn run_issue_settle<E: CliEnv>(
             },
             None if judgment.met
                 && judgment.handed_to.is_none()
-                && crate::issue_monitor_gate::criterion_proof(&text)
-                    == crate::issue_monitor_gate::CriterionProof::Owner =>
+                && crate::scheduler_gate::criterion_proof(&text)
+                    == crate::scheduler_gate::CriterionProof::Owner =>
             {
                 return Ok(write_issue_edit_refusal(
                     out,
@@ -8138,7 +8068,7 @@ fn check_hand_over<E: CliEnv>(
     if target == number {
         return Err("handed_to must name another Issue".into());
     }
-    match crate::issue_monitor_settlement::hand_over_refusal(
+    match crate::scheduler_settlement::hand_over_refusal(
         env.client(),
         project_root,
         number,
@@ -8156,7 +8086,7 @@ fn check_hand_over<E: CliEnv>(
 fn owner_approval(
     project_root: &Path,
     words: &str,
-) -> Result<crate::issue_monitor_settlement::OwnerApproval, String> {
+) -> Result<crate::scheduler_settlement::OwnerApproval, String> {
     use super::hook::pm_reporting;
     const REFUSAL: &str =
         "owner_approval must exactly match the owner's latest message in this conversation";
@@ -8166,7 +8096,7 @@ fn owner_approval(
     let (session_id, message_id) =
         pm_reporting::instruction_prompt_identity(project_root, &turn, words)
             .map_err(|_| REFUSAL.to_string())?;
-    Ok(crate::issue_monitor_settlement::OwnerApproval {
+    Ok(crate::scheduler_settlement::OwnerApproval {
         session_id,
         message_id,
         words: words.to_string(),
@@ -8180,8 +8110,7 @@ fn reconcile_issue_state<E: CliEnv>(
     snapshot: &IssueSnapshot,
 ) -> Result<(), SpecOpsError> {
     notify_monitor_of_issue_state(env, snapshot)?;
-    let cleanup =
-        crate::issue_monitor_settlement::remove_closed_queue_label(env.client(), snapshot);
+    let cleanup = crate::scheduler_settlement::remove_closed_queue_label(env.client(), snapshot);
     match cleanup {
         Ok(false) => Ok(()),
         outcome => {
@@ -8216,7 +8145,7 @@ fn notify_monitor_of_issue_state<E: CliEnv>(
     snapshot: &IssueSnapshot,
 ) -> Result<(), SpecOpsError> {
     // No resolvable project root means no Monitor store to hold the Issue.
-    let Ok(project_root) = issue_monitor_project_root(env, None) else {
+    let Ok(project_root) = scheduler_project_root(env, None) else {
         return Ok(());
     };
     crate::monitor_issue_state::notify_monitor_of_issue_state(&project_root, snapshot)
@@ -9445,14 +9374,14 @@ mod restored_assignment_tests;
 mod tests {
     #[test]
     fn issue_4193_monitor_status_rejects_unknown_inbox_state() {
-        let monitor = crate::IssueMonitorState::new(crate::IssueMonitorConfig::default());
+        let monitor = crate::SchedulerState::new(crate::SchedulerConfig::default());
         let mut value = serde_json::to_value(monitor.agent_status()).unwrap();
         value["inbox"] =
             serde_json::json!([mismatch_row(4193, crate::MonitorInboxState::Queued, None)]);
-        let known: crate::IssueMonitorAgentStatus = serde_json::from_value(value.clone()).unwrap();
+        let known: crate::SchedulerAgentStatus = serde_json::from_value(value.clone()).unwrap();
         assert_eq!(known.inbox.len(), 1);
         value["inbox"][0]["state"] = serde_json::json!("future_state");
-        let error = serde_json::from_value::<crate::IssueMonitorAgentStatus>(value)
+        let error = serde_json::from_value::<crate::SchedulerAgentStatus>(value)
             .expect_err("the status decoder must not discard an unknown inbox row");
         assert!(error.to_string().contains("future_state"), "{error}");
     }
@@ -9464,17 +9393,17 @@ mod tests {
         issue_number: u64,
         state: crate::MonitorInboxState,
         launched_window_id: Option<&str>,
-    ) -> crate::issue_monitor::IssueMonitorInboxSummary {
-        crate::issue_monitor::IssueMonitorInboxSummary {
+    ) -> crate::scheduler::SchedulerInboxSummary {
+        crate::scheduler::SchedulerInboxSummary {
             start_waits: Vec::new(),
             needs_human_reason: None,
             dependency: None,
             non_agent_attempts: 0,
             issue_number,
             state,
-            github_state: crate::IssueMonitorIssueState::Open,
+            github_state: crate::SchedulerIssueState::Open,
             issue_updated_at: None,
-            readiness: crate::IssueMonitorReadiness::NotApplicable,
+            readiness: crate::SchedulerReadiness::NotApplicable,
             recoverable_merged: false,
             completion_reason: None,
             blocked_by_owner: None,
@@ -9529,7 +9458,7 @@ mod tests {
     }
 
     fn mismatch_status(
-        inbox: &[crate::issue_monitor::IssueMonitorInboxSummary],
+        inbox: &[crate::scheduler::SchedulerInboxSummary],
         sessions: &[crate::session_inventory::SessionObservation],
     ) -> serde_json::Value {
         let mut output = serde_json::json!({
@@ -9735,7 +9664,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn issue_monitor_switch_ack_missing_or_foreign_session_preserves_prefs() {
+    fn scheduler_switch_ack_missing_or_foreign_session_preserves_prefs() {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -9743,8 +9672,8 @@ mod tests {
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
         fs::create_dir_all(&repo).unwrap();
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        crate::save_issue_monitor_prefs(&path, &crate::IssueMonitorPrefs::default()).unwrap();
+        let path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        crate::save_scheduler_prefs(&path, &crate::SchedulerPrefs::default()).unwrap();
         let before = fs::read(&path).unwrap();
         let mut env = crate::cli::TestEnv::new(repo);
         for caller in [None, Some("foreign-session")] {
@@ -9763,7 +9692,7 @@ mod tests {
         }
     }
 
-    fn switch_ack_stop_fixture() -> crate::issue_monitor::IssueMonitorRuntimeStopRequest {
+    fn switch_ack_stop_fixture() -> crate::scheduler::SchedulerRuntimeStopRequest {
         serde_json::from_value(serde_json::json!({
             "issue_number":41,"window_id":"window","session_id":"source","host_pid":1,"host_started_at":2,"runtime_incarnation":3,"child_pid":4,"child_started_at":5,"requested_at":"2026-10-25T00:00:00Z",
             "execution_identity":{"session_id":"source","worktree_path":"/repo","branch":"issue-41","agent_id":{"type":"Codex"},"linked_issue_number":41,"execution_binding":{"schema_version":1,"session_id":"source","repo_hash":"repo","owner_kind":"issue","owner_number":41,"identity":{"generation_id":"generation","binding_id":"binding","ledger_head_hash":"ledger"},"capability_generation":1}}
@@ -9771,11 +9700,11 @@ mod tests {
     }
 
     #[test]
-    fn issue_monitor_switch_ack_host_proof_requires_exact_source_and_generation() {
+    fn scheduler_switch_ack_host_proof_requires_exact_source_and_generation() {
         let tmp = TempDir::new().unwrap();
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let path = tmp.path().join("monitor.json");
-        crate::save_issue_monitor_prefs(&path, &crate::IssueMonitorPrefs::default()).unwrap();
+        crate::save_scheduler_prefs(&path, &crate::SchedulerPrefs::default()).unwrap();
         let before = fs::read(&path).unwrap();
         let stop = switch_ack_stop_fixture();
         let request = super::super::host_contract::request_for("issue.monitor.switch.ack");
@@ -9799,7 +9728,7 @@ mod tests {
             super::super::host_contract::HostContractProbe::Answered(Box::new(foreign)),
             super::super::host_contract::HostContractProbe::Answered(Box::new(stale)),
         ] {
-            let result = crate::try_mutate_issue_monitor_prefs(&path, |_| {
+            let result = crate::try_mutate_scheduler_prefs(&path, |_| {
                 verify_switch_ack_host_proof(probe, &request, &stop.execution_identity)
             });
             assert!(
@@ -9817,25 +9746,25 @@ mod tests {
     }
 
     #[test]
-    fn issue_monitor_switch_ack_foreign_binding_preserves_captured_intent() {
+    fn scheduler_switch_ack_foreign_binding_preserves_captured_intent() {
         let tmp = TempDir::new().unwrap();
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let path = tmp.path().join("monitor.json");
         let stop = switch_ack_stop_fixture();
-        let intent: crate::issue_monitor::AgentSwitchIntent = serde_json::from_value(serde_json::json!({
+        let intent: crate::scheduler::AgentSwitchIntent = serde_json::from_value(serde_json::json!({
             "request":{"operation_id":"operation","member_id":"member","expected_roster_revision":1,"target_issue_number":42},
             "source":{"assignment":{"reservation_id":"reservation","session_id":"source","issue_number":41,"delivery_id":"delivery","host_id":"host","host_pid":1,"host_started_at":2},"window_id":"window","claim_id":"claim","confirmation":{"window_id":"window","claim_id":"claim","delivery_id":"delivery","confirmed_at":"2026-10-25T00:00:00Z"}},
             "stage":"checkpointing","runtime_stop":stop
         })).unwrap();
-        let mut prefs = crate::IssueMonitorPrefs::default();
+        let mut prefs = crate::SchedulerPrefs::default();
         prefs
             .agent_switch_intents
             .insert("operation".into(), intent);
-        crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
+        crate::save_scheduler_prefs(&path, &prefs).unwrap();
         let before = fs::read(&path).unwrap();
         let mut foreign = stop.execution_identity.clone();
         foreign.execution_binding.capability_generation += 1;
-        let result = crate::try_mutate_issue_monitor_prefs(&path, |latest| {
+        let result = crate::try_mutate_scheduler_prefs(&path, |latest| {
             switch_ack_runtime_for_caller(latest, "operation", &foreign)
         });
         assert!(result
@@ -9850,7 +9779,7 @@ mod tests {
         let mut replaced = stop.clone();
         replaced.runtime_incarnation += 1;
         for observed in [None, Some(&replaced)] {
-            let result = crate::try_mutate_issue_monitor_prefs(&path, |_| {
+            let result = crate::try_mutate_scheduler_prefs(&path, |_| {
                 verify_switch_ack_runtime(&stop, observed)
             });
             assert!(
@@ -9890,10 +9819,10 @@ mod tests {
             std::env::join_paths(paths).unwrap(),
         );
         let _sandbox = gwt_core::test_support::ScopedEnvOverride::set("GWT_TEST_GH_SANDBOX", "1");
-        let mut monitor = crate::IssueMonitorState::new(crate::IssueMonitorConfig::default());
+        let mut monitor = crate::SchedulerState::new(crate::SchedulerConfig::default());
         monitor.begin_review(42, 99, "abc123");
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        crate::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).unwrap();
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        crate::save_scheduler_prefs(&prefs_path, &monitor.prefs()).unwrap();
         let prefs_before = fs::read(&prefs_path).unwrap();
         fs::write(
             repo.join("protection.json"),
@@ -9993,7 +9922,7 @@ mod tests {
         )
         .unwrap();
         let ready = |merged_source| {
-            crate::issue_monitor_review::review_submission_ci_ready(
+            crate::scheduler_review::review_submission_ci_ready(
                 &repo,
                 "example/repo",
                 99,
@@ -10037,7 +9966,7 @@ mod tests {
             assert_eq!(fs::read(&prefs_path).unwrap(), prefs_before);
         }
         monitor.begin_review(42, 100, "new-head");
-        crate::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).unwrap();
+        crate::save_scheduler_prefs(&prefs_path, &monitor.prefs()).unwrap();
         let superseded = fs::read(&prefs_path).unwrap();
         let mut env = crate::cli::TestEnv::new(repo);
         let mut out = String::new();
@@ -10047,7 +9976,7 @@ mod tests {
         );
         assert!(out.contains("\"status\":\"obsolete\""), "{out}");
         assert_eq!(fs::read(&prefs_path).unwrap(), superseded);
-        crate::save_issue_monitor_prefs(&prefs_path, &crate::IssueMonitorPrefs::default()).unwrap();
+        crate::save_scheduler_prefs(&prefs_path, &crate::SchedulerPrefs::default()).unwrap();
         let removed = fs::read(&prefs_path).unwrap();
         out.clear();
         assert_eq!(
@@ -10063,7 +9992,7 @@ mod tests {
     /// the snake_case serialization of `MonitorInboxState`.
     #[test]
     fn agent_status_probe_matches_only_the_blocked_by_claim_row() {
-        let status: crate::IssueMonitorAgentStatus = serde_json::from_value(serde_json::json!({
+        let status: crate::SchedulerAgentStatus = serde_json::from_value(serde_json::json!({
             "queue": [7],
             "active_launches": [],
             "max_active": 1,
@@ -10091,7 +10020,7 @@ mod tests {
     /// slot, whose window must separately be proven absent before release.
     #[test]
     fn agent_status_probe_matches_launched_recovery_candidates_including_occupied_slots() {
-        let status: crate::IssueMonitorAgentStatus = serde_json::from_value(serde_json::json!({
+        let status: crate::SchedulerAgentStatus = serde_json::from_value(serde_json::json!({
             "queue": [],
             "active_launches": [4133],
             "max_active": 3,
@@ -10129,10 +10058,10 @@ mod tests {
     /// or the PM cannot build the request that would succeed.
     #[test]
     fn a_refused_stop_reports_the_live_launch_identity() {
-        let refusal = issue_monitor_stop_refusal(
+        let refusal = scheduler_stop_refusal(
             3950,
-            crate::IssueMonitorStopMismatch::ClaimMismatch,
-            &crate::IssueMonitorLaunchIdentity {
+            crate::SchedulerStopMismatch::ClaimMismatch,
+            &crate::SchedulerLaunchIdentity {
                 active: true,
                 claim_id: Some("gwt-auto-improve:live".to_string()),
                 delivery_id: None,
@@ -10153,10 +10082,10 @@ mod tests {
             .expect("detail text")
             .contains("claim_id"));
 
-        let unknown = issue_monitor_stop_refusal(
+        let unknown = scheduler_stop_refusal(
             4383,
-            crate::IssueMonitorStopMismatch::UnknownIssue,
-            &crate::IssueMonitorLaunchIdentity::default(),
+            crate::SchedulerStopMismatch::UnknownIssue,
+            &crate::SchedulerLaunchIdentity::default(),
         );
         assert_eq!(unknown["mismatch"], "unknown_issue");
         assert!(unknown["detail"]
@@ -10206,16 +10135,16 @@ mod tests {
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        crate::save_issue_monitor_prefs(
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        crate::save_scheduler_prefs(
             &prefs_path,
-            &crate::IssueMonitorPrefs {
+            &crate::SchedulerPrefs {
                 enabled: true,
-                launched_issues: vec![crate::IssueMonitorLaunchedIssue {
+                launched_issues: vec![crate::SchedulerLaunchedIssue {
                     issue_number: 4086,
                     window_id: "project-a::agent-7".to_string(),
                 }],
-                ..crate::IssueMonitorPrefs::default()
+                ..crate::SchedulerPrefs::default()
             },
         )
         .expect("seed prefs");
@@ -10258,16 +10187,16 @@ mod tests {
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         crate::cli::trusted_store::init_git_repo_with_origin(&repo);
-        crate::issue_monitor_worker::tests::completed_child_exit_fixture(&repo);
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        crate::save_issue_monitor_prefs(&prefs_path, &crate::IssueMonitorPrefs::default()).unwrap();
-        let monitor = crate::IssueMonitorState::with_prefs(
-            crate::IssueMonitorConfig::default(),
-            crate::IssueMonitorPrefs::default(),
+        crate::scheduler_worker::tests::completed_child_exit_fixture(&repo);
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        crate::save_scheduler_prefs(&prefs_path, &crate::SchedulerPrefs::default()).unwrap();
+        let monitor = crate::SchedulerState::with_prefs(
+            crate::SchedulerConfig::default(),
+            crate::SchedulerPrefs::default(),
         );
         assert!(matches!(
             monitor.launch_identity(42),
-            crate::IssueMonitorLaunchIdentity {
+            crate::SchedulerLaunchIdentity {
                 active: false,
                 window_id: None,
                 ..
@@ -10303,12 +10232,12 @@ mod tests {
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        crate::save_issue_monitor_prefs(
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        crate::save_scheduler_prefs(
             &prefs_path,
-            &crate::IssueMonitorPrefs {
+            &crate::SchedulerPrefs {
                 enabled: true,
-                ..crate::IssueMonitorPrefs::default()
+                ..crate::SchedulerPrefs::default()
             },
         )
         .expect("seed prefs");
@@ -10330,7 +10259,7 @@ mod tests {
             serde_json::from_str(out.trim()).expect("release response is JSON");
         assert_eq!(response["status"], "requeued");
         assert_eq!(response["released_hold"], "stranded_launch");
-        let persisted = crate::load_issue_monitor_prefs(&prefs_path).expect("reload prefs");
+        let persisted = crate::load_scheduler_prefs(&prefs_path).expect("reload prefs");
         assert_eq!(
             persisted
                 .terminal_queues
@@ -10573,11 +10502,10 @@ mod tests {
             .write_snapshot(&snapshot)
             .unwrap();
         let candidate =
-            crate::issue_monitor_worker::load_cached_issue_monitor_candidate(&env.cache_root(), 7)
-                .unwrap();
-        let mut monitor = crate::IssueMonitorState::new(crate::IssueMonitorConfig::default());
+            crate::scheduler_worker::load_cached_scheduler_candidate(&env.cache_root(), 7).unwrap();
+        let mut monitor = crate::SchedulerState::new(crate::SchedulerConfig::default());
         monitor.set_autonomous_mode(true);
-        crate::issue_monitor_worker::bind_issue_monitor_source_repository(&mut monitor, tmp.path());
+        crate::scheduler_worker::bind_scheduler_source_repository(&mut monitor, tmp.path());
         monitor.record_candidate(candidate.clone());
         monitor.record_merged_issue_settlement(
             7,
@@ -10589,16 +10517,16 @@ mod tests {
             "2026-11-17T00:00:00Z",
         );
         let before = monitor.prefs();
-        let path = crate::issue_monitor_prefs_path_for_repo_path(tmp.path());
-        crate::save_issue_monitor_prefs(&path, &before).unwrap();
+        let path = crate::scheduler_prefs_path_for_repo_path(tmp.path());
+        crate::save_scheduler_prefs(&path, &before).unwrap();
 
         let input = serde_json::json!({"schema_version": 1,
             "operation": "issue.monitor.verification.declare",
             "params": {"number": 7, "criteria": [{"id": "AC-2", "verifier": "PM on release host"}]}});
         let foreign = TempDir::new().unwrap();
         init_monitor_test_repository(foreign.path(), "https://github.com/example/foreign.git");
-        let foreign_prefs = crate::issue_monitor_prefs_path_for_repo_path(foreign.path());
-        crate::save_issue_monitor_prefs(&foreign_prefs, &before).unwrap();
+        let foreign_prefs = crate::scheduler_prefs_path_for_repo_path(foreign.path());
+        crate::save_scheduler_prefs(&foreign_prefs, &before).unwrap();
         let mut foreign_input = input.clone();
         foreign_input["params"]["project_root"] = serde_json::json!(foreign.path());
         let calls_before = env.client.call_log();
@@ -10648,13 +10576,10 @@ mod tests {
                 "a worktree or symlink of the caller repository remains a valid scope"
             );
         }
-        let prefs = crate::load_issue_monitor_prefs(&path).unwrap();
+        let prefs = crate::load_scheduler_prefs(&path).unwrap();
         let mut restored =
-            crate::IssueMonitorState::with_prefs(crate::IssueMonitorConfig::default(), prefs);
-        crate::issue_monitor_worker::bind_issue_monitor_source_repository(
-            &mut restored,
-            tmp.path(),
-        );
+            crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs);
+        crate::scheduler_worker::bind_scheduler_source_repository(&mut restored, tmp.path());
         restored.record_candidate(candidate);
         restored.rebase_daemon_driver_prefs(&before);
         let status = serde_json::to_value(restored.agent_status()).unwrap();
@@ -10683,7 +10608,7 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), before_refusal);
         assert!(matches!(
             restored.requeue_failed_issue(7, "release available", "2026-11-18T00:00:00Z"),
-            crate::IssueMonitorRequeueOutcome::Requeued { .. }
+            crate::SchedulerRequeueOutcome::Requeued { .. }
         ));
         assert_eq!(
             restored.inbox_item(7).unwrap().state,
@@ -11547,11 +11472,11 @@ mod tests {
             let (tmp, mut env) = seeded_edit_env(&["bug", "gwt-queued"]);
             env.client.use_rfc3339_timestamps();
             let _home = ScopedGwtHome::set(tmp.path().join("home"));
-            let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(tmp.path());
-            let mut monitor = crate::IssueMonitorState::new(crate::IssueMonitorConfig::default());
+            let prefs_path = crate::scheduler_prefs_path_for_repo_path(tmp.path());
+            let mut monitor = crate::SchedulerState::new(crate::SchedulerConfig::default());
             monitor.terminal_queue_push(&[7, 8], "operator", "2026-09-01T00:00:00Z");
             monitor.complete_active_launch_at(7, "tab::agent", "2026-09-01T00:00:00Z");
-            crate::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).unwrap();
+            crate::save_scheduler_prefs(&prefs_path, &monitor.prefs()).unwrap();
 
             run(
                 &mut env,
@@ -11564,9 +11489,9 @@ mod tests {
             )
             .expect("close");
 
-            let persisted = crate::load_issue_monitor_prefs(&prefs_path).unwrap();
-            let mut restarted = crate::IssueMonitorState::with_prefs(
-                crate::IssueMonitorConfig::default(),
+            let persisted = crate::load_scheduler_prefs(&prefs_path).unwrap();
+            let mut restarted = crate::SchedulerState::with_prefs(
+                crate::SchedulerConfig::default(),
                 persisted.clone(),
             );
             assert_eq!(restarted.local_terminal_queue_numbers(), vec![8]);
@@ -11601,7 +11526,7 @@ mod tests {
     fn reopened_issue_can_be_explicitly_pushed_after_closed_scan() {
         let home = TempDir::new().unwrap();
         let _home = ScopedGwtHome::set(home.path());
-        let (_tmp, repo, mut env) = close_scan_reopen(crate::IssueMonitorPrefs::default());
+        let (_tmp, repo, mut env) = close_scan_reopen(crate::SchedulerPrefs::default());
         let mut out = String::new();
         assert_eq!(
             run(
@@ -11621,24 +11546,23 @@ mod tests {
             "{out}"
         );
         let prefs =
-            crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(&repo))
-                .unwrap();
+            crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(&repo)).unwrap();
         let mut monitor =
-            crate::IssueMonitorState::with_prefs(crate::IssueMonitorConfig::default(), prefs);
+            crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs);
         monitor.set_source_repository(Some(("example", "repo")));
         assert_eq!(monitor.local_terminal_queue_numbers(), vec![8, 7]);
         let open = fetched(&env, 7);
-        crate::scan_issue_monitor_candidates(
+        crate::scan_scheduler_candidates(
             &mut monitor,
-            &[crate::IssueMonitorIssue {
+            &[crate::SchedulerIssue {
                 author_login: None,
                 number: 7,
                 title: open.title,
                 labels: open.labels,
-                state: crate::IssueMonitorIssueState::Open,
+                state: crate::SchedulerIssueState::Open,
                 body: None,
                 url: None,
-                readiness: crate::IssueMonitorReadiness::default(),
+                readiness: crate::SchedulerReadiness::default(),
                 updated_at: Some(open.updated_at.0),
             }],
             "2026-09-01T00:01:00Z",
@@ -11655,10 +11579,10 @@ mod tests {
         reviewed_sha: &str,
         criteria: &[(&str, &str)],
     ) {
-        crate::issue_monitor_settlement::record_passed_review(
+        crate::scheduler_settlement::record_passed_review(
             &env.repo_path,
             issue,
-            crate::issue_monitor_settlement::PassedReview {
+            crate::scheduler_settlement::PassedReview {
                 pr_number,
                 reviewed_sha: reviewed_sha.into(),
                 criteria: criteria
@@ -11820,9 +11744,9 @@ mod tests {
         }
         // The Issue that carried AC-1 is given up, though it was certified.
         let root = settlement_project_root(&env);
-        crate::issue_monitor_settlement::save_certification(
+        crate::scheduler_settlement::save_certification(
             &root,
-            &crate::issue_monitor_settlement::IssueCertification {
+            &crate::scheduler_settlement::IssueCertification {
                 issue_number: 20,
                 certified_by: "pm".into(),
                 certified_at: "2026-12-25T00:00:00Z".into(),
@@ -11856,7 +11780,7 @@ mod tests {
             .contains("without a certified completion"));
 
         // Reopened and completed by its certification, it stands again.
-        crate::issue_monitor_settlement::retire_certification(&root, 20, true);
+        crate::scheduler_settlement::retire_certification(&root, 20, true);
         let (_, result) = settle_as_pm(&mut env, &[("AC-1", Some(20))]);
         assert_eq!(result["status"], "closed", "{result}");
     }
@@ -11998,7 +11922,7 @@ mod tests {
             .set_state(IssueNumber(7), IssueState::Closed, None)
             .unwrap();
         let saved = |env: &crate::cli::TestEnv| {
-            crate::issue_monitor_settlement::load_certification(&env.repo_path, 7)
+            crate::scheduler_settlement::load_certification(&env.repo_path, 7)
                 .unwrap()
                 .expect("certification")
         };
@@ -12301,17 +12225,17 @@ mod tests {
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        crate::save_issue_monitor_prefs(
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        crate::save_scheduler_prefs(
             &prefs_path,
-            &crate::IssueMonitorPrefs {
+            &crate::SchedulerPrefs {
                 enabled: true,
-                failed_issues: vec![crate::IssueMonitorFailedIssue {
+                failed_issues: vec![crate::SchedulerFailedIssue {
                     issue_number: 7,
                     message: "agent window closed without a PR".to_string(),
                     window_id: None,
                 }],
-                ..crate::IssueMonitorPrefs::default()
+                ..crate::SchedulerPrefs::default()
             },
         )
         .expect("save prefs");
@@ -12365,19 +12289,17 @@ mod tests {
     /// reopen. The scan cleared the Issue's holds and left a durable `Closed` closure
     /// record, which `issue.reopen` never updated, so the requeue that
     /// follows answered `not_held`.
-    fn close_scan_reopen(
-        prefs: crate::IssueMonitorPrefs,
-    ) -> (TempDir, PathBuf, crate::cli::TestEnv) {
+    fn close_scan_reopen(prefs: crate::SchedulerPrefs) -> (TempDir, PathBuf, crate::cli::TestEnv) {
         let tmp = TempDir::new().expect("tempdir");
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
         init_monitor_test_repository(&repo, "https://github.com/example/repo.git");
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
         let mut monitor =
-            crate::IssueMonitorState::with_prefs(crate::IssueMonitorConfig::default(), prefs);
+            crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs);
         monitor.terminal_queue_push(&[8], "operator", "2026-09-01T00:00:00Z");
         monitor.terminal_queue_remove(&[7], "2026-09-01T00:00:00Z");
-        crate::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).expect("save prefs");
+        crate::save_scheduler_prefs(&prefs_path, &monitor.prefs()).expect("save prefs");
 
         let mut env = crate::cli::TestEnv::new(repo.clone());
         env.client.use_rfc3339_timestamps();
@@ -12403,26 +12325,26 @@ mod tests {
         )
         .expect("close");
 
-        let mut monitor = crate::IssueMonitorState::with_prefs(
-            crate::IssueMonitorConfig::default(),
-            crate::load_issue_monitor_prefs(&prefs_path).expect("load prefs"),
+        let mut monitor = crate::SchedulerState::with_prefs(
+            crate::SchedulerConfig::default(),
+            crate::load_scheduler_prefs(&prefs_path).expect("load prefs"),
         );
-        crate::scan_issue_monitor_candidates(
+        crate::scan_scheduler_candidates(
             &mut monitor,
-            &[crate::IssueMonitorIssue {
+            &[crate::SchedulerIssue {
                 author_login: None,
                 number: 7,
                 title: "Closed by mistake".to_string(),
                 labels: vec!["bug".to_string()],
-                state: crate::IssueMonitorIssueState::Closed,
+                state: crate::SchedulerIssueState::Closed,
                 body: None,
                 url: None,
-                readiness: crate::IssueMonitorReadiness::default(),
+                readiness: crate::SchedulerReadiness::default(),
                 updated_at: None,
             }],
             "2026-09-01T00:00:10Z",
         );
-        crate::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).expect("save scan");
+        crate::save_scheduler_prefs(&prefs_path, &monitor.prefs()).expect("save scan");
 
         let mut out = String::new();
         run(
@@ -12434,7 +12356,7 @@ mod tests {
             &mut out,
         )
         .expect("reopen");
-        let persisted = crate::load_issue_monitor_prefs(&prefs_path).expect("reopened prefs");
+        let persisted = crate::load_scheduler_prefs(&prefs_path).expect("reopened prefs");
         assert_eq!(
             persisted.terminal_queues[&crate::process::current_hostname()]
                 .entries
@@ -12460,9 +12382,8 @@ mod tests {
             &mut out,
         )
         .expect("requeue runs");
-        let prefs =
-            crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(repo))
-                .expect("requeued prefs");
+        let prefs = crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(repo))
+            .expect("requeued prefs");
         let host = crate::process::current_hostname();
         assert_eq!(
             prefs.terminal_queues[&host]
@@ -12487,14 +12408,14 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = TempDir::new().expect("home");
         let _home = ScopedGwtHome::set(home.path());
-        let (_tmp, repo, mut env) = close_scan_reopen(crate::IssueMonitorPrefs {
+        let (_tmp, repo, mut env) = close_scan_reopen(crate::SchedulerPrefs {
             enabled: true,
-            failed_issues: vec![crate::IssueMonitorFailedIssue {
+            failed_issues: vec![crate::SchedulerFailedIssue {
                 issue_number: 7,
                 message: "agent window closed without a PR".to_string(),
                 window_id: None,
             }],
-            ..crate::IssueMonitorPrefs::default()
+            ..crate::SchedulerPrefs::default()
         });
 
         let (code, out) = requeue_seven(&mut env, &repo);
@@ -12512,21 +12433,21 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let home = TempDir::new().expect("home");
         let _home = ScopedGwtHome::set(home.path());
-        let (_tmp, repo, mut env) = close_scan_reopen(crate::IssueMonitorPrefs {
+        let (_tmp, repo, mut env) = close_scan_reopen(crate::SchedulerPrefs {
             enabled: true,
             merged_issues: vec![7].into(),
             issue_completion_migration_version:
-                crate::issue_monitor::ISSUE_COMPLETION_MIGRATION_VERSION,
-            completion_records: vec![crate::issue_monitor::IssueCompletionRecord {
+                crate::scheduler::ISSUE_COMPLETION_MIGRATION_VERSION,
+            completion_records: vec![crate::scheduler::IssueCompletionRecord {
                 issue_number: 7,
                 generation: 1,
-                state: crate::issue_monitor::IssueCompletionState::Completed,
+                state: crate::scheduler::IssueCompletionState::Completed,
                 issue_updated_at: Some("2026-09-01T00:00:00Z".to_string()),
-                evidence: crate::issue_monitor::IssueCompletionEvidence::LinkedPr,
+                evidence: crate::scheduler::IssueCompletionEvidence::LinkedPr,
                 released_reason: None,
             }]
             .into(),
-            ..crate::IssueMonitorPrefs::default()
+            ..crate::SchedulerPrefs::default()
         });
 
         let (code, out) = requeue_seven(&mut env, &repo);
@@ -12539,12 +12460,12 @@ mod tests {
 
     #[test]
     fn immediate_scan_delivery_never_claims_an_unacknowledged_schedule() {
-        let immediate = issue_monitor_scan_delivery(Ok(()));
+        let immediate = scheduler_scan_delivery(Ok(()));
         assert!(immediate.scan_requested);
         assert_eq!(immediate.scan_delivery, "immediate");
         assert_eq!(immediate.scan_error, None);
 
-        let unavailable = issue_monitor_scan_delivery(Err("gui_command_unavailable".to_string()));
+        let unavailable = scheduler_scan_delivery(Err("gui_command_unavailable".to_string()));
         assert!(!unavailable.scan_requested);
         assert_eq!(unavailable.scan_delivery, "unavailable");
         assert_eq!(
@@ -12611,7 +12532,7 @@ mod tests {
     fn launch_now_ignores_runtime_blockers_from_aborted_scans() {
         let requested_at =
             gwt_core::timestamp::UtcTimestamp::parse_from_rfc3339("2026-10-22T00:00:10Z").unwrap();
-        let prefs = crate::IssueMonitorPrefs {
+        let prefs = crate::SchedulerPrefs {
             enabled: true,
             launch_profiles: vec![serde_json::from_value(
                 serde_json::json!({"agent_id": "claude"}),
@@ -12619,7 +12540,7 @@ mod tests {
             .unwrap()],
             ..Default::default()
         };
-        let mut monitor = crate::IssueMonitorState::with_prefs(Default::default(), prefs.clone());
+        let mut monitor = crate::SchedulerState::with_prefs(Default::default(), prefs.clone());
         monitor.record_scan_failure("2026-10-22T00:00:11Z", "candidate-load", "scan failed");
         let failed = monitor.agent_status();
         assert!(failed.scan_aborted);
@@ -12632,7 +12553,7 @@ mod tests {
             "a failed scan can refresh its timestamp without refreshing runtime evidence"
         );
 
-        crate::scan_issue_monitor_candidates(&mut monitor, &[], "2026-10-22T00:00:12Z");
+        crate::scan_scheduler_candidates(&mut monitor, &[], "2026-10-22T00:00:12Z");
         let scanned = monitor.agent_status();
         assert!(!scanned.scan_aborted);
         assert_eq!(
@@ -12646,7 +12567,7 @@ mod tests {
             requested_at,
         ));
 
-        let mut auth_monitor = crate::IssueMonitorState::with_prefs(Default::default(), prefs);
+        let mut auth_monitor = crate::SchedulerState::with_prefs(Default::default(), prefs);
         auth_monitor.set_gui_connected(true);
         auth_monitor.record_launch_auth_required("2026-10-22T00:00:11Z");
         let auth = auth_monitor.agent_status();
@@ -12657,7 +12578,7 @@ mod tests {
         );
         assert_eq!(
             auth.stall_reason,
-            Some(crate::IssueMonitorStallReason::GithubAuthRequired)
+            Some(crate::SchedulerStallReason::GithubAuthRequired)
         );
         let publication = serde_json::to_value(&auth).unwrap();
         assert!(monitor_launch_now_admission_blocked(
@@ -12692,13 +12613,13 @@ mod tests {
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
         init_monitor_test_repository(&repo, "https://github.com/example/repo.git");
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        crate::save_issue_monitor_prefs(
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        crate::save_scheduler_prefs(
             &prefs_path,
-            &crate::IssueMonitorPrefs {
+            &crate::SchedulerPrefs {
                 enabled: true,
                 priority_order: vec![7, 42],
-                ..crate::IssueMonitorPrefs::default()
+                ..crate::SchedulerPrefs::default()
             },
         )
         .expect("seed prefs");
@@ -12796,11 +12717,11 @@ mod tests {
         .expect("Windows launch_now result");
         let without_profile: serde_json::Value =
             serde_json::from_str(out.trim()).expect("without-profile result");
-        let mut prefs = crate::load_issue_monitor_prefs(&prefs_path).unwrap();
+        let mut prefs = crate::load_scheduler_prefs(&prefs_path).unwrap();
         prefs.launch_profiles =
             vec![serde_json::from_value(serde_json::json!({"agent_id": "claude"})).unwrap()];
         prefs.enabled = false;
-        crate::save_issue_monitor_prefs(&prefs_path, &prefs).unwrap();
+        crate::save_scheduler_prefs(&prefs_path, &prefs).unwrap();
         out.clear();
         let disabled_code = run(
             &mut env,
@@ -12817,7 +12738,7 @@ mod tests {
         .expect("disabled Monitor result");
         let disabled: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
         prefs.enabled = true;
-        crate::save_issue_monitor_prefs(&prefs_path, &prefs).unwrap();
+        crate::save_scheduler_prefs(&prefs_path, &prefs).unwrap();
         out.clear();
         let code = run(
             &mut env,
@@ -12852,7 +12773,7 @@ mod tests {
         assert_eq!(result["scan_delivery"], "immediate");
         assert_eq!(result["scan_error"], serde_json::Value::Null);
         assert_eq!(
-            crate::load_issue_monitor_prefs(&prefs_path)
+            crate::load_scheduler_prefs(&prefs_path)
                 .expect("persisted prefs")
                 .priority_order,
             vec![42, 7]
@@ -12873,13 +12794,13 @@ mod tests {
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
         init_monitor_test_repository(&repo, "https://github.com/example/repo.git");
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        crate::save_issue_monitor_prefs(
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        crate::save_scheduler_prefs(
             &prefs_path,
-            &crate::IssueMonitorPrefs {
+            &crate::SchedulerPrefs {
                 enabled: true,
                 priority_order: vec![7, 42],
-                ..crate::IssueMonitorPrefs::default()
+                ..crate::SchedulerPrefs::default()
             },
         )
         .expect("seed prefs");
@@ -12909,7 +12830,7 @@ mod tests {
         assert_eq!(result["scan_error"], "gui_command_unavailable");
         assert_ne!(result["scan_delivery"], "next-scheduled-scan");
         assert_eq!(
-            crate::load_issue_monitor_prefs(&prefs_path)
+            crate::load_scheduler_prefs(&prefs_path)
                 .expect("persisted prefs")
                 .priority_order,
             vec![42, 7]
@@ -12924,13 +12845,13 @@ mod tests {
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
         init_monitor_test_repository(&repo, "https://github.com/example/repo.git");
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        crate::save_issue_monitor_prefs(
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        crate::save_scheduler_prefs(
             &prefs_path,
-            &crate::IssueMonitorPrefs {
+            &crate::SchedulerPrefs {
                 enabled: true,
                 priority_order: vec![7, 42],
-                ..crate::IssueMonitorPrefs::default()
+                ..crate::SchedulerPrefs::default()
             },
         )
         .expect("seed prefs");
@@ -12959,7 +12880,7 @@ mod tests {
         assert_eq!(result["scan_delivery"], "unavailable");
         assert_eq!(result["scan_error"], "daemon_control_unavailable");
         assert!(
-            crate::load_issue_monitor_prefs(&prefs_path)
+            crate::load_scheduler_prefs(&prefs_path)
                 .expect("persisted prefs")
                 .priority_order
                 .starts_with(&[42]),
@@ -12975,18 +12896,18 @@ mod tests {
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
         init_monitor_test_repository(&repo, "https://github.com/example/repo.git");
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        let mut monitor = crate::IssueMonitorState::with_prefs(
-            crate::IssueMonitorConfig::default(),
-            crate::IssueMonitorPrefs {
+        let path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        let mut monitor = crate::SchedulerState::with_prefs(
+            crate::SchedulerConfig::default(),
+            crate::SchedulerPrefs {
                 enabled: true,
-                max_active_agents_mode: crate::issue_monitor::IssueMonitorMaxActiveMode::Manual,
+                max_active_agents_mode: crate::scheduler::SchedulerMaxActiveMode::Manual,
                 priority_order: vec![7, 42, 99],
                 ..Default::default()
             },
         );
         monitor.terminal_queue_push(&[7, 3], "test", "2026-09-29T00:00:00Z");
-        crate::save_issue_monitor_prefs(&path, &monitor.prefs()).expect("seed prefs");
+        crate::save_scheduler_prefs(&path, &monitor.prefs()).expect("seed prefs");
         let mut env = crate::cli::TestEnv::new(repo);
         let mut out = String::new();
         run(
@@ -13002,7 +12923,7 @@ mod tests {
             &mut out,
         )
         .expect("launch_now");
-        let prefs = crate::load_issue_monitor_prefs(&path).expect("prefs");
+        let prefs = crate::load_scheduler_prefs(&path).expect("prefs");
         let queue = &prefs.terminal_queues[&crate::process::current_hostname()];
         assert_eq!(
             queue
@@ -13027,23 +12948,23 @@ mod tests {
         );
 
         let mut resumed =
-            crate::IssueMonitorState::with_prefs(crate::IssueMonitorConfig::default(), prefs);
+            crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs);
         resumed.set_source_repository(Some(("example", "repo")));
         resumed.set_gui_connected(true);
-        let candidates = [7, 42, 3].map(|number| crate::IssueMonitorIssue {
+        let candidates = [7, 42, 3].map(|number| crate::SchedulerIssue {
             author_login: None,
             number,
             title: format!("Issue {number}"),
             labels: Vec::new(),
-            state: crate::IssueMonitorIssueState::Open,
+            state: crate::SchedulerIssueState::Open,
             body: None,
             url: None,
-            readiness: crate::IssueMonitorReadiness::NotApplicable,
+            readiness: crate::SchedulerReadiness::NotApplicable,
             updated_at: None,
         });
         let now = "2026-09-29T00:01:00Z";
         // Scan the persisted operation result without a fixture auto-enqueue.
-        crate::scan_issue_monitor_candidates(&mut resumed, &candidates, now);
+        crate::scan_scheduler_candidates(&mut resumed, &candidates, now);
         assert_eq!(
             resumed.status_view().terminal_queue[0]
                 .priority_reason
@@ -13069,9 +12990,9 @@ mod tests {
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = gwt_core::paths::gwt_home().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
+        let path = crate::scheduler_prefs_path_for_repo_path(&repo);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let mut prefs = serde_json::to_value(crate::IssueMonitorPrefs::default()).unwrap();
+        let mut prefs = serde_json::to_value(crate::SchedulerPrefs::default()).unwrap();
         prefs["agent_roster"] = serde_json::json!({"schema_version":1,"revision":1,"members":[{
             "agent_member_id":"a4263a32-14e9-4bb0-ab78-ec3d4816e811", "agent_id":"codex",
             "name":"Cedar", "enabled":true, "created_at":"2026-10-01T00:00:00Z"
@@ -13089,7 +13010,7 @@ mod tests {
             // configuration; the host drain lookup skips a project without a
             // live authority before it reaches the registry.
             assert!(count < 2, "status retried an optimistic registry read");
-            crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
+            crate::try_mutate_scheduler_prefs(&path, |prefs| {
                 prefs.priority_launch_now = prefs.priority_launch_now.is_none().then_some(7851);
                 Ok(())
             })
@@ -13122,14 +13043,14 @@ mod tests {
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        let mut monitor = crate::IssueMonitorState::new(crate::IssueMonitorConfig::default());
+        let mut monitor = crate::SchedulerState::new(crate::SchedulerConfig::default());
         monitor.set_update_drain(
-            crate::IssueMonitorUpdateDrainReason::Auto,
+            crate::SchedulerUpdateDrainReason::Auto,
             "9.110.0",
             "2026-10-10T00:00:00Z",
         );
-        crate::save_issue_monitor_prefs(
-            &crate::issue_monitor_prefs_path_for_repo_path(&repo),
+        crate::save_scheduler_prefs(
+            &crate::scheduler_prefs_path_for_repo_path(&repo),
             &monitor.prefs(),
         )
         .unwrap();
@@ -13185,20 +13106,20 @@ mod tests {
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
         init_monitor_test_repository(&repo, "https://github.com/example/repo.git");
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        let mut monitor = crate::IssueMonitorState::with_prefs(
-            crate::IssueMonitorConfig::default(),
-            crate::IssueMonitorPrefs {
+        let path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        let mut monitor = crate::SchedulerState::with_prefs(
+            crate::SchedulerConfig::default(),
+            crate::SchedulerPrefs {
                 enabled: true,
                 ..Default::default()
             },
         );
         monitor.set_update_drain(
-            crate::IssueMonitorUpdateDrainReason::Auto,
+            crate::SchedulerUpdateDrainReason::Auto,
             "9.110.0",
             "2026-10-05T17:00:24Z",
         );
-        crate::save_issue_monitor_prefs(&path, &monitor.prefs()).expect("seed prefs");
+        crate::save_scheduler_prefs(&path, &monitor.prefs()).expect("seed prefs");
         let mut env = crate::cli::TestEnv::new(repo);
         let mut out = String::new();
         let code = run(
@@ -13257,51 +13178,51 @@ mod tests {
         issue_6899_stage_update(tmp.path());
         let repo = tmp.path().join("disabled");
         std::fs::create_dir(&repo).unwrap();
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        let (_, _lease) = crate::establish_issue_monitor_authority_fence(
+        let path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        let (_, _lease) = crate::establish_scheduler_authority_fence(
             &path,
-            &crate::IssueMonitorAuthorityFence::current_process(),
+            &crate::SchedulerAuthorityFence::current_process(),
             |_| true,
         )
         .unwrap();
-        let mut prefs = crate::IssueMonitorPrefs {
+        let mut prefs = crate::SchedulerPrefs {
             enabled: false,
             autonomous_mode: true,
-            update_drain: Some(crate::IssueMonitorUpdateDrain {
+            update_drain: Some(crate::SchedulerUpdateDrain {
                 version: "99.0.0".into(),
                 since: "2026-11-08T18:38:00Z".into(),
-                reason: crate::IssueMonitorUpdateDrainReason::Auto,
+                reason: crate::SchedulerUpdateDrainReason::Auto,
                 automatic: Some(true),
                 blocking: Vec::new(),
             }),
             ..Default::default()
         };
-        crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
+        crate::save_scheduler_prefs(&path, &prefs).unwrap();
         assert!(
             prepare_host_update_drain_launch_hold(std::slice::from_ref(&repo))
                 .unwrap()
                 .is_none()
         );
         assert!(
-            monitor_launch_admission_hold(None, &crate::IssueMonitorPrefs::default())
+            monitor_launch_admission_hold(None, &crate::SchedulerPrefs::default())
                 .unwrap()
                 .is_none()
         );
         prefs.enabled = true;
-        crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
+        crate::save_scheduler_prefs(&path, &prefs).unwrap();
         assert!(
             prepare_host_update_drain_launch_hold(std::slice::from_ref(&repo))
                 .unwrap()
                 .is_some()
         );
         assert!(
-            monitor_launch_admission_hold(None, &crate::IssueMonitorPrefs::default())
+            monitor_launch_admission_hold(None, &crate::SchedulerPrefs::default())
                 .unwrap()
                 .is_some()
         );
         prefs.enabled = false;
         prefs.update_drain.as_mut().unwrap().automatic = Some(false);
-        crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
+        crate::save_scheduler_prefs(&path, &prefs).unwrap();
         assert!(
             prepare_host_update_drain_launch_hold(&[repo])
                 .unwrap()
@@ -13316,8 +13237,8 @@ mod tests {
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
         std::fs::create_dir(&repo).unwrap();
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        crate::save_issue_monitor_prefs(&path, &crate::IssueMonitorPrefs::default()).unwrap();
+        let path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        crate::save_scheduler_prefs(&path, &crate::SchedulerPrefs::default()).unwrap();
         let projects = gwt_core::paths::gwt_projects_dir();
         for index in 0..64 {
             std::fs::create_dir_all(projects.join(format!("{index:016x}/project-state"))).unwrap();
@@ -13329,7 +13250,7 @@ mod tests {
                 observed.set(observed.get() + 1);
             },
         )));
-        let hold = monitor_launch_admission_hold(Some(&repo), &crate::IssueMonitorPrefs::default());
+        let hold = monitor_launch_admission_hold(Some(&repo), &crate::SchedulerPrefs::default());
         crate::agent_registry::set_unlocked_read_observer_for_test(None);
         assert!(hold.unwrap().is_none());
         assert_eq!(
@@ -13352,28 +13273,28 @@ mod tests {
         let other = tmp.path().join("other");
         std::fs::create_dir(&repo).unwrap();
         std::fs::create_dir(&other).unwrap();
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        let other_path = crate::issue_monitor_prefs_path_for_repo_path(&other);
-        let (_, _lease) = crate::establish_issue_monitor_authority_fence(
+        let path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        let other_path = crate::scheduler_prefs_path_for_repo_path(&other);
+        let (_, _lease) = crate::establish_scheduler_authority_fence(
             &other_path,
-            &crate::IssueMonitorAuthorityFence::current_process(),
+            &crate::SchedulerAuthorityFence::current_process(),
             |_| true,
         )
         .unwrap();
-        let prefs = crate::IssueMonitorPrefs {
+        let prefs = crate::SchedulerPrefs {
             enabled: true,
             autonomous_mode: true,
-            update_drain: Some(crate::IssueMonitorUpdateDrain {
+            update_drain: Some(crate::SchedulerUpdateDrain {
                 version: "99.0.0".into(),
                 since: "2026-11-08T18:38:00Z".into(),
-                reason: crate::IssueMonitorUpdateDrainReason::Auto,
+                reason: crate::SchedulerUpdateDrainReason::Auto,
                 automatic: Some(true),
                 blocking: Vec::new(),
             }),
             ..Default::default()
         };
-        crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
-        crate::save_issue_monitor_prefs(&other_path, &prefs).unwrap();
+        crate::save_scheduler_prefs(&path, &prefs).unwrap();
+        crate::save_scheduler_prefs(&other_path, &prefs).unwrap();
         let other_before = std::fs::read(&other_path).unwrap();
         let mut out = String::new();
         let env = crate::cli::TestEnv::new(repo);
@@ -13388,7 +13309,7 @@ mod tests {
                 false,
                 None,
                 None,
-                Some(crate::IssueMonitorUpdateDrainControl::Toggle(false)),
+                Some(crate::SchedulerUpdateDrainControl::Toggle(false)),
                 out,
             )
         };
@@ -13405,9 +13326,7 @@ mod tests {
             "a failed host defer must preserve the captured retry intent"
         );
         assert_eq!(
-            crate::load_issue_monitor_prefs(&path)
-                .unwrap()
-                .config_token(),
+            crate::load_scheduler_prefs(&path).unwrap().config_token(),
             token
         );
         drop(manifest_lock);
@@ -13423,13 +13342,13 @@ mod tests {
                 .is_none()
         );
         assert!(
-            monitor_launch_admission_hold(None, &crate::IssueMonitorPrefs::default())
+            monitor_launch_admission_hold(None, &crate::SchedulerPrefs::default())
                 .unwrap()
                 .is_none()
         );
-        let other_prefs = crate::load_issue_monitor_prefs(&other_path).unwrap();
+        let other_prefs = crate::load_scheduler_prefs(&other_path).unwrap();
         assert!(
-            crate::IssueMonitorState::with_prefs(Default::default(), other_prefs)
+            crate::SchedulerState::with_prefs(Default::default(), other_prefs)
                 .update_drain()
                 .is_none()
         );
@@ -13439,14 +13358,14 @@ mod tests {
             "no foreign project write"
         );
         let mut manual = prefs.clone();
-        manual.update_drain.as_mut().unwrap().reason = crate::IssueMonitorUpdateDrainReason::Manual;
+        manual.update_drain.as_mut().unwrap().reason = crate::SchedulerUpdateDrainReason::Manual;
         assert!(
             monitor_launch_admission_hold(None, &manual)
                 .unwrap()
                 .is_some(),
             "manual hold survives automatic defer"
         );
-        crate::save_issue_monitor_prefs(&other_path, &manual).unwrap();
+        crate::save_scheduler_prefs(&other_path, &manual).unwrap();
         let manual_hold = prepare_host_update_drain_launch_hold(&[other])
             .unwrap()
             .unwrap();
@@ -13455,7 +13374,7 @@ mod tests {
         newer.version = "100.0.0".into();
         newer.auto_apply_deferred = false;
         gwt_core::update::persist_pending_update_manifest(&newer).unwrap();
-        crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
+        crate::save_scheduler_prefs(&path, &prefs).unwrap();
         out.clear();
         clear(&mut out).unwrap();
         assert!(
@@ -13473,7 +13392,7 @@ mod tests {
                 "absent" => unrelated.update_drain = None,
                 _ => unrelated.update_drain.as_mut().unwrap().automatic = Some(false),
             }
-            crate::save_issue_monitor_prefs(&path, &unrelated).unwrap();
+            crate::save_scheduler_prefs(&path, &unrelated).unwrap();
             out.clear();
             clear(&mut out).unwrap();
             assert!(
@@ -13485,7 +13404,7 @@ mod tests {
         }
 
         gwt_core::update::resume_pending_update("99.0.0").unwrap();
-        crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
+        crate::save_scheduler_prefs(&path, &prefs).unwrap();
         let _fault = gwt_core::test_support::ScopedEnvOverride::set(
             "GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE",
             &path,
@@ -13516,10 +13435,10 @@ mod tests {
         std::fs::create_dir(&repo).unwrap();
         std::fs::create_dir(&other).unwrap();
         init_monitor_test_repository(&repo, "https://github.com/example/repo.git");
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&other);
-        let (_, _lease) = crate::establish_issue_monitor_authority_fence(
+        let path = crate::scheduler_prefs_path_for_repo_path(&other);
+        let (_, _lease) = crate::establish_scheduler_authority_fence(
             &path,
-            &crate::IssueMonitorAuthorityFence::current_process(),
+            &crate::SchedulerAuthorityFence::current_process(),
             |_| true,
         )
         .unwrap();
@@ -13536,15 +13455,15 @@ mod tests {
             ),
         )
         .unwrap();
-        crate::save_issue_monitor_prefs(
+        crate::save_scheduler_prefs(
             &path,
-            &crate::IssueMonitorPrefs {
+            &crate::SchedulerPrefs {
                 enabled: true,
                 autonomous_mode: true,
-                update_drain: Some(crate::IssueMonitorUpdateDrain {
+                update_drain: Some(crate::SchedulerUpdateDrain {
                     version: "99.0.0".into(),
                     since: "2026-11-08T18:38:00Z".into(),
-                    reason: crate::IssueMonitorUpdateDrainReason::Auto,
+                    reason: crate::SchedulerUpdateDrainReason::Auto,
                     automatic: Some(true),
                     blocking: Vec::new(),
                 }),
@@ -13552,9 +13471,9 @@ mod tests {
             },
         )
         .unwrap();
-        crate::save_issue_monitor_prefs(
-            &crate::issue_monitor_prefs_path_for_repo_path(&repo),
-            &crate::IssueMonitorPrefs {
+        crate::save_scheduler_prefs(
+            &crate::scheduler_prefs_path_for_repo_path(&repo),
+            &crate::SchedulerPrefs {
                 enabled: true,
                 ..Default::default()
             },
@@ -13600,7 +13519,7 @@ mod tests {
 
     #[test]
     fn issue_5002_admission_uses_current_membership_and_known_snapshot_gates() {
-        let mut monitor = crate::IssueMonitorState::new(crate::IssueMonitorConfig::default());
+        let mut monitor = crate::SchedulerState::new(crate::SchedulerConfig::default());
         monitor.set_enabled(true);
         monitor.terminal_queue_push(&[42], "operator", "2026-10-18T00:00:00Z");
         let prefs = monitor.prefs();
@@ -13616,11 +13535,11 @@ mod tests {
         status.inbox = vec![row];
         for (gate, reason) in [
             (
-                crate::IssueMonitorStallReason::GuiDisconnected,
+                crate::SchedulerStallReason::GuiDisconnected,
                 "gui_disconnected",
             ),
             (
-                crate::IssueMonitorStallReason::GithubAuthRequired,
+                crate::SchedulerStallReason::GithubAuthRequired,
                 "github_auth_required",
             ),
         ] {
@@ -13663,23 +13582,23 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         issue_6899_stage_update(tmp.path());
-        let mut monitor = crate::IssueMonitorState::with_prefs(
+        let mut monitor = crate::SchedulerState::with_prefs(
             Default::default(),
-            crate::IssueMonitorPrefs {
+            crate::SchedulerPrefs {
                 enabled: true,
                 autonomous_mode: true,
                 ..Default::default()
             },
         );
         monitor.set_update_drain_with_origin(
-            crate::IssueMonitorUpdateDrainReason::Auto,
+            crate::SchedulerUpdateDrainReason::Auto,
             "99.0.0",
             "2026-11-08T18:38:00Z",
             Some(true),
         );
         let prefs = monitor.prefs();
         let mut published = monitor.agent_status();
-        published.stall_reason = Some(crate::IssueMonitorStallReason::UpdateDrain);
+        published.stall_reason = Some(crate::SchedulerStallReason::UpdateDrain);
         published.gui_status.as_mut().unwrap().state = "update_drain".into();
         published.inbox = vec![mismatch_row(42, crate::MonitorInboxState::Queued, None)];
         published.inbox[0].exclusion_reason =
@@ -13724,21 +13643,21 @@ mod tests {
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let other_repo = tmp.path().join("other-repo");
         std::fs::create_dir_all(&other_repo).unwrap();
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&other_repo);
-        let (_, lease) = crate::establish_issue_monitor_authority_fence(
+        let path = crate::scheduler_prefs_path_for_repo_path(&other_repo);
+        let (_, lease) = crate::establish_scheduler_authority_fence(
             &path,
-            &crate::IssueMonitorAuthorityFence::current_process(),
+            &crate::SchedulerAuthorityFence::current_process(),
             |_| true,
         )
         .unwrap();
-        let mut monitor = crate::IssueMonitorState::new(crate::IssueMonitorConfig::default());
+        let mut monitor = crate::SchedulerState::new(crate::SchedulerConfig::default());
         monitor.set_update_drain(
-            crate::IssueMonitorUpdateDrainReason::Auto,
+            crate::SchedulerUpdateDrainReason::Auto,
             "9.110.0",
             "2026-10-05T17:00:24Z",
         );
-        crate::save_issue_monitor_prefs(&path, &monitor.prefs()).unwrap();
-        let prefs = crate::IssueMonitorPrefs::default();
+        crate::save_scheduler_prefs(&path, &monitor.prefs()).unwrap();
+        let prefs = crate::SchedulerPrefs::default();
         let hold = monitor_launch_admission_hold(None, &prefs)
             .unwrap()
             .unwrap();
@@ -13769,7 +13688,7 @@ mod tests {
 
         monitor.clear_update_drain();
         monitor.set_update_drain(
-            crate::IssueMonitorUpdateDrainReason::Manual,
+            crate::SchedulerUpdateDrainReason::Manual,
             "9.110.0",
             "2026-10-05T17:00:24Z",
         );
@@ -13777,7 +13696,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(hold["release"], crate::UPDATE_DRAIN_RELEASE_OPERATION);
-        crate::save_issue_monitor_prefs(&path, &monitor.prefs()).unwrap();
+        crate::save_scheduler_prefs(&path, &monitor.prefs()).unwrap();
         let host_manual = monitor_launch_admission_hold(None, &prefs)
             .unwrap()
             .unwrap();
@@ -13802,13 +13721,13 @@ mod tests {
     }
 
     #[test]
-    fn issue_monitor_queue_list_shows_the_saved_order_and_marks_urgent_entries() {
+    fn scheduler_queue_list_shows_the_saved_order_and_marks_urgent_entries() {
         let tmp = TempDir::new().unwrap();
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         let env = crate::cli::TestEnv::new(repo.clone());
-        let mut monitor = crate::IssueMonitorState::new(Default::default());
+        let mut monitor = crate::SchedulerState::new(Default::default());
         monitor.terminal_queue_push(&[1, 2, 3], "operator", "2026-10-22T00:00:00Z");
         let mut prefs = serde_json::to_value(monitor.prefs()).unwrap();
         prefs["urgent_queue"]["grants"] = serde_json::json!({"3": {
@@ -13817,8 +13736,8 @@ mod tests {
         let mut other = prefs["terminal_queues"][crate::process::current_hostname()].clone();
         other["entries"].as_array_mut().unwrap().reverse();
         prefs["terminal_queues"]["another-host"] = other;
-        crate::save_issue_monitor_prefs(
-            &crate::issue_monitor_prefs_path_for_repo_path(&repo),
+        crate::save_scheduler_prefs(
+            &crate::scheduler_prefs_path_for_repo_path(&repo),
             &serde_json::from_value(prefs).unwrap(),
         )
         .unwrap();
@@ -13837,8 +13756,7 @@ mod tests {
             }
         }
         let saved =
-            crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(&repo))
-                .unwrap();
+            crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(&repo)).unwrap();
         let token = monitor_queue_reply(&saved, None)["urgent_queue_token"].clone();
         assert!(token.as_str().is_some_and(|value| !value.is_empty()));
         for (field, value) in [
@@ -13865,13 +13783,13 @@ mod tests {
     }
 
     #[test]
-    fn issue_monitor_queue_adopt_moves_retired_host_and_releases_its_schedule() {
+    fn scheduler_queue_adopt_moves_retired_host_and_releases_its_schedule() {
         let tmp = TempDir::new().unwrap();
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        let mut monitor = crate::IssueMonitorState::new(Default::default());
+        let path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        let mut monitor = crate::SchedulerState::new(Default::default());
         monitor.terminal_queue_push(&[41], "operator", "2026-11-11T00:00:00Z");
         let host = crate::process::current_hostname();
         let mut prefs = monitor.prefs();
@@ -13885,20 +13803,20 @@ mod tests {
             .terminal_queues
             .insert("unrelated-host".into(), unrelated);
         prefs.agent_issue_schedule.reservations = vec![
-            crate::issue_monitor::AgentIssueReservation {
+            crate::scheduler::AgentIssueReservation {
                 host_id: "retired-host".into(),
                 agent_member_id: "member".into(),
                 issue_number: 41,
-                reason: crate::issue_monitor::AgentScheduleReason::QueueOrder,
+                reason: crate::scheduler::AgentScheduleReason::QueueOrder,
             },
-            crate::issue_monitor::AgentIssueReservation {
+            crate::scheduler::AgentIssueReservation {
                 host_id: "unrelated-host".into(),
                 agent_member_id: "other-member".into(),
                 issue_number: 42,
-                reason: crate::issue_monitor::AgentScheduleReason::QueueOrder,
+                reason: crate::scheduler::AgentScheduleReason::QueueOrder,
             },
         ];
-        crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
+        crate::save_scheduler_prefs(&path, &prefs).unwrap();
         let mut env = crate::cli::TestEnv::new(repo);
         let super::super::CliCommand::Issue(command) =
             super::super::json_envelope::parse_operation(
@@ -13911,7 +13829,7 @@ mod tests {
         };
         let mut output = String::new();
         run(&mut env, command, &mut output).unwrap();
-        let saved = crate::load_issue_monitor_prefs(&path).unwrap();
+        let saved = crate::load_scheduler_prefs(&path).unwrap();
         assert!(!saved.terminal_queues.contains_key("retired-host"));
         assert_eq!(saved.terminal_queues[&host].entries[0].number, 41);
         assert_eq!(
@@ -13927,27 +13845,27 @@ mod tests {
     }
 
     #[test]
-    fn issue_monitor_queue_remove_all_terminals_preserves_unrelated_entries() {
+    fn scheduler_queue_remove_all_terminals_preserves_unrelated_entries() {
         let tmp = TempDir::new().unwrap();
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        let mut monitor = crate::IssueMonitorState::new(Default::default());
+        let path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        let mut monitor = crate::SchedulerState::new(Default::default());
         monitor.terminal_queue_push(&[1, 2, 3], "operator", "2026-10-22T00:00:00Z");
         let mut prefs = monitor.prefs();
         let remote = prefs.terminal_queues[&crate::process::current_hostname()].clone();
         prefs
             .terminal_queues
             .insert("orphan-host".into(), remote.clone());
-        crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
+        crate::save_scheduler_prefs(&path, &prefs).unwrap();
         let mut env = crate::cli::TestEnv::new(repo.clone());
         let super::super::CliCommand::Issue(command) = super::super::json_envelope::parse_operation(
             "issue.monitor.queue.remove",
             &serde_json::json!({"numbers":[1,3,4], "all_terminals":true, "expected_queue_order":[1,2,3]}),
         ).unwrap() else { panic!("expected Issue command") };
         run(&mut env, command, &mut String::new()).unwrap();
-        let saved = crate::load_issue_monitor_prefs(&path).unwrap();
+        let saved = crate::load_scheduler_prefs(&path).unwrap();
         for (host, queue) in &saved.terminal_queues {
             assert_eq!(
                 queue
@@ -13969,15 +13887,15 @@ mod tests {
     }
 
     #[test]
-    fn issue_monitor_queue_compare_and_set_preserves_unseen_updates() {
+    fn scheduler_queue_compare_and_set_preserves_unseen_updates() {
         let tmp = TempDir::new().unwrap();
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        let mut monitor = crate::IssueMonitorState::new(Default::default());
+        let path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        let mut monitor = crate::SchedulerState::new(Default::default());
         monitor.terminal_queue_push(&[1, 2, 3], "operator", "2026-10-22T00:00:00Z");
-        crate::save_issue_monitor_prefs(&path, &monitor.prefs()).unwrap();
+        crate::save_scheduler_prefs(&path, &monitor.prefs()).unwrap();
         let mut env = crate::cli::TestEnv::new(repo.clone());
         let mut invoke = |operation, params| {
             let super::super::CliCommand::Issue(command) =
@@ -14063,31 +13981,31 @@ mod tests {
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         let mut env = crate::cli::TestEnv::new(repo.clone());
-        let mut monitor = crate::IssueMonitorState::new(crate::IssueMonitorConfig::default());
+        let mut monitor = crate::SchedulerState::new(crate::SchedulerConfig::default());
         monitor.terminal_queue_push(&[1, 2], "operator", "2026-10-03T00:00:00Z");
-        let candidate = crate::IssueMonitorIssue {
+        let candidate = crate::SchedulerIssue {
             author_login: None,
             number: 2,
             title: "urgent".to_string(),
             labels: vec!["urgent".to_string()],
-            state: crate::IssueMonitorIssueState::Open,
+            state: crate::SchedulerIssueState::Open,
             body: None,
             url: None,
-            readiness: crate::IssueMonitorReadiness::NotApplicable,
+            readiness: crate::SchedulerReadiness::NotApplicable,
             updated_at: Some("2026-10-03T00:00:00Z".to_string()),
         };
-        crate::scan_issue_monitor_candidates(
+        crate::scan_scheduler_candidates(
             &mut monitor,
             std::slice::from_ref(&candidate),
             "2026-10-03T00:00:00Z",
         );
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        crate::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).unwrap();
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        crate::save_scheduler_prefs(&prefs_path, &monitor.prefs()).unwrap();
         let reply = monitor_queue_reply(&monitor.prefs(), None);
         assert_eq!(reply["queue_order"], serde_json::json!([1, 2]));
         assert_eq!(reply["entries"][1]["kind"], "issue");
         let demote_token = reply["urgent_queue_token"].clone();
-        crate::try_mutate_issue_monitor_prefs(&prefs_path, |prefs| {
+        crate::try_mutate_scheduler_prefs(&prefs_path, |prefs| {
             prefs.urgent_queue.grants.get_mut(&2).unwrap().assigned_by = Some("new-actor".into());
             Ok(())
         })
@@ -14118,10 +14036,10 @@ mod tests {
         );
         assert!(out.is_empty());
         assert_eq!(std::fs::read(&prefs_path).unwrap(), before_demote);
-        let fresh = crate::load_issue_monitor_prefs(&prefs_path).unwrap();
+        let fresh = crate::load_scheduler_prefs(&prefs_path).unwrap();
         let (result, out) = demote(monitor_queue_reply(&fresh, None)["urgent_queue_token"].clone());
         assert_eq!(result.unwrap(), 0);
-        let demoted = crate::load_issue_monitor_prefs(&prefs_path).unwrap();
+        let demoted = crate::load_scheduler_prefs(&prefs_path).unwrap();
         assert!(demoted.urgent_queue.demoted.contains(&2));
         assert_eq!(demoted.terminal_queues, fresh.terminal_queues);
         assert_eq!(demoted.urgent_queue.grants, fresh.urgent_queue.grants);
@@ -14137,9 +14055,9 @@ mod tests {
         .to_string();
         env.stdout.clear();
         assert_eq!(crate::cli::json_envelope::dispatch(&mut env, "gwtd"), 0);
-        let disk = crate::load_issue_monitor_prefs(&prefs_path).unwrap();
+        let disk = crate::load_scheduler_prefs(&prefs_path).unwrap();
         monitor.rebase_daemon_driver_prefs(&disk);
-        crate::scan_issue_monitor_candidates(&mut monitor, &[candidate], "2026-10-03T00:01:00Z");
+        crate::scan_scheduler_candidates(&mut monitor, &[candidate], "2026-10-03T00:01:00Z");
         let view = monitor.urgent_queue_projection(&crate::process::current_hostname());
         assert_eq!(
             view.entries
@@ -14163,15 +14081,15 @@ mod tests {
         std::fs::create_dir_all(&repo).unwrap();
         init_monitor_test_repository(&repo, "https://github.com/example/repo.git");
         let mut env = crate::cli::TestEnv::new(repo.clone());
-        let mut monitor = crate::IssueMonitorState::new(Default::default());
+        let mut monitor = crate::SchedulerState::new(Default::default());
         monitor.terminal_queue_push(&[1, 2, 3], "operator", "2026-10-03T00:00:00Z");
         let mut prefs = serde_json::to_value(monitor.prefs()).unwrap();
         prefs["urgent_queue"]["grants"] = serde_json::json!({"3": {
             "label_present": true, "observed_at": "2026-10-03T00:00:00Z",
             "issue_updated_at": null, "assigned_by": null, "assigned_at": null
         }});
-        crate::save_issue_monitor_prefs(
-            &crate::issue_monitor_prefs_path_for_repo_path(&repo),
+        crate::save_scheduler_prefs(
+            &crate::scheduler_prefs_path_for_repo_path(&repo),
             &serde_json::from_value(prefs).unwrap(),
         )
         .unwrap();
@@ -14382,8 +14300,8 @@ mod tests {
     }
 
     fn queued_numbers(repo: &std::path::Path) -> Vec<u64> {
-        let path = crate::issue_monitor_prefs_path_for_repo_path(repo);
-        let prefs = crate::load_issue_monitor_prefs(&path).expect("prefs");
+        let path = crate::scheduler_prefs_path_for_repo_path(repo);
+        let prefs = crate::load_scheduler_prefs(&path).expect("prefs");
         prefs
             .terminal_queues
             .get(&crate::process::current_hostname())
@@ -14425,12 +14343,12 @@ mod tests {
             gwt_agent::GWT_SESSION_ID_ENV,
             "queue-pm",
         );
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        let prefs = crate::IssueMonitorPrefs {
+        let path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        let prefs = crate::SchedulerPrefs {
             autonomous_mode: true,
             ..Default::default()
         };
-        crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
+        crate::save_scheduler_prefs(&path, &prefs).unwrap();
         let before = std::fs::read(&path).unwrap();
         let calls_before = env.client.call_log();
         for (command, needle) in [
@@ -14479,12 +14397,12 @@ mod tests {
             .unwrap();
         assert!(queued_numbers(&repo).is_empty());
         // The same registered PM retains manual admission with autonomous OFF.
-        crate::save_issue_monitor_prefs(&path, &crate::IssueMonitorPrefs::default()).unwrap();
+        crate::save_scheduler_prefs(&path, &crate::SchedulerPrefs::default()).unwrap();
         assert_eq!(run_queue_push(&mut env, vec![42], false).0, 0);
         // A person keeps autonomous admission and removal.
         let _person =
             gwt_core::test_support::ScopedEnvOverride::unset(gwt_agent::GWT_SESSION_ID_ENV);
-        crate::save_issue_monitor_prefs(&path, &prefs).unwrap();
+        crate::save_scheduler_prefs(&path, &prefs).unwrap();
         assert_eq!(run_queue_push(&mut env, vec![42], false).0, 0);
         assert_eq!(queued_numbers(&repo), vec![42]);
         run_monitor_queue_remove(&env, None, None, &[42], false, &mut String::new()).unwrap();
@@ -14510,11 +14428,11 @@ mod tests {
         register_test_pm(&repo, "queue-pm");
         let mut env = crate::cli::TestEnv::new(repo.clone());
         queue_push_issue(&mut env, 42, None);
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        crate::save_issue_monitor_prefs(
+        let path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        crate::save_scheduler_prefs(
             &path,
-            &crate::IssueMonitorPrefs {
-                launched_issues: vec![crate::IssueMonitorLaunchedIssue {
+            &crate::SchedulerPrefs {
+                launched_issues: vec![crate::SchedulerLaunchedIssue {
                     issue_number: 42,
                     window_id: "tab-1::agent-1".into(),
                 }],
@@ -14532,7 +14450,7 @@ mod tests {
                     expected_priority_order: None,
                     reason: None,
                     number: 42,
-                    position: IssueMonitorPriorityPosition::Head,
+                    position: SchedulerPriorityPosition::Head,
                 },
                 IssueCommand::MonitorPrioritySet {
                     project_root: None,
@@ -14711,7 +14629,7 @@ mod tests {
             )
             .unwrap(),
         };
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
+        let path = crate::scheduler_prefs_path_for_repo_path(&repo);
         {
             let _worker = gwt_core::test_support::ScopedEnvOverride::set(
                 gwt_agent::GWT_SESSION_ID_ENV,
@@ -14723,7 +14641,7 @@ mod tests {
                 &mut env,
                 IssueCommand::MonitorSchedule {
                     project_root: None,
-                    action: crate::issue_monitor::AgentScheduleAction::Assign {
+                    action: crate::scheduler::AgentScheduleAction::Assign {
                         issue_number: 42,
                         member_id: member.clone(),
                         settings: Default::default(),
@@ -14753,14 +14671,14 @@ mod tests {
         assert_eq!(older["accepted"], serde_json::json!([42]));
         assert_eq!(
             older["member_choice"],
-            crate::issue_monitor::MEMBER_CHOICE_NOT_USED
+            crate::scheduler::MEMBER_CHOICE_NOT_USED
         );
         let mut read = String::new();
         run(
             &mut env,
             IssueCommand::MonitorSchedule {
                 project_root: None,
-                action: crate::issue_monitor::AgentScheduleAction::Read,
+                action: crate::scheduler::AgentScheduleAction::Read,
             },
             &mut read,
         )
@@ -14770,7 +14688,7 @@ mod tests {
             !read.contains(&member),
             "a slot is never shown outside the scheduler: {read}"
         );
-        let saved = crate::load_issue_monitor_prefs(&path).unwrap();
+        let saved = crate::load_scheduler_prefs(&path).unwrap();
         let calls = env.client.call_log();
         // A tool that does not exist is refused before a claim is published.
         let mut unknown_tool = push(None);
@@ -14792,7 +14710,7 @@ mod tests {
         );
         assert_eq!(
             saved.work_settings[&42].decided_by,
-            crate::issue_monitor::WorkSettingsAuthor::Pm
+            crate::scheduler::WorkSettingsAuthor::Pm
         );
         assert_eq!(
             saved
@@ -14801,7 +14719,7 @@ mod tests {
                 .iter()
                 .map(|start| (start.issue_number, start.decided_by))
                 .collect::<Vec<_>>(),
-            vec![(42, crate::issue_monitor::AgentAssignmentDecider::Pm)]
+            vec![(42, crate::scheduler::AgentAssignmentDecider::Pm)]
         );
     }
 
@@ -14838,8 +14756,7 @@ mod tests {
         assert!(env.client.comments(IssueNumber(481002)).is_empty());
         assert_eq!(queued_numbers(&repo), vec![481003]);
         let before =
-            crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(&repo))
-                .unwrap();
+            crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(&repo)).unwrap();
         let mut out = String::new();
         assert_eq!(
             run_monitor_launch_now(&env, None, None, None, 481002, &mut out).unwrap(),
@@ -14849,8 +14766,7 @@ mod tests {
         assert_eq!(refused["priority_updated"], false);
         assert!(refused["detail"].as_str().unwrap().contains("PM triage"));
         assert_eq!(
-            crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(&repo))
-                .unwrap(),
+            crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(&repo)).unwrap(),
             before
         );
         let gwt_github::client::FetchResult::Updated(evidence) =
@@ -14908,10 +14824,8 @@ mod tests {
                 "mismatched evidence must not be fetched or mutated"
             );
             assert_eq!(
-                crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(
-                    &repo
-                ))
-                .unwrap(),
+                crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(&repo))
+                    .unwrap(),
                 before
             );
         }
@@ -15101,34 +15015,33 @@ mod tests {
         for number in [10, 11, 19, 20] {
             queue_push_issue(&mut env, number, None);
         }
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        crate::save_issue_monitor_prefs(&path, &crate::IssueMonitorPrefs::default())
-            .expect("seed prefs");
+        let path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        crate::save_scheduler_prefs(&path, &crate::SchedulerPrefs::default()).expect("seed prefs");
         let scan = |numbers: &[u64], priority: &[u64], now: &str| {
             let issues = numbers
                 .iter()
-                .map(|number| crate::IssueMonitorIssue {
+                .map(|number| crate::SchedulerIssue {
                     author_login: None,
                     number: *number,
                     title: format!("issue {number}"),
                     labels: vec!["gwt-queued".to_string()],
-                    state: crate::IssueMonitorIssueState::Open,
-                    readiness: crate::IssueMonitorReadiness::NotApplicable,
+                    state: crate::SchedulerIssueState::Open,
+                    readiness: crate::SchedulerReadiness::NotApplicable,
                     body: None,
                     url: None,
                     updated_at: None,
                 })
                 .collect::<Vec<_>>();
-            crate::try_mutate_issue_monitor_prefs(&path, |prefs| {
-                let mut monitor = crate::IssueMonitorState::with_prefs(
-                    crate::IssueMonitorConfig::default(),
+            crate::try_mutate_scheduler_prefs(&path, |prefs| {
+                let mut monitor = crate::SchedulerState::with_prefs(
+                    crate::SchedulerConfig::default(),
                     prefs.clone(),
                 );
                 monitor.set_source_repository(Some(("example", "repo")));
                 if !priority.is_empty() {
                     monitor.set_priority_order(priority.to_vec());
                 }
-                crate::scan_issue_monitor_candidates(&mut monitor, &issues, now);
+                crate::scan_scheduler_candidates(&mut monitor, &issues, now);
                 *prefs = monitor.prefs();
                 Ok(())
             })
@@ -15164,25 +15077,24 @@ mod tests {
         std::fs::create_dir_all(&repo).expect("repo dir");
         let mut env = crate::cli::TestEnv::new(repo.clone());
         queue_push_issue(&mut env, 8519, None);
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        let entry =
-            |number: u64, queued_by: &str| crate::issue_monitor::IssueMonitorTerminalQueueEntry {
-                number,
-                queued_at: "2026-12-11T06:20:00Z".to_string(),
-                queued_by: queued_by.to_string(),
-                ..Default::default()
-            };
-        let mut prefs = crate::IssueMonitorPrefs::default();
+        let path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        let entry = |number: u64, queued_by: &str| crate::scheduler::SchedulerTerminalQueueEntry {
+            number,
+            queued_at: "2026-12-11T06:20:00Z".to_string(),
+            queued_by: queued_by.to_string(),
+            ..Default::default()
+        };
+        let mut prefs = crate::SchedulerPrefs::default();
         prefs
             .terminal_queues
             .entry(crate::process::current_hostname())
             .or_default()
             .entries = vec![entry(8519, "auto-refill"), entry(8520, "auto-refill")];
-        crate::save_issue_monitor_prefs(&path, &prefs).expect("seed prefs");
+        crate::save_scheduler_prefs(&path, &prefs).expect("seed prefs");
 
         assert_eq!(run_queue_push(&mut env, vec![8519], false).0, 0);
 
-        let saved = crate::load_issue_monitor_prefs(&path).expect("prefs");
+        let saved = crate::load_scheduler_prefs(&path).expect("prefs");
         assert_eq!(
             saved.terminal_queues[&crate::process::current_hostname()].entries,
             vec![entry(8519, "operation"), entry(8520, "auto-refill")]
@@ -15253,12 +15165,12 @@ mod tests {
         std::fs::create_dir_all(&repo).expect("repo dir");
         let mut env = crate::cli::TestEnv::new(repo.clone());
         queue_push_issue(&mut env, 6689, None);
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        crate::save_issue_monitor_prefs(
+        let path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        crate::save_scheduler_prefs(
             &path,
-            &crate::IssueMonitorPrefs {
+            &crate::SchedulerPrefs {
                 autonomous_mode: true,
-                failed_issues: vec![crate::issue_monitor::IssueMonitorFailedIssue {
+                failed_issues: vec![crate::scheduler::SchedulerFailedIssue {
                     issue_number: 6689,
                     message: "Launch timed out: no window was created within 120s".to_string(),
                     window_id: None,
@@ -15269,7 +15181,7 @@ mod tests {
         .expect("seed historical failure");
         let (code, _) = run_queue_push(&mut env, vec![6689], false);
         assert_eq!(code, 0);
-        let prefs = crate::load_issue_monitor_prefs(&path).expect("saved prefs");
+        let prefs = crate::load_scheduler_prefs(&path).expect("saved prefs");
         assert!(
             prefs.failed_issues.is_empty(),
             "queue.push must release the old failure immediately"
@@ -15302,29 +15214,29 @@ mod tests {
         let (host_user, _) = queued.owner.rsplit_once(':').expect("host:user:pid");
         let monitor_owner = format!("{host_user}:{}", u64::from(std::process::id()) + 1);
         let mut prefs =
-            crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(&repo))
+            crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(&repo))
                 .expect("persisted queue");
         prefs.enabled = true;
-        prefs.max_active_agents_mode = crate::issue_monitor::IssueMonitorMaxActiveMode::Manual;
+        prefs.max_active_agents_mode = crate::scheduler::SchedulerMaxActiveMode::Manual;
         let mut monitor =
-            crate::IssueMonitorState::with_prefs(crate::IssueMonitorConfig::default(), prefs);
+            crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs);
         monitor.set_source_repository(Some(("example", "repo")));
         monitor.set_gui_connected(true);
         let now = queued.heartbeat_at.as_str();
-        crate::scan_issue_monitor_candidates_with_provenance(
+        crate::scan_scheduler_candidates_with_provenance(
             &mut monitor,
-            &[crate::IssueMonitorIssue {
+            &[crate::SchedulerIssue {
                 author_login: None,
                 number: 5133,
                 title: "queued issue".to_string(),
                 labels: vec!["bug".to_string(), "gwt-queued".to_string()],
-                state: crate::IssueMonitorIssueState::Open,
-                readiness: crate::IssueMonitorReadiness::NotApplicable,
+                state: crate::SchedulerIssueState::Open,
+                readiness: crate::SchedulerReadiness::NotApplicable,
                 body: None,
                 url: None,
                 updated_at: None,
             }],
-            crate::IssueMonitorCandidateSource::Live,
+            crate::SchedulerCandidateSource::Live,
             &repo,
             now,
         );
@@ -15351,12 +15263,12 @@ mod tests {
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
         init_monitor_test_repository(&repo, "https://github.com/example/repo.git");
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        crate::save_issue_monitor_prefs(
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        crate::save_scheduler_prefs(
             &prefs_path,
-            &crate::IssueMonitorPrefs {
+            &crate::SchedulerPrefs {
                 enabled: true,
-                ..crate::IssueMonitorPrefs::default()
+                ..crate::SchedulerPrefs::default()
             },
         )
         .expect("seed prefs");
@@ -15419,10 +15331,10 @@ mod tests {
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
         init_monitor_test_repository(&repo, "https://github.com/example/repo.git");
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        crate::save_issue_monitor_prefs(
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        crate::save_scheduler_prefs(
             &prefs_path,
-            &crate::IssueMonitorPrefs {
+            &crate::SchedulerPrefs {
                 enabled: true,
                 priority_order: vec![42],
                 autonomous_records: vec![crate::AutonomousIssueRecord {
@@ -15432,16 +15344,16 @@ mod tests {
                     retry_hold_provider: Some("codex".to_string()),
                     ..crate::AutonomousIssueRecord::new(42)
                 }],
-                ..crate::IssueMonitorPrefs::default()
+                ..crate::SchedulerPrefs::default()
             },
         )
         .expect("seed prefs");
-        let mut monitor = crate::IssueMonitorState::with_prefs(
+        let mut monitor = crate::SchedulerState::with_prefs(
             Default::default(),
-            crate::load_issue_monitor_prefs(&prefs_path).unwrap(),
+            crate::load_scheduler_prefs(&prefs_path).unwrap(),
         );
         monitor.terminal_queue_push(&[7, 42], "operator", "2026-08-03T00:00:00Z");
-        crate::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).unwrap();
+        crate::save_scheduler_prefs(&prefs_path, &monitor.prefs()).unwrap();
         let mut env = crate::cli::TestEnv::new(repo);
         let mut out = String::new();
 
@@ -15480,7 +15392,7 @@ mod tests {
         let result: serde_json::Value = serde_json::from_str(out.trim()).expect("result JSON");
 
         assert_eq!(result["hold_cleared"], true);
-        let persisted = crate::load_issue_monitor_prefs(&prefs_path).expect("persisted prefs");
+        let persisted = crate::load_scheduler_prefs(&prefs_path).expect("persisted prefs");
         let record = persisted
             .autonomous_records
             .iter()
@@ -15498,24 +15410,24 @@ mod tests {
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
         init_monitor_test_repository(&repo, "https://github.com/example/repo.git");
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        crate::save_issue_monitor_prefs(
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        crate::save_scheduler_prefs(
             &prefs_path,
-            &crate::IssueMonitorPrefs {
+            &crate::SchedulerPrefs {
                 enabled: true,
                 merged_issues: vec![42].into(),
                 issue_completion_migration_version:
-                    crate::issue_monitor::ISSUE_COMPLETION_MIGRATION_VERSION,
-                completion_records: vec![crate::issue_monitor::IssueCompletionRecord {
+                    crate::scheduler::ISSUE_COMPLETION_MIGRATION_VERSION,
+                completion_records: vec![crate::scheduler::IssueCompletionRecord {
                     issue_number: 42,
                     generation: 1,
-                    state: crate::issue_monitor::IssueCompletionState::Completed,
+                    state: crate::scheduler::IssueCompletionState::Completed,
                     issue_updated_at: Some("2026-08-15T00:00:00Z".to_string()),
-                    evidence: crate::issue_monitor::IssueCompletionEvidence::LinkedPr,
+                    evidence: crate::scheduler::IssueCompletionEvidence::LinkedPr,
                     released_reason: None,
                 }]
                 .into(),
-                ..crate::IssueMonitorPrefs::default()
+                ..crate::SchedulerPrefs::default()
             },
         )
         .expect("seed prefs");
@@ -15555,22 +15467,22 @@ mod tests {
         let result: serde_json::Value = serde_json::from_str(out.trim()).expect("result JSON");
 
         assert_eq!(result["hold_cleared"], true);
-        let persisted = crate::load_issue_monitor_prefs(&prefs_path).expect("persisted prefs");
+        let persisted = crate::load_scheduler_prefs(&prefs_path).expect("persisted prefs");
         assert!(persisted.merged_issues.is_empty());
         assert_eq!(
             persisted.completion_records[0].state,
-            crate::issue_monitor::IssueCompletionState::Reopened
+            crate::scheduler::IssueCompletionState::Reopened
         );
         assert_eq!(
             persisted.queued_launch_session_strategies.get(&42),
-            Some(&crate::IssueMonitorLaunchSessionStrategy::FreshRequired)
+            Some(&crate::SchedulerLaunchSessionStrategy::FreshRequired)
         );
     }
 
     /// Issue #3655 AC-4: an open unblock request has to be visible in the one
     /// field the PM reads to find work that needs a human.
     #[test]
-    fn issue_monitor_status_surfaces_an_open_board_escalation_as_needs_human() {
+    fn scheduler_status_surfaces_an_open_board_escalation_as_needs_human() {
         let tmp = TempDir::new().expect("tempdir");
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
@@ -15627,20 +15539,20 @@ mod tests {
     /// Issue #4248 AC-1 / AC-3: an unresolved Board request may coexist
     /// with a running launch, but must not masquerade as a runtime failure.
     #[test]
-    fn issue_monitor_status_explains_board_escalation_on_a_launched_issue() {
+    fn scheduler_status_explains_board_escalation_on_a_launched_issue() {
         let tmp = TempDir::new().expect("tempdir");
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
-        crate::save_issue_monitor_prefs(
-            &crate::issue_monitor_prefs_path_for_repo_path(&repo),
-            &crate::IssueMonitorPrefs {
+        crate::save_scheduler_prefs(
+            &crate::scheduler_prefs_path_for_repo_path(&repo),
+            &crate::SchedulerPrefs {
                 max_active_agents: 1,
-                launched_issues: vec![crate::IssueMonitorLaunchedIssue {
+                launched_issues: vec![crate::SchedulerLaunchedIssue {
                     issue_number: 2338,
                     window_id: "project::running".to_string(),
                 }],
-                ..crate::IssueMonitorPrefs::default()
+                ..crate::SchedulerPrefs::default()
             },
         )
         .expect("seed monitor");
@@ -15714,13 +15626,13 @@ mod tests {
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        crate::save_issue_monitor_prefs(
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        crate::save_scheduler_prefs(
             &prefs_path,
-            &crate::IssueMonitorPrefs {
-                max_active_agents_mode: crate::issue_monitor::IssueMonitorMaxActiveMode::Auto,
+            &crate::SchedulerPrefs {
+                max_active_agents_mode: crate::scheduler::SchedulerMaxActiveMode::Auto,
                 max_active_agents: 9,
-                ..crate::IssueMonitorPrefs::default()
+                ..crate::SchedulerPrefs::default()
             },
         )
         .expect("save Auto prefs");
@@ -15755,11 +15667,11 @@ mod tests {
             saved,
             "status must not persist an effective Auto limit"
         );
-        let mut authority = crate::IssueMonitorState::with_prefs(
-            crate::IssueMonitorConfig::default(),
-            crate::IssueMonitorPrefs {
+        let mut authority = crate::SchedulerState::with_prefs(
+            crate::SchedulerConfig::default(),
+            crate::SchedulerPrefs {
                 max_active_agents: 9,
-                ..crate::IssueMonitorPrefs::default()
+                ..crate::SchedulerPrefs::default()
             },
         );
         refresh_monitor_capacity(&mut authority, &repo, Some(3));
@@ -15787,7 +15699,7 @@ mod tests {
     /// projection has fewer reservations, without changing slot accounting.
     #[test]
     fn launch_capacity_distinguishes_observed_sessions_from_admission() {
-        let status: crate::IssueMonitorAgentStatus = serde_json::from_value(serde_json::json!({
+        let status: crate::SchedulerAgentStatus = serde_json::from_value(serde_json::json!({
             "queue": [42], "active_launches": [7], "occupied_slot_count": 1,
             "pending_claim_issues": [], "max_active": 2, "enabled": true,
             "autonomous_mode": true, "has_launch_profile": true, "stall_reason": null,
@@ -15816,21 +15728,21 @@ mod tests {
     }
 
     #[test]
-    fn issue_monitor_status_attributes_errors_to_the_requested_project() {
+    fn scheduler_status_attributes_errors_to_the_requested_project() {
         let tmp = TempDir::new().expect("tempdir");
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let projects = [tmp.path().join("project-a"), tmp.path().join("project-b")];
         for (index, project) in projects.iter().enumerate() {
             std::fs::create_dir_all(project).expect("project dir");
-            crate::save_issue_monitor_prefs(
-                &crate::issue_monitor_prefs_path_for_repo_path(project),
-                &crate::IssueMonitorPrefs {
-                    failed_issues: vec![crate::IssueMonitorFailedIssue {
+            crate::save_scheduler_prefs(
+                &crate::scheduler_prefs_path_for_repo_path(project),
+                &crate::SchedulerPrefs {
+                    failed_issues: vec![crate::SchedulerFailedIssue {
                         issue_number: 42,
                         message: format!("project-{index} failure"),
                         window_id: None,
                     }],
-                    ..crate::IssueMonitorPrefs::default()
+                    ..crate::SchedulerPrefs::default()
                 },
             )
             .expect("save project prefs");
@@ -15861,7 +15773,7 @@ mod tests {
     /// threshold that raises the saturation warning, so a bloating instance
     /// is visible before its pane WebSocket stops answering.
     #[test]
-    fn issue_monitor_status_reports_memory_pressure_of_gwt_processes() {
+    fn scheduler_status_reports_memory_pressure_of_gwt_processes() {
         let tmp = TempDir::new().expect("tempdir");
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
@@ -15950,7 +15862,7 @@ mod tests {
     /// with when it was taken, and a host where nothing was read says so
     /// instead of returning an empty or zero-filled account.
     #[test]
-    fn issue_monitor_status_reports_provider_usage_readings_or_their_absence() {
+    fn scheduler_status_reports_provider_usage_readings_or_their_absence() {
         let tmp = TempDir::new().expect("tempdir");
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
@@ -16027,7 +15939,7 @@ mod tests {
     /// saturation warning, and the block is present without a warning on
     /// hosts that have no Spotlight at all.
     #[test]
-    fn issue_monitor_status_reports_spotlight_indexing_cpu() {
+    fn scheduler_status_reports_spotlight_indexing_cpu() {
         let tmp = TempDir::new().expect("tempdir");
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
@@ -16070,13 +15982,13 @@ mod tests {
     /// its last delivery on every read. A record left behind for a PM that is
     /// not alive, or that has been woken since, is never shown.
     #[test]
-    fn issue_monitor_status_reports_a_stalled_pm_periodic_wake() {
+    fn scheduler_status_reports_a_stalled_pm_periodic_wake() {
         use crate::pm_registry as pm;
         let tmp = TempDir::new().expect("tempdir");
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
-        let root = issue_monitor_project_root(&crate::cli::TestEnv::new(repo.clone()), None)
+        let root = scheduler_project_root(&crate::cli::TestEnv::new(repo.clone()), None)
             .expect("project root");
         assert_eq!(
             pm::observed_pm_wake_stall(&root, true, "2026-11-18T19:00:00Z"),
@@ -16161,7 +16073,7 @@ mod tests {
     /// Issue #4009 AC-4: free space is observable from the status the PM
     /// already reads, with the thresholds that would raise a warning.
     #[test]
-    fn issue_monitor_status_reports_disk_space_for_the_project_volume() {
+    fn scheduler_status_reports_disk_space_for_the_project_volume() {
         let tmp = TempDir::new().expect("tempdir");
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
@@ -16198,7 +16110,7 @@ mod tests {
     }
 
     #[test]
-    fn issue_monitor_status_excludes_only_cache_proven_closed_board_owners() {
+    fn scheduler_status_excludes_only_cache_proven_closed_board_owners() {
         let tmp = TempDir::new().expect("tempdir");
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
@@ -16230,7 +16142,7 @@ mod tests {
             })
             .expect("write closed cache entry");
 
-        let mut published = crate::IssueMonitorAgentStatus {
+        let mut published = crate::SchedulerAgentStatus {
             assignment_waits: Vec::new(),
             verification_capacity: None,
             event_history: Vec::new(),
@@ -16238,7 +16150,7 @@ mod tests {
             agent_capacity: Default::default(),
             max_active_agents_override: Some(1),
             max_active_last_change: None,
-            source: crate::IssueMonitorStatusSource::Daemon,
+            source: crate::SchedulerStatusSource::Daemon,
             active_launches_incomplete: false,
             queue: vec![2338],
             active_launches: vec![2338],
@@ -16298,7 +16210,7 @@ mod tests {
         assert_eq!(published.needs_human, vec![2339]);
         assert_eq!(published.last_error, None);
 
-        let mut live_open = crate::IssueMonitorAgentStatus {
+        let mut live_open = crate::SchedulerAgentStatus {
             assignment_waits: Vec::new(),
             verification_capacity: None,
             event_history: Vec::new(),
@@ -16306,7 +16218,7 @@ mod tests {
             agent_capacity: Default::default(),
             max_active_agents_override: Some(1),
             max_active_last_change: None,
-            source: crate::IssueMonitorStatusSource::Daemon,
+            source: crate::SchedulerStatusSource::Daemon,
             active_launches_incomplete: false,
             queue: vec![2338],
             active_launches: Vec::new(),
@@ -16329,16 +16241,16 @@ mod tests {
             needs_human: vec![2338],
             needs_human_count: Some(1),
             released: Vec::new(),
-            inbox: vec![crate::issue_monitor::IssueMonitorInboxSummary {
+            inbox: vec![crate::scheduler::SchedulerInboxSummary {
                 start_waits: Vec::new(),
                 needs_human_reason: None,
                 dependency: None,
                 non_agent_attempts: 0,
                 issue_number: 2338,
                 state: crate::MonitorInboxState::Queued,
-                github_state: crate::IssueMonitorIssueState::Open,
+                github_state: crate::SchedulerIssueState::Open,
                 issue_updated_at: Some("2026-08-27T00:00:00Z".to_string()),
-                readiness: crate::IssueMonitorReadiness::NotApplicable,
+                readiness: crate::SchedulerReadiness::NotApplicable,
                 recoverable_merged: false,
                 completion_reason: None,
                 blocked_by_owner: None,
@@ -16455,7 +16367,7 @@ mod tests {
             .expect("write closed cache entry");
 
         for issue_updated_at in [None, Some("not-a-timestamp".to_string())] {
-            let mut status = crate::IssueMonitorAgentStatus {
+            let mut status = crate::SchedulerAgentStatus {
                 assignment_waits: Vec::new(),
                 verification_capacity: None,
                 event_history: Vec::new(),
@@ -16463,7 +16375,7 @@ mod tests {
                 agent_capacity: Default::default(),
                 max_active_agents_override: Some(1),
                 max_active_last_change: None,
-                source: crate::IssueMonitorStatusSource::Daemon,
+                source: crate::SchedulerStatusSource::Daemon,
                 active_launches_incomplete: false,
                 queue: vec![2338],
                 active_launches: Vec::new(),
@@ -16486,16 +16398,16 @@ mod tests {
                 needs_human: vec![2338],
                 needs_human_count: Some(1),
                 released: Vec::new(),
-                inbox: vec![crate::issue_monitor::IssueMonitorInboxSummary {
+                inbox: vec![crate::scheduler::SchedulerInboxSummary {
                     start_waits: Vec::new(),
                     needs_human_reason: None,
                     dependency: None,
                     non_agent_attempts: 0,
                     issue_number: 2338,
                     state: crate::MonitorInboxState::Queued,
-                    github_state: crate::IssueMonitorIssueState::Open,
+                    github_state: crate::SchedulerIssueState::Open,
                     issue_updated_at: issue_updated_at.clone(),
-                    readiness: crate::IssueMonitorReadiness::NotApplicable,
+                    readiness: crate::SchedulerReadiness::NotApplicable,
                     recoverable_merged: false,
                     completion_reason: None,
                     blocked_by_owner: None,
@@ -16586,7 +16498,7 @@ mod tests {
             .expect("write closed cache entry");
         let escalation_path = gwt_core::coordination::coordination_escalations_path(&repo);
         std::fs::create_dir_all(&escalation_path).expect("make escalation index unreadable");
-        let mut published = crate::IssueMonitorAgentStatus {
+        let mut published = crate::SchedulerAgentStatus {
             assignment_waits: Vec::new(),
             verification_capacity: None,
             event_history: Vec::new(),
@@ -16594,7 +16506,7 @@ mod tests {
             agent_capacity: Default::default(),
             max_active_agents_override: Some(1),
             max_active_last_change: None,
-            source: crate::IssueMonitorStatusSource::Daemon,
+            source: crate::SchedulerStatusSource::Daemon,
             active_launches_incomplete: false,
             queue: vec![2338],
             active_launches: Vec::new(),
@@ -16662,7 +16574,7 @@ mod tests {
 
     /// ...and disappear again the moment somebody resolves it.
     #[test]
-    fn issue_monitor_status_drops_the_escalation_once_it_is_resolved() {
+    fn scheduler_status_drops_the_escalation_once_it_is_resolved() {
         let tmp = TempDir::new().expect("tempdir");
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
@@ -16743,7 +16655,7 @@ mod tests {
     }
 
     #[test]
-    fn issue_monitor_status_reports_ordered_queue_and_active_launches() {
+    fn scheduler_status_reports_ordered_queue_and_active_launches() {
         let tmp = TempDir::new().expect("tempdir");
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let mut settings = gwt_config::Settings::default();
@@ -16753,34 +16665,32 @@ mod tests {
             .expect("verification capacity fixture");
         crate::machine_agent_settings::set(
             Some(3),
-            crate::issue_monitor::IssueMonitorMaxActiveChangeSource::JsonOperation,
+            crate::scheduler::SchedulerMaxActiveChangeSource::JsonOperation,
             "2026-10-22T00:00:00Z",
         )
         .expect("seed machine Manual capacity");
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
         init_monitor_test_repository(&repo, "https://github.com/example/repo.git");
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        crate::save_issue_monitor_prefs(
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        crate::save_scheduler_prefs(
             &prefs_path,
-            &crate::IssueMonitorPrefs {
-                max_active_agents_mode: crate::issue_monitor::IssueMonitorMaxActiveMode::Manual,
+            &crate::SchedulerPrefs {
+                max_active_agents_mode: crate::scheduler::SchedulerMaxActiveMode::Manual,
                 enabled: true,
                 max_active_agents: 3,
                 priority_order: vec![2, 1, 777, 2],
-                launching_issues: vec![crate::IssueMonitorLaunchingIssue {
+                launching_issues: vec![crate::SchedulerLaunchingIssue {
                     issue_number: 9,
                     claimed_at: Some("2026-08-03T00:00:00Z".to_string()),
                 }],
-                ..crate::IssueMonitorPrefs::default()
+                ..crate::SchedulerPrefs::default()
             },
         )
         .expect("save prefs");
-        crate::try_mutate_issue_monitor_prefs(&prefs_path, |prefs| {
-            let mut monitor = crate::IssueMonitorState::with_prefs(
-                crate::IssueMonitorConfig::default(),
-                prefs.clone(),
-            );
+        crate::try_mutate_scheduler_prefs(&prefs_path, |prefs| {
+            let mut monitor =
+                crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
             monitor.terminal_queue_push(&[2, 1], "operator", "2026-08-03T00:00:00Z");
             *prefs = monitor.prefs();
             Ok(())
@@ -17110,18 +17020,18 @@ mod tests {
     /// Issue #3633 AC-5: the offline branch must report the durable cadence,
     /// not the age of its own cache rebuild.
     #[test]
-    fn issue_monitor_status_reports_the_persisted_scan_time_without_a_daemon() {
+    fn scheduler_status_reports_the_persisted_scan_time_without_a_daemon() {
         let tmp = TempDir::new().expect("tempdir");
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        crate::save_issue_monitor_prefs(
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        crate::save_scheduler_prefs(
             &prefs_path,
-            &crate::IssueMonitorPrefs {
+            &crate::SchedulerPrefs {
                 enabled: true,
                 last_scan_at: Some("2020-01-01T00:00:00Z".to_string()),
-                ..crate::IssueMonitorPrefs::default()
+                ..crate::SchedulerPrefs::default()
             },
         )
         .expect("save prefs");
@@ -17164,12 +17074,12 @@ mod tests {
             "phase": "candidate-load", "message": "original candidate load failure",
             "recorded_at": now,
         });
-        let mut prefs = serde_json::to_value(crate::IssueMonitorPrefs::default()).unwrap();
+        let mut prefs = serde_json::to_value(crate::SchedulerPrefs::default()).unwrap();
         prefs["enabled"] = serde_json::json!(true);
         prefs["last_scan_at"] = serde_json::json!(now);
         prefs["last_scan_error"] = scan_error.clone();
-        crate::save_issue_monitor_prefs(
-            &crate::issue_monitor_prefs_path_for_repo_path(&repo),
+        crate::save_scheduler_prefs(
+            &crate::scheduler_prefs_path_for_repo_path(&repo),
             &serde_json::from_value(prefs).unwrap(),
         )
         .expect("save prefs");
@@ -17195,7 +17105,7 @@ mod tests {
     /// refresh has stopped, and by how much, instead of inferring it from
     /// Issues that never arrive.
     #[test]
-    fn issue_monitor_status_reports_the_issue_cache_refresh_state() {
+    fn scheduler_status_reports_the_issue_cache_refresh_state() {
         let tmp = TempDir::new().expect("tempdir");
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
@@ -17241,7 +17151,7 @@ mod tests {
     /// already reads, that GitHub is throttling, until when, and which callers
     /// spent the last minute's budget.
     #[test]
-    fn issue_monitor_status_reports_the_github_budget_state() {
+    fn scheduler_status_reports_the_github_budget_state() {
         let tmp = TempDir::new().expect("tempdir");
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
@@ -17322,28 +17232,26 @@ mod tests {
     }
 
     #[test]
-    fn issue_monitor_status_exposes_recoverable_legacy_merged_evidence() {
+    fn scheduler_status_exposes_recoverable_legacy_merged_evidence() {
         let tmp = TempDir::new().expect("tempdir");
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        crate::save_issue_monitor_prefs(
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        crate::save_scheduler_prefs(
             &prefs_path,
-            &crate::IssueMonitorPrefs {
+            &crate::SchedulerPrefs {
                 enabled: true,
                 merged_issues: vec![42].into(),
                 issue_completion_migration_version: 0,
                 completion_records: Default::default(),
-                ..crate::IssueMonitorPrefs::default()
+                ..crate::SchedulerPrefs::default()
             },
         )
         .expect("save legacy prefs");
-        crate::try_mutate_issue_monitor_prefs(&prefs_path, |prefs| {
-            let mut monitor = crate::IssueMonitorState::with_prefs(
-                crate::IssueMonitorConfig::default(),
-                prefs.clone(),
-            );
+        crate::try_mutate_scheduler_prefs(&prefs_path, |prefs| {
+            let mut monitor =
+                crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs.clone());
             monitor.terminal_queue_push(&[42], "operator", "2026-08-03T00:00:00Z");
             *prefs = monitor.prefs();
             Ok(())
@@ -17383,34 +17291,34 @@ mod tests {
 
     #[test]
     #[cfg(unix)]
-    fn issue_monitor_status_prefers_live_daemon_queue_over_cached_candidates() {
+    fn scheduler_status_prefers_live_daemon_queue_over_cached_candidates() {
         let tmp = gwt_core::test_support::socket_tempdir().expect("tempdir");
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         crate::machine_agent_settings::set(
             Some(3),
-            crate::issue_monitor::IssueMonitorMaxActiveChangeSource::JsonOperation,
+            crate::scheduler::SchedulerMaxActiveChangeSource::JsonOperation,
             "2026-10-19T00:01:00Z",
         )
         .expect("seed machine Manual capacity and provenance");
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
         init_monitor_test_repository(&repo, "https://github.com/example/repo.git");
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        crate::save_issue_monitor_prefs(
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        crate::save_scheduler_prefs(
             &prefs_path,
-            &crate::IssueMonitorPrefs {
-                max_active_agents_mode: crate::issue_monitor::IssueMonitorMaxActiveMode::Manual,
+            &crate::SchedulerPrefs {
+                max_active_agents_mode: crate::scheduler::SchedulerMaxActiveMode::Manual,
                 max_active_agents: 3,
                 launched_issues: vec![
-                    crate::IssueMonitorLaunchedIssue {
+                    crate::SchedulerLaunchedIssue {
                         issue_number: 43,
                         window_id: "tab-1::current".to_string(),
                     },
-                    crate::IssueMonitorLaunchedIssue {
+                    crate::SchedulerLaunchedIssue {
                         issue_number: 44,
                         window_id: "tab-1::missing".to_string(),
                     },
-                    crate::IssueMonitorLaunchedIssue {
+                    crate::SchedulerLaunchedIssue {
                         issue_number: 46,
                         window_id: "tab-1::closed".to_string(),
                     },
@@ -17422,10 +17330,10 @@ mod tests {
                 .into(),
                 queued_launch_session_strategies: [(
                     45,
-                    crate::IssueMonitorLaunchSessionStrategy::FreshRequired,
+                    crate::SchedulerLaunchSessionStrategy::FreshRequired,
                 )]
                 .into(),
-                ..crate::IssueMonitorPrefs::default()
+                ..crate::SchedulerPrefs::default()
             },
         )
         .expect("save prefs");
@@ -17691,7 +17599,7 @@ mod tests {
 
     #[test]
     fn issue_4783_status_keeps_daemon_lifecycle_without_durable_decision() {
-        let authority = crate::IssueMonitorState::new(crate::IssueMonitorConfig::default());
+        let authority = crate::SchedulerState::new(crate::SchedulerConfig::default());
         let mut published = authority.agent_status();
         published.inbox = vec![
             mismatch_row(42, crate::MonitorInboxState::Launched, None),
@@ -17714,7 +17622,7 @@ mod tests {
     /// The reply must say so and name the numbers that have no inbox row,
     /// because `ok: true` plus the new order read as "queued" to the PM.
     #[test]
-    fn issue_monitor_priority_operations_state_they_do_not_enqueue() {
+    fn scheduler_priority_operations_state_they_do_not_enqueue() {
         let tmp = TempDir::new().expect("tempdir");
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
@@ -17737,7 +17645,7 @@ mod tests {
                     expected_priority_order: None,
                     project_root: Some(repo.clone()),
                     number: 13,
-                    position: crate::cli::IssueMonitorPriorityPosition::Head,
+                    position: crate::cli::SchedulerPriorityPosition::Head,
                 },
                 vec![13],
             ),
@@ -17765,26 +17673,25 @@ mod tests {
     }
 
     #[test]
-    fn issue_monitor_priority_operations_reorder_the_local_terminal_queue() {
+    fn scheduler_priority_operations_reorder_the_local_terminal_queue() {
         // Issue #5079: admission walks the stored terminal queue, so a
         // priority write must reorder it or the scan keeps launching FIFO.
         let tmp = TempDir::new().expect("tempdir");
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
         let host = crate::process::current_hostname();
-        let entry =
-            |number: u64, queued_at: &str| crate::issue_monitor::IssueMonitorTerminalQueueEntry {
-                number,
-                queued_at: queued_at.to_string(),
-                queued_by: "operation".to_string(),
-                ..Default::default()
-            };
-        let mut prefs = crate::IssueMonitorPrefs::default();
+        let entry = |number: u64, queued_at: &str| crate::scheduler::SchedulerTerminalQueueEntry {
+            number,
+            queued_at: queued_at.to_string(),
+            queued_by: "operation".to_string(),
+            ..Default::default()
+        };
+        let mut prefs = crate::SchedulerPrefs::default();
         prefs.terminal_queues.insert(
             host.clone(),
-            crate::issue_monitor::IssueMonitorTerminalQueue {
+            crate::scheduler::SchedulerTerminalQueue {
                 entries: vec![
                     entry(1, "2026-10-01T00:00:00Z"),
                     entry(2, "2026-10-02T00:00:00Z"),
@@ -17794,10 +17701,10 @@ mod tests {
                 last_seen_at: None,
             },
         );
-        crate::save_issue_monitor_prefs(&prefs_path, &prefs).expect("save prefs");
+        crate::save_scheduler_prefs(&prefs_path, &prefs).expect("save prefs");
         let mut env = crate::cli::TestEnv::new(repo.clone());
         let queue_order = || {
-            crate::load_issue_monitor_prefs(&prefs_path)
+            crate::load_scheduler_prefs(&prefs_path)
                 .expect("load prefs")
                 .terminal_queues
                 .get(&host)
@@ -17821,7 +17728,7 @@ mod tests {
         )
         .expect("priority set");
         assert_eq!(queue_order(), vec![3, 1, 2, 4]);
-        let saved = crate::load_issue_monitor_prefs(&prefs_path).expect("load prefs");
+        let saved = crate::load_scheduler_prefs(&prefs_path).expect("load prefs");
         let entries = monitor_queue_reply(&saved, None)["entries"].clone();
         assert_eq!(entries[0]["priority_reason"], "priority_order");
         assert_eq!(entries[1]["priority_reason"], "priority_order");
@@ -17836,7 +17743,7 @@ mod tests {
                 expected_priority_order: None,
                 project_root: Some(repo.clone()),
                 number: 4,
-                position: crate::cli::IssueMonitorPriorityPosition::Index(1),
+                position: crate::cli::SchedulerPriorityPosition::Index(1),
             },
             &mut out,
         )
@@ -17845,23 +17752,23 @@ mod tests {
     }
 
     #[test]
-    fn issue_monitor_priority_operations_select_the_next_runnable_issue() {
+    fn scheduler_priority_operations_select_the_next_runnable_issue() {
         let tmp = TempDir::new().expect("tempdir");
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
         init_monitor_test_repository(&repo, "https://github.com/example/repo.git");
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
         let now = "2026-10-06T00:00:00Z";
-        let candidates = [1, 2, 3].map(|number| crate::IssueMonitorIssue {
+        let candidates = [1, 2, 3].map(|number| crate::SchedulerIssue {
             author_login: None,
             number,
             title: format!("Issue {number}"),
             labels: vec!["bug".to_string()],
-            state: crate::IssueMonitorIssueState::Open,
+            state: crate::SchedulerIssueState::Open,
             body: None,
             url: None,
-            readiness: crate::IssueMonitorReadiness::NotApplicable,
+            readiness: crate::SchedulerReadiness::NotApplicable,
             updated_at: None,
         });
         let mut env = crate::cli::TestEnv::new(repo.clone());
@@ -17881,15 +17788,15 @@ mod tests {
                     expected_priority_order: None,
                     project_root: Some(repo.clone()),
                     number: 2,
-                    position: crate::cli::IssueMonitorPriorityPosition::Head,
+                    position: crate::cli::SchedulerPriorityPosition::Head,
                 },
                 2,
             ),
         ] {
-            let mut monitor = crate::IssueMonitorState::with_prefs(
-                crate::IssueMonitorConfig::default(),
-                crate::IssueMonitorPrefs {
-                    max_active_agents_mode: crate::issue_monitor::IssueMonitorMaxActiveMode::Manual,
+            let mut monitor = crate::SchedulerState::with_prefs(
+                crate::SchedulerConfig::default(),
+                crate::SchedulerPrefs {
+                    max_active_agents_mode: crate::scheduler::SchedulerMaxActiveMode::Manual,
                     enabled: true,
                     ..Default::default()
                 },
@@ -17897,17 +17804,16 @@ mod tests {
             monitor.set_source_repository(Some(("example", "repo")));
             monitor.set_gui_connected(true);
             monitor.terminal_queue_push(&[1, 2, 3], "operation", now);
-            crate::scan_issue_monitor_candidates(&mut monitor, &candidates, now);
+            crate::scan_scheduler_candidates(&mut monitor, &candidates, now);
             assert_eq!(monitor.queued_issue_numbers(), vec![1, 2, 3]);
-            crate::save_issue_monitor_prefs(&prefs_path, &monitor.prefs())
-                .expect("seed FIFO queue");
+            crate::save_scheduler_prefs(&prefs_path, &monitor.prefs()).expect("seed FIFO queue");
 
             run(&mut env, command, &mut String::new()).expect("priority operation");
-            let prefs = crate::load_issue_monitor_prefs(&prefs_path).expect("read priority update");
+            let prefs = crate::load_scheduler_prefs(&prefs_path).expect("read priority update");
             // The scan driver must pick up the write, rather than re-sorting
             // through set_priority_order in a test-only candidate helper.
             monitor.rebase_daemon_driver_prefs(&prefs);
-            crate::scan_issue_monitor_candidates(&mut monitor, &candidates, now);
+            crate::scan_scheduler_candidates(&mut monitor, &candidates, now);
             assert_eq!(
                 monitor
                     .next_launch_request(now)
@@ -17920,13 +17826,13 @@ mod tests {
     }
 
     #[test]
-    fn issue_monitor_priority_reason_note_roundtrips_without_claiming_freshness() {
+    fn scheduler_priority_reason_note_roundtrips_without_claiming_freshness() {
         let tmp = TempDir::new().unwrap();
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         init_monitor_test_repository(&repo, "https://github.com/example/repo.git");
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
+        let path = crate::scheduler_prefs_path_for_repo_path(&repo);
         let mut env = crate::cli::TestEnv::new(repo);
         let mut invoke = |operation, params| {
             let super::super::CliCommand::Issue(command) =
@@ -17998,21 +17904,21 @@ mod tests {
     }
 
     #[test]
-    fn issue_monitor_priority_compare_and_set_preserves_unseen_updates() {
+    fn scheduler_priority_compare_and_set_preserves_unseen_updates() {
         let tmp = TempDir::new().unwrap();
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        let mut monitor = crate::IssueMonitorState::with_prefs(
-            crate::IssueMonitorConfig::default(),
-            crate::IssueMonitorPrefs {
+        let path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        let mut monitor = crate::SchedulerState::with_prefs(
+            crate::SchedulerConfig::default(),
+            crate::SchedulerPrefs {
                 priority_order: vec![1, 2, 3],
                 ..Default::default()
             },
         );
         monitor.terminal_queue_push(&[1, 2, 3], "operator", "2026-08-03T00:00:00Z");
-        crate::save_issue_monitor_prefs(&path, &monitor.prefs()).unwrap();
+        crate::save_scheduler_prefs(&path, &monitor.prefs()).unwrap();
         let mut env = crate::cli::TestEnv::new(repo);
         let mut invoke = |operation, params| {
             let super::super::CliCommand::Issue(command) =
@@ -18064,9 +17970,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            crate::load_issue_monitor_prefs(&path)
-                .unwrap()
-                .priority_order,
+            crate::load_scheduler_prefs(&path).unwrap().priority_order,
             vec![2, 3, 1]
         );
         invoke(
@@ -18080,25 +17984,23 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            crate::load_issue_monitor_prefs(&path)
-                .unwrap()
-                .priority_order,
+            crate::load_scheduler_prefs(&path).unwrap().priority_order,
             vec![7]
         );
     }
 
     #[test]
-    fn issue_monitor_priority_operations_roundtrip_and_reject_out_of_range() {
+    fn scheduler_priority_operations_roundtrip_and_reject_out_of_range() {
         let tmp = TempDir::new().expect("tempdir");
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        crate::save_issue_monitor_prefs(
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        crate::save_scheduler_prefs(
             &prefs_path,
-            &crate::IssueMonitorPrefs {
+            &crate::SchedulerPrefs {
                 priority_order: vec![1, 2, 3],
-                ..crate::IssueMonitorPrefs::default()
+                ..crate::SchedulerPrefs::default()
             },
         )
         .expect("save prefs");
@@ -18113,7 +18015,7 @@ mod tests {
                     expected_priority_order: None,
                     project_root: Some(repo.clone()),
                     number: 1,
-                    position: crate::cli::IssueMonitorPriorityPosition::Index(2),
+                    position: crate::cli::SchedulerPriorityPosition::Index(2),
                 },
                 &mut out,
             )
@@ -18121,7 +18023,7 @@ mod tests {
             0
         );
         assert_eq!(
-            crate::load_issue_monitor_prefs(&prefs_path)
+            crate::load_scheduler_prefs(&prefs_path)
                 .expect("load backward move")
                 .priority_order,
             vec![2, 3, 1]
@@ -18147,7 +18049,7 @@ mod tests {
                     expected_priority_order: None,
                     project_root: Some(repo.clone()),
                     number: 2,
-                    position: crate::cli::IssueMonitorPriorityPosition::Head,
+                    position: crate::cli::SchedulerPriorityPosition::Head,
                 },
                 &mut out,
             )
@@ -18155,7 +18057,7 @@ mod tests {
             0
         );
         assert_eq!(
-            crate::load_issue_monitor_prefs(&prefs_path)
+            crate::load_scheduler_prefs(&prefs_path)
                 .expect("load moved prefs")
                 .priority_order,
             vec![2, 1, 3]
@@ -18177,7 +18079,7 @@ mod tests {
             0
         );
         assert_eq!(
-            crate::load_issue_monitor_prefs(&prefs_path)
+            crate::load_scheduler_prefs(&prefs_path)
                 .expect("load set prefs")
                 .priority_order,
             vec![8, 5]
@@ -18192,7 +18094,7 @@ mod tests {
                     expected_priority_order: None,
                     project_root: Some(repo.clone()),
                     number: 13,
-                    position: crate::cli::IssueMonitorPriorityPosition::Index(1),
+                    position: crate::cli::SchedulerPriorityPosition::Index(1),
                 },
                 &mut out,
             )
@@ -18200,7 +18102,7 @@ mod tests {
             0
         );
         assert_eq!(
-            crate::load_issue_monitor_prefs(&prefs_path)
+            crate::load_scheduler_prefs(&prefs_path)
                 .expect("load inserted prefs")
                 .priority_order,
             vec![8, 13, 5]
@@ -18215,7 +18117,7 @@ mod tests {
                 expected_priority_order: None,
                 project_root: Some(repo.clone()),
                 number: 13,
-                position: crate::cli::IssueMonitorPriorityPosition::Index(4),
+                position: crate::cli::SchedulerPriorityPosition::Index(4),
             },
             &mut out,
         )
@@ -18237,7 +18139,7 @@ mod tests {
             .expect("clear priorities"),
             0
         );
-        assert!(crate::load_issue_monitor_prefs(&prefs_path)
+        assert!(crate::load_scheduler_prefs(&prefs_path)
             .expect("load cleared prefs")
             .priority_order
             .is_empty());
@@ -18260,25 +18162,25 @@ mod tests {
     /// the durable prefs and `update_drain:false` clears it, neither touching
     /// the launch ledgers the way `enabled:false` does.
     #[test]
-    fn issue_monitor_config_set_update_drain_is_non_destructive_without_daemon() {
+    fn scheduler_config_set_update_drain_is_non_destructive_without_daemon() {
         let tmp = TempDir::new().expect("tempdir");
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        let seeded = crate::IssueMonitorPrefs {
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        let seeded = crate::SchedulerPrefs {
             enabled: true,
             autonomous_mode: true,
-            launched_issues: vec![crate::IssueMonitorLaunchedIssue {
+            launched_issues: vec![crate::SchedulerLaunchedIssue {
                 issue_number: 42,
                 window_id: "tab-1::agent-1".to_string(),
             }],
             launch_bindings: std::collections::BTreeMap::from([("tab-1::agent-1".to_string(), 42)]),
-            ..crate::IssueMonitorPrefs::default()
+            ..crate::SchedulerPrefs::default()
         };
-        crate::save_issue_monitor_prefs(&prefs_path, &seeded).expect("save prefs");
-        let before = crate::load_issue_monitor_prefs(&prefs_path).expect("load prefs");
-        let ledgers = |prefs: &crate::IssueMonitorPrefs| {
+        crate::save_scheduler_prefs(&prefs_path, &seeded).expect("save prefs");
+        let before = crate::load_scheduler_prefs(&prefs_path).expect("load prefs");
+        let ledgers = |prefs: &crate::SchedulerPrefs| {
             (
                 prefs.enabled,
                 prefs.autonomous_mode,
@@ -18306,15 +18208,15 @@ mod tests {
                 max_active_auto: false,
                 auto_close_merged_issues: None,
                 launch_agent: None,
-                update_drain: Some(crate::IssueMonitorUpdateDrainControl::Toggle(true)),
+                update_drain: Some(crate::SchedulerUpdateDrainControl::Toggle(true)),
             },
             &mut out,
         )
         .expect("config set");
         assert_eq!(code, 0);
-        let drained = crate::load_issue_monitor_prefs(&prefs_path).expect("load prefs");
+        let drained = crate::load_scheduler_prefs(&prefs_path).expect("load prefs");
         let drain = drained.update_drain.clone().expect("drain recorded");
-        assert_eq!(drain.reason, crate::IssueMonitorUpdateDrainReason::Manual);
+        assert_eq!(drain.reason, crate::SchedulerUpdateDrainReason::Manual);
         assert_eq!(drain.version, env!("CARGO_PKG_VERSION"));
         assert!(!drain.since.is_empty());
         assert_eq!(
@@ -18338,13 +18240,13 @@ mod tests {
                 max_active_auto: false,
                 auto_close_merged_issues: None,
                 launch_agent: None,
-                update_drain: Some(crate::IssueMonitorUpdateDrainControl::Toggle(false)),
+                update_drain: Some(crate::SchedulerUpdateDrainControl::Toggle(false)),
             },
             &mut out,
         )
         .expect("config clear");
         assert_eq!(code, 0);
-        let cleared = crate::load_issue_monitor_prefs(&prefs_path).expect("load prefs");
+        let cleared = crate::load_scheduler_prefs(&prefs_path).expect("load prefs");
         assert!(cleared.update_drain.is_none());
         assert_eq!(ledgers(&cleared), ledgers(&before));
         let reply: serde_json::Value = serde_json::from_str(out.trim()).expect("reply json");
@@ -18352,14 +18254,14 @@ mod tests {
     }
 
     #[test]
-    fn issue_monitor_config_set_guard_rejects_stale_fallback_without_saving() {
+    fn scheduler_config_set_guard_rejects_stale_fallback_without_saving() {
         let tmp = TempDir::new().unwrap();
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         issue_6899_stage_update(tmp.path());
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        let seed = crate::IssueMonitorPrefs {
+        let path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        let seed = crate::SchedulerPrefs {
             max_active_agents: 3,
             agent_roster: Some(
                 serde_json::from_value(serde_json::json!({
@@ -18374,7 +18276,7 @@ mod tests {
             ),
             ..Default::default()
         };
-        crate::save_issue_monitor_prefs(&path, &seed).unwrap();
+        crate::save_scheduler_prefs(&path, &seed).unwrap();
         let before = std::fs::read(&path).unwrap();
         let super::super::CliCommand::Issue(command) =
             super::super::json_envelope::parse_operation(
@@ -18403,9 +18305,7 @@ mod tests {
                 .auto_apply_deferred
         );
         let machine_before = std::fs::read(crate::machine_agent_settings::path()).unwrap();
-        let observed = crate::load_issue_monitor_prefs(&path)
-            .unwrap()
-            .config_token();
+        let observed = crate::load_scheduler_prefs(&path).unwrap().config_token();
         let super::super::CliCommand::Issue(command) =
             super::super::json_envelope::parse_operation(
                 "issue.monitor.config-set",
@@ -18419,7 +18319,7 @@ mod tests {
             panic!("expected Issue command")
         };
         assert_eq!(run(&mut env, command, &mut out).unwrap(), 0);
-        let saved = crate::load_issue_monitor_prefs(&path).unwrap();
+        let saved = crate::load_scheduler_prefs(&path).unwrap();
         let reply: serde_json::Value = serde_json::from_str(&out).unwrap();
         assert_eq!(saved.max_active_agents, 3);
         assert_eq!(saved.agent_roster.as_ref().unwrap().enabled_count(), 3);
@@ -18441,7 +18341,7 @@ mod tests {
     }
 
     #[test]
-    fn issue_monitor_config_set_reports_partial_shared_policy_save() {
+    fn scheduler_config_set_reports_partial_shared_policy_save() {
         let _env_lock = crate::env_test_lock()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -18449,8 +18349,8 @@ mod tests {
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        crate::save_issue_monitor_prefs(&path, &crate::IssueMonitorPrefs::default()).unwrap();
+        let path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        crate::save_scheduler_prefs(&path, &crate::SchedulerPrefs::default()).unwrap();
         let _fault = gwt_core::test_support::ScopedEnvOverride::set(
             "GWT_TEST_FAIL_ISSUE_MONITOR_PREFS_PARENT_SYNC_ONCE",
             &path,
@@ -18486,7 +18386,7 @@ mod tests {
         // SPEC #4740: the subject is the committed config, not how fast the
         // control is published.
         let _control_budget = gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(
-            &crate::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET,
+            &crate::daemon_publisher::DURABLE_SCHEDULER_CONTROL_BUDGET,
         );
         let _env_lock = crate::env_test_lock()
             .lock()
@@ -18495,10 +18395,10 @@ mod tests {
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        crate::save_issue_monitor_prefs(
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        crate::save_scheduler_prefs(
             &prefs_path,
-            &crate::IssueMonitorPrefs {
+            &crate::SchedulerPrefs {
                 enabled: true,
                 effect_authority_epoch: 7,
                 ..Default::default()
@@ -18506,9 +18406,9 @@ mod tests {
         )
         .unwrap();
         let marker = prefs_path.with_extension("shutdown-revoke");
-        crate::persist_issue_monitor_authority_fence(
+        crate::persist_scheduler_authority_fence(
             &prefs_path,
-            &crate::IssueMonitorAuthorityFence::current_process(),
+            &crate::SchedulerAuthorityFence::current_process(),
         )
         .unwrap();
         let fence_before = std::fs::read(&marker).unwrap();
@@ -18533,7 +18433,7 @@ mod tests {
             tmp.path(),
             &repo,
             gwt_core::daemon::DaemonFrame::Error {
-                message: crate::runtime_daemon_events::ISSUE_MONITOR_CONTROL_RECOVERY_BLOCKED_ERROR
+                message: crate::runtime_daemon_events::SCHEDULER_CONTROL_RECOVERY_BLOCKED_ERROR
                     .into(),
             },
             "config_set",
@@ -18558,7 +18458,7 @@ mod tests {
         stop.store(true, Ordering::Release);
         server.join().unwrap();
         assert_eq!(result.unwrap(), 0);
-        let saved = crate::load_issue_monitor_prefs(&prefs_path).unwrap();
+        let saved = crate::load_scheduler_prefs(&prefs_path).unwrap();
         assert!(!saved.enabled);
         assert_eq!(saved.effect_authority_epoch, 8);
         assert_eq!(saved.max_active_agents, 2);
@@ -18587,9 +18487,8 @@ mod tests {
                 tmp.path(),
                 env.repo_path(),
                 gwt_core::daemon::DaemonFrame::Error {
-                    message:
-                        crate::runtime_daemon_events::ISSUE_MONITOR_CONTROL_RECOVERY_BLOCKED_ERROR
-                            .into(),
+                    message: crate::runtime_daemon_events::SCHEDULER_CONTROL_RECOVERY_BLOCKED_ERROR
+                        .into(),
                 },
                 "config_set",
             );
@@ -18620,11 +18519,11 @@ mod tests {
         }
         // Missing shared settings must not make an OFF-only recovery depend
         // on their unavailable migration lock. Preserve the legacy capacity.
-        let legacy = crate::IssueMonitorPrefs {
+        let legacy = crate::SchedulerPrefs {
             enabled: true,
             effect_authority_epoch: 11,
             max_active_agents: 7,
-            max_active_agents_mode: crate::issue_monitor::IssueMonitorMaxActiveMode::Manual,
+            max_active_agents_mode: crate::scheduler::SchedulerMaxActiveMode::Manual,
             ..Default::default()
         };
         let mut legacy_json = serde_json::to_value(&legacy).unwrap();
@@ -18646,9 +18545,8 @@ mod tests {
                 tmp.path(),
                 env.repo_path(),
                 gwt_core::daemon::DaemonFrame::Error {
-                    message:
-                        crate::runtime_daemon_events::ISSUE_MONITOR_CONTROL_RECOVERY_BLOCKED_ERROR
-                            .into(),
+                    message: crate::runtime_daemon_events::SCHEDULER_CONTROL_RECOVERY_BLOCKED_ERROR
+                        .into(),
                 },
                 "config_set_if_matches",
             );
@@ -18675,11 +18573,11 @@ mod tests {
                 assert!(result
                     .unwrap_err()
                     .to_string()
-                    .contains(crate::issue_monitor::ISSUE_MONITOR_CONFIG_CONFLICT_ERROR));
+                    .contains(crate::scheduler::SCHEDULER_CONFIG_CONFLICT_ERROR));
             }
             assert!(!crate::machine_agent_settings::path().exists());
             if succeeds {
-                let saved = crate::load_issue_monitor_prefs(&prefs_path).unwrap();
+                let saved = crate::load_scheduler_prefs(&prefs_path).unwrap();
                 assert!(!saved.enabled);
                 assert_eq!(saved.effect_authority_epoch, 12);
                 assert_eq!(saved.max_active_agents, 7);
@@ -18694,23 +18592,23 @@ mod tests {
     }
 
     #[test]
-    fn issue_monitor_config_set_falls_back_safely_when_daemon_is_absent() {
+    fn scheduler_config_set_falls_back_safely_when_daemon_is_absent() {
         let tmp = TempDir::new().expect("tempdir");
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        let mut seed = crate::IssueMonitorState::with_prefs(
-            crate::IssueMonitorConfig::default(),
-            crate::IssueMonitorPrefs {
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        let mut seed = crate::SchedulerState::with_prefs(
+            crate::SchedulerConfig::default(),
+            crate::SchedulerPrefs {
                 enabled: true,
                 autonomous_mode: true,
-                ..crate::IssueMonitorPrefs::default()
+                ..crate::SchedulerPrefs::default()
             },
         );
         seed.terminal_queue_push(&[42], "test", "2026-10-22T00:00:00Z");
         seed.set_autonomous_phase(42, crate::AutonomousPhase::Implementing);
-        crate::save_issue_monitor_prefs(&prefs_path, &seed.prefs()).expect("save prefs");
+        crate::save_scheduler_prefs(&prefs_path, &seed.prefs()).expect("save prefs");
         let mut env = crate::cli::TestEnv::new(repo.clone());
         let mut out = String::new();
 
@@ -18732,7 +18630,7 @@ mod tests {
         .expect("config set");
 
         assert_eq!(code, 0);
-        let prefs = crate::load_issue_monitor_prefs(&prefs_path).expect("load prefs");
+        let prefs = crate::load_scheduler_prefs(&prefs_path).expect("load prefs");
         assert!(!prefs.enabled);
         assert!(!prefs.autonomous_mode);
         assert_eq!(prefs.max_active_agents, 3);
@@ -18800,19 +18698,19 @@ mod tests {
         let _home = ScopedGwtHome::set(temp.path().join("home"));
         let repo = temp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("create project");
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        crate::save_issue_monitor_prefs(
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        crate::save_scheduler_prefs(
             &prefs_path,
-            &crate::IssueMonitorPrefs {
+            &crate::SchedulerPrefs {
                 max_active_agents: 7,
-                max_active_agents_mode: crate::issue_monitor::IssueMonitorMaxActiveMode::Manual,
+                max_active_agents_mode: crate::scheduler::SchedulerMaxActiveMode::Manual,
                 ..Default::default()
             },
         )
         .expect("manual preferences");
         crate::machine_agent_settings::set(
             Some(7),
-            crate::issue_monitor::IssueMonitorMaxActiveChangeSource::JsonOperation,
+            crate::scheduler::SchedulerMaxActiveChangeSource::JsonOperation,
             "2026-10-22T00:00:00Z",
         )
         .expect("shared Manual preference");
@@ -18834,10 +18732,10 @@ mod tests {
             &mut out,
         )
         .expect("Auto reset");
-        let prefs = crate::load_issue_monitor_prefs(&prefs_path).expect("saved Auto preferences");
+        let prefs = crate::load_scheduler_prefs(&prefs_path).expect("saved Auto preferences");
         assert_eq!(
             prefs.max_active_agents_mode,
-            crate::issue_monitor::IssueMonitorMaxActiveMode::Auto
+            crate::scheduler::SchedulerMaxActiveMode::Auto
         );
         assert_eq!(
             prefs.max_active_agents, 7,
@@ -18855,8 +18753,8 @@ mod tests {
             .is_some_and(|reason| !reason.is_empty()));
     }
 
-    fn pool_profile(agent_id: &str, prefer_for: &[&str]) -> crate::IssueMonitorLaunchProfile {
-        crate::IssueMonitorLaunchProfile {
+    fn pool_profile(agent_id: &str, prefer_for: &[&str]) -> crate::SchedulerLaunchProfile {
+        crate::SchedulerLaunchProfile {
             agent_member_id: None,
             agent_id: agent_id.to_string(),
             model: None,
@@ -18877,28 +18775,28 @@ mod tests {
 
     /// A `profiles.set` element that spells out every field, i.e. what a caller
     /// sends when it is not relying on Issue #4079 inheritance.
-    fn pool_patch(agent_id: &str, prefer_for: &[&str]) -> crate::IssueMonitorLaunchProfilePatch {
-        crate::IssueMonitorLaunchProfilePatch::complete(pool_profile(agent_id, prefer_for))
+    fn pool_patch(agent_id: &str, prefer_for: &[&str]) -> crate::SchedulerLaunchProfilePatch {
+        crate::SchedulerLaunchProfilePatch::complete(pool_profile(agent_id, prefer_for))
     }
 
     /// SPEC #3914 FR-011 / AC-8 / SC-6: the pool is written whole, mirrored
     /// into `launch_profile`, and read back with holds and the threshold.
     #[test]
-    fn issue_monitor_profiles_set_replaces_the_pool_and_profiles_reads_it_back() {
+    fn scheduler_profiles_set_replaces_the_pool_and_profiles_reads_it_back() {
         let tmp = TempDir::new().expect("tempdir");
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        crate::save_issue_monitor_prefs(
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        crate::save_scheduler_prefs(
             &prefs_path,
-            &crate::IssueMonitorPrefs {
+            &crate::SchedulerPrefs {
                 launch_profile: Some(pool_profile("claude", &[])),
                 provider_quota_holds: std::collections::BTreeMap::from([(
                     "codex".to_string(),
                     "2999-01-01T04:00:00Z".to_string(),
                 )]),
-                ..crate::IssueMonitorPrefs::default()
+                ..crate::SchedulerPrefs::default()
             },
         )
         .expect("save prefs");
@@ -18921,7 +18819,7 @@ mod tests {
         .expect("profiles set");
         assert_eq!(code, 0);
 
-        let prefs = crate::load_issue_monitor_prefs(&prefs_path).expect("load prefs");
+        let prefs = crate::load_scheduler_prefs(&prefs_path).expect("load prefs");
         let pool = prefs.launch_profile_pool();
         assert_eq!(
             pool.iter()
@@ -18986,7 +18884,7 @@ mod tests {
     }
 
     #[test]
-    fn issue_monitor_profiles_set_accepts_registered_custom_and_rejects_duplicates() {
+    fn scheduler_profiles_set_accepts_registered_custom_and_rejects_duplicates() {
         let tmp = TempDir::new().expect("tempdir");
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let config = gwt_config::Settings::global_config_path().expect("config path");
@@ -19022,9 +18920,8 @@ command = "my-agent-cli"
         assert!(payload["launch_profiles"][1]["initial_prompt_recovery"]
             .as_str()
             .is_some_and(|recovery| recovery.contains("issue.monitor.profiles.set")));
-        let prefs =
-            crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(&repo))
-                .expect("read saved candidates");
+        let prefs = crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(&repo))
+            .expect("read saved candidates");
         assert_eq!(prefs.launch_profile_pool()[1].agent_id, "my-agent");
 
         let duplicate = pool_profile("my-agent", &[]);
@@ -19053,12 +18950,12 @@ command = "my-agent-cli"
     /// pool inherits the saved head's shared fields, and the reply names every
     /// field that was carried over or reset.
     #[test]
-    fn issue_monitor_profiles_set_inherits_omitted_fields_and_reports_the_changes() {
+    fn scheduler_profiles_set_inherits_omitted_fields_and_reports_the_changes() {
         let tmp = TempDir::new().expect("tempdir");
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
         let mut codex = pool_profile("codex", &["kind:spec"]);
         codex.model = Some("gpt-6-astra".to_string());
         codex.reasoning = Some("high".to_string());
@@ -19066,14 +18963,14 @@ command = "my-agent-cli"
         codex.skip_permissions = true;
         codex.docker_lifecycle_intent = gwt_agent::DockerLifecycleIntent::Start;
         codex.windows_shell = Some(gwt_agent::WindowsShellKind::PowerShell7);
-        let mut prefs = crate::IssueMonitorPrefs::default();
+        let mut prefs = crate::SchedulerPrefs::default();
         prefs.set_launch_profile_pool(vec![codex.clone()]);
-        crate::save_issue_monitor_prefs(&prefs_path, &prefs).expect("save prefs");
+        crate::save_scheduler_prefs(&prefs_path, &prefs).expect("save prefs");
         let mut env = crate::cli::TestEnv::new(repo.clone());
         let mut out = String::new();
 
         // Exactly the PM's reorder: agent_id only, nothing else.
-        let profiles: Vec<crate::IssueMonitorLaunchProfilePatch> = serde_json::from_value(
+        let profiles: Vec<crate::SchedulerLaunchProfilePatch> = serde_json::from_value(
             serde_json::json!([{"agent_id": "codex"}, {"agent_id": "claude"}]),
         )
         .expect("parse sparse profiles");
@@ -19090,7 +18987,7 @@ command = "my-agent-cli"
         .expect("profiles set");
         assert_eq!(code, 0);
 
-        let saved = crate::load_issue_monitor_prefs(&prefs_path).expect("load prefs");
+        let saved = crate::load_scheduler_prefs(&prefs_path).expect("load prefs");
         let pool = saved.launch_profile_pool();
         assert_eq!(
             pool[0], codex,
@@ -19133,15 +19030,15 @@ command = "my-agent-cli"
     }
 
     #[test]
-    fn issue_monitor_profiles_set_fallback_compensates_an_unusable_pending_delivery() {
+    fn scheduler_profiles_set_fallback_compensates_an_unusable_pending_delivery() {
         let tmp = TempDir::new().unwrap();
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
         fs::create_dir_all(&repo).unwrap();
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        let mut initial = crate::IssueMonitorPrefs::default();
+        let path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        let mut initial = crate::SchedulerPrefs::default();
         initial.set_launch_profile_pool(vec![pool_profile("codex", &[])]);
-        initial.launching_issues = vec![crate::issue_monitor::IssueMonitorLaunchingIssue {
+        initial.launching_issues = vec![crate::scheduler::SchedulerLaunchingIssue {
             issue_number: 42,
             claimed_at: Some("2026-07-02T00:00:10Z".into()),
         }];
@@ -19151,13 +19048,13 @@ command = "my-agent-cli"
             "claim_id": "claim", "claim_owner": "host:1", "created_at": "2026-07-02T00:00:10Z"
         }))
         .unwrap()];
-        crate::save_issue_monitor_prefs(&path, &initial).unwrap();
+        crate::save_scheduler_prefs(&path, &initial).unwrap();
 
         assert_eq!(set_monitor_profiles(
             &repo, None, vec![pool_patch("openclaw", &[])], None, &mut String::new(),
-            |_, _| Err(crate::runtime_daemon_events::IssueMonitorControlPublishError::TransportUnavailable("offline".into())),
+            |_, _| Err(crate::runtime_daemon_events::SchedulerControlPublishError::TransportUnavailable("offline".into())),
         ).unwrap(), 0);
-        let committed = crate::load_issue_monitor_prefs(&path).unwrap();
+        let committed = crate::load_scheduler_prefs(&path).unwrap();
         assert_eq!(committed.effect_authority_epoch, 1);
         assert_eq!(committed.launch_profile_pool()[0].agent_id, "openclaw");
         assert!(committed.pending_launch_deliveries.is_empty());
@@ -19168,7 +19065,7 @@ command = "my-agent-cli"
                 .iter()
                 .filter(|effect| matches!(
                     &effect.payload,
-                    crate::issue_monitor::IssueMonitorEffectPayload::ReleaseClaim {
+                    crate::scheduler::SchedulerEffectPayload::ReleaseClaim {
                         issue_number: 42, claim_id, owner
                     } if claim_id == "claim" && owner == "host:1"
                 ))
@@ -19178,16 +19075,16 @@ command = "my-agent-cli"
     }
 
     #[test]
-    fn issue_monitor_profiles_set_rejects_a_competing_fallback_write() {
+    fn scheduler_profiles_set_rejects_a_competing_fallback_write() {
         let tmp = TempDir::new().unwrap();
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        let mut initial = crate::IssueMonitorPrefs::default();
+        let path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        let mut initial = crate::SchedulerPrefs::default();
         initial.set_launch_profile_pool(vec![pool_profile("codex", &[])]);
-        crate::save_issue_monitor_prefs(&path, &initial).unwrap();
-        let patches: Vec<crate::IssueMonitorLaunchProfilePatch> =
+        crate::save_scheduler_prefs(&path, &initial).unwrap();
+        let patches: Vec<crate::SchedulerLaunchProfilePatch> =
             serde_json::from_value(serde_json::json!([{"agent_id":"codex"}])).unwrap();
         let before = fs::read(&path).unwrap();
         let error = set_monitor_profiles(
@@ -19207,7 +19104,7 @@ command = "my-agent-cli"
                 // before the transport fails and the first enters local fallback.
                 let path = path.clone();
                 std::thread::spawn(move || {
-                    crate::try_mutate_issue_monitor_prefs_without_authority_fence(&path, |prefs| {
+                    crate::try_mutate_scheduler_prefs_without_authority_fence(&path, |prefs| {
                         let mut pool = prefs.launch_profile_pool();
                         pool[0].model = Some("competing-model".into());
                         apply_monitor_profiles_set(prefs, &pool, None)
@@ -19217,7 +19114,7 @@ command = "my-agent-cli"
                 .join()
                 .unwrap();
                 Err(
-                crate::runtime_daemon_events::IssueMonitorControlPublishError::TransportUnavailable(
+                crate::runtime_daemon_events::SchedulerControlPublishError::TransportUnavailable(
                     "offline".into(),
                 ),
             )
@@ -19227,7 +19124,7 @@ command = "my-agent-cli"
             "stale fallback must explicitly refuse the competing write"
         );
         assert_eq!(
-            crate::load_issue_monitor_prefs(&path)
+            crate::load_scheduler_prefs(&path)
                 .unwrap()
                 .launch_profile_pool()[0]
                 .model
@@ -19237,28 +19134,28 @@ command = "my-agent-cli"
     }
 
     #[test]
-    fn issue_monitor_profiles_set_changes_describe_its_acknowledged_commit() {
+    fn scheduler_profiles_set_changes_describe_its_acknowledged_commit() {
         let tmp = TempDir::new().unwrap();
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        let mut initial = crate::IssueMonitorPrefs::default();
+        let path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        let mut initial = crate::SchedulerPrefs::default();
         let mut profile = pool_profile("codex", &[]);
         profile.model = Some("acknowledged-model".into());
         initial.set_launch_profile_pool(vec![profile]);
-        crate::save_issue_monitor_prefs(&path, &initial).unwrap();
+        crate::save_scheduler_prefs(&path, &initial).unwrap();
         let patches = serde_json::from_value(serde_json::json!([{"agent_id":"codex"}])).unwrap();
         let mut out = String::new();
         set_monitor_profiles(&repo, None, patches, None, &mut out, |_, _| {
             // Emulate the durable ACK, followed by a later independent commit
             // before the original caller resumes to render its response.
-            crate::try_mutate_issue_monitor_prefs_without_authority_fence(&path, |prefs| {
+            crate::try_mutate_scheduler_prefs_without_authority_fence(&path, |prefs| {
                 let pool = prefs.launch_profile_pool();
                 apply_monitor_profiles_set(prefs, &pool, None)
             })
             .unwrap();
-            crate::try_mutate_issue_monitor_prefs_without_authority_fence(&path, |prefs| {
+            crate::try_mutate_scheduler_prefs_without_authority_fence(&path, |prefs| {
                 let mut pool = prefs.launch_profile_pool();
                 pool[0].model = Some("later-model".into());
                 apply_monitor_profiles_set(prefs, &pool, None)
@@ -19277,7 +19174,7 @@ command = "my-agent-cli"
         );
         assert_ne!(
             response["profiles_token"],
-            monitor_profiles_projection(&crate::load_issue_monitor_prefs(&path).unwrap())
+            monitor_profiles_projection(&crate::load_scheduler_prefs(&path).unwrap())
                 ["profiles_token"]
         );
         let model_change = response["changes"]
@@ -19295,7 +19192,7 @@ command = "my-agent-cli"
             response["launch_profiles"][0]["model"]
         );
         assert_eq!(
-            crate::load_issue_monitor_prefs(&path)
+            crate::load_scheduler_prefs(&path)
                 .unwrap()
                 .launch_profile_pool()[0]
                 .model
@@ -19305,23 +19202,23 @@ command = "my-agent-cli"
     }
 
     #[test]
-    fn issue_monitor_profiles_set_rejects_invalid_pools_without_writing() {
+    fn scheduler_profiles_set_rejects_invalid_pools_without_writing() {
         let tmp = TempDir::new().expect("tempdir");
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        crate::save_issue_monitor_prefs(
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        crate::save_scheduler_prefs(
             &prefs_path,
-            &crate::IssueMonitorPrefs {
+            &crate::SchedulerPrefs {
                 launch_profile: Some(pool_profile("claude", &[])),
-                ..crate::IssueMonitorPrefs::default()
+                ..crate::SchedulerPrefs::default()
             },
         )
         .expect("save prefs");
         let before = std::fs::read(&prefs_path).expect("prefs bytes");
 
-        let rejected: Vec<(&str, Vec<crate::IssueMonitorLaunchProfilePatch>, Option<u8>)> = vec![
+        let rejected: Vec<(&str, Vec<crate::SchedulerLaunchProfilePatch>, Option<u8>)> = vec![
             ("empty pool", Vec::new(), None),
             (
                 "duplicate provider",
@@ -19373,7 +19270,7 @@ command = "my-agent-cli"
     /// user asked us to remove, so the registered PM is now the one exemption.
     /// Everything else stays refused, and a refusal stays effect-free.
     #[test]
-    fn issue_monitor_config_set_lets_the_resident_pm_turn_the_monitor_back_on() {
+    fn scheduler_config_set_lets_the_resident_pm_turn_the_monitor_back_on() {
         use gwt_core::test_support::ScopedEnvOverride;
 
         let _env_lock = crate::env_test_lock()
@@ -19383,15 +19280,15 @@ command = "my-agent-cli"
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        crate::save_issue_monitor_prefs(
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        crate::save_scheduler_prefs(
             &prefs_path,
-            &crate::IssueMonitorPrefs {
-                max_active_agents_mode: crate::issue_monitor::IssueMonitorMaxActiveMode::Manual,
+            &crate::SchedulerPrefs {
+                max_active_agents_mode: crate::scheduler::SchedulerMaxActiveMode::Manual,
                 enabled: false,
                 autonomous_mode: false,
                 max_active_agents: 3,
-                ..crate::IssueMonitorPrefs::default()
+                ..crate::SchedulerPrefs::default()
             },
         )
         .expect("save prefs");
@@ -19476,7 +19373,7 @@ command = "my-agent-cli"
             |_| false,
         )
         .expect("register PM");
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
         let mut env = crate::cli::TestEnv::new(repo.clone());
 
         for (caller, accepted) in [
@@ -19498,11 +19395,11 @@ command = "my-agent-cli"
                 },
                 "2026-12-24T00:00:00Z",
             );
-            crate::save_issue_monitor_prefs(
+            crate::save_scheduler_prefs(
                 &prefs_path,
-                &crate::IssueMonitorPrefs {
+                &crate::SchedulerPrefs {
                     autonomous_handoffs: vec![question],
-                    ..crate::IssueMonitorPrefs::default()
+                    ..crate::SchedulerPrefs::default()
                 },
             )
             .expect("park a question");
@@ -19522,7 +19419,7 @@ command = "my-agent-cli"
             );
 
             assert_eq!(result.is_ok(), accepted, "{caller:?}: {result:?}");
-            let saved = crate::load_issue_monitor_prefs(&prefs_path).expect("prefs");
+            let saved = crate::load_scheduler_prefs(&prefs_path).expect("prefs");
             assert_eq!(
                 saved.autonomous_handoffs[0].answer.is_some(),
                 accepted,
@@ -19537,7 +19434,7 @@ command = "my-agent-cli"
     /// exactly the stray envelope #3814 was written against, so it keeps the
     /// original refusal and the original effect-free guarantee.
     #[test]
-    fn issue_monitor_config_set_still_refuses_on_from_a_caller_that_is_not_the_resident_pm() {
+    fn scheduler_config_set_still_refuses_on_from_a_caller_that_is_not_the_resident_pm() {
         use gwt_core::test_support::ScopedEnvOverride;
 
         let _env_lock = crate::env_test_lock()
@@ -19547,21 +19444,21 @@ command = "my-agent-cli"
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         crate::machine_agent_settings::set(
             Some(3),
-            crate::issue_monitor::IssueMonitorMaxActiveChangeSource::JsonOperation,
+            crate::scheduler::SchedulerMaxActiveChangeSource::JsonOperation,
             "2026-10-22T00:00:00Z",
         )
         .expect("seed machine Manual capacity");
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        crate::save_issue_monitor_prefs(
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        crate::save_scheduler_prefs(
             &prefs_path,
-            &crate::IssueMonitorPrefs {
-                max_active_agents_mode: crate::issue_monitor::IssueMonitorMaxActiveMode::Manual,
+            &crate::SchedulerPrefs {
+                max_active_agents_mode: crate::scheduler::SchedulerMaxActiveMode::Manual,
                 enabled: false,
                 autonomous_mode: false,
                 max_active_agents: 3,
-                ..crate::IssueMonitorPrefs::default()
+                ..crate::SchedulerPrefs::default()
             },
         )
         .expect("save prefs");
@@ -19631,7 +19528,7 @@ command = "my-agent-cli"
     ///
     /// Drives the whole path a `gwtd` invocation takes — load prefs, evaluate
     /// the identity, commit or refuse — because the unit matrix on
-    /// `IssueMonitorState` cannot catch a handler that writes prefs on a
+    /// `SchedulerState` cannot catch a handler that writes prefs on a
     /// refusal or reports success it did not achieve.
     #[test]
     fn monitor_stop_revokes_the_launch_from_a_caller_that_names_no_window() {
@@ -19639,25 +19536,25 @@ command = "my-agent-cli"
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        crate::save_issue_monitor_prefs(
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        crate::save_scheduler_prefs(
             &prefs_path,
-            &crate::IssueMonitorPrefs {
+            &crate::SchedulerPrefs {
                 enabled: true,
-                launched_issues: vec![crate::IssueMonitorLaunchedIssue {
+                launched_issues: vec![crate::SchedulerLaunchedIssue {
                     issue_number: 42,
                     window_id: "tab-1::agent-1".to_string(),
                 }],
-                ..crate::IssueMonitorPrefs::default()
+                ..crate::SchedulerPrefs::default()
             },
         )
         .expect("save prefs");
-        let mut seeded = crate::IssueMonitorState::with_prefs(
-            crate::IssueMonitorConfig::default(),
-            crate::load_issue_monitor_prefs(&prefs_path).unwrap(),
+        let mut seeded = crate::SchedulerState::with_prefs(
+            crate::SchedulerConfig::default(),
+            crate::load_scheduler_prefs(&prefs_path).unwrap(),
         );
         seeded.terminal_queue_push(&[42, 43], "test", "2026-10-16T00:00:00Z");
-        crate::save_issue_monitor_prefs(&prefs_path, &seeded.prefs()).unwrap();
+        crate::save_scheduler_prefs(&prefs_path, &seeded.prefs()).unwrap();
         let mut env = crate::cli::TestEnv::new(repo.clone());
 
         // SPEC #3590 FR-005 / Issue #3578: the PM calls from its own window and
@@ -19686,13 +19583,12 @@ command = "my-agent-cli"
             "the caller must be told the pane is still theirs to close: {out}"
         );
 
-        let prefs = crate::load_issue_monitor_prefs(&prefs_path).expect("load prefs");
+        let prefs = crate::load_scheduler_prefs(&prefs_path).expect("load prefs");
         assert!(
             prefs.launched_issues.is_empty(),
             "the slot must be released on disk"
         );
-        let reloaded =
-            crate::IssueMonitorState::with_prefs(crate::IssueMonitorConfig::default(), prefs);
+        let reloaded = crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs);
         assert_eq!(
             reloaded.stop_only_reason(42).as_deref(),
             Some("provider rate limit"),
@@ -19731,11 +19627,11 @@ command = "my-agent-cli"
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        let mut monitor = crate::IssueMonitorState::new(crate::IssueMonitorConfig::default());
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        let mut monitor = crate::SchedulerState::new(crate::SchedulerConfig::default());
         monitor.terminal_queue_push(&[42, 43], "test", "2026-10-16T00:00:00Z");
         monitor.complete_active_launch(42, "tab::agent");
-        crate::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).unwrap();
+        crate::save_scheduler_prefs(&prefs_path, &monitor.prefs()).unwrap();
         let mut env = crate::cli::TestEnv::new(repo.clone());
         for (remove_from_queue, expected) in [(false, vec![42, 43]), (true, vec![43])] {
             let command = crate::cli::json_envelope::parse_operation(
@@ -19752,9 +19648,9 @@ command = "my-agent-cli"
                 panic!("Issue command expected");
             };
             assert_eq!(run(&mut env, command, &mut String::new()).unwrap(), 0);
-            let restored = crate::IssueMonitorState::with_prefs(
-                crate::IssueMonitorConfig::default(),
-                crate::load_issue_monitor_prefs(&prefs_path).unwrap(),
+            let restored = crate::SchedulerState::with_prefs(
+                crate::SchedulerConfig::default(),
+                crate::load_scheduler_prefs(&prefs_path).unwrap(),
             );
             assert_eq!(restored.local_terminal_queue_numbers(), expected);
             assert_eq!(
@@ -19776,12 +19672,12 @@ command = "my-agent-cli"
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         register_test_pm(&repo, "reader-session");
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        crate::save_issue_monitor_prefs(
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        crate::save_scheduler_prefs(
             &prefs_path,
-            &crate::IssueMonitorPrefs {
+            &crate::SchedulerPrefs {
                 enabled: true,
-                launched_issues: vec![crate::IssueMonitorLaunchedIssue {
+                launched_issues: vec![crate::SchedulerLaunchedIssue {
                     issue_number: 42,
                     window_id: "tab::owner".into(),
                 }],
@@ -19866,12 +19762,12 @@ command = "my-agent-cli"
             let repo = tmp.path().join("repo");
             std::fs::create_dir_all(&repo).unwrap();
             register_test_pm(&repo, "reader-session");
-            let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-            crate::save_issue_monitor_prefs(
+            let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
+            crate::save_scheduler_prefs(
                 &prefs_path,
-                &crate::IssueMonitorPrefs {
+                &crate::SchedulerPrefs {
                     enabled: true,
-                    launched_issues: vec![crate::IssueMonitorLaunchedIssue {
+                    launched_issues: vec![crate::SchedulerLaunchedIssue {
                         issue_number: 42,
                         window_id: launched_id.into(),
                     }],
@@ -19960,12 +19856,12 @@ command = "my-agent-cli"
         let mut reader = gwt_agent::Session::new(&repo, "work/reader", gwt_agent::AgentId::Codex);
         reader.id = "reader-session".into();
         reader.save(&gwt_core::paths::gwt_sessions_dir()).unwrap();
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        crate::save_issue_monitor_prefs(
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        crate::save_scheduler_prefs(
             &prefs_path,
-            &crate::IssueMonitorPrefs {
+            &crate::SchedulerPrefs {
                 enabled: true,
-                launched_issues: vec![crate::IssueMonitorLaunchedIssue {
+                launched_issues: vec![crate::SchedulerLaunchedIssue {
                     issue_number: 42,
                     window_id: "tab::owner".into(),
                 }],
@@ -20140,16 +20036,16 @@ command = "my-agent-cli"
             "the fixture must reproduce the Active hold a live launch leaves"
         );
 
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        crate::save_issue_monitor_prefs(
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        crate::save_scheduler_prefs(
             &prefs_path,
-            &crate::IssueMonitorPrefs {
+            &crate::SchedulerPrefs {
                 enabled: true,
-                launched_issues: vec![crate::IssueMonitorLaunchedIssue {
+                launched_issues: vec![crate::SchedulerLaunchedIssue {
                     issue_number: 42,
                     window_id: "tab-1::agent-1".to_string(),
                 }],
-                ..crate::IssueMonitorPrefs::default()
+                ..crate::SchedulerPrefs::default()
             },
         )
         .expect("save prefs");
@@ -20258,15 +20154,15 @@ command = "my-agent-cli"
                 .expect("delete the worktree");
 
             if launch_recorded {
-                crate::save_issue_monitor_prefs(
-                    &crate::issue_monitor_prefs_path_for_repo_path(&repo),
-                    &crate::IssueMonitorPrefs {
+                crate::save_scheduler_prefs(
+                    &crate::scheduler_prefs_path_for_repo_path(&repo),
+                    &crate::SchedulerPrefs {
                         enabled: true,
-                        launched_issues: vec![crate::IssueMonitorLaunchedIssue {
+                        launched_issues: vec![crate::SchedulerLaunchedIssue {
                             issue_number: 42,
                             window_id: "tab-1::agent-1".to_string(),
                         }],
-                        ..crate::IssueMonitorPrefs::default()
+                        ..crate::SchedulerPrefs::default()
                     },
                 )
                 .expect("save prefs");
@@ -20307,17 +20203,17 @@ command = "my-agent-cli"
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        crate::save_issue_monitor_prefs(
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        crate::save_scheduler_prefs(
             &prefs_path,
-            &crate::IssueMonitorPrefs {
+            &crate::SchedulerPrefs {
                 enabled: true,
                 priority_order: vec![43, 42],
-                launched_issues: vec![crate::IssueMonitorLaunchedIssue {
+                launched_issues: vec![crate::SchedulerLaunchedIssue {
                     issue_number: 42,
                     window_id: "tab-1::agent-1".to_string(),
                 }],
-                ..crate::IssueMonitorPrefs::default()
+                ..crate::SchedulerPrefs::default()
             },
         )
         .expect("save prefs");
@@ -20343,7 +20239,7 @@ command = "my-agent-cli"
         assert!(out.contains("\"status\":\"restarting\""), "{out}");
         assert!(out.contains("tab-1::agent-1"), "{out}");
 
-        let prefs = crate::load_issue_monitor_prefs(&prefs_path).expect("load prefs");
+        let prefs = crate::load_scheduler_prefs(&prefs_path).expect("load prefs");
         assert!(
             prefs.launched_issues.is_empty(),
             "the old launch must be revoked on disk"
@@ -20365,13 +20261,13 @@ command = "my-agent-cli"
     fn degraded_status_json(tmp: &TempDir) -> serde_json::Value {
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        crate::save_issue_monitor_prefs(
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        crate::save_scheduler_prefs(
             &prefs_path,
-            &crate::IssueMonitorPrefs {
+            &crate::SchedulerPrefs {
                 enabled: true,
                 last_scan_at: Some("2026-09-15T00:00:00Z".to_string()),
-                ..crate::IssueMonitorPrefs::default()
+                ..crate::SchedulerPrefs::default()
             },
         )
         .expect("save prefs");
@@ -20451,18 +20347,18 @@ command = "my-agent-cli"
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        crate::save_issue_monitor_prefs(
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        crate::save_scheduler_prefs(
             &prefs_path,
-            &crate::IssueMonitorPrefs {
+            &crate::SchedulerPrefs {
                 enabled: true,
-                launched_issues: vec![crate::IssueMonitorLaunchedIssue {
+                launched_issues: vec![crate::SchedulerLaunchedIssue {
                     issue_number: 3705,
                     window_id: "tab-1::agent-277".to_string(),
                 }],
                 launched_claims: [(3705, "claim-terminal-work".to_string())].into(),
                 launch_bindings: [("tab-1::agent-277".to_string(), 3705)].into(),
-                ..crate::IssueMonitorPrefs::default()
+                ..crate::SchedulerPrefs::default()
             },
         )
         .expect("save launch");
@@ -20497,7 +20393,7 @@ command = "my-agent-cli"
         let mut env = crate::cli::TestEnv::new(repo);
         let mut out = String::new();
         run_monitor_status(&env, None, &mut out).expect("fresh status");
-        let status: crate::IssueMonitorAgentStatus =
+        let status: crate::SchedulerAgentStatus =
             serde_json::from_str(out.trim()).expect("status JSON");
         assert!(status.active_launches.contains(&3705));
         assert!(status.needs_human.contains(&3705));
@@ -20524,7 +20420,7 @@ command = "my-agent-cli"
             0,
             "fresh status identity must be accepted: {out}"
         );
-        let prefs = crate::load_issue_monitor_prefs(&prefs_path).expect("reload prefs");
+        let prefs = crate::load_scheduler_prefs(&prefs_path).expect("reload prefs");
         assert!(prefs.launched_issues.is_empty());
         assert!(prefs.launched_claims.is_empty());
         assert!(prefs.pending_launch_deliveries.is_empty());
@@ -20533,7 +20429,7 @@ command = "my-agent-cli"
         assert_eq!(prefs.priority_order.first(), Some(&3705));
         assert_eq!(
             prefs.queued_launch_session_strategies.get(&3705),
-            Some(&crate::IssueMonitorLaunchSessionStrategy::FreshRequired)
+            Some(&crate::SchedulerLaunchSessionStrategy::FreshRequired)
         );
     }
 
@@ -20556,19 +20452,19 @@ command = "my-agent-cli"
         let _home = ScopedGwtHome::set(&home);
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        let prefs = crate::IssueMonitorPrefs {
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        let prefs = crate::SchedulerPrefs {
             launched_issues: (1..=8)
-                .map(|issue_number| crate::IssueMonitorLaunchedIssue {
+                .map(|issue_number| crate::SchedulerLaunchedIssue {
                     issue_number,
                     window_id: format!("tab::agent-{issue_number}"),
                 })
                 .collect(),
             ..Default::default()
         };
-        crate::save_issue_monitor_prefs(&prefs_path, &prefs).unwrap();
+        crate::save_scheduler_prefs(&prefs_path, &prefs).unwrap();
         let status = serde_json::to_value(
-            crate::IssueMonitorState::with_prefs(crate::IssueMonitorConfig::default(), prefs)
+            crate::SchedulerState::with_prefs(crate::SchedulerConfig::default(), prefs)
                 .agent_status(),
         )
         .unwrap();
@@ -20650,7 +20546,7 @@ command = "my-agent-cli"
                                                     uptime_seconds: 0,
                                                     broadcast_channels: 0,
                                                     connections: 1,
-                                                    issue_monitor: Some(status),
+                                                    scheduler: Some(status),
                                                 })
                                             }
                                             ClientFrame::Publish { payload, .. } => {
@@ -20761,7 +20657,7 @@ command = "my-agent-cli"
             )
             .unwrap();
         }
-        let persisted = crate::load_issue_monitor_prefs(&prefs_path).unwrap();
+        let persisted = crate::load_scheduler_prefs(&prefs_path).unwrap();
         assert_eq!(persisted.autonomous_records.len(), 8);
         assert!(persisted.autonomous_records.iter().all(|record| record
             .wait
@@ -20782,12 +20678,12 @@ command = "my-agent-cli"
         let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
         let repo = tempfile::tempdir().unwrap();
         let (session, monitor, now) =
-            crate::issue_monitor_worker::tests::issue_3809_bound_activity_fixture(repo.path());
-        let path = crate::issue_monitor_prefs_path_for_repo_path(repo.path());
-        crate::save_issue_monitor_prefs(&path, &monitor.prefs()).unwrap();
+            crate::scheduler_worker::tests::issue_3809_bound_activity_fixture(repo.path());
+        let path = crate::scheduler_prefs_path_for_repo_path(repo.path());
+        crate::save_scheduler_prefs(&path, &monitor.prefs()).unwrap();
         record_monitor_wait_in_prefs(repo.path(), 3809, "CI", "checks finish", false, &now)
             .unwrap();
-        let prefs = crate::load_issue_monitor_prefs(&path).unwrap();
+        let prefs = crate::load_scheduler_prefs(&path).unwrap();
         let record = prefs
             .autonomous_records
             .iter()
@@ -20797,7 +20693,7 @@ command = "my-agent-cli"
         assert_eq!(subject.execution_identity.session_id, session.id);
         record_monitor_wait_invalidation_in_prefs(repo.path(), 3809, "pm", "finished", &now)
             .unwrap();
-        let invalidated = crate::load_issue_monitor_prefs(&path).unwrap();
+        let invalidated = crate::load_scheduler_prefs(&path).unwrap();
         let record = invalidated
             .autonomous_records
             .iter()
@@ -20814,18 +20710,15 @@ command = "my-agent-cli"
         .to_rfc3339();
         let heartbeat_path = path.clone();
         crate::cli::trusted_store::set_write_lease_acquired_hook(move || {
-            crate::try_mutate_issue_monitor_prefs_without_authority_fence(
-                &heartbeat_path,
-                |prefs| {
-                    let record = prefs
-                        .autonomous_records
-                        .iter_mut()
-                        .find(|record| record.issue_number == 3809)
-                        .unwrap();
-                    crate::issue_monitor::record_heartbeat_on_record(record, &heartbeat_at);
-                    Ok(())
-                },
-            )
+            crate::try_mutate_scheduler_prefs_without_authority_fence(&heartbeat_path, |prefs| {
+                let record = prefs
+                    .autonomous_records
+                    .iter_mut()
+                    .find(|record| record.issue_number == 3809)
+                    .unwrap();
+                crate::scheduler::record_heartbeat_on_record(record, &heartbeat_at);
+                Ok(())
+            })
             .unwrap();
         });
         record_monitor_wait_in_prefs(
@@ -20837,7 +20730,7 @@ command = "my-agent-cli"
             &declaration_at,
         )
         .expect("a fresh re-declaration permits an unrelated heartbeat after its snapshot");
-        let redeclared = crate::load_issue_monitor_prefs(&path).unwrap();
+        let redeclared = crate::load_scheduler_prefs(&path).unwrap();
         let wait = redeclared
             .autonomous_records
             .iter()
@@ -20849,7 +20742,7 @@ command = "my-agent-cli"
         assert!(wait.invalidated.is_none());
         assert_eq!(wait.since, since);
         record_monitor_wait_in_prefs(repo.path(), 3809, "", "", true, &now).unwrap();
-        let cleared = crate::load_issue_monitor_prefs(&path).unwrap();
+        let cleared = crate::load_scheduler_prefs(&path).unwrap();
         let record = cleared
             .autonomous_records
             .iter()
@@ -20886,9 +20779,9 @@ command = "my-agent-cli"
         let _home = ScopedGwtHome::set(home.path());
         let repo = tempfile::tempdir().unwrap();
         let (_, monitor, now) =
-            crate::issue_monitor_worker::tests::issue_3809_bound_activity_fixture(repo.path());
-        let path = crate::issue_monitor_prefs_path_for_repo_path(repo.path());
-        crate::save_issue_monitor_prefs(&path, &monitor.prefs()).unwrap();
+            crate::scheduler_worker::tests::issue_3809_bound_activity_fixture(repo.path());
+        let path = crate::scheduler_prefs_path_for_repo_path(repo.path());
+        crate::save_scheduler_prefs(&path, &monitor.prefs()).unwrap();
         for clear in [false, true] {
             record_monitor_wait_in_prefs(repo.path(), 3809, "CI", "checks finish", false, &now)
                 .unwrap();
@@ -20899,24 +20792,21 @@ command = "my-agent-cli"
             // This owner lease is acquired after the fallback's prefs snapshot.
             // Commit the intervening control before it observes the same native subject.
             crate::cli::trusted_store::set_write_lease_acquired_hook(move || {
-                crate::try_mutate_issue_monitor_prefs_without_authority_fence(
-                    &changed_path,
-                    |prefs| {
-                        let record = prefs
-                            .autonomous_records
-                            .iter_mut()
-                            .find(|record| record.issue_number == 3809)
-                            .unwrap();
-                        let control = record.wait_control.clone();
-                        if clear {
-                            crate::clear_wait_on_record(record, &changed_at);
-                        } else {
-                            crate::invalidate_wait_on_record(record, "pm", "finished", &changed_at);
-                        }
-                        assert_eq!(record.wait_control, control, "the subject did not change");
-                        Ok(())
-                    },
-                )
+                crate::try_mutate_scheduler_prefs_without_authority_fence(&changed_path, |prefs| {
+                    let record = prefs
+                        .autonomous_records
+                        .iter_mut()
+                        .find(|record| record.issue_number == 3809)
+                        .unwrap();
+                    let control = record.wait_control.clone();
+                    if clear {
+                        crate::clear_wait_on_record(record, &changed_at);
+                    } else {
+                        crate::invalidate_wait_on_record(record, "pm", "finished", &changed_at);
+                    }
+                    assert_eq!(record.wait_control, control, "the subject did not change");
+                    Ok(())
+                })
                 .unwrap();
                 *committed_in_hook.borrow_mut() = std::fs::read(&changed_path).unwrap();
             });
@@ -21010,16 +20900,16 @@ command = "my-agent-cli"
             };
             let repo = tmp.path().join(format!("repo{runtime}"));
             std::fs::create_dir_all(&repo).expect("repo dir");
-            let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-            crate::save_issue_monitor_prefs(
+            let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
+            crate::save_scheduler_prefs(
                 &prefs_path,
-                &crate::IssueMonitorPrefs {
+                &crate::SchedulerPrefs {
                     enabled: true,
-                    launched_issues: vec![crate::IssueMonitorLaunchedIssue {
+                    launched_issues: vec![crate::SchedulerLaunchedIssue {
                         issue_number: 4324,
                         window_id: "tab-1::agent-live".to_string(),
                     }],
-                    ..crate::IssueMonitorPrefs::default()
+                    ..crate::SchedulerPrefs::default()
                 },
             )
             .expect("save prefs");
@@ -21048,7 +20938,7 @@ command = "my-agent-cli"
                 "{out}"
             );
 
-            let persisted = crate::load_issue_monitor_prefs(&prefs_path).expect("reload prefs");
+            let persisted = crate::load_scheduler_prefs(&prefs_path).expect("reload prefs");
             let record = persisted
                 .autonomous_records
                 .iter()
@@ -21095,7 +20985,7 @@ command = "my-agent-cli"
 
             let clear_out = dispatch_example(&mut env, examples[1]);
             assert!(clear_out.contains("\"status\":\"cleared\""), "{clear_out}");
-            let persisted = crate::load_issue_monitor_prefs(&prefs_path).expect("reload prefs");
+            let persisted = crate::load_scheduler_prefs(&prefs_path).expect("reload prefs");
             assert!(
                 persisted
                     .autonomous_records
@@ -21115,8 +21005,8 @@ command = "my-agent-cli"
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        let mut monitor = crate::IssueMonitorState::new(crate::IssueMonitorConfig::default());
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        let mut monitor = crate::SchedulerState::new(crate::SchedulerConfig::default());
         monitor.record_monitor_runtime_counts(
             101,
             1001,
@@ -21124,7 +21014,7 @@ command = "my-agent-cli"
             "2026-06-29T01:00:00Z",
         );
         assert_eq!(monitor.agent_status().active_launches, vec![42]);
-        crate::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).expect("save prefs");
+        crate::save_scheduler_prefs(&prefs_path, &monitor.prefs()).expect("save prefs");
         let env = crate::cli::TestEnv::new(repo.clone());
         let mut out = String::new();
         assert_eq!(
@@ -21144,7 +21034,7 @@ command = "my-agent-cli"
         let reply: serde_json::Value = serde_json::from_str(out.trim()).expect("reply");
         assert_eq!(reply["status"], "waiting");
         assert_eq!(reply["transport"], "local");
-        let prefs = crate::load_issue_monitor_prefs(&prefs_path).expect("reload prefs");
+        let prefs = crate::load_scheduler_prefs(&prefs_path).expect("reload prefs");
         assert_eq!(
             prefs.autonomous_records[0].wait.as_ref().unwrap().reason,
             "CI pending"
@@ -21162,7 +21052,7 @@ command = "my-agent-cli"
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
         let mut waiting = crate::AutonomousIssueRecord::new(42);
         crate::declare_wait_on_record(
             &mut waiting,
@@ -21170,16 +21060,16 @@ command = "my-agent-cli"
             "verify.lease.acquire が granted を返す",
             "2026-09-12T07:57:46Z",
         );
-        crate::save_issue_monitor_prefs(
+        crate::save_scheduler_prefs(
             &prefs_path,
-            &crate::IssueMonitorPrefs {
+            &crate::SchedulerPrefs {
                 enabled: true,
-                launched_issues: vec![crate::IssueMonitorLaunchedIssue {
+                launched_issues: vec![crate::SchedulerLaunchedIssue {
                     issue_number: 42,
                     window_id: "tab-1::agent-live".to_string(),
                 }],
                 autonomous_records: vec![waiting],
-                ..crate::IssueMonitorPrefs::default()
+                ..crate::SchedulerPrefs::default()
             },
         )
         .expect("save prefs");
@@ -21199,7 +21089,7 @@ command = "my-agent-cli"
         .expect("invalidate runs");
         assert_eq!(code, 0, "{out}");
         assert!(out.contains("\"status\":\"invalidated\""), "{out}");
-        let persisted = crate::load_issue_monitor_prefs(&prefs_path).expect("reload prefs");
+        let persisted = crate::load_scheduler_prefs(&prefs_path).expect("reload prefs");
         let invalidated = persisted
             .autonomous_records
             .iter()
@@ -21245,16 +21135,16 @@ command = "my-agent-cli"
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        crate::save_issue_monitor_prefs(
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        crate::save_scheduler_prefs(
             &prefs_path,
-            &crate::IssueMonitorPrefs {
+            &crate::SchedulerPrefs {
                 enabled: true,
-                launched_issues: vec![crate::IssueMonitorLaunchedIssue {
+                launched_issues: vec![crate::SchedulerLaunchedIssue {
                     issue_number: 43,
                     window_id: "tab-1::agent-live".to_string(),
                 }],
-                ..crate::IssueMonitorPrefs::default()
+                ..crate::SchedulerPrefs::default()
             },
         )
         .expect("save prefs");
@@ -21289,12 +21179,12 @@ command = "my-agent-cli"
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        let mut monitor = crate::IssueMonitorState::new(crate::IssueMonitorConfig::default());
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        let mut monitor = crate::SchedulerState::new(crate::SchedulerConfig::default());
         let declared_at = "2000-01-01T00:00:00Z";
         monitor.complete_active_launch_at(42, "tab::agent", declared_at);
         monitor.declare_autonomous_wait(42, "verification queue", "lease available", declared_at);
-        crate::save_issue_monitor_prefs(&prefs_path, &monitor.prefs()).unwrap();
+        crate::save_scheduler_prefs(&prefs_path, &monitor.prefs()).unwrap();
         let before = std::fs::read(&prefs_path).unwrap();
 
         let mut out = String::new();
@@ -21392,7 +21282,7 @@ command = "my-agent-cli"
     /// the projection→answer decision the operation makes.
     #[test]
     fn a_live_foreign_claim_is_reported_instead_of_a_queue_position() {
-        let status = crate::IssueMonitorAgentStatus {
+        let status = crate::SchedulerAgentStatus {
             assignment_waits: Vec::new(),
             verification_capacity: None,
             event_history: Vec::new(),
@@ -21400,7 +21290,7 @@ command = "my-agent-cli"
             agent_capacity: Default::default(),
             max_active_agents_override: Some(1),
             max_active_last_change: None,
-            source: crate::IssueMonitorStatusSource::Daemon,
+            source: crate::SchedulerStatusSource::Daemon,
             active_launches_incomplete: false,
             queue: Vec::new(),
             active_launches: Vec::new(),
@@ -21423,16 +21313,16 @@ command = "my-agent-cli"
             needs_human: Vec::new(),
             needs_human_count: Some(0),
             released: Vec::new(),
-            inbox: vec![crate::issue_monitor::IssueMonitorInboxSummary {
+            inbox: vec![crate::scheduler::SchedulerInboxSummary {
                 start_waits: Vec::new(),
                 needs_human_reason: None,
                 dependency: None,
                 non_agent_attempts: 0,
                 issue_number: 4077,
                 state: crate::MonitorInboxState::BlockedByClaim,
-                github_state: crate::IssueMonitorIssueState::Open,
+                github_state: crate::SchedulerIssueState::Open,
                 issue_updated_at: Some("2026-09-07T02:08:00Z".to_string()),
-                readiness: crate::IssueMonitorReadiness::NotApplicable,
+                readiness: crate::SchedulerReadiness::NotApplicable,
                 recoverable_merged: false,
                 completion_reason: None,
                 blocked_by_owner: Some("akiojin:77083".to_string()),
@@ -21523,8 +21413,8 @@ command = "my-agent-cli"
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        crate::save_issue_monitor_prefs(&prefs_path, &crate::IssueMonitorPrefs::default())
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        crate::save_scheduler_prefs(&prefs_path, &crate::SchedulerPrefs::default())
             .expect("seed prefs");
         let mut out = String::new();
         assert_eq!(
@@ -21541,7 +21431,7 @@ command = "my-agent-cli"
             0
         );
         assert_eq!(state_result(&out)["status"], "blocked_by_claim");
-        let prefs = crate::load_issue_monitor_prefs(&prefs_path).expect("requeued prefs");
+        let prefs = crate::load_scheduler_prefs(&prefs_path).expect("requeued prefs");
         assert_eq!(
             prefs
                 .terminal_queues
@@ -21566,17 +21456,17 @@ command = "my-agent-cli"
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        crate::save_issue_monitor_prefs(
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        crate::save_scheduler_prefs(
             &prefs_path,
-            &crate::IssueMonitorPrefs {
+            &crate::SchedulerPrefs {
                 enabled: true,
                 priority_order: vec![43, 42],
-                launched_issues: vec![crate::IssueMonitorLaunchedIssue {
+                launched_issues: vec![crate::SchedulerLaunchedIssue {
                     issue_number: 43,
                     window_id: "tab-1::agent-live".to_string(),
                 }],
-                failed_issues: vec![crate::IssueMonitorFailedIssue {
+                failed_issues: vec![crate::SchedulerFailedIssue {
                     issue_number: 42,
                     message: "an execution generation already exists for issue #42".to_string(),
                     window_id: Some("tab-1::agent-dead".to_string()),
@@ -21586,7 +21476,7 @@ command = "my-agent-cli"
                     record.attempts = 3;
                     record
                 }],
-                ..crate::IssueMonitorPrefs::default()
+                ..crate::SchedulerPrefs::default()
             },
         )
         .expect("save prefs");
@@ -21636,7 +21526,7 @@ command = "my-agent-cli"
         assert_eq!(response["attempts_before"], 3);
         assert_eq!(response["attempts_after"], 0);
 
-        let prefs = crate::load_issue_monitor_prefs(&prefs_path).expect("load prefs");
+        let prefs = crate::load_scheduler_prefs(&prefs_path).expect("load prefs");
         assert!(
             prefs.failed_issues.is_empty(),
             "the persisted hold must be gone"
@@ -21701,16 +21591,16 @@ command = "my-agent-cli"
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         let mut env = crate::cli::TestEnv::new(repo.clone());
-        let path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        let spend = |mut monitor: crate::IssueMonitorState| {
+        let path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        let spend = |mut monitor: crate::SchedulerState| {
             let spent = (0..20).any(|_| {
                 matches!(
                     monitor.record_autonomous_failure(42, "still failing", "2026-12-24T00:00:00Z"),
-                    crate::issue_monitor::AutonomousFailureOutcome::NeedsHuman { .. }
+                    crate::scheduler::AutonomousFailureOutcome::NeedsHuman { .. }
                 )
             });
             assert!(spent);
-            crate::save_issue_monitor_prefs(&path, &monitor.prefs()).unwrap();
+            crate::save_scheduler_prefs(&path, &monitor.prefs()).unwrap();
         };
         let requeue = |env: &mut crate::cli::TestEnv| {
             run(
@@ -21724,7 +21614,7 @@ command = "my-agent-cli"
                 &mut String::new(),
             )
         };
-        let mut monitor = crate::IssueMonitorState::new(crate::IssueMonitorConfig::default());
+        let mut monitor = crate::SchedulerState::new(crate::SchedulerConfig::default());
         monitor.set_autonomous_mode(true);
         spend(monitor);
         {
@@ -21734,9 +21624,9 @@ command = "my-agent-cli"
             );
             for _ in 0..2 {
                 requeue(&mut env).unwrap();
-                spend(crate::IssueMonitorState::with_prefs(
-                    crate::IssueMonitorConfig::default(),
-                    crate::load_issue_monitor_prefs(&path).unwrap(),
+                spend(crate::SchedulerState::with_prefs(
+                    crate::SchedulerConfig::default(),
+                    crate::load_scheduler_prefs(&path).unwrap(),
                 ));
             }
             let error = requeue(&mut env).unwrap_err().to_string();
@@ -21804,18 +21694,18 @@ command = "my-agent-cli"
         )
         .expect("leave a Prepared transaction behind");
 
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        crate::save_issue_monitor_prefs(
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        crate::save_scheduler_prefs(
             &prefs_path,
-            &crate::IssueMonitorPrefs {
+            &crate::SchedulerPrefs {
                 enabled: true,
                 priority_order: vec![42],
-                failed_issues: vec![crate::IssueMonitorFailedIssue {
+                failed_issues: vec![crate::SchedulerFailedIssue {
                     issue_number: 42,
                     message: "manual successor refuses while a Prepared successor or takeover targets the current generation".to_string(),
                     window_id: None,
                 }],
-                ..crate::IssueMonitorPrefs::default()
+                ..crate::SchedulerPrefs::default()
             },
         )
         .expect("save prefs");
@@ -21910,11 +21800,11 @@ command = "my-agent-cli"
                 execution_state::LegacyActiveDisposition::Live,
             )
             .unwrap();
-            let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-            crate::save_issue_monitor_prefs(
+            let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
+            crate::save_scheduler_prefs(
                 &prefs_path,
-                &crate::IssueMonitorPrefs {
-                    launched_issues: vec![crate::IssueMonitorLaunchedIssue {
+                &crate::SchedulerPrefs {
+                    launched_issues: vec![crate::SchedulerLaunchedIssue {
                         issue_number: 42,
                         window_id: "tab-1::completed-agent".into(),
                     }],
@@ -21945,9 +21835,9 @@ command = "my-agent-cli"
             let stopped: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
             assert_eq!(stopped["status"], "released");
             let before = std::fs::read(&prefs_path).unwrap();
-            let authority = crate::IssueMonitorState::with_prefs(
+            let authority = crate::SchedulerState::with_prefs(
                 Default::default(),
-                crate::load_issue_monitor_prefs(&prefs_path).unwrap(),
+                crate::load_scheduler_prefs(&prefs_path).unwrap(),
             );
             let mut published = authority.agent_status();
             published.released.clear();
@@ -21997,9 +21887,9 @@ command = "my-agent-cli"
             assert_eq!(forced["status"], "requeued");
             assert_eq!(forced["completed_stop_reason"], "collect completed launch");
             assert!(forced["warning"].as_str().unwrap().contains("completed"));
-            let mut recovered = crate::IssueMonitorState::with_prefs(
+            let mut recovered = crate::SchedulerState::with_prefs(
                 Default::default(),
-                crate::load_issue_monitor_prefs(&prefs_path).unwrap(),
+                crate::load_scheduler_prefs(&prefs_path).unwrap(),
             );
             recovered.rebase_daemon_driver_prefs(&serde_json::from_slice(&before).unwrap());
             assert!(recovered.released_completed_reason(42).is_none());
@@ -22075,10 +21965,10 @@ command = "my-agent-cli"
             &workspace,
         )
         .unwrap();
-        crate::save_issue_monitor_prefs(
-            &crate::issue_monitor_prefs_path_for_repo_path(&repo),
-            &crate::IssueMonitorPrefs {
-                launched_issues: vec![crate::IssueMonitorLaunchedIssue {
+        crate::save_scheduler_prefs(
+            &crate::scheduler_prefs_path_for_repo_path(&repo),
+            &crate::SchedulerPrefs {
+                launched_issues: vec![crate::SchedulerLaunchedIssue {
                     issue_number: 42,
                     window_id: "tab::delivered".into(),
                 }],
@@ -22129,12 +22019,10 @@ command = "my-agent-cli"
             );
             let response: serde_json::Value = serde_json::from_str(&out).unwrap();
             assert_eq!(response["status"], "released", "{status}: {out}");
-            let restored = crate::IssueMonitorState::with_prefs(
+            let restored = crate::SchedulerState::with_prefs(
                 Default::default(),
-                crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(
-                    &repo,
-                ))
-                .unwrap(),
+                crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(&repo))
+                    .unwrap(),
             );
             assert!(restored.agent_status().needs_human.is_empty());
             assert_eq!(restored.agent_status().released, vec![42]);
@@ -22180,12 +22068,10 @@ command = "my-agent-cli"
             );
             let response: serde_json::Value = serde_json::from_str(&out).unwrap();
             assert_eq!(response["status"], "stopped");
-            let restored = crate::IssueMonitorState::with_prefs(
+            let restored = crate::SchedulerState::with_prefs(
                 Default::default(),
-                crate::load_issue_monitor_prefs(&crate::issue_monitor_prefs_path_for_repo_path(
-                    &repo,
-                ))
-                .unwrap(),
+                crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(&repo))
+                    .unwrap(),
             );
             assert_eq!(restored.agent_status().needs_human, vec![42]);
         }
@@ -22233,24 +22119,24 @@ command = "my-agent-cli"
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
-        crate::save_issue_monitor_prefs(
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
+        crate::save_scheduler_prefs(
             &prefs_path,
-            &crate::IssueMonitorPrefs {
+            &crate::SchedulerPrefs {
                 enabled: true,
                 merged_issues: vec![42].into(),
                 issue_completion_migration_version:
-                    crate::issue_monitor::ISSUE_COMPLETION_MIGRATION_VERSION,
-                completion_records: vec![crate::issue_monitor::IssueCompletionRecord {
+                    crate::scheduler::ISSUE_COMPLETION_MIGRATION_VERSION,
+                completion_records: vec![crate::scheduler::IssueCompletionRecord {
                     issue_number: 42,
                     generation: 7,
-                    state: crate::issue_monitor::IssueCompletionState::Completed,
+                    state: crate::scheduler::IssueCompletionState::Completed,
                     issue_updated_at: Some("2026-08-15T00:00:00Z".to_string()),
-                    evidence: crate::issue_monitor::IssueCompletionEvidence::LinkedPr,
+                    evidence: crate::scheduler::IssueCompletionEvidence::LinkedPr,
                     released_reason: None,
                 }]
                 .into(),
-                ..crate::IssueMonitorPrefs::default()
+                ..crate::SchedulerPrefs::default()
             },
         )
         .expect("seed prefs");
@@ -22274,12 +22160,12 @@ command = "my-agent-cli"
             serde_json::from_str(out.trim()).expect("requeue response is JSON");
         assert_eq!(response["status"], "requeued");
         assert_eq!(response["released_hold"], "completion");
-        let persisted = crate::load_issue_monitor_prefs(&prefs_path).expect("persisted prefs");
+        let persisted = crate::load_scheduler_prefs(&prefs_path).expect("persisted prefs");
         assert!(persisted.merged_issues.is_empty());
         assert_eq!(persisted.completion_records[0].generation, 8);
         assert_eq!(
             persisted.completion_records[0].state,
-            crate::issue_monitor::IssueCompletionState::Reopened
+            crate::scheduler::IssueCompletionState::Reopened
         );
     }
 
@@ -24091,7 +23977,7 @@ command = "my-agent-cli"
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
         let mut env = crate::cli::TestEnv::new(repo.clone());
 
         let mut out = String::new();
@@ -24113,11 +23999,11 @@ command = "my-agent-cli"
         .is_err());
         assert!(!prefs_path.exists(), "a refused switch writes nothing");
 
-        crate::save_issue_monitor_prefs(
+        crate::save_scheduler_prefs(
             &prefs_path,
-            &crate::IssueMonitorPrefs {
+            &crate::SchedulerPrefs {
                 enabled: true,
-                launch_profile: Some(crate::IssueMonitorLaunchProfile {
+                launch_profile: Some(crate::SchedulerLaunchProfile {
                     agent_member_id: None,
                     agent_id: "codex".to_string(),
                     model: Some("gpt-5.5".to_string()),
@@ -24134,7 +24020,7 @@ command = "my-agent-cli"
                     windows_shell: None,
                     prefer_for: Vec::new(),
                 }),
-                ..crate::IssueMonitorPrefs::default()
+                ..crate::SchedulerPrefs::default()
             },
         )
         .expect("seed prefs");
@@ -24162,7 +24048,7 @@ command = "my-agent-cli"
             result["launch_profile"],
             "claude / default / auto / host / fast:off"
         );
-        let prefs = crate::load_issue_monitor_prefs(&prefs_path).expect("load prefs");
+        let prefs = crate::load_scheduler_prefs(&prefs_path).expect("load prefs");
         let profile = prefs.launch_profile.expect("profile survives");
         assert_eq!(profile.agent_id, "claude");
         assert_eq!(profile.model, None);
@@ -24179,17 +24065,17 @@ command = "my-agent-cli"
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
         let current =
             (gwt_core::timestamp::UtcTimestamp::now() + time::Duration::days(3)).to_rfc3339();
-        let seed = crate::IssueMonitorPrefs {
+        let seed = crate::SchedulerPrefs {
             provider_quota_holds: std::collections::BTreeMap::from([(
                 "codex".into(),
                 current.clone(),
             )]),
             ..Default::default()
         };
-        crate::save_issue_monitor_prefs(&prefs_path, &seed).unwrap();
+        crate::save_scheduler_prefs(&prefs_path, &seed).unwrap();
         let env = crate::cli::TestEnv::new(repo);
         for (expected, code) in [("stale", 1), (current.as_str(), 0)] {
             let mut out = String::new();
@@ -24206,7 +24092,7 @@ command = "my-agent-cli"
                 code,
                 "{out}"
             );
-            let persisted = crate::load_issue_monitor_prefs(&prefs_path).unwrap();
+            let persisted = crate::load_scheduler_prefs(&prefs_path).unwrap();
             assert_eq!(
                 persisted.provider_quota_holds.contains_key("codex"),
                 code != 0
@@ -24227,12 +24113,12 @@ command = "my-agent-cli"
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
         let reset_at = (gwt_core::timestamp::UtcTimestamp::now() + time::Duration::days(3))
             .to_rfc3339_seconds();
-        crate::save_issue_monitor_prefs(
+        crate::save_scheduler_prefs(
             &prefs_path,
-            &crate::IssueMonitorPrefs {
+            &crate::SchedulerPrefs {
                 enabled: true,
                 priority_order: vec![42],
                 provider_quota_holds: std::collections::BTreeMap::from([(
@@ -24241,7 +24127,7 @@ command = "my-agent-cli"
                 )]),
                 provider_quota_hold_evidence: std::collections::BTreeMap::from([(
                     "codex".to_string(),
-                    crate::IssueMonitorProviderQuotaHoldEvidence {
+                    crate::SchedulerProviderQuotaHoldEvidence {
                         recorded_at: "2026-09-02T09:01:00Z".to_string(),
                         source: "screen_notice".to_string(),
                         issue_number: Some(42),
@@ -24253,7 +24139,7 @@ command = "my-agent-cli"
                         poller_observed_at: None,
                         poller_state: Some("ok".to_string()),
                         poller_limit_reached: Some(false),
-                        poller_windows: vec![crate::IssueMonitorProviderQuotaPollerWindow {
+                        poller_windows: vec![crate::SchedulerProviderQuotaPollerWindow {
                             kind: "weekly".to_string(),
                             used_percent: 26,
                         }],
@@ -24268,7 +24154,7 @@ command = "my-agent-cli"
                     retry_hold_provider: Some("codex".to_string()),
                     ..crate::AutonomousIssueRecord::new(42)
                 }],
-                ..crate::IssueMonitorPrefs::default()
+                ..crate::SchedulerPrefs::default()
             },
         )
         .expect("seed prefs");
@@ -24296,7 +24182,7 @@ command = "my-agent-cli"
         let mut legacy = evidence.clone();
         legacy.as_object_mut().unwrap().remove("screen_region");
         legacy.as_object_mut().unwrap().remove("matched_pattern");
-        let legacy: crate::IssueMonitorProviderQuotaHoldEvidence =
+        let legacy: crate::SchedulerProviderQuotaHoldEvidence =
             serde_json::from_value(legacy).expect("legacy evidence remains readable");
         assert_eq!(legacy.screen_region, None);
         assert_eq!(legacy.matched_pattern, None);
@@ -24327,7 +24213,7 @@ command = "my-agent-cli"
         // are the authority and the response says which path was taken.
         assert_eq!(cleared["delivery"], "durable_prefs");
 
-        let persisted = crate::load_issue_monitor_prefs(&prefs_path).expect("persisted prefs");
+        let persisted = crate::load_scheduler_prefs(&prefs_path).expect("persisted prefs");
         assert!(persisted.provider_quota_holds.is_empty());
         assert!(persisted.provider_quota_hold_evidence.is_empty());
         let release = persisted
@@ -24393,18 +24279,18 @@ command = "my-agent-cli"
     /// Issue #3961: one prefs file holding a live `codex` quota hold, as the
     /// PM sees it before a release.
     #[cfg(unix)]
-    fn seed_codex_quota_hold(prefs_path: &Path) -> crate::IssueMonitorPrefs {
+    fn seed_codex_quota_hold(prefs_path: &Path) -> crate::SchedulerPrefs {
         let reset_at = (gwt_core::timestamp::UtcTimestamp::now() + time::Duration::days(3))
             .to_rfc3339_seconds();
-        let seed = crate::IssueMonitorPrefs {
+        let seed = crate::SchedulerPrefs {
             enabled: true,
             provider_quota_holds: std::collections::BTreeMap::from([(
                 "codex".to_string(),
                 reset_at,
             )]),
-            ..crate::IssueMonitorPrefs::default()
+            ..crate::SchedulerPrefs::default()
         };
-        crate::save_issue_monitor_prefs(prefs_path, &seed).expect("seed prefs");
+        crate::save_scheduler_prefs(prefs_path, &seed).expect("seed prefs");
         seed
     }
 
@@ -24492,7 +24378,7 @@ command = "my-agent-cli"
                 };
                 assert_eq!(
                     channel,
-                    crate::runtime_daemon_events::ISSUE_MONITOR_CONTROL_CHANNEL
+                    crate::runtime_daemon_events::SCHEDULER_CONTROL_CHANNEL
                 );
                 assert!(payload["payload"].get(expected_control).is_some());
                 if expected_control == "quota_hold_clear" {
@@ -24520,13 +24406,13 @@ command = "my-agent-cli"
         // SPEC #4740: the verdict is how the daemon's reply is classified, not
         // whether it arrives inside the production control deadline.
         let _control_budget = gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(
-            &crate::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET,
+            &crate::daemon_publisher::DURABLE_SCHEDULER_CONTROL_BUDGET,
         );
         let tmp = gwt_core::test_support::socket_tempdir().expect("tempdir");
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
         let seed = seed_codex_quota_hold(&prefs_path);
         let (stop, server) = spawn_quota_hold_clear_daemon(
             tmp.path(),
@@ -24562,7 +24448,7 @@ command = "my-agent-cli"
                 .contains("unknown Issues control"),
             "the daemon's reason reaches the caller: {refused}"
         );
-        let persisted = crate::load_issue_monitor_prefs(&prefs_path).expect("prefs");
+        let persisted = crate::load_scheduler_prefs(&prefs_path).expect("prefs");
         assert_eq!(
             persisted.provider_quota_holds, seed.provider_quota_holds,
             "a refused release must leave the durable hold untouched"
@@ -24579,13 +24465,13 @@ command = "my-agent-cli"
         // SPEC #4740: the verdict is how the daemon's reply is classified, not
         // whether it arrives inside the production control deadline.
         let _control_budget = gwt_core::deadline_budget::ScopedDeadlineBudget::hang_guard(
-            &crate::daemon_publisher::DURABLE_ISSUE_MONITOR_CONTROL_BUDGET,
+            &crate::daemon_publisher::DURABLE_SCHEDULER_CONTROL_BUDGET,
         );
         let tmp = gwt_core::test_support::socket_tempdir().expect("tempdir");
         let _home = ScopedGwtHome::set(tmp.path().join("home"));
         let repo = tmp.path().join("repo");
         std::fs::create_dir_all(&repo).expect("repo dir");
-        let prefs_path = crate::issue_monitor_prefs_path_for_repo_path(&repo);
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&repo);
         let seed = seed_codex_quota_hold(&prefs_path);
         let (stop, server) = spawn_quota_hold_clear_daemon(
             tmp.path(),
@@ -24612,7 +24498,7 @@ command = "my-agent-cli"
         let refused: serde_json::Value = serde_json::from_str(out.trim()).expect("refusal JSON");
         assert_eq!(refused["status"], "refused");
         assert_eq!(refused["refusal"], "not_adopted");
-        let persisted = crate::load_issue_monitor_prefs(&prefs_path).expect("prefs");
+        let persisted = crate::load_scheduler_prefs(&prefs_path).expect("prefs");
         assert_eq!(persisted.provider_quota_holds, seed.provider_quota_holds);
         assert!(persisted.provider_quota_hold_releases.is_empty());
     }
@@ -24629,10 +24515,10 @@ command = "my-agent-cli"
         let b_root = tmp.path().join("late-project-b");
         fs::create_dir_all(&a_root).unwrap();
         fs::create_dir_all(&b_root).unwrap();
-        let a_path = crate::issue_monitor_prefs_path_for_repo_path(&a_root);
-        let b_path = crate::issue_monitor_prefs_path_for_repo_path(&b_root);
+        let a_path = crate::scheduler_prefs_path_for_repo_path(&a_root);
+        let b_path = crate::scheduler_prefs_path_for_repo_path(&b_root);
         let old_id = "a4263a32-14e9-4bb0-ab78-ec3d4816e811";
-        let mut a = serde_json::to_value(crate::IssueMonitorPrefs::default()).unwrap();
+        let mut a = serde_json::to_value(crate::SchedulerPrefs::default()).unwrap();
         a["agent_roster"] = serde_json::json!({
             "schema_version":1, "revision":1, "members":[{
                 "agent_member_id":old_id, "agent_id":"codex", "name":"Cedar",
@@ -24646,7 +24532,7 @@ command = "my-agent-cli"
         fs::create_dir_all(a_path.parent().unwrap()).unwrap();
         fs::write(&a_path, serde_json::to_vec_pretty(&a).unwrap()).unwrap();
         crate::agent_registry::ensure_active_for_project(&a_root).unwrap();
-        let a_before = crate::load_issue_monitor_prefs(&a_path).unwrap();
+        let a_before = crate::load_scheduler_prefs(&a_path).unwrap();
         let a_id = a_before.launch_profile_pool()[0]
             .agent_member_id
             .clone()
@@ -24654,7 +24540,7 @@ command = "my-agent-cli"
 
         // This source did not exist during activation. Its manual pool still has
         // no member id, so the operation itself must migrate before its first load.
-        let mut b = serde_json::to_value(crate::IssueMonitorPrefs::default()).unwrap();
+        let mut b = serde_json::to_value(crate::SchedulerPrefs::default()).unwrap();
         b["agent_roster"] = serde_json::json!({
             "schema_version":1, "revision":1, "members":[{
                 "agent_member_id":old_id, "agent_id":"codex", "name":"Birch",
@@ -24678,7 +24564,7 @@ command = "my-agent-cli"
             set_monitor_profiles(&b_root, None, patches, None, &mut out, |_, _| {
                 published.set(true);
                 Err(
-                crate::runtime_daemon_events::IssueMonitorControlPublishError::TransportUnavailable(
+                crate::runtime_daemon_events::SchedulerControlPublishError::TransportUnavailable(
                     "offline fixture".into(),
                 ),
             )
@@ -24691,8 +24577,8 @@ command = "my-agent-cli"
             published.get(),
             "the request reached its normal publish/fallback boundary"
         );
-        let a_after = crate::load_issue_monitor_prefs(&a_path).unwrap();
-        let b_after = crate::load_issue_monitor_prefs(&b_path).unwrap();
+        let a_after = crate::load_scheduler_prefs(&a_path).unwrap();
+        let b_after = crate::load_scheduler_prefs(&b_path).unwrap();
         assert_eq!(a_after.agent_roster, b_after.agent_roster);
         assert_eq!(b_after.agent_roster.as_ref().unwrap().members.len(), 2);
         let b_profile = &b_after.launch_profile_pool()[0];

@@ -254,7 +254,7 @@ fn prepare_project_open(
         // Before anything is saved for it: only a project gwt has no record of
         // waits for its first order.
         let known = gwt::workspace_state_path(&target.project_root).exists()
-            || gwt::issue_monitor_prefs_path_for_repo_path(&target.project_root).exists();
+            || gwt::scheduler_prefs_path_for_repo_path(&target.project_root).exists();
         if let Err(error) = gwt::hold_until_first_order(&target.project_root, known) {
             tracing::warn!(%error, "the project's first order could not be recorded");
         }
@@ -1530,7 +1530,7 @@ mod first_order_tests {
             (root, target)
         };
         let waits = |target: &Path| {
-            gwt::load_issue_monitor_prefs(&gwt::issue_monitor_prefs_path_for_repo_path(target))
+            gwt::load_scheduler_prefs(&gwt::scheduler_prefs_path_for_repo_path(target))
                 .unwrap()
                 .start_gate
                 .waits_for_first_order()
@@ -1544,8 +1544,8 @@ mod first_order_tests {
         assert!(waits(&target));
 
         let (root, target) = open("known");
-        let path = gwt::issue_monitor_prefs_path_for_repo_path(&target);
-        gwt::save_issue_monitor_prefs(&path, &gwt::IssueMonitorPrefs::default()).unwrap();
+        let path = gwt::scheduler_prefs_path_for_repo_path(&target);
+        gwt::save_scheduler_prefs(&path, &gwt::SchedulerPrefs::default()).unwrap();
         prepare(&root);
         assert!(!waits(&target));
     }
