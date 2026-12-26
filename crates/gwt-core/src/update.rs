@@ -3347,20 +3347,27 @@ fn admin_applescript(shell_cmd: &str) -> String {
 /// (installer-and-update FR-078, FR-081). Call on the main thread.
 #[cfg(target_os = "macos")]
 fn run_shell_with_admin_privileges(shell_cmd: &str) -> Result<(), String> {
-    use objc2::AnyThread;
+    use objc2::{msg_send, rc::Retained, runtime::AnyObject, AnyThread};
     use objc2_foundation::{
-        NSAppleScript, NSAppleScriptErrorMessage, NSAppleScriptErrorNumber, NSNumber, NSString,
+        NSAppleEventDescriptor, NSAppleScript, NSAppleScriptErrorMessage, NSAppleScriptErrorNumber,
+        NSDictionary, NSNumber, NSString,
     };
 
     let source = NSString::from_str(&admin_applescript(shell_cmd));
     let script = NSAppleScript::initWithSource(NSAppleScript::alloc(), &source)
         .ok_or("macOS could not read the install command")?;
-    let mut error = None;
-    // SAFETY: `error` outlives the call, and the update helper has no other
-    // thread that uses AppleScript.
-    unsafe { script.executeAndReturnError(Some(&mut error)) };
-    let Some(error) = error else {
+    let mut error: Option<Retained<NSDictionary<NSString, AnyObject>>> = None;
+    // The crate's own method panics on the nil that a failed script returns.
+    // SAFETY: the types are those of `-[NSAppleScript executeAndReturnError:]`,
+    // `error` outlives the call, and the update helper has no other thread
+    // that uses AppleScript.
+    let result: Option<Retained<NSAppleEventDescriptor>> =
+        unsafe { msg_send![&script, executeAndReturnError: &mut error] };
+    if result.is_some() {
         return Ok(());
+    }
+    let Some(error) = error else {
+        return Err(admin_failure(None, None));
     };
     // SAFETY: both keys are constant strings of Foundation.
     let (number, message) = unsafe { (NSAppleScriptErrorNumber, NSAppleScriptErrorMessage) };
