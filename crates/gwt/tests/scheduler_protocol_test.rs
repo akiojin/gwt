@@ -191,16 +191,6 @@ fn frontend_scheduler_events_use_snake_case_wire_shape() {
             launch_now: None,
         } if expected_project_scope == "scope-123"
     ));
-
-    let event: FrontendEvent = serde_json::from_str(
-        r#"{"kind":"quick_register_issue","title":"Investigate Intake registration","launch":true}"#,
-    )
-    .expect("quick issue event");
-    assert!(matches!(
-        event,
-        FrontendEvent::QuickRegisterIssue { title, launch: true }
-            if title == "Investigate Intake registration"
-    ));
 }
 
 #[test]
@@ -241,6 +231,7 @@ fn backend_scheduler_status_serializes_for_monitor_card() {
     let event = BackendEvent::SchedulerStatus {
         status: Box::new(SchedulerStatusView {
             task_stops: Vec::new(),
+            person_stops: Default::default(),
             verification_capacity: None,
             event_history: Vec::new(),
             agent_roster_capacity: None,

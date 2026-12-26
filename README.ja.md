@@ -2354,8 +2354,9 @@ archive を上書きしません。
 `board.config.set` で共有を有効化するよう依頼します。`category:"General"` または
 別のカテゴリー名を指定でき、Discussion 番号や手動での Discussion 作成は不要です。
 現在の Board provider が Local 以外なら `provider:"local"` を明示して切り替えます。
-既存の scoped authority を必要とし、全体設定や他プロジェクトの設定は維持します。
-手動で opt-in する場合は `.gwt/work/board.toml` を設定します。
+全体設定や他プロジェクトの設定は維持します。gwt は先に、写す先のリポジトリを示した
+カードで尋ね、承認するまで何も写しません。承認は、このパソコンと、そのリポジトリだけに
+効きます。選んだ内容は `.gwt/work/board.toml` に保存しますが、このファイルだけでは写しません。
 
 ```toml
 provider = "local"

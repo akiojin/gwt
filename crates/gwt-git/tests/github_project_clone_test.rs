@@ -187,9 +187,10 @@ fn clone_project_as_nested_bare_cleans_up_when_default_branch_is_unknown() {
         error.to_string().contains("default branch"),
         "error should name what could not be found: {error}"
     );
-    assert!(
-        !parent.path().join("sample").exists(),
-        "failed Clone Project must clean up the partial Workspace Home"
+    assert_eq!(
+        names_in(parent.path()),
+        Vec::<String>::new(),
+        "a failed clone leaves nothing behind"
     );
 }
 
@@ -209,5 +210,49 @@ fn clone_project_as_nested_bare_refuses_existing_target_directory() {
     assert!(
         !parent.path().join("sample").join("sample.git").exists(),
         "clone must not write into an existing target"
+    );
+}
+
+fn names_in(dir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .expect("read folder")
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// workspace-initialization FR-066 (AC-051): gwt ended while it cloned. Only
+/// its own folder is left, and the next clone works and takes that away.
+#[test]
+fn a_clone_that_gwt_did_not_live_to_finish_is_not_in_the_way_of_the_next_one() {
+    let (_remote_temp, remote) = remote_repo("main", true);
+    let parent = tempfile::tempdir().expect("parent tempdir");
+    let staging = |name: &str, lock: bool| {
+        let dir = parent.path().join(name);
+        std::fs::create_dir_all(dir.join("sample/sample.git/objects")).unwrap();
+        std::fs::write(dir.join("sample/sample.git/objects/part"), "half").unwrap();
+        if lock {
+            std::fs::write(dir.join("gwt-clone.lock"), "").unwrap();
+        }
+        dir
+    };
+    staging(".gwt-clone-sample-1", true);
+    let running = staging(".gwt-clone-sample-2", true);
+    let held = std::fs::File::open(running.join("gwt-clone.lock")).unwrap();
+    held.try_lock().expect("another gwt is cloning");
+    // Without gwt's lock file, the folder is not known to be gwt's.
+    staging(".gwt-clone-notes", false);
+
+    let outcome = clone_project_as_nested_bare(remote.to_str().unwrap(), parent.path())
+        .expect("the next clone works");
+
+    assert_eq!(outcome.workspace_home, parent.path().join("sample"));
+    assert!(outcome.bare_repo_path.join("HEAD").is_file());
+    assert_eq!(names_in(&outcome.workspace_home), [".gwt", "sample.git"]);
+    assert_eq!(
+        names_in(parent.path()),
+        [".gwt-clone-notes", ".gwt-clone-sample-2", "sample"],
+        "only the stopped clone goes away"
     );
 }

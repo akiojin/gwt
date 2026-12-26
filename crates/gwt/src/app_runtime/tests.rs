@@ -43,8 +43,8 @@ use gwt_core::{
     test_support::{fixture_git_command, ScopedEnvOverride, ScopedGwtHome},
 };
 use gwt_github::{
-    ApiError, Cache, CommentId, CommentSnapshot, FakeIssueClient, FetchResult, IssueClient,
-    IssueNumber, IssueSnapshot, IssueState, SpecListFilter, SpecSummary, UpdatedAt,
+    ApiError, Cache, CommentId, CommentSnapshot, FakeIssueClient, IssueClient, IssueNumber,
+    IssueSnapshot, IssueState, UpdatedAt,
 };
 use gwt_terminal::{Pane, SNAPSHOT_SCROLLBACK_REPLAY_LIMIT};
 use tracing::{field::Visit, Event, Level, Subscriber};
@@ -2252,6 +2252,7 @@ fn sample_runtime_with_events(
         usage_refresh: None,
         image_paste_sequence: std::sync::atomic::AtomicU64::new(0),
         agent_backend_probe_generation: 0,
+        migrations_running: HashMap::new(),
         agent_backend_latest_probe_generations: HashMap::new(),
     };
     runtime.rebuild_window_lookup();
@@ -8785,82 +8786,6 @@ printf '%s\n' '{"ok":false,"error":"unexpected fake python invocation"}'
 exit 1
 "#;
     gwt_core::test_support::write_fake_project_index_python(script);
-}
-
-struct PermissionDeniedCreateIssueClient;
-
-impl IssueClient for PermissionDeniedCreateIssueClient {
-    fn fetch(
-        &self,
-        _number: IssueNumber,
-        _since: Option<&UpdatedAt>,
-    ) -> Result<FetchResult, ApiError> {
-        unreachable!("quick register only creates issues")
-    }
-
-    fn patch_body(&self, _number: IssueNumber, _new_body: &str) -> Result<IssueSnapshot, ApiError> {
-        unreachable!("quick register only creates issues")
-    }
-
-    fn patch_title(
-        &self,
-        _number: IssueNumber,
-        _new_title: &str,
-    ) -> Result<IssueSnapshot, ApiError> {
-        unreachable!("quick register only creates issues")
-    }
-
-    fn patch_comment(
-        &self,
-        _comment_id: CommentId,
-        _new_body: &str,
-    ) -> Result<CommentSnapshot, ApiError> {
-        unreachable!("quick register only creates issues")
-    }
-
-    fn create_comment(
-        &self,
-        _number: IssueNumber,
-        _body: &str,
-    ) -> Result<CommentSnapshot, ApiError> {
-        unreachable!("quick register only creates issues")
-    }
-
-    fn delete_comment(&self, _comment_id: CommentId) -> Result<(), ApiError> {
-        unreachable!("quick register only creates issues")
-    }
-
-    fn create_issue(
-        &self,
-        _title: &str,
-        _body: &str,
-        _labels: &[String],
-    ) -> Result<IssueSnapshot, ApiError> {
-        Err(ApiError::PermissionDenied {
-            message: "Issues are disabled for this repository".to_string(),
-        })
-    }
-
-    fn set_labels(
-        &self,
-        _number: IssueNumber,
-        _labels: &[String],
-    ) -> Result<IssueSnapshot, ApiError> {
-        unreachable!("quick register only creates issues")
-    }
-
-    fn set_state(
-        &self,
-        _number: IssueNumber,
-        _state: IssueState,
-        _reason: Option<gwt_github::client::IssueCloseReason>,
-    ) -> Result<IssueSnapshot, ApiError> {
-        unreachable!("quick register only creates issues")
-    }
-
-    fn list_spec_issues(&self, _filter: &SpecListFilter) -> Result<Vec<SpecSummary>, ApiError> {
-        unreachable!("quick register only creates issues")
-    }
 }
 
 fn assert_ack_preserves_failed_window_replacement(test_root: &Path, restart_existing_id: bool) {
