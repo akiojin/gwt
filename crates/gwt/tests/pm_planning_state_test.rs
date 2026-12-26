@@ -1174,4 +1174,18 @@ fn receipts_from_before_the_history_move_out_and_survive_a_crash_midway() {
     assert_eq!(fs::read_to_string(&history).unwrap().lines().count(), 4);
     let page = load_planning_receipts(&path, None, 50).unwrap();
     assert_eq!((page.total, page.unreadable_lines), (9, 0));
+
+    // The cut can go through a character.
+    let kept = fs::read(&history).unwrap();
+    let cut = [kept.clone(), "目".as_bytes()[..2].to_vec()].concat();
+    fs::write(&history, cut).unwrap();
+    assert_eq!(load_planning_receipts(&path, None, 50).unwrap().total, 9);
+    apply_planning_action(&path, "pm-a", &plan_request("later", 9, "then")).unwrap();
+    assert_eq!(
+        String::from_utf8(fs::read(&history).unwrap())
+            .unwrap()
+            .lines()
+            .count(),
+        5
+    );
 }
