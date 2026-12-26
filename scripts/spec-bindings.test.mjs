@@ -104,6 +104,16 @@ test("AC-008: an ID the spec does not define is named", () => {
   });
 });
 
+test("an ID that stands with a title is a definition too", () => {
+  const criteria = ["FR-001（a title）", "FR-002 (a title)", "FR-003:", "FR-004〜FR-006"];
+  const bind = "spec: alpha\ncriteria:\n" + ["FR-001", "FR-002", "FR-003", "FR-004"].map((id) => `  ${id}:\n    impl:\n      - src/a.js\n`).join("");
+  withRepo({ ...BASE, "specs/core/alpha.md": spec("alpha", { criteria }), "specs/core/alpha.bind.yaml": bind }, ({ root, sha }) => {
+    const { errors } = checkBindings(root, { rev: sha });
+    assert.equal(errors.length, 1, errors.join("\n"));
+    assert.ok(errors[0].includes("FR-004"), errors[0]);
+  });
+});
+
 test("AC-009: a glob matching no tracked file fails for a current spec only", () => {
   const bind = "spec: alpha\ncriteria:\n  AC-001:\n    impl:\n      - src/**/*.js\n    verify:\n      - tests/missing/*.js\n";
   withRepo({ ...BASE, "specs/core/alpha.bind.yaml": bind }, ({ root, sha }) => {
