@@ -5,6 +5,7 @@ import { focusElement } from "../hosts/focus.js";
 import { MountPoint } from "../hosts/MountPoint.jsx";
 import { useStoreSelector } from "../store/useStoreSelector.js";
 import { pythonText } from "../../../web/setup-python.js";
+import { formatClockTime } from "../../../web/time-format.js";
 import { lastUpdateText, setupCheckText, shellChoices, updateBlocker } from "./settings-texts.js";
 
 const selectState = state => state;
@@ -28,17 +29,16 @@ function ThemeChoice({ theme }) {
 function UpdateState({ store, projectRoot, onOpenLog }) {
   const state = useStoreSelector(store, selectState, FRAME);
   if (!state.loaded) return null;
-  const { auto_apply_updates: saved, last_apply_result: result, last_apply_error: error } = state;
+  const { last_apply_result: result, last_apply_error: error } = state;
   const drain = state.drains[projectRoot], blocking = drain?.blocking || [];
   return <>
-    <Help>{`Saved: ${saved == null ? "Default (Off)" : saved ? "On" : "Off"} · Effective: ${state.auto_apply_updates_effective ? "On" : "Off"}`}</Help>
-    <Help data-update-last-apply-result="true" role={result?.outcome === "failure" ? "alert" : undefined}>{lastUpdateText(result)}</Help>
+    {result ? <Help data-update-last-apply-result="true" role={result.outcome === "failure" ? "alert" : undefined}>{lastUpdateText(result)}</Help> : null}
     {state.awaiting_os_restart ? <Help data-update-os-restart="true" role="status">{`v${state.awaiting_os_restart} is installed. Restart Windows to start using it.`}</Help> : null}
     {error ? <Help data-update-last-apply-error="true" role="alert">
-      {`Last apply error: ${error.stage || "Update"} — ${error.reason || "Unknown reason"} · ${error.at}`}</Help> : null}
+      {`The update stopped: ${error.stage || "Update"} — ${error.reason || "Unknown reason"} · ${formatClockTime(error.at).text}`}</Help> : null}
     {onOpenLog && (error || result?.outcome === "failure") ? <button type="button" className="wizard-button is-compact" data-update-open-log="true"
       onClick={onOpenLog}>Open update log</button> : null}
-    <Help>{drain ? `Update ${drain.version} pending · ${drain.reason || "waiting"}${blocking.length ? "" : " · waiting for quiet observations"}` : "No update pending"}</Help>
+    {drain ? <Help>{blocking.length ? `Version ${drain.version} waits for these to finish:` : `Version ${drain.version} is ready. gwt updates shortly.`}</Help> : null}
     {drain ? <ul className="settings-help" aria-label="Update blockers">
       {blocking.map((blocker, index) => <li key={index}>{updateBlocker(blocker)}</li>)}
     </ul> : null}

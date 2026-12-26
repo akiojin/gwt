@@ -381,7 +381,7 @@ Issue の新しい作業は、権限の確認なしで動きます。確認を�
 プロジェクトのページの **Settings** は、そのプロジェクトだけに効きます。印、自動で動かすかと確認なしで
 働くか、アカウント、環境変数、**Team** です。
 
-Autostart は **gwt settings → Phone & system → Launch GWT at login** で切り替えます。
+Autostart は **gwt settings → Phone & system → Launch gwt at login** で切り替えます。
 有効にすると `auto-launch` crate 経由で macOS LaunchAgent / Windows HKCU
 Run registry / Linux XDG autostart を user scope に登録し、次回 OS ログイン時に
 `gwt` が tray-resident process として起動します。ブラウザは自動では開きません。

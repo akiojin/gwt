@@ -49,6 +49,17 @@ test("a project's conversation is read only while one of its two tabs is on the 
   assert.equal(reads(sent).length, before);
 });
 
+test("AC-041: the chat reads again when the PM starts or stops, and only while it shows", () => {
+  const { chat, sent, chatHost } = page();
+  chat.pmChanged();
+  assert.deepEqual(reads(sent), []);
+  chat.setHost("chat", chatHost);
+  answer({ chat, sent }, { pm_hold: { why: "stopped" } });
+  const before = reads(sent).length;
+  chat.pmChanged();
+  assert.equal(reads(sent).length, before + 1, "“The PM is not running” does not stay for a PM that runs");
+});
+
 test("the two tabs share one conversation, and leaving the other tab keeps it", () => {
   const { chat, chatHost, needsHost } = page();
   chat.setHost("chat", chatHost);

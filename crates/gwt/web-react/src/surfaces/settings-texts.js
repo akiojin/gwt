@@ -1,4 +1,5 @@
 // What the settings say about the state they show.
+import { formatClockTime } from "../../../web/time-format.js";
 
 // A project has no limit of its own (core/work-slots FR-008).
 export function projectCapacityNote(status) {
@@ -34,7 +35,8 @@ export function tasksAtOnceNote({ loaded, workerCount, lowerWhenBusy }, capacity
   return `Up to ${now} for now${short.length ? `, because this computer is short of ${short.join(" and ")}` : ""}.`;
 }
 
-const SETUP_TOOL_NAMES = { claude: "Claude Code", codex: "Codex" };
+const SETUP_TOOL_NAMES = { claude: "Claude Code", codex: "Codex", grok: "Grok Build", agy: "Antigravity CLI", opencode: "OpenCode", openclaw: "OpenClaw",
+  hermes: "Hermes Agent", gh: "GitHub Copilot", muse: "Muse Code", qwen: "Qwen Code", zcode: "ZCode" };
 
 // What one check of first-run-setup FR-015 found, and which GitHub sign-in puts
 // it right. A check that could not run never reads as something missing.
@@ -106,11 +108,9 @@ export function updateBlocker(blocker) {
 }
 
 export function lastUpdateText(result) {
-  if (!result) return "Last update: none recorded";
-  const versions = `v${result.from_version} → v${result.to_version}`;
-  if (result.outcome !== "failure") return `Last update: Succeeded · ${versions} · observed v${result.observed_version} · ${result.recorded_at}`;
-  return `Last update: Failed · ${versions} · expected v${result.to_version}, observed v${result.observed_version} · ${result.recorded_at}`
-    + (result.message ? ` · ${result.message}` : "");
+  const { text, title } = formatClockTime(result.recorded_at), at = title ? `, ${text}` : "";
+  if (result.outcome !== "failure") return `Updated from ${result.from_version} to ${result.to_version}${at}.`;
+  return `Could not update to ${result.to_version}${at}. gwt is still ${result.observed_version}.${result.message ? ` ${result.message}` : ""}`;
 }
 
 // How long gwt can wait for a merge. The value of this project is always one

@@ -1707,7 +1707,7 @@ button.need-head:hover { background: var(--color-surface-elevated); }
   .app-tabs :is(.app-head__count, .app-head__error) {
     position: absolute;
     top: var(--space-1);
-    left: calc(50% + 6px);
+    left: calc(50% + 8px);
   }
 
   /* The other corner: the two marks never lie on each other. */
@@ -2496,6 +2496,8 @@ button.op-status-strip__cell {
 .op-status-strip__cell--error .op-status-strip__value {
   color: var(--color-state-blocked);
 }
+
+.op-status-strip__cell--runtime-health { overflow: hidden; }
 
 .op-status-strip__cell--runtime-health .op-status-strip__value {
   min-width: 6ch;

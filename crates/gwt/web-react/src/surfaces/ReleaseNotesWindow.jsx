@@ -320,9 +320,11 @@ function Section({ section }) {
 }
 
 // What a closed row can say truthfully: how many changes of each kind it has.
+// The work on gwt itself counts only where a version has nothing else.
 function countsOf(entry) {
   const { users, builders } = byReader(entry);
-  return [...users, ...builders].filter(section => section.items?.length)
+  const told = users.some(section => section.items?.length) ? users : builders;
+  return told.filter(section => section.items?.length)
     .map(section => `${section.heading || "Changes"} ${section.items.length}`).join(" · ");
 }
 

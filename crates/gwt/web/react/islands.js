@@ -10713,7 +10713,7 @@ function ManualUpdateCheck({
         "aria-live": "polite",
         title: label,
         "data-state": state,
-        children: label
+        children: state === "failed" ? "Check failed" : label
       }
     ),
     detail && (0, import_react_dom.createPortal)(
@@ -15286,7 +15286,8 @@ function Section({ section }) {
 }
 function countsOf(entry) {
   const { users, builders } = byReader(entry);
-  return [...users, ...builders].filter((section) => section.items?.length).map((section) => `${section.heading || "Changes"} ${section.items.length}`).join(" · ");
+  const told = users.some((section) => section.items?.length) ? users : builders;
+  return told.filter((section) => section.items?.length).map((section) => `${section.heading || "Changes"} ${section.items.length}`).join(" · ");
 }
 const Release = (0, import_react.memo)(function Release2({ entry, open, focus, currentVersion, blocked, toggle, apply, confirm }) {
   const row = (0, import_react.useRef)(null);
@@ -16433,6 +16434,7 @@ var import_focus = require("src/hosts/focus.js");
 var import_MountPoint = require("src/hosts/MountPoint.jsx");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
 var import_setup_python = require("../web/setup-python.js");
+var import_time_format = require("../web/time-format.js");
 var import_settings_texts = require("src/surfaces/settings-texts.js");
 const selectState = (state) => state;
 const FRAME = { frame: true };
@@ -16448,13 +16450,12 @@ function ThemeChoice({ theme }) {
 function UpdateState({ store, projectRoot, onOpenLog }) {
   const state = (0, import_useStoreSelector.useStoreSelector)(store, selectState, FRAME);
   if (!state.loaded) return null;
-  const { auto_apply_updates: saved, last_apply_result: result, last_apply_error: error } = state;
+  const { last_apply_result: result, last_apply_error: error } = state;
   const drain = state.drains[projectRoot], blocking = drain?.blocking || [];
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: `Saved: ${saved == null ? "Default (Off)" : saved ? "On" : "Off"} · Effective: ${state.auto_apply_updates_effective ? "On" : "Off"}` }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { "data-update-last-apply-result": "true", role: result?.outcome === "failure" ? "alert" : void 0, children: (0, import_settings_texts.lastUpdateText)(result) }),
+    result ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { "data-update-last-apply-result": "true", role: result.outcome === "failure" ? "alert" : void 0, children: (0, import_settings_texts.lastUpdateText)(result) }) : null,
     state.awaiting_os_restart ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { "data-update-os-restart": "true", role: "status", children: `v${state.awaiting_os_restart} is installed. Restart Windows to start using it.` }) : null,
-    error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { "data-update-last-apply-error": "true", role: "alert", children: `Last apply error: ${error.stage || "Update"} — ${error.reason || "Unknown reason"} · ${error.at}` }) : null,
+    error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { "data-update-last-apply-error": "true", role: "alert", children: `The update stopped: ${error.stage || "Update"} — ${error.reason || "Unknown reason"} · ${(0, import_time_format.formatClockTime)(error.at).text}` }) : null,
     onOpenLog && (error || result?.outcome === "failure") ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
       "button",
       {
@@ -16465,7 +16466,7 @@ function UpdateState({ store, projectRoot, onOpenLog }) {
         children: "Open update log"
       }
     ) : null,
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: drain ? `Update ${drain.version} pending · ${drain.reason || "waiting"}${blocking.length ? "" : " · waiting for quiet observations"}` : "No update pending" }),
+    drain ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: blocking.length ? `Version ${drain.version} waits for these to finish:` : `Version ${drain.version} is ready. gwt updates shortly.` }) : null,
     drain ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "settings-help", "aria-label": "Update blockers", children: blocking.map((blocker, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: (0, import_settings_texts.updateBlocker)(blocker) }, index)) }) : null
   ] });
 }
@@ -16948,9 +16949,9 @@ function Autostart({ id, store, onSwitch, onRetry }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
     import_SettingsRow.SettingsRow,
     {
-      title: "Launch GWT at login",
+      title: "Launch gwt at login",
       labelFor: id,
-      help: "Starts GWT in the menu bar when you log in. The browser does not open automatically.",
+      help: "Starts gwt in the menu bar when you log in. The browser does not open automatically.",
       details: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_jsx_runtime.Fragment, { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "settings-status", "data-role": "autostart-settings-status", role: "status", "aria-live": "polite", "data-kind": kind, children: text }) }),
       children: [
         !state.autostartLoaded && !busy && text ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsControls.SettingsButton, { "data-action": "retry-autostart", onClick: onRetry, children: "Try again" }) : null,
@@ -19474,7 +19475,7 @@ function View({ view, pending, error, actions, openSharing }) {
           title: "Stop the questions",
           help: questionsHelp(view),
           details: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
-            !view.board_shared && openSharing ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", onClick: openSharing, children: "Choose whether to share them" }) : null,
+            !view.board_shared && openSharing ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", onClick: openSharing, children: "Choose whether to share them" }) }) : null,
             view.all_questions_stopped ? null : view.questions_stopped ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SettingsRow.Help, { role: "status", children: "Stopped. Nothing is asked or answered in this project until you turn this off, also after a restart." }) : null
           ] }),
           children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Switch, { label: "Stop the questions", checked: view.questions_stopped, disabled: !!pending, onChange: actions.stopQuestions })
@@ -20136,6 +20137,7 @@ __export(settings_texts_exports, {
   updateBlocker: () => updateBlocker
 });
 module.exports = __toCommonJS(settings_texts_exports);
+var import_time_format = require("../web/time-format.js");
 function projectCapacityNote(status) {
   const limit = status?.max_active_agents;
   if (!Number.isInteger(limit)) return "Not known yet.";
@@ -20160,7 +20162,19 @@ function tasksAtOnceNote({ loaded, workerCount, lowerWhenBusy }, capacity) {
   const short = String(capacity.limiting_constraint || "").split(",").filter(Boolean).map((name) => ({ cpu: "CPU", ram: "memory", disk: "disk space" })[name] || name);
   return `Up to ${now} for now${short.length ? `, because this computer is short of ${short.join(" and ")}` : ""}.`;
 }
-const SETUP_TOOL_NAMES = { claude: "Claude Code", codex: "Codex" };
+const SETUP_TOOL_NAMES = {
+  claude: "Claude Code",
+  codex: "Codex",
+  grok: "Grok Build",
+  agy: "Antigravity CLI",
+  opencode: "OpenCode",
+  openclaw: "OpenClaw",
+  hermes: "Hermes Agent",
+  gh: "GitHub Copilot",
+  muse: "Muse Code",
+  qwen: "Qwen Code",
+  zcode: "ZCode"
+};
 function setupCheckText(check) {
   if (!check) return { text: "Not checked yet." };
   const unknown = {
@@ -20228,10 +20242,9 @@ function updateBlocker(blocker) {
   }
 }
 function lastUpdateText(result) {
-  if (!result) return "Last update: none recorded";
-  const versions = `v${result.from_version} → v${result.to_version}`;
-  if (result.outcome !== "failure") return `Last update: Succeeded · ${versions} · observed v${result.observed_version} · ${result.recorded_at}`;
-  return `Last update: Failed · ${versions} · expected v${result.to_version}, observed v${result.observed_version} · ${result.recorded_at}` + (result.message ? ` · ${result.message}` : "");
+  const { text, title } = (0, import_time_format.formatClockTime)(result.recorded_at), at = title ? `, ${text}` : "";
+  if (result.outcome !== "failure") return `Updated from ${result.from_version} to ${result.to_version}${at}.`;
+  return `Could not update to ${result.to_version}${at}. gwt is still ${result.observed_version}.${result.message ? ` ${result.message}` : ""}`;
 }
 const MERGE_WAITS = [30, 60, 180, 360, 720, 1440, 4320, 10080];
 function mergeWaitText(minutes) {

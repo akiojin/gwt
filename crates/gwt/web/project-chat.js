@@ -26,6 +26,8 @@ export function createProjectChat({ document, window, projectKey, send, sendToPr
     },
     connectionLost: home.connectionLost,
     pmStartRefused: home.pmStartRefused,
+    // The PM started or stopped: say so now, not at the next read.
+    pmChanged: read,
     // Called for each of the two tabs: `host` is where it shows, or null.
     setHost(tab, host) {
       if (!host) {

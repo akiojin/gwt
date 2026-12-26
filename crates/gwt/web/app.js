@@ -5536,6 +5536,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       };
       projectAutonomyPmModel.subscribeFrame(state => state.paused, renderAllKnowledgeBridgeWindows);
       pmLauncherModel.subscribeFrame(state => state.projectStatus?.kind, renderAllKnowledgeBridgeWindows);
+      // A PM that starts or stops says so in its chat at once, not at the next read.
+      pmLauncherModel.subscribeFrame(state => state.projectStatus?.kind, () => projectChat?.pmChanged());
       function stopAgentWindow(id, { holdIssue = null } = {}) {
         // Out of the queue first, so the stop cannot bring the issue back.
         if (holdIssue) send({ kind: "issue_monitor_queue_remove", issue_numbers: [holdIssue] });

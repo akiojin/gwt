@@ -22,7 +22,7 @@ const AVATAR_IMAGE_PREFIX = "data:image/png;base64,";
 
 export function agentAvatar(member) {
   const avatar = member?.avatar;
-  const initial = Array.from(String(member?.name || "").trim() || "?")[0];
+  const initial = Array.from(String(member?.name || "").trim() || "?")[0].toUpperCase();
   if (avatar?.kind === "upload" && typeof avatar.image === "string" && avatar.image.startsWith(AVATAR_IMAGE_PREFIX)) {
     return { kind: "upload", presetId: null, glyph: initial, imageUrl: avatar.image, label: "Uploaded image" };
   }

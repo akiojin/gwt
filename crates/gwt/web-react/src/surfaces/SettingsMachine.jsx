@@ -197,8 +197,8 @@ function autostartStatus(state) {
 function Autostart({ id, store, onSwitch, onRetry }) {
   const state = useStoreSelector(store, selectState);
   const { text, kind } = autostartStatus(state), busy = state.autostartChecking || state.autostartPending;
-  return <SettingsRow title="Launch GWT at login" labelFor={id}
-    help="Starts GWT in the menu bar when you log in. The browser does not open automatically."
+  return <SettingsRow title="Launch gwt at login" labelFor={id}
+    help="Starts gwt in the menu bar when you log in. The browser does not open automatically."
     details={<>
       <p className="settings-status" data-role="autostart-settings-status" role="status" aria-live="polite" data-kind={kind}>{text}</p>
     </>}>

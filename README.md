@@ -406,7 +406,7 @@ bar icon, logs, my computers, phone connection). **Settings** on a project's pag
 apply only to that project: its mark, whether it runs automatically and works
 without asking, its accounts, its variables, and **Team**.
 
-Autostart is **gwt settings → Phone & system → Launch GWT at login**. Enabling it
+Autostart is **gwt settings → Phone & system → Launch gwt at login**. Enabling it
 installs an OS-native per-user entry (macOS LaunchAgent / Windows HKCU Run /
 Linux XDG autostart) via the `auto-launch` crate, so `gwt` resumes at the next
 OS login as a tray-resident process. The browser is not opened automatically.

@@ -244,9 +244,10 @@ impl AppRuntime {
     ) -> Option<gwt::pm_hold::PmHold> {
         use gwt::pm_hold::{self, PmHold};
         let Some(window) = window else {
-            let starting = self
-                .project_state_for_root(root)
-                .is_some_and(|state| self.starts_a_pm(state));
+            let starting = self.project_state_for_root(root).is_some_and(|state| {
+                self.starts_a_pm(state)
+                    || self.pending_startup_pm_tabs.contains(&state.context.tab_id)
+            });
             return Some(if starting {
                 PmHold::Starting
             } else {

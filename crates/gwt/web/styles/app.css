@@ -1903,11 +1903,12 @@ body {
   grid-template-rows: auto;
 }
 
-.issue-bridge-root[data-view-mode="split"] .knowledge-list > :is(.issue-split-choices, .react-island, .knowledge-empty, .issue-split-pair[data-size="expanded"]) {
+.issue-bridge-root[data-view-mode="split"] .knowledge-list > :is(.issue-split-choices, .knowledge-empty, .issue-split-pair[data-size="expanded"]) {
   grid-column: 1 / -1;
 }
 
-.issue-bridge-root[data-view-mode="split"] .knowledge-list > .react-island:empty {
+/* Work without a task is no terminal; it stands under the list of tasks. */
+.issue-bridge-root[data-view-mode="split"] .knowledge-list > .react-island {
   display: none;
 }
 
@@ -6713,7 +6714,7 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
 .gwt-folder__field { display: flex; flex-wrap: wrap; align-items: end; gap: var(--space-2); }
 .gwt-folder__field label { display: flex; flex: 1 1 240px; flex-direction: column; gap: var(--space-1); min-width: 0; color: var(--color-text-muted); font-size: var(--type-xs); font-weight: 600; }
 .gwt-folder__field input { width: 100%; box-sizing: border-box; min-height: 36px; padding: var(--space-2) var(--space-3); border: 1px solid var(--color-border-strong); border-radius: var(--radius-md); background: var(--color-canvas); color: var(--color-text); font: 400 var(--type-xs) var(--font-mono); }
-.gwt-folder__inside { margin: 0; padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-canvas); font-size: var(--type-xs); }
+.gwt-folder__inside { margin: 0 var(--space-4) var(--space-4); padding: var(--space-3); border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-canvas); font-size: var(--type-xs); }
 .gwt-folder__inside figcaption { margin-bottom: var(--space-1); color: var(--color-text-muted); }
 .gwt-folder__inside ul { margin: 0; padding: 0; list-style: none; }
 .gwt-folder__inside li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 var(--space-3); line-height: 1.7; }
@@ -7286,7 +7287,8 @@ body.route-body--setup { grid-template: "page" minmax(0, 1fr) / minmax(0, 1fr); 
   flex-direction: column;
   gap: var(--space-3);
   min-height: 0;
-  padding: var(--space-4) var(--space-1);
+  /* Room for a scroll bar that lies on top, so it covers no words. */
+  padding: var(--space-4) var(--space-3) var(--space-4) var(--space-1);
   overflow-y: auto;
   overflow-wrap: anywhere;
 }

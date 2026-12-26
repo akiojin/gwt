@@ -1078,6 +1078,10 @@ fn active_work_projection_from_live_sessions(
 ) -> Option<gwt::ActiveWorkProjectionView> {
     let first = sessions.first()?;
     let active_agents = sessions.len();
+    let working = sessions
+        .iter()
+        .filter(|session| !gwt::pm_registry::is_canonical_pm_worktree(&session.worktree_path))
+        .collect::<Vec<_>>();
     let now = gwt_core::timestamp::UtcTimestamp::now();
     let mut agents = sessions
         .iter()
@@ -1091,22 +1095,22 @@ fn active_work_projection_from_live_sessions(
             .cmp(&right.display_name)
             .then_with(|| left.session_id.cmp(&right.session_id))
     });
-    let active_works = vec![gwt::ActiveWorkItemView {
+    let active_works = working.first().map(|first| gwt::ActiveWorkItemView {
         linked_issue_numbers: Vec::new(),
         id: tab_id.to_string(),
         title: format!("{tab_title} Work"),
         status_category: "active".to_string(),
-        status_text: if active_agents == 1 {
+        status_text: if working.len() == 1 {
             "1 active agent".to_string()
         } else {
-            format!("{active_agents} active agents")
+            format!("{} active agents", working.len())
         },
         summary: None,
         progress_summary: None,
         work_summary: None,
         owner: None,
         next_action: Some("Check Board for latest updates".to_string()),
-        active_agents,
+        active_agents: working.len(),
         blocked_agents: 0,
         branch: Some(first.branch_name.clone()),
         worktree_path: Some(first.worktree_path.display().to_string()),
@@ -1133,7 +1137,8 @@ fn active_work_projection_from_live_sessions(
         cleanup_candidate: None,
         cleanup_blocked_reason: None,
         updated_at: now.to_rfc3339_seconds(),
-    }];
+    });
+    let active_works = active_works.into_iter().collect::<Vec<_>>();
     Some(gwt::ActiveWorkProjectionView {
         board_predecessors: Default::default(),
         id: tab_id.to_string(),
@@ -3751,6 +3756,19 @@ pub(super) fn active_agent_session_matches_work(
 #[cfg(test)]
 pub(super) use gwt::project_runtime::installation::agent_launch_purpose_title;
 
+/// The Project Manager talks and decides; what it does is no work of its own
+/// (issue-window-sole-work-surface FR-082). Listed as "Work without a task" it
+/// could be continued, finished or discarded like one.
+fn drop_pm_works(view: &mut gwt::ActiveWorkProjectionView) {
+    view.active_works.retain(|work| {
+        !work
+            .worktree_path
+            .as_deref()
+            .is_some_and(|path| gwt::pm_registry::is_canonical_pm_worktree(Path::new(path)))
+    });
+    view.active_work_count = view.active_works.len();
+}
+
 fn prepare_active_work_projection(
     input: ActiveWorkProjectionPrepareInput,
     local_activity: Option<gwt::LocalAgentActivityView>,
@@ -4001,6 +4019,7 @@ fn prepare_active_work_projection_with_identities(
         }
         view.unwrap_or_else(|| empty_active_work_projection_view(&input.tab_id, &input.tab.title))
     };
+    drop_pm_works(&mut view);
     view.board_predecessors = board_predecessors(&work_items.work_items);
     attach_active_work_issue_numbers(
         &mut view.active_works,
@@ -7706,6 +7725,7 @@ fn build_active_work_projection(
             &sessions,
             live_process_branches,
         );
+        drop_pm_works(&mut view);
         view.board_predecessors = board_predecessors(&work_items.0.work_items);
         attach_active_work_issue_numbers(
             &mut view.active_works,

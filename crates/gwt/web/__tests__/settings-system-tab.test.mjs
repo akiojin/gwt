@@ -55,7 +55,7 @@ test("every machine setting has one place", () => {
     "CPU limit of a task (%, Windows)", "Build steps of a task at once", "Let Codex run gwt's checks"]);
   assert.deepEqual(titles("board"), ["Stored in"]);
   assert.deepEqual(titles("metrics"), ["Always-on measurement", "Keep measurements for", "Tell me when a day's tokens pass"]);
-  assert.deepEqual(titles("system"), ["Menu bar icon", "Launch GWT at login", "Logs"]);
+  assert.deepEqual(titles("system"), ["Menu bar icon", "Launch gwt at login", "Logs"]);
   // The number of Monitor output lines is not a setting (FR-031).
   assert.doesNotMatch(body.textContent, /output lines|Cargo build jobs/i);
 });
