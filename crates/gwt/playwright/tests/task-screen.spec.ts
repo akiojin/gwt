@@ -35,9 +35,10 @@ async function openProject(page: Page, path = "") {
       readyState = 0;
       constructor(readonly url: string) {
         super();
+        let notResumed: object[] = [], launches: object[] = [];
         const workspace = () => this.emit({ kind: "workspace_state", workspace: { app_version: "playwright", active_tab_id: "tab-1", recent_projects: [], tabs: [{
           id: "tab-1", title: "Output tabs", project_key: key, project_root: "/fixture", kind: "git",
-          workspace: { viewport: { x: 0, y: 0, zoom: 1 }, windows: [{ ...agent }] } }] } });
+          workspace: { viewport: { x: 0, y: 0, zoom: 1 }, windows: [{ ...agent }], not_resumed: notResumed, launches } }] } });
         (window as any).__taskScreenStop = (stop: object) => this.emit({ kind: "issue_monitor_status", status: { enabled: true, state: "active", queue_len: 0, active_count: 1, max_active_agents: 2,
           task_stops: [{ issue_number: 8231, ...stop }] } });
         // The change of the task is in, and its agent has ended.
@@ -50,7 +51,7 @@ async function openProject(page: Page, path = "") {
           progress_summary: "Tabs open and close, and each keeps its scroll position.", next_action: "Add the keyboard, then run the whole browser test of the output panel on a phone and on a desktop.",
           agents: [{ session_id: "session-mika" }], works: [{ id: "c1", agents: [{ session_id: "session-mika" }] }] }] } });
         (window as any).__taskScreenEmit = (event: object) => this.emit(event);
-        (window as any).__taskScreenAgent = (change: object) => { Object.assign(agent, change); workspace(); };
+        (window as any).__taskScreenAgent = (change: object, left: object[] = [], starting: object[] = []) => { Object.assign(agent, change); notResumed = left; launches = starting; workspace(); };
         setTimeout(() => {
           this.readyState = 1;
           this.dispatchEvent(new Event("open"));
@@ -204,6 +205,30 @@ for (const [name, viewport] of Object.entries({ desktop: { width: 1280, height: 
       await held.getByRole("button", { name: "Put it back in the queue" }).click();
       await expect(held.getByRole("button", { name: "Putting it back…" })).toBeDisabled();
       expect((await sent(page)).filter(message => message.kind === "issue_monitor_requeue")).toEqual([{ kind: "issue_monitor_requeue", issue_number: 8231 }]);
+    });
+
+    test("says why its check waits, and why it did not go on after gwt was opened again", async ({ page }, info) => {
+      const screen = await openProject(page);
+      await chooseInNavigation(page, '[data-side-task="t1"]');
+      await expect(screen.getByRole("textbox", { name: "Message to Claude Code" })).toBeVisible();
+      await page.evaluate(key => (window as any).__taskScreenEmit({ kind: "local_agent_activity", activity: { project_key: key, host_id: "host", observed_at: "2026-12-25T01:10:00Z",
+        agents: [{ window_id: "mika-window", session_id: "session-mika", runtime_incarnation: 1, issue_number: 8231, is_pm: false,
+          verification: { state: "waiting", waiting_since: "2026-12-25T01:10:00Z", wait_reason: "host_admission", limit_seconds: 300 } }] } }), APP_PROJECT_KEY);
+      await screen.locator('[data-action="facts"]').click();
+      const facts = screen.locator(".task-talk__facts");
+      await expect(facts).toContainText("Waiting for its turn since");
+      await expect(facts).toContainText("every check slot of this computer is taken. It waits up to 5 minutes.");
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+      await photo(page, info, "task-check-waits");
+      await page.evaluate(() => (window as any).__taskScreenAgent({ status: "stopped" }, [{ session_id: "session-mika", reason: "place_missing",
+        message: "The folder this agent worked in no longer exists.", at: "2026-12-26T00:00:00Z" }]));
+      await expect(screen.locator("[data-reason]")).toHaveText("It did not go on when gwt was opened again. The folder this agent worked in no longer exists.");
+      await photo(page, info, "task-not-resumed");
+      // Once it is started again, the screen follows the start instead.
+      await page.evaluate(() => (window as any).__taskScreenAgent({ status: "running" }, [], [{ window_id: "mika-window", stage: "agent_start", started_at_ms: 1, stage_started_at_ms: 1 }]));
+      await expect(screen.locator("[data-launch-stage]")).toContainText("Starting the agent");
+      await expect(screen.locator("[data-reason]")).toHaveCount(0);
+      await photo(page, info, "task-starting");
     });
 
     test("starts the next task from what is written once it is finished", async ({ page }, info) => {
