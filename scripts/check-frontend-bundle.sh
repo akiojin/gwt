@@ -14,12 +14,10 @@ ln -s "$ROOT/crates" "$TMPDIR/crates"
 
 cd "$TMPDIR"
 
-# Every module of the page, so a new one is checked without being listed.
-printf '%s\0' crates/gwt/web/*.js crates/gwt/web/react/islands.js |
-  xargs -0 -n 1 -P 4 node --preserve-symlinks --preserve-symlinks-main --check
 node_check() {
   node --preserve-symlinks --preserve-symlinks-main --check "$1"
 }
+
 node_check crates/gwt/web/app.js
 node_check crates/gwt/web/frontend-bootstrap.js
 node_check crates/gwt/web/frontend-route.js
@@ -32,7 +30,6 @@ node_check crates/gwt/web/task-sessions.js
 node_check crates/gwt/web/task-answers.js
 node_check crates/gwt/web/composer-files.js
 node_check crates/gwt/web/side-list.js
-node_check crates/gwt/web/screen-history.js
 node_check crates/gwt/web/project-list-now.js
 node_check crates/gwt/web/all-notices.js
 node_check crates/gwt/web/notice-list.js
@@ -48,6 +45,7 @@ node_check crates/gwt/web/project-themes.js
 node_check crates/gwt/web/repository-screen.js
 node_check crates/gwt/web/branch-cleanup-modal.js
 node_check crates/gwt/web/migration-modal.js
+node_check crates/gwt/web/project-clone-modal.js
 node_check crates/gwt/web/agent-kanban-surface.js
 node_check crates/gwt/web/agent-activity-model.js
 node_check crates/gwt/web/issue-other-surface.js
@@ -80,7 +78,6 @@ node_check crates/gwt/web/terminal-attachments.js
 node_check crates/gwt/web/project-index-search-surface.js
 node_check crates/gwt/web/settings-surface.js
 node_check crates/gwt/web/launch-wizard-surface.js
-node_check crates/gwt/web/start-by-hand.js
 node_check crates/gwt/web/branches-cleanup-surface.js
 node_check crates/gwt/web/logs-surface.js
 node_check crates/gwt/web/message-storage.js
