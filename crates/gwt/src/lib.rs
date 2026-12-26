@@ -56,6 +56,7 @@ pub mod github_apps;
 pub mod gui_single_instance;
 mod gwtctl;
 pub mod handlers;
+pub mod hook_ledger;
 pub mod host_operations;
 pub mod index_resources;
 pub mod index_search;
