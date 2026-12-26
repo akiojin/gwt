@@ -1040,10 +1040,21 @@ impl Store {
         if !saved.is_empty() {
             return (true, saved);
         }
+        // The account a tool was set up with can be left out here (turned off,
+        // not used by this project) while the tool's others are not.
+        let another = |environment: &ExecutionEnvironment| {
+            self.account(&environment.account_id).is_none()
+                && self
+                    .accounts
+                    .iter()
+                    .any(|account| account.tool == environment.via_tool)
+        };
         let own = self
             .environments
             .iter()
-            .filter(|environment| self.kind(environment) == EnvironmentKind::Set)
+            .filter(|environment| {
+                self.kind(environment) == EnvironmentKind::Set || another(environment)
+            })
             .collect();
         (false, own)
     }
@@ -1902,7 +1913,7 @@ mod tests {
         assert_eq!(store, before);
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     #[test]
     fn copilot_enrollment_stores_only_the_verified_identity_in_definitions() {
         const TOKEN: &str = "github_pat_FIXTURE_ONLY";
@@ -2108,6 +2119,63 @@ mod tests {
         store.set_account_used("claude", true, &servers).unwrap();
         assert_eq!(places(&store), ["codex", "claude"]);
         assert_eq!(store.account_order(&servers), order);
+    }
+
+    /// The same before the person ever moved a row, which is when the Project
+    /// Manager's list is made from the tools.
+    #[test]
+    fn turning_off_the_first_account_of_a_tool_leaves_its_others_to_the_project_manager() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let mut store = store_with(&["claude", "codex"]);
+        with_accounts(&mut store, &[("claude-2", "claude"), ("codex-2", "codex")]);
+        let places = |used: &Store| -> Vec<String> {
+            crate::pm_registry::project_manager_places(used, "claude", &BTreeMap::new())
+                .into_iter()
+                .filter_map(|place| place.account)
+                .collect()
+        };
+        store.set_account_used("claude", false, &[]).unwrap();
+        assert_eq!(
+            places(&store.used_by(&Default::default())),
+            ["claude-2", "codex", "codex-2"]
+        );
+
+        // A project that uses only the second one of each.
+        store.set_account_used("claude", true, &[]).unwrap();
+        let prefs = crate::SchedulerPrefs {
+            environments_off: Some(Default::default()),
+            environments_known: Some(ids(&["claude-2", "codex-2"]).into_iter().collect()),
+            ..Default::default()
+        };
+        assert_eq!(places(&store.used_by(&prefs)), ["claude-2", "codex-2"]);
+    }
+
+    /// tools-and-accounts FR-020 and FR-023: what is billed comes last, also
+    /// for the Project Manager and before the accounts were ordered.
+    #[test]
+    fn an_api_key_comes_after_every_plan_until_the_person_moves_it() {
+        let home = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(home.path());
+        let mut store = store_with(&["claude", "codex"]);
+        with_accounts(&mut store, &[("claude-2", "claude")]);
+        let key = store
+            .accounts
+            .iter_mut()
+            .find(|account| account.id == "claude-2")
+            .unwrap();
+        key.api_key_end = Some("1234".into());
+        let places = |store: &Store| -> Vec<String> {
+            crate::pm_registry::project_manager_places(store, "claude", &BTreeMap::new())
+                .into_iter()
+                .filter_map(|place| place.account)
+                .collect()
+        };
+        assert_eq!(places(&store), ["claude", "codex", "claude-2"]);
+        assert_eq!(places(&store), store.account_order(&[]));
+        let moved = ids(&["claude", "claude-2", "codex"]);
+        store.set_account_order(&moved, &[]).unwrap();
+        assert_eq!(places(&store), moved);
     }
 
     #[test]

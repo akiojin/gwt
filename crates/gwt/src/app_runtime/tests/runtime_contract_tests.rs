@@ -1650,6 +1650,31 @@ fn decision_registration(session_id: &str, target: &str) -> gwt_core::decision_q
     }
 }
 
+/// The session that waits was restarted since: its conversation runs in another
+/// session, and the answer goes there.
+#[test]
+fn a_decision_answer_follows_the_conversation_that_waits() {
+    use gwt_core::decision_queue as queue;
+    let temp = tempdir().expect("tempdir");
+    let _gwt_home = ScopedGwtHome::set(temp.path());
+    let (mut runtime, probe, _) = owner_browser_input_fixture(temp.path());
+    let repo = temp.path().join("browser-input-project");
+    let mut session = probe.session.as_ref().unwrap().clone();
+    let item = queue::register(&repo, &decision_registration("session-before", "storage"))
+        .unwrap()
+        .item;
+    queue::answer(&repo, &item.id, "1. Keep JSON", queue::AnsweredBy::User).unwrap();
+    runtime.scan_decision_answers();
+    drain_decision_queue(&mut runtime);
+    assert_eq!(queue::pending_deliveries(&repo).unwrap().len(), 1);
+
+    session.restore_source_session_id = Some("session-before".into());
+    session.save(&runtime.sessions_dir).unwrap();
+    runtime.scan_decision_answers();
+    drain_decision_queue(&mut runtime);
+    assert!(queue::pending_deliveries(&repo).unwrap().is_empty());
+}
+
 /// Issue #7742 AC-2: the answer goes from gwtd straight into the pane of the
 /// session that waits for it. No PM session takes part in the delivery.
 #[test]
@@ -1796,6 +1821,25 @@ fn decision_answer_is_delivered_to_the_waiting_session_without_a_pm() {
         .item;
     queue::answer(&repo, &second.id, "Newest first", queue::AnsweredBy::Pm).unwrap();
     assert_eq!(queue::pending_deliveries(&repo).unwrap().len(), 1);
+    // Not while the agent asks something else, or while a person is typing.
+    let screen = std::mem::replace(
+        &mut runtime.runtimes.get_mut(&window_id).unwrap().screen,
+        "Do you want to proceed?\n❯ 1. Yes\n  2. No\n\nEsc to cancel".into(),
+    );
+    runtime.scan_decision_answers();
+    drain_decision_queue(&mut runtime);
+    assert_eq!(queue::pending_deliveries(&repo).unwrap().len(), 1);
+    runtime.runtimes.get_mut(&window_id).unwrap().screen = screen;
+    let typing = |runtime: &AppRuntime, typing| {
+        runtime.runtimes[&window_id]
+            .has_unsent_user_input
+            .store(typing, std::sync::atomic::Ordering::Release)
+    };
+    typing(&runtime, true);
+    runtime.scan_decision_answers();
+    drain_decision_queue(&mut runtime);
+    assert_eq!(queue::pending_deliveries(&repo).unwrap().len(), 1);
+    typing(&runtime, false);
     runtime.scan_decision_answers();
     drain_decision_queue(&mut runtime);
     assert!(queue::pending_deliveries(&repo).unwrap().is_empty());

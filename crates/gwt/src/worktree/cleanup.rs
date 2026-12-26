@@ -307,7 +307,7 @@ fn due_issues<'a>(
 /// Whether the task is still complete, read from the project's own store: the
 /// Issue may have been reopened since the scan. An Issue only missing from the
 /// list of open ones counts once its cached copy says it is closed.
-fn still_completed(project_root: &Path, issue: u64) -> Result<(), String> {
+pub(super) fn still_completed(project_root: &Path, issue: u64) -> Result<(), String> {
     let prefs =
         crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(project_root))
             .map_err(|error| format!("task state unknown: {error}"))?;
@@ -485,4 +485,4 @@ fn append_entry(project_root: &Path, entry: &CleanupEntry) {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

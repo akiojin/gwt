@@ -134,7 +134,6 @@ pub const OPERATIONS: &[Operation] = &[
     op("agent.tool.auto_update.set", &[], Change, Machine, &["enabled"]),
     op("agent.tool.list", &[], Read, Machine, &[]),
     op("agent.tool.maintain", &[], Change, Machine, &["agent_id", "action"]),
-    op("board.config.set", &[], Change, Project, &[]),
     op("board.config.show", &["board.config-show"], Read, Project, &[]),
     op("board.post", &[], Change, Project, &["body", "kind"]),
     op("board.show", &[], Read, Project, &[]),
@@ -384,6 +383,7 @@ pub const OPERATIONS: &[Operation] = &[
     op("scheduler.start_gate.read", &[], Read, Project, &[]),
     op("scheduler.status", &[], Read, Project, &[]),
     op("scheduler.stop", &[], Change, Project, &["number", "reason"]),
+    op("scheduler.timing", &[], Read, Project, &[]),
     op("scheduler.verification.declare", &[], Change, Project, &["number", "criteria"]),
     op("scheduler.wait", &[], Change, Project, &["reason", "resume_condition"]),
     op("scheduler.wait.invalidate", &["scheduler.wait-invalidate"], Change, Project, &["number", "reason"]),
@@ -443,6 +443,7 @@ pub const OPERATIONS: &[Operation] = &[
     op("workspace.work_repair", &[], Change, Project, &["work_id"]),
     op("worktree.gc_build_artifacts", &["worktree.gc-build-artifacts"], Delete, Project, &[]),
     op("worktree.remove_merged", &["worktree.remove-merged"], Delete, Project, &[]),
+    op("worktree.saved_work", &["worktree.saved-work"], Read, Project, &[]),
 ];
 
 /// Canonical spellings only — the names worth suggesting.
@@ -820,6 +821,7 @@ mod tests {
             "scheduler.queue.list",
             "scheduler.schedule.read",
             "scheduler.switch.read",
+            "scheduler.timing",
             "release.status",
             "verify.lease.status",
             "verify.status",
@@ -1116,7 +1118,7 @@ mod tests {
             );
         }
         assert!(
-            index.contains("  worktree    2 operation(s); see gwtd --help worktree\n"),
+            index.contains("  worktree    3 operation(s); see gwtd --help worktree\n"),
             "{index}"
         );
     }

@@ -234,6 +234,59 @@ pub fn has_approval_prompt_evidence(provider: ApprovalPromptProvider, screen: &s
     evidence.iter().any(|phrase| normalized.ends_with(phrase))
 }
 
+/// Whether the current screen takes the keyboard for a choice: a permission, a
+/// question, a plan to approve. Only keys from the terminal answer it.
+///
+/// Claude Code and Codex mark both their composer and the selected choice with
+/// a pointer, and the lowest one takes the keys. Other tools are not known to,
+/// so there the closing hint has to say it too.
+pub fn choice_is_open(provider: ApprovalPromptProvider, screen: &str) -> bool {
+    let number = |body: &str| {
+        let digits = body.len() - body.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        body[digits..]
+            .starts_with('.')
+            .then(|| body[..digits].parse::<u32>().ok())
+            .flatten()
+    };
+    // Some versions draw the question in a box.
+    let rows: Vec<&str> = screen
+        .lines()
+        .map(|row| row.trim_matches(|c: char| c.is_whitespace() || matches!(c, '│' | '┃')))
+        .filter(|row| !row.is_empty())
+        .collect();
+    let selected = rows
+        .iter()
+        .rev()
+        .find_map(|row| row.strip_prefix(['›', '❯', '▸', '▶', '>']))
+        .and_then(|body| number(body.trim_start()));
+    let numbered = selected.is_some_and(|selected| {
+        rows.iter()
+            .filter_map(|row| number(row))
+            .any(|other| other.abs_diff(selected) == 1)
+    });
+    let closing: Vec<String> = rows
+        .iter()
+        .rev()
+        .take(3)
+        .map(|row| normalize_approval_screen(row))
+        .collect();
+    let hint = |phrases: &[&str]| {
+        closing
+            .iter()
+            .any(|row| phrases.iter().any(|phrase| row.contains(phrase)))
+    };
+    const ENTER: &[&str] = &[
+        "entertoconfirm",
+        "entertoselect",
+        "entertosubmit",
+        "entertocontinue",
+    ];
+    if provider == ApprovalPromptProvider::Unsupported {
+        return numbered && (hint(ENTER) || hint(&["esctocancel"]));
+    }
+    numbered || hint(ENTER)
+}
+
 fn normalize_approval_screen(screen: &str) -> String {
     screen
         .lines()
@@ -510,7 +563,7 @@ fn parse_runtime_status(status: &str) -> Option<WindowState> {
 #[cfg(test)]
 mod tests {
     use super::{
-        approval_prompt_fingerprint, compose_window_state,
+        approval_prompt_fingerprint, choice_is_open, compose_window_state,
         compose_window_state_with_active_session, compose_window_state_with_approval_wait,
         detect_approval_prompt, directory_trust_prompt_fingerprint, has_approval_prompt_evidence,
         is_approval_resolution_input, runtime_hook_window_state, window_state_from_pane_status,
@@ -751,6 +804,57 @@ mod tests {
             window_state_from_pane_status(&PaneStatus::Error("boom".to_string())),
             WindowState::Error
         );
+    }
+
+    #[test]
+    fn a_choice_that_takes_the_keyboard_is_told_from_the_composer() {
+        use ApprovalPromptProvider::{ClaudeCode, Codex, Unsupported};
+        let asking = [
+            (
+                ClaudeCode,
+                "Do you want to proceed?\n❯ 1. Yes\n  2. No\n\nEsc to cancel · Tab to amend",
+            ),
+            (
+                ClaudeCode,
+                "❯ build it\n\nWould you like to proceed?\n  1. Yes, and auto-accept edits\n❯ 2. Yes, and approve each edit\n  3. Type here to say what to change\n\nctrl-g to edit",
+            ),
+            (
+                ClaudeCode,
+                "Which storage?\n❯ 1. [ ] JSON\n     Keep it as it is\n  2. [ ] SQLite\n\nEnter to select · ↑/↓ to navigate · Esc to cancel",
+            ),
+            (
+                ClaudeCode,
+                "│ Do you want to make this edit to a.rs? │\n│ ❯ 1. Yes                               │\n│   2. No                                │\n╰────╯",
+            ),
+            (ClaudeCode, "Trust this folder?\n❯ Yes\n  No\n\nEnter to confirm"),
+            (
+                Codex,
+                "› 1. Yes, proceed (y)\n  2. No (esc)\n\n  Press enter to confirm or esc to cancel",
+            ),
+            (Codex, "Pick one\n  1. A\n› 2. B"),
+            (Unsupported, "> 1. Allow\n  2. Deny\nEsc to cancel"),
+        ];
+        for (provider, screen) in asking {
+            assert!(choice_is_open(provider, screen), "{screen}");
+        }
+        let composing = [
+            (ClaudeCode, ""),
+            (ClaudeCode, "● Done.\n────\n❯ \n────\n  ? for shortcuts"),
+            (
+                ClaudeCode,
+                "❯ 1. fix the tests\n  2. push\n\n● Both are done:\n  1. fixed\n  2. pushed\n────\n❯ \n────\n  esc to interrupt",
+            ),
+            (ClaudeCode, "● Steps:\n  1. build\n  2. test\n❯ go on"),
+            (
+                Codex,
+                "› 1. fix it\n  2. push\n\n• Done\n\n› Ask Codex to do anything\n\n  ? for shortcuts",
+            ),
+            // The words of a person above a composer that has no pointer.
+            (Unsupported, "> 1. fix it\n  2. push\n\nDone.\nType a message"),
+        ];
+        for (provider, screen) in composing {
+            assert!(!choice_is_open(provider, screen), "{screen}");
+        }
     }
 
     #[test]

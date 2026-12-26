@@ -727,7 +727,7 @@ impl AppRuntime {
                 Waiter::Session { session_id } => Some(session_id.clone()),
                 Waiter::Pm => self.pm_session_for_root(project_root).cloned(),
             };
-            let window_id = session_id.and_then(|session_id| {
+            let window_of = |waits: &dyn Fn(&str) -> bool| {
                 self.tabs
                     .iter()
                     .filter(|tab| tab.project_root == project_root)
@@ -736,13 +736,26 @@ impl AppRuntime {
                             .persisted()
                             .windows
                             .iter()
-                            .find(|window| window.session_id.as_deref() == Some(&session_id))
+                            .find(|window| window.session_id.as_deref().is_some_and(waits))
                             .map(|window| combined_window_id(&tab.id, &window.id))
                     })
+            };
+            // A restart, a resume or a change of account gave the conversation
+            // that waits another session.
+            let window_id = session_id.and_then(|session_id| {
+                window_of(&|id| id == session_id).or_else(|| {
+                    window_of(&|id| {
+                        gwt_agent::session_continues(&self.sessions_dir, id, &session_id)
+                    })
+                })
             });
             let Some(window_id) = window_id else {
                 continue;
             };
+            // The answer stays pending, and the next look tries again.
+            if self.keyboard_is_taken(&window_id) {
+                continue;
+            }
             let Some(runtime) = self.runtimes.get(&window_id) else {
                 continue;
             };

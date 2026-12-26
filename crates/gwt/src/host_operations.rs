@@ -627,6 +627,10 @@ pub const OWNER_ONLY: &[(&str, &str)] = &[
     ("UpdateBoardProviderConfig", BOARD),
     ("UpdateCustomAgent", ENTER_KEY),
     ("UpdateExecutionEnvironment", ACCOUNT_LIST),
+    (
+        "UpdateProjectBoardConfig",
+        "Bring a project's messages back to this computer in gwt's settings, under Notifications & messages.",
+    ),
     ("UsePoolAccount", ACCOUNT_ORDER),
 ];
 const SIGN_IN: &str = "Sign in or out of the account in gwt's settings.";
@@ -1400,7 +1404,7 @@ mod tests {
         let set = find("settings.board_provider.set").unwrap();
         let event = build_event(set, sample(set.name).as_object().unwrap(), "ja").unwrap();
         assert!(
-            matches!(event, FrontendEvent::UpdateSystemSettings { language, .. } if language == "ja")
+            matches!(event, FrontendEvent::UpdateSystemSettings { language, .. } if language.as_deref() == Some("ja"))
         );
     }
 

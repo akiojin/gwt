@@ -227,15 +227,16 @@ pub(super) fn check_launch_permission(
 
 /// Give a resumed agent the words it reads first.
 ///
-/// `after_handoff` means the last argument is already the handoff text of a
-/// new conversation; the words then follow it, because a tool takes one prompt.
+/// `after_handoff` means the prompt is already the handoff text of a new
+/// conversation; the words then follow it, because a tool takes one prompt.
 pub fn append_first_message(
     config: &mut gwt_agent::LaunchConfig,
     text: String,
     after_handoff: bool,
 ) {
     let text = if after_handoff {
-        format!("{}\n\n{text}", config.args.pop().unwrap_or_default())
+        let handoff = config.take_appended_prompt().unwrap_or_default();
+        format!("{handoff}\n\n{text}")
     } else {
         text
     };
@@ -2314,6 +2315,26 @@ mod grok_repository_trust_tests {
 #[cfg(test)]
 mod first_message_tests {
     use super::append_first_message;
+
+    /// What a person writes follows the handoff in the one prompt of the tool,
+    /// also where that is no bare argument.
+    #[test]
+    fn a_message_after_a_handoff_joins_its_prompt() {
+        for agent in [
+            gwt_agent::AgentId::Codex,
+            gwt_agent::AgentId::OpenCode,
+            gwt_agent::AgentId::Hermes,
+        ] {
+            let build = || gwt_agent::AgentLaunchBuilder::new(agent.clone()).build();
+            let mut config = build();
+            config.append_initial_prompt("handoff".into());
+            append_first_message(&mut config, "Go on.".into(), true);
+            let mut expected = build();
+            expected.append_initial_prompt("handoff\n\nGo on.".into());
+            assert_eq!(config.args, expected.args, "{agent:?}");
+            assert_eq!(config.env_vars, expected.env_vars, "{agent:?}");
+        }
+    }
 
     #[test]
     fn words_a_command_line_cannot_carry_travel_in_a_file() {

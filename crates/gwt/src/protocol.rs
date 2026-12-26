@@ -2031,7 +2031,10 @@ pub enum FrontendEvent {
     /// replies with [`BackendEvent::SystemSettingsUpdated`] on success or
     /// [`BackendEvent::SystemSettingsError`] on failure.
     UpdateSystemSettings {
-        language: String,
+        /// `None` leaves the persisted language unchanged: another window may
+        /// have changed it since this one read it.
+        #[serde(default)]
+        language: Option<String>,
         #[serde(default)]
         codex_trust_managed_hooks: Option<bool>,
         /// SPEC-2959: Board provider selection (`local` / `slack` / `teams`).
@@ -5221,9 +5224,6 @@ pub enum BackendEvent {
         signed_in: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         message: Option<String>,
-        /// The GitHub Discussions this local Board is copied to, when it is.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        discussion: Option<BoardDiscussionView>,
         /// Sharing the Board of every project on GitHub Discussions, and what
         /// it means for this one.
         sharing: crate::board_discussions::BoardSharingSettings,
@@ -6436,18 +6436,6 @@ impl BackendEvent {
         backend_event_policy(self.event_kind())
             .expect("BackendEvent variant must be present in BACKEND_EVENT_POLICIES")
     }
-}
-
-/// Where shareable Board posts are copied, and why the last copy did not reach
-/// GitHub (board-window FR-047). Read from the saved copy state only.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct BoardDiscussionView {
-    pub repository: String,
-    /// `signed_out` / `permission` / `disabled` / `rate_limit` / `network` / `other`.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub problem: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub detail: Option<String>,
 }
 
 /// Stable machine-readable error code on [`BackendEvent::CustomAgentError`].
@@ -9735,7 +9723,6 @@ mod tests {
             resolved_channel: Some("C-A".to_string()),
             signed_in: true,
             message: Some("Saved project Board configuration.".to_string()),
-            discussion: None,
             sharing: crate::board_discussions::BoardSharingSettings::default(),
         };
         let value = serde_json::to_value(&event).expect("serialize");
