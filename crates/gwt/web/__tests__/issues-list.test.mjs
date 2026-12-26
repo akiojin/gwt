@@ -525,6 +525,15 @@ test("AC-042: a failed issue says what happened, its impact and the next step wi
   assert.doesNotMatch(page.body.textContent, /issue\.monitor\.|workspace\./);
 });
 
+test("a merged task is done although its agent's window is still open", async t => {
+  const page = await mount({ windows: [agent("a", 3, { status: "idle" }), agent("b", 4, { status: "running" }), agent("c", 5, { status: "idle" })] });
+  t.after(page.close);
+  page.show([issue(3, "merged"), issue(4, "merged"), issue(5, "launched")]);
+  assert.deepEqual(page.rows(), [[5, "Idle"], [4, "Running"], [3, "Done"]], "an agent that still works keeps its task at work");
+  const badges = [...page.openDetail(issue(5, "launched")).querySelectorAll(".issue-detail-status span")].map(node => node.textContent);
+  assert.ok(badges.includes("Agent is idle") && !badges.includes("Idle"), badges.join());
+});
+
 test("AC-042: the detail lists every run on the issue and opens each one's terminal", async t => {
   const focused = [];
   const page = await mount({ windows: [agent("a", 3), agent("b", 3, { status: "waiting" })],

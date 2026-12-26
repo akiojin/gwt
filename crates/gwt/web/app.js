@@ -1863,6 +1863,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
 
       function windowDisplayTitle(windowData) {
         if (windowData?.preset === "profile") return presetRoleLabel("profile");
+        // A window saved by an earlier version still holds the old name.
+        if (windowData?.preset === "index") return "Search";
         const candidates = [
           windowData?.dynamic_title,
           windowData?.purpose_title,

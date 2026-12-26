@@ -26,6 +26,7 @@ const COPY = {
     gone: "Upstream is gone",
     noWorktree: "No worktree",
     shared: "Shared branch",
+    pm: "The PM's own",
     viewing: "Showing files",
     empty: "This repository has no local branches yet.",
     start: "Start here",
@@ -149,6 +150,7 @@ function BranchRow({ branch, view, actions, onView }) {
             ? <button type="button" className="repo-screen__open" title={copy.view(branch.name)} onClick={() => onView(branch.worktree)}>{name}</button>
             : name}
           {branch.shared ? <span className="repo-screen__pill" data-tone="accent">{copy.shared}</span> : null}
+          {branch.pm ? <span className="repo-screen__pill">{copy.pm}</span> : null}
           {viewing ? <span className="repo-screen__pill">{copy.viewing}</span> : null}
           {branch.worktree ? null : <span className="repo-screen__faint">{copy.noWorktree}</span>}
         </span>
@@ -173,7 +175,8 @@ function BranchRow({ branch, view, actions, onView }) {
       <span className="repo-screen__cell-action">
         {agent
           ? <button type="button" data-repo-conversation onClick={() => actions.openConversation(agent.window_id)}>{copy.conversation}</button>
-          : <button type="button" data-repo-start onClick={() => actions.start(branch.name)}>{branch.shared ? copy.start : copy.resume}</button>}
+          : branch.pm ? null
+            : <button type="button" data-repo-start onClick={() => actions.start(branch.name)}>{branch.shared ? copy.start : copy.resume}</button>}
       </span>
     </li>
   );

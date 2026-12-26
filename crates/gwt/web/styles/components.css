@@ -570,6 +570,23 @@ body {
   border-radius: 0;
 }
 .split-pane .titlebar { cursor: default; }
+/* A screen of the project is no window: the tab above names Tasks, Settings
+   has its own heading, and Search and Logs carry theirs like every screen. */
+.split-pane .surface-knowledge .titlebar,
+.split-pane .surface-settings .titlebar { display: none; }
+.split-pane .surface-knowledge .window-body,
+.split-pane .surface-settings .window-body { top: 0; }
+.split-pane .surface-index .titlebar,
+.split-pane .surface-logs .titlebar {
+  height: 52px;
+  padding: var(--space-3) var(--space-4) 0;
+  background: transparent;
+  border-bottom: 0;
+}
+.split-pane .surface-index .window-body,
+.split-pane .surface-logs .window-body { top: 52px; }
+:root[data-theme] .split-pane .surface-index .title-text,
+:root[data-theme] .split-pane .surface-logs .title-text { font: var(--font-section-heading); }
 .split-pane__empty {
   padding: 16px;
   color: var(--color-text-muted);

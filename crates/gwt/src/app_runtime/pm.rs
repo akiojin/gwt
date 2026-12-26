@@ -1078,11 +1078,12 @@ impl AppRuntime {
             state.pending_pm_launches.remove(window_id);
             state.failed_pm_windows.insert(window_id.to_owned());
         }
+        let raw = detail;
         let detail = Self::user_facing_launch_error_detail(detail);
         tracing::error!(
             project_root = %context.project_root.display(),
             window_id,
-            error = %detail,
+            error = %raw,
             "Project Manager failed to start; this project has no running PM"
         );
         Self::record_pm_start_block(
