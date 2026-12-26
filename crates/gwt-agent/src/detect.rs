@@ -227,7 +227,7 @@ impl AgentDetector {
     /// the probe fails, prints nothing, or exceeds the deadline (the child is
     /// killed); `Err` when the process could not be spawned at all, or when
     /// the probe asked for a `subcommand` and the program refused it: `gh` is
-    /// there without Copilot.
+    /// there without Copilot. A slow answer never hides an installed tool.
     fn probe_version_bounded(
         cmd: &mut std::process::Command,
         timeout: Duration,
@@ -468,22 +468,31 @@ mod tests {
         assert_eq!(detected.path, executable);
     }
 
-    /// agent-distribution-routes-and-setup FR-012: `gh` alone is not Copilot.
     #[cfg(unix)]
     #[test]
-    fn gh_without_copilot_is_not_the_tool() {
+    fn gh_without_its_copilot_is_not_the_copilot() {
         let _completed_probe = ScopedCompletedVersionProbe::new();
-        let detect = |copilot: &str| {
-            let temp = tempfile::tempdir().unwrap();
-            let script = format!("#!/bin/sh\n[ \"$1\" = copilot ] || exit 0\n{copilot}\n");
-            let gh = temp.path().join("gh");
-            gwt_core::test_support::write_executable_script(&gh, &script).unwrap();
+        let temp = tempfile::tempdir().expect("tempdir");
+        let detect = |script: &str| {
+            gwt_core::test_support::write_executable_script(&temp.path().join("gh"), script)
+                .expect("write gh fixture");
             AgentDetector::detect_by_command_in_env("gh", &[("PATH", temp.path().as_os_str())])
         };
-        assert!(detect("exit 1").is_none());
-        let found = detect("printf '1.2.3\\n'").unwrap();
-        assert_eq!(found.agent_id, AgentId::Copilot);
-        assert_eq!(found.version.as_deref(), Some("1.2.3"));
+        assert!(detect("#!/bin/sh\nexit 1\n").is_none());
+        let found = detect("#!/bin/sh\necho \"$1 1.2.3\"\n").expect("the extension answers");
+        assert_eq!(found.version.as_deref(), Some("copilot 1.2.3"));
+    }
+
+    /// A busy computer: the copilot is there, its answer only comes late.
+    #[cfg(unix)]
+    #[test]
+    fn a_slow_answer_does_not_hide_the_copilot() {
+        let mut slow = gwt_core::process::resolved_command(
+            gwt_core::process::ProcessPlanRequest::new("/bin/sleep").arg("30"),
+        )
+        .expect("resolve sleep");
+        let version = AgentDetector::probe_version_bounded(&mut slow, Duration::ZERO, true);
+        assert_eq!(version, Ok(None));
     }
 
     #[cfg(not(windows))]

@@ -87,6 +87,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       // SPEC-3431 FR-026 / FR-132: one shared PM settings controller feeds
       // every Settings window and owns both navigation entry points.
       import { createPmOverview, createStandingInstructions } from "/pm-overview.js";
+      import { createProjectContainers } from "/project-containers.js";
       import { createPmSettingsPanel } from "/pm-settings-panel.js";
       import { createProjectAutonomyControl, projectAutonomyOperation } from "/project-autonomy.js";
       import { createPhoneConnection } from "/phone-connection.js";
@@ -4198,6 +4199,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         cloneProjectDialog,
         migrationModal,
         migrationDialog,
+        onAddProject: () => window.location.assign(HUB_OPEN_URL_PATH),
+        onLeaveProject: () => window.location.assign(HUB_PROJECTS_URL_PATH),
         isModalOpen: () =>
           wizardModal.matches(".open") ||
           branchCleanupModal?.matches(".open") ||
@@ -4359,6 +4362,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         } });
       const standingReplyModel = createUiStateStore(null);
       const standingInstructions = createStandingInstructions({ send, replies: standingReplyModel });
+      const containersReplyModel = createUiStateStore(null);
+      const projectContainers = createProjectContainers({ send, replies: containersReplyModel });
       const ownComputersReplyModel = createUiStateStore(null);
       const ownComputers = createOwnComputers({ send, replies: ownComputersReplyModel });
 
@@ -4413,6 +4418,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         teamSettings,
         pmOverview,
         standingInstructions,
+        projectContainers,
         ownComputers,
         phoneConnection: createPhoneConnection({ window, project: () => activeProjectTab()?.project_key ?? null }),
         // Issue #8511: the project execution state lives with the project
@@ -4978,6 +4984,9 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
             break;
           case "pm_overview":
             pmOverviewReplyModel.update(() => event);
+            break;
+          case "containers":
+            containersReplyModel.update(() => event);
             break;
           case "standing_instructions":
             standingReplyModel.update(() => event);

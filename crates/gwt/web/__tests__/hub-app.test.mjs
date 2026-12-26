@@ -16,7 +16,7 @@ const projectB = { id: "tab-b", project_key: "fedcba9876543210", title: "Beta", 
 const originalWindow = globalThis.window;
 test.afterEach(() => { globalThis.window = originalWindow; });
 
-function fixture(action = "", popupBlocked = false, storage = {}) {
+function fixture(action = "", storage = {}) {
   const { document, window } = parseHTML(indexHtml);
   globalThis.window = window;
   const sockets = [];
@@ -45,7 +45,6 @@ function fixture(action = "", popupBlocked = false, storage = {}) {
     deliver(event) { this.handlers.message({ data: JSON.stringify(event) }); }
   }
   const timers = [];
-  const tabs = [];
   const assigned = [];
   const replaced = [];
   const win = Object.assign(window, {
@@ -56,17 +55,9 @@ function fixture(action = "", popupBlocked = false, storage = {}) {
     clearTimeout() {},
     setInterval: () => 1,
     clearInterval() {},
-    open(url, target) {
-      assert.equal(url, "about:blank");
-      assert.equal(target, "_blank");
-      if (popupBlocked) return null;
-      const tab = { opener: {}, location: { href: url }, closed: false, close() { this.closed = true; } };
-      tabs.push(tab);
-      return tab;
-    },
   });
   const app = mountHubApp({ window: win, document });
-  return { app, document, sockets, timers, tabs, assigned, replaced };
+  return { app, document, sockets, timers, assigned, replaced };
 }
 
 function hubState(projects, recent = []) {
@@ -84,8 +75,7 @@ test("the page at / never carries the Project workspace, and its Projects view i
   for (const selector of ["#app", "#project-tabs", ".project-tab", "#workspace", "#project-switcher-button"]) {
     assert.equal(document.querySelector(selector), null, `${selector} must not exist on the Hub`);
   }
-  assert.ok(document.querySelector('[data-hub-action="open-folder"]'));
-  assert.ok(document.querySelector('[data-hub-action="clone"]'));
+  assert.ok(document.querySelector('[data-hub-action="open-project"]'));
   assert.ok(document.querySelector('[data-hub-list="open"]'));
   assert.ok(document.querySelector('[data-hub-list="recent"]'));
   assert.equal(sockets.length, 1);
@@ -121,6 +111,7 @@ test("Projects are found by name, and closed ones by their path without showing 
   sockets[0].open();
   const many = Array.from({ length: 20 }, (_, index) => ({
     id: `tab-${index}`, project_key: index.toString(16).padStart(16, "0"), title: `Project ${index + 1}`, kind: "git",
+    path: `/Users/me/work/${index === 6 ? "shop" : "other"}`,
   }));
   sockets[0].deliver(hubState(many, [{ path: "/Users/me/keiba", title: "KeibaDB", kind: "git", project_key: projectB.project_key }]));
   const open = () => [...document.querySelectorAll('[data-hub-list="open"] a.gwt-hub__project')].map(link => link.textContent);
@@ -138,12 +129,15 @@ test("Projects are found by name, and closed ones by their path without showing 
   search.value = "me/kei";
   search.dispatchEvent(new document.defaultView.Event("input", { bubbles: true }));
   assert.equal(document.querySelector('[data-hub-list="recent"] a').textContent, "KeibaDB");
+  search.value = "work/shop";
+  search.dispatchEvent(new document.defaultView.Event("input", { bubbles: true }));
+  assert.deepEqual(open(), ["Project 7"], "an open project is found by its place too");
   assert.doesNotMatch(document.body.innerHTML, /\/Users\/me/);
 });
 
-test("an action link lands on the Projects view", () => {
-  for (const action of ["?action=clone", "?action=open-folder", "?view=projects"]) {
-    assert.equal(fixture(action).document.querySelector("[data-hub]").dataset.hubView, "projects", action);
+test("an address opens the view it names", () => {
+  for (const [search, view] of [["?action=clone", "open"], ["?action=open-folder", "open"], ["?view=projects", "projects"]]) {
+    assert.equal(fixture(search).document.querySelector("[data-hub]").dataset.hubView, view, search);
   }
   assert.equal(fixture("?view=unknown").document.querySelector("[data-hub]").dataset.hubView, "home");
 });
@@ -196,10 +190,7 @@ test("Issue #8079: Projects is a name-and-open list with one add group and a sea
   assert.equal(view.querySelector("[data-hub-search]").hidden, true, "a short list has no search");
   const add = view.querySelector("[data-hub-add]");
   assert.ok(add, "one add group");
-  for (const control of ['[data-hub-action="open-folder"]', '[data-hub-action="clone"]', "[data-open-project-path]"]) {
-    assert.equal(view.querySelectorAll(control).length, 1, control);
-    assert.ok(add.querySelector(control), `${control} lives in the add group`);
-  }
+  assert.deepEqual([...add.querySelectorAll("button, input")].map(control => control.textContent), ["Open a project…"], "one way in");
   const order = [...view.children].map(child => child.dataset.hubList ?? child.querySelector("[data-hub-list]")?.dataset.hubList ?? (child.hasAttribute("data-hub-add") ? "add" : child.tagName.toLowerCase()));
   assert.ok(order.indexOf("open") < order.indexOf("add") && order.indexOf("recent") < order.indexOf("add"), `the add group follows the lists: ${order}`);
   const row = view.querySelector(`[data-hub-list="open"] [data-project-row="${projectA.project_key}"]`);
@@ -237,7 +228,7 @@ test("a project row says what waits, what runs and the last words, without rebui
     [`/p/${projectA.project_key}?view=issues`, `/p/${projectA.project_key}?view=project-settings`]);
 });
 
-test("news of the projects keeps the rows, the focus, the search and a path half typed", async () => {
+test("news of the projects keeps the rows, the focus and the search", async () => {
   const { app, document, sockets } = fixture();
   app.showView("projects");
   sockets[0].open();
@@ -245,15 +236,15 @@ test("news of the projects keeps the rows, the focus, the search and a path half
   sockets[0].deliver(hubState(many));
   const input = new document.defaultView.Event("input", { bubbles: true });
   const type = (selector, value) => { const field = document.querySelector(selector); field.value = value; field.dispatchEvent(input); return field; };
-  const search = type("[data-hub-search]", "project 2"), path = type("[data-open-project-path]", "/work/half");
+  const search = type("[data-hub-search]", "project 2");
   await new Promise(resolve => setImmediate(resolve));
   const row = document.querySelector(`[data-project-row="${many[1].project_key}"]`), stop = row.querySelector("[data-close-project]");
   sockets[0].deliver(hubState([{ ...many[1], autonomy: { monitor_enabled: true, pm_paused: false, active_agents: 1 } }, ...many.filter((_, index) => index !== 1)]));
   assert.ok(document.querySelector(`[data-project-row="${many[1].project_key}"]`) === row);
   assert.ok(row.querySelector("[data-close-project]") === stop);
   assert.match(row.textContent, /1 working/);
-  assert.deepEqual([search.value, path.value, document.querySelectorAll('[data-hub-list="open"] li').length], ["project 2", "/work/half", 1]);
-  assert.ok(document.querySelector("[data-hub-search]") === search && document.querySelector("[data-open-project-path]") === path);
+  assert.deepEqual([search.value, document.querySelectorAll('[data-hub-list="open"] li').length], ["project 2", 1]);
+  assert.ok(document.querySelector("[data-hub-search]") === search);
 });
 
 // Issue #8079 AC-2: no internal state strings, no project listed twice, and
@@ -341,25 +332,46 @@ test("a disconnected force stop is reported and never replayed on reconnect", as
   assert.doesNotMatch(document.querySelector(".gwt-hub__error").textContent, /Force stop was not sent/);
 });
 
-test("Open Folder asks the runtime and then offers the new Project as a link", () => {
+const chosen = document => document.querySelector('[data-open-source][aria-pressed="true"]').dataset.openSource;
+const dialogs = socket => socket.sent.filter(({ kind }) => kind === "select_clone_project_parent").length;
+
+// first-run-setup FR-044: every way in leads to the screen that looks inside first.
+test("every way to add a project leads to the one screen, on the source it names", () => {
+  const { app, document, sockets } = fixture();
+  const view = () => document.querySelector("[data-hub]").dataset.hubView;
+  sockets[0].open();
+  sockets[0].deliver(hubState([], []));
+  const ways = [
+    ["github", () => document.querySelector('[data-home-entry="github"]').click()],
+    ["folder", () => document.querySelector('[data-home-entry="folder"]').click()],
+    ["url", () => document.querySelector('[data-home-entry="url"]').click()],
+    ["url", () => document.querySelector('[data-hub-action="open-project"]').click()],
+    ["url", () => app.runCommand("open-project")],
+  ];
+  for (const [source, enter] of ways) {
+    app.showView("home");
+    enter();
+    assert.deepEqual([view(), chosen(document)], ["open", source]);
+  }
+  assert.equal(dialogs(sockets[0]), 0, "nothing opens before a person asks");
+});
+
+test("a project that opened while another screen shows is offered as a link", () => {
   const { document, sockets } = fixture();
   sockets[0].open();
   sockets[0].deliver(hubState([projectA]));
-  document.querySelector('[data-hub-action="open-folder"]').click();
-  assert.deepEqual(sockets[0].sent.at(-1), { kind: "open_project_dialog" });
-  sockets[0].deliver(hubState([projectA, projectB]));
-  sockets[0].deliver({ ...projectB, kind: "project_opened" });
+  sockets[0].deliver({ ...projectA, kind: "project_opened" });
   const notice = document.querySelector(".gwt-hub__notice");
   assert.equal(notice.hidden, false);
+  assert.match(notice.textContent, /Opened Alpha/);
   const link = notice.querySelector("a");
-  assert.equal(link.getAttribute("href"), "/p/fedcba9876543210");
+  assert.equal(link.getAttribute("href"), "/p/0123456789abcdef");
   assert.equal(link.getAttribute("target"), null);
 });
 
 test("a failed open is reported without a link", () => {
   const { document, sockets } = fixture();
   sockets[0].open();
-  document.querySelector('[data-hub-action="open-folder"]').click();
   sockets[0].deliver({ kind: "project_open_error", message: "not a git repository" });
   const alert = document.querySelector(".gwt-hub__error");
   assert.equal(alert.hidden, false);
@@ -369,91 +381,10 @@ test("a failed open is reported without a link", () => {
   assert.match(alert.textContent, /could not open.*unavailable.*Check/i);
   assert.doesNotMatch(alert.textContent, /TypeError|repo_0x56/);
   sockets[0].deliver({ kind: "issue_monitor_toast", level: "error", message: "Error: raw_id" });
-  assert.match(alert.textContent, /Issues.*failed.*out of date.*Open/i);
+  assert.match(alert.textContent, /for the tasks failed.*Open the project/);
   assert.doesNotMatch(alert.textContent, /raw_id/);
   sockets[0].deliver(hubState([projectA]));
   assert.equal(document.querySelector(".gwt-hub__notice").hidden, true);
-});
-
-test("Clone reserves a tab on submit and opens the committed Project", () => {
-  const { document, sockets, tabs } = fixture();
-  sockets[0].open();
-  document.querySelector('[data-hub-action="clone"]').click();
-  const modal = document.getElementById("clone-project-modal");
-  assert.ok(modal.classList.contains("modal-backdrop"));
-  assert.ok(modal.classList.contains("open"));
-  const dialog = modal.querySelector(".modal-shell");
-  assert.equal(dialog.getAttribute("role"), "dialog");
-  assert.equal(dialog.getAttribute("aria-modal"), "true");
-  sockets[0].deliver({ kind: "clone_project_parent_selected", path: "/tmp/parent" });
-  document.getElementById("clone-project-url-input").value = "https://github.com/o/r.git";
-  document.getElementById("clone-project-url-input").dispatchEvent(new document.defaultView.Event("input", { bubbles: true }));
-  document.getElementById("clone-project-start").click();
-  assert.equal(tabs.length, 1);
-  assert.equal(tabs[0].opener, null);
-  assert.equal(tabs[0].location.href, "about:blank", "wait for the committed Project identity");
-  assert.deepEqual(sockets[0].sent.at(-1), {
-    kind: "clone_project_start",
-    url: "https://github.com/o/r.git",
-    parent_path: "/tmp/parent",
-  });
-  sockets[0].deliver({ kind: "clone_project_done", project_key: projectB.project_key });
-  assert.equal(modal.classList.contains("open"), false);
-  assert.equal(tabs[0].location.href, "http://127.0.0.1:4545/p/fedcba9876543210");
-  assert.equal(document.querySelector(".gwt-hub__notice a").getAttribute("href"), "/p/fedcba9876543210");
-});
-
-function submitClone(document) {
-  document.querySelector('[data-hub-action="clone"]').click();
-  for (const [id, value] of [["clone-project-url-input", "https://github.com/o/r.git"], ["clone-project-parent-input", "/tmp/parent"]]) {
-    const input = document.getElementById(id);
-    input.value = value;
-    input.dispatchEvent(new document.defaultView.Event("input", { bubbles: true }));
-  }
-  document.getElementById("clone-project-start").click();
-}
-
-test("a registered clone closes its reserved tab and offers the existing Project", () => {
-  const { document, sockets, tabs } = fixture();
-  sockets[0].open();
-  submitClone(document);
-  sockets[0].deliver({ kind: "clone_project_error", message: "Repository is already registered.", existing_project_key: projectA.project_key });
-  assert.ok(tabs[0], "Clone submission reserves a tab");
-  assert.equal(tabs[0].closed, true);
-  const dialog = document.querySelector('#clone-project-modal [role="dialog"]');
-  assert.match(dialog.textContent, /Repository is already registered/);
-  const link = dialog.querySelector("a");
-  assert.equal(link.textContent, "Open existing project");
-  assert.equal(link.getAttribute("href"), "/p/0123456789abcdef");
-  assert.equal(link.getAttribute("target"), null);
-  [...dialog.querySelectorAll("button")].find((button) => button.textContent === "Cancel").click();
-  document.querySelector('[data-hub-action="clone"]').click();
-  assert.equal(Boolean(dialog.querySelector("a")), false, "a reopened dialog clears the previous duplicate result");
-});
-
-test("clone failure and disconnect close the unused reserved tab", () => {
-  const { document, sockets, tabs } = fixture();
-  sockets[0].open();
-  submitClone(document);
-  sockets[0].deliver({ kind: "clone_project_error", message: "Clone failed." });
-  assert.ok(tabs[0], "Clone submission reserves a tab");
-  assert.equal(tabs[0].closed, true);
-  assert.match(document.querySelector('#clone-project-modal').textContent, /Clone failed/);
-  document.getElementById("clone-project-start").click();
-  sockets[0].handlers.close();
-  assert.equal(tabs[1].closed, true);
-  assert.equal(document.getElementById("clone-project-start").disabled, false);
-});
-
-test("a blocked popup retains the explicit committed Project link", () => {
-  const { document, sockets, tabs } = fixture("", true);
-  sockets[0].open();
-  submitClone(document);
-  sockets[0].deliver({ kind: "clone_project_done", project_key: projectB.project_key });
-  assert.equal(tabs.length, 0);
-  const notice = document.querySelector(".gwt-hub__notice");
-  assert.equal(notice.hidden, false);
-  assert.equal(notice.querySelector("a").getAttribute("href"), "/p/fedcba9876543210");
 });
 
 test("the Hub reconnects after its socket closes", () => {
@@ -465,146 +396,33 @@ test("the Hub reconnects after its socket closes", () => {
   assert.equal(new URL(sockets[1].url).search, "");
 });
 
-test("Hub reconnect recovers a lost repository search without duplicating its offline queue", () => {
-  const { document, sockets, timers } = fixture();
+test("the folder dialog is asked for once, and a cancel, an error or a busy one gives the button back", () => {
+  const { document, sockets } = fixture("?view=open&from=folder");
   sockets[0].open();
-  document.querySelector('[data-hub-action="clone"]').click();
-  document.querySelector('[data-clone-mode="search"]').click();
-  const query = document.getElementById('clone-project-search-input');
-  query.value = ' fixture ';
-  query.dispatchEvent(new document.defaultView.Event('input', { bubbles: true }));
-  document.querySelector('.clone-project-search-row button').click();
-  document.querySelector('[data-clone-mode="url"]').click();
-  sockets[0].readyState = 3;
-  sockets[0].handlers.close();
-  timers.at(-1)();
-  sockets[1].open();
-  assert.deepEqual(sockets[1].sent, [{ kind: 'frontend_ready' }, { kind: 'github_repository_search', query: 'fixture' }]);
-  sockets[1].deliver({ kind: 'github_repository_search_results', query: 'stale', repositories: [] });
-  document.querySelector('[data-clone-mode="search"]').click();
-  assert.equal(document.querySelector('.clone-project-search-row button').disabled, true);
-  sockets[1].deliver({ kind: 'github_repository_search_results', query: 'fixture', repositories: [] });
-  assert.equal(document.querySelector('.clone-project-search-row button').disabled, false);
-  sockets[1].readyState = 3;
-  sockets[1].handlers.close();
-  timers.at(-1)();
-  document.querySelector('.clone-project-search-row button').click();
-  [...document.querySelectorAll('#clone-project-modal button')].find(button => button.textContent === 'Cancel').click();
-  document.querySelector('[data-hub-action="clone"]').click();
-  let draft = document.getElementById('clone-project-search-input');
-  draft.value = 'other';
-  draft.dispatchEvent(new document.defaultView.Event('input', { bubbles: true }));
-  document.querySelector('.clone-project-search-row button').click();
-  draft = document.getElementById('clone-project-search-input');
-  draft.value = 'fixture';
-  draft.dispatchEvent(new document.defaultView.Event('input', { bubbles: true }));
-  sockets[2].open();
-  assert.deepEqual(sockets[2].sent, [{ kind: 'frontend_ready' }, { kind: 'github_repository_search', query: 'fixture' }, { kind: 'get_machine_settings' }, { kind: 'github_repository_search', query: 'other' }]);
-  sockets[2].deliver({ kind: 'github_repository_search_error', query: 'fixture', message: 'Unavailable' });
-  sockets[2].readyState = 3;
-  sockets[2].handlers.close();
-  timers.at(-1)();
-  sockets[3].open();
-  assert.deepEqual(sockets[3].sent, [{ kind: 'frontend_ready' }], 'settled search does not replay');
-  document.querySelector('.clone-project-search-row button').click();
-  const clearedQuery = document.getElementById('clone-project-search-input');
-  clearedQuery.value = '';
-  clearedQuery.dispatchEvent(new document.defaultView.Event('input', { bubbles: true }));
-  sockets[3].readyState = 3;
-  sockets[3].handlers.close();
-  timers.at(-1)();
-  sockets[4].open();
-  const nextQuery = document.getElementById('clone-project-search-input');
-  nextQuery.value = 'next';
-  nextQuery.dispatchEvent(new document.defaultView.Event('input', { bubbles: true }));
-  assert.equal(document.querySelector('.clone-project-search-row button').disabled, false, 'an empty draft settles the lost search');
-  assert.deepEqual(sockets[4].sent, [{ kind: 'frontend_ready' }]);
-});
-
-test("folder picker refuses repeats and cancellation clears pending without an error", () => {
-  const { document, sockets } = fixture();
-  sockets[0].open();
-  const open = document.querySelector('[data-hub-action="open-folder"]');
-  open.click();
-  assert.match(open.textContent, /Choosing/);
-  sockets[0].deliver({ kind: "picker_started", request_id: 1, purpose: "open" });
-  open.click();
-  assert.equal(sockets[0].sent.filter((event) => event.kind === "open_project_dialog").length, 1);
-  sockets[0].deliver({ kind: "picker_cancelled", request_id: 1, purpose: "open" });
-  assert.equal(open.textContent, "Open Folder…");
-  assert.equal(document.querySelector('.gwt-hub__error').hidden, true);
-  open.click();
-  sockets[0].deliver({ kind: "picker_started", request_id: 2, purpose: "open" });
-  sockets[0].deliver({ kind: "picker_cancelled", request_id: 1, purpose: "open" });
-  assert.match(open.textContent, /Choosing/);
-  sockets[0].deliver({ kind: "picker_error", request_id: 2, purpose: "open", message: "Picker timed out" });
-  assert.equal(open.textContent, "Open Folder…");
-  assert.equal(document.querySelector('.gwt-hub__error').textContent, "Picker timed out");
-});
-
-test("explicit open success shows a link even for an already-open Project", () => {
-  const { document, sockets } = fixture();
-  sockets[0].open();
-  sockets[0].deliver(hubState([projectA]));
-  document.querySelector('[data-hub-action="open-folder"]').click();
-  sockets[0].deliver({ ...projectA, kind: "project_opened" });
-  const notice = document.querySelector('.gwt-hub__notice');
-  assert.equal(notice.hidden, false);
-  assert.match(notice.textContent, /Opened Alpha/);
-  assert.equal(notice.querySelector('a').getAttribute('href'), '/p/0123456789abcdef');
-});
-
-test("open and clone share pending state and selected destination clears it", () => {
-  const { document, sockets } = fixture();
-  sockets[0].open();
-  document.querySelector('[data-hub-action="clone"]').click();
-  document.querySelector('#clone-project-parent-button').click();
-  sockets[0].deliver({ kind: 'picker_started', purpose: 'clone_parent', request_id: 8 });
-  document.querySelector('[data-hub-action="open-folder"]').click();
-  assert.equal(sockets[0].sent.filter((event) => event.kind === 'open_project_dialog').length, 0);
-  sockets[0].deliver({ kind: 'picker_busy', purpose: 'open', message: 'Picker is busy' });
-  assert.match(document.querySelector('#clone-project-parent-button').textContent, /Choosing/);
-  sockets[0].deliver({ kind: 'picker_selected', purpose: 'clone_parent', request_id: 8, path: 'E:\\repos' });
-  assert.equal(document.querySelector('#clone-project-parent-input').value, 'E:\\repos');
-  assert.equal(document.querySelector('#clone-project-parent-button').textContent, 'Choose Folder...');
-  assert.equal(document.querySelector('.gwt-hub__error').hidden, true);
-});
-
-test("busy refusal after a timeout clears the unaccepted retry", () => {
-  const { document, sockets } = fixture();
-  sockets[0].open();
-  const open = document.querySelector('[data-hub-action="open-folder"]');
-  open.click();
-  sockets[0].deliver({ kind: 'picker_started', purpose: 'open', request_id: 10 });
-  sockets[0].deliver({ kind: 'picker_error', purpose: 'open', request_id: 10, message: 'Timed out' });
-  open.click();
-  sockets[0].deliver({ kind: 'picker_busy', purpose: 'open', message: 'Close the existing dialog first' });
-  assert.equal(open.textContent, 'Open Folder…');
-  open.click();
-  assert.equal(sockets[0].sent.filter((event) => event.kind === 'open_project_dialog').length, 3);
-});
-
-test("manual open and clone destination work without a native picker", async () => {
-  const { document, sockets } = fixture();
-  sockets[0].open();
-  const path = document.querySelector('[data-open-project-path]');
-  assert.ok(path);
-  path.value = 'E:\\repos\\alpha';
-  path.dispatchEvent(new document.defaultView.Event('input', { bubbles: true }));
-  await new Promise(resolve => setImmediate(resolve));
-  document.querySelector('[data-open-project-submit]').click();
-  assert.deepEqual(sockets[0].sent.at(-1), { kind: 'reopen_recent_project', path: 'E:\\repos\\alpha' });
-  document.querySelector('[data-hub-action="clone"]').click();
-  const parent = document.querySelector('#clone-project-parent-input');
-  assert.ok(parent);
-  parent.value = 'E:\\repos';
-  parent.dispatchEvent(new document.defaultView.Event('input', { bubbles: true }));
-  const url = document.querySelector('#clone-project-url-input');
-  url.value = 'https://github.com/o/r.git';
-  url.dispatchEvent(new document.defaultView.Event('input', { bubbles: true }));
-  assert.equal(document.querySelector('#clone-project-start').disabled, false);
-  document.querySelector('#clone-project-start').click();
-  assert.deepEqual(sockets[0].sent.at(-1), { kind: 'clone_project_start', url: url.value, parent_path: parent.value });
+  const choose = () => document.querySelector("[data-open-choose]"), error = document.querySelector(".gwt-hub__error");
+  choose().click();
+  assert.match(choose().textContent, /Choosing/);
+  sockets[0].deliver({ kind: "picker_started", request_id: 1, purpose: "clone_parent" });
+  choose().click();
+  assert.equal(dialogs(sockets[0]), 1);
+  sockets[0].deliver({ kind: "picker_cancelled", request_id: 1, purpose: "clone_parent" });
+  assert.equal(choose().textContent, "Choose a folder…");
+  assert.equal(error.hidden, true);
+  choose().click();
+  sockets[0].deliver({ kind: "picker_started", request_id: 2, purpose: "clone_parent" });
+  sockets[0].deliver({ kind: "picker_cancelled", request_id: 1, purpose: "clone_parent" });
+  assert.match(choose().textContent, /Choosing/, "a late answer changes nothing");
+  sockets[0].deliver({ kind: "picker_error", request_id: 2, purpose: "clone_parent", message: "Picker timed out" });
+  assert.equal(choose().textContent, "Choose a folder…");
+  assert.equal(error.textContent, "Picker timed out");
+  choose().click();
+  sockets[0].deliver({ kind: "picker_busy", purpose: "clone_parent", message: "Close the existing dialog first" });
+  assert.equal(choose().textContent, "Choose a folder…");
+  choose().click();
+  sockets[0].deliver({ kind: "picker_started", request_id: 4, purpose: "clone_parent" });
+  sockets[0].deliver({ kind: "picker_selected", request_id: 4, purpose: "clone_parent", path: "/work/alpha" });
+  assert.equal(sockets[0].sent.at(-1).kind, "inspect_project");
+  assert.equal(sockets[0].sent.at(-1).path, "/work/alpha", "the folder is looked into, not opened");
 });
 
 test("the first page says once that agents are no longer registered", () => {
@@ -674,47 +492,40 @@ test("Hub retries Close after its preview connection is lost", () => {
 });
 
 
-test("tray Open Project URL starts the existing picker once, after frontend readiness", () => {
+// What a page asks for, next to the accounts of this computer.
+const kinds = socket => socket.sent.map(({ kind }) => kind).filter(kind => kind !== "get_execution_environments");
+
+test("the menu bar's Open Project asks for the folder once, after frontend readiness", () => {
   const { document, sockets, timers } = fixture("?action=open-folder");
   sockets[0].open();
-  assert.deepEqual(sockets[0].sent, [{ kind: "frontend_ready" }, { kind: "open_project_dialog" }]);
-  assert.equal(document.querySelector('[data-hub-action="open-folder"]').textContent, "Choosing folder…");
+  assert.deepEqual(kinds(sockets[0]), ["frontend_ready", "select_clone_project_parent"]);
+  assert.match(document.querySelector("[data-open-choose]").textContent, /Choosing/);
   sockets[0].handlers.close();
   timers.at(-1)();
   sockets[1].open();
-  assert.deepEqual(sockets[1].sent, [{ kind: "frontend_ready" }]);
+  assert.deepEqual(kinds(sockets[1]), ["frontend_ready"]);
 });
 
-test("tray Open Project discards its queued picker when the initial connection fails", () => {
+test("the menu bar's Open Project discards its queued dialog when the initial connection fails", () => {
   const { document, sockets, timers } = fixture("?action=open-folder");
-  const open = document.querySelector('[data-hub-action="open-folder"]');
   sockets[0].handlers.close();
-  assert.equal(open.textContent, "Open Folder…");
+  assert.equal(document.querySelector("[data-open-choose]").textContent, "Choose a folder…");
   timers.at(-1)();
   sockets[1].open();
-  assert.deepEqual(sockets[1].sent, [{ kind: "frontend_ready" }]);
-  open.click();
-  assert.deepEqual(sockets[1].sent.at(-1), { kind: "open_project_dialog" });
+  assert.deepEqual(kinds(sockets[1]), ["frontend_ready"]);
+  document.querySelector("[data-open-choose]").click();
+  assert.deepEqual(sockets[1].sent.at(-1), { kind: "select_clone_project_parent" });
 });
 
-test("tray Clone URL opens the existing accessible clone dialog without starting a clone", () => {
-  const { document, sockets } = fixture("?action=clone");
-  assert.equal(document.querySelector('#clone-project-modal').classList.contains("open"), true);
-  assert.ok(document.querySelector('#clone-project-modal .modal-shell[role="dialog"][aria-modal="true"]'));
-  sockets[0].open();
-  assert.deepEqual(sockets[0].sent, [{ kind: "frontend_ready" }, { kind: "get_machine_settings" }]);
-  const parent = () => document.querySelector("#clone-project-parent-input");
-  sockets[0].deliver({ kind: "machine_settings", projects_folder: "/home/example/Workspace" });
-  assert.equal(parent().value, "/home/example/Workspace", "a clone starts from where this computer puts projects");
-  sockets[0].deliver({ kind: "machine_settings", projects_folder: "/data/code" });
-  assert.equal(parent().value, "/home/example/Workspace", "a place that is filled in stays");
-});
-
-test("unknown Hub actions retain the ordinary picker", () => {
-  const { document, sockets } = fixture("?action=unknown");
-  sockets[0].open();
-  assert.deepEqual(sockets[0].sent, [{ kind: "frontend_ready" }]);
-  assert.equal(document.querySelector('#clone-project-modal').getAttribute("aria-hidden"), "true");
+test("the menu bar's Clone opens the repositories of GitHub, and an unknown action opens nothing", () => {
+  const clone = fixture("?action=clone");
+  clone.sockets[0].open();
+  assert.equal(chosen(clone.document), "github");
+  assert.deepEqual(kinds(clone.sockets[0]), ["frontend_ready"]);
+  const unknown = fixture("?action=unknown");
+  unknown.sockets[0].open();
+  assert.equal(unknown.document.querySelector("[data-hub]").dataset.hubView, "home");
+  assert.deepEqual(kinds(unknown.sockets[0]), ["frontend_ready"]);
 });
 
 // AC-5: one owner's failure must leave another project's row usable.
@@ -898,7 +709,7 @@ test("the shortcuts of Home open its own views, and a project's screens on its p
 test("gwt opens on the last screen while its project is still open, and on Home otherwise", () => {
   const place = `${projectA.project_key} logs`;
   const opened = (kept, projects) => {
-    const page = fixture("?view=last", false, { "gwt.lastPlace": kept });
+    const page = fixture("?view=last", { "gwt.lastPlace": kept });
     page.sockets[0].open();
     page.sockets[0].deliver(hubState(projects));
     page.sockets[0].deliver(hubState(projects));
@@ -908,7 +719,7 @@ test("gwt opens on the last screen while its project is still open, and on Home 
   assert.deepEqual(opened(place, []), [[], "home"], "a closed project is not opened again");
   assert.deepEqual(opened(" projects", [projectA]), [[], "projects"]);
   assert.deepEqual(opened("", [projectA]), [[], "home"]);
-  const home = fixture("", false, { "gwt.lastPlace": place });
+  const home = fixture("", { "gwt.lastPlace": place });
   home.sockets[0].deliver(hubState([projectA]));
   assert.deepEqual(home.replaced, [], "the address of Home is always Home");
 });

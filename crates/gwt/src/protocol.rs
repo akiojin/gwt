@@ -2602,6 +2602,9 @@ pub struct HubProjectView {
     pub project_key: String,
     pub title: String,
     pub kind: ProjectKind,
+    /// Only for the search of the list, which finds a project by its place.
+    /// The page never shows it (project-list-screen FR-004).
+    pub path: String,
 }
 
 /// Public projection contains no daemon credentials or process identity.
@@ -5090,6 +5093,9 @@ pub enum BackendEvent {
         measurement_retention_days: u32,
         /// What happens to the worktree of a completed task.
         worktree_cleanup: gwt_config::WorktreeCleanupMode,
+        /// The amount of tokens a day the person is told about, in millions.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        daily_tokens_millions: Option<u32>,
         /// How many tasks run at once, once gwt has decided the first number.
         #[serde(skip_serializing_if = "Option::is_none")]
         worker_count: Option<usize>,

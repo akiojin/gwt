@@ -4412,11 +4412,13 @@ summary.profile-group-title:focus-visible {
   border-left: 3px solid var(--agent-claude);
   padding: 8px 12px;
   border-radius: var(--radius-sm);
-  font-family: var(--font-mono);
   font-size: var(--type-xs);
-  letter-spacing: var(--tracking-mono);
   color: var(--agent-claude);
   margin: 0 0 12px;
+}
+#migration-modal .wizard-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
 }
 .migration-modal-phase-label {
   font-family: var(--font-display);

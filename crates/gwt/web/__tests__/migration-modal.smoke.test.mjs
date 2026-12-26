@@ -78,35 +78,41 @@ test("closed migration modal: clears dialog and removes .open", () => {
   assert.equal(dialogEl.firstChild, null);
 });
 
-test("confirm stage paints title, project root, and an Accept-only action button (SPEC-1934 US-7 / FR-032)", () => {
+test("confirm stage says what changes, and offers the change or leaving (SPEC-1934 FR-032 / FR-064)", () => {
   const { modalEl, dialogEl, createNode } = mount();
+  const pressed = [];
   renderMigrationModal({
     modalEl,
     dialogEl,
     state: makeState(),
     createNode,
-    onMigrate: noop,
+    onMigrate: () => pressed.push("change"),
+    onLeave: () => pressed.push("leave"),
     onClose: noop,
   });
 
   assert.equal(modalEl.classList.contains("open"), true);
   assert.match(
     dialogEl.textContent,
-    /Migrate to Bare \+ Worktree layout/,
+    /Change how this folder is laid out/,
     "header should be present",
   );
-  assert.match(dialogEl.textContent, /gwt/);
+  assert.match(dialogEl.textContent, /\/Users\/akiojin\/Workbench\/gwt/);
+  assert.match(dialogEl.textContent, /into the folder “develop”/);
+  assert.match(dialogEl.textContent, /no agent starts in this project/);
+  assert.doesNotMatch(dialogEl.textContent, /Bare|Worktree|Normal Git|Migrat/);
   const buttons = dialogEl.querySelectorAll("button");
-  assert.equal(buttons.length, 1, "Accept-only: Migrate is the sole action");
   const labels = Array.from(buttons).map((b) => b.textContent);
   assert.deepEqual(
     labels,
-    ["Migrate"],
-    "Skip / Quit buttons must not be rendered",
+    ["Not now", "Change the layout"],
+    "nothing goes on without the change",
   );
+  for (const button of buttons) button.click();
+  assert.deepEqual(pressed, ["leave", "change"]);
 });
 
-test("confirm stage disables Migrate when locked worktrees are present", () => {
+test("confirm stage disables the change, and only that, when locked worktrees are present", () => {
   const { modalEl, dialogEl, createNode } = mount();
   renderMigrationModal({
     modalEl,
@@ -118,13 +124,14 @@ test("confirm stage disables Migrate when locked worktrees are present", () => {
   });
 
   const buttons = Array.from(dialogEl.querySelectorAll("button"));
-  const migrate = buttons.find((b) => b.textContent === "Migrate");
-  assert.ok(migrate, "Migrate button must exist");
+  const migrate = buttons.find((b) => b.textContent === "Change the layout");
+  assert.ok(migrate, "the change must be offered");
   assert.equal(migrate.disabled, true);
-  // Which folders, and what to do about them: the dialog has no other way out.
+  assert.equal(buttons.find((b) => b.textContent === "Not now").disabled, false);
+  // Which folders, and what to do about them.
   assert.equal(dialogEl.querySelector(".migration-modal-locked pre").textContent,
     'git worktree unlock "/repo/wt one"\ngit worktree unlock "/repo/\\$b"');
-  assert.match(dialogEl.textContent, /2 worktrees are locked.*reload this page/s);
+  assert.match(dialogEl.textContent, /locked 2 work folders.*reload this page/s);
 });
 
 test("running stage shows phase label and progress bar", () => {
@@ -138,8 +145,8 @@ test("running stage shows phase label and progress bar", () => {
     onClose: noop,
   });
 
-  assert.match(dialogEl.textContent, /Migrating repository/);
-  assert.match(dialogEl.textContent, /Building bare repository/);
+  assert.match(dialogEl.textContent, /Changing how the folder is laid out/);
+  assert.match(dialogEl.textContent, /Moving Git's records/);
   const progress = dialogEl.querySelector("progress");
   assert.ok(progress, "progress bar present");
   assert.equal(Number(progress.getAttribute("value")), 42);
@@ -161,10 +168,10 @@ test("error stage exposes the failing phase, message, and recovery hint", () => 
     onClose: noop,
   });
 
-  assert.match(dialogEl.textContent, /Migration failed/);
-  assert.match(dialogEl.textContent, /Setting up worktrees/);
+  assert.match(dialogEl.textContent, /The layout could not change/);
+  assert.match(dialogEl.textContent, /Making a folder for each branch/);
   assert.match(dialogEl.textContent, /git worktree add failed/);
-  assert.match(dialogEl.textContent, /rolled back/);
+  assert.match(dialogEl.textContent, /put back as it was/);
   const buttons = dialogEl.querySelectorAll("button");
   assert.equal(buttons.length, 1, "only Close button");
   assert.equal(buttons[0].textContent, "Close");
@@ -212,7 +219,7 @@ test("running and error stages expose selectable DOM text without overlay copy s
     onClose: noop,
   });
 
-  assert.match(dialogEl.textContent, /Building bare repository/);
+  assert.match(dialogEl.textContent, /Moving Git's records/);
   assert.ok(
     dialogEl.querySelector(".migration-modal-phase-label"),
     "running phase label must be plain DOM text for native WebView selection",
@@ -260,15 +267,17 @@ test("migration progress batches frames while modal lifecycle and actions stay s
   const frames = new Set();
   const flush = () => { for (const callback of [...frames]) { frames.delete(callback); callback(); } };
   const sent = [];
+  let left = 0;
   const controller = shell.createProjectShellSurface({
     send: message => {
       if (message.kind === 'start_migration') {
-        assert.equal(dialogEl.querySelector('button'), null, 'Migrate disappears before send');
+        assert.equal(dialogEl.querySelector('button'), null, 'the choice disappears before send');
         assert.equal(dialogEl.getAttribute('aria-busy'), 'true');
       }
       sent.push(message);
     },
     createNode,
+    onLeaveProject: () => { left += 1; },
     windowCatalogModel: { subscribeFrame: () => () => {} },
     migrationModal: modalEl, migrationDialog: dialogEl,
     scheduleFrame: callback => { frames.add(callback); return () => frames.delete(callback); },
@@ -279,6 +288,11 @@ test("migration progress batches frames while modal lifecycle and actions stay s
   controller.applyMigrationReceiveEvent(detected);
   assert.ok(modalEl.classList.contains('open'));
   dialogEl.querySelector('button').click();
+  assert.equal(left, 1, 'Not now leaves the page');
+  assert.deepEqual(sent, [], 'and the project stays unchanged and asks again');
+  assert.ok(modalEl.classList.contains('open'));
+  left = 0;
+  dialogEl.querySelector('.primary').click();
   assert.deepEqual(sent, [{ kind: 'start_migration', tab_id: 'tab-1' }]);
   assert.equal(dialogEl.querySelector('button'), null);
   assert.equal(dialogEl.getAttribute('aria-busy'), 'true');
@@ -286,7 +300,7 @@ test("migration progress batches frames while modal lifecycle and actions stay s
   flush();
   assert.equal(shell.renders, initialRenders, 'pending frame must not repeat synchronous stage rendering');
   const progressBar = dialogEl.querySelector('progress');
-  assert.equal(dialogEl.querySelector('#' + progressBar.getAttribute('aria-labelledby')).textContent, 'Validating workspace');
+  assert.equal(dialogEl.querySelector('#' + progressBar.getAttribute('aria-labelledby')).textContent, 'Checking the folder');
   const before = dialogEl.innerHTML;
   for (let percent = 1; percent <= 50; percent += 1) controller.applyMigrationReceiveEvent(progress(percent));
   controller.applyMigrationReceiveEvent({ ...progress(99), tab_id: 'unrelated' });
@@ -296,7 +310,7 @@ test("migration progress batches frames while modal lifecycle and actions stay s
   assert.equal(shell.renders, initialRenders + 1);
   assert.ok(dialogEl.querySelector('progress') === progressBar, 'progress updates preserve the labelled progress element');
   assert.equal(progressBar.getAttribute('value'), '50');
-  assert.match(dialogEl.textContent, /Building bare repository/);
+  assert.match(dialogEl.textContent, /Moving Git's records/);
   controller.applyMigrationReceiveEvent(progress(60));
   controller.applyMigrationReceiveEvent({ kind: 'migration_error', tab_id: 'tab-1', message: 'Failure' });
   assert.match(dialogEl.textContent, /Failure/);
@@ -306,15 +320,16 @@ test("migration progress batches frames while modal lifecycle and actions stay s
   dialogEl.querySelector('button').click();
   assert.equal(modalEl.classList.contains('open'), false);
   controller.applyMigrationReceiveEvent(detected);
-  dialogEl.querySelector('button').click();
+  dialogEl.querySelector('.primary').click();
   controller.applyMigrationReceiveEvent(progress(70));
   controller.applyMigrationReceiveEvent({ kind: 'migration_done', tab_id: 'tab-1' });
   assert.equal(modalEl.classList.contains('open'), false);
   flush();
   assert.equal(modalEl.classList.contains('open'), false);
   controller.applyMigrationReceiveEvent(detected);
-  dialogEl.querySelector('button').click();
+  dialogEl.querySelector('.primary').click();
   controller.applyMigrationReceiveEvent(progress(80));
   controller.dispose();
+  assert.equal(left, 0);
   assert.equal(frames.size, 0, 'dispose cancels pending presentation');
 });

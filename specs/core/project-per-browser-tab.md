@@ -2,8 +2,8 @@
 id: project-per-browser-tab
 title: Project-per-Browser-Tab — per-project URL・per-client 状態・ハブ・トレイ Projects submenu・ポート安定化
 area: core
-version: 11
-revision: 2
+version: 12
+revision: 1
 status: current
 depends_on:
   - project-tab-management
@@ -125,7 +125,7 @@ PW1 independent implementation delegation（Issue #6682、原典）: Design anch
 - **FR-034**: システムは手動起動・autostart のいずれでもブラウザを自動オープンしてはならない（SPEC-2920 FR-012 の原則を維持）。
 - **FR-035**: システムは `session.json` を移行しなければならない。サーバーグローバル `active_tab_id`（`persistence.rs:184` `PersistedSessionState.active_tab_id`）を廃し、`tabs`（`PersistedSessionTabState`, `persistence.rs:176`）を open 中プロジェクト集合へ写像する後方互換の読み込みを提供し、旧形式の `session.json` からエラーなくロードできなければならない。
 - **FR-036**: システムはハブ（root `/`）タブの `document.title` と favicon を、プロジェクトタブ（FR-018/FR-019）とは別に規定しなければならない。ハブタブは固定 title（例: `gwt — Hub`）と既定 favicon を用い、特定プロジェクトの Agent 集約状態を反映してはならない。
-- **FR-037**: システムはトレイの `Open Project…` クリックで、ハブのフォルダ選択（Open Folder）画面を、`Clone from GitHub…` クリックで、ハブの GitHub clone 画面を、それぞれ既定ブラウザで直接開かなければならない（例: root `/` に開く画面を指定する query/hash を付けた URL）。ハブを経由して追加のクリックを要求してはならない。
+- **FR-037**: システムはトレイの `Open Project…` クリックで、ハブのフォルダ選択（Open Folder）画面を、`Clone from GitHub…` クリックで、ハブの GitHub clone 画面を、それぞれ既定ブラウザで直接開かなければならない（例: root `/` に開く画面を指定する query/hash を付けた URL）。ハブを経由して追加のクリックを要求してはならない。（2026-12-26 一部置き換え：どちらも、プロジェクトを足す 1 つの画面を開く。`Open Project…` はフォルダーを選んだ形で、選ぶ窓も開く。`Clone from GitHub…` は GitHub を選んだ形で開く。追加のクリックを要求しないことは変わらない。specs/gui/first-run-setup.md FR-044）
 - **FR-038**: システムはプロジェクトタブのヘッダーから `⌂ Hub` リンク（`aria-label="Open the gwt Hub in a new tab"`）を撤去しなければならない。（2026-12-25 注記：ホームへは、全ページの左の案内から行く。）
 
 通知の許可と、タブがある時の配送（v6、2026-10-26 の Issue #3287 の裁定。署名済み v9.145.0 の macOS で通知が届かなかった確認の結果による。FR-022、EC-010、EC-011、AC-013 と食い違う所は、この 4 項が優先する）：
@@ -212,7 +212,7 @@ PW1 independent implementation delegation（Issue #6682、原典）: Design anch
 - **AC-040**（原典 SC-016）: User Verification（各対象 OS の実機手動確認、実施 OS・手順・結果を記録）で、Agent 完了 OS 通知クリックが、該当タブ既存時は focus、未オープン時は新規タブでの per-project URL open へ遷移することを確認済みとする（FR-020, FR-021）。
 - **AC-041**（原典 SC-017）: 自動 open の統合テストまたは Playwright E2E が、Recent 済みだが未 open のプロジェクトへの `/p/<repo-hash>` 直アクセスでサーバー側自動 open とワークスペース表示が起きることを検証し GREEN/PASS である（FR-004, Scenario 24）。
 - **AC-042**（原典 SC-018）: tray menu model のユニットテストが、メニュー項目が FR-027 の構成どおりで `About GWT` を含まないこと、`Open Project…` / `Clone from GitHub…` の各 id が FR-037 の URL へ解決されることを検証し GREEN である（FR-027, FR-037）。
-- **AC-043**（原典 SC-019）: Playwright E2E が、FR-037 の URL を開くとハブのフォルダ選択画面 / GitHub clone 画面がそれぞれ追加操作なしで表示されること、およびプロジェクトタブのヘッダーに Hub リンクが DOM に存在しないことを検証し PASS する（FR-037, FR-038）。
+- **AC-043**（原典 SC-019）: Playwright E2E が、FR-037 の URL を開くとハブのフォルダ選択画面 / GitHub clone 画面がそれぞれ追加操作なしで表示されること、およびプロジェクトタブのヘッダーに Hub リンクが DOM に存在しないことを検証し PASS する（FR-037, FR-038）。（2026-12-26 一部置き換え：「フォルダ選択画面 / clone 画面」は、プロジェクトを足す画面のフォルダー / GitHub の形と読む）
 - **AC-044**（原典 AC-C1）: Successful Clone は cloned project をその per-project URL で reserved browser tab に自動表示し、Hub catalog も更新される。
 - **AC-045**（原典 AC-C2）: Failure または登録済み matching repository の場合は自動 navigate しない。理由を表示し、登録済み repositories については既存 project を開く path-free link を表示する。
 - **AC-046**（原典 AC-C3）: Real headed Chromium dark/light が Clone submission、実際の local Git clone と async open completion、その後の target project screen を、console/page errors ゼロで観測する。
@@ -298,3 +298,4 @@ PW1 current delivery trace（原典要約）: source ecc127d3454b289dee742e75fc8
 - v9 r1（2026-12-25、#7007、左でプロジェクトを選ぶ形）：意味変更。プロジェクトのリンクを同じタブで開くよう、FR-005・AC-017・AC-035 を改め、FR-016・FR-038 に注記を付けた。
 - v10 r1（2026-12-26、全体のモックの反映）：意味変更。左の案内に出すプロジェクトの印の決め方と保存を FR-045、AC-068・AC-069 として加えた。FR-032 に、前に見ていた画面を開く時の URL を足した。
 - v11 r2（2026-12-26、#7007）：FR-004 に、フォルダーを開けなかった時の行き先を足した。
+- v12 r1（2026-12-26、#7007）：意味変更。メニューバーの 2 項目が開く先を、プロジェクトを足す 1 つの画面にした（FR-037・AC-042・AC-043。中身は specs/gui/first-run-setup.md FR-044）。
