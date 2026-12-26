@@ -157,6 +157,23 @@ pub const TABLE: &[HostOperation] = &[
         &["landed_metric"],
     ),
     HostOperation {
+        name: "container.change",
+        event: "ChangeContainer",
+        access: Access::Confirm,
+        reach: Reach::Project,
+        params: &["folder", "service", "action"],
+        replies: &["containers"],
+        snapshot: Some("container.list"),
+        effect: "Starts, stops, restarts or makes again this container of the project. All but starting it also stops the agents and programs that run inside. Making it again also drops what was changed inside the container; named volumes stay.",
+    },
+    read(
+        "container.list",
+        "LoadContainers",
+        Reach::Project,
+        &[],
+        &["containers"],
+    ),
+    HostOperation {
         name: "pm.loop_interval.set",
         event: "SetPmLoopInterval",
         access: Access::Confirm,
@@ -661,6 +678,10 @@ pub fn validate(operation: &HostOperation, params: &Value) -> Result<(), String>
         "agent.backend.delete" => {
             text(params, "id")?;
         }
+        "container.change" => {
+            text(params, "folder")?;
+            text(params, "service")?;
+        }
         "project.clone" => {
             clone_source(text(params, "url")?)?;
             if !Path::new(text(params, "parent_path")?).is_absolute() {
@@ -720,8 +741,13 @@ fn build_event(
                 .or_insert_with(|| current_language.into());
         }
         // Each request has its own connection, so a fixed id is unambiguous.
-        "DeleteTheme" => {
+        "DeleteTheme" | "LoadContainers" => {
             event.insert("request_id".into(), 1.into());
+        }
+        // The card says that everything inside stops, whoever is there by then.
+        "ChangeContainer" => {
+            event.insert("request_id".into(), 1.into());
+            event.insert("agreed_agents".into(), u32::MAX.into());
         }
         "LoadLandedMetric" | "GetUpdateRestartImpact" => {
             event.insert("request_id".into(), "operation".into());
@@ -1033,6 +1059,9 @@ mod tests {
             | "settings.autostart.set"
             | "usage.claude_account.set" => json!({"enabled":true}),
             "pm.loop_interval.set" => json!({"loop_interval_secs":600}),
+            "container.change" => {
+                json!({"folder":"/work/one","service":"app","action":"restart"})
+            }
             "pm.theme.delete" => json!({"number":7643}),
             "project.clone" => {
                 json!({"url":"https://github.com/example/repo.git","parent_path":std::env::temp_dir()})
@@ -1147,6 +1176,14 @@ mod tests {
             ),
             ("pm.loop_interval.set", json!({"loop_interval_secs":1})),
             ("pm.theme.delete", json!({"number":0})),
+            (
+                "container.change",
+                json!({"folder":"/work/one","service":"app","action":"remove"}),
+            ),
+            (
+                "container.change",
+                json!({"folder":"/work/one","action":"stop"}),
+            ),
             ("project.environment_set.set", json!({})),
             (
                 "settings.notifications.set",
