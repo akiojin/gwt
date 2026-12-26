@@ -54,6 +54,12 @@ pub fn add_task(
             "Write the description in {BODY_LIMIT} characters or fewer."
         )));
     }
+    // The heading that a task goes by; words that have headings keep their own.
+    let body = if body.is_empty() || body.lines().any(|line| line.starts_with('#')) {
+        body
+    } else {
+        format!("## Purpose\n\n{body}\n")
+    };
     if let Some(theme) = task.theme {
         // Before anything is written: a task is not left outside a theme that
         // was stopped meanwhile.
@@ -134,7 +140,10 @@ mod tests {
             panic!("the task is readable");
         };
         assert_eq!(issue.title, "Search the logs");
-        assert_eq!(issue.body, "Find a word.\nDone when it is found.");
+        assert_eq!(
+            issue.body,
+            "## Purpose\n\nFind a word.\nDone when it is found.\n"
+        );
         assert!(issue.labels.is_empty());
         assert_eq!(
             client.list_themes().unwrap().themes[0].sub_issues[0]
