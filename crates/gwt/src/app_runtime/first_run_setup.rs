@@ -215,6 +215,7 @@ impl AppRuntime {
             installed: installed.to_vec(),
         };
         let found = checks::run(&checks::setup_tools(), probe, Arc::new(known));
+        checks::settle_github_sign_in(&found);
         Ok(BackendEvent::SetupChecks {
             can_continue: checks::can_continue(&found, gwt::github_apps::settled_here()),
             checks: found,

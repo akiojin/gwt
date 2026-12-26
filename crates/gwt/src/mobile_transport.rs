@@ -2033,6 +2033,7 @@ mod tests {
                     projects: Vec::new(),
                     recent_projects: Vec::new(),
                     github_limit: None,
+                    github_sign_in: None,
                 },
             },
             &project,

@@ -111,6 +111,7 @@ export function createSettingsSurface({
   projectAutonomyPmModel = createUiStateStore({ paused: null }),
   createProjectAutonomyControl = null,
   phoneConnection = null,
+  signInToGithub,
   mountGithubApps,
   mountGithubIdentity = null,
   // SPEC developer-mode: the detailed records, under Measurement.
@@ -367,7 +368,8 @@ export function createSettingsSurface({
   }
   function applySetupChecks(event) {
     const state = setupChecksModel.read();
-    if (!state.pending) return;
+    // A check that another part of the page asked for is as good.
+    if (event.kind !== "setup_checks" && !state.pending) return;
     setupChecksModel.update(() => event.kind === "setup_checks"
       ? { checks: event.checks || [], pending: false, error: "" }
       : { ...state, pending: false, error: event.message || "Could not check." });
@@ -617,7 +619,7 @@ export function createSettingsSurface({
       manageTools: onOpenTools,
       copyText,
       checkForUpdates: () => send({ kind: "check_for_updates" }),
-      setAutoApplyUpdates, setUpdateHours, checkSetup: requestSetupChecks, saveMachine, setAutostart, setAgentResource,
+      setAutoApplyUpdates, setUpdateHours, checkSetup: requestSetupChecks, signInToGithub, saveMachine, setAutostart, setAgentResource,
       setLanguage: language => {
         patchSystem({ language, statusMessage: "Saving…", statusKind: "info" });
         send({ kind: "update_system_settings", language });

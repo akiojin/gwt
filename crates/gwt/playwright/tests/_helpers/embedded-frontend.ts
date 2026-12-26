@@ -101,6 +101,7 @@ const ROOT_MODULES = new Set([
   "phone-connection.js",
   "hub-machine-screens.js",
   "github-apps.js",
+  "github-sign-in.js",
   "supported-agents.js",
   "project-autonomy.js",
   "qr-code.js",

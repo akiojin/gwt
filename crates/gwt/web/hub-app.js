@@ -33,6 +33,7 @@ import { createHomeTasks } from "./home-tasks.js";
 import { createFirstRunSetup, firstRunSetupUrlPath } from "./first-run-setup.js";
 import { createInitialSetup } from "./initial-setup.js";
 import { createGithubApps } from "./github-apps.js";
+import { createGithubSignIn } from "./github-sign-in.js";
 import { NO_SUPPORTED_AGENTS, createSupportedAgents, supportedAgentMaintained, supportedAgentsListed } from "./supported-agents.js";
 import { createRegistrationNotice } from "./registration-notice.js";
 import { createProjectsFolder } from "./projects-folder.js";
@@ -82,6 +83,15 @@ function openLoginTerminal(doc, element, onData) {
     },
   };
 }
+
+// What an open sign-in to GitHub looks at first.
+const GITHUB_SIGN_IN_EVENT_KINDS = new Set([
+  "pool_account_login_started",
+  "pool_account_login_output",
+  "pool_account_login_finished",
+  "setup_checks",
+  "first_run_setup_error",
+]);
 
 // What the setup in two steps waits for.
 const SETUP_EVENT_KINDS = new Set([
@@ -178,7 +188,21 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     onAddProject: openFrom,
     onOpenProjects: () => showView("projects"),
     onOpenTasks: () => showView("tasks"),
-    onNoticeAction: id => { if (id === "pm-accounts") openSettings(); },
+    onNoticeAction: id => {
+      if (id === "pm-accounts") openSettings();
+      else if (id === "github-sign-in" || id === "github-permission") githubSignIn.start(id === "github-permission");
+    },
+  });
+  const githubSignIn = createGithubSignIn({
+    document: doc, send, onProblem: problem => notices.setGithubSignIn(problem),
+    openLoginTerminal: (element, onData) => openLoginTerminal(doc, element, onData),
+  });
+  // What belongs to this sign-in alone stops here; the rest goes on to the
+  // setup and the accounts.
+  const githubSignInEvents = createUiStateStore(null);
+  githubSignInEvents.subscribe(event => event, event => {
+    if (!event || githubSignIn.receive(event) || setup.receive(event)) return;
+    receiveEnvironments(event);
   });
   const homeView = home.element;
   const tasks = createHomeTasks({ document: doc, window: win, projects: () => catalog.projects, onBack: () => showView("home") });
@@ -211,7 +235,6 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
   machineResults.subscribe(event => event, event => { if (event) registrationNotice.receive(event); });
   const projectsFolder = createProjectsFolder({ send, chooseFolder: () => beginFolder("setup") });
   const githubApps = createGithubApps({ document: doc, window: win, send });
-  placeIslandContainer(githubApps.element, doc.body);
   const githubAppsReplies = createUiStateStore(null);
   githubAppsReplies.subscribe(reply => reply, reply => { if (reply) githubApps.received(reply); });
   const initialSetup = createInitialSetup({
@@ -490,6 +513,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
     setDevice(hub.device_name);
     initialSetup.setComputer(hub.device_name);
     notices.setGithubLimit(hub.github_limit);
+    notices.setGithubSignIn(hub.github_sign_in);
     receiveCatalog(hub);
     returnToLastPlace(hub.projects);
   });
@@ -535,6 +559,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
       machineResults.update(() => event);
     }
     if (SETUP_EVENT_KINDS.has(event?.kind)) setupEvents.update(() => ({ ...event }));
+    if (GITHUB_SIGN_IN_EVENT_KINDS.has(event?.kind)) { githubSignInEvents.update(() => ({ ...event })); return; }
     if (event && setup.receive(event)) return;
     if (event && closeController.receive(event)) return;
     if (receiveEnvironments(event)) return;
@@ -565,7 +590,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
       "load_today", "home_message_move", "home_message_cancel", "start_overall_pm",
       // What a person pressed is not repeated later without them.
       "bug_report", "load_pm_overview", "standing_instructions", "update_notification_settings", "developer_mode",
-      "get_first_run_setup", "save_first_run_setup", "get_setup_checks", "start_first_run_setup", "github_apps"].includes(message.kind)) return "unavailable";
+      "get_first_run_setup", "save_first_run_setup", "get_setup_checks", "start_first_run_setup", "start_github_sign_in", "github_apps"].includes(message.kind)) return "unavailable";
     queued.push(message);
     return "queued";
   }
@@ -610,6 +635,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
       setup.connectionLost();
       initialSetup.connectionLost();
       githubApps.connectionLost();
+      githubSignIn.connectionLost();
       projectsFolder.connectionLost();
       openProject.connectionLost();
       now.connectionLost();
@@ -704,7 +730,7 @@ function createHubApp({ document: doc, window: win, setVersion, setConnection, s
       else { openHome(); focusMessage(); }
     }
   }
-  return { root, runCommand, openInProject, openSettings, openHome, toggleNotices, closeModal: closeController.modal, connect, receive, send, installTestBridge, openInitialAction, showView, home, setup, homeUrl: HUB_URL_PATH };
+  return { root, runCommand, openInProject, openSettings, openHome, toggleNotices, closeModal: closeController.modal, dialogs: [githubApps.element, githubSignIn.element], connect, receive, send, installTestBridge, openInitialAction, showView, home, setup, homeUrl: HUB_URL_PATH };
 }
 
 export function mountHubApp({ window: win, document: doc }) {
@@ -733,7 +759,7 @@ export function mountHubApp({ window: win, document: doc }) {
     setPm: chrome.setPm, setActiveSurface: chrome.setActiveSurface, setNotice: chrome.setNotice, setDevice: chrome.setDevice,
     setWaiting: chrome.setWaiting, setNotifications: chrome.setNotifications, receiveSideList: chrome.receive, side: chrome.side, setUpdate: chrome.setUpdate, themeManager });
   const shortcuts = createDetachedIslandContainer(doc);
-  const dialogs = [...doc.body.children];
+  const dialogs = [...new Set([...app.dialogs, ...doc.body.children])];
   replacePage(doc, "route-body", [page.header, page.side, app.root, app.closeModal, page.footer, page.tabs, shortcuts, ...dialogs]);
   installShortcuts({ document: doc, container: shortcuts, hub: true,
     run: command => (command === "toggle-navigation" ? chrome.toggleNavigation() : app.runCommand(command)) });

@@ -2788,6 +2788,10 @@ pub struct HubStateView {
     /// The page drops the notice itself once `until` has passed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub github_limit: Option<gwt_core::github_budget::GithubRefusal>,
+    /// Set while the person has to sign in to GitHub again, or lacks a
+    /// permission, for every project (github-api-budget FR-012).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub github_sign_in: Option<gwt_core::github_sign_in::SignInProblem>,
 }
 
 #[derive(Debug, Clone, Serialize)]

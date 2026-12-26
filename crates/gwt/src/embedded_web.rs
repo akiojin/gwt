@@ -194,6 +194,7 @@ root_js_modules! {
     // gwt's settings, updates and bug report with no project open.
     "hub-machine-screens.js" => "createHubMachineScreens",
     "github-apps.js" => "createGithubApps",
+    "github-sign-in.js" => "createGithubSignIn",
     "supported-agents.js" => "createSupportedAgents",
     "qr-code.js" => "qrPath",
     // SPEC-3064 Phase 3 (E3) — Project Index window surface (index status
