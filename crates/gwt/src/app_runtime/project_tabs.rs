@@ -189,9 +189,7 @@ fn search_github_repositories(
     };
     let hub = gwt_core::process_console::global();
     let limit_str = limit.to_string();
-    // The GitHub API lists what the person can open, the last changed first.
-    let own_args = ["api", "user/repos?sort=pushed&per_page=100"];
-    let search_args = [
+    let search = [
         "search",
         "repos",
         trimmed,
@@ -204,7 +202,12 @@ fn search_github_repositories(
         &hub,
         gwt_core::process_console::ProcessKind::Gh,
         "gh",
-        if own { &own_args[..] } else { &search_args[..] },
+        // The GitHub API lists what the person can open, the last changed first.
+        if own {
+            &["api", "user/repos?sort=pushed&per_page=100"][..]
+        } else {
+            &search[..]
+        },
         gwt_core::process_console::SpawnOptions::new(name),
         Instant::now() + Duration::from_secs(15),
     )

@@ -3,7 +3,7 @@ import { useStoreSelector } from "../store/useStoreSelector.js";
 // The person's own scripts that gwt starts (skill-system-and-hooks FR-216), in
 // the settings of the project. The host is crates/gwt/web/project-hooks.js.
 const selectView = view => view;
-const TIMINGS = [["session_start", "When a session starts"], ["pre_tool", "Before a tool is used"], ["post_tool", "After a tool was used"], ["stop", "When an agent has answered"]];
+const TIMINGS = [["session_start", "When a session starts"], ["stop", "When an agent stops"]];
 const PROBLEMS = { missing: "The file is not there.", not_a_file: "This is not a file.", not_executable: "The file is not executable." };
 const timingLabel = timing => TIMINGS.find(([value]) => value === timing)?.[1] || timing;
 
@@ -35,11 +35,10 @@ export function ProjectScripts({ store, actions }) {
         {!view.scripts && !view.error ? <p className="settings-help" role="status">Loading…</p> : null}
         {view.scripts && !view.scripts.length && !view.error ? <p className="settings-help">None yet.</p> : null}
         {view.scripts?.length ? (
-          <ul>{view.scripts.map(({ timing, script, state, on = true }) => (
+          <ul>{view.scripts.map(({ timing, script, state }) => (
             <li key={`${timing} ${script}`} data-role="user-hook" data-state={state}>
               <span><b>{script.split(/[\\/]/).pop()}</b><span>{timingLabel(timing)}</span><code>{script}</code>
                 {PROBLEMS[state] ? <span className="settings-status" data-state="error">{`${PROBLEMS[state]} gwt does not start it.`}</span> : null}</span>
-              <input type="checkbox" className="settings-checkbox settings-switch" data-action="switch-user-hook" checked={on} disabled={Boolean(view.pending)} aria-label={`Start ${script}: ${timingLabel(timing)}`} onChange={() => actions.turn(timing, script, !on)} />
               <button type="button" className="wizard-button" data-action="remove-user-hook" disabled={Boolean(view.pending)} aria-label={`Remove ${script}: ${timingLabel(timing)}`} onClick={() => actions.unregister(timing, script)}>Remove</button>
             </li>
           ))}</ul>

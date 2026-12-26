@@ -100,8 +100,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
       import { createProjectAutonomyControl, projectAutonomyOperation } from "/project-autonomy.js";
       import { createPhoneConnection } from "/phone-connection.js";
       import { createGithubApps } from "/github-apps.js";
-      import { createNoticeStack } from "/toast-host.js";
       import { createGithubSignIn } from "/github-sign-in.js";
+      import { createNoticeStack } from "/toast-host.js";
       import { readImage } from "/project-picture.js";
       import { createProjectPageMetadata, projectAgentSummary } from "/project-page-metadata.js";
       import { chooseFiles, focusTerminal, focusWhenShown, focusWithoutScroll, mountIsland, moveTerminal, placeIslandContainer, setPageIcon, writeTerminal } from "/react/islands.js";
@@ -1865,6 +1865,8 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
 
       function windowDisplayTitle(windowData) {
         if (windowData?.preset === "profile") return presetRoleLabel("profile");
+        // A window saved by an earlier version still holds the old name.
+        if (windowData?.preset === "index") return "Search";
         const candidates = [
           windowData?.dynamic_title,
           windowData?.purpose_title,
@@ -2739,6 +2741,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         onPmAction: (id, { windowId }, { refused }) => {
           if (id === "github-app-install") appGuide.open();
           else if (id === "github-app-later") appGuide.dismiss();
+          else if (id === "github-app-retry") githubApps.recheck(answer => chatNotices.setAppCheck(answer));
           else if (id === "github-sign-in" || id === "github-permission") githubSignIn.start(id === "github-permission");
           else if (id === "pm-terminal") requestWindowFrame(windowId, { terminal: true });
           else if (id === "pm-accounts") openExecutionEnvironments();
@@ -4921,6 +4924,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         receiveHubState(catalog);
         chatNotices.setGithubLimit(catalog.github_limit);
         chatNotices.setGithubSignIn(catalog.github_sign_in);
+        chatNotices.setAppStop(catalog.github_app_stop?.projects.includes(routeProjectKey) ? catalog.github_app_stop : null);
         updatePmLauncher(activeWorkspace());
       });
 
@@ -5776,6 +5780,7 @@ import { createAgentActivityModel, createAgentRosterModel, createAgentScheduleMo
         onOpen: () => { requestAgentRoster(); projectThemes.loadHierarchy(); },
         onOpenIssue: issue => runIssueWindowHeaderAction("open-issue", { linked_issue_number: issue }),
         onOpenTheme: number => { openSurface("themes"); projectThemes.openTheme(number); },
+        onOpenFact: { Branch: () => openSurface("branches"), "Tool and account": () => openExecutionEnvironments() },
         onOpenTask: issue => openTask({ issue }),
         onReport: context => bugReport.open(context),
         onAskPm: projectChat && (text => projectChat.continueDraft(text)),

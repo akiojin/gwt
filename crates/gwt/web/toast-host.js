@@ -21,25 +21,6 @@ function makeLevelNormalizer(levels, fallback) {
   };
 }
 
-/** The corner cards of a page (notification-toast-center FR-027), in `parent`. */
-export function createNoticeStack(document, parent) {
-  const stack = createToastStack({
-    document,
-    className: "toast-alerts",
-    ariaRole: "status",
-    ariaLive: "polite",
-    ariaLabel: "Agent notifications",
-    newestOnTop: true,
-    animateDismiss: true,
-    // The oldest card leaves first; the history keeps every notice.
-    maxRetained: 5,
-    levels: ["neutral", "info", "warn", "error", "done"],
-    defaultLevel: "neutral",
-  });
-  stack.mount(parent);
-  return stack;
-}
-
 /**
  * Create one floating toast region.
  *
@@ -59,6 +40,25 @@ export function createNoticeStack(document, parent) {
  * @param {boolean} [opts.dismissOnActivate] remove an item after its
  *   onActivate ran (default true = transient alerts). Pass false to allow repeated activation.
  */
+/** The corner cards of a page (notification-toast-center FR-027), in `parent`. */
+export function createNoticeStack(document, parent) {
+  const stack = createToastStack({
+    document,
+    className: "toast-alerts",
+    ariaRole: "status",
+    ariaLive: "polite",
+    ariaLabel: "Agent notifications",
+    newestOnTop: true,
+    animateDismiss: true,
+    // The oldest card leaves first; the history keeps every notice.
+    maxRetained: 5,
+    levels: ["neutral", "info", "warn", "error", "done"],
+    defaultLevel: "neutral",
+  });
+  stack.mount(parent);
+  return stack;
+}
+
 export function createToastStack({
   document,
   className,

@@ -759,7 +759,7 @@ impl Store {
             .collect()
     }
 
-    pub fn for_project(self, root: &Path) -> io::Result<Self> {
+    pub(crate) fn for_project(self, root: &Path) -> io::Result<Self> {
         let prefs = crate::load_scheduler_prefs(&crate::scheduler_prefs_path_for_repo_path(root))?;
         Ok(self.with_accounts_of(&prefs))
     }
@@ -1260,22 +1260,6 @@ pub fn adopt_signed_in_accounts() -> io::Result<Store> {
 
 /// The definitions as the project at `root` uses them: without the sign-ins it
 /// turned off. Nothing is removed from this computer.
-impl Store {
-    /// The account a conversation goes on with when a person asks for another
-    /// one: the first of the same tool that is signed in.
-    pub fn account_after_asking(
-        &self,
-        current: &str,
-        signed_in: impl Fn(&Account) -> bool,
-    ) -> Option<&str> {
-        let tool = &self.accounts.iter().find(|item| item.id == current)?.tool;
-        self.accounts
-            .iter()
-            .find(|item| item.id != current && item.tool == *tool && signed_in(item))
-            .map(|item| item.id.as_str())
-    }
-}
-
 pub fn load_for_project(root: &Path) -> io::Result<Store> {
     load()?.for_project(root)
 }
@@ -1916,7 +1900,7 @@ mod tests {
         assert_eq!(store, before);
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     #[test]
     fn copilot_enrollment_stores_only_the_verified_identity_in_definitions() {
         const TOKEN: &str = "github_pat_FIXTURE_ONLY";

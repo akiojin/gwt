@@ -136,7 +136,7 @@ test.describe("The scripts of a project, and the tools gwt cannot follow", () =>
     await script.fill(".gwt/hooks/notify.sh");
     await add.click();
     await expect(rows).toHaveCount(2);
-    await expect(rows.nth(1)).toContainText("When an agent has answered");
+    await expect(rows.nth(1)).toContainText("When an agent stops");
     await expect(script).toHaveValue("");
     await script.fill("missing.sh");
     await add.click();

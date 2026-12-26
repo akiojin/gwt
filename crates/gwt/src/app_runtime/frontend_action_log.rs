@@ -767,7 +767,6 @@ pub(super) fn frontend_user_action_log(event: &FrontendEvent) -> Option<Frontend
             FrontendUserActionLog::new("update_user_hooks", "settings").mode(match change {
                 gwt::user_hooks::UserHookChange::Register { .. } => "register",
                 gwt::user_hooks::UserHookChange::Remove { .. } => "remove",
-                gwt::user_hooks::UserHookChange::Switch { .. } => "switch",
             })
         }
         // The text of a memory never enters the action log.

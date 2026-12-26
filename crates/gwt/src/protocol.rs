@@ -2810,6 +2810,10 @@ pub struct HubStateView {
     /// permission, for every project (github-api-budget FR-012).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub github_sign_in: Option<gwt_core::github_sign_in::SignInProblem>,
+    /// Set while gwt cannot write with the App of these projects
+    /// (github-identity-separation FR-053).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub github_app_stop: Option<crate::github_apps::StoppedApp>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -3676,14 +3680,6 @@ pub struct PoolAccountSessionView {
     pub is_pm: bool,
     pub execution_account: PoolExecutionAccountView,
     pub account_switches: Vec<gwt_agent::session::AccountSwitch>,
-    /// The account it goes on with when a person asks for another one.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub next_account_id: Option<String>,
-    /// The task it works on, and the project that has it.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub issue_number: Option<u64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub project_key: Option<String>,
 }
 
 /// Issue #7841: whether an account's credential home is signed in.

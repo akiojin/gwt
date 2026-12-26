@@ -346,38 +346,6 @@ test("an account goes by its mail address, or by the name the person gave it", (
   assert.deepEqual(column.map(row => row.title), ["Claude one@example.test", "Codex 1", "Claude Night work", "API key ••••4f2a", "Local model 192.168.0.20:1234"]);
 });
 
-// tools-and-accounts FR-036.
-test("an account's own page has the tasks that use it, and names the account they go on with", async () => {
-  const { parseHTML } = await import("linkedom");
-  const { document, window } = parseHTML("<main></main>");
-  Object.assign(globalThis, { document, window, requestAnimationFrame: run => setImmediate(run), cancelAnimationFrame: () => {} });
-  const { createExecutionEnvironments } = await import("../execution-environments.js");
-  const { createUiStateStore } = await import("../ui-state-store.js");
-  const definitionsModel = createUiStateStore({ view: null, look: null, refusal: null });
-  const settle = async () => { for (let turn = 0; turn < 20; turn += 1) await new Promise(resolve => setImmediate(resolve)); };
-  const store = value => ({ read: () => value, subscribe: () => () => {} });
-  const sent = [];
-  const screen = createExecutionEnvironments({
-    document, definitionsModel, usageModel: store({ providers: PROVIDERS, accounts: [] }), getAccountUsage: () => ({}), send: message => { sent.push(message); },
-    taskUrl: (key, issue) => `/p/${key}?issue=${issue}`, scheduleFrame: run => run(),
-  });
-  const session = (id, account, next) => ({ id, title: `Task of ${id}`, is_pm: false, execution_account: { account_id: account }, account_switches: [], issue_number: 7, project_key: "0123456789abcdef", ...(next && { next_account_id: next }) });
-  definitionsModel.update(state => ({ ...state, view: { ...pooled().view, active_sessions: [session("one", "claude", "claude-2"), session("two", "codex", null)] } }));
-  document.querySelector("main").append(screen.element);
-  screen.open("detail", "claude");
-  await settle();
-  const rows = [...screen.element.querySelectorAll("[data-account-session]")];
-  assert.deepEqual(rows.map(row => row.dataset.accountSession), ["one"], "only the tasks of this account");
-  assert.equal(rows[0].querySelector("a").getAttribute("href"), "/p/0123456789abcdef?issue=7");
-  const button = rows[0].querySelector("button");
-  assert.match(button.textContent, /^Go on with .*Claude Code 2/);
-  button.click();
-  assert.deepEqual(sent.at(-1), { kind: "resume_next_pool_account", id: "one" });
-  screen.open("detail", "codex");
-  await settle();
-  assert.match(screen.element.querySelector('[data-account-session="two"]').textContent, /No other account of this tool is signed in\./);
-});
-
 test("the last account that can start work by itself stays on", () => {
   const { column } = inOrder({ accounts_off: ["codex", "claude-2", "claude-3"] });
   assert.deepEqual(column.map(row => [row.on, row.onlyOne]), [[true, true], [false, false], [false, false], [false, false], [true, false]],

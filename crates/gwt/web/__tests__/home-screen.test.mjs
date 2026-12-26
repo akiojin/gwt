@@ -457,8 +457,8 @@ test("AC-039: the overall PM tells its own limit in All", async () => {
   assert.match(hint(home), /You can send now/);
 });
 
-// FR-054, AC-054.
-test("AC-054: Home says why the overall PM could not start, and starts it again", async () => {
+// FR-065, AC-066.
+test("AC-066: Home says why the overall PM could not start, and starts it again", async () => {
   const home = fixture();
   const held = pm_hold => overall([], { pm_state: "stopped", pm_hold });
   const block = kind => ({ why: "stopped", block: { kind, reason: "claude ended at once.", required_operation: "x", restart_clears_it: true } });

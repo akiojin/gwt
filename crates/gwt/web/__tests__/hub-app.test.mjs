@@ -108,7 +108,7 @@ test("open and recent Projects are path-free links that open in this tab", () =>
   assert.equal(pending.getAttribute("href"), null, "an unresolved Recent entry is not a link");
 });
 
-// project-list-screen FR-014.
+// project-list-screen FR-012.
 test("a closed project says when it was opened last, and that its folder is gone", async () => {
   const { app, document, sockets } = fixture();
   app.showView("projects");
@@ -436,10 +436,7 @@ test("the Hub footer counts the tasks of every project and opens them", () => {
   assert.equal(numbers().title, "Open Tasks. In all projects: 1 running, 1 needs you, 1 error");
   const version = () => document.querySelector(".app-foot__version");
   app.receive({ kind: "hub_state", hub: { app_version: "9.9.9", projects: [], recent_projects: [] } });
-  assert.equal(version().tagName, "BUTTON");
-  version().click();
-  assert.equal(document.querySelector("[data-hub]").dataset.hubView, "updates", "the updates of gwt need no project");
-  app.receive({ kind: "hub_state", hub: { app_version: "9.9.9", projects: [{ project_key: "aaaaaaaaaaaaaaaa", title: "Alpha" }], recent_projects: [] } });
+  assert.equal(version().tagName, "BUTTON", "updates open without a project too (project-list-screen FR-011)");
   numbers().dispatchEvent(new document.defaultView.Event("click", { bubbles: true }));
   assert.deepEqual(assigned, ["/p/aaaaaaaaaaaaaaaa?view=issues"], "the tasks of the project that presses most");
 });

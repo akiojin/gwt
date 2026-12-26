@@ -1423,7 +1423,7 @@ __export(SessionFacts_exports, {
 });
 module.exports = __toCommonJS(SessionFacts_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
-function SessionFacts({ facts = [], open = [] }) {
+function SessionFacts({ facts = [], open = [], openFact = {} }) {
   return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
     open.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "monitor-open", "aria-label": "Why it is not finished", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { children: "Why it is not finished" }),
@@ -1434,7 +1434,7 @@ function SessionFacts({ facts = [], open = [] }) {
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dl", { className: "monitor-facts", children: facts.map(([label, value]) => value && value !== "—" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "monitor-fact", "data-fact": label, children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: label }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dd", { children: value })
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dd", { children: openFact[label] ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-action": "open-fact", onClick: openFact[label], children: value }) : value })
     ] }, label) : null) })
   ] });
 }
@@ -3821,19 +3821,28 @@ function AccountLogin({ login, row, error, onMount, onClose }) {
     }
   );
 }
-function AccountSessions({ sessions, rows, saving, account = null, onResume }) {
-  const usingAccounts = sessions.filter(({ execution_account: used }) => used?.account_id && (!account || used.account_id === account));
+function AccountSessions({ sessions, rows, saving, onResume }) {
+  const usingAccounts = sessions.filter((session) => session.execution_account?.account_id);
   if (!usingAccounts.length) return null;
   const name = (id) => rows.find((row) => row.id === id)?.title || id;
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: account ? "exec-env__detail" : "exec-env__manage", "aria-label": account ? "Using it now" : "Tasks at work", children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: account ? "Using it now" : "Tasks at work" }),
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "exec-env__manage", "aria-label": "Active sessions", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: "Active sessions" }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "exec-env__list", children: usingAccounts.map((session) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { className: "exec-env__card", "data-account-session": session.id, children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "exec-env__card-head", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: session.url ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("a", { href: session.url, children: session.title }) : session.title }) }),
-      account ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__meta", children: `Using ${name(session.execution_account.account_id)}` }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "exec-env__card-head", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", { children: session.title }) }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__meta", children: `Using ${name(session.execution_account.account_id)}` }),
       session.account_switches?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { className: "exec-env__reasons", "aria-label": "Changes of sign-in", children: session.account_switches.map((change) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: `${name(change.from)} → ${name(change.to)} (${change.reason === "rate_limit" ? "rate limit" : "manual"})` }, `${change.at}:${change.from}:${change.to}`)) }) : null,
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "exec-env__actions", children: session.next_account_id ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", disabled: saving, onClick: () => onResume(session.id), children: `Go on with ${name(session.next_account_id)}` }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: "No other account of this tool is signed in." }) })
-    ] }, session.id)) }),
-    usingAccounts.some((session) => session.next_account_id) ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: "It changes after the reply at work. The conversation goes on from where it was." }) : null
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "exec-env__actions", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+        "button",
+        {
+          type: "button",
+          disabled: saving || session.account_switch_pending || Boolean(session.resume_blocked_reason),
+          onClick: () => onResume(session.id),
+          children: session.is_pm ? "Resume PM on the next sign-in" : "Resume on the next sign-in"
+        }
+      ) }),
+      session.resume_blocked_reason ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__reason", children: session.resume_blocked_reason }) : null,
+      session.account_switch_pending ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", role: "status", children: "Waiting to resume on the next sign-in" }) : null
+    ] }, session.id)) })
   ] });
 }
 });
@@ -4310,16 +4319,20 @@ function CurrentWork({ member, current, title, onOpen, date, recordedConfig, rec
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ol", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { className: "roster-now", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("small", { children: "Now" }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", onClick: onOpen, children: [
-        current.issue_number ? `#${current.issue_number}` : "—",
-        " ",
+        current.issue_number ? `#${current.issue_number} ` : "",
         title
       ] }),
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("small", { className: "roster-current-start", children: started === "—" ? "Started: —" : `Started: ${started}` }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("small", { className: "roster-current-start", children: started === "—" ? "Started: not recorded" : `Started: ${started}` }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("small", { className: "roster-current-config", children: recordedConfig(record) }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("small", { className: "roster-current-role", children: recordedRole(record) }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Current work" })
     ] }) })
   ] });
+}
+function historyPeriod(start, end) {
+  if (start === "—" && end === "—") return "Time not recorded";
+  if (end === "—") return `Started ${start}`;
+  return start === "—" ? `Ended ${end}` : `${start} – ${end}`;
 }
 function AssignmentHistory({ member, current, date, recordedConfig, recordedRole }) {
   const timestamp = (item) => Date.parse(item.ended_at || item.started_at) || 0;
@@ -4329,16 +4342,8 @@ function AssignmentHistory({ member, current, date, recordedConfig, recordedRole
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("ol", { children: [
       entries.length === 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("li", { children: "No assignment history yet." }),
       entries.map((item) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("small", { children: [
-          date(item.started_at),
-          " – ",
-          date(item.ended_at)
-        ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
-          item.issue_number ? issueNumberLabel(item.issue_number, item.other_repository) : "—",
-          " ",
-          item.title || "—"
-        ] }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("small", { children: historyPeriod(date(item.started_at), date(item.ended_at)) }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: issueLabel(item) }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("small", { className: "roster-history-config", children: recordedConfig(item) }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("small", { className: "roster-history-role", children: recordedRole(item) }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("small", { children: item.result || "—" })
@@ -6276,7 +6281,6 @@ function Detail({ model, row, headingRef, actions }) {
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: "Applies to every Claude sign-in. gwt reads the saved sign-in and asks Anthropic, at most once every 3 minutes. While this is off, gwt neither reads the sign-in nor connects, and learns of a limit only when a session reaches it." })
       ] }) : usage?.provider === "codex" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "exec-env__hint", children: "Read from the session files Codex keeps on this computer." }) : null
     ] }) : null,
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_AccountPool.AccountSessions, { sessions: model.activeSessions || [], rows: actions.rows, account: account?.id ?? row.id, saving: model.saving, onResume: actions.onResumeNextPoolAccount }),
     place ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(AccountProjects, { id: place.id, on: place.on, projects: model.projectAccounts || [] }) : null,
     account ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_ExecutionEnvironmentForms.SharedTools, { account: place, choices: row.shares, sharing, saving: model.saving, onOpen: (id) => onNavigate("detail", id), onAdd }) : null,
     environment.readOnlyReason ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_ExecutionEnvironmentForms.ToolSettings, { environment }) : null,
@@ -6393,8 +6397,6 @@ function ExecutionEnvironments({
       onUseForPm,
       getAccountUsage,
       onSetUsageCollection,
-      onResumeNextPoolAccount,
-      rows,
       onSignIn: signIn,
       onDelete: (item) => setDialog({ kind: "delete", id: item.id })
     } }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Accounts, { model, headingRef, actions: {
@@ -8294,14 +8296,12 @@ function OpenRow({ project, side, actions }) {
 function ClosedRow({ project, actions }) {
   const { gone, opened } = project;
   return project.key ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-hub__row", "data-project-row": project.key, children: [
-    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-hub__main", children: [
-      /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ProjectLink, { project }),
-      gone || opened ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "gwt-hub__facts", children: [
-        gone ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-hub__fact", "data-fact": "unknown", children: "Its folder was moved, renamed or deleted" }) : null,
-        opened ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-hub__fact", "data-fact": "at", children: opened }) : null
-      ] }) : null
-    ] }),
-    gone ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-hub__screens", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-find-folder": "", "aria-label": `Open the folder of ${project.name} from where it is now`, onClick: actions.openFolder, children: "Open its folder…" }) }) : null
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ProjectLink, { project }),
+    gone ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-hub__screens", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-find-folder": "", "aria-label": `Open the folder of ${project.name} from where it is now`, onClick: actions.openFolder, children: "Open its folder…" }) }) : null,
+    gone || opened ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "gwt-hub__facts", children: [
+      gone ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-hub__fact", "data-fact": "unknown", children: "Its folder was moved, renamed or deleted" }) : null,
+      opened ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-hub__fact", "data-fact": "at", children: opened }) : null
+    ] }) : null
   ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "gwt-hub__project is-pending", "aria-disabled": "true", children: project.name });
 }
 function OrphanRow({ project, actions }) {
@@ -8707,7 +8707,10 @@ function StopTask({ stop, number, onStop, onClose }) {
   ] });
 }
 function Facts({ facts }) {
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dl", { children: facts.map(([term, text]) => [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: term }, `${term}:term`), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dd", { children: text }, `${term}:text`)]) });
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dl", { children: facts.map(([term, text, pages = []]) => [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: term }, `${term}:term`), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("dd", { children: [
+    text,
+    pages.map((page) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "issue-check-result", children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ExternalLink, { href: page.url, children: `See the result of ${page.name}` }) }, page.name))
+  ] }, `${term}:text`)]) });
 }
 const CLOSE_PREVIEW = { text: "Return to the list of tasks.", key: "close-preview" };
 function Tabs({ begun, actions }) {
@@ -8864,6 +8867,14 @@ function PullRequest({ view }) {
       url ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ExternalLink, { href: url, children: `#${number}` }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: `#${number}` })
     ] }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Facts, { facts })
+  ] });
+}
+function Together({ view, actions }) {
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "knowledge-section issue-together", "aria-label": `Tasks done together with #${view.number}`, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "knowledge-section-title", children: "Works together with" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: view.together.map((other) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CompactButton, { action: "open-together", onClick: () => actions.openIssue(other), children: `#${other}` }, other)) }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: "One agent does these tasks in one piece of work. The Project Manager put them together, and can separate them." }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CompactButton, { action: "ask-to-separate", onClick: () => actions.askToSeparate(view.together), children: "Ask the PM to separate them" })
   ] });
 }
 function Operation({ id, title, status, children }) {
@@ -9097,6 +9108,7 @@ function Body({ view, actions }) {
     view.agents.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Agents, { view, actions }),
     view.pullRequest && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PullRequest, { view }),
     view.run && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(HowItRuns, { rows: view.run, number: view.number, actions }),
+    view.together.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Together, { view, actions }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Operations, { view, actions, onPastSessions: () => (0, import_focus.goToSection)(related.current) }),
     view.loading && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "knowledge-detail-empty", children: "Loading detail" }),
     view.theme && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ThemeProgress, { theme: view.theme, actions }),
@@ -13876,7 +13888,7 @@ module.exports = __toCommonJS(ProjectScripts_exports);
 var import_jsx_runtime = require("react/jsx-runtime");
 var import_useStoreSelector = require("src/store/useStoreSelector.js");
 const selectView = (view) => view;
-const TIMINGS = [["session_start", "When a session starts"], ["pre_tool", "Before a tool is used"], ["post_tool", "After a tool was used"], ["stop", "When an agent has answered"]];
+const TIMINGS = [["session_start", "When a session starts"], ["stop", "When an agent stops"]];
 const PROBLEMS = { missing: "The file is not there.", not_a_file: "This is not a file.", not_executable: "The file is not executable." };
 const timingLabel = (timing) => TIMINGS.find(([value]) => value === timing)?.[1] || timing;
 function AddScript({ view, actions }) {
@@ -13905,14 +13917,13 @@ function ProjectScripts({ store, actions }) {
       view.error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "settings-status", role: "alert", children: view.error }) : null,
       !view.scripts && !view.error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "settings-help", role: "status", children: "Loading…" }) : null,
       view.scripts && !view.scripts.length && !view.error ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "settings-help", children: "None yet." }) : null,
-      view.scripts?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { children: view.scripts.map(({ timing, script, state, on = true }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { "data-role": "user-hook", "data-state": state, children: [
+      view.scripts?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ul", { children: view.scripts.map(({ timing, script, state }) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { "data-role": "user-hook", "data-state": state, children: [
         /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("b", { children: script.split(/[\\/]/).pop() }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: timingLabel(timing) }),
           /* @__PURE__ */ (0, import_jsx_runtime.jsx)("code", { children: script }),
           PROBLEMS[state] ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "settings-status", "data-state": "error", children: `${PROBLEMS[state]} gwt does not start it.` }) : null
         ] }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", { type: "checkbox", className: "settings-checkbox settings-switch", "data-action": "switch-user-hook", checked: on, disabled: Boolean(view.pending), "aria-label": `Start ${script}: ${timingLabel(timing)}`, onChange: () => actions.turn(timing, script, !on) }),
         /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button", "data-action": "remove-user-hook", disabled: Boolean(view.pending), "aria-label": `Remove ${script}: ${timingLabel(timing)}`, onClick: () => actions.unregister(timing, script), children: "Remove" })
       ] }, `${timing} ${script}`)) }) : null,
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(AddScript, { view, actions })
@@ -15363,6 +15374,7 @@ const COPY = {
     gone: "Upstream is gone",
     noWorktree: "No worktree",
     shared: "Shared branch",
+    pm: "The PM's own",
     viewing: "Showing files",
     empty: "This repository has no local branches yet.",
     start: "Start here",
@@ -15476,6 +15488,7 @@ function BranchRow({ branch, view, actions, onView }) {
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { className: "repo-screen__line", children: [
         branch.worktree ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "repo-screen__open", title: copy.view(branch.name), onClick: () => onView(branch.worktree), children: name }) : name,
         branch.shared ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "repo-screen__pill", "data-tone": "accent", children: copy.shared }) : null,
+        branch.pm ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "repo-screen__pill", children: copy.pm }) : null,
         viewing ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "repo-screen__pill", children: copy.viewing }) : null,
         branch.worktree ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "repo-screen__faint", children: copy.noWorktree })
       ] }),
@@ -15488,7 +15501,7 @@ function BranchRow({ branch, view, actions, onView }) {
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { "data-zero": !branch.behind || void 0, "aria-label": `${branch.behind} behind`, children: `↓${branch.behind}` })
     ] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { "data-zero": true, children: "—" }) }),
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "repo-screen__cell-issue", children: branch.issue ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "repo-screen__link", "aria-label": copy.issue(branch.issue), onClick: () => actions.openIssue(branch.issue), children: `#${branch.issue}` }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "repo-screen__faint", children: "—" }) }),
-    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "repo-screen__cell-action", children: agent ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", "data-repo-conversation": true, onClick: () => actions.openConversation(agent.window_id), children: copy.conversation }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", "data-repo-start": true, onClick: () => actions.start(branch.name), children: branch.shared ? copy.start : copy.resume }) })
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "repo-screen__cell-action", children: agent ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", "data-repo-conversation": true, onClick: () => actions.openConversation(agent.window_id), children: copy.conversation }) : branch.pm ? null : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", "data-repo-start": true, onClick: () => actions.start(branch.name), children: branch.shared ? copy.start : copy.resume }) })
   ] });
 }
 function Branches({ view, actions, onView }) {
@@ -18218,6 +18231,13 @@ function Failure({ failure, actions }) {
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dt", { children: label }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("dd", { children: value })
     ] }, label)) }) : null,
+    failure.tries?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", { id: "task-failed-tries", children: "Each try that failed" }),
+      /* @__PURE__ */ (0, import_jsx_runtime.jsx)("ol", { className: "task-talk__tries", "aria-labelledby": "task-failed-tries", children: failure.tries.map((item) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("li", { value: item.number, children: [
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { className: "task-talk__quiet", children: [item.at, item.name].filter(Boolean).join(" · ") }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { children: item.reason })
+      ] }, item.number)) })
+    ] }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-talk__failure-acts", children: [
       failure.canRetry ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button primary", "data-action": "retry", disabled: failure.retrying, onClick: actions.retry, children: failure.held ? failure.retrying ? "Putting it back…" : "Put it back in the queue" : failure.retrying ? "Starting…" : failure.stopped ? "Continue" : "Try again" }) : null,
       actions.reportFailure && (failure.canRetry || !failure.held) ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-action": "report-bug", title: "For a problem of gwt itself, not of this project", onClick: () => actions.reportFailure(failure), children: "Report a gwt bug" }) : null
@@ -18248,6 +18268,27 @@ function Unwatched({ session, number, actions, askToStop }) {
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button is-compact", "data-action": "unwatched-terminal", onClick: () => actions.showTerminal(session.id), children: "See its terminal" }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "wizard-button is-compact", "data-action": "unwatched-stop", onClick: () => askToStop(session.id, "queue_front"), children: "Stop and start again…" })
     ] })
+  ] });
+}
+function StandIn({ session, number, askToStop }) {
+  const { asked, runs } = session.standsIn;
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "task-talk__waits", role: "status", "aria-label": `${session.name} runs another model`, "data-stands-in": "", children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h2", { children: [
+      session.name,
+      " runs another model"
+    ] }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { children: [
+      "gwt asked for ",
+      asked,
+      ", and it runs ",
+      runs,
+      ". The tool changed it by itself and gave no reason."
+    ] }),
+    number ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: "wizard-button is-compact", "data-action": "ask-model-again", onClick: () => askToStop(session.id, "queue_front"), children: [
+      "Start again with ",
+      asked,
+      "…"
+    ] }) }) : null
   ] });
 }
 function Choices({ legend, name, options, value, onChange }) {
@@ -18479,6 +18520,7 @@ function Conversation({ view, actions, askToStop }) {
         view.sessions.map((session) => session.launch && !session.launch.failure ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Launch, { session }, session.id) : null),
         view.typing.map((agent) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Typing, { agent }, agent.id)),
         view.sessions.map((session) => session.unheard ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Unheard, { session, actions, askToStop }, session.id) : null),
+        view.sessions.map((session) => session.standsIn ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(StandIn, { session, number: view.number, askToStop }, session.id) : null),
         view.sessions.map((session) => session.unwatched && !session.unheard ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Unwatched, { session, number: view.number, actions, askToStop }, session.id) : null),
         view.place || view.waits?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_QueuePlace.QueuePlace, { place: view.place, waits: view.waits, actions }) : null,
         view.stuck ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "task-talk__waits", role: "status", "aria-label": "Why it is stuck", "data-stuck": view.stuck.kind ?? "", children: [
@@ -18597,6 +18639,17 @@ function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal, onBack
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Status, { session })
     ] }, session.id)) }) : null,
     selected?.paused ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Paused, { asked: selected.paused }) : null,
+    view.together?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", { className: "task-talk__quiet", "data-together": "", children: [
+      "One agent does this task together with ",
+      view.together.map((other, index) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+        index ? ", " : "",
+        /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", { type: "button", className: "text-button", onClick: () => actions.openTask(other), children: [
+          "#",
+          other
+        ] })
+      ] }, other)),
+      "."
+    ] }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Stalled, { notes: view.notes }),
     selected?.reason ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: "task-talk__quiet", "data-reason": "", children: selected.reason }) : null,
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "task-talk__body", children: [
@@ -18606,7 +18659,7 @@ function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal, onBack
         setAfterStop(next);
       } }, view.key),
       facts && selected?.facts?.length ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("aside", { className: "task-talk__facts", "aria-label": "Session details", children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SessionFacts.SessionFacts, { facts: selected.facts, open: selected.open }),
+        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_SessionFacts.SessionFacts, { facts: selected.facts, open: selected.open, openFact: actions.openFact }),
         view.number && view.tokens ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(TaskTokens, { tokens: view.tokens }) : null
       ] }) : null
     ] }),

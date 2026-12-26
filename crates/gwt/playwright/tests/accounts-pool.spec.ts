@@ -143,12 +143,12 @@ exit 1
     await expect.poll(order).toEqual(["codex-2", "codex"]);
     const active = surface.locator("[data-account-session]").filter({ hasText: "Using Codex 1" });
     await expect(active).toHaveCount(1);
-    await expect(active.getByRole("button", { name: "Go on with Codex 2" })).toBeEnabled();
+    await expect(active.getByRole("button", { name: "Resume on the next sign-in" })).toBeEnabled();
     expect(await fixture.launches()).toEqual([running]);
     expect(() => process.kill(running.pid, 0), "the original native provider remains alive").not.toThrow();
     await info.attach("account priorities", { body: await surface.screenshot(), contentType: "image/png" });
 
-    await active.getByRole("button", { name: "Go on with Codex 2" }).click();
+    await active.getByRole("button", { name: "Resume on the next sign-in" }).click();
     await expect.poll(fixture.launches, { timeout: 45_000 }).toHaveLength(2);
     const [, affected] = await fixture.launches();
     expect(affected.resume_session_id).toBe(running.provider_session_id);

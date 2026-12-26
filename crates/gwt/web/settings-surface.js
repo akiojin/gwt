@@ -72,8 +72,8 @@ const agentResourceWire = resource => ({
 const SAVED_SYSTEM_SETTINGS = ["language", "codexTrustManagedHooks", "boardProvider", "agentResource"];
 
 export function createSettingsSurface({
-  document = globalThis.document,
   confirm,
+  document = globalThis.document,
   onOpenTools = () => {},
   // gwt's own log, which also holds what updates recorded.
   onOpenLogs = () => {},

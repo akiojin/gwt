@@ -94,7 +94,7 @@ fn project_route_for_a_known_recent_project_auto_opens_it_for_the_bound_client()
         .all(|event| !matches!(event.event, BackendEvent::ProjectNotFound { .. })));
 }
 
-/// project-list-screen FR-014: a closed project says that its folder is not
+/// project-list-screen FR-012: a closed project says that its folder is not
 /// there any more before anybody opens it.
 #[test]
 fn the_list_says_which_closed_projects_lost_their_folder() {

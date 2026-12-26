@@ -119,6 +119,7 @@ const SAY = {
   used: count => (count === 1 ? "used by 1 project" : `used by ${count} projects`),
   start: repository => `Once it is ready, gwt writes to ${repository} with it. You can change that for each project in its settings.`,
   stopped: reason => `gwt cannot write to GitHub now, and does not use your login instead. ${reason}`,
+  notYet: "GitHub still does not let the App write here.",
   steps: ["Uninstall", "Delete the key", "Delete the registration"],
   failed: "gwt tries again by itself. The key stays until the App is uninstalled.",
   remains: "gwt cannot uninstall this App any more. Deleting the registration uninstalls it too.",
@@ -268,6 +269,8 @@ export function createGithubApps({ document, window, send, post = postForm }) {
   let timer = null;
   let page = null;
   let guided = false;
+  let rechecked = null;
+  const answerCheck = error => { const tell = rechecked; rechecked = null; tell?.({ error }); };
 
   function request(action, person = false) {
     if (send({ kind: "github_apps", action, ...(person && { person }) }) === "unavailable") return false;
@@ -425,6 +428,16 @@ export function createGithubApps({ document, window, send, post = postForm }) {
         },
       });
     },
+    /**
+     * Ask GitHub again about this project's App. `onChange` gets
+     * `{ asking: true }`, then `{ error }`, empty once gwt can write.
+     */
+    recheck(onChange) {
+      if (rechecked || busy()) return;
+      if (!request({ kind: "check" })) { onChange({ error: COPY.offline }); return; }
+      rechecked = onChange;
+      onChange({ asking: true });
+    },
     /** This computer's Apps and what is left of removed ones. */
     mountApps: container => mount("github-apps", container),
     /** Whose name this project writes with. */
@@ -451,6 +464,7 @@ export function createGithubApps({ document, window, send, post = postForm }) {
     },
     received(event) {
       waiting = Math.max(0, waiting - 1);
+      if (!waiting) answerCheck(event.error || (event.view?.app?.status === "ready" ? "" : SAY.notYet));
       const url = event.open;
       if (file) {
         const path = typeof url === "string" && url.startsWith("/github-app/key?") ? url : "";
@@ -477,6 +491,7 @@ export function createGithubApps({ document, window, send, post = postForm }) {
     },
     connectionLost() {
       waiting = 0;
+      answerCheck(COPY.offline);
       closePage();
       // A key already on its way says itself what became of it.
       if (state.read().givingKey && !file) { set({ pending: false }); return; }
