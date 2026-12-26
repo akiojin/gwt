@@ -217,24 +217,8 @@ jobs:
           # The bump commit is HEAD; everything below it must still be covered.
           python3 scripts/release_candidate.py promotable --version "$NEW_VERSION" --ref HEAD~1 >/dev/null
 
-      - name: Freeze release snapshot
-        id: snapshot
-        env:
-          TAG_NAME: ${{ steps.version.outputs.tag_name }}
-        run: |
-          set -euo pipefail
-          RELEASE_BRANCH="release/${TAG_NAME}"
-          # The bump and its snapshot land together or not at all: a bump alone
-          # on develop is covered by no candidate, so no re-run could finish it.
-          # The empty expected ref only creates the snapshot. Never advance a
-          # previous one when develop keeps receiving PRs.
-          if ! git push --atomic --force-with-lease="refs/heads/${RELEASE_BRANCH}:" origin HEAD:refs/heads/develop "HEAD:refs/heads/${RELEASE_BRANCH}"; then
-            echo "::error::Could not push the bump to develop together with ${RELEASE_BRANCH}; neither ref changed. If its snapshot already exists, finish its Release PR instead of overwriting it. Otherwise run Prepare Release again." >&2
-            exit 1
-          fi
-          echo "branch=${RELEASE_BRANCH}" >> "$GITHUB_OUTPUT"
-          echo "Frozen release: ${RELEASE_BRANCH} at $(git rev-parse HEAD)"
-
+      # Before anything is pushed: once the bump is on develop, a failure here
+      # leaves a version without its Release PR, and a second run is refused.
       - name: Render Release PR body
         id: body
         env:
@@ -270,6 +254,24 @@ jobs:
           rm -f "$BREAKING_FILE"
           printf '\n## Promoted from\n\n- %s\n' "$RC_TAG" >> "$BODY_FILE"
           echo "file=${BODY_FILE}" >> "$GITHUB_OUTPUT"
+
+      - name: Freeze release snapshot
+        id: snapshot
+        env:
+          TAG_NAME: ${{ steps.version.outputs.tag_name }}
+        run: |
+          set -euo pipefail
+          RELEASE_BRANCH="release/${TAG_NAME}"
+          # The bump and its snapshot land together or not at all: a bump alone
+          # on develop is covered by no candidate, so no re-run could finish it.
+          # The empty expected ref only creates the snapshot. Never advance a
+          # previous one when develop keeps receiving PRs.
+          if ! git push --atomic --force-with-lease="refs/heads/${RELEASE_BRANCH}:" origin HEAD:refs/heads/develop "HEAD:refs/heads/${RELEASE_BRANCH}"; then
+            echo "::error::Could not push the bump to develop together with ${RELEASE_BRANCH}; neither ref changed. If its snapshot already exists, finish its Release PR instead of overwriting it. Otherwise run Prepare Release again." >&2
+            exit 1
+          fi
+          echo "branch=${RELEASE_BRANCH}" >> "$GITHUB_OUTPUT"
+          echo "Frozen release: ${RELEASE_BRANCH} at $(git rev-parse HEAD)"
 
       - name: Create or update Release PR
         env:

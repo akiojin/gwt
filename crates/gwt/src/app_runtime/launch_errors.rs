@@ -268,6 +268,14 @@ impl AppRuntime {
             .map(|(_, hint)| *hint)
     }
 
+    /// The supported tool this launch did not find on the computer.
+    pub(super) fn missing_tool(detail: &str) -> Option<&'static gwt_agent::BuiltinAgentDescriptor> {
+        gwt_agent::builtin_agent_descriptors().iter().find(|tool| {
+            Self::is_missing_binary_error(detail, tool.command)
+                || Self::is_unresolved_preflight_runner_error(detail, tool.command)
+        })
+    }
+
     /// A missing installed executable fails the preflight health check before
     /// PTY spawn and receives the same install guidance as a spawn failure.
     fn is_unresolved_preflight_runner_error(detail: &str, command: &str) -> bool {

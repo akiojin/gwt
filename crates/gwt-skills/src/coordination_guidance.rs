@@ -278,6 +278,14 @@ settle it with `{"type":"close_disagreement","disagreement_id":"<id>",
 is reported as `stalled`: register a decision instead of arguing on.
 `board.show` with `{"discussion":true,"owner":"2338"}` lists both.
 
+To call one agent into the discussion, mention its `session:<id>` or
+`branch:<name>` in the post that opens the thread or in a reply. It is told
+during its turn, interrupts its implementation, answers under `params.parent`
+and goes back to its work; `awaiting` names whoever has not answered yet.
+`agent:<id>` only notifies and interrupts nobody. Call an agent only when your
+work needs its word. When you are called yourself, answer first and leave your
+uncommitted work as it is.
+
 ### Decisions: register them in the gwtd decision queue
 
 When the work needs a decision you cannot make yourself, register it in
@@ -526,17 +534,17 @@ gwtd binary:
 
 There is no standalone `gwt-search` executable.
 
-## Delivery: Ready PRs only, always auto-merge
+## Delivery: Ready PRs only
 
 **Draft PRs are prohibited (owner ruling, 2026-10-23).** Create
 every PR non-draft. Never open a Draft, and mark
-any Draft you inherit ready with `pr.ready`. "It is still in progress, so keep
+any Draft you inherit ready with `pr.ready`, unless a person made it a Draft to
+hold the merge. "It is still in progress, so keep
 it a Draft" is no longer a valid state.
 
-**Never enable auto-merge yourself**, at PR creation or afterwards. The
-repository's merge automation enables it. A PR under independent review is
-armed by gwt Issues only after a PASS verdict for its head is recorded; a PR
-armed earlier is merged by required CI before the verdict.
+**Never enable auto-merge yourself**, at PR creation or afterwards, and never
+disable it. Merging belongs to the repository: its CI, its protection rules and
+its own merge automation decide. Not being able to enable it is not a blocker.
 
 CI is therefore the only delivery gate. That makes PR scope the thing to get
 right: cut each PR so it is independently shippable, and when work remains,
@@ -883,6 +891,14 @@ blocker が解消したら、必ず明示的に escalation を閉じます（他
 `stalled` になるので、議論を続けずに判断キューへ登録します。一覧は
 `board.show` の `{"discussion":true,"owner":"2338"}` で読めます。
 
+特定の担当を議論に呼ぶときは、開く投稿か返信で、その担当の
+`session:<id>` か `branch:<name>` を mention します。呼ばれた担当は作業の
+途中で知らされ、実装を中断し、`params.parent` でスレッドに答えてから元の
+作業へ戻ります。まだ答えていない担当は `awaiting` に出ます。`agent:<id>`
+は知らせるだけで、だれの作業も中断しません。呼ぶのは、その担当の答えが
+要るときだけにします。自分が呼ばれたら、未コミットの変更はそのままにして、
+先に答えます。
+
 ### 判断: gwtd の判断キューへ登録する
 
 自分では決められない判断が必要になったら、判断キューへ登録します。キュー
@@ -1206,10 +1222,7 @@ Choose the reference for the current action; read only the relevant sections.
 const REFERENCE_SECTIONS: &[(&str, &str)] = &[
     ("board.md", "# gwt Coordination"),
     ("work.md", "## Work (current state)"),
-    (
-        "delivery.md",
-        "## Delivery: Ready PRs only, always auto-merge",
-    ),
+    ("delivery.md", "## Delivery: Ready PRs only"),
     ("history.md", "## Persisted Work files"),
 ];
 
@@ -1314,31 +1327,69 @@ mod tests {
         read_contract(skill_path(&dir.path().join(".claude/skills"))).unwrap()
     }
 
-    /// Issue #7697 AC-5: an agent told to enable auto-merge arms a PR before
-    /// its independent review verdict, and required CI then merges it.
+    /// issue-monitor-autonomous-mode FR-018: merging is the repository's. The
+    /// coordination contract and the PR skill must say the same thing, and
+    /// name no account: every project gets both.
     #[test]
-    fn issue_7697_generated_coordination_contract() {
+    fn coordination_contract_leaves_merging_to_the_repository() {
         let contract = render_contract();
         assert!(contract.contains("**Never enable auto-merge yourself**"));
-        assert!(contract
-            .contains("armed by gwt Issues only after a PASS verdict for its head is recorded"));
+        assert!(contract.contains("Merging belongs to the repository"));
+        assert!(!contract.contains("armed by gwt Issues"));
         assert!(!contract.contains("enable `auto-merge` on it"));
     }
 
     #[test]
-    fn delivery_flow_enables_auto_merge_at_creation() {
+    fn pr_skills_leave_merging_to_the_repository() {
         let workspace_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         for provider in [".claude", ".codex"] {
+            for (skill, files) in [
+                (
+                    "gwt-manage-pr",
+                    &[
+                        "create.md",
+                        "create-flow.md",
+                        "deliver.md",
+                        "deliver-flow.md",
+                        "pr-body-template.md",
+                        "ready-gate.md",
+                        "routing-preflight.md",
+                    ][..],
+                ),
+                ("gwt-execute", &["verification-delivery.md"][..]),
+            ] {
+                for file in files {
+                    let path = workspace_root
+                        .join(provider)
+                        .join("skills")
+                        .join(skill)
+                        .join("references")
+                        .join(file);
+                    let text = std::fs::read_to_string(&path).expect("PR reference");
+                    for retired in [
+                        "akiojin",
+                        "enable auto-merge at creation",
+                        "Convert to Draft",
+                        "Use Draft only to pause merging",
+                    ] {
+                        assert!(!text.contains(retired), "{}: {retired}", path.display());
+                    }
+                }
+            }
             let flow = std::fs::read_to_string(
                 workspace_root
                     .join(provider)
                     .join("skills/gwt-manage-pr/references/deliver-flow.md"),
             )
             .expect("deliver flow");
-            assert!(flow.contains("enable auto-merge at creation"));
-            assert!(!flow.contains("nor the agent enables auto-merge"));
-            assert!(!flow.contains("gwt Issues only after a PASS verdict for its head is recorded"));
-            assert!(!flow.contains("arms the merge"));
+            for required in [
+                "Merging belongs to the repository",
+                "never enable or disable\nauto-merge yourself",
+                "You cannot pause a merge",
+                "stop the project in gwt",
+            ] {
+                assert!(flow.contains(required), "deliver flow: {required}");
+            }
         }
     }
 

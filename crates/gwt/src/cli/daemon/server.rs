@@ -11060,6 +11060,11 @@ fn scan_scheduler_from_source(
                 }
             }
         }
+        // A hook of the seat itself asks for a save, and only the GUI looks for
+        // such requests by itself. The owner may have no GUI.
+        if let Some(owner) = native_owner.filter(|_| disk.waits_to_ask_a_seat()) {
+            owner.drive_agent_switch();
+        }
         monitor.rebase_daemon_driver_prefs(&disk);
     }
     timing.next("capacity-refresh");
@@ -21304,6 +21309,61 @@ exit 0
             error,
             "Git origin remote is not a GitHub URL: https://example.com/owner/repo.git"
         );
+    }
+
+    /// agent-seat-and-conversation FR-037: a hook of the seat asks for a save,
+    /// and without a window nobody else tells the owner.
+    #[test]
+    fn a_scan_has_the_owner_ask_the_seat_that_waits_for_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let _home = gwt_core::test_support::ScopedGwtHome::set(temp.path().join("home"));
+        let root = temp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        let prefs_path = crate::scheduler_prefs_path_for_repo_path(&root);
+        let ask = |stage: &str| {
+            let mut prefs = crate::SchedulerPrefs::default();
+            prefs.agent_switch_intents.insert(
+                "renew".into(),
+                serde_json::from_value(serde_json::json!({
+                    "request": { "operation_id": "renew", "member_id": "member",
+                        "expected_roster_revision": 1, "disposition": "save_and_return" },
+                    "source": { "assignment": { "reservation_id": "reservation",
+                            "session_id": "session", "issue_number": 41, "spec_number": null,
+                            "delivery_id": "delivery", "host_id": "host",
+                            "host_pid": 1, "host_started_at": 1 },
+                        "window_id": "window", "claim_id": "claim",
+                        "confirmation": { "window_id": "window", "claim_id": "claim",
+                            "delivery_id": "delivery", "confirmed_at": "2026-12-26T00:00:00Z" } },
+                    "stage": stage
+                }))
+                .unwrap(),
+            );
+            crate::save_scheduler_prefs(&prefs_path, &prefs).unwrap();
+            let (owner, sent) = crate::project_runtime::owner::OwnerHandle::without_owner();
+            // The folder has no remote, so the scan ends right after.
+            let _ = super::scan_scheduler_from_source(
+                RuntimeScope::new(
+                    "abcdef0123456789",
+                    "feedfacecafebeef",
+                    root.clone(),
+                    RuntimeTarget::Host,
+                )
+                .unwrap(),
+                test_monitor_with_prefs(Default::default(), prefs),
+                false,
+                Some(&owner),
+                false,
+            );
+            let asked = sent.try_iter().any(|message| {
+                matches!(
+                    message,
+                    crate::project_runtime::owner::OwnerMessage::DriveAgentSwitch
+                )
+            });
+            asked
+        };
+        assert!(ask("requested"));
+        assert!(!ask("failed"));
     }
 
     #[test]

@@ -609,7 +609,7 @@ async function run(options) {
   try { await access(path.join(homedir(), '.gwt/runtime')); await symlink(path.join(homedir(), '.gwt/runtime'), path.join(state, 'runtime')); }
   catch (error) { if (error.code !== 'ENOENT') throw error; }
   const env = { ...process.env, HOME: home, USERPROFILE: home, GIT_TERMINAL_PROMPT: '0', GH_PROMPT_DISABLED: '1' };
-  for (const key of Object.keys(env)) if (key.startsWith('GWT_')) delete env[key];
+  for (const key of Object.keys(env)) if (key.startsWith('GWT_') || key === 'CODEX_HOME') delete env[key];
   const token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN
     || spawnSync('gh', ['auth', 'token'], { encoding: 'utf8', timeout: 10_000 }).stdout?.trim();
   if (token) { env.GH_TOKEN = token; env.GITHUB_TOKEN = token; }
@@ -620,7 +620,10 @@ async function run(options) {
   if (hookBin && hookBin !== 'gwtd') { try { await access(hookBin, constants.X_OK); } catch { hookBin = undefined; } }
   if (!hookBin && locator.status === 0 && !checkoutLocal(locator.stdout.trim())) hookBin = 'gwtd';
   if (!hookBin) { try { await access('/Applications/GWT.app/Contents/MacOS/gwtd', constants.X_OK); hookBin = '/Applications/GWT.app/Contents/MacOS/gwtd'; } catch { hookBin = 'gwtd'; } }
-  const auditEnv = { ...process.env, GWT_HOOK_BIN: hookBin };
+  // The measurement keeps to settings of its own, thrown away with its HOME.
+  const codexHome = path.join(home, 'codex');
+  await mkdir(codexHome);
+  const auditEnv = { ...process.env, GWT_HOOK_BIN: hookBin, CODEX_HOME: codexHome };
   delete auditEnv.GWT_BIN_PATH;
   const hookParams = { expected_hook_bin: hookBin, runtime_state_path: path.join(state, 'browser-check-missing-runtime-state.json') };
   const allowMissing = hookBin === 'gwtd' && locator.status !== 0;
@@ -630,11 +633,11 @@ async function run(options) {
         && !(issue.startsWith('managed hook failure: ') && / state=fail-open( |$)/.test(issue)))) throw new Error(`Managed hook convergence failed: ${JSON.stringify({ status: health?.status, issues: Array.isArray(health?.issues) ? health.issues.map(issue => issue.replace(/(?:First untrusted command:|expected_command=|actual_command=)[\s\S]*/, '[command diagnostics omitted]')) : [] })}`);
   }
   operation(gwtd, 'hook.doctor', { ...hookParams, repair: true }, auditEnv);
-  // Repair regenerates managed identities; registration verifies only generated
-  // or already reviewed hooks. Use the real provider config, never fresh HOME.
+  // Repair regenerates managed identities in this checkout; registration
+  // verifies only generated or already reviewed hooks.
   operation(gwtd, 'hook.register_codex_managed_hook_trust', {
     project_root: ROOT, codex_hook_discovery: 'both',
-    codex_config: path.join(process.env.CODEX_HOME || path.join(homedir(), '.codex'), 'config.toml'),
+    codex_config: path.join(codexHome, 'config.toml'),
   }, auditEnv);
   // Unlike hook.health, doctor includes persisted Codex trust in its projection.
   assertHealth(operation(gwtd, 'hook.doctor', { ...hookParams, repair: false }, auditEnv).value.health);
