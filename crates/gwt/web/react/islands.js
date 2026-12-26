@@ -2658,6 +2658,40 @@ function useFallbackFocus() {
 }
 });
 
+define("src/hosts/useFileDrop.js", (module, require) => {
+var useFileDrop_exports = {};
+__export(useFileDrop_exports, {
+  useFileDrop: () => useFileDrop
+});
+module.exports = __toCommonJS(useFileDrop_exports);
+var import_react = require("react");
+const hasFiles = (event) => Array.from(event.dataTransfer?.types ?? []).includes("Files");
+function useFileDrop(take) {
+  const [over, setOver] = (0, import_react.useState)(false);
+  if (!take) return {};
+  return {
+    "data-takes-files": "",
+    "data-files-over": over ? "" : void 0,
+    onDragOver(event) {
+      if (!hasFiles(event)) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "copy";
+      setOver(true);
+    },
+    onDragLeave(event) {
+      if (!event.relatedTarget || !event.currentTarget.contains(event.relatedTarget)) setOver(false);
+    },
+    onDrop(event) {
+      setOver(false);
+      const files = Array.from(event.dataTransfer?.files ?? []);
+      if (!files.length) return;
+      event.preventDefault();
+      take(files);
+    }
+  };
+}
+});
+
 define("src/hosts/useFocusTrap.js", (module, require) => {
 var useFocusTrap_exports = {};
 __export(useFocusTrap_exports, {
@@ -6753,6 +6787,8 @@ var import_useStoreSelector = require("src/store/useStoreSelector.js");
 var import_DecisionOptions = require("src/components/DecisionOptions.jsx");
 var import_TaskMark = require("src/components/TaskMark.jsx");
 var import_focus = require("src/hosts/focus.js");
+var import_keys = require("src/hosts/keys.js");
+var import_useFileDrop = require("src/hosts/useFileDrop.js");
 var import_scroll = require("src/hosts/scroll.js");
 var import_time_labels = require("src/surfaces/time-labels.js");
 var import_MarkdownTree = require("src/hosts/MarkdownTree.jsx");
@@ -7160,6 +7196,7 @@ function HomeConversation({ store, actions, drafts }) {
     setAttachments((current) => current.filter((attachment) => attachment.id !== id));
     setAttachmentError("");
   };
+  const drop = (0, import_useFileDrop.useFileDrop)(canAttach ? addAttachments : null);
   const submit = async (event) => {
     event?.preventDefault();
     if (!canSend || uploadsInFlight.current) return;
@@ -7191,12 +7228,11 @@ function HomeConversation({ store, actions, drafts }) {
     }
   };
   const onDraftKeyDown = (event) => {
-    if (event.key !== "Enter" || event.shiftKey || event.nativeEvent?.isComposing || event.keyCode === 229) return;
-    submit(event);
+    if ((0, import_keys.sendsOnEnter)(event)) submit(event);
   };
   const needle = query.trim().toLowerCase();
   const resolved = view.resolved.filter((entry) => !needle || [entry.subject, entry.project, entry.answer].some((text) => String(text ?? "").toLowerCase().includes(needle)));
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "gwt-home", "data-home": true, "aria-label": COPY.conversation, children: [
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "gwt-home", "data-home": true, "aria-label": COPY.conversation, ...drop, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { className: "gwt-home__head", children: [
       /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PmFace, { avatar: view.pm.avatar }),
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { className: "gwt-home__who", children: [
@@ -7427,15 +7463,6 @@ function HomeConversation({ store, actions, drafts }) {
             placeholder: answering ? COPY.draftReply : composer.replyTo ? COPY.draftReplyMessage : view.overall ? `Message ${view.pm.name}…` : COPY.draftNew,
             value: draft,
             readOnly: uploading || view.busy && Boolean(composer.status),
-            onDragOver: (event) => {
-              if (canAttach && event.dataTransfer.types.includes("Files")) event.preventDefault();
-            },
-            onDrop: (event) => {
-              const files = Array.from(event.dataTransfer.files);
-              if (!files.length) return;
-              event.preventDefault();
-              addAttachments(files);
-            },
             onPaste: (event) => {
               if (!canAttach) return;
               const images = Array.from(event.clipboardData.files).filter((file) => clipboardImageTypes.has(file.type));
@@ -17253,6 +17280,7 @@ var import_MergedChecks = require("src/components/MergedChecks.jsx");
 var import_NoteReply = require("src/components/NoteReply.jsx");
 var import_focus = require("src/hosts/focus.js");
 var import_keys = require("src/hosts/keys.js");
+var import_useFileDrop = require("src/hosts/useFileDrop.js");
 var import_NeedsYou = require("src/surfaces/NeedsYou.jsx");
 var import_time_labels = require("src/surfaces/time-labels.js");
 const selectView = (view) => view;
@@ -17627,56 +17655,39 @@ function Composer({ composer, actions }) {
   const blocked = composer.blocked ? BLOCKED[composer.blocked] ?? BLOCKED.no_conversation : "";
   const adding = composer.files.some((file) => file.state === "adding");
   const note = blocked || composer.error || (composer.sending ? "Sending…" : adding ? "The message can go once its files are added." : composer.fresh ? "The earlier conversation cannot be opened again. A new one starts from what was recorded for this task." : composer.resumes ? `${composer.name} starts again and reads this first.` : "");
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
-    "form",
-    {
-      className: "task-talk__composer",
-      onSubmit: (event) => {
-        event.preventDefault();
-        actions.submit();
-      },
-      onDragOver: (event) => {
-        if (event.dataTransfer?.types?.includes("Files")) event.preventDefault();
-      },
-      onDrop: (event) => {
-        const dropped = Array.from(event.dataTransfer?.files ?? []);
-        if (dropped.length) {
-          event.preventDefault();
-          if (!blocked) actions.addFiles(dropped);
-        }
-      },
-      children: [
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_ComposerFiles.ComposerFiles, { files: composer.files, disabled: composer.sending, actions }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
-          "textarea",
-          {
-            rows: 2,
-            "aria-label": `Message to ${composer.name}`,
-            placeholder: `Message ${composer.name}…`,
-            value: composer.draft,
-            disabled: Boolean(blocked) && !["loading", "unread"].includes(composer.blocked),
-            readOnly: composer.sending,
-            onChange: (event) => actions.edit(event.target.value),
-            onPaste: (event) => {
-              const pasted = Array.from(event.clipboardData?.files ?? []);
-              if (pasted.length) {
-                event.preventDefault();
-                actions.addFiles(pasted);
-              }
-            },
-            onKeyDown: (event) => {
-              if (!(0, import_keys.sendsOnEnter)(event)) return;
-              event.preventDefault();
-              actions.submit();
-            }
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", { className: "task-talk__composer", onSubmit: (event) => {
+    event.preventDefault();
+    actions.submit();
+  }, children: [
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_ComposerFiles.ComposerFiles, { files: composer.files, disabled: composer.sending, actions }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(
+      "textarea",
+      {
+        rows: 2,
+        "aria-label": `Message to ${composer.name}`,
+        placeholder: `Message ${composer.name}…`,
+        value: composer.draft,
+        disabled: Boolean(blocked) && !["loading", "unread"].includes(composer.blocked),
+        readOnly: composer.sending,
+        onChange: (event) => actions.edit(event.target.value),
+        onPaste: (event) => {
+          const pasted = Array.from(event.clipboardData?.files ?? []);
+          if (pasted.length) {
+            event.preventDefault();
+            actions.addFiles(pasted);
           }
-        ),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_ComposerFiles.AttachButton, { disabled: Boolean(blocked) || composer.sending, onChoose: actions.addFiles }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "submit", className: "wizard-button primary", "data-action": "send", disabled: !composer.ready, children: "Send" }),
-        /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: composer.error && !blocked ? "task-talk__error" : "task-talk__quiet", "aria-live": "polite", children: note })
-      ]
-    }
-  );
+        },
+        onKeyDown: (event) => {
+          if (!(0, import_keys.sendsOnEnter)(event)) return;
+          event.preventDefault();
+          actions.submit();
+        }
+      }
+    ),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_ComposerFiles.AttachButton, { disabled: Boolean(blocked) || composer.sending, onChoose: actions.addFiles }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "submit", className: "wizard-button primary", "data-action": "send", disabled: !composer.ready, children: "Send" }),
+    /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", { className: composer.error && !blocked ? "task-talk__error" : "task-talk__quiet", "aria-live": "polite", children: note })
+  ] });
 }
 function FollowUp({ followUp, actions }) {
   const { draft, busy, error, made } = followUp;
@@ -17705,7 +17716,7 @@ function FollowUp({ followUp, actions }) {
         readOnly: busy,
         onInput: (event) => actions.editFollowUp(event.currentTarget.value),
         onKeyDown: (event) => {
-          if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent?.isComposing && event.keyCode !== 229) submit(event);
+          if ((0, import_keys.sendsOnEnter)(event)) submit(event);
         }
       }
     ),
@@ -17807,9 +17818,11 @@ function TaskConversation({ store, actions = EMPTY_ACTIONS, openTerminal, onBack
   (0, import_react.useEffect)(() => {
     if (view?.writing) (0, import_focus.focusAtEnd)(root.current?.querySelector(".task-talk__composer textarea"));
   }, [view?.key, view?.writing]);
+  const takesFiles = view?.tab === "conversation" && view.composer && !view.composer.blocked && !view.composer.sending;
+  const drop = (0, import_useFileDrop.useFileDrop)(takesFiles ? actions.addFiles : null);
   if (!view) return null;
   const { selected } = view;
-  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "task-talk", ref: root, "data-task": view.key, "data-tab": view.tab, "aria-label": view.title, children: [
+  return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("section", { className: "task-talk", ref: root, ...drop, "data-task": view.key, "data-tab": view.tab, "aria-label": view.title, children: [
     /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("header", { className: "task-talk__head", children: [
       onBack ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", { type: "button", className: "text-button", "data-action": "back", onClick: onBack, children: "‹ Tasks" }) : null,
       /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h1", { children: [

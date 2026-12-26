@@ -4,6 +4,8 @@ import { useStoreSelector } from "../store/useStoreSelector.js";
 import { DecisionOptions } from "../components/DecisionOptions.jsx";
 import { TaskMark } from "../components/TaskMark.jsx";
 import { focusElement } from "../hosts/focus.js";
+import { sendsOnEnter } from "../hosts/keys.js";
+import { useFileDrop } from "../hosts/useFileDrop.js";
 import { restoreScrollAnchor, scrollIntoCenter, scrollToEnd } from "../hosts/scroll.js";
 import { localTimeLabel, relativeTimeLabel } from "./time-labels.js";
 import { MarkdownTree } from "../hosts/MarkdownTree.jsx";
@@ -414,6 +416,7 @@ export function HomeConversation({ store, actions, drafts }) {
     setAttachments(current => current.filter(attachment => attachment.id !== id));
     setAttachmentError("");
   };
+  const drop = useFileDrop(canAttach ? addAttachments : null);
   const submit = async event => {
     event?.preventDefault();
     if (!canSend || uploadsInFlight.current) return;
@@ -447,8 +450,7 @@ export function HomeConversation({ store, actions, drafts }) {
     }
   };
   const onDraftKeyDown = event => {
-    if (event.key !== "Enter" || event.shiftKey || event.nativeEvent?.isComposing || event.keyCode === 229) return;
-    submit(event);
+    if (sendsOnEnter(event)) submit(event);
   };
 
   const needle = query.trim().toLowerCase();
@@ -456,7 +458,7 @@ export function HomeConversation({ store, actions, drafts }) {
     || [entry.subject, entry.project, entry.answer].some(text => String(text ?? "").toLowerCase().includes(needle)));
 
   return (
-    <section className="gwt-home" data-home aria-label={COPY.conversation}>
+    <section className="gwt-home" data-home aria-label={COPY.conversation} {...drop}>
       <header className="gwt-home__head">
         <PmFace avatar={view.pm.avatar} />
         <div className="gwt-home__who">
@@ -650,15 +652,6 @@ export function HomeConversation({ store, actions, drafts }) {
             placeholder={answering ? COPY.draftReply : composer.replyTo ? COPY.draftReplyMessage : view.overall ? `Message ${view.pm.name}…` : COPY.draftNew}
             value={draft}
             readOnly={uploading || (view.busy && Boolean(composer.status))}
-            onDragOver={event => {
-              if (canAttach && event.dataTransfer.types.includes("Files")) event.preventDefault();
-            }}
-            onDrop={event => {
-              const files = Array.from(event.dataTransfer.files);
-              if (!files.length) return;
-              event.preventDefault();
-              addAttachments(files);
-            }}
             onPaste={event => {
               if (!canAttach) return;
               const images = Array.from(event.clipboardData.files).filter(file => clipboardImageTypes.has(file.type));

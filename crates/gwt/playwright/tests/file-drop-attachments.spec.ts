@@ -142,7 +142,7 @@ test.describe("Browser file drop attachments", () => {
 
     await expect
       .poll(() => page.evaluate(() => window.__fileDropAlerts))
-      .toContainEqual(expect.stringContaining("Agent"));
+      .toContainEqual(expect.stringContaining("running agent"));
     expect(await attachFilesMessages(page)).toEqual([]);
   });
 
@@ -165,7 +165,7 @@ test.describe("Browser file drop attachments", () => {
 
     await expect
       .poll(() => page.evaluate(() => window.__fileDropAlerts))
-      .toContainEqual(expect.stringContaining("Agent"));
+      .toContainEqual(expect.stringContaining("running agent"));
     expect(await attachFilesMessages(page)).toEqual([]);
   });
 

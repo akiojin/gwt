@@ -761,3 +761,31 @@ test("retrying a failed attachment sends only the files that have not arrived", 
   assert.deepEqual(uploaded, ["one.txt", "two.txt", "two.txt"]);
   assert.deepEqual(sends()[0].attachments.map(({ upload_id }) => upload_id), ["id-one.txt", "id-two.txt"]);
 });
+
+const dragged = (window, kind, files) => {
+  const event = new window.Event(kind, { bubbles: true, cancelable: true });
+  event.dataTransfer = { types: ["Files"], files, dropEffect: "copy" };
+  return event;
+};
+
+// pm-conversation-home FR-053 (AC-053).
+test("a file dropped anywhere on the conversation is attached, and beside it the browser opens nothing", async () => {
+  const { document, home, load } = fixture();
+  load([alpha], [project(alpha, [dOld])]);
+  globalThis.window.__gwtAttachmentUploader = async ({ file }) => ({ upload_id: `id-${file.name}` });
+  const message = home().querySelector("[data-home-greeting] p");
+  message.dispatchEvent(dragged(window, "dragover", []));
+  await settle();
+  assert.ok(home().hasAttribute("data-files-over"), "the box shows where the file goes");
+  const drop = dragged(window, "drop", [{ name: "notes.txt", type: "text/plain" }]);
+  message.dispatchEvent(drop);
+  await settle();
+  assert.equal(drop.defaultPrevented, true);
+  assert.equal(home().hasAttribute("data-files-over"), false);
+  assert.match(home().querySelector(".gwt-home__composer").textContent, /notes\.txt/);
+
+  const beside = dragged(window, "drop", [{ name: "other.txt" }]);
+  document.querySelector(".app-head, header, body").dispatchEvent(beside);
+  assert.equal(beside.defaultPrevented, true, "the page stays gwt");
+  assert.doesNotMatch(home().textContent, /other\.txt/);
+});
