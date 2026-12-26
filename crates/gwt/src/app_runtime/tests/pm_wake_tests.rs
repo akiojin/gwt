@@ -1438,9 +1438,10 @@ fn with_the_overall_pm_a_quiet_project_is_left_alone_until_something_changes() {
         issue
     });
     gwt::scan_scheduler_candidates(&mut monitor, &candidates, "2026-12-26T00:00:00Z");
+    assert_eq!(monitor.inbox.len(), 2);
     let mut woken = |monitor: &gwt::SchedulerState, time: &str| {
         let now = format!("2026-12-26T{time}:00Z");
-        let tick = gwt::pm_quiet::Tick::read(&repo, monitor, &now, || false);
+        let tick = gwt::pm_quiet::Tick::read(&repo, monitor, None, &now, || false);
         runtime
             .pm_periodic_wake_decision_for_monitor_with_tick_at(&repo, monitor, &now, &tick)
             .is_ok()
@@ -1462,6 +1463,26 @@ fn with_the_overall_pm_a_quiet_project_is_left_alone_until_something_changes() {
         woken(&monitor, "23:05"),
         "off, every interval wakes it again"
     );
+
+    // A project whose daemon scans: the saved state holds no Issues, so what
+    // the daemon published last counts.
+    gwt::overall_pm::set_enabled(true).unwrap();
+    let saved = test_monitor_with_prefs(gwt::SchedulerConfig::default(), monitor.prefs());
+    assert!(saved.inbox.is_empty());
+    let reason = |state| {
+        let rows = vec![pm_wake_inbox_item(42, state)];
+        let now = "2026-12-27T00:00:00Z";
+        let tick = gwt::pm_quiet::Tick::read(&repo, &saved, Some(rows), now, || false);
+        let reason = tick.reason(&repo, now);
+        if let Some(reason) = &reason {
+            tick.woken(&repo, reason, now).unwrap();
+        }
+        reason
+    };
+    let round = Some(gwt::pm_quiet::Reason::Round);
+    assert_eq!(reason(gwt::MonitorInboxState::Launched), round);
+    assert_eq!(reason(gwt::MonitorInboxState::Launched), None);
+    assert_eq!(reason(gwt::MonitorInboxState::AgentFailed), round);
 }
 
 /// SPEC #4320 AC-3/AC-7: an unresolved Concern is standing supervision work

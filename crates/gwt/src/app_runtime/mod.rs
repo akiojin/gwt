@@ -4359,6 +4359,18 @@ pub(crate) struct PreparedScheduledSchedulerScan {
     pm_tick: gwt::pm_quiet::Tick,
 }
 
+impl PreparedScheduledSchedulerScan {
+    fn with_pm_tick(mut self, inbox: Option<Vec<gwt::SchedulerInboxItem>>) -> Self {
+        if let Some(monitor) = &self.monitor {
+            let root = &self.project_root;
+            self.pm_tick = gwt::pm_quiet::Tick::read(root, monitor, inbox, &self.now, || {
+                pm::pm_has_standing_durable_work(root)
+            });
+        }
+        self
+    }
+}
+
 /// Metadata fence for scheduled-scan projections, which publish observational
 /// fields such as `last_scan_at` and therefore must see every rewrite.
 fn scheduler_prefs_metadata_stamp(path: &Path) -> Option<(u64, std::time::SystemTime)> {
@@ -10015,6 +10027,7 @@ impl AppRuntime {
         let cache = self.launch_wizard_cache.clone();
         let quiescence = self.capture_update_quiescence_inputs();
         let pending_stop = self.pending_stop_revision(&project_root);
+        let inbox = self.inbox_for_pm_tick(&project_root);
         if let Err(error) = self.blocking_tasks.try_spawn(move || {
             let prepared = Self::prepare_scheduled_scheduler_scan(
                 project_root,
@@ -10024,7 +10037,8 @@ impl AppRuntime {
                 &cache,
                 quiescence,
                 pending_stop,
-            );
+            )
+            .with_pm_tick(inbox);
             proxy.send(UserEvent::SchedulerScheduledScanPrepared(Box::new(
                 prepared,
             )));
@@ -10110,14 +10124,6 @@ impl AppRuntime {
                 }
                 status
             });
-        let pm_tick = monitor
-            .as_ref()
-            .map(|monitor| {
-                gwt::pm_quiet::Tick::read(&project_root, monitor, &now, || {
-                    pm::pm_has_standing_durable_work(&project_root)
-                })
-            })
-            .unwrap_or_default();
         PreparedScheduledSchedulerScan {
             project_root,
             prefs_path,
@@ -10128,8 +10134,17 @@ impl AppRuntime {
             monitor,
             status,
             error,
-            pm_tick,
+            pm_tick: Default::default(),
         }
+    }
+
+    /// The Issues as the daemon published them last, for a PM that is woken
+    /// only when something changed.
+    fn inbox_for_pm_tick(&self, project_root: &Path) -> Option<Vec<gwt::SchedulerInboxItem>> {
+        gwt::overall_pm::enabled()
+            .then(|| self.project_state_for_root(project_root))
+            .flatten()
+            .and_then(|state| state.scheduler_inbox_cache.borrow().clone())
     }
 
     pub(crate) fn scheduler_scheduled_scan_prepared_events(
@@ -10310,7 +10325,8 @@ impl AppRuntime {
             &self.launch_wizard_cache,
             self.capture_update_quiescence_inputs(),
             self.pending_stop_revision(project_root),
-        );
+        )
+        .with_pm_tick(self.inbox_for_pm_tick(project_root));
         self.scheduler_scheduled_scan_prepared_events(prepared)
     }
 

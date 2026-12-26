@@ -10,7 +10,7 @@ use std::{collections::BTreeSet, io, path::Path};
 use gwt_core::timestamp::UtcTimestamp;
 use serde::{Deserialize, Serialize};
 
-use crate::{MonitorInboxState, SchedulerAgentStatus, SchedulerState};
+use crate::{MonitorInboxState, SchedulerAgentStatus, SchedulerInboxItem, SchedulerState};
 
 /// How long open work may stay the same before its PM looks at it. Each look
 /// that changes nothing doubles the wait, up to [`STILL_MAX_SECS`].
@@ -113,24 +113,42 @@ pub fn snapshot_fingerprint(status: &SchedulerAgentStatus) -> String {
     crate::pm_registry::pm_delivery_prompt_sha256(&lines.join("\n"))
 }
 
+/// `inbox` holds the project's Issues as the last scan saw them.
 /// `standing_work` says that an open question of an agent or an open concern
 /// waits for the PM.
-fn observe(monitor: &SchedulerState, standing_work: bool) -> Observation {
+fn observe(
+    monitor: &SchedulerState,
+    inbox: &[SchedulerInboxItem],
+    standing_work: bool,
+) -> Observation {
     // As it is saved, so that what only one process holds is no change.
     let status = SchedulerState::with_prefs(Default::default(), monitor.prefs()).agent_status();
-    let open_work = standing_work
-        || status.inbox.iter().any(|row| {
-            !matches!(
-                row.state,
-                MonitorInboxState::NeedsHuman
-                    | MonitorInboxState::Merged
-                    | MonitorInboxState::Released
-                    | MonitorInboxState::Skipped
-            )
-        });
-    let drain = status.update_drain.is_some();
+    let mut lines = vec![
+        snapshot_fingerprint(&status),
+        format!("{standing_work}:{}", status.update_drain.is_some()),
+    ];
+    let mut open_work = standing_work;
+    let mut rows: Vec<&SchedulerInboxItem> = inbox.iter().collect();
+    rows.sort_by_key(|row| row.issue.number);
+    for row in rows {
+        // An Issue nobody queued is the PM's to decide, so it counts.
+        open_work |= !matches!(
+            row.state,
+            MonitorInboxState::NeedsHuman | MonitorInboxState::Merged | MonitorInboxState::Released
+        );
+        let reason = row.exclusion_reason.as_deref().unwrap_or_default();
+        lines.push(format!(
+            "{}:{:?}:{}:{}:{}:{}",
+            row.issue.number,
+            row.state,
+            row.error_message.is_some(),
+            row.stuck.is_some(),
+            row.launched_window_id.as_deref().unwrap_or_default(),
+            reason.split_once(':').map_or(reason, |(kind, _)| kind)
+        ));
+    }
     Observation {
-        snapshot: format!("{}:{standing_work}:{drain}", snapshot_fingerprint(&status)),
+        snapshot: crate::pm_registry::pm_delivery_prompt_sha256(&lines.join("\n")),
         open_work,
     }
 }
@@ -158,15 +176,25 @@ fn due_work(project_root: &Path, now: &str) -> Vec<(String, String)> {
 }
 
 impl Tick {
-    /// Reads several stores, so call it off the GUI thread.
+    /// Reads several stores, so call it off the GUI thread. `cached` is the
+    /// inbox the project's daemon published last: a monitor read from disk
+    /// holds none.
     pub fn read(
         project_root: &Path,
         monitor: &SchedulerState,
+        cached: Option<Vec<SchedulerInboxItem>>,
         now: &str,
         standing_work: impl FnOnce() -> bool,
     ) -> Self {
+        let observe = || {
+            let inbox = match cached {
+                Some(cached) if monitor.inbox.is_empty() => cached,
+                _ => monitor.inbox_view_at(now),
+            };
+            observe(monitor, &inbox, standing_work())
+        };
         Self {
-            observation: crate::overall_pm::enabled().then(|| observe(monitor, standing_work())),
+            observation: crate::overall_pm::enabled().then(observe),
             due: due_work(project_root, now),
         }
     }
