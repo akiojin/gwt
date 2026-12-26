@@ -397,7 +397,7 @@ fn a_task_reads_what_was_put_on_record_about_it() {
     );
 }
 
-/// SPEC task-conversation-screen FR-025: the user answers what the agents wrote
+/// SPEC task-conversation-screen FR-027: the user answers what the agents wrote
 /// to each other, in the same thread, and the agents that wrote there are named.
 #[test]
 fn the_user_answers_a_thread_of_the_task_and_its_agents_are_named() {
@@ -486,7 +486,7 @@ fn the_user_answers_a_thread_of_the_task_and_its_agents_are_named() {
     assert_eq!(saved.board.entries.len(), 5, "a refused answer is not kept");
 }
 
-/// SPEC task-conversation-screen FR-026: files go where the agent works, and
+/// SPEC task-conversation-screen FR-028: files go where the agent works, and
 /// the words that name them come back for the message.
 #[test]
 fn files_for_an_agent_are_put_in_its_work_folder() {
