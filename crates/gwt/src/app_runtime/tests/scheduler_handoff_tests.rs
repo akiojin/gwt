@@ -6972,4 +6972,15 @@ fn app_runtime_monitor_live_native_writer_survives_waits_and_read_errors() {
             .scheduler_native_conversation_holder_excluding(&candidate, None),
         Some(window_id.clone())
     );
+    // Nothing reports for the window any more: only its saved state is left.
+    fixture.runtime.window_hook_states.remove(&window_id);
+    fixture
+        .runtime
+        .window_pty_statuses
+        .insert(window_id.clone(), WindowProcessStatus::Interrupted);
+    assert_eq!(
+        fixture.runtime.window_status(&window_id),
+        Some(WindowProcessStatus::Interrupted)
+    );
+    assert!(!fixture.runtime.window_is_live(&window_id));
 }
